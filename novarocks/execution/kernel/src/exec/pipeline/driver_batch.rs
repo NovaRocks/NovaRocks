@@ -226,20 +226,36 @@ pub(super) struct BatchOwner {
     count: usize,
 }
 impl DriverBatch {
-    pub(crate) fn new(tasks: Vec<DriverRunner>) -> Self {
-        let count = tasks.len();
-        Self {
+    fn reserve(
+        count: usize,
+        memory: Option<&crate::runtime::query_memory::QueryMemoryBinding>,
+    ) -> ExecutionResult<Self> {
+        use crate::exec::pipeline::executor::{allocation_failure, reserve_task_array};
+        let mut slots = Vec::new();
+        reserve_task_array::<Option<Slot>>(
+            memory,
+            count,
+            slots.len(),
+            slots.capacity(),
+            "reserve Task driver slots",
+            |additional| slots.try_reserve_exact(additional),
+        )?;
+        let flags = || {
+            let mut flags = Vec::new();
+            flags
+                .try_reserve_exact(count)
+                .map_err(|source| allocation_failure("reserve driver lifecycle flags", source))?;
+            Ok::<_, ExecutionFailure>(flags)
+        };
+        Ok(Self {
             inner: Arc::new(BatchOwner {
                 state: Mutex::new(State {
-                    loaned: vec![false; count],
+                    loaned: flags()?,
                     drain_started: false,
-                    retirement_done: vec![false; count],
+                    retirement_done: flags()?,
                     retirement_unresolved: false,
                     busy: 0,
-                    slots: tasks
-                        .into_iter()
-                        .map(|runner| Some(Slot::new(runner)))
-                        .collect(),
+                    slots,
                     metadata: std::array::from_fn(|_| Some(Phase::new())),
                     initial_failure: None,
                     metadata_complete: false,
@@ -247,11 +263,60 @@ impl DriverBatch {
                     submission_started: false,
                 }),
                 pin: Mutex::new(None),
-                count,
+                count: 0,
             }),
             drop_drain: true,
+        })
+    }
+
+    /// No fallible work or operator callbacks remain. The private owner takes
+    /// each prepared slot immediately so unwind drains only the filled prefix.
+    fn fill(&mut self, runners: impl Iterator<Item = DriverRunner>) {
+        let owner = Arc::get_mut(&mut self.inner).expect("unpublished batch");
+        let state = owner.state.get_mut().expect("private batch");
+        for runner in runners {
+            state.slots.push(Some(Slot::new(runner)));
+            state.loaned.push(false);
+            state.retirement_done.push(false);
+            owner.count = state.slots.len();
         }
     }
+
+    pub(crate) fn from_drivers(
+        drivers: Vec<Driver>,
+        ctx: &Arc<TaskContext>,
+        time_slice: Duration,
+    ) -> ExecutionResult<(Self, Arc<DriverGroupCompletion>)> {
+        let memory = ctx.runtime_state().query_memory();
+        let count = drivers.len();
+        let mut batch = Self::reserve(count, memory)?;
+        ctx.check_preparation()?;
+        if let Some(binding) = memory {
+            binding.check_publication()?;
+        }
+        let completion =
+            DriverGroupCompletion::new_prepared(count, ctx.runtime_state().error_state());
+        batch.fill(drivers.into_iter().map(|driver| {
+            DriverRunner::new(driver, Arc::clone(&completion), Arc::clone(ctx), time_slice)
+        }));
+        Ok((batch, completion))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(tasks: Vec<DriverRunner>) -> Self {
+        let mut batch = Self::reserve(tasks.len(), None).unwrap();
+        batch.fill(tasks.into_iter());
+        batch
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prepared_prefix(count: usize, first: DriverRunner) -> (Self, impl Fn() -> bool) {
+        let mut batch = Self::reserve(count, None).unwrap();
+        batch.fill(std::iter::once(first));
+        let owner = Arc::downgrade(&batch.inner);
+        (batch, move || owner.strong_count() == 0)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.inner.count
     }

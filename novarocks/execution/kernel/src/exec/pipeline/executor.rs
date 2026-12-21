@@ -40,9 +40,7 @@ use super::builder::{
     CompiledOrderedFilterContext, PipelineGraph, build_compiled_pipeline_graph_typed,
 };
 use super::dependency::DependencyManager;
-use super::global_driver_executor::{
-    DriverBatch, DriverGroupCompletion, DriverGroupStoppedFact, DriverRunner,
-};
+use super::global_driver_executor::{DriverBatch, DriverGroupCompletion, DriverGroupStoppedFact};
 use super::operator_factory::OperatorFactory;
 use super::pipeline::DriverFactory;
 use super::task_context::TaskContext;
@@ -568,12 +566,79 @@ fn compiled_pipeline_launch_error(
     )
 }
 
+#[derive(Default)]
+struct TaskInventory {
+    drivers: usize,
+    operators: usize,
+}
+
+impl TaskInventory {
+    fn include(&mut self, width: usize, factories: usize) -> ExecutionResult<()> {
+        let overflow = || {
+            crate::exec::fragment::error::program_binding_failure(
+                crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+                "Task driver or operator inventory exceeds address space",
+            )
+        };
+        self.drivers = self.drivers.checked_add(width).ok_or_else(overflow)?;
+        let operators = width.checked_mul(factories).ok_or_else(overflow)?;
+        self.operators = self.operators.checked_add(operators).ok_or_else(overflow)?;
+        Ok(())
+    }
+}
+
+fn bind_root_and_count(
+    graph: &mut PipelineGraph,
+    sink: Box<dyn OperatorFactory>,
+) -> ExecutionResult<TaskInventory> {
+    use crate::exec::fragment::error::{FragmentBindingErrorKind, program_binding_failure};
+    let mut sink = Some(sink);
+    let mut inventory = TaskInventory::default();
+    for pipeline in &mut graph.pipelines {
+        if pipeline.id == graph.root_id {
+            if !pipeline.needs_sink {
+                return Err(program_binding_failure(
+                    FragmentBindingErrorKind::MissingAssignment,
+                    "root pipeline missing sink requirement",
+                ));
+            }
+            let root_sink = sink.take().ok_or_else(|| {
+                program_binding_failure(
+                    FragmentBindingErrorKind::InvalidAssignment,
+                    "root pipeline sink already attached",
+                )
+            })?;
+            pipeline
+                .factories
+                .try_reserve(1)
+                .map_err(|source| allocation_failure("attach root sink", source))?;
+            pipeline.factories.push(root_sink);
+        } else if pipeline.needs_sink {
+            return Err(program_binding_failure(
+                FragmentBindingErrorKind::MissingAssignment,
+                "non-root pipeline requires sink",
+            ));
+        }
+        inventory.include(
+            super::builder::positive_dop(pipeline.dop)?,
+            pipeline.factories.len(),
+        )?;
+    }
+    if sink.is_some() {
+        return Err(program_binding_failure(
+            FragmentBindingErrorKind::MissingAssignment,
+            "root pipeline sink not attached",
+        ));
+    }
+    Ok(inventory)
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "The graph and its Task runtime context are independent inputs"
 )]
 fn prepare_pipeline_execution_from_graph(
-    graph: PipelineGraph,
+    mut graph: PipelineGraph,
     sink: Box<dyn OperatorFactory>,
     exchange_finst_id: Option<(i64, i64)>,
     profiler: Option<Profiler>,
@@ -605,67 +670,41 @@ fn prepare_pipeline_execution_from_graph(
             instance_ordinal,
         )
     });
-    if let Some(memory) = runtime_state.query_memory() {
-        let slots = graph
-            .pipelines
-            .iter()
-            .try_fold(0usize, |total, pipeline| {
-                total.checked_add(pipeline.dop.max(1) as usize)
-            })
-            .ok_or_else(|| {
-                crate::exec::fragment::error::program_binding_failure(
-                    crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
-                    "driver inventory overflows address space",
-                )
-            })?;
-        let scheduler = ctx.event_scheduler();
-        memory.run_attributed(|| scheduler.reserve_driver_slots(slots, Some(memory)))??;
-        memory.check_publication()?;
+    ctx.check_preparation()?;
+    let inventory = bind_root_and_count(&mut graph, sink)?;
+    let mut ids = ctx.claim_driver_ids(inventory.drivers)?;
+    let scheduler = ctx.event_scheduler();
+    let memory = runtime_state.query_memory();
+    if let Some(binding) = memory {
+        binding.run_attributed(|| scheduler.reserve_driver_slots(inventory.drivers, memory))??;
+        binding.check_publication()?;
+    } else {
+        scheduler.reserve_driver_slots(inventory.drivers, None)?;
     }
-    let mut sink = Some(sink);
+    ctx.check_preparation()?;
 
-    // Collect all drivers
     let mut all_drivers = Vec::new();
-    for pipeline_plan in graph.pipelines {
-        let mut factories = pipeline_plan.factories;
-        if pipeline_plan.id == graph.root_id {
-            if !pipeline_plan.needs_sink {
-                return Err(crate::exec::fragment::error::program_binding_failure(
-                    crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
-                    "root pipeline missing sink requirement",
-                ));
-            }
-            let root_sink = sink.take().ok_or_else(|| {
-                crate::exec::fragment::error::program_binding_failure(
-                    crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
-                    "root pipeline sink already attached",
-                )
-            })?;
-            factories.push(root_sink);
-        } else if pipeline_plan.needs_sink {
-            return Err(crate::exec::fragment::error::program_binding_failure(
-                crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
-                "non-root pipeline requires sink",
-            ));
-        }
-
-        let driver_factory = DriverFactory::new(pipeline_plan.id, factories, pipeline_plan.dop)
+    all_drivers
+        .try_reserve_exact(inventory.drivers)
+        .map_err(|source| allocation_failure("reserve prepared Task drivers", source))?;
+    for pipeline in graph.pipelines {
+        ctx.check_preparation()?;
+        let factory = DriverFactory::new(pipeline.id, pipeline.factories, pipeline.dop)
             .with_work_pages(graph.work_pages);
-        let drivers = match schema_preparation.as_mut() {
+        match schema_preparation.as_mut() {
             Some(observer) => {
-                driver_factory.instantiate_drivers_with_schema_preparation(&ctx, Some(*observer))?
+                factory.instantiate_into(&ctx, &mut ids, &mut all_drivers, Some(*observer))?
             }
-            None => driver_factory.instantiate_drivers(&ctx)?,
-        };
-        all_drivers.extend(drivers);
+            None => factory.instantiate_into(&ctx, &mut ids, &mut all_drivers, None)?,
+        }
     }
-
-    if sink.is_some() {
+    if all_drivers.len() != inventory.drivers {
         return Err(crate::exec::fragment::error::program_binding_failure(
-            crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
-            "root pipeline sink not attached",
+            crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+            "prepared driver count differs from the final Task graph",
         ));
     }
+    ctx.check_preparation()?;
 
     let execution_config = runtime_state
         .execution_runtime()
@@ -678,20 +717,18 @@ fn prepare_pipeline_execution_from_graph(
         execution_config.driver_time_slice.as_millis()
     );
 
-    let completion =
-        DriverGroupCompletion::new_prepared(all_drivers.len(), runtime_state.error_state());
-    let mut tasks = Vec::with_capacity(all_drivers.len());
-    for driver in all_drivers {
-        let task = DriverRunner::new(
-            driver,
-            Arc::clone(&completion),
-            Arc::clone(&ctx),
-            execution_config.driver_time_slice,
-        );
-        tasks.push(task);
+    let prepare_batch =
+        || DriverBatch::from_drivers(all_drivers, &ctx, execution_config.driver_time_slice);
+    let (tasks, completion) = match memory {
+        Some(binding) => binding.run_attributed(prepare_batch)??,
+        None => prepare_batch()?,
+    };
+    ctx.check_preparation()?;
+    if let Some(binding) = memory {
+        binding.check_publication()?;
     }
     Ok(PreparedPipelineExecution {
-        tasks: DriverBatch::new(tasks),
+        tasks,
         completion,
         task_ctx: ctx,
         runtime_state,

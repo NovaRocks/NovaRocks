@@ -27,10 +27,10 @@
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
-use crate::runtime::task::ExecutionFailure;
+use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::exec::pipeline::schedule::event_scheduler::EventScheduler;
 use crate::runtime::endpoint::RuntimeEndpoint;
@@ -45,7 +45,7 @@ use novarocks_execution_types::QueryId;
     reason = "Legacy progress reporting remains represented while application hosts complete migration."
 )]
 pub struct TaskContext {
-    next_driver_id: AtomicI32,
+    next_driver_id: AtomicU32,
     profiler: Option<Profiler>,
     runtime_state: Arc<RuntimeState>,
     task_key: Option<(i64, i64)>,
@@ -83,7 +83,7 @@ impl TaskContext {
             .unwrap_or(false);
         let runtime_profile_report_interval_ns = runtime_state.runtime_profile_report_interval_ns();
         Self {
-            next_driver_id: AtomicI32::new(0),
+            next_driver_id: AtomicU32::new(0),
             profiler,
             runtime_state,
             task_key,
@@ -105,7 +105,7 @@ impl TaskContext {
         event_sink: Arc<dyn TaskEventSink>,
     ) -> Self {
         Self {
-            next_driver_id: AtomicI32::new(0),
+            next_driver_id: AtomicU32::new(0),
             profiler,
             runtime_state,
             task_key,
@@ -165,8 +165,36 @@ impl TaskContext {
         Arc::clone(&self.event_sink)
     }
 
-    pub(crate) fn next_driver_id(&self) -> i32 {
-        self.next_driver_id.fetch_add(1, Ordering::Relaxed)
+    /// Reserve one consecutive range before constructing any drivers. A
+    /// failed preparation abandons the rest of its range without reuse.
+    pub(super) fn claim_driver_ids(&self, count: usize) -> ExecutionResult<std::ops::Range<u32>> {
+        let exhausted = || {
+            crate::exec::fragment::error::program_binding_failure(
+                crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+                "Task driver identity range is exhausted",
+            )
+        };
+        let width = u32::try_from(count).map_err(|_| exhausted())?;
+        let start = self
+            .next_driver_id
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |start| {
+                start
+                    .checked_add(width)
+                    .filter(|end| *end <= i32::MAX as u32 + 1)
+            })
+            .map_err(|_| exhausted())?;
+        Ok(start..start + width)
+    }
+
+    pub(super) fn check_preparation(&self) -> ExecutionResult<()> {
+        if let Some(error) = self
+            .runtime_state
+            .error()
+            .or_else(|| self.runtime_state.query_options()?.elapsed_query_failure())
+        {
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(crate) fn event_scheduler(&self) -> Arc<EventScheduler> {
@@ -181,3 +209,6 @@ impl TaskContext {
         self.event_scheduler.enqueue_all_blocked();
     }
 }
+
+#[cfg(test)]
+mod tests;

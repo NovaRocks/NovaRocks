@@ -205,3 +205,156 @@ fn wake_growth_keeps_another_tasks_original_allocation_report() {
     novarocks_memory::attribution::binding::flush_current();
     assert_eq!(binding.memory_context().query().accounted_bytes(), 0);
 }
+
+#[test]
+fn final_task_inventory_checks_sums_products_and_output_arity() {
+    use super::super::TaskInventory;
+    use crate::runtime::task::sink::output_branch_count;
+    let mut counts = TaskInventory::default();
+    counts.include(2, 3).unwrap();
+    counts.include(1, 2).unwrap();
+    assert_eq!((counts.drivers, counts.operators), (3, 8));
+    assert!(counts.include(usize::MAX, 1).is_err());
+    assert!(counts.include(1, usize::MAX).is_err());
+    assert!(TaskInventory::default().include(2, usize::MAX).is_err());
+    assert_eq!(output_branch_count(usize::MAX - 1, 1).unwrap(), usize::MAX);
+    assert!(output_branch_count(usize::MAX, 1).is_err());
+    for dop in [-1, 0, novarocks_physical_plan::MAX_PIPELINE_DOP as i32 + 1] {
+        let error = prepare(
+            vec![PipelinePlan {
+                id: 0,
+                factories: vec![Box::new(UnreachableSource)],
+                dop,
+                needs_sink: true,
+            }],
+            test_runtime_state(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("positive DOP"));
+    }
+}
+
+mod multicast;
+
+struct StopDuringPreparation {
+    state: Arc<RuntimeState>,
+    error: ExecutionFailure,
+    expire: bool,
+}
+
+impl OperatorFactory for StopDuringPreparation {
+    fn name(&self) -> &str {
+        "StopDuringPreparation"
+    }
+    fn is_source(&self) -> bool {
+        true
+    }
+    fn create(&self, _: i32, lane: i32) -> Box<dyn Operator> {
+        assert_eq!(lane, 0, "the next lane must observe the original stop");
+        if self.expire {
+            assert!(
+                self.state
+                    .query_options()
+                    .unwrap()
+                    .query_deadline
+                    .as_ref()
+                    .unwrap()
+                    .shorten(Instant::now())
+            );
+        } else {
+            self.state.error_state().set_error(self.error.clone());
+        }
+        Box::new(crate::exec::pipeline::shape::Source::new(
+            TypedFailureSource {
+                error: self.error.clone(),
+                during_activation: false,
+                failure_signals: Arc::default(),
+            },
+        ))
+    }
+}
+
+#[test]
+fn preparing_another_driver_observes_cancellation_and_shortened_deadlines() {
+    for expire in [false, true] {
+        let state = Arc::new(RuntimeState::for_local_execution(
+            Some(QueryOptions {
+                query_deadline: Some(crate::runtime::query_options::InstalledQueryDeadline::new(
+                    Instant::now() + Duration::from_secs(60),
+                )),
+                ..Default::default()
+            }),
+            None,
+            None,
+            None,
+            None,
+            Some(test_execution_runtime()),
+        ));
+        let error = ExecutionFailure::from(novarocks_functions::KernelFailure::Cancelled);
+        let failure = prepare(
+            vec![PipelinePlan {
+                id: 0,
+                dop: 2,
+                needs_sink: true,
+                factories: vec![Box::new(StopDuringPreparation {
+                    state: state.clone(),
+                    error: error.clone(),
+                    expire,
+                })],
+            }],
+            state.clone(),
+        )
+        .err()
+        .expect("stopped before the second lane");
+        if expire {
+            let elapsed = state
+                .query_options()
+                .unwrap()
+                .elapsed_query_failure()
+                .unwrap();
+            assert_eq!(failure.failure_fact(), elapsed.failure_fact());
+            assert_eq!(failure.safe_detail(), elapsed.safe_detail());
+        } else {
+            assert!(failure.same_occurrence(&error));
+        }
+    }
+}
+
+#[test]
+fn interrupted_private_fill_retires_only_the_installed_prefix() {
+    let state = test_runtime_state();
+    let ctx = Arc::new(TaskContext::new(
+        None,
+        state.clone(),
+        None,
+        None,
+        None,
+        None,
+    ));
+    let completion = DriverGroupCompletion::new_prepared(2, state.error_state());
+    let driver = Driver::new(
+        0,
+        vec![
+            Box::new(crate::exec::pipeline::shape::Source::new(PanicOperator)),
+            crate::exec::operators::NoopSinkOperatorFactory::new().create(2, 0),
+        ],
+        None,
+        vec![],
+        state.clone(),
+        None,
+    );
+    let runner = DriverRunner::new(
+        driver,
+        completion.clone(),
+        ctx.clone(),
+        Duration::from_millis(10),
+    );
+    let (batch, released) = DriverBatch::prepared_prefix(2, runner);
+    assert_eq!(batch.len(), 1);
+    drop(batch);
+    assert!(released());
+    assert_eq!(Arc::strong_count(&ctx), 1);
+    assert_eq!(completion.remaining_drivers(), 1);
+    assert!(completion.stopped_fact().is_none());
+}

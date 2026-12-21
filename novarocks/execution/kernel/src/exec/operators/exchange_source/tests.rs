@@ -1342,3 +1342,46 @@ fn unordered_exchange_source_publishes_a_successor_while_earlier_rows_are_held()
     assert_input_consumed(&fixture, &binding, &[sender]);
     binding.receiver_port.cancel(receiver_key(key));
 }
+
+impl ExchangeOperatorFactory {
+    /// Two real streams. One ends with its second unit, the other sends only End.
+    pub(crate) fn multicast_input() -> (Self, Arc<RuntimeState>, impl FnOnce()) {
+        let fixture = Fixture::new();
+        let key = exchange::ExchangeKey {
+            task_key_hi: 92_172,
+            task_key_lo: 1,
+            node_id: 33,
+        };
+        let binding = ExchangeBinding {
+            key,
+            expected_senders: 2,
+            receiver_port: fixture.port.clone(),
+        };
+        let sources = [UniqueId::new(92_171, 1), UniqueId::new(92_171, 2)];
+        register_int32_receiver(&binding, &fixture, &sources);
+        let offset = deliver_fixture_item(
+            &fixture,
+            &binding,
+            sources[0],
+            0,
+            (1, 0),
+            Some(int32_chunk(vec![5, 8])),
+            false,
+        );
+        deliver_fixture_item(
+            &fixture,
+            &binding,
+            sources[0],
+            0,
+            (2, offset),
+            Some(int32_chunk(vec![13, 5])),
+            true,
+        );
+        deliver_fixture_unit(&fixture, &binding, sources[1], 1, None, true);
+        (
+            Self::new_compiled(key.node_id, binding.clone()),
+            fixture.state(receiver_key(key).task_key),
+            move || assert_input_consumed(&fixture, &binding, &sources),
+        )
+    }
+}

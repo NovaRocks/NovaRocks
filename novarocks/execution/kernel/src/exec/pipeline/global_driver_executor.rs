@@ -373,7 +373,7 @@ impl DriverGroupCompletion {
     }
 
     #[cfg(test)]
-    fn remaining_drivers(&self) -> usize {
+    pub(super) fn remaining_drivers(&self) -> usize {
         self.mu.lock().expect("fragment completion lock").remaining
     }
 }

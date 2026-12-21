@@ -360,17 +360,17 @@ fn source_package_with_input(
 }
 
 fn compile_source(rows: &[i64]) -> Arc<LocalProgram> {
-    compile_source_package(source_package(rows))
+    compile_source_package(source_package(rows), 4)
 }
 
-fn compile_source_package(package: p::FragmentPackage) -> Arc<LocalProgram> {
+fn compile_source_package(package: p::FragmentPackage, dop: usize) -> Arc<LocalProgram> {
     let connectors =
         PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
         validate_fragment_connectors(Arc::new(package), &connectors, &FixtureControl).unwrap();
     let mut config = options(None);
-    config.pipeline_dop = NonZeroUsize::new(4).unwrap();
+    config.pipeline_dop = NonZeroUsize::new(dop).unwrap();
     Arc::new(
         compile_fragment(
             validated,
@@ -533,10 +533,10 @@ fn receiver_projection(
 }
 
 fn source_runtime_case(rows: &[i64]) {
-    source_runtime_case_with_input(rows, false);
+    source_runtime_case_with_input(rows, false, 4);
 }
 
-fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
+fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool, dop: usize) {
     let (program, upstream) = if from_exchange {
         let (fragment, source_value) = upstream_fragment(rows);
         let (package, receiver, imported) = source_package_with_input(&[], Some(source_value));
@@ -544,12 +544,15 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
             upstream_package(fragment, source_value, receiver, imported),
             None,
         );
-        (compile_source_package(package), Some((upstream, receiver)))
+        (
+            compile_source_package(package, dop),
+            Some((upstream, receiver)),
+        )
     } else {
         (compile_source(rows), None)
     };
-    let actual_width = if from_exchange { 4 } else { 1 };
-    assert_eq!(program.graph().profile().pipeline_dop().get(), 4);
+    let actual_width = if from_exchange { dop } else { 1 };
+    assert_eq!(program.graph().profile().pipeline_dop().get(), dop);
     assert!(program.graph().profile().root_sink_dop().is_none());
     if from_exchange {
         let (id, input) = program.exchange_inputs().iter().next().unwrap();
@@ -733,7 +736,7 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
         crate::runtime::task::CompiledWriterBindings::default(),
         task_key(SOURCE),
         None,
-        4,
+        i32::try_from(dop).unwrap(),
         novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY,
         Arc::clone(&state),
         Arc::new(NoopTaskEventSink),
@@ -855,10 +858,15 @@ fn compiled_router_empty_values_emits_one_zero_summary_through_the_original_batc
 
 #[test]
 fn compiled_router_exchange_uses_four_real_contributors_and_one_summary_driver() {
-    source_runtime_case_with_input(&[7, 11, 19, 23, 31, 41, 47, 53], true);
+    source_runtime_case_with_input(&[7, 11, 19, 23, 31, 41, 47, 53], true, 4);
 }
 
 #[test]
 fn compiled_router_empty_exchange_finishes_all_four_contributors_with_one_zero_summary() {
-    source_runtime_case_with_input(&[], true);
+    source_runtime_case_with_input(&[], true, 4);
+}
+
+#[test]
+fn two_exchange_contributors_and_one_write_counts_source_share_three_slots() {
+    source_runtime_case_with_input(&[5, 8, 13, 5], true, 2);
 }

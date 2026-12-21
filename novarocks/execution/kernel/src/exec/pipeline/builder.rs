@@ -130,6 +130,11 @@ impl PipelineGraph {
                 "compiled pipeline identities do not define one original root",
             ));
         }
+        self.pipelines
+            .try_reserve(outputs.len())
+            .map_err(|source| {
+                super::executor::allocation_failure("append independent Task outputs", source)
+            })?;
         let mut id = *ids.last().expect("an original pipeline root was checked");
         for output in outputs {
             id = id.checked_add(1).ok_or_else(|| {
@@ -144,6 +149,7 @@ impl PipelineGraph {
                     "compiled output pipeline width exceeds i32",
                 )
             })?;
+            positive_dop(dop)?;
             self.pipelines.push(PipelinePlan {
                 id,
                 factories: vec![output.source, output.sink],
@@ -183,7 +189,7 @@ struct PipelineBuildContext {
     summary_authors:
         crate::exec::operators::logical_change_summary::SummaryAuthorAssemblyObligation,
 
-    next_pipeline_id: i32,
+    next_pipeline_id: u32,
     pipeline_dop: i32,
     operator_buffer_chunks: usize,
     local_exchange_buffer_mem_limit_per_driver: usize,
@@ -238,22 +244,33 @@ impl PipelineBuildContext {
         }
         pipelines
     }
-
-    fn next_pipeline_id(&mut self) -> i32 {
-        let id = self.next_pipeline_id;
-        self.next_pipeline_id += 1;
-        id
-    }
 }
 
-fn positive_dop(dop: i32) -> ExecutionResult<usize> {
+// The exclusive end of the nonnegative i32 domain still fits the cursor.
+fn take_pipeline_id(next: &mut u32) -> ExecutionResult<i32> {
+    let id = i32::try_from(*next).map_err(|_| {
+        program_failure(
+            crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+            "compiled pipeline identity is exhausted",
+        )
+    })?;
+    *next += 1;
+    Ok(id)
+}
+
+// The physical plan owns these bounds. The kernel has no production
+// dependency on its IR, so the boundary test checks both declarations.
+const MAX_PIPELINE_DOP: usize = 1 << 20;
+const MAX_PARTITION_COUNT: usize = 1 << 20;
+
+pub(super) fn positive_dop(dop: i32) -> ExecutionResult<usize> {
     usize::try_from(dop)
         .ok()
-        .filter(|value| *value > 0)
+        .filter(|value| (1..=MAX_PIPELINE_DOP).contains(value))
         .ok_or_else(|| {
             program_failure(
                 crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
-                format!("compiled pipeline requires positive DOP, got {dop}"),
+                format!("compiled pipeline requires positive DOP no greater than {MAX_PIPELINE_DOP}, got {dop}"),
             )
         })
 }
@@ -288,7 +305,7 @@ impl FactoryOwner<'_> {
     ) -> ExecutionResult<PipelinePlan> {
         positive_dop(dop)?;
         Ok(PipelinePlan {
-            id: ctx.next_pipeline_id(),
+            id: take_pipeline_id(&mut ctx.next_pipeline_id)?,
             factories: vec![self.profile(source)],
             dop,
             needs_sink: true,
@@ -454,11 +471,11 @@ fn shuffle_local_partition(
 ) -> ExecutionResult<PipelineBuildResult> {
     let dop = i32::try_from(partition_count)
         .ok()
-        .filter(|count| *count > 0)
+        .filter(|count| *count > 0 && partition_count <= MAX_PARTITION_COUNT)
         .ok_or_else(|| {
             program_failure(
                 crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
-                "compiled local partition count must fit a positive i32",
+                "compiled local partition count is outside the physical domain",
             )
         })?;
     if dop == 1 {
@@ -502,3 +519,6 @@ pub(crate) fn compiled_root_result_fixture(
 ) -> Arc<novarocks_local_program::LocalProgram> {
     compiled::values_tests::root_result_boundary_tests::boundary_program(project)
 }
+
+#[cfg(test)]
+mod tests;
