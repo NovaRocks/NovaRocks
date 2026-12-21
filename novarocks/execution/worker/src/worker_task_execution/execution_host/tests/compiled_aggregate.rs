@@ -362,15 +362,33 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
     use novarocks_execution::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverPort};
     use novarocks_execution_types::root_result::RootReadOutcome;
     use novarocks_result_types::RootOutputKind;
-    for (profile, with_count, park) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, true, true),
-        (true, true, true),
-    ] {
+    // The original high-cardinality input posts its key directory first.
+    // A second input keeps that directory below the Task guarantee so that
+    // the independently sized COUNT block is the first growth to park.
+    #[derive(Clone, Copy)]
+    enum Park {
+        Directory,
+        Count,
+    }
+    for (index, (profile, with_count, park)) in [
+        (false, false, None),
+        (true, false, None),
+        (false, true, None),
+        (false, true, Some(Park::Directory)),
+        (true, true, Some(Park::Directory)),
+        (false, true, Some(Park::Count)),
+        (true, true, Some(Park::Count)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let (body, block) = grouped_body(with_count);
-        let query = 45 + i64::from(profile) + 2 * i64::from(with_count) + 4 * i64::from(park);
+        let query = 45 + index as i64;
+        let groups = if matches!(park, Some(Park::Count)) {
+            2_u64
+        } else {
+            2048
+        };
         let (fixture, port, pump) = aggregate_fixture(query, 2, profile);
         let task = fixture.identity(1);
         let node = FragmentNodeId::new(RECEIVER as i32);
@@ -390,7 +408,8 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
             .unwrap()
             .clone()
             .expect("installed receiver schema");
-        let values = arrow::array::Int64Array::from_iter_values((0..2048_i64).chain(0..2048));
+        let values =
+            arrow::array::Int64Array::from_iter_values((0..groups as i64).chain(0..groups as i64));
         let chunk = novarocks_execution::exec::chunk::Chunk::try_new_with_columns(
             schema,
             vec![Arc::new(values)],
@@ -421,20 +440,36 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
         assert!(std::ptr::eq(scope.query().pool(), pool));
         let capacity = pool.capacity_bytes();
         let mut held = scope.growth();
-        if park {
-            // Below the guarantee the source can still take DATA. Its
-            // assigned keys and live mapping cross the line before COUNT.
-            let target = novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES - (96 << 10);
+        if let Some(wait) = park {
+            let headroom = match wait {
+                Park::Directory => 96 << 10,
+                Park::Count => (block / 2) as i64,
+            };
+            let target = novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES - headroom;
             let current = scope.task_observation().accounted_bytes();
             held.set_bytes((target - current).max(0) as u64).unwrap();
             pool.publish_capacity_bytes(target as u64);
             assert!(!scope.is_task_restricted());
         }
         port.receive_unit(key, frame).unwrap();
-        if park {
+        if let Some(wait) = park {
             let node = fixture.host.inner.execution_runtime.node_memory();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            let expected = held.remaining_bytes() + block;
+            let growth = match wait {
+                Park::Directory => {
+                    // All keys are distinct on their first occurrence. The
+                    // fresh directory and class vector both carry a token.
+                    let sizing = novarocks_execution::exec::hash_table::estimate_content_key_index(
+                        groups.into(),
+                        [&arrow::datatypes::DataType::Int64],
+                    )
+                    .unwrap();
+                    u64::try_from(sizing.hash_directory_bytes + sizing.class_bytes).unwrap()
+                        + 2 * novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES as u64
+                }
+                Park::Count => block,
+            };
+            let expected = held.remaining_bytes() + growth;
             let parked = loop {
                 let stats = node.parking_stats();
                 let outstanding = scope.query().outstanding_growth_bytes();
@@ -484,13 +519,13 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
                 .unwrap_or_else(|| panic!("missing {name}: {rows:?}"))
         };
         let receiver = lookup(RECEIVER as i32, "remoteSource");
-        assert_eq!(receiver.output_rows(), Some(4096));
+        assert_eq!(receiver.output_rows(), Some(groups * 2));
         let partial = lookup(GROUP as i32, "COMPILED_AGGREGATE (node=1) LOCAL_PARTIAL");
         let final_stage = lookup(GROUP as i32, "COMPILED_AGGREGATE (node=1) LOCAL_FINAL");
-        assert_eq!(partial.input_rows(), Some(4096));
-        assert_eq!(final_stage.output_rows(), Some(2048));
+        assert_eq!(partial.input_rows(), Some(groups * 2));
+        assert_eq!(final_stage.output_rows(), Some(groups));
         assert_eq!(partial.output_rows(), final_stage.input_rows());
-        assert!(partial.output_rows().unwrap() >= 2048);
+        assert!(partial.output_rows().unwrap() >= groups);
         assert_eq!(
             fixture
                 .facts
@@ -529,7 +564,7 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
             .block_on(fixture.begin_read(&read).unwrap().read())
             .unwrap();
         assert!(
-            matches!(response.reply().outcome,RootReadOutcome::End(end) if end.output_rows==2048)
+            matches!(response.reply().outcome,RootReadOutcome::End(end) if end.output_rows == groups)
         );
         drop(response);
         fixture.abort();
