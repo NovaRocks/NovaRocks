@@ -3918,3 +3918,81 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
     );
     assert!(outputs.last().unwrap().value_type.nullable());
 }
+
+#[test]
+fn bitwise_aggregate_keeps_grouping_before_discarding_local_order() {
+    let functions = sql_catalog![Aggregate, Conversion, Value];
+    for (order, grouped) in [(" ORDER BY sum(o_orderkey)", true), ("", false)] {
+        let sql = format!("SELECT bitwise_xor_agg(BIGINT '1'{order}) OVER () FROM orders");
+        let plan = plan_test_query(functions, &sql);
+        assert_eq!(first_aggregate_node(&plan).is_some(), grouped);
+        let windows = first_window_exprs(&plan);
+        assert_eq!(windows.len(), 1);
+        assert!(windows[0].function_order_by.is_empty());
+        assert_eq!(windows[0].binding.selected.argument_types.len(), 1);
+    }
+
+    let plan = plan_test_query(
+        functions,
+        "SELECT checksum(o_custkey ORDER BY o_orderkey) FROM orders",
+    );
+    let calls = first_aggregate_calls(&plan);
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].source.order_by().is_empty());
+    assert_eq!(calls[0].source.arguments().len(), 1);
+}
+
+#[test]
+fn bitwise_aggregate_preserves_distinct_and_only_over_ordering() {
+    let plan = plan_test_query(
+        sql_catalog![Aggregate],
+        "SELECT bitwise_xor_agg(DISTINCT o_custkey ORDER BY o_orderkey DESC)
+        OVER (ORDER BY o_orderkey ASC) FROM orders",
+    );
+    let windows = first_window_exprs(&plan);
+    let [window] = windows.as_slice() else {
+        panic!("one window");
+    };
+    assert!(window.distinct);
+    assert!(window.function_order_by.is_empty());
+    assert_eq!(window.args.len(), 1);
+    assert!(window.order_by[0].asc);
+}
+
+#[test]
+fn bitwise_window_preserves_consumers_of_an_aggregate_in_the_pruned_order() {
+    let functions = sql_catalog![Aggregate, Conversion, Value];
+    let plan = plan_test_query(
+        functions,
+        "SELECT bitwise_xor_agg(sum(o_orderkey) ORDER BY sum(o_orderkey))
+            OVER (PARTITION BY sum(o_orderkey) ORDER BY sum(o_orderkey)) FROM orders",
+    );
+    let calls = first_aggregate_calls(&plan);
+    let [sum] = calls.as_slice() else {
+        panic!("one grouped SUM");
+    };
+    let windows = first_window_exprs(&plan);
+    let window = &windows[0];
+    assert!(window.function_order_by.is_empty());
+    for input in [
+        &window.args[0],
+        &window.partition_by[0],
+        &window.order_by[0].expr,
+    ] {
+        assert_eq!(column_ref_id(input), sum.output_column_id);
+    }
+
+    let retained = plan_test_query(
+        functions,
+        "SELECT array_agg(BIGINT '1' ORDER BY sum(o_orderkey)) OVER () FROM orders",
+    );
+    let calls = first_aggregate_calls(&retained);
+    let [sum] = calls.as_slice() else {
+        panic!("one grouped SUM");
+    };
+    let windows = first_window_exprs(&retained);
+    assert_eq!(
+        column_ref_id(&windows[0].function_order_by[0].expr),
+        sum.output_column_id
+    );
+}

@@ -971,15 +971,7 @@ fn any_expression(expr: &TypedExpr, matches_expr: &dyn Fn(&TypedExpr) -> bool) -
             partition_by,
             order_by,
             ..
-        } => args
-            .iter()
-            .chain(partition_by)
-            .chain(
-                function_order_by
-                    .iter()
-                    .chain(order_by)
-                    .map(|key| &key.expr),
-            )
+        } => crate::analysis::window_group_inputs(args, function_order_by, partition_by, order_by)
             .any(contains),
         ExprKind::ColumnRef { .. }
         | ExprKind::StaticMark
@@ -1299,18 +1291,18 @@ pub(super) fn collect_aggregates(
         // computes them (e.g. sum(sum(x)) OVER (...)).
         ExprKind::WindowCall {
             args,
+            function_order_by,
             partition_by,
             order_by,
             ..
         } => {
-            for arg in args {
-                collect_aggregates(arg, out, factory, control)?;
-            }
-            for expr in partition_by {
-                collect_aggregates(expr, out, factory, control)?;
-            }
-            for sort_item in order_by {
-                collect_aggregates(&sort_item.expr, out, factory, control)?;
+            for input in crate::analysis::window_group_inputs(
+                args,
+                function_order_by,
+                partition_by,
+                order_by,
+            ) {
+                collect_aggregates(input, out, factory, control)?;
             }
         }
         // SubqueryPlaceholder should be rewritten before reaching the planner
