@@ -16,6 +16,7 @@ novarocks-cluster-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 novarocks-connector-types.workspace = true
+recursive.workspace = true
 roaring.workspace = true
 novarocks-arrow-batch-codec.workspace = true
 novarocks-observation-markers.workspace = true

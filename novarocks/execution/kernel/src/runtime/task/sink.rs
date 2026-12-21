@@ -39,6 +39,25 @@ use novarocks_local_program::{
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
+pub(crate) fn output_branch_count(
+    root: usize,
+    summaries: usize,
+) -> Result<usize, LocalTaskLaunchError> {
+    root.checked_add(summaries)
+        .ok_or_else(|| materialization_contract("output branch count exceeds usize"))
+}
+
+fn reserve_outputs<T>(storage: &mut Vec<T>, count: usize) -> Result<(), LocalTaskLaunchError> {
+    storage.try_reserve_exact(count).map_err(|source| {
+        materialization_error(ExecutionFailure::from_domain(
+            novarocks_functions::allocation_failure::AllocationRefusal::new(
+                "reserve Task output bindings",
+                source,
+            ),
+        ))
+    })
+}
+
 /// Materialize the root sink of one compiled LocalProgram (local-compiler
 /// output).
 ///
@@ -286,8 +305,10 @@ fn materialize_multicast(
         })
         .transpose()
         .map_err(materialization_error)?;
-    let mut factories = Vec::with_capacity(branches.len());
-    let mut independent = Vec::with_capacity(retained_reader_count);
+    let mut factories = Vec::new();
+    reserve_outputs(&mut factories, branches.len())?;
+    let mut independent = Vec::new();
+    reserve_outputs(&mut independent, retained_reader_count)?;
     let mut coupled_buffer = None;
     for (index, branch) in branches.iter().enumerate() {
         if branch.contract().delivery
@@ -408,7 +429,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
     }
     let assigned = AssignedStreams { assignment };
     let root_branches = sink.branches().len();
-    if assigned.len() != graph.stream_branches().count() {
+    if assigned.len() != output_branch_count(root_branches, graph.summaries().len())? {
         return Err(materialization_contract(
             "compiled output assignment differs from its exact branch set",
         ));
@@ -462,8 +483,10 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                 } else {
                     None
                 };
-            let mut factories: Vec<Arc<dyn OperatorFactory>> = Vec::with_capacity(routes.len());
-            let mut dense_routes = Vec::with_capacity(routes.len());
+            let mut factories: Vec<Arc<dyn OperatorFactory>> = Vec::new();
+            reserve_outputs(&mut factories, routes.len())?;
+            let mut dense_routes = Vec::new();
+            reserve_outputs(&mut dense_routes, routes.len())?;
             let send_buffer = runtime.new_exchange_send_buffer();
             for (dense, route) in routes.iter().enumerate() {
                 let index = usize::try_from(route.branch)
@@ -528,7 +551,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         }
     };
     let states = authors.seal().map_err(materialization_error)?;
-    independent.reserve(graph.summaries().len());
+    reserve_outputs(&mut independent, graph.summaries().len())?;
     for (ordinal, output) in graph.summaries().iter().enumerate() {
         let index = root_branches
             .checked_add(ordinal)

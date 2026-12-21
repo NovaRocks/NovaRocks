@@ -102,7 +102,7 @@ impl FailureProjection for crate::channels::ChannelLoweringError {
             Self::ValueType(source) => source.failure_fact(),
             Self::Repeat(source) => source.failure_fact(),
             Self::Unpivot(source) => source.failure_fact(),
-            Self::Join(source) => source.failure_fact(),
+            Self::Compile(source) => source.failure_fact(),
             Self::Invalid(_) => fact(FailureClass::Invariant, Reason::Channels),
         }
     }

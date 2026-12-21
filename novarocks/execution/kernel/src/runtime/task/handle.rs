@@ -95,6 +95,9 @@ type ReceiverConstruction = (
 );
 
 #[cfg(test)]
+mod tests;
+
+#[cfg(test)]
 mod owner_tests {
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
@@ -269,7 +272,7 @@ mod owner_tests {
         }
     }
 
-    fn empty_result_submission(task_key: UniqueId) -> CompiledTaskSubmission {
+    pub(super) fn empty_result_submission(task_key: UniqueId) -> CompiledTaskSubmission {
         submission(
             task_key,
             crate::exec::chunk::typed_fixture::chunk(

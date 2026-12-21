@@ -182,20 +182,13 @@ pub struct StaticStreamContract {
     pub routing: StaticStreamRouting,
 }
 
-pub const MAX_STATIC_SINK_BRANCHES: usize = 4_096;
-pub const MAX_STATIC_SINK_COLUMNS: usize = 4_096;
-pub const MAX_STATIC_SINK_EXPRESSIONS: usize = 4_096;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StaticSinkError {
     InvalidDestinationNode,
     DuplicateOutputColumn,
-    TooManyColumns,
-    TooManyExpressions,
     InvalidPartitionExpressions,
     InvalidExpression,
     EmptyBranches,
-    TooManyBranches,
     SplitArityMismatch,
     InvalidRouter,
     InvalidSummaryLayout,
@@ -321,12 +314,6 @@ impl StaticStreamBranch {
         if dest_node_id < 0 {
             return Err(StaticSinkError::InvalidDestinationNode);
         }
-        if partition_exprs.len() > MAX_STATIC_SINK_EXPRESSIONS {
-            return Err(StaticSinkError::TooManyExpressions);
-        }
-        if output_columns.len() > MAX_STATIC_SINK_COLUMNS {
-            return Err(StaticSinkError::TooManyColumns);
-        }
         if !partition_type.requires_exprs() && !partition_exprs.is_empty() {
             return Err(StaticSinkError::InvalidPartitionExpressions);
         }
@@ -392,18 +379,9 @@ impl StaticStreamBranch {
     }
 }
 
-/// Frozen connector layout preference, independent of expression compilation.
-#[derive(Clone, Debug)]
-pub enum ProgramWriteLayoutPreference {
-    None,
-    ClusterBy(Arc<[SlotId]>),
-    PartitionAffinity(Arc<[SlotId]>),
-}
-
 #[derive(Clone, Debug)]
 pub struct StaticRouterRoute {
     pub branch: u32,
-    pub layout: ProgramWriteLayoutPreference,
     pub accepted_effects: Arc<[novarocks_connector_types::ConnectorRowMutationEffect]>,
 }
 
@@ -598,26 +576,6 @@ fn validate_router_core<E: From<StaticSinkError>>(
         if !valid {
             return Err(StaticSinkError::InvalidRouter.into());
         }
-        if let ProgramWriteLayoutPreference::ClusterBy(keys)
-        | ProgramWriteLayoutPreference::PartitionAffinity(keys) = &route.layout
-        {
-            if keys.is_empty() {
-                return Err(StaticSinkError::InvalidRouter.into());
-            }
-            let mut seen = BTreeSet::new();
-            for key in keys.iter() {
-                let mut present = false;
-                for column in branch.output_columns() {
-                    present |= column == key;
-                    observe()?;
-                }
-                let valid = present && seen.insert(*key);
-                observe()?;
-                if !valid {
-                    return Err(StaticSinkError::InvalidRouter.into());
-                }
-            }
-        }
         let mut effects = BTreeSet::new();
         for effect in route.accepted_effects.iter() {
             let unique = effects.insert(*effect);
@@ -685,11 +643,6 @@ fn validate_branches_core<E: From<StaticSinkError>>(
     observe()?;
     if empty {
         return Err(StaticSinkError::EmptyBranches.into());
-    }
-    let too_many = branches.len() > MAX_STATIC_SINK_BRANCHES;
-    observe()?;
-    if too_many {
-        return Err(StaticSinkError::TooManyBranches.into());
     }
     for branch in branches {
         if branch.multicast().is_some() != multicast {

@@ -292,7 +292,6 @@ fn final_program_borrows_actual_rng_kernel_and_isolates_fresh_instance_state() {
     let profile = CompileProfile::new(
         NonZeroUsize::new(2).unwrap(),
         None,
-        output_layout.identity_for_compile(&control).unwrap(),
         KernelAbiVersion::CURRENT,
     );
     let units = vec![unit.clone()];

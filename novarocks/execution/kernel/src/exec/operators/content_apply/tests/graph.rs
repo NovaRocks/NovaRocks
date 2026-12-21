@@ -38,10 +38,9 @@ use novarocks_local_program::{
     KernelAbiVersion, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance, LocalProgram,
     LocalProgramGraph, MetricAggregation, OperatorMetricAggregation, ProgramChannelLayoutRole,
     ProgramChannelSite, ProgramContentApply, ProgramContentApplyTarget, ProgramNode, ProgramNodeId,
-    ProgramNodeKind, ProgramOutputRole, ProgramRootRef, ProgramUnitId,
-    ProgramWriteLayoutPreference, StaticLayout, StaticRouterRoute, StaticSinkProgram,
-    StaticStreamBranch, StaticStreamContract, StaticStreamRouting, StaticSummaryAuthor,
-    StaticSummaryBranch, StaticValues,
+    ProgramNodeKind, ProgramOutputRole, ProgramRootRef, ProgramUnitId, StaticLayout,
+    StaticRouterRoute, StaticSinkProgram, StaticStreamBranch, StaticStreamContract,
+    StaticStreamRouting, StaticSummaryAuthor, StaticSummaryBranch, StaticValues,
 };
 use novarocks_result_types::{LogicalChangeCounts, SummaryKind, SummaryWireType};
 use novarocks_scalar_types::{
@@ -357,7 +356,6 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             expanded.slots()[1],
             vec![StaticRouterRoute {
                 branch: 0,
-                layout: ProgramWriteLayoutPreference::None,
                 accepted_effects: Arc::from([Effect::Insert, Effect::Delete]),
             }],
         )
@@ -404,7 +402,6 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             },
         )
         .collect();
-    let identity = nodes[root.index()].output_layout().identity().unwrap();
     let graph = LocalProgramGraph::try_new_with_outputs(
         nodes,
         root,
@@ -412,7 +409,6 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
         CompileProfile::new(
             NonZeroUsize::new(dop).unwrap(),
             None,
-            identity,
             KernelAbiVersion::CURRENT,
         ),
         BindingRequirements::try_new(requirements).unwrap(),

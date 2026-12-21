@@ -407,7 +407,6 @@ version = "60.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e7574c4175cc731e0d26a8384bc25d455c5e220250988a772c1af843592444b"
 dependencies = [
- "serde",
  "serde_core",
  "serde_json",
 ]
@@ -3667,6 +3666,7 @@ dependencies = [
  "once_cell",
  "prometheus",
  "rand 0.8.8",
+ "recursive",
  "roaring 0.10.12",
  "sha2 0.10.9",
  "tokio",
@@ -4008,7 +4008,6 @@ dependencies = [
  "novarocks-numeric-functions",
  "novarocks-result-types",
  "novarocks-scalar-types",
- "serde_json",
  "sha2 0.10.9",
 ]
 

@@ -95,7 +95,6 @@ fn fixture() -> (
     )];
     let units: Vec<Arc<CompiledExprSet>> = Vec::new();
     let routes = vec![StaticRouterRoute {
-        layout: novarocks_local_program::ProgramWriteLayoutPreference::None,
         branch: 0,
         accepted_effects: Arc::from([ConnectorRowMutationEffect::Insert]),
     }];
@@ -112,6 +111,25 @@ fn router_owns_only_connector_branches_and_does_not_imply_a_summary() {
     )
     .unwrap();
     assert_eq!(sink.branches().len(), 1);
+    for (branch, accepted_effects) in [
+        (0, vec![]),
+        (0, vec![ConnectorRowMutationEffect::Replace; 2]),
+        (1, vec![ConnectorRowMutationEffect::Delete]),
+    ] {
+        let route = StaticRouterRoute {
+            branch,
+            accepted_effects: accepted_effects.into(),
+        };
+        assert!(matches!(
+            StaticSinkProgram::try_change_stream_router(
+                branches.clone(),
+                &units,
+                SlotId::new(1),
+                vec![route],
+            ),
+            Err(StaticSinkError::InvalidRouter)
+        ));
+    }
     let mut duplicate = routes;
     duplicate.push(duplicate[0].clone());
     assert!(
@@ -125,7 +143,6 @@ fn repeated_router_target_requires_the_same_position_contribution_group() {
 
     let (_, units, mut routes) = fixture();
     routes.push(StaticRouterRoute {
-        layout: novarocks_local_program::ProgramWriteLayoutPreference::None,
         branch: 1,
         accepted_effects: Arc::from([ConnectorRowMutationEffect::Delete]),
     });
@@ -157,25 +174,6 @@ fn repeated_router_target_requires_the_same_position_contribution_group() {
             .is_ok(),
             valid,
             "{roles:?}",
-        );
-    }
-}
-#[test]
-fn route_layout_hints_only_name_unique_projected_connector_occurrences() {
-    for keys in [
-        vec![SlotId::new(2)],
-        vec![],
-        vec![SlotId::new(1)],
-        vec![SlotId::new(2); 2],
-        vec![SlotId::new(10)],
-    ] {
-        let valid = keys == vec![SlotId::new(2)];
-        let (branches, units, mut routes) = fixture();
-        routes[0].layout = ProgramWriteLayoutPreference::ClusterBy(Arc::from(keys));
-        assert_eq!(
-            StaticSinkProgram::try_change_stream_router(branches, &units, SlotId::new(1), routes)
-                .is_ok(),
-            valid
         );
     }
 }

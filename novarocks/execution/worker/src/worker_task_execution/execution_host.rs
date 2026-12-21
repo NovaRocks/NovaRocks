@@ -1431,6 +1431,21 @@ impl WorkerTaskExecutionHost {
         // owner before Installed can authorize backend delivery. Decoding failures
         // remain originating proposals even when their RPC reply has been lost.
         let prepared = prepared.map_err(|error| preparation_failure_to_host(identity, &error))?;
+        // From here on, even an inbound binding failure must drain the
+        // original dormant batch through preparation rollback. Installing
+        // it in this private owner does not publish a Worker receiver.
+        let inbound_close_facts = Arc::new(Mutex::new(None));
+        let captured_facts = Arc::clone(&inbound_close_facts);
+        let receiver = Arc::clone(&self.exchange_receiver_port);
+        let inbound_descriptor = descriptor.clone();
+        let dormant = prepared.with_success_validator(move || {
+            let closes = rpc_inbound_close_facts(receiver.as_ref(), &inbound_descriptor)?;
+            validate_rpc_strict_inputs(&inbound_descriptor, &closes)?;
+            *captured_facts.lock().expect("backend inbound close facts") =
+                Some(closes.into_boxed_slice());
+            Ok(())
+        });
+        kernel_construction.install(dormant, Arc::clone(&kernel_control));
         for input in descriptor.topology().inbound() {
             let order = compiled
                 .program()
@@ -1479,18 +1494,6 @@ impl WorkerTaskExecutionHost {
                 )
                 .map_err(host_failure)?;
         }
-        let inbound_close_facts = Arc::new(Mutex::new(None));
-        let captured_facts = Arc::clone(&inbound_close_facts);
-        let receiver = Arc::clone(&self.exchange_receiver_port);
-        let inbound_descriptor = descriptor.clone();
-        let dormant = prepared.with_success_validator(move || {
-            let closes = rpc_inbound_close_facts(receiver.as_ref(), &inbound_descriptor)?;
-            validate_rpc_strict_inputs(&inbound_descriptor, &closes)?;
-            *captured_facts.lock().expect("backend inbound close facts") =
-                Some(closes.into_boxed_slice());
-            Ok(())
-        });
-        kernel_construction.install(dormant, kernel_control);
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = self.test_controls.as_deref()
             && let Some(cause) = preparation_child
@@ -3616,6 +3619,7 @@ pub(super) mod ordinary_preparation_test_support;
 #[cfg(test)]
 pub(crate) mod tests {
     mod compiled_aggregate;
+    pub(in crate::worker_task_execution) mod receiver_probe;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, BackendRunnableTask,
         CompositeTaskEventSink, EstablishedQueryOptions, PreparationStopGuard,
@@ -6484,14 +6488,14 @@ pub(crate) mod tests {
         );
     }
 
-    /// Only observes the original port's lifecycle; every registration and
-    /// delivery still reaches the real execution-runtime registry.
+    /// Observes the real registry and optionally refuses a late input binding.
     struct RetirementPort {
         inner: Arc<dyn novarocks_execution::runtime::task::io::ExchangeReceiverPort>,
         removed: AtomicUsize,
         cancelled: AtomicUsize,
         expected_schema: Mutex<Option<novarocks_execution::exec::chunk::ChunkSchemaRef>>,
         task_scope: Option<Mutex<Option<novarocks_memory::MemoryTrackingContext>>>,
+        bind_attempts: Option<AtomicUsize>,
     }
 
     impl novarocks_execution::runtime::task::io::ExchangeReceiverPort for RetirementPort {
@@ -6548,6 +6552,15 @@ pub(crate) mod tests {
         ) -> Result<(), novarocks_execution::runtime::exchange::ExchangeFailure> {
             if let Some(scope) = &self.task_scope {
                 *scope.lock().unwrap() = Some(memory.memory_context().clone());
+            }
+            if let Some(count) = &self.bind_attempts
+                && count.fetch_add(1, Ordering::SeqCst) == 1
+            {
+                return Err(
+                    novarocks_execution::runtime::exchange::ExchangeFailure::Execution(
+                        novarocks_functions::KernelFailure::ResourceExhausted.into(),
+                    ),
+                );
             }
             self.inner
                 .bind_unit_receiver_with_memory(key, streams, control, max_bytes, memory, order)
@@ -6914,6 +6927,7 @@ pub(crate) mod tests {
             inner: Arc::new(novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(rpc_host.execution_runtime.clone())),
             removed: AtomicUsize::new(0), cancelled: AtomicUsize::new(0), expected_schema: Mutex::new(None),
             task_scope: None,
+            bind_attempts: None,
         });
         rpc_host.exchange_receiver_port = port.clone();
         let host = Arc::new(CountingHost::from_rpc_host(rpc_host));

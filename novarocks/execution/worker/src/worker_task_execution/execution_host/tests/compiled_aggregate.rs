@@ -42,6 +42,7 @@ fn aggregate_fixture(
             cancelled: AtomicUsize::new(0),
             expected_schema: Mutex::new(None),
             task_scope: Some(Mutex::new(None)),
+            bind_attempts: None,
         });
         host.exchange_receiver_port = receiver.clone();
         port = Some(receiver);

@@ -297,8 +297,8 @@ mod tests {
         use arrow::datatypes::{DataType, Field, Schema};
         use novarocks_execution_types::ExchangeDeliveryRequirement;
         use novarocks_local_program::{
-            ProgramOutputRole, ProgramWriteLayoutPreference, StaticLayout, StaticRouterRoute,
-            StaticSinkProgram, StaticStreamBranch, StaticStreamContract, StaticStreamRouting,
+            ProgramOutputRole, StaticLayout, StaticRouterRoute, StaticSinkProgram,
+            StaticStreamBranch, StaticStreamContract, StaticStreamRouting,
         };
         use std::sync::Arc;
         let slots = [10, 11, 12].map(novarocks_local_program::SlotId::new);
@@ -361,7 +361,6 @@ mod tests {
             novarocks_local_program::SlotId::new(1),
             vec![StaticRouterRoute {
                 branch: 0,
-                layout: ProgramWriteLayoutPreference::None,
                 accepted_effects: Arc::from([
                     novarocks_connector_types::ConnectorRowMutationEffect::Insert,
                 ]),

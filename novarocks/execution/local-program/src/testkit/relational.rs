@@ -245,8 +245,12 @@ impl Owner {
                 function: self.declaration.function_id().clone(),
                 kind: self.declaration.kind(),
                 implementation: implementation.clone(),
-                aggregate_state_format: (self.declaration.kind() == FunctionKind::Aggregate)
-                    .then(state_format),
+                aggregate_state_format: self
+                    .selections
+                    .iter()
+                    .find(|selection| selection.overload == implementation.overload)
+                    .and_then(|selection| selection.aggregate.as_ref())
+                    .map(|aggregate| aggregate.state_format.clone()),
             })
             .collect()
     }
@@ -287,13 +291,17 @@ impl FunctionBindingResolver for Owner {
         request: FunctionBindingRequest<'_>,
         _control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
-        if request.logical_argument_count != 1
+        if request.logical_argument_count != selected.argument_types.len()
             || !self
                 .selections
                 .iter()
                 .any(|candidate| candidate.as_ref() == selected)
-            || request.arguments.len() != 1
-            || request.arguments[0].argument_type() != selected.argument_types[0]
+            || request.arguments.len() != selected.argument_types.len()
+            || request
+                .arguments
+                .iter()
+                .zip(selected.argument_types.iter())
+                .any(|(argument, expected)| argument.argument_type() != *expected)
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
@@ -323,7 +331,10 @@ impl FunctionEffectOwner for Owner {
             .map_err(FunctionEffectOwnerError::Control)?;
         self.validate_selected(input.selected, input.request, control)?;
         self.counts.refine.fetch_add(1, Ordering::Relaxed);
-        Ok(self.frozen(input.selected))
+        Ok(CallEffects {
+            proof_scope: input.proof_scope,
+            ..self.frozen(input.selected)
+        })
     }
 }
 
@@ -337,18 +348,24 @@ impl AggregateSignatureResolver for Owner {
             .selections
             .iter()
             .find(|selected| {
-                matches!(&selected.argument_types[0], FunctionArgumentType::Value(ty)
-                    if arguments == [ty.data_type().clone()])
+                selected.argument_types.len() == arguments.len()
+                    && selected.argument_types.iter().zip(arguments).all(|(argument, expected)|
+                        matches!(argument, FunctionArgumentType::Value(ty) if ty.data_type() == expected)
+                    )
             })
             .ok_or(FunctionResolutionError::NoMatchingSignature {
                 candidates: self.selections.len(),
             })?;
+        let aggregate = selected.aggregate.as_ref().unwrap();
+        let FunctionResultType::Scalar(output) = &selected.result_type else {
+            unreachable!("aggregate fixture has one scalar result")
+        };
         Ok(ResolvedAggregateSignature {
-            overload: AggregateOverloadIdentity::try_new(selected.overload.as_str()).unwrap(),
+            overload: AggregateOverloadIdentity::from(&selected.overload),
             argument_types: arguments.to_vec(),
-            intermediate_type: DataType::Int64,
-            output_type: DataType::Int64,
-            state_format: state_format(),
+            intermediate_type: aggregate.intermediate_type.data_type().clone(),
+            output_type: output.data_type().clone(),
+            state_format: aggregate.state_format.clone(),
         })
     }
     fn produces_null(&self) -> bool {
@@ -487,6 +504,15 @@ pub struct Sum {
     pub counts: Arc<Counts>,
 }
 
+impl Sum {
+    fn binary_counts(&self) -> bool {
+        // An ordered single-phase sum has no merge state.
+        self.contract
+            .merge_state()
+            .is_some_and(|state| state.intermediate_type.data_type() == &DataType::Binary)
+    }
+}
+
 pub struct SumState {
     value: i64,
     pub counts: Arc<Counts>,
@@ -557,6 +583,11 @@ impl PreparedAggregateKernel for Sum {
     ) -> Result<(), KernelFailure> {
         control.checkpoint(1)?;
         self.counts.update.fetch_add(1, Ordering::Relaxed);
+        // The zero-argument and binary writer-statistics fixtures count rows.
+        if input.logical_arguments().is_empty() || self.binary_counts() {
+            state.value += 1;
+            return Ok(());
+        }
         state.value += number(
             input.logical_arguments()[0],
             ordinal,
@@ -581,6 +612,17 @@ impl PreparedAggregateKernel for Sum {
     ) -> Result<(), KernelFailure> {
         control.checkpoint(1)?;
         self.counts.merge.fetch_add(1, Ordering::Relaxed);
+        if self.binary_counts() {
+            let argument = input.state();
+            let row = argument.value_row(ordinal, input.selection().row(ordinal).unwrap());
+            let bytes = argument
+                .array()
+                .as_any()
+                .downcast_ref::<arrow_array::BinaryArray>()
+                .unwrap();
+            state.value += i64::from_le_bytes(bytes.value(row).try_into().unwrap());
+            return Ok(());
+        }
         state.value += number(
             input.state(),
             ordinal,
@@ -597,6 +639,11 @@ impl PreparedAggregateKernel for Sum {
         I: ExactSizeIterator<Item = &'a SumState>,
     {
         control.checkpoint(1)?;
+        if self.binary_counts() {
+            return Ok(Arc::new(arrow_array::BinaryArray::from_iter_values(
+                states.map(|state| state.value.to_le_bytes()),
+            )));
+        }
         Ok(Arc::new(Int64Array::from(
             states.map(|state| state.value).collect::<Vec<_>>(),
         )))
@@ -1016,7 +1063,6 @@ pub fn program_result(
     let profile = CompileProfile::new(
         NonZeroUsize::new(1).unwrap(),
         None,
-        nodes[root.index()].output_layout().identity().unwrap(),
         KernelAbiVersion::CURRENT,
     );
     let graph = LocalProgramGraph::try_new(
@@ -1105,7 +1151,6 @@ pub fn writer_program(
             ProgramNodeKind::TableWriter {
                 input: ProgramNodeId::new(0),
                 target,
-                expected_layout: data.clone(),
                 projection: StaticWriterProjection {
                     storage_types: vec![None],
                     expressions: vec![crate::testkit::root(0, 0)],

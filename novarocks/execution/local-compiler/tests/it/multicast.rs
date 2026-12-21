@@ -275,9 +275,10 @@ fn consumer_input(cut: &OutboundFragmentCut) -> FragmentPackageInput {
 
 #[test]
 fn multicast_lowers_exact_branch_order_shared_aliases_and_hash_key_sources() {
-    let input = producer_input();
-    let package =
-        Arc::new(FragmentPackage::try_new(input.clone(), ADMISSION, &HarnessControl).unwrap());
+    let mut input = producer_input();
+    // The last declared branch must remain the empty broadcast, regardless of cut order.
+    input.cuts.outbound.rotate_left(1);
+    let package = Arc::new(FragmentPackage::try_new(input, ADMISSION, &HarnessControl).unwrap());
     assert!(package.result().is_none());
     let functions = numeric_catalogue();
     let program = compile(&functions, package, &HarnessControl).unwrap();
@@ -321,6 +322,9 @@ fn multicast_lowers_exact_branch_order_shared_aliases_and_hash_key_sources() {
     assert_eq!(branches.len(), expected.len());
     for (ordinal, (branch, (partitioning, projection))) in branches.iter().zip(expected).enumerate()
     {
+        let multicast = branch.multicast().unwrap();
+        assert_eq!(multicast.edge().get(), [10, 3, 8, 6][ordinal]);
+        assert!(matches!(multicast.input(), StaticMulticastInput::Coupled));
         assert_eq!(branch.dest_node_id(), RECEIVER.get() as i32);
         assert_eq!(branch.partition_type(), partitioning);
         assert_eq!(branch.output_columns(), projection.as_slice());

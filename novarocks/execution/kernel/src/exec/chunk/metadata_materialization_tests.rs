@@ -205,7 +205,8 @@ fn by_schema_origin_old_none_diagnostics_and_semantic_identity_are_unchanged() {
             .unwrap();
     let sourced =
         StaticLayout::try_new_materialized_for_compile(source, slots, &Control::default()).unwrap();
-    assert_eq!(plain.identity().unwrap(), sourced.identity().unwrap());
+    assert_eq!(plain.schema(), sourced.schema());
+    assert_eq!(plain.slots(), sourced.slots());
     assert_eq!(format!("{plain:?}"), format!("{sourced:?}"));
     let plain = ChunkSchema::from_compiled_layout(&plain).unwrap();
     let sourced = ChunkSchema::from_compiled_layout(&sourced).unwrap();

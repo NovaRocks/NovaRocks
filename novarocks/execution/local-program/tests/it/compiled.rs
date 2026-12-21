@@ -68,13 +68,26 @@ fn checked(writer: bool, sink: bool) -> Fixture {
 }
 /// The same graph whose one value channel is nullable when `nullable` holds.
 fn checked_with(writer: bool, sink: bool, nullable: bool) -> Fixture {
+    checked_value(
+        writer,
+        sink,
+        FunctionValueType::new(DataType::Int64, nullable),
+        Arc::new(Int64Array::from(vec![7])),
+    )
+}
+
+fn checked_value(
+    writer: bool,
+    sink: bool,
+    value_type: FunctionValueType,
+    column: arrow_array::ArrayRef,
+) -> Fixture {
     let control = Control::default();
     let schema = Arc::new(Schema::new(vec![Field::new(
         "v",
-        DataType::Int64,
-        nullable,
+        value_type.data_type().clone(),
+        value_type.nullable(),
     )]));
-    let value_type = FunctionValueType::new(DataType::Int64, nullable);
     let layout = StaticLayout::try_new_typed_for_compile(
         schema.clone(),
         Arc::from([SlotId::new(1)]),
@@ -85,7 +98,7 @@ fn checked_with(writer: bool, sink: bool, nullable: bool) -> Fixture {
     )
     .unwrap();
     let values = StaticValues::try_new(
-        RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![7]))]).unwrap(),
+        RecordBatch::try_new(schema, vec![column]).unwrap(),
         layout.clone(),
     )
     .unwrap();
@@ -100,8 +113,13 @@ fn checked_with(writer: bool, sink: bool, nullable: bool) -> Fixture {
     let mut nodes = vec![node(0, ProgramNodeKind::Values { values })];
     let mut units = Vec::new();
     if writer {
-        units.push(crate::fixtures::constant_unit(
-            &[crate::fixtures::integer_typed(7, value_type.clone())],
+        units.push(crate::fixtures::read_unit(
+            &layout,
+            std::slice::from_ref(&value_type),
+            &[(
+                novarocks_expression_types::ValueId::new(1),
+                value_type.clone(),
+            )],
             &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
         ));
         nodes.push(node(
@@ -109,7 +127,6 @@ fn checked_with(writer: bool, sink: bool, nullable: bool) -> Fixture {
             ProgramNodeKind::TableWriter {
                 input: ProgramNodeId::new(0),
                 target: WriteTargetOrdinal::try_new(0).unwrap(),
-                expected_layout: layout.clone(),
                 projection: StaticWriterProjection {
                     storage_types: vec![None],
                     expressions: vec![crate::fixtures::root(0, 0)],
@@ -143,7 +160,6 @@ fn checked_with(writer: bool, sink: bool, nullable: bool) -> Fixture {
         CompileProfile::new(
             NonZeroUsize::new(1).unwrap(),
             None,
-            layout.identity().unwrap(),
             KernelAbiVersion::CURRENT,
         ),
         requirements,
@@ -156,7 +172,7 @@ fn checked_with(writer: bool, sink: bool, nullable: bool) -> Fixture {
             role: ProgramChannelLayoutRole::NodeOutput,
             ordinal: 0,
         },
-        FunctionValueType::new(DataType::Int64, nullable),
+        value_type.clone(),
     )];
     if writer {
         for role in [
@@ -170,7 +186,7 @@ fn checked_with(writer: bool, sink: bool, nullable: bool) -> Fixture {
                     role,
                     ordinal: 0,
                 },
-                FunctionValueType::new(DataType::Int64, nullable),
+                value_type.clone(),
             ));
         }
     }
@@ -236,10 +252,10 @@ fn recipe(field: Field) -> ConnectorWriteRecipe {
         payload,
         ConnectorWriteInputShape::Data {
             fields: vec![{
-                // These fixtures declare Plain signed integers explicitly.
+                // These fixtures declare plain integers and lists of plain integers.
                 assert!(matches!(
                     field.data_type(),
-                    DataType::Int32 | DataType::Int64
+                    DataType::Int32 | DataType::Int64 | DataType::List(_)
                 ));
                 let value_type =
                     FunctionValueType::new(field.data_type().clone(), field.is_nullable());
@@ -425,6 +441,40 @@ fn writer_projection_admits_either_nullability_direction_but_nothing_else() {
                 .is_nullable(),
             nullable_target
         );
+    }
+    // The writer receives the original declaration, including child nullability.
+    let list = |nullable| DataType::List(Arc::new(Field::new("item", DataType::Int64, nullable)));
+    for child_nullable in [true, false] {
+        let column =
+            arrow_array::ListArray::from_iter_primitive::<arrow_array::types::Int64Type, _, _>([
+                Some([Some(9)]),
+            ]);
+        let result = finish(
+            checked_value(
+                true,
+                true,
+                FunctionValueType::new(list(true), true),
+                Arc::new(column),
+            ),
+            operators(true, u32::MAX),
+            &allowed(),
+            facts(Field::new("v", list(child_nullable), false)),
+            &Control::default(),
+        );
+        if child_nullable {
+            result.unwrap();
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                LocalProgramCompileError::Connector(ConnectorLinkError::TypeMismatch(
+                    ProgramChannelSite::Layout {
+                        node: id,
+                        role: ProgramChannelLayoutRole::WriterProjection,
+                        ordinal: 0,
+                    }
+                ))
+            );
+        }
     }
     // Only top-level nullability is relaxed: a name or carrier still differs.
     for foreign in [
@@ -988,7 +1038,6 @@ fn final_owner_rechecks_actual_unit_input_scope_against_its_real_project_input()
             CompileProfile::new(
                 NonZeroUsize::new(1).unwrap(),
                 None,
-                narrow.identity().unwrap(),
                 KernelAbiVersion::CURRENT,
             ),
             BindingRequirements::try_new(vec![BindingRequirement::ResultSink {
@@ -1236,7 +1285,6 @@ fn final_owner_checks_unmapped_runtime_fields_with_a_canonical_value_subset() {
         CompileProfile::new(
             NonZeroUsize::new(1).unwrap(),
             None,
-            output.identity().unwrap(),
             KernelAbiVersion::CURRENT,
         ),
         BindingRequirements::try_new(vec![BindingRequirement::ResultSink { layout: output }])

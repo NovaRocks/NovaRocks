@@ -33,7 +33,7 @@ use std::num::NonZeroUsize;
 pub(super) fn build_set_op(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
-    node_id: i32,
+    owner: FactoryOwner<'_>,
     kind: SetOpKind,
     inputs: &[ProgramNodeId],
     ctx: &mut PipelineBuildContext,
@@ -86,68 +86,70 @@ pub(super) fn build_set_op(
         handoff.clone(),
     ));
 
-    let mut extra_pipelines = Vec::new();
-    build
-        .pipeline
-        .factories
-        .push(Box::new(SetOpInputOperatorFactory::build(
+    let mut extra_pipelines = PipelineSpan::default();
+    owner.push(
+        &mut build.pipeline,
+        Box::new(SetOpInputOperatorFactory::build(
             declaration.clone(),
             error.clone(),
-        )));
+        )),
+    );
     build.pipeline.needs_sink = false;
-    extra_pipelines.append(&mut build.extra_pipelines);
-    extra_pipelines.push(build.pipeline);
+    ctx.append(&mut extra_pipelines, build.extra_pipelines);
+    ctx.push(&mut extra_pipelines, build.pipeline);
 
     let mut offset = 0;
     for (lane, (mut probe, positions)) in branches.into_iter().enumerate() {
-        probe
-            .pipeline
-            .factories
-            .push(Box::new(SetOpInputOperatorFactory::probe(
+        owner.push(
+            &mut probe.pipeline,
+            Box::new(SetOpInputOperatorFactory::probe(
                 declaration.clone(),
                 error.clone(),
                 lane,
                 offset,
                 positions,
-            )));
+            )),
+        );
         offset += positions;
         probe.pipeline.needs_sink = false;
-        extra_pipelines.append(&mut probe.extra_pipelines);
-        extra_pipelines.push(probe.pipeline);
+        ctx.append(&mut extra_pipelines, probe.extra_pipelines);
+        ctx.push(&mut extra_pipelines, probe.pipeline);
     }
 
-    let mut finalize = new_source_pipeline_with_dop(
+    let mut finalize = owner.source(
         ctx,
         Box::new(SetOpFinalizeOperatorFactory::new(
             declaration.clone(),
             error.clone(),
         )),
         dop,
-    );
-    finalize
-        .factories
-        .push(Box::new(NoopSinkOperatorFactory::new()));
+    )?;
+    owner.push(&mut finalize, Box::new(NoopSinkOperatorFactory::new()));
     finalize.needs_sink = false;
-    extra_pipelines.push(finalize);
+    ctx.push(&mut extra_pipelines, finalize);
 
-    let mut tail = new_source_pipeline_with_dop(
+    let mut tail = owner.source(
         ctx,
         Box::new(SetOpTailOperatorFactory::new(declaration, error.clone())),
         dop,
-    );
-    tail.factories
-        .push(Box::new(LocalExchangeSinkOperatorFactory::new(
-            node_id,
+    )?;
+    owner.push(
+        &mut tail,
+        Box::new(LocalExchangeSinkOperatorFactory::new(
+            owner.id,
             handoff.clone(),
-        )));
-    tail.needs_sink = false;
-    extra_pipelines.push(tail);
-
-    let pipeline = new_source_pipeline_with_dop(
-        ctx,
-        Box::new(LocalExchangeSourceOperatorFactory::new(node_id, 1, handoff)),
-        dop,
+        )),
     );
+    tail.needs_sink = false;
+    ctx.push(&mut extra_pipelines, tail);
+
+    let pipeline = owner.source(
+        ctx,
+        Box::new(LocalExchangeSourceOperatorFactory::new(
+            owner.id, 1, handoff,
+        )),
+        dop,
+    )?;
     Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,
