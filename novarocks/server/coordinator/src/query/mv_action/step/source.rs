@@ -1189,24 +1189,6 @@ impl Body {
                     .map_err(connector_error)?;
                 self.session = Some(session);
                 let credentials = self.initial.as_ref().unwrap().credentials();
-                #[cfg(novarocks_dev_controls)]
-                if self.requires_content_verification
-                    && let Some(controls) = &self.input.services.controls
-                {
-                    let target = self
-                        .product_target
-                        .as_ref()
-                        .expect("admitted MV refresh target");
-                    *credentials
-                        .content_target_early_close
-                        .lock()
-                        .expect("original content target grant") = controls
-                        .claim_content_target_enumeration_close(
-                            target.catalog().expect("admitted Iceberg catalog"),
-                            target.namespace(),
-                            target.name(),
-                        );
-                }
                 credentials
                     .bind_write_production_session(self.session.as_ref().unwrap())
                     .map_err(service)?;

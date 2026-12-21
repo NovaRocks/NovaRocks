@@ -2,20 +2,15 @@
 
 use crate::exec::chunk::ChunkSchemaRef;
 use crate::runtime::exchange::{
-    ExchangeColumnBinding, ExchangeKey, ExchangeReceiverCloseObserver, ExchangeReceiverPin,
+    ExchangeColumnBinding, ExchangeReceiverCloseObserver, ExchangeReceiverPin,
 };
 use crate::runtime::execution_runtime::ExecutionRuntime;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 
-use novarocks_cluster_types::UniqueId;
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct ExchangeReceiverKey {
-    pub task_key: UniqueId,
-    pub node_id: i32,
-}
+pub use crate::runtime::exchange::ExchangeKey as ExchangeReceiverKey;
 
 #[derive(Clone)]
 pub struct ExchangeReceiverRegistration {
@@ -105,7 +100,7 @@ pub trait ExchangeReceiverPort: Send + Sync + 'static {
     /// Retire a failed route without publishing a normal close disposition.
     fn cancel_failed(&self, key: ExchangeReceiverKey);
     fn remove(&self, key: ExchangeReceiverKey);
-    fn cancel_task(&self, task_key: UniqueId);
+    fn cancel_task(&self, task: novarocks_execution_types::TaskIdentity);
     fn receiver_pin(
         &self,
         key: ExchangeReceiverKey,
@@ -158,14 +153,6 @@ impl ExecutionRuntimeExchangeReceiverPort {
         self.test_observer = Some(observer);
         self
     }
-
-    fn key(key: ExchangeReceiverKey) -> ExchangeKey {
-        ExchangeKey {
-            task_key_hi: key.task_key.high(),
-            task_key_lo: key.task_key.low(),
-            node_id: key.node_id,
-        }
-    }
 }
 
 impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
@@ -178,7 +165,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
         observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Result<(), crate::runtime::exchange::ExchangeFailure> {
         self.runtime.exchange_registry().bind_unit_receiver(
-            Self::key(key),
+            key,
             streams,
             control,
             grantable_unit_bytes,
@@ -198,7 +185,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
         self.runtime
             .exchange_registry()
             .bind_unit_receiver_with_memory(
-                Self::key(key),
+                key,
                 streams,
                 control,
                 grantable_unit_bytes,
@@ -216,7 +203,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
         use novarocks_failure_types::FailureProjection;
         self.runtime
             .exchange_registry()
-            .register_unit_demand(Self::key(key), entry)
+            .register_unit_demand(key, entry)
             .map_err(|error| error.failure_fact())
     }
 
@@ -229,7 +216,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
         use novarocks_failure_types::FailureProjection;
         self.runtime
             .exchange_registry()
-            .receive_unit(Self::key(key), frame)
+            .receive_unit(key, frame)
             .map_err(|error| error.failure_fact())
     }
 
@@ -269,7 +256,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
         &self,
         registration: ExchangeReceiverRegistration,
     ) -> Result<ExchangeReceiverCloseObserver, crate::runtime::exchange::ExchangeFailure> {
-        let key = Self::key(registration.key);
+        let key = registration.key;
         let original = self
             .runtime
             .exchange_registry()
@@ -297,33 +284,23 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
         &self,
         key: ExchangeReceiverKey,
     ) -> Result<ExchangeReceiverCloseObserver, crate::runtime::exchange::ExchangeFailure> {
-        self.runtime
-            .exchange_registry()
-            .close_observer(Self::key(key))
+        self.runtime.exchange_registry().close_observer(key)
     }
 
     fn cancel(&self, key: ExchangeReceiverKey) {
-        self.runtime
-            .exchange_registry()
-            .cancel_exchange_key(Self::key(key));
+        self.runtime.exchange_registry().cancel_exchange_key(key);
     }
 
     fn cancel_failed(&self, key: ExchangeReceiverKey) {
-        self.runtime
-            .exchange_registry()
-            .fail_exchange_key(Self::key(key));
+        self.runtime.exchange_registry().fail_exchange_key(key);
     }
 
     fn remove(&self, key: ExchangeReceiverKey) {
-        self.runtime
-            .exchange_registry()
-            .remove_exchange_key(Self::key(key));
+        self.runtime.exchange_registry().remove_exchange_key(key);
     }
 
-    fn cancel_task(&self, task_key: UniqueId) {
-        self.runtime
-            .exchange_registry()
-            .cancel_task(task_key.high(), task_key.low());
+    fn cancel_task(&self, task: novarocks_execution_types::TaskIdentity) {
+        self.runtime.exchange_registry().cancel_task(task);
     }
 
     fn receiver_pin(
@@ -333,7 +310,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
     ) -> Result<ExchangeReceiverPin, crate::runtime::exchange::ExchangeFailure> {
         self.runtime
             .exchange_registry()
-            .get_receiver_pin(Self::key(key), expected_senders)
+            .get_receiver_pin(key, expected_senders)
     }
 
     fn stream_close_facts(
@@ -346,7 +323,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
     > {
         self.runtime
             .exchange_registry()
-            .stream_close_facts(Self::key(key), expected)
+            .stream_close_facts(key, expected)
     }
 
     fn snapshot(
@@ -355,7 +332,7 @@ impl ExchangeReceiverPort for ExecutionRuntimeExchangeReceiverPort {
     ) -> Option<crate::runtime::exchange::ExchangeReceiverSnapshot> {
         self.runtime
             .exchange_registry()
-            .snapshot_receiver_state(Self::key(key))
+            .snapshot_receiver_state(key)
     }
 }
 
@@ -424,7 +401,7 @@ impl ExchangeReceiverPort for UnavailableExchangeReceiverPort {
 
     fn remove(&self, _key: ExchangeReceiverKey) {}
 
-    fn cancel_task(&self, _task_key: UniqueId) {}
+    fn cancel_task(&self, _task: novarocks_execution_types::TaskIdentity) {}
 
     fn receiver_pin(
         &self,
@@ -475,7 +452,7 @@ mod tests {
             task.view(TaskFailurePhase::Execution),
         )));
         let key = ExchangeReceiverKey {
-            task_key: UniqueId::new(50, 60),
+            task: task.identity(),
             node_id: 70,
         };
         let tracker = LayoutProbe::new("exact EOS fixture");
@@ -508,11 +485,9 @@ mod tests {
                         TaskId::new(ordinal + 100).unwrap(),
                         task.identity().worker_process_id(),
                     ),
-                    UniqueId::new(i64::from(ordinal) + 1, i64::from(ordinal) + 1),
                     ordinal,
                 ),
                 task.identity(),
-                key.task_key,
                 FragmentNodeId::new(key.node_id),
             )
             .unwrap()

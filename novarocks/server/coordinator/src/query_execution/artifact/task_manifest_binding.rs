@@ -38,7 +38,7 @@ use novarocks_query::coordination::{
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
 
-use super::{PreparedDistributedTemplate, RequestBoundTemplate, derive_task_key};
+use super::{PreparedDistributedTemplate, RequestBoundTemplate};
 
 /// Exact process-local facts frozen with one backend in the dormant attempt.
 /// Header creation uses these facts without consulting live membership.
@@ -599,18 +599,6 @@ impl TaskManifestBinding {
         )
     }
 
-    /// The production collision recorder rejects the same two original keys.
-    #[cfg(test)]
-    pub(crate) fn protocol_collision_for_test(
-        first: UniqueId,
-        second: UniqueId,
-    ) -> Result<(), DistributedQueryError> {
-        let mut seen = BTreeSet::new();
-        derive_and_record_task_key(&mut seen, || Ok(first))?;
-        derive_and_record_task_key(&mut seen, || Ok(second))?;
-        Ok(())
-    }
-
     #[cfg(test)]
     pub(crate) fn original_writer_occurrences_for_test() -> Vec<BoundWriterCohort> {
         tests::original_writer_occurrences()
@@ -665,7 +653,6 @@ impl TaskManifestBinding {
         let mut fragment_scan_assignments =
             BTreeMap::<PlanScanIdentity, BTreeMap<usize, ProjectedScanAssignment>>::new();
         let mut bound_tasks = Vec::new();
-        let mut task_keys = BTreeSet::new();
 
         let scheduling = bound_template.template.plan_facts().scheduling();
         for fragment in schedule.fragments {
@@ -745,13 +732,7 @@ impl TaskManifestBinding {
                     .or_default()
                     .push(task.identity);
                 task_fragment.insert(task.identity, fragment.fragment_id);
-                let task_key = derive_and_record_task_key(&mut task_keys, || {
-                    derive_task_key(
-                        expected_execution,
-                        fragment.fragment_id,
-                        task.instance_index,
-                    )
-                })?;
+                let task_key = task.identity.task_key();
                 let mut task_scans = BTreeSet::new();
                 let mut bound_scan_work = Vec::new();
                 for scan_work in &task.scan_work {
@@ -1416,19 +1397,6 @@ fn validate_task_identity(
         })
 }
 
-fn derive_and_record_task_key(
-    seen: &mut BTreeSet<UniqueId>,
-    derive: impl FnOnce() -> Result<UniqueId, DistributedQueryError>,
-) -> Result<UniqueId, DistributedQueryError> {
-    let task_key = derive()?;
-    if !seen.insert(task_key) {
-        return Err(contract_error(format!(
-            "attempt manifest fragment-instance identity collision at {task_key}"
-        )));
-    }
-    Ok(task_key)
-}
-
 fn validate_scan_assignments(
     prepared: &PreparedManifestFacts,
     tasks_by_fragment: &BTreeMap<FragmentId, Vec<ProjectedTask>>,
@@ -1965,9 +1933,9 @@ mod tests {
     use super::{
         BoundManifestFrozenUnits, BoundManifestPartitionKind, FrozenAttemptTopology,
         PreparedManifestFacts, PreparedScanSource, ProjectedEdge, ProjectedScanAssignment,
-        ProjectedTask, derive_and_record_task_key, validate_backend_snapshot, validate_edges,
-        validate_frozen_unit_cover, validate_root_backend_process, validate_scan_assignments,
-        validate_schedule_execution, validate_task_identity,
+        ProjectedTask, validate_backend_snapshot, validate_edges, validate_frozen_unit_cover,
+        validate_root_backend_process, validate_scan_assignments, validate_schedule_execution,
+        validate_task_identity,
     };
     use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
 
@@ -2940,16 +2908,6 @@ mod tests {
         let error = validate_edges(&prepared, edges, &tasks, &identities)
             .expect_err("edge ids must be unique across the manifest");
         assert!(error.message().contains("repeats exchange edge id"));
-    }
-
-    #[test]
-    fn fragment_instance_collision_fails_closed() {
-        let collision = UniqueId::new(7, 9);
-        let mut seen = Default::default();
-        derive_and_record_task_key(&mut seen, || Ok(collision)).expect("first identity is unique");
-        let error = derive_and_record_task_key(&mut seen, || Ok(collision))
-            .expect_err("a repeated derived identity must fail closed");
-        assert!(error.message().contains("identity collision"));
     }
 
     pub(super) fn original_writer_occurrences() -> Vec<super::BoundWriterCohort> {

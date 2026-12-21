@@ -56,12 +56,7 @@ fn only_selected_single_task_actions_require_the_native_oracle() {
             kind == Fault::TaskUpdateTerminalAckDrop
         );
     }
-    for kind in [
-        Fault::MvContentTargetEnumerationClose,
-        Fault::TaskExecutionFailure,
-    ] {
-        assert!(!required(&step(kind)).contains(&ORACLE));
-    }
+    assert!(!required(&step(Fault::TaskExecutionFailure)).contains(&ORACLE));
     let mut mixed = step(Fault::TaskUpdateTerminalAckDrop);
     mixed.meta.task_update_replay_barrier = None;
     assert_eq!(

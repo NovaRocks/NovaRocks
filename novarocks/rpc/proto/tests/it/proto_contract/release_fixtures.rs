@@ -112,7 +112,6 @@ fn release_destination() -> novarocks::TaskExchangeDestination {
             task_id: 1,
             worker_process_id: Some(release_worker_process_id()),
         }),
-        task_key: Some(id(3, 4)),
         endpoint: Some(novarocks::QueryControlEndpoint {
             host: "10.0.0.8".to_string(),
             port: 8060,
@@ -334,7 +333,6 @@ fn release_create_task_carrier_fixtures_decode() {
     let endpoint = destination.endpoint.as_ref().expect("destination endpoint");
     assert_eq!(endpoint.host, "10.0.0.8");
     assert_eq!(endpoint.port, 8060);
-    assert_eq!(destination.task_key, Some(id(3, 4)));
     assert_eq!(destination.task.as_ref().unwrap().stage_id, 2);
     assert!(
         scan_ranges

@@ -596,17 +596,6 @@ impl RuntimeState {
         self.execution_runtime.as_deref()
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_test_exchange_source(
-        mut self,
-        task_key: UniqueId,
-        instance_ordinal: i32,
-    ) -> Self {
-        self.task_key = Some(task_key);
-        self.instance_ordinal = Some(instance_ordinal);
-        self
-    }
-
     pub fn error(&self) -> Option<ExecutionFailure> {
         self.error_state.error()
     }

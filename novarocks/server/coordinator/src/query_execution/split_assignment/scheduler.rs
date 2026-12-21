@@ -22,14 +22,12 @@
 //! flight per task. Every admitted task — including one that receives no work
 //! at all — is told no-more-splits so it can finish.
 
-use crate::query_execution::attempt_initialization::{AuthorizedEmptyScope, ScopeCoverKey};
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::sync::Arc;
-#[cfg(test)]
-use std::sync::Condvar;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::query_execution::artifact::FragmentId;
@@ -41,10 +39,7 @@ use novarocks_rpc_codec::connector_read::{
 };
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
-use novarocks_connector_api::connector::{
-    ConnectorReadWireEncoder,
-    read_stack::{SplitEnumeration, SplitPruningLedger},
-};
+use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 
 use super::super::connector_domain::{PlanNodeAssignmentState, Split, SplitAssignmentError};
 use super::transport::{
@@ -153,9 +148,6 @@ pub(crate) enum SplitAssignmentSchedulerError {
     /// The scheduler was closed; a caller must not keep assigning.
     Closed,
     DeliveryInProgress,
-    ScopeCoverageMismatch {
-        scan: ScanNodeKey,
-    },
     DeferredOpen {
         scan: ScanNodeKey,
         cause: crate::query_execution::contract::DistributedQueryError,
@@ -208,10 +200,6 @@ pub(crate) enum SplitAssignmentSchedulerError {
 impl fmt::Display for SplitAssignmentSchedulerError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ScopeCoverageMismatch { scan } => write!(
-                formatter,
-                "empty scope proof does not match the required gate for {scan}"
-            ),
             Self::DeferredOpen { scan, cause } => {
                 write!(formatter, "opening split source at {scan}: {cause}")
             }
@@ -325,154 +313,6 @@ impl SplitSourceState {
 
     pub(crate) const fn is_finished(&self) -> bool {
         self.finished
-    }
-}
-
-/// The serial split scheduler is the only author. A connector's terminal batch
-/// alone says nothing about the receiving tasks.
-#[derive(Debug)]
-pub(crate) struct EnumerationReceipt {
-    execution: QueryExecutionId,
-    scan: ScanNodeKey,
-    pruning: Box<SplitPruningLedger>,
-}
-
-impl EnumerationReceipt {
-    pub(crate) fn scan(&self) -> ScanNodeKey {
-        self.scan
-    }
-
-    pub(crate) fn pruning(&self) -> &SplitPruningLedger {
-        &self.pruning
-    }
-}
-
-#[derive(Clone, Debug)]
-pub(crate) enum CompletedSplitCoverage {
-    Connector(Arc<EnumerationReceipt>),
-    EmptyScope(AuthorizedEmptyScope),
-}
-
-#[cfg(test)]
-impl CompletedSplitCoverage {
-    pub(crate) fn connector_pruning(&self) -> Option<&SplitPruningLedger> {
-        match self {
-            Self::Connector(receipt) => Some(receipt.pruning()),
-            Self::EmptyScope(_) => None,
-        }
-    }
-
-    pub(crate) fn authorized_empty_scope(&self) -> Option<&AuthorizedEmptyScope> {
-        match self {
-            Self::EmptyScope(proof) => Some(proof),
-            Self::Connector(_) => None,
-        }
-    }
-}
-
-pub(crate) struct SplitEnumerationReceipts {
-    execution: QueryExecutionId,
-    scans: Mutex<BTreeMap<ScanNodeKey, Option<CompletedSplitCoverage>>>,
-    required_scopes: BTreeMap<ScanNodeKey, ScopeCoverKey>,
-}
-
-impl SplitEnumerationReceipts {
-    pub(crate) fn new(
-        execution: QueryExecutionId,
-        scans: impl Iterator<Item = ScanNodeKey>,
-    ) -> Self {
-        Self {
-            execution,
-            scans: Mutex::new(scans.map(|scan| (scan, None)).collect()),
-            required_scopes: BTreeMap::new(),
-        }
-    }
-
-    pub(crate) fn with_required_scopes(
-        mut self,
-        covers: impl IntoIterator<Item = ScopeCoverKey>,
-    ) -> Result<Self, &'static str> {
-        let roster = self.scans.get_mut().expect("original coverage roster");
-        for cover in covers {
-            let scan = cover.scan();
-            if cover.execution() != self.execution || !roster.contains_key(&scan) {
-                return Err("required scope cover is not part of the original scan roster");
-            }
-            if self.required_scopes.insert(scan, cover).is_some() {
-                return Err("required scope cover repeats an original scan");
-            }
-        }
-        Ok(self)
-    }
-
-    fn record_connector(&self, receipt: EnumerationReceipt) {
-        assert_eq!(
-            self.execution, receipt.execution,
-            "receipt belongs to the original attempt"
-        );
-        for (basis, files) in receipt.pruning().entries() {
-            tracing::info!(
-                marker = novarocks_observation_markers::MV_SCAN_PRUNING_COVERAGE,
-                execution_id = ?receipt.execution,
-                scan = %receipt.scan(),
-                basis = ?basis,
-                files = files.file_count,
-                identity_digest = ?files.identity_digest,
-                "MV scan accounted for pruned files at natural end"
-            );
-        }
-        let scan = receipt.scan();
-        self.record(scan, CompletedSplitCoverage::Connector(Arc::new(receipt)));
-    }
-
-    fn record_empty_scope(
-        &self,
-        proof: AuthorizedEmptyScope,
-    ) -> Result<(), SplitAssignmentSchedulerError> {
-        let scan = proof.cover().scan();
-        if self.required_scopes.get(&scan) != Some(proof.cover()) {
-            return Err(SplitAssignmentSchedulerError::ScopeCoverageMismatch { scan });
-        }
-        self.record(scan, CompletedSplitCoverage::EmptyScope(proof));
-        Ok(())
-    }
-
-    fn record(&self, scan: ScanNodeKey, receipt: CompletedSplitCoverage) {
-        let mut scans = self
-            .scans
-            .lock()
-            .expect("original split enumeration coverage");
-        let slot = scans.get_mut(&scan).expect("receipt scan was frozen");
-        assert!(slot.is_none(), "one enumeration receipt per scan");
-        *slot = Some(receipt);
-    }
-
-    /// Capture only complete file inventory or the required gate's independent empty proof.
-    pub(crate) fn complete(
-        &self,
-        execution: QueryExecutionId,
-    ) -> Option<Vec<CompletedSplitCoverage>> {
-        if self.execution != execution {
-            return None;
-        }
-        self.scans
-            .lock()
-            .expect("original split enumeration coverage")
-            .iter()
-            .map(|(scan, receipt)| {
-                receipt
-                    .as_ref()
-                    .filter(|receipt| match receipt {
-                        CompletedSplitCoverage::Connector(receipt) => {
-                            receipt.pruning().complete_file_inventory()
-                        }
-                        CompletedSplitCoverage::EmptyScope(proof) => {
-                            self.required_scopes.get(scan) == Some(proof.cover())
-                        }
-                    })
-                    .cloned()
-            })
-            .collect()
     }
 }
 
@@ -593,16 +433,9 @@ impl PendingTaskUpdate {
     }
 }
 
-enum PendingCoverage {
-    Connector(Box<SplitPruningLedger>),
-    EmptyScope(AuthorizedEmptyScope),
-}
-
 struct PendingBatchDelivery {
     scan: ScanNodeKey,
     no_more_splits: bool,
-    coverage: Option<PendingCoverage>,
-    all_recipients_accepted: bool,
     recipients: VecDeque<(AssignmentTarget, Vec<Split>)>,
     current: Option<PendingTaskUpdate>,
 }
@@ -624,8 +457,6 @@ pub(crate) struct SplitAssignmentScheduler {
     retry_policy: TaskUpdateRetryPolicy,
     stop: SplitAssignmentStop,
     deliveries: VecDeque<PendingBatchDelivery>,
-    receipts: Option<Arc<SplitEnumerationReceipts>>,
-    required_scopes: BTreeMap<ScanNodeKey, ScopeCoverKey>,
 }
 
 impl SplitAssignmentScheduler {
@@ -668,18 +499,7 @@ impl SplitAssignmentScheduler {
             retry_policy,
             stop,
             deliveries: VecDeque::new(),
-            receipts: None,
-            required_scopes: BTreeMap::new(),
         }
-    }
-
-    pub(crate) fn install_enumeration_receipts(&mut self, receipts: Arc<SplitEnumerationReceipts>) {
-        assert_eq!(
-            self.execution_id, receipts.execution,
-            "receipt collector belongs to the original attempt"
-        );
-        assert!(self.receipts.is_none(), "one receipt collector per attempt");
-        self.receipts = Some(receipts);
     }
 
     pub(crate) fn delivery_in_progress(&self) -> bool {
@@ -792,31 +612,17 @@ impl SplitAssignmentScheduler {
 
     pub(crate) fn install_deferred_encoder(
         &mut self,
-        cover: ScopeCoverKey,
+        scan: ScanNodeKey,
         encoder: Arc<dyn ConnectorReadWireEncoder>,
     ) {
-        let scan = cover.scan();
-        assert_eq!(cover.execution(), self.execution_id);
         assert!(self.tasks.get(&scan).is_some_and(|tasks| !tasks.is_empty()));
-        assert!(!self.encoders.contains_key(&scan) && !self.required_scopes.contains_key(&scan));
-        self.encoders.insert(scan, encoder);
-        self.required_scopes.insert(scan, cover);
+        assert!(self.encoders.insert(scan, encoder).is_none());
     }
 
-    /// Scope EOF completes task delivery without connector file-enumeration evidence.
-    pub(crate) fn start_proven_empty_scope_delivery(
+    pub(crate) fn start_empty_scope_delivery(
         &mut self,
-        proof: AuthorizedEmptyScope,
+        scan: ScanNodeKey,
     ) -> Result<(), SplitAssignmentSchedulerError> {
-        let scan = proof.cover().scan();
-        if self.required_scopes.get(&scan) != Some(proof.cover())
-            || self
-                .receipts
-                .as_ref()
-                .is_some_and(|receipts| receipts.required_scopes.get(&scan) != Some(proof.cover()))
-        {
-            return Err(SplitAssignmentSchedulerError::ScopeCoverageMismatch { scan });
-        }
         if self.is_terminal_for(scan) {
             return Err(SplitAssignmentSchedulerError::Assignment(
                 SplitAssignmentError::AlreadyTerminal {
@@ -827,12 +633,17 @@ impl SplitAssignmentScheduler {
         if self.tasks.get(&scan).is_none_or(Vec::is_empty) {
             return Err(SplitAssignmentSchedulerError::NoAdmittedTask { scan });
         }
-        self.start_delivery_with_terminal(
-            scan,
-            BTreeMap::new(),
-            true,
-            Some(PendingCoverage::EmptyScope(proof)),
-        )
+        self.start_delivery(scan, BTreeMap::new(), true)?;
+        let query = self.execution_id.query_id();
+        let attempt = self.execution_id.attempt_id();
+        tracing::info!(
+            marker = novarocks_observation_markers::MV_AGGREGATE_SCOPE_SCAN_SKIPPED,
+            execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), attempt.get()),
+            fragment_id = scan.fragment_id,
+            plan_node_id = scan.plan_node_id,
+            "the authorized empty scope skipped opening the scan"
+        );
+        Ok(())
     }
 
     /// Starts one scan's delivery without waiting for an acknowledgement.
@@ -840,22 +651,7 @@ impl SplitAssignmentScheduler {
         &mut self,
         scan: ScanNodeKey,
         placement: BTreeMap<AssignmentTarget, Vec<Split>>,
-        enumeration: SplitEnumeration,
-    ) -> Result<(), SplitAssignmentSchedulerError> {
-        let no_more_splits = !matches!(enumeration, SplitEnumeration::More);
-        let natural_end = match enumeration {
-            SplitEnumeration::NaturalEnd(pruning) => Some(PendingCoverage::Connector(pruning)),
-            SplitEnumeration::Closed | SplitEnumeration::More => None,
-        };
-        self.start_delivery_with_terminal(scan, placement, no_more_splits, natural_end)
-    }
-
-    fn start_delivery_with_terminal(
-        &mut self,
-        scan: ScanNodeKey,
-        placement: BTreeMap<AssignmentTarget, Vec<Split>>,
         no_more_splits: bool,
-        coverage: Option<PendingCoverage>,
     ) -> Result<(), SplitAssignmentSchedulerError> {
         if self.closed {
             return Err(SplitAssignmentSchedulerError::Closed);
@@ -876,8 +672,6 @@ impl SplitAssignmentScheduler {
         self.deliveries.push_back(PendingBatchDelivery {
             scan,
             no_more_splits,
-            coverage,
-            all_recipients_accepted: true,
             recipients: recipients.into_iter().collect(),
             current: None,
         });
@@ -961,7 +755,6 @@ impl SplitAssignmentScheduler {
                     state.in_flight = false;
                     state.finished = true;
                     state.windows.clear();
-                    delivery.all_recipients_accepted = false;
                 }
                 Err(error) if error.kind() == TaskUpdateTransportErrorKind::RetryableNetwork => {
                     let now = Instant::now();
@@ -1007,7 +800,6 @@ impl SplitAssignmentScheduler {
                 .get_mut(&target)
                 .expect("original target");
             if state.finished {
-                delivery.all_recipients_accepted = false;
                 continue;
             }
             let Some(progress) = self.transport.progress(&target, node) else {
@@ -1017,7 +809,6 @@ impl SplitAssignmentScheduler {
             if progress.terminal {
                 state.finished = true;
                 state.windows.clear();
-                delivery.all_recipients_accepted = false;
                 continue;
             }
             let plan_node_id = PlanNodeId::new(node).map_err(|error| {
@@ -1037,7 +828,6 @@ impl SplitAssignmentScheduler {
                 })?;
             if queue.closed {
                 state.windows.remove(&node);
-                delivery.all_recipients_accepted = false;
                 continue;
             }
             if state.in_flight {
@@ -1189,35 +979,6 @@ impl SplitAssignmentScheduler {
                 .find(|source| source.scan == delivery.scan)
         {
             source.finished = true;
-            if delivery.all_recipients_accepted
-                && let Some(coverage) = delivery.coverage
-            {
-                match coverage {
-                    PendingCoverage::Connector(pruning) => {
-                        if let Some(receipts) = &self.receipts {
-                            receipts.record_connector(EnumerationReceipt {
-                                execution: self.execution_id,
-                                scan: delivery.scan,
-                                pruning,
-                            });
-                        }
-                    }
-                    PendingCoverage::EmptyScope(proof) => {
-                        if let Some(receipts) = &self.receipts {
-                            receipts.record_empty_scope(proof)?;
-                        }
-                        let query = self.execution_id.query_id();
-                        let attempt = self.execution_id.attempt_id();
-                        tracing::info!(
-                            marker = novarocks_observation_markers::MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED,
-                            execution_id = %format_args!("{}:{}:{}", query.high(), query.low(), attempt.get()),
-                            fragment_id = delivery.scan.fragment_id,
-                            plan_node_id = delivery.scan.plan_node_id,
-                            "every original task acknowledged the authorized empty scan"
-                        );
-                    }
-                }
-            }
         }
         Ok(true)
     }

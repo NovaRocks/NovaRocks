@@ -82,28 +82,23 @@ fn bind_sink_edges(
                 "static sink targets absent fragment {fragment_id}"
             ))
         })?;
-        let matching = outbound
-            .iter()
-            .filter(|edge| {
-                edge.destination_node_id().get() == node_id
-                    && edge.consumer_stage() == *target_stage
-            })
-            .collect::<Vec<_>>();
-        let [edge] = matching.as_slice() else {
-            return Err(TaskExecutionError::Schedule(format!(
-                "static sink target fragment {fragment_id} node {node_id} does not identify exactly one task edge"
-            )));
-        };
         let physical_id = target.edge().get();
         let expected = ExchangeEdgeId::from_physical_ordinal(physical_id).ok_or_else(|| {
             TaskExecutionError::Schedule(format!(
                 "physical edge {physical_id} does not fit the exchange edge space"
             ))
         })?;
-        if edge.edge_id() != expected {
+        let edge = outbound
+            .iter()
+            .find(|edge| edge.edge_id() == expected)
+            .ok_or_else(|| {
+                TaskExecutionError::Schedule(format!(
+                    "static sink physical edge {physical_id} expects missing task edge {expected}"
+                ))
+            })?;
+        if edge.destination_node_id().get() != node_id || edge.consumer_stage() != *target_stage {
             return Err(TaskExecutionError::Schedule(format!(
-                "static sink physical edge {physical_id} expects task edge {expected}, found {}",
-                edge.edge_id()
+                "static sink edge {expected} does not target fragment {fragment_id} node {node_id}"
             )));
         }
         if target.delivery() != edge.delivery() {
@@ -640,7 +635,6 @@ pub(crate) fn build_task_graph_from_manifest(
     let mut tasks_by_identity = BTreeMap::<TaskIdentity, TaskId>::new();
     let mut stage_fragments = BTreeMap::<StageId, FragmentId>::new();
     let mut stage_order = Vec::new();
-    let mut kernel_keys = BTreeMap::<UniqueId, TaskId>::new();
     for task in manifest.tasks() {
         let identity = task.identity();
         if identity.query_execution_id() != manifest.execution()
@@ -661,15 +655,6 @@ pub(crate) fn build_task_graph_from_manifest(
             }
             None => stage_order.push(identity.stage_id()),
             Some(_) => {}
-        }
-        if kernel_keys
-            .insert(task.task_key(), identity.task_id())
-            .is_some()
-        {
-            return Err(TaskExecutionError::Schedule(format!(
-                "attempt manifest repeats fragment instance {}",
-                task.task_key()
-            )));
         }
         let split_plan_nodes = task
             .scan_work()
@@ -727,7 +712,7 @@ pub(crate) fn build_task_graph_from_manifest(
         let node_id = FragmentNodeId::new(edge.target_exchange_node_id());
         let mut producers = Vec::with_capacity(edge.producers().len());
         for producer in edge.producers() {
-            let producer_task = *tasks_by_identity.get(&producer.task()).ok_or_else(|| {
+            tasks_by_identity.get(&producer.task()).ok_or_else(|| {
                 TaskExecutionError::Schedule(format!(
                     "manifest edge {} names missing producer {}",
                     edge.edge_id(),
@@ -736,13 +721,12 @@ pub(crate) fn build_task_graph_from_manifest(
             })?;
             producers.push(EdgeProducer::new(
                 producer.task(),
-                tasks[&producer_task].task_key,
                 producer.sender_ordinal(),
             ));
         }
         let mut destinations = Vec::with_capacity(edge.destinations().len());
         for destination in edge.destinations() {
-            let task_id = *tasks_by_identity.get(destination).ok_or_else(|| {
+            tasks_by_identity.get(destination).ok_or_else(|| {
                 TaskExecutionError::Schedule(format!(
                     "manifest edge {} names missing destination {destination}",
                     edge.edge_id()
@@ -755,11 +739,7 @@ pub(crate) fn build_task_graph_from_manifest(
                         "manifest destination {destination} has no frozen endpoint"
                     ))
                 })?;
-            destinations.push(EdgeDestination::new(
-                *destination,
-                tasks[&task_id].task_key,
-                endpoint.clone(),
-            ));
+            destinations.push(EdgeDestination::new(*destination, endpoint.clone()));
         }
         shared_edges.push(SharedEdge::new(
             edge.edge_id(),

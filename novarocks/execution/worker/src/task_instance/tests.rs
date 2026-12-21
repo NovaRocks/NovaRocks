@@ -48,13 +48,7 @@ fn descriptor() -> TaskDescriptor {
         ExchangeInbound::try_new(
             FragmentNodeId::new(node),
             (0..sources)
-                .map(|ordinal| {
-                    ExchangeSource::new(
-                        task(1, ordinal + 1),
-                        UniqueId::new(i64::from(node), i64::from(ordinal)),
-                        ordinal,
-                    )
-                })
+                .map(|ordinal| ExchangeSource::new(task(1, ordinal + 1), ordinal))
                 .collect(),
             novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
         )
@@ -66,7 +60,6 @@ fn descriptor() -> TaskDescriptor {
         DataStreamPartitionType::Unpartitioned,
         vec![ExchangeDestination::new(
             task(3, 1),
-            UniqueId::new(30, 1),
             RuntimeEndpoint::new("be.local", 8060).expect("endpoint"),
             FragmentNodeId::new(30),
         )],

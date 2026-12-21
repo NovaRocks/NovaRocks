@@ -298,7 +298,7 @@ fn run_installed(
 ) {
     let source = Source::new();
     let frozen = source.frozen(large);
-    let (package, receiver) = scan_package_for(frozen.clone());
+    let (package, receiver, ordinal) = scan_package_for(frozen.clone());
     let connector = source.adapter.binding().connector_name().clone();
     let connectors = PureConnectorProgramCatalog::<ConnectorCodecError>::try_new(
         &[PureConnectorManifestEntry::new(
@@ -341,7 +341,7 @@ fn run_installed(
         )),
     );
     let task = identity(4104, 1, 1);
-    let descriptor = producer_descriptor(task, receiver, &[SCAN_NODE]);
+    let descriptor = producer_descriptor(task, receiver, ordinal, &[SCAN_NODE]);
     let input = scan_input(
         &descriptor,
         package_carrier(&package),

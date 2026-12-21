@@ -34,7 +34,7 @@ use crate::exec::{
     },
 };
 use crate::runtime::{
-    exchange::{ExchangeColumnBinding, ExchangeKey, online_unit},
+    exchange::{ExchangeColumnBinding, online_unit},
     execution_runtime::{component_worker_runtime, test_execution_function_set},
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
@@ -146,13 +146,13 @@ impl ExchangeCte {
         observe: impl FnMut(i32, u64) + Send + 'static,
     ) -> Self {
         let receiver = ExchangeReceiverKey {
-            task_key: UniqueId::new(87_100, 1),
+            task: fixture.task(UniqueId::new(87_100, 1)),
             node_id: 7,
         };
         let sender = UniqueId::new(87_100, 2);
-        let stream = fixture.stream(sender, receiver.task_key, receiver.node_id, 0);
-        let receiver_state = fixture.state(receiver.task_key);
-        let factory = fixture.creation(receiver.task_key);
+        let stream = fixture.stream(sender, UniqueId::new(87_100, 1), receiver.node_id, 0);
+        let receiver_state = fixture.state(UniqueId::new(87_100, 1));
+        let factory = fixture.creation(UniqueId::new(87_100, 1));
         let chunk = single_row(ROWS[0]);
         let schema = chunk.chunk_schema_ref();
         fixture
@@ -166,7 +166,7 @@ impl ExchangeCte {
                 creation_factory: factory.clone(),
             })
             .unwrap();
-        let task = fixture.task(receiver.task_key);
+        let task = fixture.task(UniqueId::new(87_100, 1));
         let execution = task.query_execution_id();
         let query = execution.query_id();
         let query = manager
@@ -200,7 +200,7 @@ impl ExchangeCte {
                 None,
                 None,
                 None,
-                Some(receiver.task_key),
+                Some(UniqueId::new(87_100, 1)),
                 Some(1),
                 Some(fixture.runtime.clone()),
                 receiver_state.error_state(),
@@ -219,11 +219,7 @@ impl ExchangeCte {
         )
         .unwrap();
         let binding = ExchangeBinding {
-            key: ExchangeKey {
-                task_key_hi: receiver.task_key.high(),
-                task_key_lo: receiver.task_key.low(),
-                node_id: receiver.node_id,
-            },
+            key: receiver,
             expected_senders: 1,
             receiver_port: fixture.port.clone(),
         };
@@ -251,7 +247,10 @@ impl ExchangeCte {
             None,
             Vec::new(),
             state.clone(),
-            Some((receiver.task_key.high(), receiver.task_key.low())),
+            Some((
+                UniqueId::new(87_100, 1).high(),
+                UniqueId::new(87_100, 1).low(),
+            )),
         );
 
         let recipe = online_unit::prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
@@ -291,8 +290,6 @@ impl ExchangeCte {
                     ExchangeUnitReceiverFrame {
                         stream,
                         sender_count: 1,
-                        sender_id: 0,
-                        backend_number: 0,
                         units: vec![ExchangeUnitPayload {
                             range,
                             payload: bytes::Bytes::from(payload),

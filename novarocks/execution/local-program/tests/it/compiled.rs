@@ -679,6 +679,7 @@ fn stream_fixture(units: Vec<Arc<novarocks_expression::CompiledExprSet>>, split:
     let source = checked(false, true);
     let layout = source.graph.nodes()[0].output_layout().clone();
     let branch = StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         7,
         DataStreamPartitionType::HashPartitioned,
         vec![crate::fixtures::root(0, 0)],

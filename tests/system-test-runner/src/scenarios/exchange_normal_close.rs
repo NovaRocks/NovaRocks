@@ -35,7 +35,7 @@ use novarocks_cluster_harness::test_sessions::{
 use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, TestClusterOwner,
 };
-use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_dev_controls::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_execution_types::task_execution::domain::ExchangeEdgeId;
 use novarocks_observation_markers::{EXCHANGE_SNAPSHOT, ObservationAction};
@@ -337,22 +337,8 @@ impl SameProducerNormalClose {
                 hi: 0x5b,
                 lo: producer_base.kernel_key_low,
             };
-            let receiver_a = receiver(
-                a,
-                1,
-                false,
-                &producer_identity,
-                producer_finst,
-                self.multicast,
-            )?;
-            let receiver_b = receiver(
-                b,
-                2,
-                true,
-                &producer_identity,
-                producer_finst,
-                self.multicast,
-            )?;
+            let receiver_a = receiver(a, 1, false, &producer_identity, self.multicast)?;
+            let receiver_b = receiver(b, 2, true, &producer_identity, self.multicast)?;
             let producer = producer(
                 &producer_base,
                 producer_identity,
@@ -611,8 +597,6 @@ fn await_granted_data(
 
     let a = decode_task_identity(&receiver.identity, FieldPath::root("receiver"))?;
     let p = decode_task_identity(&producer.identity, FieldPath::root("producer"))?;
-    let a_key = UniqueId::new(receiver.task_key.hi, receiver.task_key.lo);
-    let p_key = UniqueId::new(producer.task_key.hi, producer.task_key.lo);
     let candidate = loop {
         context.remaining("observe the original granted P-to-A Data Unit")?;
         capture_healthy(fault)?;
@@ -622,10 +606,8 @@ fn await_granted_data(
                 candidate.backend_index == receiver_session.index
                     && candidate.caller == producer_session.backend
                     && stream.destination() == a
-                    && stream.destination_task_key() == a_key
                     && stream.destination_node().get() == NODE
                     && stream.source().task() == p
-                    && stream.source().task_key() == p_key
                     && stream.source().sender_ordinal() == 0
                     && candidate.target.sequence().is_some(),
                 "captured data is not the exact original P-to-A Unit: {candidate:?}"
@@ -684,7 +666,6 @@ fn retain(root: &Path, name: &str, evidence: &impl Serialize) -> Result<()> {
 struct FrozenTask {
     operation: proto::TaskOperation,
     identity: proto::TaskIdentity,
-    task_key: common::UniqueId,
 }
 
 impl FrozenTask {
@@ -756,7 +737,6 @@ fn freeze(frozen: proto::FrozenFragment, metadata: proto::CreationMetadata) -> F
     let descriptor = metadata.descriptor.as_ref().expect("fixture descriptor");
     FrozenTask {
         identity: descriptor.identity.clone().expect("fixture identity"),
-        task_key: descriptor.task_key.expect("fixture task_key"),
         operation: proto::TaskOperation {
             envelope: Some(raw_operation_envelope(15_000)),
             operation: Some(proto::task_operation::Operation::CreateTask(
@@ -784,7 +764,6 @@ fn receiver(
     id: u32,
     result: bool,
     source: &proto::TaskIdentity,
-    source_task_key: common::UniqueId,
     multicast: bool,
 ) -> Result<FrozenTask> {
     let mut base = RawCreate::values(session, id);
@@ -826,7 +805,6 @@ fn receiver(
         .inbound[0];
     inbound.sources = vec![proto::TaskExchangeSource {
         task: Some(source.clone()),
-        task_key: Some(source_task_key),
         sender_ordinal: 0,
     }];
     Ok(freeze(frozen, metadata))
@@ -853,7 +831,6 @@ fn producer(
             let endpoint = context.handle().rpc_be_endpoint(index)?;
             Ok(proto::TaskExchangeDestination {
                 task: Some(task.identity.clone()),
-                task_key: Some(task.task_key),
                 destination_node_id: NODE,
                 endpoint: Some(proto::QueryControlEndpoint {
                     host: endpoint.host().into(),
@@ -1111,11 +1088,19 @@ fn await_normal_close_marker(
         let log = context.handle().be_log_contents(session.index)?;
         let destination = format!(
             "destination_task_key={} ",
-            novarocks_cluster_types::UniqueId::new(a.task_key.hi, a.task_key.lo)
+            novarocks_rpc_codec::identity::decode_task_identity(
+                &a.identity,
+                novarocks_rpc_codec::FieldPath::root("receiver")
+            )?
+            .task_key()
         );
         let source = format!(
             "sender_task_key={} ",
-            novarocks_cluster_types::UniqueId::new(p.task_key.hi, p.task_key.lo)
+            novarocks_rpc_codec::identity::decode_task_identity(
+                &p.identity,
+                novarocks_rpc_codec::FieldPath::root("producer")
+            )?
+            .task_key()
         );
         let query = a
             .identity

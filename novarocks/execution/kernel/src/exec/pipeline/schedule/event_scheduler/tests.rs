@@ -125,7 +125,10 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
             true
         }
         fn observe(&self, event: &str) {
-            self.0.lock().unwrap().push(event.to_owned());
+            // Writer diagnostics use the same event names on this observer.
+            if event.starts_with(novarocks_observation_markers::EXCHANGE_SNAPSHOT) {
+                self.0.lock().unwrap().push(event.to_owned());
+            }
         }
     }
     struct ExchangeSource(Arc<Observable>);
@@ -151,9 +154,24 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
     let events = Arc::new(Events::default());
     let observable = Arc::new(Observable::new());
     observable.notify_observers();
-    let runtime =
-        Arc::new(RuntimeState::default().with_exchange_test_observer(Some(events.clone())));
-    let task_key = Some((67_900, 65_590));
+    let owner = crate::runtime::task_control::test_support::Owner::new();
+    let control = Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution));
+    let identity = control.identity();
+    let key = identity.task_key();
+    let task_key = Some((key.high(), key.low()));
+    let state = crate::runtime::runtime_state::RuntimeErrorState::for_task(control);
+    let runtime = Arc::new(
+        RuntimeState::new(
+            None,
+            None,
+            Some(identity.query_execution_id().query_id()),
+            Some(key),
+            None,
+            None,
+            Arc::new(state),
+        )
+        .with_exchange_test_observer(Some(events.clone())),
+    );
     let mut driver = Driver::new(
         9,
         vec![
@@ -209,6 +227,10 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
     let parked = events.0.lock().unwrap().clone();
     assert_eq!(parked.len(), 1);
     assert!(parked[0].contains("event=driver_park"));
+    assert!(parked[0].contains(&format!(
+        "task={identity} attempt={} ",
+        identity.query_execution_id().attempt_id().get()
+    )));
     assert!(parked[0].contains(&format!("frozen_generation={generation}")));
     assert!(parked[0].contains(&format!("block_epoch={epoch}")));
     observable.notify_observers();
@@ -227,6 +249,10 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
     let completed = events.0.lock().unwrap();
     assert_eq!(completed.len(), 2);
     assert!(completed[1].contains("event=driver_wake"));
+    assert!(completed[1].contains(&format!(
+        "task={identity} attempt={} ",
+        identity.query_execution_id().attempt_id().get()
+    )));
     assert!(completed[1].contains(&format!("blocked_generation={generation}")));
     assert!(completed[1].contains(&format!("current_generation={}", driver_event.generation())));
     assert!(completed[1].contains(&format!("block_epoch={epoch}")));

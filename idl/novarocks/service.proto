@@ -366,35 +366,17 @@ message QueryTerminalProfileContributionTelemetry {
 // Exact source-to-input identity; a reused endpoint never replaces Task identity.
 message ExchangeStreamIdentity {
   TaskIdentity source_task = 1;
-  int64 source_task_key_hi = 2;
-  int64 source_task_key_lo = 3;
+  reserved 2, 3, 6, 7;
+  reserved "source_task_key_hi", "source_task_key_lo",
+           "destination_task_key_hi", "destination_task_key_lo";
   uint32 sender_ordinal = 4;
   TaskIdentity destination_task = 5;
-  int64 destination_task_key_hi = 6;
-  int64 destination_task_key_lo = 7;
   int32 destination_node_id = 8;
 }
 
 // Cumulative consumption through the exact stream's final EOS sequence.
 message ExchangeConsumed { uint64 final_sequence = 1; }
 message ExchangeWithdrawn {}
-
-// Exact receiver-side normal closure for one frozen inbound occurrence and
-// sender. It is not an acknowledgement that the frame payload was delivered.
-message ExchangeNormalClosed {
-  TaskIdentity destination_task = 1;
-  int64 destination_task_key_hi = 2;
-  int64 destination_task_key_lo = 3;
-  int32 destination_node_id = 4;
-  int64 source_task_key_hi = 5;
-  int64 source_task_key_lo = 6;
-  uint32 sender_ordinal = 7;
-  uint32 sender_count = 8;
-  oneof disposition {
-    ExchangeConsumed consumed = 9;
-    ExchangeWithdrawn withdrawn = 10;
-  }
-}
 
 // The ordered unit domain starts at 1. End occupies its own sequence and no
 // data slot; custody and actual input consumption are independent facts.
@@ -445,15 +427,9 @@ message ExchangeUnitObservation {
 message DeliverExchangeUnitRequest {
   reserved 6, 7, 8, 20 to 22;
   reserved "eos", "sequence", "payload", "unit", "end", "next_demand";
-  // Redundant frozen envelope fields are all cross-checked against stream.
-  int64 task_key_hi = 1;
-  int64 task_key_lo = 2;
-  int32 node_id = 3;
-  int32 sender_id = 4;
-  int32 be_number = 5;
-  int64 source_task_key_hi = 9;
-  int64 source_task_key_lo = 10;
-  uint32 sender_ordinal = 11;
+  reserved 1 to 5, 9 to 11;
+  reserved "task_key_hi", "task_key_lo", "node_id", "sender_id", "be_number",
+           "source_task_key_hi", "source_task_key_lo", "sender_ordinal";
   uint32 sender_count = 12;
   ExchangeStreamIdentity stream = 13;
   repeated ExchangeUnitData units = 23;
@@ -694,16 +670,10 @@ enum ExchangePartitioning {
 }
 
 // One frozen destination of one push exchange edge.
-//
-// It carries both addresses on purpose. The task identity is the protocol
-// fence: it is what lets an inbound frame be checked against an exact process.
-// The fragment instance id is the execution kernel's key, and it is what an
-// actual exchange frame carries on the wire. Freezing the one-to-one mapping
-// here is what makes the two provably the same target instead of two
-// independently derived guesses.
 message TaskExchangeDestination {
   TaskIdentity task = 1;
-  novarocks.common.UniqueId task_key = 2;
+  reserved 2;
+  reserved "task_key";
   QueryControlEndpoint endpoint = 3;
   int32 destination_node_id = 4;  // nonnegative
   // Every destination of one edge counts this producer at the same position,
@@ -712,11 +682,11 @@ message TaskExchangeDestination {
   reserved "sender_ordinal", "sender_count";
 }
 
-// One frozen source of one inbound exchange node, with the same dual
-// addressing as a destination.
+// One source in the destination node roster.
 message TaskExchangeSource {
   TaskIdentity task = 1;
-  novarocks.common.UniqueId task_key = 2;
+  reserved 2;
+  reserved "task_key";
   uint32 sender_ordinal = 3;  // exact ordinal frozen for this source
 }
 

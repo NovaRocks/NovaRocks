@@ -102,10 +102,10 @@ pub use runtime_filter::{
     temporal_order_key_type_bytes, visit_filter_key_type, visit_ordered_filter_key_type,
 };
 pub use sink::{
-    ProgramOutputRole, SinkCompileError, StaticMulticastBranch, StaticMulticastInput,
-    StaticRetainedOutput, StaticRouterRoute, StaticSinkError, StaticSinkProgram,
-    StaticStreamBranch, StaticStreamContract, StaticStreamRouting, StaticSummaryAuthor,
-    StaticSummaryBranch, validate_summary_layout,
+    ProgramOutputRole, SinkCompileError, StaticMulticastInput, StaticRetainedOutput,
+    StaticRouterRoute, StaticSinkError, StaticSinkProgram, StaticStreamBranch,
+    StaticStreamContract, StaticStreamRouting, StaticSummaryAuthor, StaticSummaryBranch,
+    validate_summary_layout,
 };
 pub use typed_channels::*;
 pub use values::{

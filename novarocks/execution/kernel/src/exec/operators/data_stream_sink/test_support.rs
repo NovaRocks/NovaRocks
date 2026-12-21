@@ -76,11 +76,6 @@ impl Fixture {
     pub(super) fn state(&self) -> RuntimeState {
         self.state.clone()
     }
-    pub(super) fn state_with_backend(&self, backend: i32) -> RuntimeState {
-        self.state
-            .clone()
-            .with_test_exchange_source(UniqueId::new(1, 2), backend)
-    }
     pub(super) fn transport(&self) -> Arc<UnitTransport> {
         self.transport.clone()
     }
@@ -102,9 +97,7 @@ pub(super) fn bind_test_operator(fixture: &Fixture, op: &mut DataStreamSinkOpera
     );
     let source = fixture.error.task_identity().unwrap();
     for destination in &op.input.destinations {
-        let target = destination
-            .task_identity()
-            .expect("complete frozen destination Task");
+        let target = destination.task_identity();
         assert_eq!(target.query_execution_id(), source.query_execution_id());
     }
     if op.edge_gates.is_none() {
@@ -120,10 +113,7 @@ pub(super) fn bind_test_operator(fixture: &Fixture, op: &mut DataStreamSinkOpera
             open_edges(op, &edges);
         }
     }
-    let state = fixture
-        .state
-        .clone()
-        .with_test_exchange_source(op.task_key, op.be_number);
+    let state = fixture.state();
     op.bind_runtime_state(&state)
         .expect("real runtime, Task, exact roster and gate binding");
 }

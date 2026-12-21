@@ -59,7 +59,6 @@ mod failure_reason;
 pub mod guarded_bytes;
 mod host;
 mod inbound_capability;
-mod ingress;
 mod lifecycle;
 mod local_activity;
 pub mod read_attempt;
@@ -180,10 +179,9 @@ pub use host::{
     TaskExecutionHost, TaskIngressRetirement,
 };
 pub use inbound_capability::{
-    InboundFrameAdmission, InboundFrameClaim, InboundFrameDelivery, InboundRetentionSnapshot,
-    NormalClosedInbound, TaskInboundCapabilities,
+    InboundFrameAdmission, InboundFrameClaim, InboundRetentionSnapshot, NormalClosedInbound,
+    TaskInboundCapabilities,
 };
-pub use ingress::{IngressRejection, authorize_inbound_frame};
 pub use lifecycle::{
     LatchOutcome, NodeExecutionEvent, NodeExecutionOperationKind, NodeExecutionTransition,
     OperationAdmission, RootDrainAction, TaskTransition, TerminationLatch,

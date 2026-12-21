@@ -832,6 +832,9 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         let role = cut_role(&cut.payload);
         let delivery = cut_delivery(cut.delivery);
         let branch = StaticStreamBranch::try_new(
+            ExchangeEdgeId::from_physical_ordinal(cut.edge.get()).ok_or(
+                FragmentCompileError::Invalid("stream edge exceeds routing range"),
+            )?,
             i32::try_from(cut.destination_node.get()).map_err(|_| {
                 FragmentCompileError::Invalid("stream destination exceeds routing range")
             })?,
@@ -857,9 +860,6 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         .map_err(sink_error)?;
         let branch = if let (Some(mode), OutputSelection::Multicast(multicast)) = (mode, &selection)
         {
-            let edge = ExchangeEdgeId::from_physical_ordinal(cut.edge.get()).ok_or(
-                FragmentCompileError::Invalid("multicast edge exceeds routing range"),
-            )?;
             let input = match mode {
                 CteDeliveryMode::Coupled => StaticMulticastInput::Coupled,
                 CteDeliveryMode::Retained => {
@@ -885,7 +885,7 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
                     }
                 }
             };
-            branch.with_multicast(edge, input)
+            branch.with_multicast(input)
         } else {
             branch
         };
@@ -1148,6 +1148,9 @@ pub(crate) fn lower_summary_outputs_with_creation<H>(
             let role = ProgramOutputRole::Summary(summary.kind());
             let delivery = cut_delivery(cut.delivery);
             let branch = StaticStreamBranch::try_new(
+                ExchangeEdgeId::from_physical_ordinal(cut.edge.get()).ok_or(
+                    FragmentCompileError::Invalid("stream edge exceeds routing range"),
+                )?,
                 i32::try_from(cut.destination_node.get()).map_err(|_| {
                     FragmentCompileError::Invalid("summary destination exceeds routing range")
                 })?,

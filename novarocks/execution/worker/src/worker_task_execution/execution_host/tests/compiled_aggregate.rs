@@ -374,7 +374,7 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
         let (fixture, port, pump) = aggregate_fixture(query, 2, profile);
         let task = fixture.identity(1);
         let node = FragmentNodeId::new(RECEIVER as i32);
-        let source = ExchangeSource::new(identity(query, 2, 1), UniqueId::new(query, 2), 0);
+        let source = ExchangeSource::new(identity(query, 2, 1), 0);
         let descriptor = descriptor_with(
             task,
             UniqueId::new(query, 1),
@@ -397,16 +397,11 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
         )
         .unwrap();
         let key = ExchangeReceiverKey {
-            task_key: descriptor.task_key(),
+            task: descriptor.identity(),
             node_id: node.get(),
         };
-        let stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
-            source,
-            task,
-            key.task_key,
-            node,
-        )
-        .unwrap();
+        let stream =
+            novarocks_execution_types::ExchangeStreamIdentity::try_new(source, task, node).unwrap();
         let frame = receiver_unit_frame(stream, encode_declared_exchange_unit(&chunk), true);
         register_receiver_unit(port.as_ref(), key, &frame);
         let scope = port

@@ -38,7 +38,6 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::exec::pipeline::schedule::observer::Observable;
-use novarocks_cluster_types::UniqueId;
 
 use crate::task_execution::descriptor::ExchangeEdge;
 use crate::task_execution::domain::{
@@ -158,25 +157,28 @@ impl EdgeSendGate {
 /// The address that attributes one frozen destination to exactly one edge.
 ///
 /// It is the pair an outbound frame already carries: the destination's
-/// execution kernel key and the inbound node it feeds. Resolving an edge
+/// Task identity and the inbound node it feeds. Resolving an edge
 /// through it is what keeps a decision about one edge from reaching another
 /// edge's destination.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ExchangeDestinationKey {
-    task_key: UniqueId,
+    task: novarocks_execution_types::TaskIdentity,
     destination_node_id: i32,
 }
 
 impl ExchangeDestinationKey {
-    pub const fn new(task_key: UniqueId, destination_node_id: i32) -> Self {
+    pub const fn new(
+        task: novarocks_execution_types::TaskIdentity,
+        destination_node_id: i32,
+    ) -> Self {
         Self {
-            task_key,
+            task,
             destination_node_id,
         }
     }
 
-    pub const fn task_key(self) -> UniqueId {
-        self.task_key
+    pub const fn task(self) -> novarocks_execution_types::TaskIdentity {
+        self.task
     }
 
     pub const fn destination_node_id(self) -> i32 {
@@ -186,11 +188,7 @@ impl ExchangeDestinationKey {
 
 impl fmt::Display for ExchangeDestinationKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} node {}",
-            self.task_key, self.destination_node_id
-        )
+        write!(formatter, "{} node {}", self.task, self.destination_node_id)
     }
 }
 
@@ -406,7 +404,7 @@ impl ExchangeEdgeGates {
                 .iter()
                 .map(|destination| {
                     ExchangeDestinationKey::new(
-                        destination.task_key(),
+                        destination.task(),
                         destination.destination_node_id().get(),
                     )
                 })
@@ -586,7 +584,6 @@ mod tests {
         DomainConflict, EdgeOpenVersion, EdgeSendPermission, ExchangeEdgeId,
     };
     use crate::task_execution::identity::TaskIdentity;
-    use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -598,8 +595,16 @@ mod tests {
         ExchangeEdgeId::new(value).expect("nonzero edge")
     }
 
-    fn key(value: i64) -> ExchangeDestinationKey {
-        ExchangeDestinationKey::new(UniqueId::new(1, value), NODE)
+    fn key(task: u32) -> ExchangeDestinationKey {
+        static PROCESS: std::sync::LazyLock<novarocks_cluster_types::WorkerProcessId> =
+            std::sync::LazyLock::new(novarocks_cluster_types::testkit::worker_process_id);
+        let identity = TaskIdentity::new(
+            QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
+            StageId::new(2).unwrap(),
+            TaskId::new(task).unwrap(),
+            *PROCESS,
+        );
+        ExchangeDestinationKey::new(identity, NODE)
     }
 
     fn version(value: u32) -> EdgeOpenVersion {
@@ -808,7 +813,7 @@ mod tests {
         );
         assert!(
             gates
-                .gate_for_destination(ExchangeDestinationKey::new(UniqueId::new(1, 1), NODE + 1))
+                .gate_for_destination(ExchangeDestinationKey::new(key(1).task(), NODE + 1))
                 .is_none(),
             "the inbound node is part of the address"
         );
@@ -953,20 +958,9 @@ mod tests {
 
     #[test]
     fn gates_are_frozen_from_the_descriptors_outbound_edges() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let identity = |task: u32| {
-            TaskIdentity::new(
-                QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).expect("nonzero"))
-                    .expect("nonzero query"),
-                StageId::new(2).expect("nonzero stage"),
-                TaskId::new(task).expect("nonzero task"),
-                backend,
-            )
-        };
         let destination = |task: u32| {
             ExchangeDestination::new(
-                identity(task),
-                UniqueId::new(1, i64::from(task)),
+                key(task).task(),
                 RuntimeEndpoint::new("127.0.0.1", 9060).expect("endpoint"),
                 FragmentNodeId::new(NODE),
             )

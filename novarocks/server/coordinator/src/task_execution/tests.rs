@@ -22,9 +22,7 @@ use super::error::TaskExecutionError;
 use super::graph::{
     TaskGraph, TaskNode, TaskPlanFacts, TaskPlanSource, build_task_graph_from_manifest,
 };
-use crate::query_execution::artifact::{
-    FragmentId, PlacementAssignment, TaskManifestBinding, task_key_for_contract_test,
-};
+use crate::query_execution::artifact::{FragmentId, PlacementAssignment, TaskManifestBinding};
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
 use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
@@ -259,6 +257,8 @@ fn backends(count: usize) -> BTreeMap<usize, WorkerProcessId> {
 }
 
 fn placements(
+    stage: u32,
+    preceding: usize,
     fragment_id: FragmentId,
     backend_indexes: &[usize],
     scan_nodes: &[i32],
@@ -269,10 +269,12 @@ fn placements(
         .map(|(instance_index, &worker_index)| TaskPlacement {
             fragment_id,
             instance_index,
-            task_key: task_key_for_contract_test(
-                execution_id().query_id(),
-                fragment_id,
-                instance_index,
+            task_key: execution_id().task_key(
+                novarocks_execution_types::StageId::new(stage).unwrap(),
+                novarocks_execution_types::TaskId::new(
+                    u32::try_from(preceding + instance_index + 1).unwrap(),
+                )
+                .unwrap(),
             ),
             worker_index,
             endpoint: endpoint(worker_index),
@@ -302,13 +304,28 @@ fn chain_schedule(leaf_backends: &[usize], middle_backends: &[usize]) -> Schedul
     let mut by_fragment = BTreeMap::new();
     by_fragment.insert(
         LEAF_FRAGMENT,
-        placements(LEAF_FRAGMENT, leaf_backends, &[SCAN_NODE]),
+        placements(1, 0, LEAF_FRAGMENT, leaf_backends, &[SCAN_NODE]),
     );
     by_fragment.insert(
         MIDDLE_FRAGMENT,
-        placements(MIDDLE_FRAGMENT, middle_backends, &[]),
+        placements(
+            2,
+            leaf_backends.len(),
+            MIDDLE_FRAGMENT,
+            middle_backends,
+            &[],
+        ),
     );
-    by_fragment.insert(ROOT_FRAGMENT, placements(ROOT_FRAGMENT, &[0], &[]));
+    by_fragment.insert(
+        ROOT_FRAGMENT,
+        placements(
+            3,
+            leaf_backends.len() + middle_backends.len(),
+            ROOT_FRAGMENT,
+            &[0],
+            &[],
+        ),
+    );
     let root = by_fragment[&ROOT_FRAGMENT][0].clone();
     SchedulingPlan {
         root_fragment_id: ROOT_FRAGMENT,
@@ -944,14 +961,11 @@ fn stage_and_task_ids_follow_the_static_schedule_and_reuse_its_kernel_keys() {
         .collect::<Vec<_>>();
     assert_eq!(ids, vec![1, 2, 3, 4, 5]);
 
-    // Every kernel key is the schedule's own frozen value, not a second
-    // derivation.
-    for task in graph.tasks() {
-        let expected = task_key_for_contract_test(
-            execution_id().query_id(),
-            task.fragment_id(),
-            task.instance_index(),
-        );
+    for (task, (stage, id)) in graph
+        .tasks()
+        .zip([(1_i64, 1_i64), (1, 2), (2, 3), (2, 4), (3, 5)])
+    {
+        let expected = novarocks_cluster_types::UniqueId::new(1, (stage << 32) | id);
         assert_eq!(task.task_key(), expected);
         let descriptor = descriptor_of(&graph, task.task_id());
         assert_eq!(descriptor.task_key(), expected);
@@ -959,16 +973,16 @@ fn stage_and_task_ids_follow_the_static_schedule_and_reuse_its_kernel_keys() {
 }
 
 #[test]
-fn every_destination_and_source_carries_both_addresses() {
+fn every_destination_and_source_names_the_original_task() {
     let processes = backends(3);
     let schedule = chain_schedule(&[0, 1], &[1, 2]);
     let graph = build_graph(&schedule, &chain_edges(), &processes, 512).expect("a legal graph");
 
-    let key_of = |identity: TaskIdentity| {
+    let original = |identity: TaskIdentity| {
         graph
             .task(identity.task_id())
             .expect("the destination is a graph task")
-            .task_key()
+            .identity()
     };
 
     for task in graph.tasks() {
@@ -976,7 +990,7 @@ fn every_destination_and_source_carries_both_addresses() {
         for edge in descriptor.topology().outbound() {
             assert!(!edge.destinations().is_empty());
             for destination in edge.destinations() {
-                assert_eq!(destination.task_key(), key_of(destination.task()));
+                assert_eq!(destination.task(), original(destination.task()));
                 assert_eq!(
                     destination.destination_node_id(),
                     edge.destination_node_id()
@@ -985,7 +999,7 @@ fn every_destination_and_source_carries_both_addresses() {
         }
         for inbound in descriptor.topology().inbound() {
             for source in inbound.sources() {
-                assert_eq!(source.task_key(), key_of(source.task()));
+                assert_eq!(source.task(), original(source.task()));
             }
             // The producer's sender count and the consumer's expectation are
             // derived once per exchange node, so they cannot disagree; each
@@ -1008,30 +1022,6 @@ fn every_destination_and_source_carries_both_addresses() {
             }
         }
     }
-}
-
-#[test]
-fn a_repeated_kernel_key_is_refused() {
-    let mut schedule = chain_schedule(&[0, 1], &[1]);
-    let leaf = schedule
-        .by_fragment
-        .get_mut(&LEAF_FRAGMENT)
-        .expect("the leaf fragment is placed");
-    leaf[1].task_key = leaf[0].task_key;
-
-    let error =
-        TaskManifestBinding::protocol_collision_for_test(leaf[0].task_key, leaf[1].task_key)
-            .expect_err("two tasks may not share one kernel key");
-    assert_eq!(
-        error.kind(),
-        crate::query_execution::contract::DistributedQueryErrorKind::ContractViolation
-    );
-    assert!(
-        error
-            .message()
-            .contains("fragment-instance identity collision")
-    );
-    assert!(error.message().contains(&leaf[0].task_key.to_string()));
 }
 
 #[test]
@@ -1247,7 +1237,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
                 retain_diagnostics: true,
                 observe_task_summaries: false,
             },
-            require_split_completion: false,
             observe_dev_root: false,
             observe_lifecycle_diagnostics: false,
         },

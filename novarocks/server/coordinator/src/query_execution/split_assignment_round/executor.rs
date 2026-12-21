@@ -127,7 +127,7 @@ impl SplitAssignmentExecutor {
         if sources.is_empty() && deferred.is_empty() {
             return None;
         }
-        let assignment = RoundSplitAssignment::new(
+        let mut assignment = RoundSplitAssignment::new(
             execution_id,
             transport,
             tasks,
@@ -136,15 +136,8 @@ impl SplitAssignmentExecutor {
             plan.retry_policy,
             plan.initial_dynamic_filter_wait_cap,
         );
-        let mut assignment = match plan.receipts.take() {
-            Some(receipts) => assignment.with_enumeration_receipts(receipts),
-            None => assignment,
-        };
         for deferred in deferred.values() {
-            assignment.install_deferred_encoder(
-                deferred.source.cover().clone(),
-                deferred.source.encoder(),
-            );
+            assignment.install_deferred_encoder(deferred.source.scan(), deferred.source.encoder());
         }
         let stop = assignment.stop_handle();
         let failure = Arc::new(Mutex::new(None));
@@ -400,5 +393,4 @@ impl SplitAssignmentExecutor {
 }
 
 #[cfg(test)]
-#[path = "executor_tests.rs"]
 mod tests;

@@ -230,7 +230,6 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
     };
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::io::{
-        ExchangeReceiverKey,
         exchange::test_support::Fixture,
         exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
     };
@@ -258,8 +257,7 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
     let fixture = Fixture::new();
     let registry = fixture.runtime.exchange_registry();
     let key = ExchangeKey {
-        task_key_hi: 88021,
-        task_key_lo: 88022,
+        task: fixture.task(UniqueId::new(88021, 88022)),
         node_id: input.receiver_node as i32,
     };
     registry
@@ -272,12 +270,9 @@ fn compiled_wire_recipe_and_local_schema_outlive_program_until_last_buffer_alias
             factory.clone(),
         )
         .unwrap();
-    let task_key = UniqueId::new(key.task_key_hi, key.task_key_lo);
+    let task_key = UniqueId::new(88021, 88022);
     let sender_key = UniqueId::new(88023, 88024);
-    let receiver_key = ExchangeReceiverKey {
-        task_key,
-        node_id: key.node_id,
-    };
+    let receiver_key = key;
     fixture.bind(receiver_key, &[sender_key]);
     let stream = fixture.stream(sender_key, task_key, key.node_id, 0);
     drop(program);
@@ -412,7 +407,7 @@ fn wire_and_local_schema_memory_refusals_release_all_partial_construction() {
         let original: Arc<dyn InputConstructionFactory> = factory.clone();
         let result = crate::runtime::task::exchange::materialize_compiled_exchange_receivers(
             &program,
-            UniqueId::new(88023, refuse_at as i64),
+            Some(crate::runtime::exchange::test_task()),
             &assignments,
             Arc::new(crate::runtime::task::io::UnavailableExchangeReceiverPort),
             Some(&original),
@@ -466,12 +461,34 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
     let session = Arc::new(CollectingSession::default());
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let port = ReceiverConstructionPort::new(Arc::clone(&runtime));
+    let execution = novarocks_execution_types::QueryExecutionId::new(
+        submission.instance().query_id(),
+        novarocks_execution_types::AttemptId::new(1).unwrap(),
+    )
+    .unwrap();
+    let identity = novarocks_execution_types::TaskIdentity::new(
+        execution,
+        novarocks_execution_types::StageId::new(1).unwrap(),
+        novarocks_execution_types::TaskId::new(1).unwrap(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let owner = crate::runtime::task_control::test_support::owner_for(identity);
+    let binding = crate::runtime::query_memory::test_query_memory_binding(
+        execution,
+        runtime.memory_manager().clone(),
+    );
     let mut context = LocalTaskPrepareContext {
         result_writer: Arc::new(CollectingWriter {
             session: Arc::clone(&session),
         }),
         ..LocalTaskPrepareContext::default()
     }
+    .with_result_identity(identity)
+    .with_task_control(Arc::new(
+        owner.view(novarocks_execution_types::TaskFailurePhase::Execution),
+    ))
+    .with_completion_work(owner.issue_fixture_completion_work())
+    .with_query_memory(Some(binding))
     .with_execution_runtime(runtime)
     .with_registration_owned_exchange_receivers()
     .with_prepare_failure(PrepareFailurePoint::AfterExchange)

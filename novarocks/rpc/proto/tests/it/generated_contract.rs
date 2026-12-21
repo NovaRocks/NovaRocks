@@ -1501,12 +1501,9 @@ fn the_task_operation_and_node_execution_command_sets_are_closed() {
     );
 }
 
-/// A frozen exchange endpoint carries both addresses. The task identity is the
-/// process fence; the fragment catalog name is what an actual exchange frame
-/// carries. A source also freezes the sender ordinal used for receiver
-/// completion. Losing any of these facts makes a frame uncheckable.
+/// All exchange frames and topology members name the original Tasks.
 #[test]
-fn the_task_exchange_topology_freezes_both_addresses() {
+fn exchange_streams_and_topology_share_exact_task_identities() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
 
@@ -1528,17 +1525,26 @@ fn the_task_exchange_topology_freezes_both_addresses() {
             "novarocks.TaskIdentity",
             "{message_name} must be fenced by an exact task identity"
         );
-        assert_eq!(
-            message
-                .get_field_by_name("task_key")
-                .expect("the kernel key")
-                .kind()
-                .as_message()
-                .expect("UniqueId message")
-                .full_name(),
-            "novarocks.common.UniqueId",
-            "{message_name} must carry the kernel key an exchange frame uses"
-        );
+        assert!(message.reserved_ranges().any(|r| r.contains(&2)));
+    }
+    let stream = pool
+        .get_message_by_name("novarocks.ExchangeStreamIdentity")
+        .unwrap();
+    let fields = stream
+        .fields()
+        .map(|f| (f.number(), f.name().to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            (1, "source_task".into()),
+            (4, "sender_ordinal".into()),
+            (5, "destination_task".into()),
+            (8, "destination_node_id".into())
+        ]
+    );
+    for tag in [2, 3, 6, 7] {
+        assert!(stream.reserved_ranges().any(|r| r.contains(&tag)));
     }
 
     let source = pool

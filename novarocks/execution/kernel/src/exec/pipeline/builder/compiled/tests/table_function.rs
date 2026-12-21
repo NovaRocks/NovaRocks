@@ -1184,7 +1184,7 @@ fn unnest_at_four_drivers_keeps_every_row_and_each_parent_in_order() {
         &fixture,
         &source,
         SOURCE_FINST,
-        vec![destination(CONSUMER_FINST, SOURCE_FINST, 0, 1)],
+        vec![destination(&fixture, CONSUMER_FINST, 0, 1)],
         &transmitter,
     );
     try_run_in_fixture(

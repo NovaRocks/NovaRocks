@@ -180,7 +180,6 @@ impl<'a> CumulativeExchange<'a> {
         let descriptor = metadata.descriptor.as_mut().expect("fixture descriptor");
         let destination = proto::TaskExchangeDestination {
             task: descriptor.identity.clone(),
-            task_key: descriptor.task_key,
             destination_node_id: CUMULATIVE_RECEIVER_NODE,
             endpoint: Some(self.endpoint.clone()),
         };
@@ -200,7 +199,6 @@ impl<'a> CumulativeExchange<'a> {
                         task_id,
                         worker_process_id: task.node_execution.worker_process_id.clone(),
                     }),
-                    task_key: Some(task.task_key()),
                     sender_ordinal: task_id - first,
                 }
             })
@@ -1924,10 +1922,6 @@ impl RawCreate {
                                         })
                                         .or_else(|| self.node_execution.worker_process_id.clone()),
                                 }),
-                                task_key: Some(common::UniqueId {
-                                    hi: 0x5c,
-                                    lo: self.kernel_key_low,
-                                }),
                                 sender_ordinal: 0,
                             }],
                         }]
@@ -2936,17 +2930,7 @@ fn exchange_probe(
     let stream = proto::ExchangeStreamIdentity {
         source_task: source.task.clone(),
         destination_task: descriptor.identity.clone(),
-        source_task_key_hi: source.task_key.context("probe source omits kernel")?.hi,
-        source_task_key_lo: source.task_key.context("probe source omits kernel")?.lo,
         sender_ordinal: source.sender_ordinal,
-        destination_task_key_hi: descriptor
-            .task_key
-            .context("probe destination omits kernel")?
-            .hi,
-        destination_task_key_lo: descriptor
-            .task_key
-            .context("probe destination omits kernel")?
-            .lo,
         destination_node_id: inbound.destination_node_id,
     };
     use novarocks_execution_types::ordered_retained_stream::exchange::{
@@ -2992,8 +2976,6 @@ fn exchange_probe(
         codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
             stream,
             sender_count: u32::try_from(inbound.sources.len())?,
-            sender_id: 0,
-            backend_number: 0,
             units: vec![codec::DecodedExchangeUnit {
                 range: ExchangeUnitRange {
                     sequence,
@@ -3008,7 +2990,7 @@ fn exchange_probe(
         session.original_deadline,
     )?;
     // Decode binds the response to this original Create's complete Task,
-    // kernel, source ordinal and item identity; a close for another route fails.
+    // node, source ordinal and item identity; a close for another route fails.
     Ok(ExchangeProbeResponse {
         wire_bytes: response.encoded_len(),
         outcome: match codec::decode_delivery_response(

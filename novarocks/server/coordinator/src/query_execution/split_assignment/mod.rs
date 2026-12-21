@@ -25,8 +25,6 @@ mod scheduler;
 mod supervised_source;
 mod transport;
 
-#[cfg(novarocks_dev_controls)]
-pub(crate) use supervised_source::ContentTargetEarlyClose;
 pub(crate) use supervised_source::SupervisedSplitSource;
 
 pub(crate) use round::{
@@ -35,7 +33,6 @@ pub(crate) use round::{
 };
 pub(crate) use scheduler::{
     AssignmentTarget, ScanNodeKey, SplitAssignmentSchedulerError, SplitAssignmentStop,
-    SplitEnumerationReceipts,
 };
 #[cfg(test)]
 pub(crate) use transport::TaskUpdateTransportErrorKind;

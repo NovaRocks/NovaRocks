@@ -993,7 +993,7 @@ impl ConnectorSplitEnumerator for SystemManifestSplitEnumerator {
             return Err(invalid("connector split batch size must be positive"));
         }
         if self.closed {
-            return Ok(ConnectorSplitBatch::closed());
+            return Ok(ConnectorSplitBatch::finished());
         }
         if self.exhausted {
             return Ok(ConnectorSplitBatch::finished());

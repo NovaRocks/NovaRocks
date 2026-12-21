@@ -988,7 +988,7 @@ fn register_all(
         bindings,
     } = materialize_compiled_exchange_receivers(
         program,
-        instance,
+        Some(fixture.task(instance)),
         &ExchangeInputAssignments::new(assignments),
         Arc::clone(port),
         Some(&fixture.creation(instance)),
@@ -1100,7 +1100,7 @@ fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
             instance,
             JOIN_FINSTS
                 .iter()
-                .map(|join| destination(*join, instance, 0, 1))
+                .map(|join| destination(&fixture, *join, 0, 1))
                 .collect(),
             &transmitter,
         );
@@ -1119,8 +1119,8 @@ fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
             &join,
             instance,
             vec![destination(
+                &fixture,
                 RESULT_FINST,
-                instance,
                 u32::try_from(ordinal).unwrap(),
                 u32::try_from(JOIN_FINSTS.len()).unwrap(),
             )],
@@ -1140,8 +1140,10 @@ fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
     .unwrap_or_else(|error| panic!("result runs: {error}"));
     ExchangeRun {
         rows: sorted(int64_rows(&output.take_chunks())),
-        probe_rows: JOIN_FINSTS.map(|instance| transmitter.rows(LEFT_FINST, instance)),
-        build_rows: JOIN_FINSTS.map(|instance| transmitter.rows(RIGHT_FINST, instance)),
+        probe_rows: JOIN_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(LEFT_FINST), fixture.task(instance))),
+        build_rows: JOIN_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(RIGHT_FINST), fixture.task(instance))),
         join,
     }
 }

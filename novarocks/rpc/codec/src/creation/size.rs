@@ -79,7 +79,6 @@ pub fn node_execution(value: NodeExecutionRef) -> Result<usize, CreationSizeOver
 }
 pub fn destination(
     task_id: TaskIdentity,
-    key: UniqueId,
     host: &str,
     port: u16,
     node: i32,
@@ -93,19 +92,12 @@ pub fn destination(
         uint(2, port as u64),
     )?;
     add(
-        add(message(1, task(task_id)?)?, message(2, unique(key))?)?,
+        message(1, task(task_id)?)?,
         add(message(3, endpoint)?, int(4, node as i64))?,
     )
 }
-pub fn source(
-    task_id: TaskIdentity,
-    key: UniqueId,
-    ordinal: u32,
-) -> Result<usize, CreationSizeOverflow> {
-    add(
-        add(message(1, task(task_id)?)?, message(2, unique(key))?)?,
-        uint(3, ordinal as u64),
-    )
+pub fn source(task_id: TaskIdentity, ordinal: u32) -> Result<usize, CreationSizeOverflow> {
+    add(message(1, task(task_id)?)?, uint(3, ordinal as u64))
 }
 pub fn edge_header(
     edge: u32,

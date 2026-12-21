@@ -43,7 +43,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use novarocks_connector_types::{CatalogHandle, CatalogProperties};
-use sha2::{Digest, Sha256};
 
 use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
@@ -55,8 +54,6 @@ use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 #[cfg(test)]
 use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-#[cfg(test)]
-use novarocks_execution_types::QueryId;
 #[cfg(test)]
 use novarocks_local_program::SlotId;
 use novarocks_proto::novarocks;
@@ -1350,55 +1347,6 @@ impl ValidatedFragmentSchedule {
     }
 }
 
-const TASK_KEY_DOMAIN: &[u8] = b"novarocks.query-lifecycle.fragment-instance.v1\0";
-
-fn derive_task_key(
-    execution_id: QueryExecutionId,
-    fragment_id: FragmentId,
-    instance_index: usize,
-) -> Result<UniqueId, DistributedQueryError> {
-    let instance_index = u64::try_from(instance_index)
-        .map_err(|_| contract_error("fragment instance index exceeds u64 width"))?;
-    let mut digest = Sha256::new();
-    digest.update(TASK_KEY_DOMAIN);
-    digest.update(execution_id.query_id().high().to_be_bytes());
-    digest.update(execution_id.query_id().low().to_be_bytes());
-    digest.update(execution_id.attempt_id().get().to_be_bytes());
-    digest.update(fragment_id.to_be_bytes());
-    digest.update(instance_index.to_be_bytes());
-    let bytes = digest.finalize();
-    let hi = i64::from_be_bytes(
-        bytes[0..8]
-            .try_into()
-            .expect("SHA-256 prefix contains eight high bytes"),
-    );
-    let mut lo = i64::from_be_bytes(
-        bytes[8..16]
-            .try_into()
-            .expect("SHA-256 prefix contains eight low bytes"),
-    );
-    if hi == 0 && lo == 0 {
-        lo = 1;
-    }
-    Ok(UniqueId::new(hi, lo))
-}
-
-#[cfg(test)]
-pub fn task_key_for_contract_test(
-    query_id: QueryId,
-    fragment_id: FragmentId,
-    instance_index: usize,
-) -> UniqueId {
-    let execution_id = QueryExecutionId::new(
-        query_id,
-        novarocks_rpc_codec::lifecycle::AttemptId::new(1)
-            .expect("contract fixtures use a nonzero initial attempt"),
-    )
-    .expect("contract fixtures use a nonzero query id");
-    derive_task_key(execution_id, fragment_id, instance_index)
-        .expect("contract fixture fragment identity is representable")
-}
-
 /// The task-local creation facts of one placement, before its task is bound
 /// to exact exchange edges.
 ///
@@ -1679,7 +1627,6 @@ mod tests {
         payload: &[u8],
         schema: &novarocks_execution::exec::chunk::ChunkSchemaRef,
     ) -> Result<novarocks_execution::exec::chunk::Chunk, String> {
-        use novarocks_cluster_types::UniqueId;
         use novarocks_execution::runtime::exchange::{
             ExchangeColumnBinding, ExchangeKey, ExchangePopResult, ExecutionExchangeRegistry,
         };
@@ -1692,9 +1639,23 @@ mod tests {
         };
         use novarocks_execution_types::{StageId, TaskId};
         let registry = ExecutionExchangeRegistry::default();
+        let execution = QueryExecutionId::new(QueryId::new(13, 17), AttemptId::new(1).unwrap())
+            .map_err(|error| error.to_string())?;
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let sender = TaskIdentity::new(
+            execution,
+            StageId::new(2).unwrap(),
+            TaskId::new(2).unwrap(),
+            process,
+        );
+        let destination = TaskIdentity::new(
+            execution,
+            StageId::new(1).unwrap(),
+            TaskId::new(1).unwrap(),
+            process,
+        );
         let key = ExchangeKey {
-            task_key_hi: 47,
-            task_key_lo: 83,
+            task: destination,
             node_id: 1,
         };
         let control = Arc::new(RuntimeErrorState::default());
@@ -1713,25 +1674,9 @@ mod tests {
                 factory,
             )
             .map_err(|source| source.to_string())?;
-        let execution = QueryExecutionId::new(QueryId::new(13, 17), AttemptId::new(1).unwrap())
-            .map_err(|error| error.to_string())?;
-        let process = novarocks_cluster_types::testkit::worker_process_id();
-        let sender = TaskIdentity::new(
-            execution,
-            StageId::new(2).unwrap(),
-            TaskId::new(2).unwrap(),
-            process,
-        );
-        let destination = TaskIdentity::new(
-            execution,
-            StageId::new(1).unwrap(),
-            TaskId::new(1).unwrap(),
-            process,
-        );
         let stream = ExchangeStreamIdentity::try_new(
-            ExchangeSource::new(sender, UniqueId::new(79, 81), 0),
+            ExchangeSource::new(sender, 0),
             destination,
-            UniqueId::new(key.task_key_hi, key.task_key_lo),
             FragmentNodeId::new(key.node_id),
         )
         .map_err(|error| error.to_string())?;
@@ -1993,9 +1938,9 @@ mod tests {
 
     use super::{
         PreparedDistributedAttemptAffinity, PreparedDistributedTemplateIdentity,
-        RuntimeFilterArtifactId, RuntimeFilterDeploymentAttachment, derive_task_key,
-        merge_catalog_properties, validate_bound_attempt_identity,
-        validate_prepared_template_affinity, validate_request_match,
+        RuntimeFilterArtifactId, RuntimeFilterDeploymentAttachment, merge_catalog_properties,
+        validate_bound_attempt_identity, validate_prepared_template_affinity,
+        validate_request_match,
     };
     use novarocks_execution_types::QueryId;
     use novarocks_rpc_codec::catalog::CatalogSet;
@@ -2161,27 +2106,6 @@ mod tests {
             error
                 .message()
                 .contains("conflicting materialization inputs")
-        );
-    }
-
-    #[test]
-    fn task_key_is_stable_and_attempt_bound() {
-        let query_id = QueryId::new(41, 73);
-        let first_attempt =
-            QueryExecutionId::new(query_id, AttemptId::new(1).expect("valid attempt"))
-                .expect("valid execution id");
-        let second_attempt =
-            QueryExecutionId::new(query_id, AttemptId::new(2).expect("valid attempt"))
-                .expect("valid execution id");
-
-        let first = derive_task_key(first_attempt, 9, 3).expect("first task key");
-        assert_eq!(
-            derive_task_key(first_attempt, 9, 3).expect("repeated task key"),
-            first
-        );
-        assert_ne!(
-            derive_task_key(second_attempt, 9, 3).expect("second task key"),
-            first
         );
     }
 

@@ -435,8 +435,7 @@ impl QueryTaskExecution {
             normal_drain_can_start: !self.terminal_cleanup_started
                 && failure == FailureReadiness::Empty
                 && !current_turn_failed
-                && self.strict_pending.is_empty()
-                && !self.required_split_completion_pending(),
+                && self.strict_pending.is_empty(),
         }
     }
     pub(crate) fn try_begin_normal_drain(&mut self) {
@@ -445,12 +444,11 @@ impl QueryTaskExecution {
             || self.terminal_cleanup_started
             || self.failure_cause().is_some()
             || !self.strict_pending.is_empty()
-            || self.required_split_completion_pending()
         {
             return;
         }
         // At the whole-graph cut the Root has released its result and
-        // strict consumers and required split acknowledgements are complete.
+        // strict consumers have reached their terminals.
         // Demand-driven tails no longer have to reach a physical terminal.
         self.normal_drain_started = true;
     }

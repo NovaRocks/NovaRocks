@@ -54,7 +54,6 @@ fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
         (1..=count)
             .map(|id| novarocks::TaskExchangeDestination {
                 task: Some(encode_task_identity(identity(3, id))),
-                task_key: Some(unique(3, i64::from(id))),
                 endpoint: Some(novarocks::QueryControlEndpoint {
                     host: "127.0.0.1".to_owned(),
                     port: 9060,
@@ -65,7 +64,6 @@ fn creation_decodes_wide_frozen_topology_and_exact_assignment() {
     };
     let source = |ordinal| novarocks::TaskExchangeSource {
         task: Some(encode_task_identity(identity(1, ordinal + 1))),
-        task_key: Some(unique(1, i64::from(ordinal + 1))),
         sender_ordinal: ordinal,
     };
     let topology = novarocks::TaskExchangeTopology {

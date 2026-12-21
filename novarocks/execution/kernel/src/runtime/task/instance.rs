@@ -183,14 +183,8 @@ impl ExchangeInputAssignments {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskSinkAssignment {
     None,
-    StreamDestinations {
-        destinations: Vec<TaskDestination>,
-        sender_id: Option<i32>,
-    },
-    DestinationGroups {
-        groups: Vec<Vec<TaskDestination>>,
-        sender_id: Option<i32>,
-    },
+    StreamDestinations { destinations: Vec<TaskDestination> },
+    DestinationGroups { groups: Vec<Vec<TaskDestination>> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -395,31 +389,25 @@ mod tests {
         assert!(matches!(
             TaskSinkAssignment::StreamDestinations {
                 destinations: Vec::new(),
-                sender_id: Some(9),
             },
             TaskSinkAssignment::StreamDestinations {
                 destinations,
-                sender_id: Some(9),
             } if destinations.is_empty()
         ));
         assert!(matches!(
             TaskSinkAssignment::DestinationGroups {
                 groups: vec![Vec::new()],
-                sender_id: None,
             },
             TaskSinkAssignment::DestinationGroups {
                 groups,
-                sender_id: None,
             } if groups.len() == 1
         ));
         assert!(matches!(
             TaskSinkAssignment::DestinationGroups {
                 groups: vec![Vec::new()],
-                sender_id: Some(11),
             },
             TaskSinkAssignment::DestinationGroups {
                 groups,
-                sender_id: Some(11),
             } if groups.len() == 1
         ));
     }
@@ -443,7 +431,6 @@ mod tests {
             exchanges,
             TaskSinkAssignment::StreamDestinations {
                 destinations: Vec::new(),
-                sender_id: None,
             },
             runtime_options,
             NonZeroUsize::new(4).expect("pipeline DOP"),
@@ -466,7 +453,6 @@ mod tests {
             spec.sink_assignment(),
             TaskSinkAssignment::StreamDestinations {
                 destinations,
-                sender_id: None,
             } if destinations.is_empty()
         ));
         assert!(

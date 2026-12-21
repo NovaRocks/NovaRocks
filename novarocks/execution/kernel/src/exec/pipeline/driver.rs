@@ -5615,7 +5615,7 @@ mod root_quantum_retirement_tests {
         let source = UniqueId::new(42_101, 1);
         let task_key = UniqueId::new(42_101, 2);
         let key = ExchangeReceiverKey {
-            task_key,
+            task: fixture.task(task_key),
             node_id: 7,
         };
         let factory = fixture.creation(task_key);

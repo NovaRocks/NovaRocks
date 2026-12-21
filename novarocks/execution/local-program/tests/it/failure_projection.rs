@@ -21,6 +21,7 @@ use novarocks_local_program::*;
 #[test]
 fn actual_sink_shape_preserves_duplicate_column_failure() {
     let duplicate = StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         1,
         DataStreamPartitionType::Unpartitioned,
         vec![],

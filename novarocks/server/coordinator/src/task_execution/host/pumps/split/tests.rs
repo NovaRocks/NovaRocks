@@ -361,3 +361,46 @@ fn split_progress_uses_the_original_pump_handoff() {
     assert!(notice.uses_join_custody());
     assert!(notice.handoff().is_none());
 }
+
+#[test]
+fn late_reply_after_stop_only_retires_the_original_delivery() {
+    let (records, target, task) = fixture();
+    let update = request(&target, 5);
+    let ticket = records
+        .begin(task.query_execution_id(), &target, &update)
+        .unwrap();
+    let pump = PayloadRef(NonZeroU64::new(11).unwrap());
+    let delivery = publish(&records, pump);
+    let operation = novarocks_execution_types::testkit::task_operation_id();
+    records.operation_released(delivery, operation).unwrap();
+
+    let stop = SplitAssignmentStop::default();
+    stop.stop();
+    records.close_external();
+    records
+        .operation_settled(
+            delivery,
+            operation,
+            SplitDeliverySettlement::Accepted(Box::new([
+                novarocks_attempt::split_delivery::AcceptedPlanNode {
+                    plan_node_id: 5,
+                    accepted_through_sequence: 0,
+                    no_more_splits: true,
+                    queued_splits: 0,
+                },
+            ])),
+        )
+        .unwrap();
+    assert_eq!(
+        records.poll(ticket, &stop).unwrap().unwrap_err().kind(),
+        TaskUpdateTransportErrorKind::Closed
+    );
+    assert!(records.next_input(pump).unwrap().is_none());
+    assert!(
+        records
+            .begin(task.query_execution_id(), &target, &update)
+            .is_err()
+    );
+    assert!(records.take_remaining_after_close().is_some());
+    assert!(records.take_remaining_after_close().is_none());
+}

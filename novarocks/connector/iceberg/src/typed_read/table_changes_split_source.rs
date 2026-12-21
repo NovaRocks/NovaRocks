@@ -299,7 +299,7 @@ impl TableChangesSplitSource {
             return Poll::Ready(Err(invalid("connector split batch size must be positive")));
         }
         if self.closed {
-            return Poll::Ready(Ok(ConnectorSplitBatch::closed()));
+            return Poll::Ready(Ok(ConnectorSplitBatch::finished()));
         }
         let mut splits = Vec::new();
         let mut visited_manifest = self.loaded.is_some();

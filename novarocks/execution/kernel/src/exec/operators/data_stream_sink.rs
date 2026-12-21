@@ -234,35 +234,6 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 pub(crate) use output_groups::StreamOutputPolicy;
 use output_groups::{HeldBatch, OutputGroups, RoutedStream, append_batch_rows};
 
-#[cfg(test)]
-static DATA_STREAM_PAYLOAD_IDENTITIES: OnceLock<Mutex<Vec<(UniqueId, i32, bool)>>> =
-    OnceLock::new();
-
-#[cfg(test)]
-#[allow(
-    dead_code,
-    reason = "Retained for distributed sink end-of-stream assertions."
-)]
-pub(crate) fn take_eos_be_number_for_test(task_key: UniqueId) -> Option<i32> {
-    let mut identities = DATA_STREAM_PAYLOAD_IDENTITIES
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .expect("data stream payload identity lock");
-    let position = identities
-        .iter()
-        .position(|(recorded_task_key, _, eos)| *recorded_task_key == task_key && *eos)?;
-    Some(identities.swap_remove(position).1)
-}
-
-#[cfg(test)]
-fn record_payload_identity_for_test(task_key: UniqueId, be_number: i32, eos: bool) {
-    DATA_STREAM_PAYLOAD_IDENTITIES
-        .get_or_init(|| Mutex::new(Vec::new()))
-        .lock()
-        .expect("data stream payload identity lock")
-        .push((task_key, be_number, eos));
-}
-
 fn is_low_cardinality_exchange_dictionary(data_type: &DataType) -> bool {
     matches!(
         data_type,
@@ -2010,7 +1981,6 @@ pub struct DataStreamSinkOperatorFactory {
     init_error: Option<ExecutionFailure>,
     input: DataStreamSinkOperatorFactoryInput,
     task_key: UniqueId,
-    sender_id: Option<i32>,
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     plan_node_id: i32,
     profile_identity: Option<Arc<CompiledOperatorProfile>>,
@@ -2032,7 +2002,6 @@ impl DataStreamSinkOperatorFactory {
     pub(crate) fn new(
         input: DataStreamSinkOperatorFactoryInput,
         task_key: UniqueId,
-        sender_id: Option<i32>,
         plan_node_id: i32,
         transmitter: Arc<dyn ExchangeFrameTransmitter>,
         send_buffer: Arc<ExchangeSendBuffer>,
@@ -2052,7 +2021,6 @@ impl DataStreamSinkOperatorFactory {
             init_error,
             input,
             task_key,
-            sender_id,
             transmitter,
             plan_node_id,
             profile_identity: None,
@@ -2196,14 +2164,6 @@ impl OperatorFactory for DataStreamSinkOperatorFactory {
     fn create(&self, dop: i32, driver_id: i32) -> Box<dyn Operator> {
         use tracing::debug;
 
-        let sender_id = self
-            .sender_id
-            .unwrap_or((self.task_key.low() as i32) & 0x7fffffff);
-        // Initial value only; overwritten by bind_runtime_state /
-        // sync_be_number from RuntimeState.instance_ordinal (the FE-assigned instance
-        // index) before the sink sends. At instance 0 this stays 0.
-        let be_number = 0i32;
-
         if driver_id == 0 {
             let part_type = self.input.output_partition_type.display_name();
             let dest_count = self.input.destinations.len();
@@ -2212,18 +2172,16 @@ impl OperatorFactory for DataStreamSinkOperatorFactory {
                 .destinations
                 .iter()
                 .take(3)
-                .map(|d| format_uuid(d.task_key().high(), d.task_key().low()))
+                .map(|d| d.task_identity().to_string())
                 .collect::<Vec<_>>()
                 .join(",");
             debug!(
-                "DataStreamSink created: task_key={} plan_node_id={} dest_node_id={} part_type={} dop={} sender_id={} be_number={} destinations={} dest_preview=[{}]",
+                "DataStreamSink created: task_key={} plan_node_id={} dest_node_id={} part_type={} dop={} destinations={} dest_preview=[{}]",
                 format_uuid(self.task_key.high(), self.task_key.low()),
                 self.plan_node_id,
                 self.input.dest_node_id,
                 part_type,
                 dop.max(1),
-                sender_id,
-                be_number,
                 dest_count,
                 dest_preview
             );
@@ -2240,8 +2198,6 @@ impl OperatorFactory for DataStreamSinkOperatorFactory {
             transmitter: Arc::clone(&self.transmitter),
             init_error,
             driver_id,
-            sender_id,
-            be_number,
             send_group: Arc::clone(&self.send_group),
             random_next: 0,
             output_policy: self.output_policy,
@@ -2302,7 +2258,6 @@ impl OperatorFactory for DataStreamSinkOperatorFactory {
 }
 
 struct PendingPayload {
-    be_number: i32,
     payload: ExchangeRetainedPayload,
     rows: usize,
 }
@@ -2324,8 +2279,6 @@ struct DataStreamSinkOperator {
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     init_error: Option<ExecutionFailure>,
     driver_id: i32,
-    sender_id: i32,
-    be_number: i32,
     send_group: Arc<ExchangeSenderGroup>,
     random_next: usize,
     output_policy: StreamOutputPolicy,
@@ -2458,7 +2411,6 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             control.bind_construction_factory(factory.clone());
         }
         self.compiled_control = Some(control);
-        self.be_number = state.instance_ordinal().unwrap_or(0);
         let runtime = state
             .execution_runtime()
             .ok_or(crate::runtime::runtime_state::RuntimeBindingFailure::MissingExecutionRuntime)?;
@@ -2488,8 +2440,6 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                     stream: route.stream,
                     destination: destination.endpoint().clone(),
                     sender_count: destination.sender_count(),
-                    sender_id: self.sender_id,
-                    backend_number: self.be_number,
                     delivery: self.input.delivery,
                     max_unit_bytes: self.max_unit_payload_bytes,
                     retry_delay: std::time::Duration::from_millis(10),
@@ -2566,11 +2516,10 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         // The factory's shared stream owner registers the one gate observable
         // while binding. Every driver observes that same state transition.
         tracing::debug!(
-            "DataStreamSink registered driver: task_key={} driver_id={} dest_node_id={} sender_id={} remaining_drivers={}",
+            "DataStreamSink registered driver: task_key={} driver_id={} dest_node_id={} remaining_drivers={}",
             format_uuid(self.task_key.high(), self.task_key.low()),
             self.driver_id,
             self.input.dest_node_id,
-            self.sender_id,
             self.finish_state.remaining_drivers.load(Ordering::SeqCst)
         );
         Ok(())
@@ -2658,11 +2607,6 @@ impl DataStreamSinkOperator {
         &self,
         destination: &TaskDestination,
     ) -> ExecutionResult<novarocks_execution_types::ExchangeStreamIdentity> {
-        if destination.source_task_key() != self.task_key {
-            return Err(stream_contract(
-                "exchange destination has another source fragment instance",
-            ));
-        }
         let source = self
             .error_state
             .as_ref()
@@ -2670,17 +2614,10 @@ impl DataStreamSinkOperator {
             .ok_or_else(|| {
                 stream_contract("exchange sender requires its original Task identity")
             })?;
-        let target = destination.task_identity().ok_or_else(|| {
-            stream_contract("exchange destination requires its frozen Task identity")
-        })?;
+        let target = destination.task_identity();
         novarocks_execution_types::ExchangeStreamIdentity::try_new(
-            novarocks_execution_types::ExchangeSource::new(
-                source,
-                destination.source_task_key(),
-                destination.sender_ordinal(),
-            ),
+            novarocks_execution_types::ExchangeSource::new(source, destination.sender_ordinal()),
             target,
-            *destination.task_key(),
             novarocks_execution_types::FragmentNodeId::new(self.input.dest_node_id),
         )
         .map_err(stream_contract)
@@ -2713,7 +2650,7 @@ impl DataStreamSinkOperator {
         let Some(gates) = self.edge_gates.as_ref() else {
             return Ok(None);
         };
-        let key = ExchangeDestinationKey::new(*dest.task_key(), self.input.dest_node_id);
+        let key = ExchangeDestinationKey::new(dest.task_identity(), self.input.dest_node_id);
         gates
             .gate_for_destination(key)
             .cloned()
@@ -2750,14 +2687,9 @@ impl DataStreamSinkOperator {
     /// and the driver retries once the edge opens. A blocked driver is polled,
     /// so the wait is bounded even without a wake-up.
     fn awaits_edge_permission(&self) -> bool {
-        self.input
-            .destinations
-            .iter()
-            .enumerate()
-            .any(|(idx, dest)| {
-                !Self::is_pseudo_destination(dest)
-                    && self.destination_state_at(idx) == Some(EdgeSendState::AwaitingPermission)
-            })
+        self.input.destinations.iter().enumerate().any(|(idx, _)| {
+            self.destination_state_at(idx) == Some(EdgeSendState::AwaitingPermission)
+        })
     }
 
     fn has_pending_data(&self) -> bool {
@@ -2779,8 +2711,7 @@ impl DataStreamSinkOperator {
         if self.input.delivery == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
             && !self.aborting.load(Ordering::Acquire)
             && self.destinations().iter().enumerate().any(|(i, d)| {
-                !Self::is_pseudo_destination(d)
-                    && self.destination_withdrawn(i)
+                self.destination_withdrawn(i)
                     && self
                         .stream_for_destination(d)
                         .is_ok_and(|stream| !self.send_group.has_end(stream))
@@ -2835,11 +2766,10 @@ impl DataStreamSinkOperator {
                 // that finished with its seal unsent is indistinguishable
                 // from one that never got that far.
                 tracing::debug!(
-                    "DataStreamSink finished: task_key={} driver_id={} dest_node_id={} sender_id={} end_of_stream_sent={} last_driver={}",
+                    "DataStreamSink finished: task_key={} driver_id={} dest_node_id={} end_of_stream_sent={} last_driver={}",
                     format_uuid(self.task_key.high(), self.task_key.low()),
                     self.driver_id,
                     self.input.dest_node_id,
-                    self.sender_id,
                     self.end_of_stream_sent.load(Ordering::SeqCst),
                     self.finish_completed_set.load(Ordering::SeqCst),
                 );
@@ -2877,18 +2807,6 @@ impl DataStreamSinkOperator {
 
     /// Returns true if the destination at index `i` is a pseudo (pruned-bucket) destination.
     ///
-    /// In bucket shuffle joins, FE creates one destination per bucket of the probe-side table.
-    /// When predicates prune away all tablets in some buckets, FE still emits destination entries
-    /// to keep the bucket index ↔ destination index mapping correct for the hash partitioner,
-    /// but marks them with `task_key.lo == -1` and an invalid (zero) port.
-    /// No fragment instance runs for these buckets, so the sender must skip them entirely:
-    /// no data buffering, no serialization, no EOS packet.
-    /// StarRocks BE applies the same `lo == -1` check in DataStreamSender::send_chunk(),
-    /// ExchangeSinkOperator::push_chunk(), and Channel::close().
-    fn is_pseudo_destination(dest: &TaskDestination) -> bool {
-        dest.task_key().low() == -1
-    }
-
     /// Evaluate applicability once over the original payload. Only its TRUE
     /// rows demand key roots; selected INSERT and no-match rows keep their
     /// original payload position without reading a target key.
@@ -3086,11 +3004,6 @@ impl DataStreamSinkOperator {
         pending: &PendingPayload,
     ) -> ExecutionResult<GroupPublication> {
         let stream = route.stream;
-        if pending.be_number != self.send_group.backend_number(stream)? {
-            return Err(stream_contract(
-                "encoded exchange backend number differs from its frozen stream metadata",
-            ));
-        }
         let dest = &self.destinations()[route.destination];
         let gate = self.destination_gate(dest)?.ok_or_else(|| {
             stream_contract("exchange publication has no frozen destination gate")
@@ -3120,8 +3033,6 @@ impl DataStreamSinkOperator {
             if pending.rows != 0 {
                 self.observe_first_multicast_enqueue(stream, &gate, pending.rows);
             }
-            #[cfg(test)]
-            record_payload_identity_for_test(self.task_key, pending.be_number, false);
         } else if matches!(outcome, GroupPublication::Withdrawn)
             && self.input.delivery
                 == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
@@ -3159,8 +3070,8 @@ impl DataStreamSinkOperator {
         let source = stream.source();
         let identity = source.task();
         let execution = identity.query_execution_id();
-        let task_key = source.task_key();
-        let destination_task_key = stream.destination_task_key();
+        let task_key = source.task().task_key();
+        let destination_task_key = stream.destination().task_key();
         observer.observe(&format!(
             "{} execution_id={}:{}:{} stage={} task={} backend={} task_key={:x}:{:x} driver_id={} edge_id={} destination_task={} destination_task_key={:x}:{:x} node_id={} rows={rows}",
             novarocks_observation_markers::EXCHANGE_MULTICAST_DRIVER_ENQUEUED,
@@ -3218,7 +3129,6 @@ impl DataStreamSinkOperator {
         #[cfg(novarocks_dev_controls)]
         let dest = &self.destinations()[_destination];
         let row_count = chunk.len();
-        let be_number = self.be_number;
         let encode_start = std::time::Instant::now();
         let error_state = self
             .error_state
@@ -3239,7 +3149,6 @@ impl DataStreamSinkOperator {
         #[cfg(novarocks_dev_controls)]
         if self.observe_writer_results
             && let Some(scope) = self.writer_diagnostics.as_ref()
-            && let Some(destination) = dest.task_identity()
             && (payload_bytes <= self.max_unit_payload_bytes || row_count == 1)
             && let [kind, _, _, fragment, ..] = chunk.record_batch().columns()
             && let Some(kind) = kind.as_any().downcast_ref::<arrow::array::Int8Array>()
@@ -3247,6 +3156,7 @@ impl DataStreamSinkOperator {
                 .as_any()
                 .downcast_ref::<arrow::array::BinaryArray>()
         {
+            let destination = dest.task_identity();
             let commit_kind =
                 novarocks_connector_api::connector::write_stack::WriterRowKind::CommitFragment
                     .to_wire();
@@ -3298,7 +3208,6 @@ impl DataStreamSinkOperator {
             ));
         }
         Ok(EncodedBatch::Ready(PendingPayload {
-            be_number,
             payload: retained,
             rows: row_count,
         }))
@@ -3331,9 +3240,7 @@ impl DataStreamSinkOperator {
         if groups.has_aliased_destinations {
             let mut merged = vec![Vec::new(); groups.len()];
             for (group, rows) in groups.by_destination.iter().zip(partitions) {
-                if let Some(group) = group {
-                    merged[*group].extend(rows);
-                }
+                merged[*group].extend(rows);
             }
             for (group, mut rows) in merged.into_iter().enumerate() {
                 if !rows.is_empty() {
@@ -3344,9 +3251,7 @@ impl DataStreamSinkOperator {
             }
         } else {
             for (group, rows) in groups.by_destination.iter().zip(partitions) {
-                if let Some(group) = group
-                    && !rows.is_empty()
-                {
+                if !rows.is_empty() {
                     ctx.checkpoint()?;
                     self.append_group(*group, &mut output, OutputBatchRows::Selected(&rows))?;
                 }
@@ -3514,8 +3419,7 @@ impl DataStreamSinkOperator {
                 .iter()
                 .enumerate()
                 .all(|(index, destination)| {
-                    Self::is_pseudo_destination(destination)
-                        || self.destination_withdrawn(index)
+                    self.destination_withdrawn(index)
                         || self
                             .stream_for_destination(destination)
                             .map_or(true, |stream| self.send_group.can_publish(stream))
@@ -3567,7 +3471,7 @@ impl DataStreamSinkOperator {
                 Some(EdgeSendState::AwaitingPermission) => {
                     return Err(stream_contract(format_args!(
                         "exchange send EOS reached destination {} whose edge is still awaiting permission",
-                        dest.task_key()
+                        dest.task_identity()
                     )));
                 }
                 None | Some(EdgeSendState::Open) => {}
@@ -3581,12 +3485,6 @@ impl DataStreamSinkOperator {
             match self.send_group.finish(stream)? {
                 GroupPublication::Published => {
                     sealed += 1;
-                    #[cfg(test)]
-                    record_payload_identity_for_test(
-                        self.task_key,
-                        self.send_group.backend_number(stream)?,
-                        true,
-                    );
                 }
                 GroupPublication::Withdrawn => skipped += 1,
                 GroupPublication::Backpressured => return Ok(()),
@@ -3598,11 +3496,10 @@ impl DataStreamSinkOperator {
         // than the intent to send.
         self.end_of_stream_sent.store(true, Ordering::SeqCst);
         tracing::debug!(
-            "DataStreamSink end-of-stream sent: task_key={} driver_id={} dest_node_id={} sender_id={} sealed={} skipped={}",
+            "DataStreamSink end-of-stream sent: task_key={} driver_id={} dest_node_id={} sealed={} skipped={}",
             format_uuid(self.task_key.high(), self.task_key.low()),
             self.driver_id,
             self.input.dest_node_id,
-            self.sender_id,
             sealed,
             skipped,
         );
@@ -3756,9 +3653,11 @@ impl SinkKernel for DataStreamSinkOperator {
             return Err(error);
         }
         if !self.destinations().is_empty()
-            && self.destinations().iter().enumerate().all(|(index, dest)| {
-                Self::is_pseudo_destination(dest) || self.destination_withdrawn(index)
-            })
+            && self
+                .destinations()
+                .iter()
+                .enumerate()
+                .all(|(index, _)| self.destination_withdrawn(index))
         {
             self.cancel();
             if self.multicast_branch

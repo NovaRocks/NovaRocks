@@ -122,16 +122,11 @@ fn fixture_with_producers(width: u32) -> Fixture {
         producers
             .iter()
             .enumerate()
-            .map(|(ordinal, task)| {
-                EdgeProducer::new(*task, UniqueId::new(1, ordinal as i64), ordinal as u32)
-            })
+            .map(|(ordinal, task)| EdgeProducer::new(*task, ordinal as u32))
             .collect(),
         consumers
             .iter()
-            .enumerate()
-            .map(|(index, task)| {
-                EdgeDestination::new(*task, UniqueId::new(2, index as i64), endpoint())
-            })
+            .map(|task| EdgeDestination::new(*task, endpoint()))
             .collect(),
     )
     .unwrap();
@@ -210,7 +205,8 @@ fn position_shard_creation_freezes_the_exact_priced_inbound_roster() {
         let mut edge = fixture.topology.edges.values().next().unwrap().clone();
         edge.delivery = novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain;
         let receiver = &edge.destinations[0];
-        let (identity, task_key) = (receiver.task, receiver.task_key);
+        let identity = receiver.task;
+        let task_key = identity.task_key();
         if shards {
             edge.bind_position_shard_source_dops(|task| {
                 let width = if task == fixture.producers[0] { 1 } else { 300 };

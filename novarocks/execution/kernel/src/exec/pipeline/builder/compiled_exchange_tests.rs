@@ -53,7 +53,6 @@ use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
 use crate::runtime::exchange::ExchangeKey;
-use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::exchange::{
     CompiledExchangeReceivers, materialize_compiled_exchange_receivers,
 };
@@ -409,30 +408,17 @@ fn programs_from_plan(plan: PhysicalPlan, receiver: NodeId) -> Programs {
     }
 }
 
-fn runtime_state() -> Arc<RuntimeState> {
-    Arc::new(RuntimeState::for_local_execution(
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(crate::runtime::execution_runtime::test_execution_runtime()),
-    ))
-}
-
-fn stream_assignment() -> TaskSinkAssignment {
+fn stream_assignment(fixture: &Fixture) -> TaskSinkAssignment {
     TaskSinkAssignment::StreamDestinations {
         destinations: vec![
             TaskDestination::new(
-                CONSUMER_FINST,
+                fixture.task(CONSUMER_FINST),
                 RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-                PRODUCER_FINST,
                 0,
                 1,
             )
             .expect("destination"),
         ],
-        sender_id: None,
     }
 }
 
@@ -447,7 +433,7 @@ fn receivers_at(
 ) -> CompiledExchangeReceivers {
     materialize_compiled_exchange_receivers(
         &programs.consumer,
-        instance,
+        Some(fixture.task(instance)),
         &assignments(programs.receiver),
         fixture.port.clone(),
         Some(&fixture.creation(instance)),
@@ -456,6 +442,7 @@ fn receivers_at(
 }
 
 fn prepare_error(
+    fixture: &Fixture,
     program: &Arc<LocalProgram>,
     sink: Box<dyn OperatorFactory>,
     bindings: ExchangeBindings,
@@ -467,7 +454,7 @@ fn prepare_error(
         bindings,
         task_key(instance),
         1,
-        runtime_state(),
+        fixture.state(instance),
         Arc::new(NoopTaskEventSink),
     ) {
         Ok(_) => panic!("compiled program must be refused"),
@@ -561,7 +548,7 @@ fn assert_gather_stream_positionally(programs: Programs, local_nullable: [bool; 
     let producer_sink = fixture
         .sink(
             &programs.producer,
-            &stream_assignment(),
+            &stream_assignment(&fixture),
             PRODUCER_FINST,
             fixture.transport.clone(),
             None,
@@ -633,6 +620,7 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
     };
 
     let missing = prepare_error(
+        &fixture,
         &programs.consumer,
         result_sink(),
         ExchangeBindings::default(),
@@ -643,8 +631,7 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
     let receiver = i32::try_from(programs.receiver.get()).unwrap();
     let binding = |node_id: i32, instance: UniqueId| ExchangeBinding {
         key: ExchangeKey {
-            task_key_hi: instance.high(),
-            task_key_lo: instance.low(),
+            task: fixture.task(instance),
             node_id,
         },
         expected_senders: 1,
@@ -654,27 +641,42 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
     let mut extra = ExchangeBindings::default();
     extra.insert(receiver, binding(receiver, CONSUMER_FINST));
     extra.insert(receiver + 97, binding(receiver + 97, CONSUMER_FINST));
-    let extra = prepare_error(&programs.consumer, result_sink(), extra, CONSUMER_FINST);
+    let extra = prepare_error(
+        &fixture,
+        &programs.consumer,
+        result_sink(),
+        extra,
+        CONSUMER_FINST,
+    );
     assert!(extra.contains("has no compiled exchange source"), "{extra}");
 
     let mut miskeyed = ExchangeBindings::default();
     miskeyed.insert(receiver, binding(receiver + 1, CONSUMER_FINST));
-    let miskeyed = prepare_error(&programs.consumer, result_sink(), miskeyed, CONSUMER_FINST);
+    let miskeyed = prepare_error(
+        &fixture,
+        &programs.consumer,
+        result_sink(),
+        miskeyed,
+        CONSUMER_FINST,
+    );
     assert!(miskeyed.contains("is keyed to node"), "{miskeyed}");
 
     let mut foreign = ExchangeBindings::default();
     foreign.insert(receiver, binding(receiver, PRODUCER_FINST));
-    let foreign = prepare_error(&programs.consumer, result_sink(), foreign, CONSUMER_FINST);
-    assert!(
-        foreign.contains("belongs to fragment instance"),
-        "{foreign}"
+    let foreign = prepare_error(
+        &fixture,
+        &programs.consumer,
+        result_sink(),
+        foreign,
+        CONSUMER_FINST,
     );
+    assert!(foreign.contains("names another Task"), "{foreign}");
 
     // The receiver projection itself refuses assignments that do not cover
     // exactly the compiled receivers.
     let uncovered = match materialize_compiled_exchange_receivers(
         &programs.consumer,
-        CONSUMER_FINST,
+        Some(fixture.task(CONSUMER_FINST)),
         &ExchangeInputAssignments::default(),
         Arc::clone(&port),
         Some(&crate::runtime::task::exchange::test_receiver_creation_factory()),
@@ -696,7 +698,7 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
     );
     let surplus = match materialize_compiled_exchange_receivers(
         &programs.consumer,
-        CONSUMER_FINST,
+        Some(fixture.task(CONSUMER_FINST)),
         &ExchangeInputAssignments::new(surplus),
         Arc::clone(&port),
         Some(&crate::runtime::task::exchange::test_receiver_creation_factory()),
@@ -712,6 +714,7 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
 
 #[test]
 fn compiled_sink_materialization_refuses_mismatched_capabilities() {
+    let fixture = Fixture::new();
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let programs = programs();
     let transmitter = crate::runtime::task::io::exchange::discard_exchange_transmitter;
@@ -740,7 +743,7 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
 
     let stray_result_sink = detail(materialize_compiled_sink(
         &programs.producer,
-        &stream_assignment(),
+        &stream_assignment(&fixture),
         PRODUCER_FINST,
         transmitter(),
         Some(Box::new(ResultSinkFactory::new(ResultSinkBuffer::new()))),
@@ -769,11 +772,10 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
     );
 }
 
-fn destination(instance: UniqueId) -> TaskDestination {
+fn destination(fixture: &Fixture, instance: UniqueId) -> TaskDestination {
     TaskDestination::new(
-        instance,
+        fixture.task(instance),
         RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-        PRODUCER_FINST,
         0,
         1,
     )
@@ -864,8 +866,10 @@ fn compiled_hash_stream_places_rows_by_the_exchange_hash_of_its_key_roots() {
         .sink(
             &programs.producer,
             &TaskSinkAssignment::StreamDestinations {
-                destinations: vec![destination(CONSUMER_FINST), destination(CONSUMER_FINST_2)],
-                sender_id: None,
+                destinations: vec![
+                    destination(&fixture, CONSUMER_FINST),
+                    destination(&fixture, CONSUMER_FINST_2),
+                ],
             },
             PRODUCER_FINST,
             fixture.transport.clone(),
@@ -1239,7 +1243,7 @@ fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit
     let assignment = assignments(programs.receiver);
     let missing = match materialize_compiled_exchange_receivers(
         &programs.consumer,
-        CONSUMER_FINST,
+        Some(fixture.task(CONSUMER_FINST)),
         &assignment,
         port.clone(),
         None,
@@ -1255,7 +1259,7 @@ fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit
     );
     let receivers = materialize_compiled_exchange_receivers(
         &programs.consumer,
-        CONSUMER_FINST,
+        Some(fixture.task(CONSUMER_FINST)),
         &assignment,
         port,
         Some(&factory),
@@ -1310,7 +1314,7 @@ fn compiled_receiver_schema_first_memory_refusal_rolls_back_without_registration
     tracker.reject_above(baseline + 1);
     let error = match materialize_compiled_exchange_receivers(
         &programs.consumer,
-        CONSUMER_FINST,
+        Some(fixture.task(CONSUMER_FINST)),
         &assignments(programs.receiver),
         port,
         Some(&factory),
@@ -1329,6 +1333,7 @@ fn compiled_receiver_schema_first_memory_refusal_rolls_back_without_registration
 // with their old evaluator; this uses an actual compiled single-branch sink.
 #[test]
 fn compiled_stream_materialization_keeps_its_exact_edge_gate() {
+    let fixture = Fixture::new();
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let programs = programs();
     let gates =
@@ -1337,7 +1342,7 @@ fn compiled_stream_materialization_keeps_its_exact_edge_gate() {
     for gated in [false, true] {
         let factory = materialize_compiled_sink(
             &programs.producer,
-            &stream_assignment(),
+            &stream_assignment(&fixture),
             PRODUCER_FINST,
             crate::runtime::task::io::exchange::discard_exchange_transmitter(),
             None,

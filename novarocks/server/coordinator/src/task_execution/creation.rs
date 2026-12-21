@@ -60,16 +60,15 @@ use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct EdgeProducer {
     task: TaskIdentity,
-    task_key: UniqueId,
+
     sender_ordinal: u32,
     position_shard_dop: Option<NonZeroU32>,
 }
 
 impl EdgeProducer {
-    pub(crate) const fn new(task: TaskIdentity, task_key: UniqueId, sender_ordinal: u32) -> Self {
+    pub(crate) const fn new(task: TaskIdentity, sender_ordinal: u32) -> Self {
         Self {
             task,
-            task_key,
             sender_ordinal,
             position_shard_dop: None,
         }
@@ -80,21 +79,13 @@ impl EdgeProducer {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct EdgeDestination {
     task: TaskIdentity,
-    task_key: UniqueId,
+
     endpoint: RuntimeEndpoint,
 }
 
 impl EdgeDestination {
-    pub(crate) const fn new(
-        task: TaskIdentity,
-        task_key: UniqueId,
-        endpoint: RuntimeEndpoint,
-    ) -> Self {
-        Self {
-            task,
-            task_key,
-            endpoint,
-        }
+    pub(crate) const fn new(task: TaskIdentity, endpoint: RuntimeEndpoint) -> Self {
+        Self { task, endpoint }
     }
 }
 
@@ -194,7 +185,6 @@ impl SharedEdge {
             .map(|destination| {
                 ExchangeDestination::new(
                     destination.task,
-                    destination.task_key,
                     destination.endpoint.clone(),
                     self.destination_node_id,
                 )
@@ -302,11 +292,7 @@ impl AttemptTopology {
             }
             delivery = Some(edge.delivery);
             for producer in &edge.producers {
-                sources.push(ExchangeSource::new(
-                    producer.task,
-                    producer.task_key,
-                    producer.sender_ordinal,
-                ));
+                sources.push(ExchangeSource::new(producer.task, producer.sender_ordinal));
                 if let Some(dop) = producer.position_shard_dop {
                     if source_dops.is_empty() {
                         source_dops.reserve_exact(source_count);
@@ -526,7 +512,6 @@ impl TaskCreationSeed {
             for destination in edge.destinations.iter() {
                 let destination = wire_size::destination(
                     destination.task,
-                    destination.task_key,
                     destination.endpoint.host(),
                     destination.endpoint.port() as u16,
                     edge.destination_node_id.get(),
@@ -555,12 +540,8 @@ impl TaskCreationSeed {
                 }
                 delivery = Some(edge.delivery);
                 for producer in edge.producers.iter() {
-                    let source = wire_size::source(
-                        producer.task,
-                        producer.task_key,
-                        producer.sender_ordinal,
-                    )
-                    .map_err(|_| failure())?;
+                    let source = wire_size::source(producer.task, producer.sender_ordinal)
+                        .map_err(|_| failure())?;
                     bytes = add(bytes, wire_size::message(2, source).map_err(|_| failure())?)?;
                     if let Some(dop) = producer.position_shard_dop {
                         source_dop_bytes =

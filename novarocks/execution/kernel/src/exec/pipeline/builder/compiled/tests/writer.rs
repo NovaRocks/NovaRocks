@@ -800,7 +800,7 @@ fn run_insert(
         bindings,
     } = materialize_compiled_exchange_receivers(
         &insert.finish,
-        FINISH_FINST,
+        Some(fixture.task(FINISH_FINST)),
         &ExchangeInputAssignments::new(BTreeMap::from([(
             FragmentNodeId::new(i32::try_from(insert.receiver.get()).unwrap()),
             ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
@@ -820,15 +820,13 @@ fn run_insert(
             &TaskSinkAssignment::StreamDestinations {
                 destinations: vec![
                     TaskDestination::new(
-                        FINISH_FINST,
+                        fixture.task(FINISH_FINST),
                         RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-                        WRITER_FINST,
                         0,
                         1,
                     )
                     .expect("destination"),
                 ],
-                sender_id: None,
             },
             WRITER_FINST,
             fixture.transport.clone(),

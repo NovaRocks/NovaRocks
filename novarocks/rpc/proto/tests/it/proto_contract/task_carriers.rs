@@ -138,7 +138,6 @@ fn destination() -> novarocks::TaskExchangeDestination {
                 value: vec![1, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1],
             }),
         }),
-        task_key: Some(id(3, 4)),
         endpoint: Some(novarocks::QueryControlEndpoint {
             host: "10.0.0.8".to_string(),
             port: 8060,
@@ -235,8 +234,8 @@ fn task_topology_owns_runtime_endpoint_and_producer_sender_position() {
     destination_fields.sort_unstable();
     assert_eq!(
         destination_fields,
-        vec![1, 2, 3, 4],
-        "TaskExchangeDestination keeps the task fence, fragment instance, endpoint and node"
+        vec![1, 3, 4],
+        "TaskExchangeDestination keeps the task, endpoint and node"
     );
     let endpoint = destination_value
         .endpoint

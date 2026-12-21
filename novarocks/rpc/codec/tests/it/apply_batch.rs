@@ -546,7 +546,7 @@ fn a_node_execution_reference_round_trips_with_its_coordinator_fence() {
 }
 
 #[test]
-fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
+fn topology_round_trips_task_identities_and_rejects_a_duplicate_source() {
     let process = backend();
     let wire = novarocks::TaskExchangeTopology {
         outbound: vec![novarocks::TaskExchangeEdge {
@@ -555,7 +555,6 @@ fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
             partitioning: novarocks::ExchangePartitioning::Hash as i32,
             destinations: vec![novarocks::TaskExchangeDestination {
                 task: Some(encode_task_identity(identity(3, 1, process))),
-                task_key: Some(unique(3, 1)),
                 endpoint: Some(novarocks::QueryControlEndpoint {
                     host: "127.0.0.1".to_owned(),
                     port: 9060,
@@ -572,12 +571,10 @@ fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
             sources: vec![
                 novarocks::TaskExchangeSource {
                     task: Some(encode_task_identity(identity(1, 1, process))),
-                    task_key: Some(unique(1, 1)),
                     sender_ordinal: 0,
                 },
                 novarocks::TaskExchangeSource {
                     task: Some(encode_task_identity(identity(1, 2, process))),
-                    task_key: Some(unique(1, 2)),
                     sender_ordinal: 1,
                 },
             ],
@@ -599,8 +596,8 @@ fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
         assert_eq!(encode_topology(&decoded), changed);
     }
     assert_eq!(
-        decoded.outbound()[0].destinations()[0].task_key(),
-        novarocks_cluster_types::UniqueId::new(3, 1)
+        decoded.outbound()[0].destinations()[0].task(),
+        identity(3, 1, process)
     );
     assert_eq!(decoded.inbound()[0].expected_sender_count().get(), 2);
     assert_eq!(
@@ -635,7 +632,6 @@ fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
         .sources
         .push(novarocks::TaskExchangeSource {
             task: Some(encode_task_identity(identity(1, 1, process))),
-            task_key: Some(unique(1, 1)),
             sender_ordinal: 0,
         });
     assert_eq!(
@@ -675,12 +671,10 @@ fn position_shard_roster_is_optional_complete_positive_and_must_drain() {
             sources: vec![
                 novarocks::TaskExchangeSource {
                     task: Some(encode_task_identity(identity(1, 2, process))),
-                    task_key: Some(unique(1, 2)),
                     sender_ordinal: 1,
                 },
                 novarocks::TaskExchangeSource {
                     task: Some(encode_task_identity(identity(1, 1, process))),
-                    task_key: Some(unique(1, 1)),
                     sender_ordinal: 0,
                 },
             ],
@@ -808,7 +802,6 @@ fn a_create_assignment_binds_each_outbound_edge_of_its_own_descriptor() {
                 partitioning: novarocks::ExchangePartitioning::Random as i32,
                 destinations: vec![novarocks::TaskExchangeDestination {
                     task: Some(encode_task_identity(target)),
-                    task_key: Some(unique(3, 1)),
                     endpoint: Some(novarocks::QueryControlEndpoint {
                         host: "127.0.0.1".to_owned(),
                         port: 9060,

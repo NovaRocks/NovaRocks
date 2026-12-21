@@ -458,10 +458,15 @@ mod tests {
     }
 
     fn task_key(fragment_id: FragmentId, instance_index: usize) -> UniqueId {
-        crate::query_execution::artifact::task_key_for_contract_test(
-            execution_id().query_id(),
-            fragment_id,
-            instance_index,
+        // The fixture schedules one root first, followed by its leaf tasks.
+        let (stage, id) = match fragment_id {
+            ROOT => (1, 1),
+            LEAF => (2, 2 + u32::try_from(instance_index).unwrap()),
+            _ => panic!("unknown fixture fragment"),
+        };
+        execution_id().task_key(
+            novarocks_execution_types::StageId::new(stage).unwrap(),
+            novarocks_execution_types::TaskId::new(id).unwrap(),
         )
     }
 

@@ -29,7 +29,7 @@
 //! typed facts, for owners that need to prove two values are the same; it is
 //! not a creation contract.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -181,19 +181,12 @@ impl RuntimeEndpoint {
 
 /// One frozen destination of one push exchange edge.
 ///
-/// It carries both addresses on purpose. The task identity is the protocol
-/// fence; the fragment catalog name is the execution kernel's key, and it is
-/// what an actual exchange frame carries. Freezing the one-to-one mapping here
-/// is what makes the two provably the same target rather than two
-/// independently derived guesses.
-///
 /// The producer's sender position is not here. Every destination of one edge
 /// counts the producer at the same position, so that fact belongs to the
 /// [`ExchangeEdge`] and exists once.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExchangeDestination {
     task: TaskIdentity,
-    task_key: UniqueId,
     endpoint: RuntimeEndpoint,
     destination_node_id: FragmentNodeId,
 }
@@ -201,21 +194,14 @@ pub struct ExchangeDestination {
 impl ExchangeDestination {
     pub const fn new(
         task: TaskIdentity,
-        task_key: UniqueId,
         endpoint: RuntimeEndpoint,
         destination_node_id: FragmentNodeId,
     ) -> Self {
         Self {
             task,
-            task_key,
             endpoint,
             destination_node_id,
         }
-    }
-
-    /// The execution kernel's key for this destination.
-    pub const fn task_key(&self) -> UniqueId {
-        self.task_key
     }
 
     pub const fn task(&self) -> TaskIdentity {
@@ -275,23 +261,14 @@ impl ExchangeEdge {
                 return Err(DescriptorError::EdgeDestinationNodeMismatch(edge_id));
             }
         }
-        // A destination set is a set, on both addresses. A repeated task would
-        // double-count senders on this edge, and a repeated kernel key would
-        // make a send ambiguous. This mirrors what an inbound node already
-        // requires of its source set.
+        // Repeating a destination would double-count senders on this edge.
         let mut by_task: Vec<TaskIdentity> = destinations
             .iter()
             .map(|destination| destination.task())
             .collect();
         by_task.sort_unstable();
         by_task.dedup();
-        let mut by_key: Vec<UniqueId> = destinations
-            .iter()
-            .map(|destination| destination.task_key())
-            .collect();
-        by_key.sort_unstable();
-        by_key.dedup();
-        if by_task.len() != destinations.len() || by_key.len() != destinations.len() {
+        if by_task.len() != destinations.len() {
             return Err(DescriptorError::DuplicateEdgeDestination(edge_id));
         }
         Ok(Self {
@@ -333,22 +310,18 @@ impl ExchangeEdge {
 
 /// One frozen source of one inbound exchange node.
 ///
-/// An inbound frame identifies its sender by the kernel key, so the frozen set
-/// has to be searchable by that key. Carrying the task identity alongside it
-/// is what turns "a frame from some instance" into "a frame from exactly this
-/// task on exactly this process".
+/// An inbound frame names its original Task and its ordinal among all
+/// producers of the destination node.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ExchangeSource {
     task: TaskIdentity,
-    task_key: UniqueId,
     sender_ordinal: u32,
 }
 
 impl ExchangeSource {
-    pub const fn new(task: TaskIdentity, task_key: UniqueId, sender_ordinal: u32) -> Self {
+    pub const fn new(task: TaskIdentity, sender_ordinal: u32) -> Self {
         Self {
             task,
-            task_key,
             sender_ordinal,
         }
     }
@@ -357,20 +330,12 @@ impl ExchangeSource {
         self.task
     }
 
-    pub const fn task_key(self) -> UniqueId {
-        self.task_key
-    }
-
     pub const fn sender_ordinal(self) -> u32 {
         self.sender_ordinal
     }
 }
 
-#[derive(Debug)]
-struct InboundSources {
-    by_task: HashSet<TaskIdentity>,
-    by_kernel_key: HashMap<UniqueId, usize>,
-}
+type InboundSources = HashMap<TaskIdentity, usize>;
 
 /// One inbound exchange node of a consumer task.
 ///
@@ -408,13 +373,7 @@ impl ExchangeInbound {
         let mut by_task: Vec<TaskIdentity> = sources.iter().map(|source| source.task()).collect();
         by_task.sort_unstable();
         by_task.dedup();
-        let mut by_key: Vec<UniqueId> = sources.iter().map(|source| source.task_key()).collect();
-        by_key.sort_unstable();
-        by_key.dedup();
-        // Both addresses must be unique: two tasks sharing one kernel key
-        // would make a frame ambiguous, and one task appearing twice would
-        // inflate the expected sender count.
-        if by_task.len() != sources.len() || by_key.len() != sources.len() {
+        if by_task.len() != sources.len() {
             return Err(DescriptorError::DuplicateInboundSource(node_id));
         }
         let mut ordinals = sources
@@ -481,26 +440,23 @@ impl ExchangeInbound {
 
     fn source_index(&self) -> &InboundSources {
         self.source_index.get_or_init(|| {
-            let mut by_task = HashSet::with_capacity(self.sources.len());
-            let mut by_kernel_key = HashMap::with_capacity(self.sources.len());
-            for (index, source) in self.sources.iter().enumerate() {
-                by_task.insert(source.task());
-                by_kernel_key.insert(source.task_key(), index);
-            }
-            Arc::new(InboundSources {
-                by_task,
-                by_kernel_key,
-            })
+            Arc::new(
+                self.sources
+                    .iter()
+                    .enumerate()
+                    .map(|(index, source)| (source.task(), index))
+                    .collect(),
+            )
         })
     }
 
     pub fn accepts_source(&self, source: TaskIdentity) -> bool {
-        self.source_index().by_task.contains(&source)
+        self.source_index().contains_key(&source)
     }
 
-    /// Resolves the frozen source that an inbound frame's kernel key names.
-    pub fn source_by_kernel_key(&self, key: UniqueId) -> Option<ExchangeSource> {
-        let index = *self.source_index().by_kernel_key.get(&key)?;
+    /// Resolves the frozen source by its full task identity.
+    pub fn source_by_task(&self, task: TaskIdentity) -> Option<ExchangeSource> {
+        let index = *self.source_index().get(&task)?;
         Some(self.sources[index])
     }
 }
@@ -573,7 +529,7 @@ impl InboundExchangeIndex {
     /// Inline storage and initialized entries, excluding allocator overhead.
     pub fn metadata_bytes_estimate(&self) -> Option<usize> {
         use std::mem::{size_of, size_of_val};
-        let source_index_entry = size_of::<(UniqueId, usize)>();
+        let source_index_entry = size_of::<(TaskIdentity, usize)>();
         let mut bytes = size_of::<Self>().checked_add(size_of_val(self.nodes()))?;
         bytes = bytes.checked_add(
             self.by_node
@@ -588,8 +544,7 @@ impl InboundExchangeIndex {
             if let Some(index) = node.source_index.get() {
                 bytes = bytes
                     .checked_add(size_of::<InboundSources>())?
-                    .checked_add(index.by_task.len().checked_mul(size_of::<TaskIdentity>())?)?
-                    .checked_add(index.by_kernel_key.len().checked_mul(source_index_entry)?)?;
+                    .checked_add(index.len().checked_mul(source_index_entry)?)?;
             }
         }
         Some(bytes)
@@ -905,12 +860,6 @@ mod tests {
         )
     }
 
-    /// The kernel key the coordinator derives for one task. The mapping only has
-    /// to be one-to-one, which a distinct value per task id satisfies.
-    fn key(stage: u32, id: u32) -> UniqueId {
-        UniqueId::new(i64::from(stage), i64::from(id))
-    }
-
     fn endpoint() -> RuntimeEndpoint {
         RuntimeEndpoint::new("127.0.0.1", 9060).expect("valid endpoint")
     }
@@ -924,12 +873,7 @@ mod tests {
     }
 
     fn destination(target: TaskIdentity, node: i32) -> ExchangeDestination {
-        ExchangeDestination::new(
-            target,
-            key(target.stage_id().get(), target.task_id().get()),
-            endpoint(),
-            FragmentNodeId::new(node),
-        )
+        ExchangeDestination::new(target, endpoint(), FragmentNodeId::new(node))
     }
 
     fn edge(
@@ -950,11 +894,7 @@ mod tests {
     }
 
     fn source(from: TaskIdentity) -> ExchangeSource {
-        ExchangeSource::new(
-            from,
-            key(from.stage_id().get(), from.task_id().get()),
-            from.task_id().get() - 1,
-        )
+        ExchangeSource::new(from, from.task_id().get() - 1)
     }
 
     fn descriptor(
@@ -1041,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn an_edges_destination_set_is_a_set_on_both_addresses() {
+    fn an_edge_has_distinct_destination_tasks() {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let target = task(2, 1, backend);
         let repeated = destination(target, 10);
@@ -1049,19 +989,6 @@ mod tests {
             edge(1, 10, vec![repeated.clone(), repeated], 0, 1),
             Err(DescriptorError::DuplicateEdgeDestination(edge_id(1))),
             "a repeated destination would double-count senders on this edge"
-        );
-
-        // Two distinct tasks may not share one kernel key either: a send
-        // naming that key would be ambiguous.
-        let shared_key = ExchangeDestination::new(
-            task(2, 2, backend),
-            key(2, 1),
-            endpoint(),
-            FragmentNodeId::new(10),
-        );
-        assert_eq!(
-            edge(1, 10, vec![destination(target, 10), shared_key], 0, 1),
-            Err(DescriptorError::DuplicateEdgeDestination(edge_id(1)))
         );
 
         assert!(
@@ -1104,21 +1031,6 @@ mod tests {
                 FragmentNodeId::new(10)
             ))
         );
-        // Two distinct tasks may not share one kernel key either: a frame
-        // naming that key would be ambiguous.
-        assert_eq!(
-            ExchangeInbound::try_new(
-                FragmentNodeId::new(10),
-                vec![
-                    ExchangeSource::new(task(1, 1, backend), key(9, 9), 0),
-                    ExchangeSource::new(task(1, 2, backend), key(9, 9), 1),
-                ],
-                crate::ExchangeDeliveryRequirement::DemandDriven,
-            ),
-            Err(DescriptorError::DuplicateInboundSource(
-                FragmentNodeId::new(10)
-            ))
-        );
         let inbound = ExchangeInbound::try_new(
             FragmentNodeId::new(10),
             vec![source(task(1, 1, backend)), source(task(1, 2, backend))],
@@ -1129,23 +1041,25 @@ mod tests {
         assert!(inbound.accepts_source(task(1, 2, backend)));
         assert!(!inbound.accepts_source(task(1, 3, backend)));
         assert_eq!(
-            inbound.source_by_kernel_key(key(1, 2)).map(|s| s.task()),
+            inbound
+                .source_by_task(task(1, 2, backend))
+                .map(|s| s.task()),
             Some(task(1, 2, backend))
         );
-        assert_eq!(inbound.source_by_kernel_key(key(4, 4)), None);
+        assert_eq!(inbound.source_by_task(task(4, 4, backend)), None);
 
         for (invalid, received) in [
             (
                 vec![
-                    ExchangeSource::new(task(1, 1, backend), key(1, 1), 0),
-                    ExchangeSource::new(task(1, 2, backend), key(1, 2), 0),
+                    ExchangeSource::new(task(1, 1, backend), 0),
+                    ExchangeSource::new(task(1, 2, backend), 0),
                 ],
                 vec![0, 0],
             ),
             (
                 vec![
-                    ExchangeSource::new(task(1, 1, backend), key(1, 1), 0),
-                    ExchangeSource::new(task(1, 2, backend), key(1, 2), 2),
+                    ExchangeSource::new(task(1, 1, backend), 0),
+                    ExchangeSource::new(task(1, 2, backend), 2),
                 ],
                 vec![0, 2],
             ),
@@ -1279,8 +1193,8 @@ mod tests {
                 ExchangeInbound::try_new(
                     FragmentNodeId::new(20),
                     vec![
-                        ExchangeSource::new(source_a, key(1, 1), first),
-                        ExchangeSource::new(source_b, key(1, 2), second),
+                        ExchangeSource::new(source_a, first),
+                        ExchangeSource::new(source_b, second),
                     ],
                     crate::ExchangeDeliveryRequirement::DemandDriven,
                 )

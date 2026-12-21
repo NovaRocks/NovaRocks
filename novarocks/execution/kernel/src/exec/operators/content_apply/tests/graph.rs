@@ -222,6 +222,7 @@ fn events(
 
 fn stream(role: ProgramOutputRole, destination: i32, layout: &StaticLayout) -> StaticStreamBranch {
     StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         destination,
         DataStreamPartitionType::Unpartitioned,
         vec![],

@@ -594,6 +594,12 @@ pub(crate) mod test_support {
         pub(crate) fn new_measured() -> Arc<Self> {
             Self::with_measurements(Some(Box::default()))
         }
+        #[cfg(test)]
+        pub(crate) fn measured_for(identity: TaskIdentity) -> Arc<Self> {
+            let mut owner = Self::new_measured();
+            Arc::get_mut(&mut owner).unwrap().identity = identity;
+            owner
+        }
 
         fn with_measurements(
             measurements: Option<Box<crate::runtime::task_measurements::TaskExecutionMeasurements>>,

@@ -2211,7 +2211,6 @@ fn exercise_fragment_roles_with_preparation(
         novarocks_execution_types::FragmentNodeId::new(7),
         vec![novarocks_execution_types::ExchangeSource::new(
             self::task(f.identity, 2),
-            novarocks_cluster_types::UniqueId::new(2, 2),
             0,
         )],
         novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,

@@ -538,6 +538,7 @@ fn static_sink_rejects_missing_branch_binding() {
     let (values, layout) = values();
     let sink = StaticSinkProgram::try_data_stream(
         novarocks_local_program::StaticStreamBranch::try_new(
+            novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
             7,
             novarocks_execution_types::DataStreamPartitionType::Random,
             vec![],
@@ -867,6 +868,7 @@ fn compile_program_stream_sink_uses_same_control_and_exact_projected_layout() {
     let layout = source.nodes()[0].output_layout().clone();
     let sink = StaticSinkProgram::try_data_stream(
         novarocks_local_program::StaticStreamBranch::try_new(
+            novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
             9,
             novarocks_execution_types::DataStreamPartitionType::Random,
             vec![],

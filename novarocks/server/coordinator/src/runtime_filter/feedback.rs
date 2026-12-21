@@ -111,15 +111,9 @@ impl RuntimeFilterFeedbackState {
         else {
             return Err("required aggregate group scope scan is already bound".into());
         };
-        Ok(DeferredScopeBinding::new(
-            self.execution_id,
-            scan,
-            |issuer| {
-                let observer = Arc::new(RequiredScopeFeedback::new(issuer));
-                entry.insert(Arc::clone(&observer));
-                observer
-            },
-        ))
+        let observer = Arc::new(RequiredScopeFeedback::new());
+        entry.insert(Arc::clone(&observer));
+        Ok(DeferredScopeBinding::new(self.execution_id, scan, observer))
     }
 
     /// The declaration is installed before the attempt's readers and split

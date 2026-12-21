@@ -287,7 +287,7 @@ impl Body {
         let sink = match sink {
             BodySink::Result => FragmentSink::Result,
             BodySink::Stream(kind) => {
-                let edge = EdgeId::new(1);
+                let edge = EdgeId::new(0);
                 cuts.outbound = Box::from([OutboundFragmentCut {
                     edge,
                     kind: EdgeKind::Stream,

@@ -461,11 +461,7 @@ fn window_scheduler(
         SplitAssignmentStop::default(),
     );
     scheduler
-        .start_delivery(
-            scan(1),
-            BTreeMap::from([(target(), items)]),
-            SplitEnumeration::NaturalEnd(Box::default()),
-        )
+        .start_delivery(scan(1), BTreeMap::from([(target(), items)]), true)
         .unwrap();
     (scheduler, port)
 }
@@ -539,11 +535,7 @@ fn split_window_charges_uncovered_even_after_ack_and_resumes_from_snapshot() {
     assert!(scheduler.is_backpressured(scan(1)));
     let (_, items) = units(8, &[1]);
     scheduler
-        .start_delivery(
-            scan(2),
-            BTreeMap::from([(target(), items)]),
-            SplitEnumeration::Closed,
-        )
+        .start_delivery(scan(2), BTreeMap::from([(target(), items)]), true)
         .unwrap();
     settle(&mut scheduler);
     assert!(scheduler.is_terminal_for(scan(2)));
@@ -601,13 +593,8 @@ fn split_window_thresholds_allow_empty_terminal_but_never_bypass_method_limit() 
 }
 
 #[test]
-fn split_window_oversize_head_and_closed_suffix_do_not_prove_coverage() {
+fn split_window_sends_oversize_head_and_stops_at_closed_suffix() {
     let (mut scheduler, port) = window_scheduler(8, &[70 << 20, 1], 64 << 20);
-    let receipts = Arc::new(SplitEnumerationReceipts::new(
-        scheduler.execution_id,
-        std::iter::once(scan(1)),
-    ));
-    scheduler.install_enumeration_receipts(receipts.clone());
     port.change(|q| {
         q.received_through = Some(9);
         q.queued_items = 1;
@@ -637,7 +624,7 @@ fn split_window_oversize_head_and_closed_suffix_do_not_prove_coverage() {
     port.change(|q| q.closed = true);
     settle(&mut scheduler);
     assert!(!scheduler.delivery_in_progress());
-    assert!(receipts.complete(scheduler.execution_id).is_none());
+    assert_eq!(port.lengths(), [(1, false)]);
 }
 
 #[test]

@@ -518,15 +518,8 @@ fn a_file_whose_statistics_are_disjoint_from_the_static_predicate_is_pruned() {
     let batch = source
         .next_batch(8, &DynamicFilterSnapshot::all_complete())
         .unwrap();
-    let (splits, enumeration) = batch.into_parts();
-    let novarocks_connector_api::connector::read_stack::SplitEnumeration::NaturalEnd(pruning) =
-        enumeration
-    else {
-        panic!("expected natural end");
-    };
-    let (basis, files) = pruning.entries().next().unwrap();
-    assert_eq!(basis, SplitPruningBasis::StaticPredicate);
-    assert_eq!(files.file_count, 1);
+    assert!(batch.no_more_splits());
+    let splits = batch.splits();
     assert_eq!(splits.len(), 1);
     assert_eq!(splits[0].path(), "b.parquet");
     assert_eq!(
@@ -574,15 +567,7 @@ fn a_completed_dynamic_filter_prunes_a_file_before_split_expansion() {
 
     let batch = source.next_batch(8, &filter).expect("batch");
     assert!(batch.is_empty());
-    let (_, enumeration) = batch.into_parts();
-    let novarocks_connector_api::connector::read_stack::SplitEnumeration::NaturalEnd(pruning) =
-        enumeration
-    else {
-        panic!("expected natural end");
-    };
-    let (basis, files) = pruning.entries().next().unwrap();
-    assert_eq!(basis, SplitPruningBasis::DynamicFilter);
-    assert_eq!(files.file_count, 1);
+    assert!(batch.no_more_splits());
     assert_eq!(
         source.profile_snapshot(),
         SplitSourceProfile {
@@ -595,29 +580,19 @@ fn a_completed_dynamic_filter_prunes_a_file_before_split_expansion() {
 }
 
 #[test]
-fn strict_empty_filters_keep_prepared_splits_and_only_attribute_unexpanded_files() {
-    use novarocks_connector_api::connector::read_stack::SplitEnumeration;
-
-    let handle = handle_with(Some(10), BTreeSet::from([amount_column()]));
-    for (filter, expected_basis) in [
-        (
-            DynamicFilterSnapshot::new(TupleDomain::none(), true),
-            SplitPruningBasis::DynamicFilter,
-        ),
-        (
-            DynamicFilterSnapshot::empty_content_demand(),
-            SplitPruningBasis::EmptyDemand,
-        ),
+fn content_target_finishes_the_expanded_file_and_skips_unopened_files_on_empty_demand() {
+    let handle = handle_with(Some(10), BTreeSet::from([amount_column()])).with_mv_content_target();
+    for filter in [
+        DynamicFilterSnapshot::new(TupleDomain::none(), true),
+        DynamicFilterSnapshot::empty_content_demand(),
     ] {
-        let mut source = IcebergSplitEnumerator::with_pruning(
+        let mut source = IcebergSplitEnumerator::try_new(
             &handle,
             vec![
                 planned(read_file("a.parquet", 100, 10)),
                 planned(read_file("b.parquet", 100, 10)),
             ],
             IcebergSplitEnumeratorOptions::default(),
-            SplitPruningLedger::default(),
-            true,
         )
         .unwrap();
         let first = source
@@ -625,27 +600,17 @@ fn strict_empty_filters_keep_prepared_splits_and_only_attribute_unexpanded_files
             .unwrap();
         assert!(!first.no_more_splits());
         assert_eq!(first.splits()[0].path(), "a.parquet");
-        let (remaining, enumeration) = source.next_batch(32, &filter).unwrap().into_parts();
+        let last = source.next_batch(32, &filter).unwrap();
+        assert!(last.no_more_splits());
+        let remaining = last.splits();
         assert_eq!(remaining.len(), 9);
         assert!(remaining.iter().all(|split| split.path() == "a.parquet"));
-        let SplitEnumeration::NaturalEnd(pruning) = enumeration else {
-            panic!("expected natural end");
-        };
-        assert!(pruning.complete_file_inventory());
-        let facts = pruning.entries().collect::<Vec<_>>();
-        assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].0, expected_basis);
-        assert_eq!(facts[0].1.file_count, 1);
-        assert_ne!(facts[0].1.identity_digest, [0; 32]);
+        assert_eq!(source.profile_snapshot().files_expanded, 1);
         source.close().unwrap();
-        assert!(matches!(
-            source
-                .next_batch(1, &DynamicFilterSnapshot::all_complete())
-                .unwrap()
-                .into_parts()
-                .1,
-            SplitEnumeration::Closed
-        ));
+        let empty = source
+            .next_batch(1, &DynamicFilterSnapshot::all_complete())
+            .unwrap();
+        assert!(empty.is_empty() && empty.no_more_splits());
     }
 }
 
@@ -669,8 +634,6 @@ fn batches_are_bounded_and_an_empty_batch_is_not_the_end() {
 
 #[test]
 fn an_unsatisfiable_dynamic_filter_finishes_without_fabricating_a_wait() {
-    use novarocks_connector_api::connector::read_stack::SplitEnumeration;
-
     let handle = handle_with(Some(10), BTreeSet::from([amount_column()]));
     let mut source = split_source_for(
         &handle,
@@ -689,14 +652,6 @@ fn an_unsatisfiable_dynamic_filter_finishes_without_fabricating_a_wait() {
     let batch = source.next_batch(4, &unsatisfiable).expect("batch");
     assert!(batch.is_empty());
     assert!(batch.no_more_splits());
-    let (_, SplitEnumeration::NaturalEnd(pruning)) = batch.into_parts() else {
-        panic!("expected natural end");
-    };
-    assert!(!pruning.complete_file_inventory());
-    let facts = pruning.entries().collect::<Vec<_>>();
-    assert_eq!(facts.len(), 1);
-    assert_eq!(facts[0].0, SplitPruningBasis::DynamicFilter);
-    assert_eq!(facts[0].1.file_count, 1);
 }
 
 #[test]
@@ -1472,9 +1427,13 @@ fn change_window_batches_are_bounded_and_close_is_idempotent() {
     let mut source = IcebergChangeWindowSplitEnumerator::new(plan);
     let first = source.next_batch(2, &filter).expect("first batch");
     assert_eq!(first.into_splits().len(), 2);
-    let second = source.next_batch(2, &filter).expect("second batch");
+    // The frozen removal survives a contradictory predicate arriving
+    // after both additions were emitted.
+    let empty = DynamicFilterSnapshot::new(TupleDomain::none(), true);
+    let second = source.next_batch(2, &empty).expect("second batch");
     assert!(second.no_more_splits());
-    assert_eq!(second.into_splits().len(), 1);
+    assert_eq!(second.splits().len(), 1);
+    assert_eq!(second.splits()[0].data().path(), "removed.parquet");
     assert!(source.is_finished());
 
     assert!(source.close().is_ok());
@@ -1565,7 +1524,6 @@ fn surviving_files_keep_shared_views_on_both_sides_until_encoding() {
 
 #[test]
 fn a_new_batch_requires_one_candidate_shared_by_all_three_domains() {
-    use novarocks_connector_api::connector::read_stack::SplitEnumeration;
     use novarocks_connector_types::{Bound, Range};
     let ty = ConnectorValueType::BigInt;
     let on_amount = |values| {
@@ -1616,39 +1574,24 @@ fn a_new_batch_requires_one_candidate_shared_by_all_three_domains() {
     assert_eq!(first.splits()[0].path(), "first");
     // E and F agree on 1, F and D on 2, E and D on 3.
     let filter = DynamicFilterSnapshot::new(points(2, 3), true);
-    let (last, SplitEnumeration::NaturalEnd(pruning)) =
-        source.next_batch(1, &filter).unwrap().into_parts()
-    else {
-        panic!("expected natural end")
-    };
-    assert!(last.is_empty());
-    let mut expected = SplitPruningLedger::default();
-    record_pruned_data_file(
-        &mut expected,
-        SplitPruningBasis::DynamicFilter,
-        &make("second").read_file,
-    )
-    .unwrap();
-    assert_eq!(*pruning, expected);
+    let last = source.next_batch(1, &filter).unwrap();
+    assert!(last.is_empty() && last.no_more_splits());
     assert_eq!(source.profile_snapshot().files_pruned, 1);
     source.close().unwrap();
 }
 
 #[test]
-fn empty_demand_after_the_first_range_never_counts_the_whole_file() {
-    use novarocks_connector_api::connector::read_stack::SplitEnumeration;
+fn only_prepared_source_finishes_the_last_range_after_an_empty_filter() {
     let handle = handle_with(None, BTreeSet::from([amount_column()]));
-    for complete in [false, true] {
+    for prepared in [false, true] {
         let mut h = planned(read_file("H", 128, 3));
         h.split_offsets = vec![4, 70];
-        let mut source = IcebergSplitEnumerator::with_pruning(
-            &handle,
-            vec![h],
-            IcebergSplitEnumeratorOptions::default(),
-            SplitPruningLedger::default(),
-            complete,
-        )
-        .unwrap();
+        let build = if prepared {
+            IcebergSplitEnumerator::for_prepared_source
+        } else {
+            IcebergSplitEnumerator::try_new
+        };
+        let mut source = build(&handle, vec![h], IcebergSplitEnumeratorOptions::default()).unwrap();
         let first = source
             .next_batch(1, &DynamicFilterSnapshot::all_complete())
             .unwrap();
@@ -1656,16 +1599,12 @@ fn empty_demand_after_the_first_range_never_counts_the_whole_file() {
             (first.splits()[0].start(), first.splits()[0].length()),
             (4, 66)
         );
-        let (tail, SplitEnumeration::NaturalEnd(ledger)) = source
+        let last = source
             .next_batch(2, &DynamicFilterSnapshot::new(TupleDomain::none(), true))
-            .unwrap()
-            .into_parts()
-        else {
-            panic!("expected natural end")
-        };
-        assert_eq!(ledger.entries().count(), 0);
-        assert_eq!(ledger.complete_file_inventory(), complete);
-        if complete {
+            .unwrap();
+        assert!(last.no_more_splits());
+        let tail = last.splits();
+        if prepared {
             assert_eq!(tail.len(), 1);
             assert_eq!((tail[0].start(), tail[0].length()), (70, 58));
         } else {

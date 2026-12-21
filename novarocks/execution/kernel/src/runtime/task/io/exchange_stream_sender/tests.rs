@@ -24,7 +24,6 @@ use crate::runtime::task::io::exchange_unit::{
     ExchangeAdmissionVerdict, ExchangeDeliveryCallback, ExchangeDemandCallback, ExchangeGrantWake,
     ExchangeUnitReceipt,
 };
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskIdentity};
 use std::sync::OnceLock;
@@ -336,11 +335,9 @@ fn stream_in_query_at_peer(
     ExchangeStreamIdentity::try_new(
         ExchangeSource::new(
             task(1, novarocks_cluster_types::testkit::worker_process_id()),
-            UniqueId::new(1, i64::from(ordinal) + 1),
             ordinal,
         ),
         task(2, peer),
-        UniqueId::new(2, 2),
         FragmentNodeId::new(7),
     )
     .unwrap()
@@ -366,8 +363,6 @@ fn sender_in_query(
             stream: stream_in_query(ordinal, query),
             destination: RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
             sender_count: 16,
-            sender_id: 4,
-            backend_number: 5,
             delivery,
             max_unit_bytes: 1024,
             retry_delay: Duration::from_millis(1),
@@ -393,8 +388,6 @@ fn sender_accepts_a_payload_above_the_legacy_constant_inside_its_unit_bound() {
             stream: stream_in_query(1, 1),
             destination: RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
             sender_count: 16,
-            sender_id: 4,
-            backend_number: 5,
             delivery: ExchangeDeliveryRequirement::DemandDriven,
             max_unit_bytes: wide,
             retry_delay: Duration::from_millis(1),
@@ -419,8 +412,6 @@ fn sender_accepts_a_payload_above_the_legacy_constant_inside_its_unit_bound() {
             stream: stream_in_query(2, 1),
             destination: RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
             sender_count: 16,
-            sender_id: 4,
-            backend_number: 5,
             delivery: ExchangeDeliveryRequirement::DemandDriven,
             max_unit_bytes: narrow,
             retry_delay: Duration::from_millis(1),
@@ -536,8 +527,6 @@ fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
             stream: stream_in_query(1, 1),
             destination: RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
             sender_count: 16,
-            sender_id: 4,
-            backend_number: 5,
             delivery: ExchangeDeliveryRequirement::DemandDriven,
             max_unit_bytes: 1024,
             retry_delay: Duration::from_millis(1),
@@ -1612,9 +1601,8 @@ fn peer_blocked_large_unit_does_not_block_a_healthy_peer() {
     let stream = first.config.stream;
     let mut config = first.config.clone();
     config.stream = ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(stream.source().task(), UniqueId::new(1, 99), 2),
+        ExchangeSource::new(stream.source().task(), 2),
         stream.destination(),
-        stream.destination_task_key(),
         stream.destination_node(),
     )
     .unwrap();
@@ -2307,7 +2295,7 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
     let gates = ExchangeEdgeGates::try_new([(
         edge,
         vec![ExchangeDestinationKey::new(
-            stream.destination_task_key(),
+            stream.destination(),
             stream.destination_node().get(),
         )],
     )])

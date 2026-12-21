@@ -339,7 +339,7 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
         bindings,
     } = materialize_compiled_exchange_receivers(
         &compiled.finish,
-        FINISH_FINST,
+        Some(fixture.task(FINISH_FINST)),
         &ExchangeInputAssignments::new(BTreeMap::from([
             (
                 FragmentNodeId::new(i32::try_from(compiled.receiver.get()).unwrap()),
@@ -367,11 +367,11 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
         );
     }
     let summary_key = ExchangeReceiverKey {
-        task_key: FINISH_FINST,
+        task: fixture.task(FINISH_FINST),
         node_id: summary_node,
     };
     let writer_key = ExchangeReceiverKey {
-        task_key: FINISH_FINST,
+        task: fixture.task(FINISH_FINST),
         node_id: i32::try_from(compiled.receiver.get()).unwrap(),
     };
     let summary_stream = fixture.stream(SUMMARY_FINST, FINISH_FINST, summary_node, 0);
@@ -397,15 +397,13 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
             &TaskSinkAssignment::StreamDestinations {
                 destinations: vec![
                     TaskDestination::new(
-                        FINISH_FINST,
+                        fixture.task(FINISH_FINST),
                         RuntimeEndpoint::new("127.0.0.1", 9030).unwrap(),
-                        WRITER_FINST,
                         0,
                         1,
                     )
                     .unwrap(),
                 ],
-                sender_id: None,
             },
             WRITER_FINST,
             Arc::new(CountUnits {

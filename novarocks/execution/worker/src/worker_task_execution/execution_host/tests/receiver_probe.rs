@@ -47,11 +47,7 @@ pub(in crate::worker_task_execution) fn check_refused_binding(body: &Body, nodes
             .map(|id| {
                 ExchangeInbound::try_new(
                     FragmentNodeId::new(id),
-                    vec![ExchangeSource::new(
-                        identity(query, id as u32, 1),
-                        UniqueId::new(query, i64::from(id)),
-                        0,
-                    )],
+                    vec![ExchangeSource::new(identity(query, id as u32, 1), 0)],
                     novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
                 )
                 .unwrap()
@@ -102,7 +98,7 @@ pub(in crate::worker_task_execution) fn check_refused_binding(body: &Body, nodes
     for node_id in nodes {
         assert!(
             port.snapshot(ExchangeReceiverKey {
-                task_key: descriptor.task_key(),
+                task: descriptor.identity(),
                 node_id
             })
             .is_none()

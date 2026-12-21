@@ -60,7 +60,6 @@ pub(crate) enum WorkerFailureReason {
     InboundNodeExecutionClosed = 74,
     InboundKeyClosed = 75,
     InboundKeyClaimed = 76,
-    InboundForeignClosedKey = 77,
     InboundCloseContract = 78,
     CatalogConfiguration = 80,
     CatalogPropertiesConflict = 81,

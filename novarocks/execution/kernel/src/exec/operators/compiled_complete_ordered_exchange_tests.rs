@@ -108,7 +108,7 @@ pub(super) fn retain_received_buffer(
     );
     let port = fixture.port.clone();
     let key = ExchangeReceiverKey {
-        task_key: UniqueId::new(0xc28, 2),
+        task: fixture.task(UniqueId::new(0xc28, 2)),
         node_id: 7,
     };
     port.register(ExchangeReceiverRegistration {

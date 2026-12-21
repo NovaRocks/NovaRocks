@@ -51,30 +51,6 @@ use super::split::{
 };
 use super::table_handle::{IcebergTableHandle, identity_partition_source_field_ids};
 
-use novarocks_connector_api::connector::read_stack::{SplitPruningBasis, SplitPruningLedger};
-
-/// Iceberg addresses a data file by its immutable path inside this pinned
-/// snapshot. The receipt binds the resulting digest to that exact scan.
-pub(crate) fn record_pruned_data_file(
-    pruning: &mut SplitPruningLedger,
-    basis: SplitPruningBasis,
-    file: &IcebergReadFile,
-) -> Result<(), ConnectorError> {
-    record_pruned_path(pruning, basis, &file.path)
-}
-
-pub(crate) fn record_pruned_path(
-    pruning: &mut SplitPruningLedger,
-    basis: SplitPruningBasis,
-    path: &str,
-) -> Result<(), ConnectorError> {
-    use sha2::{Digest, Sha256};
-    let mut digest = Sha256::new();
-    digest.update(b"Iceberg split pruning file identity v1");
-    digest.update(path.as_bytes());
-    pruning.record_file(basis, digest.finalize().into())
-}
-
 fn data_file_affinity_key(path: &str) -> String {
     format!("{:x}", Sha256::digest(path.as_bytes()))
 }
@@ -153,8 +129,7 @@ pub struct IcebergSplitEnumerator {
     merge_adjacent_split_offsets: bool,
     weight_parameters: IcebergSplitWeightParameters,
     profile: SplitSourceProfile,
-    pruning: SplitPruningLedger,
-    enumeration_coverage: bool,
+    finish_expanded_file: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -164,27 +139,20 @@ enum FilePruningDecision {
     Dynamic,
 }
 
+impl IcebergTableHandle {
+    pub(crate) fn is_mv_refresh_input(&self) -> bool {
+        self.is_mv_content_target()
+            || self.has_mv_partition_selection()
+            || self.exact_source_slice().is_some()
+            || self.aggregate_state_owner().is_some()
+    }
+}
+
 impl IcebergSplitEnumerator {
     pub fn try_new(
         table_handle: &IcebergTableHandle,
         files: Vec<IcebergPlannedDataFile>,
         options: IcebergSplitEnumeratorOptions,
-    ) -> Result<Self, ConnectorError> {
-        Self::with_pruning(
-            table_handle,
-            files,
-            options,
-            SplitPruningLedger::default(),
-            false,
-        )
-    }
-
-    pub(crate) fn with_pruning(
-        table_handle: &IcebergTableHandle,
-        files: Vec<IcebergPlannedDataFile>,
-        options: IcebergSplitEnumeratorOptions,
-        mut pruning: SplitPruningLedger,
-        enumeration_coverage: bool,
     ) -> Result<Self, ConnectorError> {
         let mut partition_types = BTreeMap::new();
         let mut identity_partition_ids = BTreeMap::new();
@@ -236,15 +204,6 @@ impl IcebergSplitEnumerator {
             || table_handle.limit() == Some(0)
             || effective_predicate.is_none();
 
-        if effective_predicate.is_none() {
-            for file in &files {
-                record_pruned_data_file(
-                    &mut pruning,
-                    SplitPruningBasis::UnsatisfiablePredicate,
-                    &file.read_file,
-                )?;
-            }
-        }
         if !exhausted {
             let domain = table_handle
                 .read_domain()
@@ -271,9 +230,18 @@ impl IcebergSplitEnumerator {
             merge_adjacent_split_offsets: options.merge_adjacent_split_offsets,
             weight_parameters,
             profile: SplitSourceProfile::default(),
-            pruning,
-            enumeration_coverage,
+            finish_expanded_file: table_handle.is_mv_refresh_input(),
         })
+    }
+
+    pub(crate) fn for_prepared_source(
+        table_handle: &IcebergTableHandle,
+        files: Vec<IcebergPlannedDataFile>,
+        options: IcebergSplitEnumeratorOptions,
+    ) -> Result<Self, ConnectorError> {
+        let mut source = Self::try_new(table_handle, files, options)?;
+        source.finish_expanded_file = true;
+        Ok(source)
     }
 
     /// Decide whether frozen file statistics exclude a file, and distinguish
@@ -582,29 +550,14 @@ impl ConnectorSplitEnumerator for IcebergSplitEnumerator {
         if max_size == 0 {
             return Err(invalid("connector split batch size must be positive"));
         }
-        if self.closed {
-            return Ok(ConnectorSplitBatch::closed());
-        }
-        if self.exhausted {
-            return Ok(ConnectorSplitBatch::natural_end(
-                Vec::new(),
-                self.pruning.clone(),
-            ));
+        if self.closed || self.exhausted {
+            return Ok(ConnectorSplitBatch::finished());
         }
         if dynamic_filter.current_predicate().is_none() {
-            let basis = if dynamic_filter.is_empty_content_demand() {
-                SplitPruningBasis::EmptyDemand
-            } else {
-                SplitPruningBasis::DynamicFilter
-            };
-            for file in &self.files[self.next_file..] {
-                record_pruned_data_file(&mut self.pruning, basis, &file.read_file)?;
-            }
             self.next_file = self.files.len();
-            // The strict ledger records complete files only. A file whose
-            // earlier ranges were delivered must send its remaining ranges.
-            if !self.enumeration_coverage && self.pending.is_some() {
-                self.pruning.mark_unaccounted_split_remainder();
+            // Refresh can prune unopened files but must deliver all ranges
+            // of a file whose first range was already assigned.
+            if !self.finish_expanded_file {
                 self.pending = None;
             }
         }
@@ -660,20 +613,8 @@ impl ConnectorSplitEnumerator for IcebergSplitEnumerator {
             let ranges = {
                 let file = &self.files[index];
                 match self.file_pruning_decision(file, dynamic_filter)? {
-                    FilePruningDecision::Static => {
-                        record_pruned_data_file(
-                            &mut self.pruning,
-                            SplitPruningBasis::StaticPredicate,
-                            &file.read_file,
-                        )?;
-                        continue;
-                    }
+                    FilePruningDecision::Static => continue,
                     FilePruningDecision::Dynamic => {
-                        record_pruned_data_file(
-                            &mut self.pruning,
-                            SplitPruningBasis::DynamicFilter,
-                            &file.read_file,
-                        )?;
                         self.profile.files_pruned = self.profile.files_pruned.saturating_add(1);
                         continue;
                     }
@@ -690,11 +631,7 @@ impl ConnectorSplitEnumerator for IcebergSplitEnumerator {
             .profile
             .splits_emitted
             .saturating_add(u64::try_from(produced.len()).unwrap_or(u64::MAX));
-        Ok(if no_more_splits {
-            ConnectorSplitBatch::natural_end(produced, self.pruning.clone())
-        } else {
-            ConnectorSplitBatch::new(produced, false)
-        })
+        Ok(ConnectorSplitBatch::new(produced, no_more_splits))
     }
 
     fn is_finished(&self) -> bool {
@@ -1063,7 +1000,7 @@ impl ConnectorSplitEnumerator for IcebergChangeWindowSplitEnumerator {
             return Err(invalid("connector split batch size must be positive"));
         }
         if self.closed {
-            return Ok(ConnectorSplitBatch::closed());
+            return Ok(ConnectorSplitBatch::finished());
         }
         // A change window owns every split of the frozen difference. The
         // relationship consuming it may prove a zero contribution separately.

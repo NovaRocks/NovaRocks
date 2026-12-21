@@ -208,6 +208,7 @@ impl SinkKernel for LocalExchangeSinkOperator {
 }
 #[cfg(test)]
 mod tests {
+    use novarocks_cluster_types::UniqueId;
     fn install_actual_creator(
         operator: &mut dyn crate::exec::pipeline::operator::Operator,
         state: &RuntimeState,
@@ -830,17 +831,13 @@ mod tests {
         let local_source =
             LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange));
         let key = ExchangeKey {
-            task_key_hi: 97001,
-            task_key_lo: 97002,
+            task: fixture.task(UniqueId::new(97001, 97002)),
             node_id: 97003,
         };
-        let receiver_key = crate::runtime::task::io::ExchangeReceiverKey {
-            task_key: novarocks_cluster_types::UniqueId::new(key.task_key_hi, key.task_key_lo),
-            node_id: key.node_id,
-        };
-        let state = fixture.state(receiver_key.task_key);
+        let receiver_key = key;
+        let state = fixture.state(UniqueId::new(97001, 97002));
         let receiver_port = fixture.port.clone();
-        let creation_factory = fixture.creation(receiver_key.task_key);
+        let creation_factory = fixture.creation(UniqueId::new(97001, 97002));
         let layout = crate::exec::chunk::typed_fixture::layout(
             Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)])),
             &[SlotId::new(1)],

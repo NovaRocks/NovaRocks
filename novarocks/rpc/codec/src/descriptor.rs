@@ -107,11 +107,6 @@ fn decode_destination(
         )
     })?;
     let task = decode_task_identity(task, path.clone().field("task"))?;
-    let task_key = decode_unique_id(
-        src.task_key.as_ref(),
-        path.clone().field("task_key"),
-        "exchange destination requires a fragment catalog name",
-    )?;
     let endpoint = src.endpoint.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("endpoint"),
@@ -121,13 +116,12 @@ fn decode_destination(
     let endpoint = RuntimeEndpoint::new(endpoint.host.clone(), endpoint.port as i32)
         .map_err(|error| invalid(path.clone().field("endpoint"), error))?;
     let node = decode_nonnegative_node(src.destination_node_id, path.field("destination_node_id"))?;
-    Ok(ExchangeDestination::new(task, task_key, endpoint, node))
+    Ok(ExchangeDestination::new(task, endpoint, node))
 }
 
 fn encode_destination(value: &ExchangeDestination) -> novarocks::TaskExchangeDestination {
     novarocks::TaskExchangeDestination {
         task: Some(encode_task_identity(value.task())),
-        task_key: Some(encode_unique_id(value.task_key())),
         endpoint: Some(novarocks::QueryControlEndpoint {
             host: value.endpoint().host().to_owned(),
             // A validated runtime endpoint always holds a nonzero u16 port.
@@ -237,12 +231,7 @@ fn decode_inbound(
             )
         })?;
         let task = decode_task_identity(task, source_path.clone().field("task"))?;
-        let key = decode_unique_id(
-            source.task_key.as_ref(),
-            source_path.field("task_key"),
-            "exchange source requires a fragment catalog name",
-        )?;
-        sources.push(ExchangeSource::new(task, key, source.sender_ordinal));
+        sources.push(ExchangeSource::new(task, source.sender_ordinal));
     }
     let inbound = ExchangeInbound::try_new(node, sources, delivery).map_err(|error| match error {
         novarocks_execution_types::task_execution::descriptor::DescriptorError::DuplicateInboundSource(
@@ -298,7 +287,6 @@ fn encode_inbound(value: &ExchangeInbound) -> novarocks::TaskExchangeInbound {
             .iter()
             .map(|source| novarocks::TaskExchangeSource {
                 task: Some(encode_task_identity(source.task())),
-                task_key: Some(encode_unique_id(source.task_key())),
                 sender_ordinal: source.sender_ordinal(),
             })
             .collect(),

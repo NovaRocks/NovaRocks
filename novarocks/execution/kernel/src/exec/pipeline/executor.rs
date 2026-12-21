@@ -456,12 +456,12 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
                 ),
             )
         })?;
-        if exchange_finst_id != Some((binding.key.task_key_hi, binding.key.task_key_lo)) {
+        if runtime_state.error_state().task_identity() != Some(binding.key.task) {
             return Err(crate::exec::fragment::error::program_binding_failure(
                 crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
                 format!(
-                    "compiled exchange binding for node {node_id} belongs to fragment instance {}, not {exchange_finst_id:?}",
-                    binding.key.task_key_uuid(),
+                    "compiled exchange binding for node {node_id} names another Task {}",
+                    binding.key.task,
                 ),
             ));
         }
@@ -783,7 +783,6 @@ pub fn run_compiled_write_layout_component_for_test(
     use crate::runtime::execution_runtime::component_worker_runtime;
     use crate::runtime::task::CompiledWriterBindings;
     use crate::runtime::task::instance::TaskSinkAssignment;
-    use novarocks_cluster_types::UniqueId;
 
     struct Evaluator<F>(F);
     impl<F> novarocks_connector_api::connector::binding::ConnectorPartitionKeyEvaluator for Evaluator<F>
@@ -804,14 +803,12 @@ pub fn run_compiled_write_layout_component_for_test(
     }
 
     let assignment = TaskSinkAssignment::StreamDestinations {
-        sender_id: None,
         destinations: [21, 22]
             .into_iter()
             .map(|id| {
                 TaskDestination::new(
-                    UniqueId::new(1, id),
+                    crate::runtime::exchange::test_task(),
                     RuntimeEndpoint::parse(&format!("fixture-{id}:8060")).unwrap(),
-                    UniqueId::new(1, 11),
                     0,
                     1,
                 )

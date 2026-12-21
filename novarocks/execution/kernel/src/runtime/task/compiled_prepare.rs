@@ -613,7 +613,7 @@ fn prepare_compiled_task_in(
             };
         let receivers = materialize_compiled_exchange_receivers(
             program,
-            instance_task_key,
+            context.result_identity,
             instance.exchange_inputs(),
             Arc::clone(&context.exchange_receiver_port),
             receiver_creation.as_ref(),

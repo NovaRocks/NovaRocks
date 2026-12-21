@@ -283,7 +283,6 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
         let pump = PayloadRef(NonZeroU64::MIN);
         let delivery = SplitDeliveryRef(NonZeroU64::MIN);
         execution.bind_split_pump(Some(pump));
-        execution.require_split_completion();
         assert!(execution.split_pump_lifecycle(true).is_some());
         let publish = |execution: &mut QueryTaskExecution, terminal: bool| {
             let mut queues = crate::test_support::installed_queue(node, terminal);
@@ -470,4 +469,30 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
         }
         assert!(execution.take_split_notice().is_none());
     }
+}
+
+#[test]
+fn normal_drain_stops_delivery_before_the_pump_exits_and_late_exit_cannot_restart_it() {
+    use crate::effect::EffectBody;
+
+    let mut execution = many_tasks(1);
+    let pump = PayloadRef(NonZeroU64::MIN);
+    execution.bind_split_pump(Some(pump));
+    assert!(matches!(
+        execution.split_pump_lifecycle(true),
+        Some(EffectBody::StartPump { .. })
+    ));
+    let task = identity(&execution, 1);
+    finish(&mut execution, task);
+    assert!(execution.root_seal_facts(false).normal_drain_can_start);
+    execution.begin_normal_drain();
+    assert!(execution.normal_drain_started());
+    assert!(matches!(
+        execution.split_pump_lifecycle(false),
+        Some(EffectBody::StopPump { pump: original }) if original == pump
+    ));
+    assert!(execution.split_pump_lifecycle(true).is_none());
+    assert!(execution.finish_split_pump(pump));
+    assert!(execution.split_pump_lifecycle(true).is_none());
+    assert!(execution.normal_drain_started());
 }

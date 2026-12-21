@@ -303,34 +303,6 @@ fn bookmark_cannot_cover_rejected_entity_fact() {
 }
 
 #[test]
-fn required_split_pump_keeps_eof_delivery_live_after_task_terminals() {
-    let mut execution = many_tasks(1);
-    let pump = PayloadRef(NonZeroU64::MIN);
-    execution.bind_split_pump(Some(pump));
-    execution.require_split_completion();
-    assert!(matches!(
-        execution.split_pump_lifecycle(true),
-        Some(crate::effect::EffectBody::StartPump { .. })
-    ));
-
-    // The last Worker can publish its terminal before the Coordinator
-    // receives the original split EOF acknowledgement.
-    let task = identity(&execution, 1);
-    finish(&mut execution, task);
-    assert!(!execution.root_seal_facts(false).normal_drain_can_start);
-    execution.begin_normal_drain();
-    assert!(!execution.normal_drain_started());
-
-    assert!(!execution.split_pump_lifecycle_due(!execution.normal_drain_started()));
-
-    // The original split pump reports completion after settling delivery.
-    assert!(execution.finish_split_pump(pump));
-    assert!(execution.root_seal_facts(false).normal_drain_can_start);
-    execution.try_begin_normal_drain();
-    assert!(execution.normal_drain_started());
-}
-
-#[test]
 fn strict_live_gate_waits_for_actual_primary_terminals_without_empty_timer_continuation() {
     let mut execution = crate::test_support::execution_with_strict_input();
     execution.begin_normal_drain();
