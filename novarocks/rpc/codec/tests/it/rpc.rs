@@ -25,6 +25,7 @@ use novarocks_rpc_codec::{
 fn both_directions_follow_the_method_and_local_configuration() {
     for ordinary in [90, 100_000_000] {
         let limits = TransportMessageLimits {
+            exchange: TransportMessageLimits::DEFAULT.exchange,
             ordinary_request_max_bytes: ordinary,
             ordinary_response_max_bytes: ordinary + 1,
             control_request_max_bytes: 40,
@@ -33,6 +34,7 @@ fn both_directions_follow_the_method_and_local_configuration() {
         for contract in RPC_METHODS {
             let actual = contract.method.limits(limits);
             let expected = match contract.method {
+                DeliverExchangeUnit => (64 * 1024 * 1024, ordinary + 1),
                 FetchRootResult => (ROOT_READ_PROTOBUF_MAX_BYTES, ROOT_REPLY_PROTOBUF_MAX_BYTES),
                 ApplyTaskControlOperations
                 | Heartbeat
@@ -46,9 +48,18 @@ fn both_directions_follow_the_method_and_local_configuration() {
                 | GetFinalTaskInfo
                 | GetFinalNodeExecutionInfo
                 | PruneCatalogs
-                | DeliverExchangeUnit
                 | TransmitRuntimeFilterEnvelope => (ordinary, ordinary + 1),
             };
+            let client = contract.method.client_limits(limits);
+            assert_eq!(
+                client.request_max_bytes,
+                if contract.method == DeliverExchangeUnit {
+                    u32::MAX as usize
+                } else {
+                    expected.0
+                }
+            );
+            assert_eq!(client.response_max_bytes, expected.1);
             assert_eq!(
                 (actual.request_max_bytes, actual.response_max_bytes),
                 expected,

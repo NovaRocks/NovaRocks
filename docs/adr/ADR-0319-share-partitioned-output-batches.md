@@ -8,6 +8,7 @@ partially-supersedes: [ADR-0313]
 partially-supersedes-scope:
   ADR-0313: "Rule 9 sender finalization granularity. The Driver still owns work pages and scheduling."
 superseded-by: null
+partially-superseded-by: [ADR-0360]
 date: 2026-12-11
 provenance:
   - "discussion: 2026-12-11 partitioned output builders and small partial limits"

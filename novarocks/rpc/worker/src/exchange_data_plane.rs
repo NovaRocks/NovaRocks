@@ -265,6 +265,9 @@ impl RpcExchangeDataPlane {
             raw,
             caller,
             crate::task_protocol::TaskIngressTiming::test_deadline(),
+            crate::TransportMessageLimits::DEFAULT
+                .exchange
+                .target_bytes(),
         )
     }
 
@@ -273,6 +276,7 @@ impl RpcExchangeDataPlane {
         raw: proto::novarocks::RegisterExchangeDemandRequest,
         caller: novarocks_cluster_types::WorkerProcessId,
         deadline: std::time::Instant,
+        target_bytes: std::num::NonZeroU32,
     ) -> Result<proto::novarocks::RegisterExchangeDemandResponse, tonic::Status> {
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeDemandEntry, ExchangeDemandOperation,
@@ -322,7 +326,7 @@ impl RpcExchangeDataPlane {
             };
             outcomes.push(codec::DecodedExchangeDemandResult { stream, outcome });
         }
-        Ok(codec::encode_demand_response(&outcomes))
+        Ok(codec::encode_demand_response(target_bytes, &outcomes))
     }
 
     pub(crate) fn subscribe_unit_grants(
@@ -592,7 +596,8 @@ mod tests {
             let response = plane.register_unit_demands(request, caller).unwrap();
             let results =
                 codec::decode_demand_response(&response, &[stream], FieldPath::root("test"))
-                    .unwrap();
+                    .unwrap()
+                    .results;
             assert_eq!(results[0].outcome, Err(EXCHANGE_ROUTE_FAILURE_STOP));
             let other = ExchangeStreamIdentity::try_new(
                 descriptor.topology().inbound()[0].sources()[0],

@@ -319,9 +319,13 @@ impl WorkerService for WorkerRpcService {
         })?;
         let response = serve_blocking_on(control, None, self.observation.clone(), move || {
             crate::metrics::rpc_blocking_queue_wait("exchange_demand", queued_at.elapsed());
-            let _ownership = ownership;
             check_deadline(deadline)?;
-            kernel.register_unit_demands_until(raw, caller, deadline)
+            kernel.register_unit_demands_until(
+                raw,
+                caller,
+                deadline,
+                ownership.exchange_target_bytes(),
+            )
         })
         .await
         .map_err(|_| tonic::Status::internal("exchange demand handler panicked"))??;

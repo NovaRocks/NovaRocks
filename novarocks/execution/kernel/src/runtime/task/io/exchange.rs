@@ -35,7 +35,7 @@ pub enum ExchangeSendTestPhase {
 /// contract. Data call activity remains with its actual request owner through
 /// exit, independently of receipt, timeout or cancellation observations.
 pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
-    /// Pure sizing against the effective data message bound for this endpoint.
+    /// Pure sizing against the target returned by the receiving Worker.
     fn exchange_delivery_fits(
         &self,
         request: super::exchange_unit::ExchangeDeliverySizing<'_>,
@@ -414,7 +414,10 @@ pub(crate) mod test_support {
                     )
                 })
                 .collect();
-            done(ExchangeDemandCallOutcome::Observed(results));
+            done(ExchangeDemandCallOutcome::Observed(
+                std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
+                results,
+            ));
             drop(activity);
         }
         fn watch_unit_facts(

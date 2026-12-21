@@ -58,7 +58,7 @@ struct ControlCall {
 #[derive(Default)]
 struct Scripted {
     grant: AtomicBool,
-    max_data_message: AtomicUsize,
+    target_bytes: AtomicUsize,
     hold_controls: AtomicBool,
     refuse_retry: AtomicBool,
     control_calls: Mutex<VecDeque<ControlCall>>,
@@ -116,16 +116,16 @@ impl Scripted {
 }
 impl ExchangeFrameTransmitter for Scripted {
     fn exchange_delivery_fits(&self, request: ExchangeDeliverySizing<'_>) -> bool {
-        let limit = self.max_data_message.load(Ordering::Relaxed);
-        limit == 0
-            || (request
-                .units
-                .iter()
-                .map(|item| item.wire_bytes as usize + 1)
-                .sum::<usize>()
-                + usize::from(request.terminal_end.is_some())
-                + usize::from(request.backlog.is_some()))
-                <= limit
+        (request
+            .units
+            .iter()
+            .map(|item| item.wire_bytes as usize + 1)
+            .sum::<usize>()
+            + usize::from(request.terminal_end.is_some())
+            + request
+                .backlog
+                .map_or(0, |backlog| 1 + backlog.following_wire_lengths.len()))
+            <= request.target_bytes
     }
 
     fn exchange_backlog_fits(&self, _: ExchangeStreamIdentity, _: &ExchangeBacklog) -> bool {
@@ -256,7 +256,9 @@ impl ExchangeFrameTransmitter for Scripted {
                 (entry.stream, Ok(facts))
             })
             .collect();
-        done(ExchangeDemandCallOutcome::Observed(facts));
+        let target = std::num::NonZeroUsize::new(self.target_bytes.load(Ordering::Relaxed))
+            .unwrap_or(std::num::NonZeroUsize::MAX);
+        done(ExchangeDemandCallOutcome::Observed(target, facts));
     }
     fn watch_unit_facts(
         &self,
@@ -369,7 +371,6 @@ fn sender_in_query(
             sender_id: 4,
             backend_number: 5,
             delivery,
-            max_unit_bytes: 1024,
             retry_delay: Duration::from_millis(1),
         },
         transport,
@@ -380,63 +381,25 @@ fn sender_in_query(
     .unwrap()
 }
 fn scheduler(calls: usize) -> Arc<ExchangeUnitSendScheduler> {
-    ExchangeUnitSendScheduler::try_new(calls, 1024, None).unwrap()
+    ExchangeUnitSendScheduler::try_new(calls, None).unwrap()
 }
 
 #[test]
-fn sender_accepts_a_payload_above_the_legacy_constant_inside_its_unit_bound() {
-    let wide = 96 * 1024 * 1024;
+fn publisher_assigns_a_sequence_before_the_peer_checks_a_wide_unit() {
     let transport = Arc::new(Scripted::default());
-    let scheduler = ExchangeUnitSendScheduler::try_new(4, wide, None).unwrap();
-    let sender = ExchangeStreamSender::try_new(
-        ExchangeStreamSenderConfig {
-            stream: stream_in_query(1, 1),
-            destination: RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
-            sender_count: 16,
-            sender_id: 4,
-            backend_number: 5,
-            delivery: ExchangeDeliveryRequirement::DemandDriven,
-            max_unit_bytes: wide,
-            retry_delay: Duration::from_millis(1),
-        },
-        transport,
-        scheduler,
-        Arc::new(Observable::new()),
-        None,
-    )
-    .unwrap();
-    let payload = Bytes::from(vec![7u8; 65 * 1024 * 1024]);
-    let published = sender
-        .publish(&payload, false)
-        .expect("65 MiB fits in 96 MiB");
-    assert_eq!(published.data_sequence, Some(1));
-
-    let narrow = 64 * 1024 * 1024;
-    let transport = Arc::new(Scripted::default());
-    let scheduler = ExchangeUnitSendScheduler::try_new(4, narrow, None).unwrap();
-    let sender = ExchangeStreamSender::try_new(
-        ExchangeStreamSenderConfig {
-            stream: stream_in_query(2, 1),
-            destination: RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
-            sender_count: 16,
-            sender_id: 4,
-            backend_number: 5,
-            delivery: ExchangeDeliveryRequirement::DemandDriven,
-            max_unit_bytes: narrow,
-            retry_delay: Duration::from_millis(1),
-        },
-        transport,
-        scheduler,
-        Arc::new(Observable::new()),
-        None,
-    )
-    .unwrap();
-    let before = sender.snapshot();
-    assert_eq!(
-        sender.publish(&payload, false).unwrap_err(),
-        ExchangeUnitSenderError::UnitTooLarge
+    let sender = sender(
+        transport.clone(),
+        scheduler(4),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
     );
-    assert_eq!(sender.snapshot().retention, before.retention);
+    let payload = Bytes::from(vec![7u8; 65 * 1024 * 1024]);
+    assert_eq!(
+        sender.publish(&payload, false).unwrap().data_sequence,
+        Some(1)
+    );
+    assert_eq!(transport.queued(), 0);
+    sender.stop();
 }
 fn publish(
     sender: &Arc<ExchangeStreamSender>,
@@ -444,6 +407,136 @@ fn publish(
     end: bool,
 ) -> PublishedStreamRange {
     sender.publish(&Bytes::from_static(bytes), end).unwrap()
+}
+
+#[test]
+fn credit_before_target_sends_single_units_then_packs_the_unsent_suffix() {
+    let transport = Arc::new(Scripted::default());
+    transport.hold_controls.store(true, Ordering::Release);
+    let sender = sender(
+        transport.clone(),
+        scheduler(4),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    let stream = sender.config.stream;
+    publish(&sender, b"one", false);
+    let first = transport.control_calls.lock().unwrap().pop_front().unwrap();
+    // The receiver can only grant what has already been advertised.
+    transport.hold_controls.store(false, Ordering::Release);
+    (first.done)(ExchangeDemandCallOutcome::Unknown("lost".into()));
+    drop(first.activity);
+    publish(&sender, b"two", false);
+    publish(&sender, b"tri", false);
+    publish(&sender, b"end", true);
+    transport.hold_controls.store(true, Ordering::Release);
+    transport.retry();
+    let demand = transport.control_calls.lock().unwrap().pop_front().unwrap();
+    let grant = |credit_end_offset| {
+        transport.notice(
+            stream,
+            ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+                credit_end_offset,
+                ..Default::default()
+            }),
+        )
+    };
+    grant(6);
+    for sequence in 1..=2 {
+        let call = transport.take();
+        let batch = &call.frame.receiver;
+        assert_eq!(batch.units.len(), 1);
+        assert_eq!(batch.units[0].range.sequence.get(), sequence);
+        assert!(batch.terminal_end.is_none() && batch.backlog.is_none());
+        call.complete(sequence);
+    }
+    assert_eq!(transport.queued(), 0);
+    transport.hold_controls.store(false, Ordering::Release);
+    (demand.done)(ExchangeDemandCallOutcome::Observed(
+        std::num::NonZeroUsize::new(9).unwrap(),
+        vec![(stream, Ok(ExchangeStreamFacts::default()))],
+    ));
+    drop(demand.activity);
+    grant(12);
+    let suffix = transport.take();
+    assert_eq!(suffix.frame.receiver.units.len(), 2);
+    assert_eq!(suffix.frame.receiver.units[0].range.sequence.get(), 3);
+    assert_eq!(
+        suffix.frame.receiver.terminal_end.unwrap().sequence.get(),
+        5
+    );
+    suffix.complete(5);
+    assert_eq!(transport.queued(), 0);
+}
+
+#[test]
+fn blocked_data_slot_only_defers_registration_when_next_packet_can_carry_demand() {
+    // A three-byte Unit costs four bytes in this fixture. Each announced
+    // length adds one, including lengths of intervening credited Units.
+    for (target, credited, attach) in [
+        (3, 1, false),
+        (4, 1, false),
+        (5, 1, true),
+        (5, 2, false),
+        (6, 2, true),
+    ] {
+        let transport = Arc::new(Scripted::default());
+        transport.target_bytes.store(target, Ordering::Relaxed);
+        let scheduler = scheduler(1);
+        let blocker = sender(
+            transport.clone(),
+            scheduler.clone(),
+            1,
+            ExchangeDeliveryRequirement::DemandDriven,
+        );
+        let waiting = sender(
+            transport.clone(),
+            scheduler,
+            2,
+            ExchangeDeliveryRequirement::DemandDriven,
+        );
+        let grant = |sender: &ExchangeStreamSender, credit_end_offset| {
+            transport.notice(
+                sender.config.stream,
+                ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+                    credit_end_offset,
+                    ..Default::default()
+                }),
+            )
+        };
+        publish(&blocker, b"abc", false);
+        grant(&blocker, 3);
+        let call = transport.take();
+        publish(&waiting, b"one", false);
+        if credited == 2 {
+            publish(&waiting, b"two", false);
+        }
+        grant(&waiting, 3 * credited as u64);
+        publish(&waiting, b"new", false);
+        grant(&waiting, 3 * credited as u64);
+        assert_eq!(transport.queued(), 0);
+        let count = || {
+            transport
+                .demands
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| e.stream == waiting.config.stream)
+                .count()
+        };
+        assert_eq!(count(), credited + usize::from(!attach));
+        call.complete(1);
+        let data = transport.take();
+        assert_eq!(data.frame.receiver.backlog.is_some(), attach);
+        assert_eq!(count(), credited + usize::from(!attach));
+        data.complete(1);
+        if credited == 2 {
+            transport.take().complete(2);
+        }
+        assert_eq!(count(), credited + usize::from(!attach));
+        blocker.stop();
+        waiting.stop();
+    }
 }
 
 #[test]
@@ -539,7 +632,6 @@ fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
             sender_id: 4,
             backend_number: 5,
             delivery: ExchangeDeliveryRequirement::DemandDriven,
-            max_unit_bytes: 1024,
             retry_delay: Duration::from_millis(1),
         },
         transport.clone(),
@@ -807,7 +899,7 @@ fn unit_and_end_can_be_offered_before_earlier_custody() {
 #[test]
 fn saturated_data_message_falls_back_to_registering_the_same_end() {
     let transport = Scripted::granting();
-    transport.max_data_message.store(4, Ordering::Relaxed);
+    transport.target_bytes.store(4, Ordering::Relaxed);
     let scheduler = scheduler(1);
     let sender = sender(
         transport.clone(),
@@ -852,7 +944,10 @@ fn receiver_withdrawal_obeys_delivery_requirement_and_consumed_requires_exact_en
         };
         if through_demand {
             transport.demand_replies.lock().unwrap().push_back(
-                ExchangeDemandCallOutcome::Observed(vec![(sender.config.stream, Ok(facts))]),
+                ExchangeDemandCallOutcome::Observed(
+                    std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
+                    vec![(sender.config.stream, Ok(facts))],
+                ),
             );
         }
         publish(&sender, b"one", false);
@@ -986,7 +1081,7 @@ fn byte_credit_sends_the_longest_complete_message_and_replays_only_the_unacknowl
 
 fn replay_suffix(failure: ExchangeCallOutcome) {
     let transport = Arc::new(Scripted::default());
-    transport.max_data_message.store(8, Ordering::Relaxed);
+    transport.target_bytes.store(8, Ordering::Relaxed);
     let scheduler = scheduler(1);
     // Observe the cumulative counters before each call returns a verdict.
     let send_totals = || {
@@ -1471,7 +1566,7 @@ fn shared_scheduler_sends_for_the_next_query_under_its_own_observation() {
     let expected = next_owner.explicit_owner().reference().unwrap();
     let transport = Scripted::granting();
     let service = manager.create_service_observation();
-    let scheduler = ExchangeUnitSendScheduler::try_new(1, 1024, Some(service.clone())).unwrap();
+    let scheduler = ExchangeUnitSendScheduler::try_new(1, Some(service.clone())).unwrap();
     let service_origin = first_owner.run(|| {
         scheduler.update_state(|_| crate::runtime::execution_services::test_attributed_allocation())
     });
@@ -1600,7 +1695,7 @@ fn final_owner_exit_removes_watch_and_does_not_restart_queued_retries() {
 #[test]
 fn peer_blocked_large_unit_does_not_block_a_healthy_peer() {
     let transport = Scripted::granting();
-    let scheduler = ExchangeUnitSendScheduler::try_new(1, 1024, None).unwrap();
+    let scheduler = ExchangeUnitSendScheduler::try_new(1, None).unwrap();
     let first = sender_in_query(
         transport.clone(),
         scheduler.clone(),
@@ -1954,10 +2049,10 @@ fn exact_demand_and_stop_sender_responses_discharge_only_route_stop_debt() {
             1,
             ExchangeDeliveryRequirement::MustDrain,
         );
-        let stopped = ExchangeDemandCallOutcome::Observed(vec![(
-            sender.config.stream,
-            Err(EXCHANGE_ROUTE_FAILURE_STOP),
-        )]);
+        let stopped = ExchangeDemandCallOutcome::Observed(
+            std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
+            vec![(sender.config.stream, Err(EXCHANGE_ROUTE_FAILURE_STOP))],
+        );
         if stopping {
             publish(&sender, b"one", false);
             transport.stop_replies.lock().unwrap().push_back(stopped);
@@ -2001,10 +2096,10 @@ fn stop_rpc_proofs_require_the_same_delivery_end_and_custody_validation() {
             .stop_replies
             .lock()
             .unwrap()
-            .push_back(ExchangeDemandCallOutcome::Observed(vec![(
-                sender.config.stream,
-                Ok(facts),
-            )]));
+            .push_back(ExchangeDemandCallOutcome::Observed(
+                std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
+                vec![(sender.config.stream, Ok(facts))],
+            ));
         sender.stop();
         assert_eq!(sender.failure(), Some(contract_failure()));
         assert!(transport.normal_closes.lock().unwrap().is_empty());
@@ -2179,10 +2274,10 @@ fn unknown_demand_contact_requires_stop_even_after_all_local_activity_is_idle() 
         .stop_replies
         .lock()
         .unwrap()
-        .push_back(ExchangeDemandCallOutcome::Observed(vec![(
-            sender.config.stream,
-            Ok(facts),
-        )]));
+        .push_back(ExchangeDemandCallOutcome::Observed(
+            std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
+            vec![(sender.config.stream, Ok(facts))],
+        ));
     transport.retry();
     assert_eq!(
         sender.snapshot().stop_obligation,

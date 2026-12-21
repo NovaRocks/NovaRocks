@@ -271,7 +271,7 @@ BE 的 Control 监听和四类执行器分别使用此线程数。四类执行�
 
 <!-- doc:config novarocks.properties -->
 
-普通请求最大字节数。还必须大于交换传递所需的封装开销。核对任务计划包和请求大小。
+普通请求最大字节数，适用于任务操作等普通 RPC。Exchange 投递单独受接收端的 [消息上限](query-keys.md#exchangehttp-clientmax-response-content-length) 约束。原先通过本项调整投递大小的部署，升级时请在接收 Worker 上显式设置对应的消息上限。
 
 `novarocks.properties` · FE、BE · 正整数字节 · 运行时默认值为 `67108864`。示例为 `novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes=67108864`。
 

@@ -794,11 +794,26 @@ pub fn backlog_registration_encoded_len(
     .encoded_len()
 }
 
+#[derive(Debug)]
+pub struct DecodedExchangeDemandResponse {
+    pub target_bytes: NonZeroUsize,
+    pub results: Vec<DecodedExchangeDemandResult>,
+}
+
 pub fn decode_demand_response(
     value: &wire::RegisterExchangeDemandResponse,
     expected_streams: &[ExchangeStreamIdentity],
     path: FieldPath,
-) -> Result<Vec<DecodedExchangeDemandResult>, ProtocolError> {
+) -> Result<DecodedExchangeDemandResponse, ProtocolError> {
+    let target_bytes = usize::try_from(value.target_bytes)
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .ok_or_else(|| {
+            inconsistent(
+                path.field("target_bytes"),
+                "exchange target must be positive and representable",
+            )
+        })?;
     require_nonempty_batch(value.results.len(), path.field("results"))?;
     if value.results.len() != expected_streams.len() {
         return Err(inconsistent(
@@ -852,13 +867,18 @@ pub fn decode_demand_response(
         };
         decoded.push(DecodedExchangeDemandResult { stream, outcome });
     }
-    Ok(decoded)
+    Ok(DecodedExchangeDemandResponse {
+        target_bytes,
+        results: decoded,
+    })
 }
 
 pub fn encode_demand_response(
+    target_bytes: std::num::NonZeroU32,
     values: &[DecodedExchangeDemandResult],
 ) -> wire::RegisterExchangeDemandResponse {
     wire::RegisterExchangeDemandResponse {
+        target_bytes: target_bytes.get(),
         results: values
             .iter()
             .map(|value| wire::ExchangeDemandResult {

@@ -40,10 +40,6 @@ struct TestPort {
     listener: Mutex<Option<Arc<dyn ExchangeUnitStateListener>>>,
     deliveries: AtomicU64,
     delivery_hold: Mutex<Option<Arc<DeliveryHold>>>,
-    /// Zero means this double does not apply a unit bound. A positive value is
-    /// the receiver's grantable payload bytes.
-    grantable: AtomicU64,
-    accepted: Mutex<Vec<(u64, usize)>>,
 }
 
 #[derive(Default)]
@@ -112,19 +108,6 @@ impl ExchangeReceiverPort for TestPort {
         entry: novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry,
     ) -> Result<ExchangeStreamObservation, FailureFact> {
         use novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandOperation;
-        use novarocks_execution_types::failure::FailureProjection;
-        use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
-        let limit = self.grantable.load(Ordering::Relaxed);
-        if let ExchangeDemandOperation::Register(demand) = &entry.operation
-            && limit > 0
-            && demand.head_wire_bytes > limit
-        {
-            return Err(ExchangeReceiptError::UnitTooLarge {
-                requested: demand.head_wire_bytes,
-                limit,
-            }
-            .failure_fact());
-        }
         let facts = {
             let mut states = self.states.lock().unwrap();
             let facts = states.entry(entry.stream).or_default();
@@ -170,12 +153,6 @@ impl ExchangeReceiverPort for TestPort {
             )?;
         }
         self.deliveries.fetch_add(1, Ordering::Relaxed);
-        self.accepted.lock().unwrap().extend(
-            frame
-                .units
-                .iter()
-                .map(|unit| (unit.range.sequence.get(), unit.payload.len())),
-        );
         let request_range = ExchangeBatchRange {
             first: frame.units.first().unwrap().range.sequence,
             last: frame.units.last().unwrap().range.sequence,
@@ -947,7 +924,9 @@ fn worker_exact_route_authorizes_unit_piggyback_demand_and_stop_roundtrips() {
         )
         .unwrap();
     assert_eq!(
-        codec::decode_demand_response(&response, &[stream], FieldPath::root("test")).unwrap()[0]
+        codec::decode_demand_response(&response, &[stream], FieldPath::root("test"))
+            .unwrap()
+            .results[0]
             .outcome,
         Ok(facts(0, 3))
     );
@@ -990,7 +969,9 @@ fn worker_exact_route_authorizes_unit_piggyback_demand_and_stop_roundtrips() {
         )
         .unwrap();
     assert!(
-        codec::decode_demand_response(&response, &[absent], FieldPath::root("test")).unwrap()[0]
+        codec::decode_demand_response(&response, &[absent], FieldPath::root("test"))
+            .unwrap()
+            .results[0]
             .outcome
             .is_err()
     );
@@ -1281,7 +1262,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         let first = unit_range(1, 0, 3 );
         let entry = codec::DecodedExchangeDemandEntry { stream, operation: codec::ExchangeDemandOperation::Backlog(backlog(first)) };
         let reply = client.register_exchange_demand_async(codec::encode_demand_request(&[entry], FieldPath::root("test")).unwrap(), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-        assert_eq!(codec::decode_demand_response(&reply, &[stream], FieldPath::root("test")).unwrap()[0].outcome, Ok(facts(0, 3)));
+        assert_eq!(codec::decode_demand_response(&reply, &[stream], FieldPath::root("test")).unwrap().results[0].outcome, Ok(facts(0, 3)));
         let reply = client.deliver_exchange_unit_async(codec::encode_delivery_request(delivery(stream, first, Bytes::from_static(b"abc"))), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
         assert!(matches!(codec::decode_delivery_response(&reply, stream, single_batch(first), FieldPath::root("test")).unwrap(), codec::DecodedExchangeDeliveryOutcome::Observed { facts: state, .. } if state == facts(1, 3)));
         let end = terminal_end(first);
@@ -1297,8 +1278,9 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             observed_end_sequence: Some(end.sequence),
             ..facts(2, 3)
         };
+        assert_eq!(end_reply.target_bytes, 16 << 20);
         assert_eq!(codec::decode_demand_response(&end_reply, &[stream], FieldPath::root("test"))
-            .unwrap()[0].outcome, Ok(ended));
+            .unwrap().results[0].outcome, Ok(ended));
         let subscription = subscription(stream, 1);
         let mut live = client.subscribe_exchange_grants_async(codec::encode_grant_subscription(subscription), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
         let page = live.message().await.unwrap().unwrap();
@@ -1379,7 +1361,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             Duration::from_secs(2), CancellationToken::new(),
         ).await.unwrap();
         assert!(codec::decode_demand_response(&state, &[stream], FieldPath::root("saturated"))
-            .unwrap()[0].outcome.unwrap().sender_stopped);
+            .unwrap().results[0].outcome.unwrap().sender_stopped);
         drop(replacement);
         let (outcome, released_at_notification) = done_rx.await.unwrap();
         hold.release();
@@ -1446,7 +1428,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
                 let entry = codec::DecodedExchangeDemandEntry { stream: closed, operation };
                 let reply = client.register_exchange_demand_async(codec::encode_demand_request(&[entry], FieldPath::root("test")).unwrap(),
                     Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-                assert_eq!(codec::decode_demand_response(&reply, &[closed], FieldPath::root("test")).unwrap()[0].outcome, Ok(expected));
+                assert_eq!(codec::decode_demand_response(&reply, &[closed], FieldPath::root("test")).unwrap().results[0].outcome, Ok(expected));
             }
             let mut frame = frame;
             frame.sender_count = 2;
@@ -1458,7 +1440,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
             let reply = client.register_exchange_demand_async(codec::encode_demand_request(&[
                 codec::DecodedExchangeDemandEntry { stream: absent, operation: codec::ExchangeDemandOperation::Backlog(backlog(first)) },
             ], FieldPath::root("test")).unwrap(), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-            assert!(codec::decode_demand_response(&reply, &[absent], FieldPath::root("test")).unwrap()[0].outcome.is_err());
+            assert!(codec::decode_demand_response(&reply, &[absent], FieldPath::root("test")).unwrap().results[0].outcome.is_err());
             assert!(!port.states.lock().unwrap().contains_key(&closed));
         }
         assert_eq!(port.deliveries.load(Ordering::Relaxed), deliveries);
@@ -1593,6 +1575,21 @@ fn receiver_with_limit(
     delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     limit: Option<u64>,
 ) -> (RealUnitReceiverFixture, Option<ReceiverMemory>) {
+    configured_receiver(
+        delivery,
+        limit,
+        crate::TransportMessageLimits::DEFAULT
+            .exchange
+            .content_length,
+    )
+}
+
+#[cfg(novarocks_dev_controls)]
+fn configured_receiver(
+    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
+    limit: Option<u64>,
+    content_length: usize,
+) -> (RealUnitReceiverFixture, Option<ReceiverMemory>) {
     use novarocks_execution::runtime::exchange::{ExchangeColumnBinding, ExchangeKey};
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
@@ -1618,16 +1615,16 @@ fn receiver_with_limit(
         ),
     };
     let defaults = ExchangeFlowLimits::default();
-    let limits = if limit.is_some() {
-        ExchangeFlowLimits::try_new(
-            96 * 1024,
-            defaults.transport_timeout(),
-            std::num::NonZeroUsize::new(defaults.max_unit_payload_bytes()).unwrap(),
-        )
-        .unwrap()
-    } else {
-        defaults
-    };
+    let limits = ExchangeFlowLimits::try_new(
+        if limit.is_some() {
+            96 * 1024
+        } else {
+            defaults.receive_window_bytes()
+        },
+        defaults.transport_timeout(),
+        codec::grantable_delivery_payload_bytes(content_length).unwrap(),
+    )
+    .unwrap();
     let execution = Arc::new(
         ExecutionRuntime::new_worker(
             ExecutionRuntimeConfig {
@@ -1724,7 +1721,7 @@ fn receiver_with_limit(
             key,
             vec![stream],
             failure.clone(),
-            64 * 1024 * 1024,
+            limits.max_unit_payload_bytes() as u64,
             binding,
             novarocks_execution_types::ExchangeInputOrder::Unordered,
         )
@@ -1734,8 +1731,14 @@ fn receiver_with_limit(
             _pump: pump,
         })
     } else {
-        port.bind_unit_receiver(key, vec![stream], failure.clone(), 64 * 1024 * 1024, None)
-            .unwrap();
+        port.bind_unit_receiver(
+            key,
+            vec![stream],
+            failure.clone(),
+            limits.max_unit_payload_bytes() as u64,
+            None,
+        )
+        .unwrap();
         None
     };
     let registry_key = ExchangeKey {
@@ -1962,6 +1965,30 @@ pub(crate) fn start_real_unit_receiver_service(
     Arc<RpcClient>,
     Arc<novarocks_worker::TaskInboundCapabilities>,
 ) {
+    start_configured_receiver(
+        stream,
+        port,
+        descriptor,
+        crate::rpc_server::RpcIngressConfig {
+            worker_threads: 2,
+            max_blocking_threads,
+            ..Default::default()
+        },
+    )
+}
+
+#[cfg(novarocks_dev_controls)]
+fn start_configured_receiver(
+    stream: ExchangeStreamIdentity,
+    port: Arc<novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort>,
+    descriptor: Arc<novarocks_execution_types::TaskDescriptor>,
+    config: crate::rpc_server::RpcIngressConfig,
+) -> (
+    crate::RpcListener,
+    crate::RpcListener,
+    Arc<RpcClient>,
+    Arc<novarocks_worker::TaskInboundCapabilities>,
+) {
     use novarocks_rpc_codec::rpc::RpcEndpointDomain;
     use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
     use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
@@ -2010,11 +2037,6 @@ pub(crate) fn start_real_unit_receiver_service(
     )
     .with_catalog_manifest(manifest)
     .unwrap();
-    let config = crate::rpc_server::RpcIngressConfig {
-        worker_threads: 2,
-        max_blocking_threads,
-        ..Default::default()
-    };
     let admission = RpcTransportAdmission::new().unwrap();
     let control = crate::RpcListener::start_with_admission(
         "127.0.0.1",
@@ -2131,7 +2153,7 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
         let reply = client.register_exchange_demand_async(codec::encode_demand_request(&[
             codec::DecodedExchangeDemandEntry { stream, operation: codec::ExchangeDemandOperation::Backlog(backlog(demand)) },
         ], FieldPath::root("real_test")).unwrap(), Duration::from_secs(2), CancellationToken::new()).await.unwrap();
-        assert_eq!(codec::decode_demand_response(&reply, &[stream], FieldPath::root("real_test")).unwrap()[0].outcome, Ok(facts(0, demand.wire_bytes)));
+        assert_eq!(codec::decode_demand_response(&reply, &[stream], FieldPath::root("real_test")).unwrap().results[0].outcome, Ok(facts(0, demand.wire_bytes)));
         let first_client = client.clone();
         let first_frame = frame.clone();
         let first = tokio::spawn(async move {
@@ -2205,8 +2227,10 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
             )
             .await
             .unwrap();
+        assert_eq!(response.target_bytes, 16 << 20);
         codec::decode_demand_response(&response, &[stream], FieldPath::root("real_stop_test"))
-            .unwrap()[0]
+            .unwrap()
+            .results[0]
             .outcome
     }
 
@@ -2312,181 +2336,433 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
     result.expect("real stop-before-demand regression exceeded its failure watchdog");
 }
 
-#[tokio::test]
-async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiver_at_demand() {
+#[cfg(novarocks_dev_controls)]
+mod delivery_limits {
+    use super::*;
+    use crate::rpc_server::RpcIngressConfig;
+    use novarocks_execution::exec::chunk::Chunk;
+    use novarocks_execution::runtime::exchange::ExchangePopResult;
+    use novarocks_execution::runtime::observable::Observable;
+    use novarocks_execution::runtime::task::io::exchange_stream_sender::{
+        ExchangeStreamSender, ExchangeStreamSenderConfig, ExchangeStreamSenderStatus,
+        ExchangeUnitSendScheduler,
+    };
+    use novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain;
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeReceiptError;
-    use novarocks_rpc_codec::rpc::RpcEndpointDomain;
-    use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
-    use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
-    let wide = 96 * 1024 * 1024;
-    let payload_len = 65 * 1024 * 1024;
-    let base = base_stream();
-    let stream = ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(base.source().task(), base.source().task_key(), 0),
-        base.destination(),
-        base.destination_task_key(),
-        base.destination_node(),
-    )
-    .unwrap();
-    let port = Arc::new(TestPort::default());
-    port.grantable.store(wide as u64, Ordering::Relaxed);
-    let (_, capabilities) = installed_plane(stream, port.clone());
-    let trust = crate::worker_test_support::test_backend_rpc_trust();
-    trust
-        .bind_process_identity(RpcProcessIdentity::Worker(
-            stream.source().task().worker_process_id(),
-        ))
-        .unwrap();
-    let receiver_trust = crate::worker_test_support::test_backend_rpc_trust();
-    receiver_trust
-        .bind_process_identity(RpcProcessIdentity::Worker(
-            stream.destination().worker_process_id(),
-        ))
-        .unwrap();
-    let descriptor = novarocks_execution_types::WorkerProcessDescriptor::try_new(
-        stream.destination().worker_process_id(),
-        RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
-        RuntimeEndpoint::new("127.0.0.1", 9091).unwrap(),
-        "test",
-        "test",
-        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-        Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
-    )
-    .unwrap();
-    let service = crate::worker_rpc_service::WorkerRpcService::new(
-        Arc::new(UnusedIngress),
-        Arc::new(UnusedIngress),
-        Arc::new(UnusedIngress),
-        port.clone(),
-        capabilities,
-        crate::worker_heartbeat::WorkerHeartbeatResponder::new(
-            descriptor,
-            Arc::new(novarocks_worker::WorkerDrainState::new()),
-        ),
-    )
-    .with_exchange_demand_runtime(tokio::runtime::Handle::current());
-    let mut server = crate::RpcListener::start_with_admission(
-        "127.0.0.1",
-        0,
-        service,
-        receiver_trust,
-        RpcIncomingAdapter::plaintext(),
-        "exchange-wide-unit-test",
-        RpcEndpointDomain::WorkerData,
-        "exchange-wide-unit-test",
-        || {},
-        || {},
-        crate::rpc_server::RpcIngressConfig {
-            worker_threads: 2,
-            ordinary_request_max_bytes: wide,
-            ordinary_response_max_bytes: wide,
-            control_response_max_bytes: wide,
-            ..Default::default()
-        },
-        RpcTransportAdmission::new().unwrap(),
-        TransportClass::Data,
-        None,
-    )
-    .unwrap();
-    let runtime = WorkerDataRuntime::new(
-        tokio::runtime::Handle::current(),
-        trust,
-        crate::WorkerRpcTransport::Plaintext,
-        crate::TransportMessageLimits {
-            ordinary_request_max_bytes: wide,
-            ordinary_response_max_bytes: wide,
-            control_request_max_bytes: 1024 * 1024,
-            control_response_max_bytes: wide,
-        },
-    );
-    let client = RpcClient::new_backend_endpoint(
-        runtime,
-        RuntimeEndpoint::from_socket_addr(server.bound_addr())
-            .rpc_endpoint()
-            .clone(),
-        stream.destination().worker_process_id(),
-    );
-    let payload = Bytes::from(vec![7u8; payload_len]);
-    let demand = unit_range(1, 0, payload.len() as u64);
-    let reply = client
-        .register_exchange_demand_async(
-            codec::encode_demand_request(
-                &[codec::DecodedExchangeDemandEntry {
-                    stream,
-                    operation: codec::ExchangeDemandOperation::Backlog(backlog(demand)),
-                }],
-                FieldPath::root("test"),
-            )
-            .unwrap(),
-            Duration::from_secs(20),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert!(
-        codec::decode_demand_response(&reply, &[stream], FieldPath::root("test")).unwrap()[0]
-            .outcome
-            .is_ok()
-    );
-    let reply = client
-        .deliver_exchange_unit_async(
-            codec::encode_delivery_request(delivery(stream, demand, payload.clone())),
-            Duration::from_secs(20),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        codec::decode_delivery_response(
-            &reply,
-            stream,
-            single_batch(demand),
-            FieldPath::root("test")
-        )
-        .unwrap(),
-        codec::DecodedExchangeDeliveryOutcome::Observed { .. }
-    ));
-    assert_eq!(
-        port.accepted.lock().unwrap().as_slice(),
-        &[(1, payload_len)]
-    );
+    use novarocks_rpc_codec::budget::ExchangeReceiveLimits;
+    use novarocks_worker_execution::execution_fixture::encode_declared_exchange_unit;
+    use prost::Message;
 
-    let narrow = 64 * 1024 * 1024;
-    port.grantable.store(narrow as u64, Ordering::Relaxed);
-    let requested = payload_len as u64;
-    let reply = client
-        .register_exchange_demand_async(
-            codec::encode_demand_request(
-                &[codec::DecodedExchangeDemandEntry {
+    const MIB: usize = 1 << 20;
+    const TIMEOUT: Duration = Duration::from_secs(20);
+
+    struct Receiver {
+        fixture: RealUnitReceiverFixture,
+        server: crate::RpcListener,
+        control: crate::RpcListener,
+        client: Arc<RpcClient>,
+    }
+
+    impl Receiver {
+        fn new(config: RpcIngressConfig) -> Self {
+            let fixture = configured_receiver(MustDrain, None, config.exchange.content_length).0;
+            let (server, control, client, _) = start_configured_receiver(
+                fixture.stream,
+                fixture.port.clone(),
+                fixture.descriptor.clone(),
+                config,
+            );
+            Self {
+                fixture,
+                server,
+                control,
+                client,
+            }
+        }
+
+        fn chunk(&self, rows: usize, value: i64) -> Chunk {
+            Chunk::try_new_with_columns(
+                real_unit_schema(
+                    self.fixture.factory.as_ref(),
+                    arrow::datatypes::DataType::Int64,
+                ),
+                vec![Arc::new(arrow::array::Int64Array::from(vec![value; rows]))],
+            )
+            .unwrap()
+        }
+
+        fn sender(&self) -> (Arc<ExchangeStreamSender>, Arc<ExchangeUnitSendScheduler>) {
+            let stream = self.fixture.stream;
+            let trust = crate::worker_test_support::test_backend_rpc_trust();
+            trust
+                .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Worker(
+                    stream.source().task().worker_process_id(),
+                ))
+                .unwrap();
+            let runtime = WorkerDataRuntime::new(
+                tokio::runtime::Handle::current(),
+                trust,
+                crate::WorkerRpcTransport::Plaintext,
+                crate::TransportMessageLimits {
+                    ordinary_request_max_bytes: MIB,
+                    exchange: ExchangeReceiveLimits {
+                        response_size: MIB,
+                        content_length: MIB,
+                    },
+                    ..crate::TransportMessageLimits::DEFAULT
+                },
+            );
+            let transmitter = crate::exchange_transmitter::grpc_exchange_transmitter(
+                runtime,
+                TIMEOUT,
+                novarocks_worker::TaskInboundCapabilities::new(),
+                None,
+            );
+            let scheduler = ExchangeUnitSendScheduler::try_new(1, None).unwrap();
+            let sender = ExchangeStreamSender::try_new(
+                ExchangeStreamSenderConfig {
                     stream,
-                    operation: codec::ExchangeDemandOperation::Backlog(backlog(unit_range(
-                        2,
-                        demand.end_offset().unwrap(),
-                        requested,
-                    ))),
-                }],
-                FieldPath::root("test"),
+                    destination: RuntimeEndpoint::from_socket_addr(self.server.bound_addr()),
+                    sender_count: 1,
+                    sender_id: 0,
+                    backend_number: 0,
+                    delivery: MustDrain,
+                    retry_delay: Duration::from_millis(1),
+                },
+                transmitter,
+                scheduler.clone(),
+                Arc::new(Observable::new()),
+                None,
+            )
+            .unwrap();
+            (sender, scheduler)
+        }
+
+        async fn register(
+            &self,
+            demand: ExchangeBacklog,
+        ) -> Result<wire::RegisterExchangeDemandResponse, crate::rpc_client::PeerRpcFailure>
+        {
+            self.client
+                .register_exchange_demand_async(
+                    codec::encode_demand_request(
+                        &[codec::DecodedExchangeDemandEntry {
+                            stream: self.fixture.stream,
+                            operation: codec::ExchangeDemandOperation::Backlog(demand),
+                        }],
+                        FieldPath::root("test"),
+                    )
+                    .unwrap(),
+                    TIMEOUT,
+                    CancellationToken::new(),
+                )
+                .await
+        }
+
+        fn stop(mut self) {
+            self.fixture.port.cancel(self.fixture.key);
+            self.server.stop().unwrap();
+            self.control.stop().unwrap();
+        }
+    }
+
+    async fn settled(sender: &ExchangeStreamSender, through: u64) -> ExchangeStreamSenderStatus {
+        tokio::time::timeout(TIMEOUT, async {
+            loop {
+                let state = sender.snapshot();
+                if state.active_control_calls == 0
+                    && state.active_calls == 0
+                    && (state.retention.consumed_through >= through
+                        || state.status != ExchangeStreamSenderStatus::Open)
+                {
+                    return state.status;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("sender did not settle")
+    }
+
+    #[tokio::test]
+    async fn only_receiver_content_length_bounds_a_wide_grant_and_delivery() {
+        for (hard, ordinary) in [(96, 64), (64, 96)] {
+            let receiver = Receiver::new(RpcIngressConfig {
+                exchange: ExchangeReceiveLimits {
+                    content_length: hard * MIB,
+                    ..ExchangeReceiveLimits::DEFAULT
+                },
+                ordinary_request_max_bytes: ordinary * MIB,
+                ..Default::default()
+            });
+            let pin = receiver
+                .fixture
+                .port
+                .receiver_pin(receiver.fixture.key, 1)
+                .unwrap();
+            let (sender, scheduler) = receiver.sender();
+            let chunk = receiver.chunk(65 * MIB / 8, 7);
+            let payload = Bytes::from(encode_declared_exchange_unit(&chunk));
+            assert!(payload.len() > 64 * MIB);
+            assert_eq!(
+                sender.publish(&payload, false).unwrap().data_sequence,
+                Some(1)
+            );
+            let status = settled(&sender, 1).await;
+            if hard == 96 {
+                assert_eq!(status, ExchangeStreamSenderStatus::Open);
+                assert_eq!(scheduler.snapshot().counters.data_rpcs, 1);
+                let Some(ExchangePopResult::Chunk(decoded)) =
+                    pin.consume_unit_for_fixture(1).unwrap()
+                else {
+                    panic!("missing wide unit")
+                };
+                assert_eq!(decoded.record_batch(), chunk.record_batch());
+            } else {
+                assert_eq!(
+                    status,
+                    ExchangeStreamSenderStatus::Failed(
+                        ExchangeReceiptError::UnitTooLarge {
+                            requested: payload.len() as u64,
+                            limit: codec::grantable_delivery_payload_bytes(hard * MIB)
+                                .unwrap()
+                                .get() as u64,
+                        }
+                        .failure_fact()
+                    )
+                );
+                assert_eq!(scheduler.snapshot().counters.data_rpcs, 0);
+                assert_eq!(scheduler.snapshot().counters.standalone_backlogs, 1);
+            }
+            sender.stop();
+            settled(&sender, 1).await;
+            drop(pin);
+            receiver.stop();
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_target_packs_two_credited_units_by_complete_protobuf_size() {
+        for (soft, hard, packets) in [(16, 64, 1), (8, 64, 2), (16, 8, 2)] {
+            let receiver = Receiver::new(RpcIngressConfig {
+                exchange: ExchangeReceiveLimits {
+                    response_size: soft * MIB,
+                    content_length: hard * MIB,
+                },
+                ..Default::default()
+            });
+            let stream = receiver.fixture.stream;
+            let pin = receiver
+                .fixture
+                .port
+                .receiver_pin(receiver.fixture.key, 1)
+                .unwrap();
+            let (sender, scheduler) = receiver.sender();
+            let small = receiver.chunk(1, 42);
+            let seed = Bytes::from(encode_declared_exchange_unit(&small));
+            sender.publish(&seed, false).unwrap();
+            assert_eq!(settled(&sender, 1).await, ExchangeStreamSenderStatus::Open);
+            let chunks = [
+                receiver.chunk(5 * MIB / 8, 11),
+                receiver.chunk(5 * MIB / 8, 22),
+            ];
+            let [one, two] = chunks
+                .each_ref()
+                .map(|chunk| Bytes::from(encode_declared_exchange_unit(chunk)));
+            let first = unit_range(3, 2 * seed.len() as u64, one.len() as u64);
+            let second = unit_range(4, first.end_offset().unwrap(), two.len() as u64);
+            let mut batch = delivery(stream, first, one.clone());
+            batch.units.push(codec::DecodedExchangeUnit {
+                range: second,
+                payload: two.clone(),
+            });
+            let full = codec::encode_delivery_request(batch).encode_to_vec().len();
+            assert_eq!(full <= soft.min(hard) * MIB, packets == 1);
+            // No yield on the current-thread runtime. The second seed's demand
+            // is in flight while both following Units become available together.
+            for payload in [&seed, &one, &two] {
+                sender.publish(payload, false).unwrap();
+            }
+            assert_eq!(settled(&sender, 4).await, ExchangeStreamSenderStatus::Open);
+            assert_eq!(scheduler.snapshot().counters.data_rpcs, 2 + packets);
+            for expected in [&small, &small, &chunks[0], &chunks[1]] {
+                let Some(ExchangePopResult::Chunk(decoded)) =
+                    pin.consume_unit_for_fixture(1).unwrap()
+                else {
+                    panic!("missing credited unit")
+                };
+                assert_eq!(decoded.record_batch(), expected.record_batch());
+            }
+            sender.stop();
+            settled(&sender, 4).await;
+            drop(pin);
+            receiver.stop();
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_checks_every_unit_before_grant_or_attached_custody() {
+        let config = RpcIngressConfig {
+            exchange: ExchangeReceiveLimits {
+                content_length: MIB,
+                ..ExchangeReceiveLimits::DEFAULT
+            },
+            ..Default::default()
+        };
+        let limit = codec::grantable_delivery_payload_bytes(MIB).unwrap().get() as u64;
+        let oversized =
+            |requested| ExchangeReceiptError::UnitTooLarge { requested, limit }.failure_fact();
+        let receiver = Receiver::new(config);
+        let stream = receiver.fixture.stream;
+        let registered = |reply| {
+            let decoded =
+                codec::decode_demand_response(&reply, &[stream], FieldPath::root("test")).unwrap();
+            assert_eq!(decoded.target_bytes.get(), MIB);
+            decoded.results[0].outcome
+        };
+        let mut prefix = backlog(unit_range(1, 0, 3));
+        prefix.pending_wire_bytes += limit + 1;
+        prefix.following_wire_lengths.push(limit + 1);
+        assert_eq!(
+            registered(receiver.register(prefix).await.unwrap()),
+            Err(oversized(limit + 1))
+        );
+        assert_eq!(
+            registered(
+                receiver
+                    .register(backlog(unit_range(1, 0, limit + 1)))
+                    .await
+                    .unwrap()
+            ),
+            Err(oversized(limit + 1))
+        );
+        assert_eq!(
+            registered(
+                receiver
+                    .register(backlog(unit_range(1, 0, limit)))
+                    .await
+                    .unwrap()
+            ),
+            Ok(facts(0, limit))
+        );
+        receiver.stop();
+
+        let receiver = Receiver::new(config);
+        let stream = receiver.fixture.stream;
+        let small = unit_range(1, 0, 3);
+        let reply = receiver.register(backlog(small)).await.unwrap();
+        assert_eq!(
+            codec::decode_demand_response(&reply, &[stream], FieldPath::root("test"))
+                .unwrap()
+                .results[0]
+                .outcome,
+            Ok(facts(0, 3))
+        );
+        let mut packet = delivery(stream, small, Bytes::from_static(b"abc"));
+        packet.backlog = Some(backlog(unit_range(2, 3, limit + 1)));
+        let reply = receiver
+            .client
+            .deliver_exchange_unit_async(
+                codec::encode_delivery_request(packet),
+                TIMEOUT,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            codec::decode_delivery_response(
+                &reply,
+                stream,
+                single_batch(small),
+                FieldPath::root("test")
             )
             .unwrap(),
-            Duration::from_secs(20),
-            CancellationToken::new(),
+            codec::DecodedExchangeDeliveryOutcome::Refused(oversized(limit + 1))
+        );
+        let states = receiver
+            .fixture
+            .execution
+            .exchange_registry()
+            .unit_sender_states(stream.source().task().worker_process_id(), None, 1);
+        assert_eq!(states[0].facts.custody_through, 0);
+        receiver.stop();
+
+        let receiver = Receiver::new(config);
+        let values = [vec![1u8; 700 * 1024], vec![2u8; 700 * 1024]];
+        let chunk = Chunk::try_new_with_columns(
+            real_unit_schema(
+                receiver.fixture.factory.as_ref(),
+                arrow::datatypes::DataType::Binary,
+            ),
+            vec![Arc::new(arrow::array::BinaryArray::from_iter_values(
+                &values,
+            ))],
         )
-        .await
         .unwrap();
-    let outcome = codec::decode_demand_response(&reply, &[stream], FieldPath::root("test"))
-        .unwrap()
-        .into_iter()
-        .next()
-        .unwrap()
-        .outcome;
-    assert_eq!(
-        outcome.expect_err("receiver grant is smaller than the demand"),
-        ExchangeReceiptError::UnitTooLarge {
-            requested,
-            limit: narrow as u64,
+        let payload = Bytes::from(encode_declared_exchange_unit(&chunk));
+        assert!(payload.len() > MIB && payload.len() < 2 * MIB);
+        let (sender, scheduler) = receiver.sender();
+        sender.publish(&payload, false).unwrap();
+        assert_eq!(
+            settled(&sender, 1).await,
+            ExchangeStreamSenderStatus::Failed(oversized(payload.len() as u64))
+        );
+        assert_eq!(scheduler.snapshot().counters.data_rpcs, 0);
+        assert_eq!(scheduler.snapshot().counters.standalone_backlogs, 1);
+        receiver.stop();
+    }
+
+    #[tokio::test]
+    async fn register_response_target_counts_against_control_encoding_limit() {
+        for excess in [0, 1] {
+            let config = RpcIngressConfig::default();
+            let fixture = configured_receiver(MustDrain, None, config.exchange.content_length).0;
+            let stream = fixture.stream;
+            let expected = codec::encode_demand_response(
+                config.exchange.target_bytes(),
+                &[codec::DecodedExchangeDemandResult {
+                    stream,
+                    outcome: Ok(facts(0, 3)),
+                }],
+            );
+            let (server, control, client, _) = start_configured_receiver(
+                stream,
+                fixture.port.clone(),
+                fixture.descriptor.clone(),
+                RpcIngressConfig {
+                    control_response_max_bytes: expected.encode_to_vec().len() - excess,
+                    ..config
+                },
+            );
+            let receiver = Receiver {
+                server,
+                control,
+                client,
+                fixture,
+            };
+            let reply = receiver.register(backlog(unit_range(1, 0, 3))).await;
+            if excess == 0 {
+                assert_eq!(reply.unwrap(), expected);
+            } else {
+                assert!(
+                    matches!(
+                        reply,
+                        Err(crate::rpc_client::PeerRpcFailure::Refused {
+                            submitted: true,
+                            ..
+                        })
+                    ),
+                    "{reply:?}"
+                );
+            }
+            let states = receiver
+                .fixture
+                .execution
+                .exchange_registry()
+                .unit_sender_states(stream.source().task().worker_process_id(), None, 1);
+            assert_eq!(states[0].facts.credit_end_offset, 3);
+            receiver.stop();
         }
-        .failure_fact()
-    );
-    server.stop().unwrap();
+    }
 }

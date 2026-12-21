@@ -239,13 +239,25 @@ impl RpcMethod {
             || self.is_exchange_control();
         let request = configured.request_max_bytes(control);
         MethodLimits {
-            request_max_bytes: if self == Self::SubscribeTaskStatus {
+            request_max_bytes: if self == Self::DeliverExchangeUnit {
+                configured.exchange.content_length
+            } else if self == Self::SubscribeTaskStatus {
                 request.min(MAX_STATUS_SUBSCRIPTION_BYTES)
             } else {
                 request
             },
             response_max_bytes: configured.response_max_bytes(control),
         }
+    }
+
+    /// Deliver is governed by the peer's grant and packing target. Only the
+    /// gRPC length representation bounds its encoding on the sender.
+    pub fn client_limits(self, configured: crate::TransportMessageLimits) -> MethodLimits {
+        let mut limits = self.limits(configured);
+        if self == Self::DeliverExchangeUnit {
+            limits.request_max_bytes = u32::MAX as usize;
+        }
+        limits
     }
 
     /// Short unary control and bounded stream establishment share the

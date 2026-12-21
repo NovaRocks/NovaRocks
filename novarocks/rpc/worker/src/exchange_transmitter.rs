@@ -331,11 +331,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             request.terminal_end,
             request.backlog,
         )
-        .is_some_and(|size| {
-            size <= RpcMethod::DeliverExchangeUnit
-                .limits(self.runtime.message_limits())
-                .request_max_bytes
-        })
+        .is_some_and(|size| size <= request.target_bytes)
     }
 
     fn exchange_backlog_fits(
@@ -541,11 +537,6 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             terminal_end: frame.receiver.terminal_end,
             backlog: frame.receiver.backlog,
         });
-        if let Err(fact) = checked_envelope(&request, self.runtime.message_limits()) {
-            done(ExchangeCallOutcome::Refused(fact));
-            drop(activity);
-            return;
-        }
         if codec::decode_delivery_request(
             request.clone(),
             FieldPath::root("outgoing_exchange_unit"),
@@ -903,8 +894,10 @@ fn demand_outcome(
         streams,
         FieldPath::root("exchange_demand_response"),
     ) {
-        Ok(results) => ExchangeDemandCallOutcome::Observed(
-            results
+        Ok(response) => ExchangeDemandCallOutcome::Observed(
+            response.target_bytes,
+            response
+                .results
                 .into_iter()
                 .map(|result| (result.stream, result.outcome))
                 .collect(),
@@ -921,18 +914,6 @@ fn unit_failure(
     code: u16,
 ) -> novarocks_execution_types::failure::FailureFact {
     crate::exchange_grant_subscription::exchange_failure(class, code)
-}
-
-fn checked_envelope(
-    value: &impl Message,
-    limits: crate::TransportMessageLimits,
-) -> Result<(), novarocks_execution_types::failure::FailureFact> {
-    checked_envelope_size(
-        value,
-        RpcMethod::DeliverExchangeUnit
-            .limits(limits)
-            .request_max_bytes,
-    )
 }
 
 fn checked_envelope_size(

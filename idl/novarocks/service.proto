@@ -491,7 +491,10 @@ message ExchangeDemandResult {
     FailureFact refused = 3;
   }
 }
-message RegisterExchangeDemandResponse { repeated ExchangeDemandResult results = 1; }
+message RegisterExchangeDemandResponse {
+  repeated ExchangeDemandResult results = 1;
+  uint32 target_bytes = 2; // Receiver packing target for this process pair.
+}
 message SubscribeExchangeGrantsRequest {
   WorkerProcessId sender = 1;
   WorkerProcessId receiver = 2;

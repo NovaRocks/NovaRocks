@@ -118,8 +118,6 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         held: VecDeque::new(),
         inflight: None,
         next_tail: 0,
-        max_unit_payload_bytes:
-            novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
         finished: AtomicBool::new(false),
         aborting: AtomicBool::new(false),
         finishing: AtomicBool::new(false),
@@ -890,10 +888,7 @@ fn broadcast_to_a_fenced_stream_stops_once_and_waits_for_task_exit() {
     };
     // Report the destination's failure fence through the original demand call.
     transport.fence(fenced.stream);
-    let EncodedBatch::Ready(seed) = sink
-        .encode_batch(fenced.destination, &typed_int64_chunk(1))
-        .unwrap()
-    else {
+    let EncodedBatch::Ready(seed) = sink.encode_batch(&typed_int64_chunk(1)).unwrap() else {
         panic!("the seed must fit the original Unit limit");
     };
     assert!(matches!(
@@ -2172,12 +2167,11 @@ fn split_oversized_chunks_passes_small_chunks_through_unchanged() {
 }
 
 #[test]
-fn split_target_follows_a_unit_bound_below_the_memory_granularity() {
+fn task_row_limit_splits_before_encoding_in_order() {
     let fixture = Fixture::new();
     let mut op = make_test_operator(&fixture);
     op.input.destinations = vec![make_test_destination(&fixture)];
     prepare_test_operator(&fixture, &mut op);
-    op.max_unit_payload_bytes = 1024;
     push_batch(&mut op, &fixture, typed_int64_chunk(10_000));
     assert_eq!(
         op.held.len(),
@@ -2194,7 +2188,7 @@ fn split_target_follows_a_unit_bound_below_the_memory_granularity() {
         .enumerate()
     {
         assert_eq!(unit.range.sequence.get(), index as u64 + 1);
-        assert!(unit.payload.len() <= 1024);
+        assert!(unit.payload.len() <= ENCODED_BATCH_TARGET);
         rows.extend(decoded_int64_rows(&op, &unit.payload));
     }
     assert_eq!(rows, (0..10_000).collect::<Vec<_>>());
@@ -2233,84 +2227,89 @@ fn prepared_destination(fixture: &Fixture) -> DataStreamSinkOperator {
 }
 
 #[test]
-fn encoded_multirow_over_the_unit_bound_is_split_in_order_without_consuming_a_sequence() {
-    let one_row = {
+fn only_final_encoded_batches_consume_sequences_and_profile_bytes() {
+    use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
+    fn send(width: usize) -> Vec<usize> {
+        let values = [vec![1u8; width], vec![2u8; width]];
+        let column = BinaryArray::from_iter_values(&values);
+        let pure = ValueTypeStorageLifetime::pure();
+        let slot = ChunkSlotSchema::try_new_typed(
+            SlotId::new(1),
+            Arc::new(Field::new("v", DataType::Binary, false)),
+            FunctionValueType::new(DataType::Binary, false)
+                .typed_binding()
+                .clone(),
+            None,
+            pure.clone(),
+        )
+        .unwrap();
+        let schema = Arc::new(ChunkSchema::try_new_typed(vec![slot], pure).unwrap());
+        let chunk = Chunk::try_new_typed_with_columns_observed::<ExecutionFailure, _>(
+            schema.clone(),
+            vec![Arc::new(column)],
+            2,
+            |_| Ok(()),
+        )
+        .unwrap();
         let fixture = Fixture::new();
-        let mut probe = prepared_destination(&fixture);
-        push_batch(&mut probe, &fixture, typed_int64_chunk(1));
-        advance(&mut probe, &fixture);
-        let frames = fixture.transport().frames();
-        assert_eq!(frames.len(), 1);
-        frames[0].receiver.units[0].payload.len()
-    };
-    let many_rows = {
-        let fixture = Fixture::new();
-        let mut wide = prepared_destination(&fixture);
-        push_batch(&mut wide, &fixture, typed_int64_chunk(32));
-        advance(&mut wide, &fixture);
-        let frames = fixture.transport().frames();
-        assert_eq!(frames.len(), 1);
-        frames[0].receiver.units[0].payload.len()
-    };
-    assert!(many_rows > one_row);
-
-    let fixture = Fixture::new();
-    let mut sink = prepared_destination(&fixture);
-    let profiles = crate::runtime::profile::OperatorProfiles::new(
-        crate::runtime::profile::RuntimeProfile::new("split sink output"),
-    );
-    sink.set_profiles(profiles.clone());
-    sink.max_unit_payload_bytes = many_rows - 1;
-    push_batch(&mut sink, &fixture, typed_int64_chunk(32));
-    advance(&mut sink, &fixture);
-    assert!(
-        sink.held.is_empty(),
-        "the original granted step includes all of its split Units"
-    );
-    let frames = fixture.transport().frames();
-    assert!(
-        frames.len() > 1,
-        "encoded payload must be split across units"
-    );
-    let mut rows = Vec::new();
-    for frame in &frames {
-        assert!(
-            frame.receiver.terminal_end.is_none(),
-            "data flush must not emit End"
+        let mut sink = prepared_nested_destination(&fixture, &chunk);
+        let profiles = crate::runtime::profile::OperatorProfiles::new(
+            crate::runtime::profile::RuntimeProfile::new("split sink output"),
         );
+        sink.set_profiles(profiles.clone());
+        push_batch(&mut sink, &fixture, chunk);
+        assert_eq!(sink.held.len(), 1);
+        advance(&mut sink, &fixture);
+        assert!(sink.held.is_empty());
+        let mut sizes = Vec::new();
+        let mut rows = 0;
+        for frame in fixture.transport().frames() {
+            assert!(frame.receiver.terminal_end.is_none());
+            for unit in &frame.receiver.units {
+                sizes.push(unit.payload.len());
+                assert_eq!(unit.range.sequence.get(), sizes.len() as u64);
+                let decoded = crate::runtime::exchange::online_unit::decode(
+                    sink.recipe.as_deref().unwrap(),
+                    &unit.payload,
+                    &schema,
+                    sink.construction_factory.as_deref().unwrap(),
+                )
+                .unwrap();
+                for chunk in decoded {
+                    let col = chunk
+                        .record_batch()
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<BinaryArray>()
+                        .unwrap();
+                    for row in 0..col.len() {
+                        assert_eq!(col.value(row), values[rows].as_slice());
+                        rows += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(rows, 2);
+        assert_eq!(
+            profiles.common.counter_value("UnitsPublished"),
+            Some(sizes.len() as i64)
+        );
+        assert_eq!(profiles.common.counter_value("RowsPublished"), Some(2));
+        assert_eq!(
+            profiles.common.counter_value("SerializedBytes"),
+            Some(sizes.iter().sum::<usize>() as i64)
+        );
+        sizes
     }
-    for (index, unit) in frames
-        .iter()
-        .flat_map(|frame| &frame.receiver.units)
-        .enumerate()
-    {
-        assert_eq!(unit.range.sequence.get(), (index + 1) as u64);
-        assert!(unit.payload.len() <= sink.max_unit_payload_bytes);
-        rows.extend(decoded_int64_rows(&sink, &unit.payload));
-    }
-    assert_eq!(rows, (0..32).collect::<Vec<_>>());
-    let units = frames.iter().flat_map(|frame| &frame.receiver.units);
-    assert_eq!(
-        profiles.common.counter_value("UnitsPublished"),
-        Some(units.clone().count() as i64)
-    );
-    assert_eq!(profiles.common.counter_value("RowsPublished"), Some(32));
-    assert_eq!(
-        profiles.common.counter_value("SerializedBytes"),
-        Some(units.map(|unit| unit.payload.len() as i64).sum()),
-    );
-
-    let fixture = Fixture::new();
-    let mut sink = prepared_destination(&fixture);
-    sink.max_unit_payload_bytes = one_row - 1;
-    push_batch(&mut sink, &fixture, typed_int64_chunk(1));
-    let error = SinkKernel::poll_for_test(&mut sink, &fixture.state()).unwrap_err();
-    use novarocks_failure_types::FailureProjection;
-    assert_eq!(
-        error.failure_fact().class(),
-        novarocks_failure_types::FailureClass::Resource
-    );
-    assert!(fixture.transport().frames().is_empty());
+    let below = send(1024 * 1024 - 1024);
+    assert_eq!(below.len(), 1);
+    assert!(below[0] <= 2 * 1024 * 1024);
+    let above = send(1024 * 1024);
+    assert_eq!(above.len(), 2);
+    assert!(above.iter().all(|&size| size <= 2 * 1024 * 1024));
+    let wide = send(5 * 1024 * 1024);
+    assert_eq!(wide.len(), 2);
+    assert!(wide.iter().all(|&size| size > 5 * 1024 * 1024));
 }
 
 fn nested_dictionary_sender_chunk(rows: usize, values_per_row: usize) -> Chunk {
@@ -2372,26 +2371,13 @@ fn prepared_nested_destination(fixture: &Fixture, chunk: &Chunk) -> DataStreamSi
 #[test]
 fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometry() {
     use arrow::array::{ListArray, StringViewArray};
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-
-    let one_row = nested_dictionary_sender_chunk(1, 96);
-    let schema =
-        ChunkSchema::from_compiled_layout(&frozen_test_output(one_row.chunk_schema())).unwrap();
-    let minimum = {
-        let fixture = Fixture::new();
-        let mut sink = prepared_nested_destination(&fixture, &one_row);
-        push_batch(&mut sink, &fixture, one_row.clone());
-        advance(&mut sink, &fixture);
-        let frames = fixture.transport().frames();
-        assert_eq!(frames.len(), 1);
-        frames[0].receiver.units[0].payload.len()
-    };
     // The full row window starts with 4-byte dictionary keys. Its serialized
     // child allocates 16 bytes per selected element for view descriptors.
-    let selected = nested_dictionary_sender_chunk(6, 96);
+    let selected = nested_dictionary_sender_chunk(6, 32_768);
+    let schema =
+        ChunkSchema::from_compiled_layout(&frozen_test_output(selected.chunk_schema())).unwrap();
     let fixture = Fixture::new();
     let mut sink = prepared_nested_destination(&fixture, &selected);
-    sink.max_unit_payload_bytes = minimum + 256;
     push_batch(&mut sink, &fixture, selected);
     advance(&mut sink, &fixture);
     let frames = fixture.transport().frames();
@@ -2404,7 +2390,7 @@ fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometr
     {
         assert_eq!(unit.range.sequence.get(), (index + 1) as u64);
         assert_eq!(unit.payload[36], 0);
-        assert!(unit.payload.len() <= sink.max_unit_payload_bytes);
+        assert!(unit.payload.len() <= ENCODED_BATCH_TARGET);
         let factory = sink.construction_factory.as_ref().unwrap();
         let decoded = crate::runtime::exchange::online_unit::decode(
             sink.recipe.as_deref().unwrap(),
@@ -2422,7 +2408,7 @@ fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometr
         for row in 0..lists.len() {
             let values = lists.value(row);
             let values = values.as_any().downcast_ref::<StringViewArray>().unwrap();
-            assert_eq!(values.len(), 96);
+            assert_eq!(values.len(), 32_768);
             let label = values.value(0);
             assert!(values.iter().all(|value| value == Some(label)));
             labels.push(label.to_owned());
@@ -2439,14 +2425,6 @@ fn real_sender_requeues_nested_dictionary_expansion_using_encoded_window_geometr
             "Björk Harbour"
         ]
     );
-
-    let fixture = Fixture::new();
-    let mut sink = prepared_nested_destination(&fixture, &one_row);
-    sink.max_unit_payload_bytes = minimum - 1;
-    push_batch(&mut sink, &fixture, one_row);
-    let error = SinkKernel::poll_for_test(&mut sink, &fixture.state()).unwrap_err();
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-    assert!(fixture.transport().frames().is_empty());
 }
 
 #[test]

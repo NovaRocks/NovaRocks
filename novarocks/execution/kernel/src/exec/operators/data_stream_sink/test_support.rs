@@ -357,7 +357,10 @@ impl ExchangeFrameTransmitter for UnitTransport {
                 })
                 .collect()
         };
-        done(ExchangeDemandCallOutcome::Observed(facts));
+        done(ExchangeDemandCallOutcome::Observed(
+            std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
+            facts,
+        ));
         drop(activity);
     }
     fn watch_unit_facts(

@@ -311,7 +311,18 @@ fn demand_batches_accept_more_than_a_publication_page_and_preserve_identity_chec
         .collect::<Vec<_>>();
     let streams = entries.iter().map(|entry| entry.stream).collect::<Vec<_>>();
     assert_eq!(
-        decode_demand_response(&encode_demand_response(&responses), &streams, path()).unwrap(),
+        decode_demand_response(
+            &encode_demand_response(
+                crate::TransportMessageLimits::DEFAULT
+                    .exchange
+                    .target_bytes(),
+                &responses
+            ),
+            &streams,
+            path()
+        )
+        .unwrap()
+        .results,
         responses
     );
     let mut duplicate = encoded.clone();
@@ -354,11 +365,24 @@ fn demand_responses_cover_exact_requested_streams_and_each_typed_outcome() {
             outcome: Err(refusal()),
         },
     ];
-    let encoded = encode_demand_response(&values);
-    assert_eq!(
-        decode_demand_response(&encoded, &streams, path()).unwrap(),
-        values
-    );
+    use prost::Message;
+    let target = crate::TransportMessageLimits::DEFAULT
+        .exchange
+        .target_bytes();
+    let encoded = encode_demand_response(target, &values);
+    let mut absent = encoded.clone();
+    absent.target_bytes = 0;
+    let bytes = absent.encode_to_vec();
+    let decoded = wire::RegisterExchangeDemandResponse::decode(bytes.as_slice()).unwrap();
+    assert!(decode_demand_response(&decoded, &streams, path()).is_err());
+    assert!(decode_demand_response(&absent, &streams, path()).is_err());
+    for (size, overhead) in [(target, 5), (std::num::NonZeroU32::MAX, 6)] {
+        let response = encode_demand_response(size, &values);
+        assert_eq!(response.encode_to_vec().len(), bytes.len() + overhead);
+        let decoded = decode_demand_response(&response, &streams, path()).unwrap();
+        assert_eq!(decoded.target_bytes.get(), size.get() as usize);
+        assert_eq!(decoded.results, values);
+    }
     let mut duplicate = encoded.clone();
     duplicate.results[1] = duplicate.results[0].clone();
     assert!(decode_demand_response(&duplicate, &streams, path()).is_err());

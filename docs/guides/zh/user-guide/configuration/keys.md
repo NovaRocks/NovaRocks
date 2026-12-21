@@ -65,7 +65,10 @@
 | [`enable-dynamic-filtering`](query-keys.md#enable-dynamic-filtering) | coordinator | supported |
 | [`event-listener.config-files`](http-keys.md#event-listenerconfig-files) | coordinator | supported |
 | [`exchange-manager.config-file`](http-keys.md#exchange-managerconfig-file) | coordinator, worker | supported |
+| [`exchange.http-client.max-content-length`](query-keys.md#exchangehttp-clientmax-content-length) | worker | supported |
+| [`exchange.http-client.max-response-content-length`](query-keys.md#exchangehttp-clientmax-response-content-length) | worker | supported |
 | [`exchange.max-buffer-size`](query-keys.md#exchangemax-buffer-size) | worker | supported |
+| [`exchange.max-response-size`](query-keys.md#exchangemax-response-size) | worker | supported |
 | [`http-server.authentication.allow-insecure-over-http`](http-keys.md#http-serverauthenticationallow-insecure-over-http) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.file`](http-keys.md#http-serverauthenticationinsecureuser-mappingfile) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.pattern`](http-keys.md#http-serverauthenticationinsecureuser-mappingpattern) | coordinator, worker | supported |
@@ -86,18 +89,24 @@
 | [`http-server.https.ssl-context.refresh-time`](http-keys.md#http-serverhttpsssl-contextrefresh-time) | coordinator, worker | supported |
 | [`http-server.net.max-idle-time`](http-keys.md#http-servernetmax-idle-time) | coordinator, worker | supported |
 | [`http-server.process-forwarded`](http-keys.md#http-serverprocess-forwarded) | coordinator, worker | supported |
+| [`http.authentication.jwt.key-file`](http-keys.md#httpauthenticationjwtkey-file) | coordinator, worker | supported |
+| [`http.authentication.jwt.required-audience`](http-keys.md#httpauthenticationjwtrequired-audience) | coordinator, worker | supported |
+| [`http.authentication.jwt.required-issuer`](http-keys.md#httpauthenticationjwtrequired-issuer) | coordinator, worker | supported |
 | [`internal-communication.https.required`](node-keys.md#internal-communicationhttpsrequired) | coordinator, worker | supported |
 | [`internal-communication.shared-secret`](node-keys.md#internal-communicationshared-secret) | coordinator, worker | required |
 | [`log.enable-console`](http-keys.md#logenable-console) | coordinator, worker | supported |
 | [`log.levels-file`](http-keys.md#loglevels-file) | coordinator, worker | supported |
 | [`log.max-size`](http-keys.md#logmax-size) | coordinator, worker | supported |
 | [`log.max-total-size`](http-keys.md#logmax-total-size) | coordinator, worker | supported |
+| [`log.output-file`](http-keys.md#logoutput-file) | coordinator, worker | supported |
 | [`log.path`](http-keys.md#logpath) | coordinator, worker | supported |
 | [`management.user`](http-keys.md#managementuser) | coordinator, worker | supported |
 | [`management.user.https-enabled`](http-keys.md#managementuserhttps-enabled) | coordinator, worker | supported |
 | [`max-recursion-depth`](query-keys.md#max-recursion-depth) | coordinator | supported |
 | [`memory.heap-headroom-per-node`](query-keys.md#memoryheap-headroom-per-node) | worker | resource-protection (delete if unavailable) |
+| [`node.ip`](node-keys.md#nodeip) | coordinator, worker | supported |
 | [`password-authenticator.config-files`](http-keys.md#password-authenticatorconfig-files) | coordinator, worker | supported |
+| [`plugin.config-dir`](node-keys.md#pluginconfig-dir) | coordinator, worker | supported |
 | [`query.client.timeout`](query-keys.md#queryclienttimeout) | coordinator | supported |
 | [`query.low-memory-killer.policy`](query-keys.md#querylow-memory-killerpolicy) | coordinator | supported |
 | [`query.max-concurrent-queries`](query-keys.md#querymax-concurrent-queries) | coordinator | supported |
@@ -126,6 +135,7 @@
 | [`node.id`](lookup.md#nodeid) | coordinator, worker | supported |
 | [`node.internal-address`](node-keys.md#nodeinternal-address) | coordinator, worker | supported |
 | [`node.internal-address-source`](node-keys.md#nodeinternal-address-source) | coordinator, worker | supported |
+| [`node.ip`](node-keys.md#nodeip) | coordinator, worker | supported |
 | [`node.prefer-ipv6-address`](node-keys.md#nodeprefer-ipv6-address) | coordinator, worker | supported |
 
 ## `novarocks.properties`
