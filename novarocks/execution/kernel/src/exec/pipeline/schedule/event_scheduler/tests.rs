@@ -429,7 +429,7 @@ fn assert_owner_stop_only_wakes_parked_driver(
     let executor = Arc::new(ExecutorShared::new());
     assert!(scheduler.shared.set(executor.clone()).is_ok());
     let wakes = || scheduler.reschedule_queue.lock().unwrap().queue.len();
-    let park_task = |task: DriverRunner| {
+    let park_task = |task: Box<DriverRunner>| {
         if let Some(reason) = blocked {
             assert!(scheduler.add_blocked(task, reason).is_ok());
         } else {
@@ -1569,6 +1569,7 @@ fn old_input_deadline_cannot_wake_a_later_output_full_block() {
         task_ctx,
         Duration::from_millis(10),
     );
+    let address = std::ptr::from_ref(&*task);
     let reason = match task.process_for_test(Duration::from_millis(10)) {
         DriverState::Blocked(reason @ BlockedReason::InputEmpty) => reason,
         state => panic!("expected input-empty block, got {state:?}"),
@@ -1602,6 +1603,7 @@ fn old_input_deadline_cannot_wake_a_later_output_full_block() {
         .expect("global executor queue lock")
         .pop_front()
         .expect("worker task");
+    assert_eq!(address, std::ptr::from_ref(&*task));
     let reason = match task.process_for_test(Duration::from_millis(10)) {
         DriverState::Blocked(reason @ BlockedReason::OutputFull) => reason,
         state => panic!("expected output-full reblock, got {state:?}"),
@@ -1616,6 +1618,17 @@ fn old_input_deadline_cannot_wake_a_later_output_full_block() {
     assert!(state.queue.is_empty());
     assert!(!state.deadlines.contains_key(&key));
     assert!(state.deadline_index.is_empty());
+    drop(state);
+    let mut returned = scheduler.shutdown_and_take_blocked();
+    assert_eq!(returned.len(), 1);
+    let task = returned.pop().unwrap();
+    assert_eq!(address, std::ptr::from_ref(&*task));
+    let task = scheduler
+        .add_blocked(task, BlockedReason::OutputFull)
+        .err()
+        .unwrap();
+    assert_eq!(address, std::ptr::from_ref(&*task));
+    assert!(task.finish_due_to_abort().is_none());
 }
 
 #[test]

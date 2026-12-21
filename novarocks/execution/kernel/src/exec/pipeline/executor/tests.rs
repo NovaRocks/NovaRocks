@@ -295,6 +295,12 @@ fn run_typed_failure_source(error: ExecutionFailure, during_activation: bool) ->
 }
 #[test]
 fn initial_failure_start_does_not_read_its_own_submission() {
+    for refuse in [false, true] {
+        check_deferred_initial_failure(refuse);
+    }
+}
+
+fn check_deferred_initial_failure(refuse: bool) {
     use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
     let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
     let control = Arc::new(owner.view(TaskFailurePhase::Execution));
@@ -325,8 +331,12 @@ fn initial_failure_start_does_not_read_its_own_submission() {
         None,
     );
     let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-    let running = manually_prepared_execution(driver, runtime_state.clone(), None)
-        .start_failed(original.clone());
+    let mut prepared = manually_prepared_execution(driver, runtime_state.clone(), None);
+    if refuse {
+        prepared.refuse_ready_reservation();
+    }
+    let running = prepared.start_failed(original.clone());
+    assert_eq!(running.submitted_driver_count(), usize::from(!refuse));
     assert!(
         owner.accepted().is_none(),
         "handoff returns before any adjudication"
@@ -1090,6 +1100,15 @@ fn cancelled_sleep_physically_joins_before_the_next_single_thread_pipeline() {
 
 #[test]
 fn failed_start_cleans_prepared_driver_without_activation() {
+    check_start_without_activation(false);
+}
+
+#[test]
+fn refused_ready_storage_reports_original_resource_failure_without_activation() {
+    check_start_without_activation(true);
+}
+
+fn check_start_without_activation(refuse: bool) {
     let runtime_state = test_runtime_state();
     let activations = Arc::new(AtomicUsize::new(0));
     let cancels = Arc::new(AtomicUsize::new(0));
@@ -1107,15 +1126,35 @@ fn failed_start_cleans_prepared_driver_without_activation() {
         None,
     );
 
-    let running = manually_prepared_execution(driver, runtime_state, None).start_failed(
-        novarocks_functions::KernelFailure::Internal(novarocks_functions::KernelDiagnostic::new(
-            "injected prestart failure",
-        )),
-    );
-    assert_eq!(
-        running.join().map_err(|source| source.detail().to_owned()),
-        Err("injected prestart failure".to_owned())
-    );
+    let mut prepared = manually_prepared_execution(driver, runtime_state.clone(), None);
+    if refuse {
+        use crate::runtime::task::ExecutionFailureCause;
+        use novarocks_functions::allocation_failure::AllocationRefusal;
+        use std::collections::TryReserveError;
+
+        prepared.refuse_ready_reservation();
+        let running = prepared.start();
+        assert_eq!(running.submitted_driver_count(), 0);
+        let failure = running.join().unwrap_err();
+        let ExecutionFailureCause::Domain(source) = failure.cause() else {
+            panic!("expected allocation failure")
+        };
+        let refusal = source
+            .downcast_ref::<AllocationRefusal<TryReserveError>>()
+            .unwrap();
+        assert_eq!(
+            refusal.original(),
+            &Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err()
+        );
+    } else {
+        let running = prepared.start_failed(novarocks_functions::KernelFailure::Internal(
+            novarocks_functions::KernelDiagnostic::new("injected prestart failure"),
+        ));
+        assert_eq!(
+            running.join().map_err(|source| source.detail().to_owned()),
+            Err("injected prestart failure".to_owned())
+        );
+    }
     assert_eq!(activations.load(Ordering::SeqCst), 0);
     assert_eq!(cancels.load(Ordering::SeqCst), 1);
 }

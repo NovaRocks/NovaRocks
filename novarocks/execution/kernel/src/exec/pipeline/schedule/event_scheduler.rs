@@ -73,7 +73,7 @@ pub(crate) struct DriverKey {
 }
 
 struct BlockedDriver {
-    task: DriverRunner,
+    task: Box<DriverRunner>,
     observable: Option<(Weak<Observable>, u64)>,
     /// Terminal operator's early-finish observable and the generation sampled
     /// before the driver last checked whether it was finished. A newer
@@ -408,7 +408,7 @@ impl EventDispatcherState {
             .collect()
     }
 
-    fn close_and_drain(&self) -> Vec<DriverRunner> {
+    fn close_and_drain(&self) -> Vec<Box<DriverRunner>> {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return Vec::new();
         }
@@ -442,7 +442,7 @@ pub(crate) struct EventDispatcherCloser {
 impl EventDispatcherCloser {
     /// Closes the dispatcher, joins its thread and returns drivers that were
     /// still parked on it.
-    pub(crate) fn close_and_join(self) -> Vec<DriverRunner> {
+    pub(crate) fn close_and_join(self) -> Vec<Box<DriverRunner>> {
         let tasks = self.state.close_and_drain();
         let _ = self.thread.join();
         tasks
@@ -494,7 +494,7 @@ impl EventDispatcher {
     }
 
     #[cfg(test)]
-    fn registered_scheduler_count(&self) -> usize {
+    pub(crate) fn registered_scheduler_count(&self) -> usize {
         self.state
             .queues
             .lock()
@@ -504,7 +504,7 @@ impl EventDispatcher {
     }
 
     #[cfg(test)]
-    pub(crate) fn close_and_drain(&self) -> Vec<DriverRunner> {
+    pub(crate) fn close_and_drain(&self) -> Vec<Box<DriverRunner>> {
         self.state.close_and_drain()
     }
 
@@ -712,7 +712,7 @@ impl EventScheduler {
         let _ = self.shutdown_and_take_blocked();
     }
 
-    pub(crate) fn shutdown_and_take_blocked(&self) -> Vec<DriverRunner> {
+    pub(crate) fn shutdown_and_take_blocked(&self) -> Vec<Box<DriverRunner>> {
         let mut blocked_guard = self.blocked.lock().expect("event scheduler blocked lock");
         let mut queue_guard = self
             .reschedule_queue
@@ -855,7 +855,7 @@ impl EventScheduler {
 
     pub(crate) fn add_blocked(
         self: &Arc<Self>,
-        task: DriverRunner,
+        task: Box<DriverRunner>,
         reason: BlockedReason,
     ) -> Result<(), Box<DriverRunner>> {
         match reason {
@@ -870,7 +870,7 @@ impl EventScheduler {
                             task.driver_id()
                         );
                     }
-                    return Err(Box::new(task));
+                    return Err(task);
                 };
                 if should_sample_log(&EVENT_SCHEDULER_BLOCKED_ADD_LOG_COUNT) {
                     debug!(
@@ -906,7 +906,7 @@ impl EventScheduler {
     /// straight back to a worker to complete.
     pub(crate) fn add_pending_finish(
         self: &Arc<Self>,
-        slot: &mut Option<DriverRunner>,
+        slot: &mut Option<Box<DriverRunner>>,
     ) -> Result<bool, crate::runtime::observable::ObservableCapacityError> {
         let task = slot.as_mut().expect("original pending-finish slot");
         let Some(wait) = task.refresh_pending_finish_wait()? else {
@@ -991,7 +991,7 @@ impl EventScheduler {
 
     fn park_blocked(
         self: &Arc<Self>,
-        task: DriverRunner,
+        task: Box<DriverRunner>,
         reason: BlockedReason,
         observable: Arc<Observable>,
         generation: u64,
@@ -1035,7 +1035,7 @@ impl EventScheduler {
         let aborted = {
             let mut blocked = self.blocked.lock().expect("event scheduler blocked lock");
             if self.shutdown.load(Ordering::Acquire) {
-                return Err(Box::new(task));
+                return Err(task);
             }
             blocked.insert(
                 key,
@@ -1121,7 +1121,7 @@ impl EventScheduler {
 
     fn park_blocked_with_dependency(
         self: &Arc<Self>,
-        task: DriverRunner,
+        task: Box<DriverRunner>,
         dep: DependencyHandle,
     ) -> Result<(), Box<DriverRunner>> {
         let key = DriverKey::new(task.task_key(), task.driver_id());
@@ -1136,7 +1136,7 @@ impl EventScheduler {
         let aborted = {
             let mut blocked = self.blocked.lock().expect("event scheduler blocked lock");
             if self.shutdown.load(Ordering::Acquire) {
-                return Err(Box::new(task));
+                return Err(task);
             }
             blocked.insert(
                 key,
@@ -1426,7 +1426,7 @@ impl EventScheduler {
         }
     }
 
-    fn enqueue_ready(&self, task: DriverRunner, cause: ReadyEnqueueCause) {
+    fn enqueue_ready(&self, task: Box<DriverRunner>, cause: ReadyEnqueueCause) {
         let Some(shared) = self.shared.get() else {
             debug!("EventScheduler enqueue_ready: executor not attached");
             return;

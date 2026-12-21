@@ -114,6 +114,11 @@ pub(crate) struct PreparedPipelineExecution {
 
 impl PreparedPipelineExecution {
     #[cfg(test)]
+    pub(crate) fn refuse_ready_reservation(&mut self) {
+        self.tasks.test_reserve = Some(|_, queue, _| queue.try_reserve(usize::MAX));
+    }
+
+    #[cfg(test)]
     pub(crate) fn admit_local_completion_poller(
         &self,
         poller: crate::runtime::local_completion::LocalCompletionPoller,
@@ -182,7 +187,8 @@ impl PreparedPipelineExecution {
             runtime_state,
             task_profiler,
         } = self;
-        let submitted_driver_count = tasks.len();
+        let initial_failure_submitted = initial_failure.is_some();
+        let mut submitted_driver_count = 0;
         let control = runtime_state.error_state();
         tasks.defer_activation();
         // The original batch was installed during preparation. Every start
@@ -222,12 +228,14 @@ impl PreparedPipelineExecution {
             if tasks.len() == 0 {
                 completion.activate();
             }
-            let _ = if let Some(runtime) = runtime_state.execution_runtime() {
-                runtime.driver_executor().submit_owned(&tasks)
+            let submitted = if let Some(runtime) = runtime_state.execution_runtime() {
+                runtime
+                    .driver_executor()
+                    .submit_owned(&tasks, initial_failure_submitted)
             } else {
                 #[cfg(test)]
                 {
-                    test_driver_executor().submit_owned(&tasks)
+                    test_driver_executor().submit_owned(&tasks, initial_failure_submitted)
                 }
                 #[cfg(not(test))]
                 {
@@ -238,6 +246,9 @@ impl PreparedPipelineExecution {
                     false
                 }
             };
+            if submitted {
+                submitted_driver_count = tasks.len();
+            }
         } else {
             // Cancellation runs on the original slots; it does not activate
             // ordinary connector work or turn a failed publication into success.
