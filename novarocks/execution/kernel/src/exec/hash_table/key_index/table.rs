@@ -834,6 +834,7 @@ impl KeyIndex {
 
     /// Mutation publishes a complete result or permanently latches its first
     /// failure. Partially committed internals can never be retried as success.
+    #[cfg(test)]
     pub(crate) fn intern_batch(
         &mut self,
         input: &PreparedKeyBatch<'_>,
@@ -856,6 +857,7 @@ impl KeyIndex {
     ) -> ExecutionResult<InternBatch> {
         self.intern_ids(input, hashes, occurrences.iter().copied(), owner, control)
     }
+    #[cfg(test)]
     fn intern_ids<I: ExactSizeIterator<Item = usize>>(
         &mut self,
         input: &PreparedKeyBatch<'_>,
@@ -1104,6 +1106,7 @@ impl KeyIndex {
             checkpoint,
         )
     }
+    #[cfg(test)]
     fn intern<I: ExactSizeIterator<Item = usize>>(
         &mut self,
         input: &PreparedKeyBatch<'_>,

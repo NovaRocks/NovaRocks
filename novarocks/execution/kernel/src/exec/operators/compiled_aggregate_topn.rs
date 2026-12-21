@@ -179,6 +179,11 @@ impl CompiledAggregateTopN {
         )
     }
     #[cfg(test)]
+    pub(crate) fn observed_groups(&self) -> usize {
+        self.boundaries[0].observed_groups()
+    }
+
+    #[cfg(test)]
     pub(crate) fn pending_rows(&self) -> usize {
         self.rows_since_publish
     }

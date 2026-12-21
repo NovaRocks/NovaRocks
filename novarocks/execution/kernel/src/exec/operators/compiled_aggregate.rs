@@ -68,7 +68,8 @@ use super::compiled_expression::{RuntimeKernelControl, evaluate_all, instances, 
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef};
 use crate::exec::hash_table::allocation::AggregateAllocator;
 use crate::exec::hash_table::key_index::{
-    IndexPurpose, KeyIndex, KeyInput, KeyMatch, KeySpec, PreparedKeyBatch, hash_batch,
+    IndexPurpose, KeyIndex, KeyInput, KeyMatch, KeySpec, PendingIntern, PreparedKeyBatch,
+    hash_batch,
 };
 use crate::exec::pipeline::operator::{
     ConstructionFailure, InputConstructionFactory, InputConstructionOwner, InputEncodingPolicy,
@@ -212,7 +213,10 @@ fn aggregate_value_failure<E: Into<ExecutionFailure>>(cause: ValueFailure<E>) ->
     }
 }
 
-use crate::exec::pipeline::{driver_step::GrowthWait, step::WaitFact};
+use crate::exec::pipeline::{
+    driver_step::{GrowthGate, GrowthWait},
+    step::WaitFact,
+};
 use crate::runtime::tracked_state_allocator::{StateBlockGrowth, TrackedStateAllocator};
 
 /// One call's exact prepared handle and the roots that feed it: the logical
@@ -635,6 +639,10 @@ impl AggregationOperatorFactory {
 }
 
 impl OperatorFactory for AggregationOperatorFactory {
+    fn memory_role(&self) -> &'static str {
+        "HashAggregationOperator"
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -733,7 +741,8 @@ struct AggregationOperator {
 struct AggregateInput {
     values: Vec<ArrayRef>,
     bindings: Vec<FunctionValueType>,
-    mapping: Vec<usize>,
+    // None until the original directory reservation has been redeemed.
+    mapping: Option<Vec<usize>>,
     chunk: Chunk,
     owner: Box<dyn InputConstructionOwner>,
 }
@@ -749,6 +758,8 @@ struct StateGrowthCursor {
 struct PendingAggregate {
     /// None resumes the one finish operation, including the empty global group.
     input: Option<AggregateInput>,
+    // Owns the unpublished keys, match positions and original reservation.
+    directory: Option<PendingIntern>,
     growth: StateGrowthCursor,
 }
 
@@ -898,28 +909,18 @@ impl AggregationOperator {
         Ok(None)
     }
 
-    /// Assign original occurrences through the shared key author. Aggregate
-    /// states and TopN publication keep their original lifecycle and owners.
-    fn assign_groups(
+    /// Capture the original roots once. At this point no new group or
+    /// TopN observation has been published.
+    fn prepare_groups(
         &mut self,
         keys: &[ArrayRef],
         bindings: &[FunctionValueType],
         rows: usize,
         owner: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<Vec<usize>> {
-        // The caller keeps this same actual creator alive through the returned
-        // mapping's final use. A different construction scope is not a substitute.
+        gate: &GrowthGate<'_>,
+    ) -> ExecutionResult<PendingIntern> {
         let control = &self.control;
         let checkpoint = || control.checkpoint_execution();
-        let mut mapping = aggregate_vector(owner, rows)?;
-        if self.group_roots == 0 {
-            self.groups = 1;
-            for _ in 0..rows {
-                checkpoint()?;
-                mapping.push(0);
-            }
-            return Ok(mapping);
-        }
         let table = self
             .key_table
             .as_mut()
@@ -963,9 +964,35 @@ impl AggregationOperator {
             owner,
             &checkpoint,
         )?;
+        table.prepare_intern(&prepared, &hashes, 0..rows, gate, owner, control)
+    }
+
+    /// Publish exactly once and keep the resulting mapping while any state
+    /// block is parked. The same owner survives through the last update.
+    fn assign_groups(
+        &mut self,
+        directory: Option<PendingIntern>,
+        rows: usize,
+        owner: &dyn InputConstructionOwner,
+    ) -> ExecutionResult<Vec<usize>> {
+        let control = &self.control;
+        let checkpoint = || control.checkpoint_execution();
+        let mut mapping = aggregate_vector(owner, rows)?;
+        if self.group_roots == 0 {
+            self.groups = 1;
+            for _ in 0..rows {
+                checkpoint()?;
+                mapping.push(0);
+            }
+            return Ok(mapping);
+        }
+        let table = self
+            .key_table
+            .as_mut()
+            .expect("grouped aggregate has an index");
         let interned = table
-            .intern_batch(&prepared, &hashes, owner, control)
-            .map_err(|cause| control.project_required_failure(cause))?;
+            .publish_intern(directory.expect("prepared directory"), control)?
+            .expect("grouped aggregate uses KeyIds");
         let mut next = self.groups;
         let observe_topn = self.topn.is_some();
         let mut new_ids = aggregate_vector(
@@ -1053,7 +1080,6 @@ impl AggregationOperator {
             }
             values
         };
-        let rows = chunk.len();
         let schema = Arc::clone(self.prepared_output()?);
         let owner = self.control.construction_owner(schema.as_ref())?;
         // Static root facts come from the same checked-expression author as
@@ -1078,18 +1104,10 @@ impl AggregationOperator {
                 );
             }
         }
-        let mapping = self
-            .assign_groups(
-                &values[..self.group_roots],
-                &bindings[..self.group_roots],
-                rows,
-                owner.as_ref(),
-            )
-            .map_err(|cause| self.control.project_required_failure(cause))?;
         Ok(AggregateInput {
             values,
             bindings,
-            mapping,
+            mapping: None,
             chunk,
             owner,
         })
@@ -1103,6 +1121,7 @@ impl AggregationOperator {
             mapping,
             owner,
         } = input;
+        let mapping = mapping.as_deref().expect("assigned groups");
         let rows = chunk.len();
         let mut scratch = AggregateFilterScratch::default();
         let states = self.states.as_mut().expect("states were created");
@@ -1120,7 +1139,7 @@ impl AggregationOperator {
                 }
                 (selection, groups)
             } else {
-                (Selection::all(rows), mapping.as_slice())
+                (Selection::all(rows), mapping)
             };
             let arguments = values[call.first_root..call.first_root + call.roots]
                 .iter()
@@ -1355,11 +1374,57 @@ impl OperatorLifecycle for AggregationOperator {
 }
 
 impl AggregationOperator {
+    /// Save only owned input and directory work. FILTER masks stay in
+    /// the original chunk until the call observes its completed mapping.
+    fn advance_groups(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        pending: &mut PendingAggregate,
+    ) -> ExecutionResult<Option<WaitFact>> {
+        if let Some(input) = &mut pending.input
+            && input.mapping.is_none()
+        {
+            let rows = input.chunk.len();
+            if self.group_roots != 0 {
+                let (_, wait) = ctx
+                    .with_growth(None, |_, gate| {
+                        if pending.directory.is_none() {
+                            pending.directory = Some(self.prepare_groups(
+                                &input.values[..self.group_roots],
+                                &input.bindings[..self.group_roots],
+                                rows,
+                                input.owner.as_ref(),
+                                gate,
+                            )?);
+                        }
+                        pending
+                            .directory
+                            .as_mut()
+                            .expect("prepared directory")
+                            .waiting(gate)
+                    })
+                    .map_err(|cause| self.control.project_required_failure(cause))?;
+                if let Some(wait) = wait {
+                    return Ok(Some(wait));
+                }
+            }
+            input.mapping = Some(
+                self.assign_groups(pending.directory.take(), rows, input.owner.as_ref())
+                    .map_err(|cause| self.control.project_required_failure(cause))?,
+            );
+        }
+        Ok(None)
+    }
+
     fn advance(
         &mut self,
         ctx: &mut DriverStep<'_>,
         mut pending: PendingAggregate,
     ) -> ExecutionResult<StepResult> {
+        if let Some(wait) = self.advance_groups(ctx, &mut pending)? {
+            self.pending = Some(pending);
+            return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
+        }
         if let Some(wait) = self.grow_states(ctx, &mut pending.growth)? {
             self.pending = Some(pending);
             return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
@@ -1395,6 +1460,7 @@ impl AggregationOperator {
         ctx: &mut DriverStep<'_>,
         result: ExecutionResult<StepResult>,
     ) -> ExecutionResult<StepResult> {
+        let result = result.map_err(|cause| ctx.locate(cause));
         if let Err(error) = &result {
             ctx.report_failure(error.clone());
         }
@@ -1439,8 +1505,16 @@ impl TransformKernel for AggregationOperator {
             return Err(error.clone());
         }
         if let Some(pending) = self.pending.take() {
-            let result = self.advance(ctx, pending);
-            return self.complete_step(ctx, result);
+            use crate::runtime::task::PipelineOperation;
+            let operation = if pending.input.is_some() {
+                PipelineOperation::Push
+            } else {
+                PipelineOperation::Finishing
+            };
+            return ctx.perform(operation, |ctx| {
+                let result = self.advance(ctx, pending);
+                self.complete_step(ctx, result)
+            });
         }
         let Some(cursor) = self.emission.as_ref() else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
