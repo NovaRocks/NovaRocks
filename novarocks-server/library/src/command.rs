@@ -452,14 +452,6 @@ fn run(
     let declarations = crate::deployment_config::DeclarationRegistry::trino_484()?;
     for role in std::iter::once(process_role).chain(other_role) {
         crate::deployment_config::effective::log_role(role, declarations);
-        // Do not admit configured policies before all SQL entry points are wired.
-        anyhow::ensure!(
-            matches!(
-                role.http.access_control.as_slice(),
-                [novarocks_access_control_rules::SystemPolicy::Default]
-            ),
-            "System access control is not available"
-        );
     }
     let function_set = composition::compose_process_function_set()?;
     let functions = std::sync::Arc::clone(function_set.catalog());

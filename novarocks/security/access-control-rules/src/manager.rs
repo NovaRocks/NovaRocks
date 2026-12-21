@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 type Resolver = dyn Fn(&str) -> AccessResult<Option<Arc<dyn ConnectorAccessControl>>> + Send + Sync;
 
+// Design: ADR-0362 (docs/adr/ADR-0362-authorize-original-operations-with-role-local-policies.md)
 pub struct AccessControlManager {
     systems: Vec<Arc<dyn SystemAccessControl>>,
     connector: Box<Resolver>,

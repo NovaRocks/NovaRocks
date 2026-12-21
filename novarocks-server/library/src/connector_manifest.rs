@@ -464,13 +464,6 @@ fn build_iceberg_control_factory(
                     anyhow::bail!("FE static Iceberg HMS definition was not prepared")
                 }
             };
-            anyhow::ensure!(
-                matches!(
-                    entry.access_control.as_ref(),
-                    Some(novarocks_access_control_rules::ConnectorPolicy::AllowAll)
-                ),
-                "Iceberg access control is not available"
-            );
             local.insert(
                 entry.handle.clone(),
                 Arc::new(IcebergControlCatalogDeployment {
