@@ -330,7 +330,11 @@ fn initialize(
 ) {
     operator.set_construction_factory(creation.clone());
     operator.prepare().unwrap();
-    let binding = state.query_memory().unwrap().clone().for_operator(None);
+    let binding = state
+        .query_memory()
+        .unwrap()
+        .clone()
+        .for_operator("Operator", None);
     let instance = state.clone().with_query_memory(Some(binding));
     operator.bind_runtime_state(&instance).unwrap();
 }

@@ -282,3 +282,40 @@ fn final_unbind_delivers_the_query_limit_and_wakes_a_parked_sibling_without_refu
     assert_eq!(pool.accounted_bytes(), 0);
     fixture.runtime.shutdown_driver_execution().unwrap();
 }
+
+#[test]
+fn published_limit_precedes_a_full_pool_on_growth_reentry() {
+    use super::parking::{MIB, PressureTask};
+    use crate::exec::pipeline::driver_step::PendingGrowth;
+    let fixture = PressureTask::new(MIB);
+    let pool = fixture.task.query().pool();
+    pool.publish_capacity_bytes(MIB);
+    let mut growth = fixture.growth_step(|step| {
+        let mut growth = PendingGrowth::post(&fixture.task, MIB).unwrap();
+        assert!(growth.poll(step).unwrap().is_some());
+        growth
+    });
+    let layout = Layout::new::<[u8; 512]>();
+    let allocator = AttributingAllocator::new(System);
+    fixture
+        .task
+        .run(|| {
+            // SAFETY: one allocation and matching free, with a check before refund.
+            unsafe {
+                let ptr = allocator.alloc(layout);
+                assert!(!ptr.is_null());
+                assert!(fixture.task.check_limit().is_err());
+                allocator.dealloc(ptr, layout);
+            }
+        })
+        .unwrap();
+    let failure = fixture.growth_step(|step| growth.poll(step).err().unwrap());
+    assert_eq!(
+        failure.failure_fact().reason(),
+        novarocks_failure_types::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+    );
+    drop(growth);
+    assert_eq!(pool.outstanding_growth_bytes(), 0);
+    assert_eq!(pool.accounted_bytes(), 0);
+    fixture.runtime.shutdown_driver_execution().unwrap();
+}

@@ -59,3 +59,6 @@ pub mod writer_failure;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod test_driver;
+
+#[cfg(test)]
+pub(crate) use memory_wait::PressureTask;

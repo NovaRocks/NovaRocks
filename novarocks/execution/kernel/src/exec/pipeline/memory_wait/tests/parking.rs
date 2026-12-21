@@ -194,15 +194,15 @@ use std::sync::atomic::AtomicUsize;
 pub(super) const MIB: u64 = 1024 * 1024;
 pub(super) const KEY: (i64, i64) = (37, 4);
 
-pub(super) struct PressureTask {
-    pub(super) runtime: Arc<ExecutionRuntime>,
-    pub(super) state: Arc<RuntimeState>,
-    pub(super) task: MemoryTrackingContext,
-    pub(super) pump: PoolNotificationPump,
+pub(crate) struct PressureTask {
+    pub(crate) runtime: Arc<ExecutionRuntime>,
+    pub(crate) state: Arc<RuntimeState>,
+    pub(crate) task: MemoryTrackingContext,
+    pub(crate) pump: PoolNotificationPump,
 }
 
 impl PressureTask {
-    pub(super) fn new(limit: u64) -> Self {
+    pub(crate) fn new(limit: u64) -> Self {
         let (runtime, manager, pump) = component_worker_runtime(test_execution_function_set());
         let id = QueryId::new(37, 3);
         let query = manager
@@ -589,4 +589,51 @@ fn memory_park_does_not_infer_control_from_a_shared_endpoint() {
         assert_eq!(stats.other, u64::from(!matches!(signal, Control | Retire)));
         fixture.runtime.shutdown_driver_execution().unwrap();
     }
+}
+
+impl PressureTask {
+    pub(crate) fn growth_step<T>(&self, run: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
+        use crate::exec::pipeline::driver_step::DriverTurn;
+        let mut turn = DriverTurn::new(std::num::NonZeroU64::MIN);
+        turn.bind_runtime(self.state.clone());
+        let error = self.state.error_state();
+        self.task
+            .run_with_boundaries(|_| {
+                let mut conversions = Default::default();
+                let mut step = DriverStep::new(&error, &mut turn, &mut conversions)
+                    .with_memory_context(Some(&self.task));
+                run(&mut step)
+            })
+            .unwrap()
+    }
+}
+
+#[test]
+fn stage_growth_rechecks_the_original_wait_and_refunds_on_abandonment() {
+    use crate::exec::pipeline::driver_step::PendingGrowth;
+    let fixture = PressureTask::new(8 * MIB);
+    let pool = fixture.task.query().pool();
+    let stage = fixture.task.open_child("HashBuilderOperator").unwrap();
+    for abandon in [true, false] {
+        pool.publish_capacity_bytes(MIB);
+        let mut growth = fixture.growth_step(|ctx| {
+            let mut growth = PendingGrowth::post(&stage, MIB).unwrap();
+            assert!(growth.poll(ctx).unwrap().is_some());
+            growth
+        });
+        fixture.growth_step(|ctx| assert!(growth.poll(ctx).unwrap().is_some()));
+        assert_eq!(pool.outstanding_growth_bytes(), MIB);
+        assert_eq!(stage.peak_bytes(), MIB);
+        if abandon {
+            drop(growth);
+        } else {
+            pool.publish_capacity_bytes(MIB + 1);
+            fixture.pump.dispatch();
+            fixture.growth_step(|ctx| assert!(growth.poll(ctx).unwrap().is_none()));
+            growth.finish(|| Ok(())).unwrap();
+        }
+        assert_eq!(pool.outstanding_growth_bytes(), 0);
+        assert_eq!(fixture.task.accounted_bytes(), 0);
+    }
+    fixture.runtime.shutdown_driver_execution().unwrap();
 }

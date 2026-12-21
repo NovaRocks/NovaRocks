@@ -36,9 +36,12 @@ fn pooled_state_refusal_keeps_the_query_consumers_through_kernel() {
         .unwrap();
     let mut existing = task.growth();
     existing.set_bytes(768).unwrap();
-    let state =
-        TrackedStateAllocator::for_aggregate(&OperatorMemoryContext::new(task.clone(), None))
-            .unwrap();
+    let state = TrackedStateAllocator::for_aggregate(&OperatorMemoryContext::new(
+        task.clone(),
+        "Operator",
+        None,
+    ))
+    .unwrap();
     let layout = Layout::from_size_align(512, 8).unwrap();
     let failure = ExecutionFailure::from(state.allocate(layout).unwrap_err());
     let detail = failure.safe_detail();
@@ -73,7 +76,8 @@ fn scalar_memory_retention_propagates_a_real_allocator_refusal_after_grant() {
     let scope = query
         .open_memory_context(&attempt, MemoryConsumer::Stage(1))
         .unwrap();
-    let allocator = RetainedScalarAllocator::new(OperatorMemoryContext::new(scope, None));
+    let allocator =
+        RetainedScalarAllocator::new(OperatorMemoryContext::new(scope, "Operator", None));
     let layout = Layout::from_size_align(32, 8).unwrap();
     let existing = allocator.try_allocate(layout).unwrap().unwrap();
     let before = query.accounted_bytes();

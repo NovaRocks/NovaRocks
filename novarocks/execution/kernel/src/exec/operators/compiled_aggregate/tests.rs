@@ -868,7 +868,7 @@ fn bound_aggregate_state(limit: u64) -> RuntimeState {
     let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
     let binding = QueryMemoryBinding::for_worker_context(execution, &manager, task)
         .unwrap()
-        .for_operator(None);
+        .for_operator("Operator", None);
     RuntimeState::default().with_query_memory(Some(binding))
 }
 
@@ -963,7 +963,11 @@ impl AggregatePressure {
         let (runtime, manager, pump) = component_worker_runtime(test_execution_function_set());
         let state = RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
             .with_test_query_memory();
-        let binding = state.query_memory().unwrap().clone().for_operator(None);
+        let binding = state
+            .query_memory()
+            .unwrap()
+            .clone()
+            .for_operator("Operator", None);
         let task = binding.memory_context().clone();
         let mut held = task.growth();
         held.set_bytes(novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES as u64)
