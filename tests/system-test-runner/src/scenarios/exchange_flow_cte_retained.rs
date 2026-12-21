@@ -28,6 +28,7 @@ use novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
 use novarocks_observation_markers::{
     EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_QUERY_MEMORY_REFUSED,
     EXCHANGE_SNAPSHOT, ObservationAction, QUERY_MEMORY_RELEASED, TASK_PREPARED_DOP,
+    TASK_TERMINAL_RETAINED,
 };
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -240,7 +241,8 @@ impl Scenario for RetainedCase {
                 governed_sql(HIGH_QUERY_MEMORY_LIMIT_PER_NODE),
                 governed_sql(LOW_QUERY_MEMORY_LIMIT_PER_NODE),
             ],
-            _ => vec![target_sql(self.case)],
+            Case::Progress => vec![target_sql(self.case), independent_sql()],
+            Case::Cancel => vec![target_sql(self.case)],
         };
         let specs = sqls
             .into_iter()
@@ -290,6 +292,11 @@ impl Scenario for RetainedCase {
             &json!({"sql":sql,"plan":plan,"build":build,"probe":probe}),
         )?;
 
+        if matches!(self.case, Case::Progress) {
+            let read = explain_retained(context, &independent_sql(), None)?;
+            retain(context, "cte-retained-independent-read-explain.json", &read)?;
+        }
+
         let mut jobs = Vec::new();
         let result = (|| -> Result<()> {
             if matches!(self.case, Case::QueryLimit) {
@@ -322,6 +329,7 @@ impl Scenario for RetainedCase {
                         "cte-retained-independent-query-before-release.json",
                         &json!({"actual": [17], "held_probe": fault.exchange_observation()}),
                     )?;
+                    independent_progress(context, self.intent.take(1)?, job, &candidate, &fault)?;
                     fault.release_exchange();
 
                     let rows = job.finish_with_rows(context, Outcome::Rows, self.case.rows())?;
@@ -398,6 +406,182 @@ impl Scenario for RetainedCase {
         );
         combine(result, cleanup)
     }
+}
+
+fn independent_sql() -> String {
+    format!(
+        "SELECT k FROM {} WHERE k BETWEEN 1 AND 4 ORDER BY k",
+        qualified_table(RETAINED_TABLE)
+    )
+}
+
+// Take the original Task observations before submitting the independent read.
+// Only the signed stream's endpoints are known to be waiting for this Unit.
+fn held_tasks(
+    context: &mut ScenarioContext,
+    candidate: &ExchangeFaultCandidate,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let stream = candidate.target.stream();
+    let marker = execution_marker(candidate);
+    let mut held = BTreeMap::<String, Vec<String>>::new();
+    for index in 0..context.handle().be_count() {
+        let process = context.handle().worker_process_id(index)?;
+        let log = context.handle().be_log_contents(index)?;
+        for line in log.lines().filter(|line| {
+            line.contains(TASK_PREPARED_DOP) && line.split_whitespace().any(|field| field == marker)
+        }) {
+            let stage = scalar::<u32>(line, "stage")?;
+            let task = scalar::<u32>(line, "task")?;
+            if [stream.source().task(), stream.destination()]
+                .iter()
+                .any(|id| {
+                    id.worker_process_id() == process
+                        && id.stage_id().get() == stage
+                        && id.task_id().get() == task
+                })
+            {
+                ensure!(
+                    scalar::<String>(line, "backend")? == process.to_string(),
+                    "held Task process differs from its signed endpoint"
+                );
+                held.entry(process.to_string())
+                    .or_default()
+                    .push(line.to_owned());
+            }
+        }
+    }
+    Ok(held)
+}
+
+fn finished_read_tasks(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut finished = BTreeMap::<String, Vec<String>>::new();
+    for index in 0..context.handle().be_count() {
+        let Some(binding) = context.handle().selected_execution_observation_binding(
+            index,
+            ObservationAction::TaskProtocol.as_str(),
+            &selected.token,
+            Some(1),
+        )?
+        else {
+            continue;
+        };
+        let process = binding.process()?;
+        ensure!(
+            context.handle().worker_process_id(index)? == process,
+            "independent read ran on a different Worker generation"
+        );
+        let marker = format!(
+            "execution_id={}:{}:{}",
+            binding.query_id_hi, binding.query_id_lo, binding.attempt_id
+        );
+        let log = context.handle().be_log_contents(index)?;
+        let mut prepared = BTreeMap::new();
+        for line in log.lines().filter(|line| {
+            (line.contains(TASK_PREPARED_DOP) || line.contains(TASK_TERMINAL_RETAINED))
+                && line.split_whitespace().any(|field| field == marker)
+        }) {
+            ensure!(
+                scalar::<String>(line, "backend")? == process.to_string(),
+                "independent Task process differs from its binding"
+            );
+            let key = (scalar::<u32>(line, "stage")?, scalar::<u32>(line, "task")?);
+            if line.contains(TASK_PREPARED_DOP) {
+                prepared.insert(key, line);
+            } else if scalar::<String>(line, "state")? == "FINISHED"
+                && let Some(start) = prepared.remove(&key)
+            {
+                finished
+                    .entry(process.to_string())
+                    .or_default()
+                    .extend([start.to_owned(), line.to_owned()]);
+            }
+        }
+    }
+    Ok(finished)
+}
+
+fn independent_progress(
+    context: &mut ScenarioContext,
+    selected: SelectedStatement,
+    original: &QueryJob,
+    candidate: &ExchangeFaultCandidate,
+    fault: &RootReplyFaultControl,
+) -> Result<()> {
+    let deadline = context.deadline();
+    let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
+    for setting in cte_settings() {
+        session.execute(setting)?;
+    }
+    let held = held_tasks(context, candidate)?;
+    assert_held(fault)?;
+    ensure!(
+        original.is_in_flight(),
+        "original query finished before the independent read"
+    );
+    let before = fault.exchange_observation();
+    let pending = session.submit(&selected.sql)?;
+    let cancel = pending.cancel_handle();
+    let client_id = pending.query_id.clone();
+    let (pending, observation) = selected.arm_pending(context, pending, &selected.sql)?;
+    let actual = session.run_pending(pending);
+    let mut cleanup = if matches!(&actual, Ok(_) | Err(StatementFailure::Trino(_))) {
+        Ok(())
+    } else {
+        cancel.delete(deadline).map_err(Into::into)
+    };
+    cleanup = combine(
+        cleanup,
+        context
+            .handle()
+            .await_query_lifecycle_statement_observation(&observation, actual.is_ok(), deadline)
+            .map(|_| ()),
+    );
+    cleanup = combine(
+        cleanup,
+        context
+            .handle()
+            .drain_query_lifecycle_statement_binding(&observation, deadline),
+    );
+    let result = combine(actual.map_err(Into::into), cleanup)?;
+    let rows = sql::integer_column(&result)?;
+    let terminal = result
+        .terminal_stats
+        .as_ref()
+        .context("independent read has no terminal page")?;
+    let finished = finished_read_tasks(context, &selected)?;
+    let shared: Vec<_> = held
+        .keys()
+        .filter(|process| finished.contains_key(*process))
+        .collect();
+    retain(
+        context,
+        "cte-retained-shared-worker-progress.json",
+        &json!({
+            "original_query_id": original.client_query_id, "held_tasks": held, "before": before,
+            "sql": selected.sql, "query_id": client_id, "pages": result.pages, "rows": rows,
+            "terminal_query_id": terminal.query_id, "terminal_stats": terminal.raw_stats,
+            "finished_tasks": finished, "shared_workers": shared, "after": fault.exchange_observation()
+        }),
+    )?;
+    ensure!(
+        client_id != original.client_query_id
+            && result.query_id == client_id
+            && terminal.query_id == client_id
+            && rows == [1, 2, 3, 4],
+        "independent read returned unexpected query or seed rows: {result:?}"
+    );
+    ensure!(
+        !shared.is_empty(),
+        "independent read did not finish on a held Worker: {held:?} {finished:?}"
+    );
+    ensure!(
+        original.is_in_flight(),
+        "original query finished during the independent read"
+    );
+    assert_held(fault)
 }
 
 fn target_sql(case: Case) -> String {

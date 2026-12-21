@@ -884,6 +884,7 @@ impl GlobalDriverExecutor {
         self.submit_owned(&batch, false)
     }
 
+    // Design: ADR-0360 (docs/adr/ADR-0360-assemble-local-pipelines-and-transfer-prepared-drivers.md)
     /// Borrow the original prepared slots. Only the final queue transfer
     /// consumes tasks; every earlier hook runs while its slot still owns it.
     pub(crate) fn submit_owned(

@@ -679,6 +679,7 @@ enum LinearPipelineStep<'a> {
     ),
 }
 
+// Design: ADR-0360 (docs/adr/ADR-0360-assemble-local-pipelines-and-transfer-prepared-drivers.md)
 #[recursive::recursive]
 fn build_node(
     program: &Arc<LocalProgram>,
