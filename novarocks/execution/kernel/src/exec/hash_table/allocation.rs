@@ -133,6 +133,7 @@ impl AggregateAllocator {
         self.reserve_with_failure(operation, reserve)
     }
 
+    // Design: ADR-0362 (docs/adr/ADR-0362-resume-operator-growth-and-retain-shared-build-memory.md)
     /// One synchronous reserve against the original balance. Pass any
     /// remainder to the next container in this same directory replacement.
     pub(crate) fn reserve_posted<E: AllocationRefusalSource>(

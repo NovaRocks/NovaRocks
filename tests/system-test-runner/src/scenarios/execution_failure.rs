@@ -53,6 +53,11 @@ pub(super) const NEXT_SQL: &str =
     "SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT 17 AS v UNION ALL SELECT 19) t ORDER BY v";
 pub(super) const INDEPENDENT_SQL: &str = "SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT TRUE AS v UNION ALL SELECT TRUE) t ORDER BY v";
 const MULTI_TASK_QUERY: &str = "SELECT count(*), sum(length(a.payload)+length(b.payload)) FROM capacity.geometry.samples a JOIN capacity.geometry.samples b ON a.k = b.k";
+// The build side retains one 2 KiB payload per distinct key. Check its
+// contribution at the refusal, independently of which request hit the limit.
+const JOIN_CONSUMER: &str = "HashBuilderOperator";
+const JOIN_RECOVERY_SQL: &str =
+    "SELECT CAST(v AS VARCHAR) AS payload FROM (SELECT 29 AS v UNION ALL SELECT 31) t ORDER BY v";
 const LOW_JOIN_LIMIT: u64 = 24 * 1024 * 1024;
 const HIGH_JOIN_LIMIT: u64 = 48 * 1024 * 1024;
 
@@ -88,7 +93,7 @@ impl Scenario for ResourceRecoveryPolicy {
         .with_workers(BACKENDS)
         .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
         .with_environment(DOCKER_ENVIRONMENT)
-        .with_observation(ScenarioObservation::Prelaunch("original SQL, typed resource rejection and Task identities for both rejection witnesses"))
+        .with_observation(ScenarioObservation::Prelaunch("original SQL, typed resource rejection, named join consumers and Task identities for both rejection witnesses"))
     }
     fn name(&self) -> &'static str {
         "execution-failure/resource-recovery-policy"
@@ -107,6 +112,7 @@ impl Scenario for ResourceRecoveryPolicy {
                 observed_statement(INDEPENDENT_SQL),
                 observed_statement(&multi_task_sql(HIGH_JOIN_LIMIT)),
                 observed_statement(&multi_task_sql(LOW_JOIN_LIMIT)),
+                observed_statement(JOIN_RECOVERY_SQL),
             ],
             &[],
             cluster_size,
@@ -125,8 +131,20 @@ impl Scenario for ResourceRecoveryPolicy {
 }
 
 fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwner) -> Result<()> {
-    let deadline = context.deadline();
     let baseline = resource_snapshot(context)?;
+    let result = run_join_with_recovery(context, intent);
+    let cleanup = await_resource_convergence(context, &baseline);
+    match (result, cleanup) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(cause), Ok(())) | (Ok(()), Err(cause)) => Err(cause),
+        (Err(primary), Err(cleanup)) => Err(primary.context(format!(
+            "JOIN resource convergence also failed: {cleanup:#}"
+        ))),
+    }
+}
+
+fn run_join_with_recovery(context: &mut ScenarioContext, intent: &SqlIntentOwner) -> Result<()> {
+    let deadline = context.deadline();
     let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
     let warehouse = super::connector::create_warehouse(context, "query-work-join")?;
     super::connector::create_catalog(&mut session, "capacity", &warehouse)?;
@@ -141,22 +159,61 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
         crate::actors::sql::expect_update_count(&write, 2048)?;
     }
 
+    // The same physical query and DOP run with two statement limits. EXPLAIN
+    // is separate so the actual rejection never depends on profile collection.
+    let high_sql = multi_task_sql(HIGH_JOIN_LIMIT);
+    let plan = session.execute(format!("EXPLAIN {high_sql}"))?;
+    let lines = plan
+        .rows
+        .iter()
+        .map(|row| match row.as_slice() {
+            [TrinoValue::Text(line)] => Ok(line.as_str()),
+            _ => anyhow::bail!("JOIN EXPLAIN returned an invalid plan row: {row:?}"),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    write_artifact(
+        context,
+        "rejection-join-plan.json",
+        &json!({
+            "query_id":plan.query_id, "sql":high_sql, "plan":lines, "target":JOIN_CONSUMER,
+        }),
+    )?;
+    ensure!(
+        lines.iter().any(|line| line.contains("HASH JOIN (")),
+        "expected a physical hash join: {lines:?}"
+    );
+
     for (index, limit) in [(3, HIGH_JOIN_LIMIT), (4, LOW_JOIN_LIMIT)] {
         let selected = intent.take(index)?;
         let pending = session.submit(&selected.sql)?;
+        let query_id = pending.query_id.clone();
         let cancel = pending.cancel_handle();
         let (pending, binding) = selected.arm_pending(context, pending, &selected.sql)?;
         let result: Result<()> = (|| {
             let healthy = limit == HIGH_JOIN_LIMIT;
             let wire_error = if healthy {
                 let observed = run_original_pending(&mut session, pending, deadline)?;
+                check_join_columns(&observed.columns)?;
+                let [row] = observed.rows.as_slice() else {
+                    anyhow::bail!(
+                        "distributed JOIN returned {} aggregate rows",
+                        observed.rows.len()
+                    );
+                };
+                let [TrinoValue::Integer(count), TrinoValue::Integer(length)] = row.as_slice()
+                else {
+                    anyhow::bail!("distributed JOIN returned invalid aggregate types: {row:?}");
+                };
+                write_artifact(
+                    context,
+                    "rejection-join-result.json",
+                    &json!({"query_id":observed.query_id,"rows":[[count,length]]}),
+                )?;
+                // Six 2048-row loads, one matching key and two 2048-byte
+                // ASCII fields per row.
                 ensure!(
-                    observed.rows.as_slice()
-                        == [vec![
-                            TrinoValue::Integer(12_288),
-                            TrinoValue::Integer(50_331_648)
-                        ]],
-                    "distributed JOIN changed its aggregate result"
+                    (*count, *length) == (12_288, 50_331_648),
+                    "distributed JOIN changed its aggregate result: {row:?}"
                 );
                 None
             } else {
@@ -183,13 +240,13 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
             let terminal = context
                 .handle()
                 .await_query_lifecycle_statement_observation(&binding, healthy, deadline)?;
-            if let Some(error) = wire_error {
+            if let Some(error) = &wire_error {
                 write_artifact(
                     context,
                     "rejection-join-original-terminal.json",
                     &terminal_json(&terminal),
                 )?;
-                assert_query_memory_per_node_error(&error)?;
+                assert_query_memory_per_node_error(error)?;
                 assert_query_memory_per_node_terminal(&terminal, limit)?;
             } else {
                 assert_healthy_terminal(&terminal)?;
@@ -198,8 +255,15 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
             write_artifact(
                 context,
                 &format!("rejection-join-{limit}.json"),
-                &json!({"limit":limit,"terminal":terminal_json(&terminal),"backends":inventory}),
+                &json!({"query_id":query_id,"sql":selected.sql,"limit":limit,"terminal":terminal_json(&terminal),"backends":inventory}),
             )?;
+            if let Some(error) = wire_error {
+                let bytes = assert_join_consumer(&terminal, &error)?;
+                context.action(format!(
+                    "observed {JOIN_CONSUMER} holding {bytes} bytes on the rejected JOIN attempt"
+                ));
+                check_join_recovery(context, intent.take(5)?, &query_id, &terminal)?;
+            }
             Ok(())
         })();
         let result = result.map_err(|primary| match cancel.delete(deadline) {
@@ -219,7 +283,98 @@ fn run_multi_task_rejection(context: &mut ScenarioContext, intent: &SqlIntentOwn
             }
         }
     }
-    await_resource_convergence(context, &baseline)
+    Ok(())
+}
+
+fn assert_join_consumer(
+    terminal: &QueryLifecycleStructuredSnapshot,
+    error: &TrinoError,
+) -> Result<u64> {
+    use novarocks_execution_types::local_memory::{LocalMemoryConsumer, LocalMemoryConsumers};
+    let detail = terminal
+        .failure_detail
+        .as_deref()
+        .context("JOIN rejection omitted consumer facts")?;
+    let consumers = LocalMemoryConsumers::decode(detail).context("invalid JOIN consumer facts")?;
+    let mut matches = consumers
+        .iter()
+        .filter(|entry| entry.consumer == LocalMemoryConsumer::Named(JOIN_CONSUMER));
+    let entry = matches.next().with_context(|| {
+        format!("expected {JOIN_CONSUMER} among original JOIN consumers: {consumers:?}")
+    })?;
+    ensure!(
+        entry.bytes > 0 && matches.next().is_none(),
+        "expected one positive aggregated {JOIN_CONSUMER} entry: {consumers:?}"
+    );
+
+    let rendered = error
+        .message
+        .split_once(", Top Consumers: {")
+        .and_then(|(_, entries)| entries.strip_suffix("}]"))
+        .context("JOIN rejection omitted the client's Top Consumers")?;
+    let mut quantities = rendered
+        .split(", ")
+        .filter_map(|entry| entry.split_once('='))
+        .filter_map(|(name, amount)| (name == JOIN_CONSUMER).then_some(amount));
+    let amount = quantities
+        .next()
+        .with_context(|| format!("missing {JOIN_CONSUMER} in client Top Consumers: {rendered}"))?;
+    let (number, unit) = amount.split_at(
+        amount
+            .find(|c: char| c.is_ascii_alphabetic())
+            .context("consumer size omitted its unit")?,
+    );
+    let value: f64 = number.parse()?;
+    ensure!(
+        quantities.next().is_none()
+            && matches!(unit, "B" | "kB" | "MB" | "GB" | "TB" | "PB" | "EB")
+            && value.is_finite()
+            && value > 0.0,
+        "expected one positive {JOIN_CONSUMER} amount in client Top Consumers: {rendered}"
+    );
+    Ok(entry.bytes)
+}
+
+fn check_join_recovery(
+    context: &mut ScenarioContext,
+    selected: SelectedStatement,
+    failed_id: &str,
+    failed: &QueryLifecycleStructuredSnapshot,
+) -> Result<()> {
+    let deadline = context.deadline();
+    let mut independent = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
+    let pending = independent.submit(&selected.sql)?;
+    let (pending, binding) = selected.arm_pending(context, pending, &selected.sql)?;
+    let result: Result<()> = (|| {
+        let output = run_original_pending(&mut independent, pending, deadline)?;
+        assert_text_rows(&output, &["29", "31"])?;
+        let terminal = context
+            .handle()
+            .await_query_lifecycle_statement_observation(&binding, true, deadline)?;
+        assert_healthy_terminal(&terminal)?;
+        single_attempt::check_resubmission(
+            context,
+            failed_id,
+            failed,
+            &output.query_id,
+            &terminal,
+        )?;
+        write_artifact(
+            context,
+            "rejection-join-independent.json",
+            &json!({"query_id":output.query_id,"terminal":terminal_json(&terminal)}),
+        )
+    })();
+    let drain = context
+        .handle()
+        .drain_query_lifecycle_statement_binding(&binding, deadline);
+    match (result, drain) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(cause), Ok(())) | (Ok(()), Err(cause)) => Err(cause),
+        (Err(primary), Err(cleanup)) => Err(primary.context(format!(
+            "drain independent JOIN recovery statement: {cleanup:#}"
+        ))),
+    }
 }
 
 fn prepared_join_tasks(
@@ -264,6 +419,7 @@ fn prepared_join_tasks(
             .transpose()?;
         let stdout = owner.be_stdout_contents(index, usize::MAX)?;
         let mut tasks = BTreeSet::new();
+        let mut prepared_dops = BTreeSet::new();
         for line in stdout.lines() {
             let Some((_, marker)) = line.split_once(TASK_PREPARED_DOP) else {
                 continue;
@@ -295,21 +451,26 @@ fn prepared_join_tasks(
                         ),
                 "prepared Task belongs to another process or execution"
             );
-            tasks.insert((
+            let task = (
                 field("stage")
                     .context("prepared Task omitted its stage")?
                     .parse::<u32>()?,
                 field("task")
                     .context("prepared Task omitted its ordinal")?
                     .parse::<u32>()?,
-            ));
+            );
+            let dop = field("dop")
+                .context("prepared Task omitted its DOP")?
+                .parse::<std::num::NonZeroUsize>()?;
+            tasks.insert(task);
+            prepared_dops.insert((task, dop));
         }
         multiple_tasks |=
             tasks.len() >= 2 && rejecting_process.is_none_or(|failed| Some(failed) == process);
         inventory.push(json!({
             "backend_index":index,
             "worker_process":process.map(|id| id.to_string()),
-            "tasks":tasks,
+            "tasks":tasks,"prepared_dops":prepared_dops,
         }));
     }
     ensure!(
