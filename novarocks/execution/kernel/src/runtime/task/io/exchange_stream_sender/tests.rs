@@ -1168,8 +1168,24 @@ fn demand_driven_probe_releases_a_real_sealed_backlog_in_one_batch() {
         &[(sender.config.stream, 2, 6)]
     );
     assert!(transport.demands.lock().unwrap().is_empty());
+    // Force the subscription to win the race with the Register response.
+    // The replay probe must still see the sealed backlog in a single RPC.
+    transport.hold_controls.store(true, Ordering::Release);
     let release = transport.release_send.lock().unwrap().take().unwrap();
     release();
+    let register = transport.control_calls.lock().unwrap().pop_front().unwrap();
+    let facts = ExchangeStreamFacts {
+        credit_end_offset: 6,
+        ..Default::default()
+    };
+    transport.notice(sender.config.stream, ExchangeGrantNotice::Facts(facts));
+    assert_eq!(transport.queued(), 0);
+    transport.hold_controls.store(false, Ordering::Release);
+    (register.done)(ExchangeDemandCallOutcome::Observed(
+        std::num::NonZeroUsize::new(1024).unwrap(),
+        vec![(sender.config.stream, Ok(facts))],
+    ));
+    drop(register.activity);
     let call = transport.take();
     assert_eq!(call.frame.receiver.units.len(), 2);
     assert_eq!(call.frame.receiver.terminal_end.unwrap().sequence.get(), 3);

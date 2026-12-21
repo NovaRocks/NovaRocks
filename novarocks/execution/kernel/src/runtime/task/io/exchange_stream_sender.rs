@@ -463,6 +463,7 @@ struct RetainedPayload {
 enum TestSend {
     Unchecked,
     Held(ExchangeSendTestPhase),
+    AwaitingTarget,
     Open,
 }
 
@@ -1547,6 +1548,7 @@ impl ExchangeStreamSender {
             let state = self.state.lock().expect("exchange stream sender lock");
             match state.test_send {
                 TestSend::Held(_) => return false,
+                TestSend::AwaitingTarget => return state.target_bytes.is_some(),
                 TestSend::Open => return true,
                 TestSend::Unchecked => {}
             }
@@ -1606,11 +1608,16 @@ impl ExchangeStreamSender {
                         sender.fail(failure);
                         return;
                     }
-                    sender
-                        .state
-                        .lock()
-                        .expect("exchange stream sender lock")
-                        .test_send = TestSend::Open;
+                    // The sealed-backlog fault must capture a multi-Unit Deliver.
+                    // Let Register run, but keep this probe's data parked if the
+                    // subscription publishes credit before the target arrives.
+                    let mut state = sender.state.lock().expect("exchange stream sender lock");
+                    state.test_send = if state.held_sealed_backlog().is_some() {
+                        TestSend::AwaitingTarget
+                    } else {
+                        TestSend::Open
+                    };
+                    drop(state);
                     sender.refresh();
                 }
             }),
