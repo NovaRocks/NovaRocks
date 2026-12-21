@@ -56,8 +56,8 @@ pub(crate) use memory::{
 pub(crate) use output_metadata::OutputColumnMetadata;
 pub(crate) use output_metadata::retain_column_capacity;
 pub use root_array_storage::{
-    ARROW_BUFFER_OWNER_METADATA_BOUND, RootArrayStorageError, RootArrayStorageLimits,
-    borrowed_root_array_storage, borrowed_root_batch_storage,
+    RootArrayStorageError, RootArrayStorageLimits, borrowed_root_array_storage,
+    borrowed_root_batch_storage,
 };
 pub use root_chunk_storage::{borrowed_root_chunk_schema_storage, borrowed_root_chunk_storage};
 pub use schema::{ChunkFieldSchema, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};

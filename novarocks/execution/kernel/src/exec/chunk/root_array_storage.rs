@@ -104,19 +104,11 @@ pub struct RootArrayStorageLimits {
     pub depth: usize,
 }
 
-/// Fixed upper bound for the `Arc`-held owner record that every immutable
-/// Arrow `Buffer` allocates beside its payload. The owner type is private to
-/// arrow-buffer, so this is a NovaRocks constant pinned by a counting-allocator
-/// test (`root_capacity_introspection`). It assumes the arrow-buffer `pool`
-/// feature is off, which that test also guards.
-// Design: ADR-0170 (docs/adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)
-pub use novarocks_functions::array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND;
-
 /// Sum full allocation capacities reported by upstream Arrow, including
 /// sliced-away backing and complete dictionary values. A fixed identity cache
 /// counts the union of same-base declared prefixes; uncached aliases remain
 /// conservative. This does not infer a custom allocation's complete owner.
-/// Every buffer's owner metadata is still charged. No growable table, Arrow
+/// No growable table, Arrow
 /// to_data(), hydration, or allocation is used. Variable DataType/Field/schema
 /// allocations are excluded and require a separate construction-origin proof.
 pub fn borrowed_root_array_storage(
@@ -228,7 +220,7 @@ impl Inspection<'_> {
             BackingBase::Buffer(buffer.data_ptr().as_ptr() as usize),
             buffer.capacity(),
         )?;
-        self.charge(ARROW_BUFFER_OWNER_METADATA_BOUND)
+        Ok(())
     }
 
     /// Return true when this immutable allocation was already fully counted.

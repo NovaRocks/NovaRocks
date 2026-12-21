@@ -19,8 +19,7 @@
 //! is not authority: only the supplied host grants its operation reservation.
 #[cfg(test)]
 use super::ScratchCoverage;
-use super::copy_buffer_peak::CopyBufferPeak;
-use super::{CopyError, CopyMode, add, buffer_extent, mul, zip};
+use super::{CopyError, CopyMode, add, buffer_extent, mul};
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::OpaqueRetainedCharge;
@@ -29,9 +28,8 @@ use crate::{
 };
 use arrow_array::{Array, ArrayRef, UInt32Array, UInt64Array};
 use arrow_buffer::ArrowNativeType;
-use arrow_data::{ArrayData, transform::MutableArrayData};
+use arrow_data::ArrayData;
 use arrow_schema::{DataType, UnionMode};
-use novarocks_scalar_types::owned_resources::hashmap::{HashMapResourceError, fresh_table_layout};
 use std::sync::Arc;
 
 /// These are the two actual gather-index carriers used by the existing hosts.
@@ -118,6 +116,7 @@ pub struct CopyOperationFacts {
     copied_root: Option<usize>,
 }
 impl CopyOperationFacts {
+    /// Construction estimate. Settle the result using its observed capacities.
     pub fn retained_new_backing_upper(&self) -> usize {
         self.new_retained
     }
@@ -162,10 +161,6 @@ fn scratch_payload<T>(count: usize) -> Result<usize, CopyError> {
     std::alloc::Layout::array::<T>(count)
         .map(|layout| layout.size())
         .map_err(|source| CopyError::layout::<T>(count, source))
-}
-
-fn original_filter_null_words_bytes(selected_count: usize) -> Result<usize, CopyError> {
-    mul(add(selected_count / 64, 1)?, size_of::<u64>())
 }
 
 #[derive(Default)]
@@ -256,18 +251,18 @@ impl CopyInvoiceTotals {
         Ok(())
     }
     fn initial(&mut self, bytes: usize) -> Result<(), CopyError> {
-        self.initial_buffers = add(self.initial_buffers, zip::rounded_capacity(bytes)?)?;
+        buffer_extent(bytes, 1)?;
+        self.initial_buffers = add(self.initial_buffers, bytes)?;
         Ok(())
     }
     fn required(&mut self, bytes: usize) -> Result<(), CopyError> {
-        self.selected_buffers = add(self.selected_buffers, zip::rounded_capacity(bytes)?)?;
+        buffer_extent(bytes, 1)?;
+        self.selected_buffers = add(self.selected_buffers, bytes)?;
         Ok(())
     }
     fn exact(&mut self, bytes: usize) -> Result<(), CopyError> {
-        self.exact_buffers = add(
-            self.exact_buffers,
-            CopyBufferPeak::exact(bytes)?.retained_upper(),
-        )?;
+        buffer_extent(bytes, 1)?;
+        self.exact_buffers = add(self.exact_buffers, bytes)?;
         Ok(())
     }
     fn scratch(&mut self, bytes: usize) -> Result<(), CopyError> {
@@ -281,76 +276,28 @@ impl CopyInvoiceTotals {
         self.exact(bytes)
     }
     pub(super) fn interleave_validity(&mut self, rows: usize) -> Result<(), CopyError> {
-        self.exact(zip::rounded_capacity(add(
-            rows / 8,
-            usize::from(!rows.is_multiple_of(8)),
-        )?)?)
+        self.exact(rows.div_ceil(8))
     }
     pub(super) fn zeroed_buffer_capacity(&self) -> usize {
         self.zeroed_buffer_capacity
     }
     pub(super) fn empty_offsets(&mut self, width: usize) -> Result<(), CopyError> {
-        // Keep the construction funding upper bound, and provide the exact
-        // unrounded requested buffers for layout-based batch grouping.
         self.zeroed_buffer_capacity = add(self.zeroed_buffer_capacity, width)?;
-        self.exact(zip::rounded_capacity(width)?)
+        self.exact(width)
     }
     pub(super) fn original_comparator_scratch(&mut self, bytes: usize) -> Result<(), CopyError> {
         self.metadata = add(self.metadata, bytes)?;
         Ok(())
     }
-    pub(super) fn original_nullable_union_scratch(
-        &mut self,
-        fields: usize,
-        rows: usize,
-        mode: CopyMode,
-        union_mode: UnionMode,
-    ) -> Result<(), CopyError> {
-        // take_union_type_ids keeps take's bytes while collecting the
-        // replacement type ids. Only the replacement survives in the result.
-        self.scratch(rows)?;
-        if union_mode == UnionMode::Sparse {
-            let index_width = match mode {
-                CopyMode::Take { index_maximum, .. } if index_maximum > u32::MAX as usize => 8,
-                _ => 4,
-            };
-            // One temporary dummy index per selected row and other child.
-            let dummy = if index_width == 8 {
-                scratch_payload::<u64>(rows)?
-            } else {
-                scratch_payload::<u32>(rows)?
-            };
-            self.scratch(mul(fields.saturating_sub(1), dummy)?)?;
-        } else {
-            for _ in 0..fields {
-                // Dense offsets retain indices.nulls. A mixed per-child mask
-                // calls filter_bits_compress: Vec<u64>(count /64 +1), not a
-                // MutableBuffer round64 bitmap. count <= this selected length.
-                self.scratch(original_filter_null_words_bytes(rows)?)?;
-            }
-        }
-        Ok(())
-    }
-    pub(super) fn original_union_padding_scratch(&mut self, nulls: usize) -> Result<(), CopyError> {
-        self.scratch(nulls)
-    }
     pub(super) fn original_null_scratch_metadata(
         &mut self,
         metadata: usize,
     ) -> Result<(), CopyError> {
-        // new_null_array -> to_data -> build -> make_array temporarily keeps
-        // the original packet/wrapper beside the replacement packet/wrapper.
-        // Reuse the same source-derived node envelope for those operations.
-        self.metadata = add(self.metadata, mul(metadata, 3)?)?;
+        self.metadata = add(self.metadata, metadata)?;
         if self.classify_structure {
             self.result_metadata = add(self.result_metadata, metadata)?;
         }
         Ok(())
-    }
-    pub(super) fn original_union_validation_scratch(&mut self) -> Result<(), CopyError> {
-        // ArrayDataBuilder::build validates this Union root; validate_values
-        // authors one Vec<Option<usize>> indexed by the permitted type-id set.
-        self.scratch(mul(128, size_of::<Option<usize>>())?)
     }
     pub(super) fn selected_payload(
         &mut self,
@@ -374,7 +321,7 @@ impl CopyInvoiceTotals {
         let ty = array.data_type();
         let bitmap = add(rows / 8, usize::from(!rows.is_multiple_of(8)))?;
         // The null bitmap may borrow indices in take, or be fresh. A fresh
-        // rounded envelope is conservative; existing input bytes are NOT stock.
+        // logical mask estimates demand; existing input bytes are NOT stock.
         self.required(bitmap)?;
         if let Some(width) = ty.primitive_width() {
             return self.required(mul(rows, width)?);
@@ -393,9 +340,7 @@ impl CopyInvoiceTotals {
                 } else {
                     4
                 };
-                // extend_offsets reserves an input slice with one additional
-                // offset before appending. It can transiently request rows+2.
-                self.required(mul(add(rows, 2)?, width)?)
+                self.required(mul(add(rows, 1)?, width)?)
             }
             DataType::Utf8View | DataType::BinaryView => self.required(mul(rows, 16)?),
             DataType::Dictionary(key, _) => self.required(mul(
@@ -403,8 +348,8 @@ impl CopyInvoiceTotals {
                 key.primitive_width()
                     .ok_or(CopyError::Invalid("copy frozen primitive width is absent"))?,
             )?),
-            DataType::List(_) | DataType::Map(..) => self.required(mul(add(rows, 2)?, 4)?),
-            DataType::LargeList(_) => self.required(mul(add(rows, 2)?, 8)?),
+            DataType::List(_) | DataType::Map(..) => self.required(mul(add(rows, 1)?, 4)?),
+            DataType::LargeList(_) => self.required(mul(add(rows, 1)?, 8)?),
             DataType::ListView(_) => self.required(mul(rows, 8)?),
             DataType::LargeListView(_) => self.required(mul(rows, 16)?),
             DataType::Struct(_) => Ok(()),
@@ -423,22 +368,10 @@ impl CopyInvoiceTotals {
                 }
                 Ok(())
             }
-            DataType::Union(fields, union_mode) => {
+            DataType::Union(_, union_mode) => {
                 self.required(rows)?;
                 if *union_mode == UnionMode::Dense {
-                    // Original offsets and final offsets coexist. Each field's
-                    // filter has a mask and filtered offsets. Its Int32 route
-                    // does not enable FilterBuilder's heap strategy tables.
-                    self.required(mul(rows, 8)?)?;
-                    for _ in fields.iter() {
-                        self.required(bitmap)?;
-                        self.required(mul(rows, 4)?)?;
-                        let headers = add(
-                            size_of::<arrow_array::BooleanArray>(),
-                            mul(2, size_of::<arrow_array::Int32Array>())?,
-                        )?;
-                        self.metadata = add(self.metadata, headers)?;
-                    }
+                    self.required(mul(rows, size_of::<i32>())?)?;
                 }
                 Ok(())
             }
@@ -460,18 +393,10 @@ impl CopyInvoiceTotals {
                     // take_run's new per-run validity builder has at most one
                     // bit per logical occurrence, independently of value merge.
                     self.required(bitmap)?;
-                    // Both original builders start at one and double; final
-                    // emitted runs cannot exceed actual selected logical rows.
-                    self.initial(width)?;
-                    self.initial(8)?;
+                    // At most one run end and index per selected logical row.
                     self.required(mul(rows, width)?)?;
                     self.required(mul(rows, 8)?)
                 } else {
-                    // Original MutableArrayData run::build_extend_arrays owns
-                    // a growing Vec<u8> beside the destination run-end buffer.
-                    // Its selected physical run count is bounded by THIS
-                    // invocation's logical rows; no source stock is copied here.
-                    self.required(mul(rows, width)?)?;
                     self.required(mul(rows, width)?)
                 }
             }
@@ -512,85 +437,8 @@ impl CopyInvoiceTotals {
         source_count: usize,
         end_width: usize,
     ) -> Result<(), CopyError> {
-        // Pinned concat_run_arrays stores a borrowed Run vector, an adjustment
-        // vector (N+1), values_slice Arc vector and borrowed child-concat vector.
         self.metadata = add(self.metadata, mul(source_count, size_of::<&dyn Array>())?)?;
-        self.exact(mul(add(source_count, 1)?, end_width)?)?;
-        // A recursively reached run child of original Mutable fallback can
-        // retain its growing extension Vec beside the destination end buffer.
-        self.required(mul(physical_rows, end_width)?)?;
         self.required(mul(physical_rows, end_width)?)
-    }
-
-    pub(super) fn original_dictionary_merge_scratch(
-        &mut self,
-        values: &[&dyn Array],
-        key: &DataType,
-        sources: &[&dyn Array],
-    ) -> Result<(), CopyError> {
-        let value_type = values
-            .first()
-            .ok_or(CopyError::Invalid(
-                "original dictionary concat has no value source",
-            ))?
-            .data_type();
-        if !value_type.is_primitive()
-            && !matches!(
-                value_type,
-                DataType::Utf8 | DataType::LargeUtf8 | DataType::Binary | DataType::LargeBinary
-            )
-        {
-            return Ok(());
-        }
-        let key_width = key
-            .primitive_width()
-            .ok_or(CopyError::Invalid("copy frozen primitive width is absent"))?;
-        let mut referenced_upper = 0;
-        for (array, source) in values.iter().zip(sources) {
-            let values = array.len();
-            let rows = source.len();
-            let selected = values.min(rows);
-            referenced_upper = add(referenced_upper, selected)?;
-            // Arrow 60.2 concat passes the source row count as the number of key
-            // lookups. Its sparse branch collects and sorts referenced indices
-            // before building a pre-sized map with at most one entry per row.
-            if values > rows.saturating_mul(256) {
-                self.scratch(scratch_payload::<usize>(rows)?)?;
-                let table =
-                    fresh_table_layout::<usize, u64>(selected).map_err(|error| match error {
-                        HashMapResourceError::SourceModel(detail) => CopyError::Invalid(detail),
-                        HashMapResourceError::Arithmetic(_) => CopyError::arithmetic(None),
-                    })?;
-                self.scratch(table.request_bytes_upper_bound)?;
-            } else {
-                self.scratch(zip::rounded_capacity(values.div_ceil(8))?)?;
-                self.scratch(mul(values, key_width)?)?;
-            }
-        }
-        // Selected values own index/borrowed-bytes tuples and interleave choices.
-        self.scratch(mul(referenced_upper, size_of::<(usize, Option<&[u8]>)>())?)?;
-        self.scratch(mul(referenced_upper, size_of::<(usize, usize)>())?)?;
-        let source_count = sources.len();
-        self.scratch(mul(source_count, size_of::<&dyn Array>())?)?;
-        self.scratch(mul(
-            source_count,
-            size_of::<(Vec<(usize, Option<&[u8]>)>, bool)>(),
-        )?)?;
-        // Estimate one mapping per source from its public table type.
-        self.scratch(scratch_payload::<std::collections::HashMap<usize, u64>>(
-            source_count,
-        )?)?;
-        // ONE original fixed interner formula, with capacity bounded by the
-        // referenced value count; no hash/equality computation or key-limit gate.
-        // u64 has the largest installed dictionary native key width/alignment.
-        let capacity = u64::try_from(referenced_upper).map_err(|_| CopyError::arithmetic(None))?;
-        let shift = capacity
-            .checked_add(128)
-            .ok_or_else(|| CopyError::arithmetic(None))?
-            .leading_zeros();
-        let buckets = (u64::MAX >> shift).saturating_add(1);
-        let buckets = usize::try_from(buckets).map_err(|_| CopyError::arithmetic(None))?;
-        self.scratch(mul(buckets, size_of::<Option<(Option<&[u8]>, u64)>>())?)
     }
 
     pub(super) fn constructor(
@@ -599,22 +447,8 @@ impl CopyInvoiceTotals {
         sources: usize,
         capacity: usize,
     ) -> Result<(), CopyError> {
-        // Actual Arrow MutableArrayData body and vectors, with two per-source
-        // Box<dyn Fn> tables. Across pinned transform/*.rs, the largest capture
-        // is two borrowed slices plus two usize scalars; no cloned value heap.
-        let refs = mul(sources, size_of::<&ArrayData>())?;
-        let tables = mul(sources, mul(2, size_of::<Box<dyn Fn()>>())?)?;
-        let captures = mul(sources, mul(2, size_of::<(&[u8], &[u8], usize, usize)>())?)?;
-        let children = mul(
-            data.child_data().len(),
-            size_of::<MutableArrayData<'static>>(),
-        )?;
-        let buffers = mul(data.buffers().len(), size_of::<arrow_buffer::Buffer>())?;
-        let own = add(
-            size_of::<MutableArrayData<'static>>(),
-            add(add(refs, tables)?, add(captures, add(children, buffers)?)?)?,
-        )?;
-        self.metadata = add(self.metadata, own)?;
+        // The caller supplies the source references and the row capacity.
+        self.metadata = add(self.metadata, mul(sources, size_of::<&ArrayData>())?)?;
         self.initial(add(capacity / 8, usize::from(!capacity.is_multiple_of(8)))?)?;
         let ty = data.data_type();
         if let Some(width) = ty.primitive_width() {
@@ -665,18 +499,14 @@ impl CopyInvoiceTotals {
         }
     }
     pub(super) fn finish(self, source_metadata: usize) -> Result<CopyOperationFacts, CopyError> {
-        // Summing constructor and selected envelopes avoids pairing distinct
-        // nodes by guessed identity. Each actual buffer's initial/required is
-        // <= their sum. Pinned reserve max(round64(required),2*previous) gives
-        // retained <=2*sum and old+new <=3*sum, independently of in-place realloc.
-        let high = add(self.initial_buffers, self.selected_buffers)?;
-        let mutable_peak = CopyBufferPeak::mutable(0, high)?;
-        let retained = add(self.exact_buffers, mutable_peak.retained_upper())?;
-        let metadata = add(self.temporary_metadata_upper()?, source_metadata)?;
-        let peak = add(
-            add(self.exact_buffers, mutable_peak.transient_upper())?,
-            metadata,
+        // Constructor hints and selected ranges describe the same outputs.
+        // Actual retained capacities are observed after construction.
+        let retained = add(
+            self.exact_buffers,
+            self.initial_buffers.max(self.selected_buffers),
         )?;
+        let metadata = add(self.temporary_metadata_upper()?, source_metadata)?;
+        let peak = add(retained, metadata)?;
         buffer_extent(peak, 1)?;
         Ok(CopyOperationFacts {
             new_retained: retained,
@@ -687,9 +517,7 @@ impl CopyInvoiceTotals {
     }
 }
 
-/// The sole result-custody node author. This conservative construction
-/// envelope contains private owners and the concrete Array Arc; callers must
-/// not charge an additional wrapper Arc for the same constructor.
+/// Tables and buffer owners for the selected result shape.
 pub(super) fn result_node_metadata_upper(
     ty: &DataType,
     buffers: usize,

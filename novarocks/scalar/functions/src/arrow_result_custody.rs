@@ -78,77 +78,24 @@ fn extent_mul(a: usize, b: usize) -> Result<usize, ScalarResourceError> {
     a.checked_mul(b).ok_or(ScalarResourceError::Arithmetic)
 }
 
-/// Arrow Bytes metadata estimate shared with the batch reader. Payload,
-/// custom custodians and the host allocation are accounted separately.
-pub(crate) fn original_buffer_header_upper_bound() -> Result<usize, KernelFailure> {
-    buffer_metadata_estimate().map_err(model_failure)
-}
-/// Observe the estimated immutable Buffer header created by the original
-/// `Buffer::from_vec` adoption. Existing payload backing, public Array headers,
-/// and ArrayData tables keep their separate actual creator/accounting ports.
-/// The caller moves the original Vec only after this succeeds, and retains this
-/// finite construction lifetime alongside the resulting Buffer aliases.
-pub fn preflight_buffer_adoption_structure<H>(
-    retained: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
-    work: &mut impl FnMut(bool) -> Result<(), H>,
-) -> Result<(), crate::selected_copy::CopyConstructionError<H>> {
-    use crate::selected_copy::{CopyConstructionError, CopyError};
-    work(true).map_err(CopyConstructionError::Creator)?;
-    let header = original_buffer_header_upper_bound().map_err(CopyError::Control)?;
-    retained
-        .observe_opaque_upper_bound(header)
-        .map_err(CopyConstructionError::Creator)
-}
-
-pub(crate) fn custom_buffer_metadata() -> Result<usize, KernelFailure> {
-    custom_buffer_metadata_facts().map_err(model_failure)
-}
-fn custom_buffer_metadata_facts() -> Result<usize, ScalarResourceError> {
-    extent_add(
-        size_of::<BufferCustodian<OpaqueRetainedCharge>>(),
-        buffer_metadata_estimate()?,
-    )
+pub(crate) const fn custom_buffer_metadata() -> usize {
+    size_of::<BufferCustodian<OpaqueRetainedCharge>>()
 }
 
 pub(crate) fn opaque_result_group_bytes() -> usize {
     HostShared::<OriginalBacking<OpaqueRetainedCharge>>::allocation_layout().size()
 }
 
-pub(crate) fn buffer_metadata_estimate() -> Result<usize, ScalarResourceError> {
-    novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()
-        .map_err(|_| ScalarResourceError::Arithmetic)
-}
-
 /// A type-structure envelope for the custody route before a result exists.
 /// Original scalar output has at most three data buffers and one validity
 /// buffer per node; its child tables contain at most one entry per child node.
 pub fn custody_type_metadata_upper_bound(nodes: usize) -> Result<usize, KernelFailure> {
-    let concrete_body = [
-        size_of::<arrow_array::StructArray>(),
-        size_of::<arrow_array::MapArray>(),
-        size_of::<arrow_array::LargeListArray>(),
-        size_of::<arrow_array::StringArray>(),
-        size_of::<arrow_array::Decimal256Array>(),
-        size_of::<BufferlessResult<OpaqueRetainedCharge>>(),
-    ]
-    .into_iter()
-    .max()
-    .expect("known scalar Arrow bodies");
-    let one = checked_add(
-        checked_mul(size_of::<ArrayData>(), 4)?,
-        checked_add(
-            checked_mul(size_of::<Buffer>(), 4)?,
-            checked_add(
-                checked_mul(custom_buffer_metadata()?, 4)?,
-                checked_add(concrete_body, size_of::<ArrayRef>())?,
-            )?,
-        )?,
-    )?;
+    let one = custody_node_metadata_upper_bound(3, true, 1)?;
     checked_mul(nodes, one)
 }
 
-/// Count only actual Arrow structure. This is not a decoder and does not inspect
-/// a logical value, invent a UTF8 row bound, or change selected row addresses.
+/// Only the custodian of each wrapped buffer survives the construction loan.
+/// The host allocates and charges the shared group separately.
 #[cfg(test)]
 pub(crate) fn custody_metadata_upper_bound(
     data: &ArrayData,
@@ -172,12 +119,8 @@ fn custody_metadata_with_backing(
     mut backing: Option<&mut dyn CustodyBackingObservation>,
 ) -> Result<usize, KernelFailure> {
     work.step()?;
-    let mut bytes = custody_typed_node_metadata_upper_bound(
-        data.data_type(),
-        data.buffers().len(),
-        data.nulls().is_some(),
-        data.child_data().len(),
-    )?;
+    let count = checked_add(data.buffers().len(), usize::from(data.nulls().is_some()))?;
+    let mut bytes = checked_mul(count, custom_buffer_metadata())?;
     if let Some(observer) = backing.as_deref_mut() {
         for buffer in data.buffers() {
             observer.buffer(buffer, work)?;
@@ -196,48 +139,22 @@ fn custody_metadata_with_backing(
     Ok(bytes)
 }
 
-/// Include the actual indexed Union table allocated by Arrow 60.1.0's
-/// UnionArray::from(ArrayData), rather than counting only populated children.
-/// This is metadata construction/retention, not payload or a host grant.
+/// Check the public field IDs without pricing Arrow's internal index.
 pub(crate) fn custody_typed_node_metadata_upper_bound(
     data_type: &DataType,
     data_buffers: usize,
     has_nulls: bool,
     children: usize,
 ) -> Result<usize, KernelFailure> {
-    let base = custody_node_metadata_upper_bound(data_buffers, has_nulls, children)?;
-    let DataType::Union(fields, _) = data_type else {
-        return Ok(base);
-    };
-    // Arrow's constructor authors an indexed Vec even when no fields exist.
-    // Valid built-in Union carriers use non-negative i8 field ids.
-    let mut maximum = 0usize;
-    for (id, _) in fields.iter() {
-        let id = usize::try_from(id)
-            .map_err(|_| invalid("source Union has a negative Arrow field id"))?;
-        maximum = maximum.max(id);
+    if let DataType::Union(fields, _) = data_type
+        && fields.iter().any(|(id, _)| id < 0)
+    {
+        return Err(invalid("source Union has a negative Arrow field id"));
     }
-    let slots = checked_add(maximum, 1)?;
-    // to_data clones the original indexed table; make_array builds the result
-    // table. Cover both in the peak envelope and retain that conservative bound.
-    let tables = checked_mul(checked_mul(slots, size_of::<Option<ArrayRef>>())?, 2)?;
-    let body_growth = size_of::<arrow_array::UnionArray>().saturating_sub(
-        [
-            size_of::<arrow_array::StructArray>(),
-            size_of::<arrow_array::MapArray>(),
-            size_of::<arrow_array::LargeListArray>(),
-            size_of::<arrow_array::StringArray>(),
-            size_of::<arrow_array::Decimal256Array>(),
-        ]
-        .into_iter()
-        .max()
-        .expect("same known supported scalar Arrow bodies"),
-    );
-    checked_add(base, checked_add(tables, body_growth)?)
+    custody_node_metadata_upper_bound(data_buffers, has_nulls, children)
 }
 
-/// ONE table-metadata arithmetic for actual ArrayData and borrowed source facts.
-/// It is a conservative pinned-Arrow envelope, never a capacity grant.
+/// Estimate the descriptor tables we build plus the owners of wrapped buffers.
 pub fn custody_node_metadata_upper_bound(
     data_buffers: usize,
     has_nulls: bool,
@@ -255,148 +172,35 @@ fn custody_node_metadata_facts(
         extent_mul(data_buffers, size_of::<Buffer>())?,
         extent_mul(children, size_of::<ArrayData>())?,
     )?;
-    // ArrayDataBuilder, the resulting ArrayData, and the original borrowed data
-    // can coexist. make_array may own child ArrayRefs and one concrete body.
-    let concrete_body = [
-        size_of::<arrow_array::StructArray>(),
-        size_of::<arrow_array::MapArray>(),
-        size_of::<arrow_array::LargeListArray>(),
-        size_of::<arrow_array::StringArray>(),
-        size_of::<arrow_array::Decimal256Array>(),
-    ]
-    .into_iter()
-    .max()
-    .expect("known supported scalar Arrow bodies");
-    let mut bytes = extent_add(extent_mul(size_of::<ArrayData>(), 3)?, vector_bytes)?;
-    bytes = extent_add(bytes, concrete_body)?;
-    bytes = extent_add(bytes, extent_mul(buffers, custom_buffer_metadata_facts()?)?)?;
-    bytes = extent_add(bytes, extent_mul(children, size_of::<ArrayRef>())?)?;
-    Ok(bytes)
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum FlatByteKind {
-    Binary,
-    Utf8,
-}
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RequestUpper {
-    pub(crate) bytes: usize,
-    pub(crate) requests: usize,
-}
-/// Original default byte-builder finish and direct opaque custody only.
-/// Payload capacities and allocator metadata have their own source authors.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct FlatDirectByteFacts {
-    pub(crate) finish_global: RequestUpper,
-    pub(crate) custody_global: RequestUpper,
-    pub(crate) custody_typed: RequestUpper,
-    pub(crate) finish_global_peak_extra: usize,
-    pub(crate) custody_global_peak_extra: usize,
-    pub(crate) custody_typed_peak_extra: usize,
-    pub(crate) global_retained_metadata_upper: usize,
-    pub(crate) typed_retained_metadata_upper: usize,
-    pub(crate) original_metadata_stock_upper: usize,
-    pub(crate) settlement_metadata_upper: usize,
-}
-
-/// Facts from the actual private direct-opaque types, without constructing an
-/// array, charge, holder or fabricated validity bitmap. Validity is an upper
-/// shape, not a claim that the original builder will actually create it.
-#[cfg(test)]
-pub(crate) fn direct_flat_byte_facts(
-    kind: FlatByteKind,
-    validity_upper: bool,
-) -> Result<FlatDirectByteFacts, ScalarResourceError> {
-    let bytes_arc = buffer_metadata_estimate()?;
-    let array_arc = match kind {
-        FlatByteKind::Binary => size_of::<arrow_array::BinaryArray>(),
-        FlatByteKind::Utf8 => size_of::<arrow_array::StringArray>(),
+    let owners = if buffers == 0 && children == 0 {
+        size_of::<BufferlessResult<OpaqueRetainedCharge>>()
+    } else {
+        extent_mul(buffers, custom_buffer_metadata())?
     };
-    let holder = opaque_result_group_bytes();
-    let custodian = size_of::<BufferCustodian<OpaqueRetainedCharge>>();
-    let buffers = extent_add(2, usize::from(validity_upper))?;
-    let b = size_of::<Buffer>();
-    let original = extent_add(extent_mul(buffers, bytes_arc)?, array_arc)?;
-    let finish = extent_add(extent_add(original, extent_mul(2, b)?)?, size_of::<i32>())?;
-    let custody = extent_add(
-        extent_add(
-            extent_mul(6, b)?,
-            extent_mul(buffers, extent_add(custodian, bytes_arc)?)?,
-        )?,
-        array_arc,
-    )?;
-    // A dependent Arrow build may enable validation. Cover the three original
-    // sites conservatively; their scratch lives sequentially, not all at once.
-    let validation = Layout::array::<arrow_data::BufferSpec>(2)
-        .map_err(|_| ScalarResourceError::Arithmetic)?
-        .size();
-    Ok(FlatDirectByteFacts {
-        finish_global: RequestUpper {
-            bytes: extent_add(finish, validation)?,
-            requests: extent_add(buffers, 4)?,
-        },
-        custody_global: RequestUpper {
-            bytes: extent_add(custody, extent_mul(2, validation)?)?,
-            requests: extent_add(6, extent_mul(2, buffers)?)?,
-        },
-        custody_typed: RequestUpper {
-            bytes: holder,
-            requests: 1,
-        },
-        finish_global_peak_extra: extent_add(finish, validation)?,
-        custody_global_peak_extra: extent_add(original, extent_add(custody, validation)?)?,
-        custody_typed_peak_extra: holder,
-        global_retained_metadata_upper: extent_add(
-            extent_add(original, extent_add(array_arc, extent_mul(2, b)?)?)?,
-            extent_mul(buffers, extent_add(custodian, bytes_arc)?)?,
-        )?,
-        typed_retained_metadata_upper: holder,
-        original_metadata_stock_upper: original,
-        settlement_metadata_upper: custody_node_metadata_facts(2, validity_upper, 0)?,
-    })
+    extent_add(vector_bytes, owners)
 }
 
 #[cfg(test)]
 mod flat_byte_pricing_tests {
     use super::*;
-    use arrow_array::builder::{BinaryBuilder, StringBuilder};
+    use arrow_array::{BinaryArray, StringArray};
 
     #[test]
-    fn direct_flat_byte_zero_rows_keep_original_two_buffers_and_actual_private_holder() {
-        for kind in [FlatByteKind::Binary, FlatByteKind::Utf8] {
-            let original: ArrayRef = match kind {
-                FlatByteKind::Binary => Arc::new(BinaryBuilder::new().finish()),
-                FlatByteKind::Utf8 => Arc::new(StringBuilder::new().finish()),
-            };
+    fn retained_byte_arrays_charge_the_live_buffer_owners() {
+        for original in [
+            Arc::new(BinaryArray::from(Vec::<&[u8]>::new())) as ArrayRef,
+            Arc::new(StringArray::from(Vec::<&str>::new())),
+            Arc::new(BinaryArray::from(vec![Some(b"body".as_slice()), None])),
+            Arc::new(StringArray::from(vec![Some("body"), None])),
+        ] {
             let data = original.to_data();
-            assert_eq!(original.len(), 0);
             assert_eq!(data.buffers().len(), 2);
-            assert_eq!(data.buffers()[0].capacity(), 4100);
-            assert_eq!(data.buffers()[1].capacity(), 1024);
-            assert!(data.nulls().is_none());
-            let facts = direct_flat_byte_facts(kind, false).unwrap();
-            // Three original validation sites are conservative extra requests.
-            assert_eq!(facts.finish_global.requests, 6);
-            assert_eq!(facts.custody_global.requests, 10);
-            assert_eq!(facts.custody_typed.requests, 1);
+            let owners = 2 + usize::from(original.null_count() > 0);
             assert_eq!(
-                facts.custody_typed.bytes,
-                HostShared::<OriginalBacking<OpaqueRetainedCharge>>::allocation_layout().size()
-            );
-            assert_eq!(
-                facts.typed_retained_metadata_upper,
-                facts.custody_typed.bytes
-            );
-            assert_eq!(
-                facts.settlement_metadata_upper,
                 custody_metadata_upper_bound(&data, &mut EvaluationCheckpoints::new(&Control))
-                    .unwrap()
+                    .unwrap(),
+                owners * size_of::<BufferCustodian<OpaqueRetainedCharge>>()
             );
-            assert!(facts.finish_global_peak_extra < facts.custody_global_peak_extra);
         }
     }
     struct Control;
@@ -406,44 +210,6 @@ mod flat_byte_pricing_tests {
         }
         fn wait(&self, _: std::time::Duration) -> Result<(), KernelFailure> {
             unreachable!()
-        }
-    }
-    #[test]
-    fn direct_flat_byte_nullable_shape_covers_real_original_validity_and_settlement() {
-        for kind in [FlatByteKind::Binary, FlatByteKind::Utf8] {
-            let original: ArrayRef = match kind {
-                FlatByteKind::Binary => {
-                    let mut builder = BinaryBuilder::new();
-                    builder.append_value(b"body");
-                    builder.append_null();
-                    Arc::new(builder.finish())
-                }
-                FlatByteKind::Utf8 => {
-                    let mut builder = StringBuilder::new();
-                    builder.append_value("body");
-                    builder.append_null();
-                    Arc::new(builder.finish())
-                }
-            };
-            let data = original.to_data();
-            assert!(data.nulls().is_some());
-            let base = direct_flat_byte_facts(kind, false).unwrap();
-            let nullable = direct_flat_byte_facts(kind, true).unwrap();
-            assert_eq!(
-                nullable.finish_global.requests,
-                base.finish_global.requests + 1
-            );
-            assert_eq!(
-                nullable.custody_global.requests,
-                base.custody_global.requests + 2
-            );
-            assert_eq!(nullable.custody_typed, base.custody_typed);
-            assert!(nullable.global_retained_metadata_upper > base.global_retained_metadata_upper);
-            assert_eq!(
-                nullable.settlement_metadata_upper,
-                custody_metadata_upper_bound(&data, &mut EvaluationCheckpoints::new(&Control))
-                    .unwrap()
-            );
         }
     }
     #[test]
@@ -509,12 +275,17 @@ fn custody_original_metadata(
         Some(observer) => custody_metadata_with_backing(data, work, Some(observer))?,
     };
     if let Some(nulls) = normalized_primitive_nulls(original, data) {
-        bytes = checked_add(bytes, custom_buffer_metadata()?)?;
+        bytes = checked_add(bytes, custom_buffer_metadata())?;
         if let Some(observer) = backing {
             observer.buffer(nulls.buffer(), work)?;
         }
     }
-    Ok(bytes)
+    // Without any buffer, wrap_original_group keeps one explicit root guard.
+    Ok(if bytes == 0 {
+        size_of::<BufferlessResult<OpaqueRetainedCharge>>()
+    } else {
+        bytes
+    })
 }
 
 fn wrap_nulls<C: Send + Sync + 'static>(
@@ -610,9 +381,49 @@ pub struct RetainedArrowResult {
     pub(crate) retained_envelope: usize,
 }
 
-/// Transfers the caller's actual admitted output charge to Arrow backing.
-/// The operation reservation was granted before scalar construction. Its
-/// remaining bytes must cover this metadata transition before it is entered.
+// Ordinary outputs have no source table to subtract. Keep a flat node's
+// three data buffers and validity inline, with fallible scratch for wider
+// graphs. Direct custody still uses a single typed block for its owner.
+#[derive(Default)]
+struct ResultBacking {
+    inline: [Option<(usize, usize)>; 4],
+    extra: std::collections::HashMap<usize, usize>,
+    bytes: usize,
+}
+impl CustodyBackingObservation for ResultBacking {
+    fn buffer(
+        &mut self,
+        buffer: &Buffer,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        work.step()?;
+        let base = buffer.data_ptr().as_ptr().addr();
+        let capacity = buffer.capacity();
+        if capacity == 0 {
+            return Ok(());
+        }
+        let previous = if let Some(slot) = self
+            .inline
+            .iter_mut()
+            .find(|slot| slot.is_none_or(|(address, _)| address == base))
+        {
+            &mut slot.get_or_insert((base, 0)).1
+        } else {
+            self.extra
+                .try_reserve(1)
+                .map_err(|_| KernelFailure::ResourceExhausted)?;
+            self.extra.entry(base).or_default()
+        };
+        // Custom buffers can declare different prefixes at the same base.
+        if capacity > *previous {
+            self.bytes = checked_add(self.bytes, capacity - *previous)?;
+            *previous = capacity;
+        }
+        Ok(())
+    }
+}
+
+/// Settle the distinct backing capacities and surviving owner records.
 pub(crate) fn retain_result_backing(
     original: ArrayRef,
     charge: OpaqueRetainedCharge,
@@ -663,18 +474,11 @@ fn retain_result_backing_with(
     work.flush()?;
     let data = original.to_data();
     work.flush()?;
-    let metadata = custody_original_metadata(original.as_ref(), &data, work, None)?;
-    if metadata > reservation.remaining_bytes() {
-        return Err(invalid(
-            "result custody exceeds its actual host operation reservation",
-        ));
-    }
-    // Charge the whole original group's real stock, including capacities which
-    // are not visible through sliced custom Buffer views, plus the conservative
-    // metadata envelope. A stock observation never substitutes for the earlier
-    // host grant; reconcile verifies that grant has sufficient unused backing.
-    work.flush()?;
-    let original_carrier_stock = original.get_array_memory_size();
+    let mut settlement = ResultBacking::default();
+    let metadata =
+        custody_original_metadata(original.as_ref(), &data, work, Some(&mut settlement))?;
+    let original_carrier_stock = settlement.bytes;
+    drop(settlement);
     let retained = checked_add(original_carrier_stock, metadata)?;
     work.flush()?;
     charge.reconcile_under_reservation(retained, reservation)?;
@@ -926,20 +730,10 @@ where
             "flat take retained a nonempty original input backing",
         ));
     }
-    if new_buffer_stock > facts.retained_new_backing_upper() {
-        return Err(invalid(
-            "copy output backing exceeds its earlier selected-copy envelope",
-        ));
-    }
     drop(settlement);
     drop(index_data);
     drop(source_data);
     let retained = checked_add(new_buffer_stock, metadata)?;
-    if retained > reservation.remaining_bytes() {
-        return Err(invalid(
-            "copy custody exceeds its actual operation reservation",
-        ));
-    }
     charge.reconcile_under_reservation(retained, reservation)?;
     let owner = granted_original_group(
         packet.original,
@@ -1226,11 +1020,6 @@ impl<'source, C: Send + Sync + 'static> PreparedSourceCustody<'source, C> {
                 "source custody uses a different actual reservation host",
             ));
         }
-        if self.facts.global_peak_upper() > reservation.remaining_bytes() {
-            return Err(invalid(
-                "source custody exceeds its complete operation reservation",
-            ));
-        }
         let mut metadata = OpaqueRetainedCharge::try_new(Arc::clone(&source.host))?;
         metadata.reconcile_under_reservation(self.facts.global_retained_upper(), reservation)?;
         work.flush()?;
@@ -1277,11 +1066,6 @@ pub fn retain_source_backing<C: Send + Sync + 'static>(
         let data = original.to_data();
         work.flush()?;
         let actual_metadata = custody_original_metadata(original.as_ref(), &data, &mut work, None)?;
-        if actual_metadata > reservation.remaining_bytes() {
-            return Err(invalid(
-                "source custody exceeds its admitted structural envelope",
-            ));
-        }
         metadata.reconcile_under_reservation(actual_metadata, &mut reservation)?;
         let owner = HostShared::try_new(
             OriginalBacking::new(
@@ -1310,71 +1094,13 @@ pub fn retain_source_backing<C: Send + Sync + 'static>(
     }
 }
 
-#[cfg(test)]
-mod buffer_adoption_structure_tests {
-    use super::*;
-    use crate::selected_copy::CopyConstructionError;
-    use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
-    use std::alloc::Layout;
-
-    #[test]
-    fn original_buffer_adoption_keeps_vec_payload_and_first_refusal_before_consumption() {
-        let values = vec![11_i32, 23, 37];
-        let original_payload = values.as_ptr().cast::<u8>();
-        let mut boundaries = 0;
-        let mut opaque = Vec::new();
-        let mut exact = |_: Layout| -> Result<(), &'static str> {
-            panic!("Buffer-only preflight must not invent a public Array or payload Layout")
-        };
-        let mut observe = |bytes| {
-            opaque.push(bytes);
-            Ok::<_, &'static str>(())
-        };
-        let mut creation =
-            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut exact, &mut observe);
-        preflight_buffer_adoption_structure(&mut creation, &mut |boundary| {
-            assert!(boundary);
-            boundaries += 1;
-            Ok(())
-        })
-        .unwrap();
-        // Execute the SAME pinned constructor. Adoption preserves the actual
-        // original payload allocation; no ArrayData/Array wrapper is built here.
-        let buffer = Buffer::from_vec(values);
-        assert_eq!(buffer.as_ptr(), original_payload);
-        assert_eq!(buffer.typed_data::<i32>(), &[11, 23, 37]);
-        assert_eq!(boundaries, 1);
-        assert_eq!(opaque, [original_buffer_header_upper_bound().unwrap()]);
-
-        let values = vec![41_i32, 43];
-        let original_payload = values.as_ptr();
-        let mut calls = 0;
-        let mut observe = |_: usize| {
-            calls += 1;
-            Err("original header Host")
-        };
-        let mut creation =
-            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut exact, &mut observe);
-        let mut work_calls = 0;
-        assert!(matches!(
-            preflight_buffer_adoption_structure(&mut creation, &mut |_| {
-                work_calls += 1;
-                Ok(())
-            }),
-            Err(CopyConstructionError::Creator("original header Host"))
-        ));
-        assert_eq!(values.as_ptr(), original_payload);
-        assert_eq!(values, [41, 43]);
-        assert_eq!(work_calls, 1);
-        // A boundary refusal happens before any opaque constructor request.
-        assert!(matches!(
-            preflight_buffer_adoption_structure(&mut creation, &mut |_| {
-                Err("original caller boundary")
-            }),
-            Err(CopyConstructionError::Creator("original caller boundary"))
-        ));
-        assert_eq!(calls, 1);
-    }
+#[test]
+fn buffer_adoption_preserves_the_vec_payload() {
+    let values = vec![11_i32, 23, 37];
+    let original_payload = values.as_ptr().cast::<u8>();
+    let buffer = Buffer::from_vec(values);
+    assert_eq!(buffer.as_ptr(), original_payload);
+    assert_eq!(buffer.typed_data::<i32>(), &[11, 23, 37]);
 }
 
 #[cfg(test)]
@@ -1586,7 +1312,7 @@ mod primitive_validity_custody_tests {
             assert_eq!(
                 actual - plain,
                 if normalized {
-                    custom_buffer_metadata().unwrap()
+                    custom_buffer_metadata()
                 } else {
                     0
                 }
@@ -1673,7 +1399,11 @@ mod primitive_validity_custody_tests {
             ScalarBuffer::from(vec![7_i16, 11]),
             Some(all_valid(1, 2)),
         ));
-        let bitmap_pointer = original.nulls().unwrap().buffer().data_ptr();
+        let bitmap = original.nulls().unwrap().buffer();
+        let bitmap_pointer = bitmap.data_ptr();
+        let expected = original.to_data().buffers()[0].capacity()
+            + bitmap.capacity()
+            + 2 * size_of::<BufferCustodian<OpaqueRetainedCharge>>();
         let allocator = HostAggregateAllocator::try_new(host.clone()).unwrap();
         let control = Control::default();
         let result = retain_result_backing(
@@ -1688,7 +1418,7 @@ mod primitive_validity_custody_tests {
         let bitmap = result.values.nulls().unwrap().buffer().clone();
         assert_eq!(bitmap.data_ptr(), bitmap_pointer);
         drop(result);
-        assert!(host.ledger.lock().unwrap().opaque > 0);
+        assert_eq!(host.opaque_bytes(), expected);
         drop(bitmap);
         host.zero();
     }

@@ -347,29 +347,6 @@ impl<'a> SortCreation<'a> {
         Ok(Vec::with_capacity(count))
     }
 
-    pub(crate) fn buffer_adoption(
-        &self,
-        owner: &dyn InputConstructionOwner,
-    ) -> Result<(), ConstructionFailure> {
-        let mut request = |layout| owner.request(layout);
-        let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            owner.storage_lifetime(),
-            &mut request,
-            &mut opaque,
-        );
-        novarocks_functions::preflight_buffer_adoption_structure(&mut creation, &mut |_boundary| {
-            self.factory.observe_input_work(0)
-        })
-        .map_err(|error| match error {
-            novarocks_functions::selected_copy::CopyConstructionError::Creator(cause) => cause,
-            novarocks_functions::selected_copy::CopyConstructionError::Resource(cause) => {
-                ConstructionFailure::Resource(cause)
-            }
-            other => ConstructionFailure::Caller(Box::new(copy_failure(other))),
-        })
-    }
-
     pub(crate) fn lexsort(
         &self,
         columns: &[arrow::compute::SortColumn],
@@ -413,6 +390,7 @@ impl<'a> SortCreation<'a> {
         rows: usize,
         owner: &dyn InputConstructionOwner,
     ) -> ExecutionResult<()> {
+        self.observe_work(0)?;
         super::append_stable_row_index_sort_column_observed(
             columns,
             rows,
@@ -423,7 +401,6 @@ impl<'a> SortCreation<'a> {
                     )?)
                 }
                 super::StableIndexConstruction::ColumnGrowth(layout) => owner.request(layout),
-                super::StableIndexConstruction::BufferAdoption => self.buffer_adoption(owner),
             },
         )?;
         Ok(())
@@ -531,7 +508,7 @@ impl<'a> SortCreation<'a> {
             self.observe_work(1)?;
             indices.push(row as u64);
         }
-        self.buffer_adoption(owner)?;
+        self.observe_work(0)?;
         Ok(arrow::array::UInt64Array::from(indices))
     }
 
@@ -638,7 +615,6 @@ impl<'a> SortCreation<'a> {
                         |_| ConstructionFailure::Resource(LayoutResourceError::Arithmetic),
                     )?,
                 )?),
-                SortKeyConstruction::BufferAdoption => self.buffer_adoption(owner),
                 SortKeyConstruction::ValueBuffer(bytes) => owner.request(std::alloc::Layout::array::<u8>(bytes).map_err(|_| {
                     novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
                 })?),

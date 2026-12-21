@@ -212,35 +212,21 @@ fn checked_add(left: usize, right: usize) -> Result<usize, ScalarResourceError> 
         .ok_or(ScalarResourceError::Arithmetic)
 }
 
-fn primitive_metadata(array_body: usize) -> Result<usize, ScalarResourceError> {
-    let header = crate::arrow_result_custody::buffer_metadata_estimate()?;
-    checked_add(checked_add(header, header)?, array_body)
-}
-
-fn rounded_buffer_bytes(bytes: usize) -> Result<usize, ScalarResourceError> {
-    let rounded = (checked_add(bytes, 63)? / 64)
-        .checked_mul(64)
-        .ok_or(ScalarResourceError::Arithmetic)?;
-    Layout::from_size_align(rounded, 64).map_err(|_| ScalarResourceError::Arithmetic)?;
-    Ok(rounded)
+fn buffer_bytes(bytes: usize) -> Result<usize, ScalarResourceError> {
+    Layout::array::<u8>(bytes).map_err(|_| ScalarResourceError::Arithmetic)?;
+    Ok(bytes)
 }
 
 fn empty_builder_requests(
     array_arc: usize,
 ) -> Result<ScalarInvocationRequestFacts, ScalarResourceError> {
-    // The original empty wrapper skips the owner and its cast. Its literal
-    // Buffer Vec, two zero-payload Bytes Arcs, actual array Arc, optional
-    // force_validate BufferSpec Vec and first diagnostic remain distinct.
-    let metadata = checked_add(
-        primitive_metadata(array_arc)?,
-        crate::MAX_ROW_ERROR_MESSAGE_BYTES,
-    )?;
+    let metadata = checked_add(array_arc, crate::MAX_ROW_ERROR_MESSAGE_BYTES)?;
     Ok(ScalarInvocationRequestFacts {
         bytes: checked_add(
             checked_add(metadata, size_of::<Buffer>())?,
             size_of::<arrow_data::BufferSpec>(),
         )?,
-        requests: 6,
+        requests: 4,
     })
 }
 
@@ -253,19 +239,18 @@ fn primitive_builder_requests(
     if rows == 0 {
         return empty_builder_requests(array_arc);
     }
-    let bitmap = rounded_buffer_bytes(checked_add(rows, 7)? / 8)?;
+    let bitmap = rows.div_ceil(8);
     let values = match width {
-        Some(width) => rounded_buffer_bytes(
+        Some(width) => buffer_bytes(
             rows.checked_mul(width)
                 .ok_or(ScalarResourceError::Arithmetic)?,
         )?,
         None => bitmap,
     };
-    // The builders adopt a fixed values buffer and at most one validity
-    // buffer. Finishing adds their Bytes Arcs, a Buffer Vec and the array Arc.
+    // Account for the public output, validity and descriptor tables.
     let buffer_vec = size_of::<Buffer>();
     let metadata = checked_add(
-        primitive_metadata(array_arc)?,
+        array_arc,
         checked_add(buffer_vec, size_of::<arrow_data::BufferSpec>())?,
     )?;
     let diagnostics = if row_errors {
@@ -291,11 +276,7 @@ fn primitive_builder_requests(
             )?,
             crate::MAX_ROW_ERROR_MESSAGE_BYTES,
         )?,
-        requests: if row_errors {
-            checked_add(10, rows)?
-        } else {
-            8
-        },
+        requests: if row_errors { checked_add(8, rows)? } else { 6 },
     })
 }
 

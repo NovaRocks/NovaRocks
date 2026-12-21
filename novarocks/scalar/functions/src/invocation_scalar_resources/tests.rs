@@ -765,7 +765,7 @@ fn invocation_scalar_resources_constant_reuses_root_identity_nullability_and_poo
 }
 
 #[test]
-fn invocation_scalar_resources_empty_constructor_covers_original_global_requests() {
+fn invocation_scalar_resources_empty_constructor_observes_public_tables() {
     let (bound, preparation) = measured(validate_only_utf8_geometry);
     assert_eq!(preparation, (0, 0, 0, 0));
     let bound = bound.unwrap();
@@ -775,12 +775,11 @@ fn invocation_scalar_resources_empty_constructor_covers_original_global_requests
     assert!(actual.0 > 0 && actual.1 > 0);
     let expected = size_of::<i32>()
         + 2 * size_of::<Buffer>()
-        + 15 * size_of::<usize>()
         + size_of::<StringArray>()
         + 2 * size_of::<BufferSpec>();
     assert_eq!(bound.requested_bytes, expected);
     assert_eq!(bound.peak_bytes, expected);
-    assert_eq!(bound.requests, 7);
+    assert_eq!(bound.requests, 4);
     assert!(actual.0 >= actual.2 && actual.2 >= actual.3);
     drop(array);
 }

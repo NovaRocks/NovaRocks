@@ -123,9 +123,7 @@ fn storage_limits(bytes: usize) -> novarocks_execution::exec::chunk::RootArraySt
 fn borrowed_ipc_batch_counts_shared_full_backing_without_allocating() {
     use arrow::array::{Array, StringArray};
     use arrow::ipc::{reader::StreamReader, writer::StreamWriter};
-    use novarocks_execution::exec::chunk::{
-        ARROW_BUFFER_OWNER_METADATA_BOUND, RootArrayStorageError, borrowed_root_batch_storage,
-    };
+    use novarocks_execution::exec::chunk::{RootArrayStorageError, borrowed_root_batch_storage};
     let value = "q".repeat(1024 * 1024);
     let fields: Vec<_> = (0..17)
         .map(|i| Field::new(format!("c{i}"), DataType::Utf8, false))
@@ -162,7 +160,7 @@ fn borrowed_ipc_batch_counts_shared_full_backing_without_allocating() {
     let measured =
         no_allocation(|| borrowed_root_batch_storage(&batch, storage_limits(96 * 1024 * 1024)))
             .expect("one legal shared IPC body must fit the original backing allowance");
-    assert!(measured >= backing + 34 * ARROW_BUFFER_OWNER_METADATA_BOUND);
+    assert!(measured >= backing);
     assert!(measured < backing + 64 * 1024);
     assert_eq!(
         no_allocation(|| borrowed_root_batch_storage(&batch, storage_limits(backing - 1))),
@@ -231,7 +229,7 @@ fn borrowed_ipc_batch_counts_shared_full_backing_without_allocating() {
     let forward =
         no_allocation(|| borrowed_root_batch_storage(&retained, storage_limits(96 * 1024 * 1024)))
             .expect("custody's same-base prefixes must fit the original backing allowance");
-    assert!(forward >= backing + 34 * ARROW_BUFFER_OWNER_METADATA_BOUND);
+    assert!(forward >= backing);
     assert!(forward < backing + 64 * 1024);
     assert_eq!(
         no_allocation(|| borrowed_root_batch_storage(&retained, storage_limits(forward - 1))),
@@ -329,9 +327,7 @@ fn borrowed_storage_rejects_sliced_away_standard_capacity_without_cell_scan() {
 #[test]
 fn borrowed_storage_charges_custom_buffer_declared_region_without_copy() {
     use arrow::buffer::ScalarBuffer;
-    use novarocks_execution::exec::chunk::{
-        ARROW_BUFFER_OWNER_METADATA_BOUND, borrowed_root_array_storage,
-    };
+    use novarocks_execution::exec::chunk::borrowed_root_array_storage;
     let mut backing = Vec::<i32>::with_capacity(32768);
     backing.push(42);
     let backing_bytes = backing.capacity() * std::mem::size_of::<i32>();
@@ -345,9 +341,8 @@ fn borrowed_storage_charges_custom_buffer_declared_region_without_copy() {
     let bytes =
         no_allocation(|| borrowed_root_array_storage(&array, storage_limits(96 * 1024 * 1024)))
             .unwrap();
-    // The declared region and the owner record are charged; the complete
-    // backing is the source owner's responsibility.
-    assert!(bytes >= 4 + ARROW_BUFFER_OWNER_METADATA_BOUND);
+    // The custom allocation exposes the declared region. Its owner holds the complete backing.
+    assert!(bytes >= 4);
     assert!(bytes < backing_bytes);
     assert!(weak.upgrade().is_some());
     drop(array);
@@ -675,25 +670,6 @@ fn caller_cannot_relax_the_frozen_structural_work_ceiling() {
         no_allocation(|| borrowed_root_array_storage(&structure, limits)),
         Err(RootArrayStorageError::WorkExceeded)
     );
-}
-
-/// Pins `ARROW_BUFFER_OWNER_METADATA_BOUND` against the owner record upstream
-/// arrow-buffer actually allocates when a Vec becomes an immutable Buffer.
-/// A pool-enabled arrow-buffer build grows this record and fails here.
-#[test]
-fn buffer_owner_metadata_bound_covers_the_actual_owner_allocation() {
-    use novarocks_execution::exec::chunk::ARROW_BUFFER_OWNER_METADATA_BOUND;
-    let values = vec![1_u8; 64];
-    let (buffer, calls, bytes) = allocations(move || Buffer::from_vec(values));
-    assert_eq!(
-        calls, 1,
-        "the payload Vec is moved; only the owner is allocated"
-    );
-    assert!(
-        bytes <= ARROW_BUFFER_OWNER_METADATA_BOUND,
-        "owner record {bytes} exceeds its fixed bound"
-    );
-    assert_eq!(buffer.len(), 64);
 }
 
 #[test]

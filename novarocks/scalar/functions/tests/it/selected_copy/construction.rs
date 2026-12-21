@@ -116,7 +116,10 @@ fn empty_nested_layout_observes_child_offset_allocation_without_source_array() {
     let scalar_facts = preflight_empty_construction(&scalar, &mut creation, &control).unwrap();
     let nested_facts = preflight_empty_construction(&nested, &mut creation, &control).unwrap();
     assert_eq!(scalar_facts.retained_new_backing_upper(), 0);
-    assert_eq!(nested_facts.retained_new_backing_upper(), 128);
+    assert_eq!(
+        nested_facts.retained_new_backing_upper(),
+        2 * size_of::<i32>()
+    );
     let array = arrow_array::new_empty_array(nested.data_type());
     let array = array
         .as_any()
@@ -142,14 +145,14 @@ fn empty_observed_full_invoice_keeps_offsets_and_original_creator_cause() {
         Refused,
     }
     for (ty, backing) in [
-        (DataType::Utf8, 64),
+        (DataType::Utf8, size_of::<i32>()),
         (
             DataType::List(Arc::new(arrow_schema::Field::new(
                 "item",
                 DataType::Utf8,
                 true,
             ))),
-            128,
+            2 * size_of::<i32>(),
         ),
     ] {
         let layout = ValueLayout::try_new(&ty, ValueTypeStorageLifetime::pure()).unwrap();

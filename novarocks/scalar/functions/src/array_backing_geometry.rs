@@ -319,10 +319,7 @@ pub fn source_metadata_bytes(
     array: &dyn Array,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<usize, KernelFailure> {
-    // Four envelopes cover pinned Arrow to_data transient table growth,
-    // clone/into_builder/make_array coexistence, and custom-buffer metadata.
-    // Apply it ONCE to the complete actual graph, not exponentially by depth.
-    source_metadata_graph(
+    Ok(source_metadata_graph(
         array,
         work,
         false,
@@ -331,9 +328,7 @@ pub fn source_metadata_bytes(
         SourceNodeRole::Rebox,
     )?
     .legacy
-    .expect("legacy source traversal amount")
-    .checked_mul(4)
-    .ok_or(KernelFailure::ResourceExhausted)
+    .expect("source traversal amount"))
 }
 
 /// SAME source graph for opaque to_data/validation/canonical wrapper calls.
@@ -353,9 +348,7 @@ pub fn source_metadata_bytes_observed<E: From<KernelFailure>>(
     )?
     .legacy
     .expect("legacy source traversal amount");
-    Ok(bytes
-        .checked_mul(4)
-        .ok_or(KernelFailure::ResourceExhausted)?)
+    Ok(bytes)
 }
 
 /// The SAME actual source graph bounds copy metadata. Any copied node may gain
@@ -366,7 +359,7 @@ pub fn copy_metadata_bytes(
     array: &dyn Array,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<usize, KernelFailure> {
-    source_metadata_graph(
+    Ok(source_metadata_graph(
         array,
         work,
         true,
@@ -375,9 +368,7 @@ pub fn copy_metadata_bytes(
         SourceNodeRole::Rebox,
     )?
     .legacy
-    .expect("legacy copy traversal amount")
-    .checked_mul(4)
-    .ok_or(KernelFailure::ResourceExhausted)
+    .expect("copy traversal amount"))
 }
 
 /// Direct creator work observes the SAME source graph; original H is never
@@ -397,9 +388,7 @@ pub(crate) fn copy_metadata_bytes_observed<E: From<KernelFailure>>(
     )?
     .legacy
     .expect("legacy copy traversal amount");
-    Ok(bytes
-        .checked_mul(4)
-        .ok_or(KernelFailure::ResourceExhausted)?)
+    Ok(bytes)
 }
 
 /// Explicit resource observation borrows the existing parent work. Legacy
@@ -410,7 +399,7 @@ pub fn observe_source_metadata<'source>(
     work: &mut EvaluationCheckpoints<'_>,
     observer: &mut dyn BorrowedSourceObservation<'source>,
 ) -> Result<usize, KernelFailure> {
-    source_metadata_graph(
+    Ok(source_metadata_graph(
         array,
         work,
         copy_nulls,
@@ -419,9 +408,7 @@ pub fn observe_source_metadata<'source>(
         SourceNodeRole::Rebox,
     )?
     .legacy
-    .expect("legacy observed traversal amount")
-    .checked_mul(4)
-    .ok_or(KernelFailure::ResourceExhausted)
+    .expect("legacy observed traversal amount"))
 }
 
 #[cfg(test)]
@@ -439,7 +426,7 @@ pub(crate) fn source_request_facts(
         false,
         &mut |_, _| Ok(()),
         Some(pricing),
-        SourceNodeRole::Rebox,
+        SourceNodeRole::Root,
     )?;
     result
         .requests

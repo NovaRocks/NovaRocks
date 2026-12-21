@@ -25,7 +25,7 @@ use crate::*;
 use arrow_array::{types::*, *};
 use arrow_buffer::{Buffer, NullBuffer, OffsetBuffer, ScalarBuffer};
 use arrow_schema::{DataType, Field, IntervalUnit, TimeUnit, UnionFields, UnionMode};
-use std::{alloc::Layout, sync::Arc};
+use std::sync::Arc;
 
 fn check(array: ArrayRef) {
     let host = Arc::new(Host::default());
@@ -68,8 +68,11 @@ fn check(array: ArrayRef) {
     assert!(actual.0 >= actual.2 && actual.2 >= actual.3);
     assert!(actual.1 > 0 && actual.3 >= std::mem::size_of_val(result.as_ref()));
     assert_eq!(facts.global_peak_upper(), facts.global().bytes());
-    assert_eq!(facts.global_retained_upper(), facts.global().bytes());
-    assert_eq!(reservation.remaining_bytes(), 0);
+    assert_eq!(
+        reservation.remaining_bytes() + facts.global_retained_upper(),
+        facts.global_peak_upper()
+    );
+    drop(reservation);
     let ledger = host.ledger.lock().unwrap();
     assert_eq!(ledger.opaque, facts.global_retained_upper());
     let typed = &ledger.events[at..];
@@ -88,7 +91,6 @@ fn check(array: ArrayRef) {
     drop(old_source);
     drop(result);
     drop(source);
-    drop(reservation);
     drop(charge);
     host.zero();
 }
@@ -334,30 +336,19 @@ fn source_custody_resources_nonempty_offset_nested_view_union_and_validation_car
     assert_eq!(Arc::strong_count(&original_field), original_count);
 }
 #[test]
-fn source_custody_resources_primitive_requests_have_a_source_independent_closed_expectation() {
-    use arrow_data::BufferSpec;
+fn source_custody_primitive_releases_construction_tables() {
     let array: ArrayRef = Arc::new(Int64Array::from(vec![1, 2, 3]));
     let control = Control::default();
     let mut work = EvaluationCheckpoints::new(&control);
     let facts = PreparedSourceCustody::<()>::prepare(&array, &mut work)
         .unwrap()
         .request_facts();
-    // Three Vec<Buffer> tables (T, W, D), two validation tables, one
-    // custodian Arc (the actual Buffer plus one shared-owner pointer), Bytes
-    // metadata and primitive rebox payload. Derive the closed payload layout
-    // from those source fields, independently of the production pricing API.
-    let custodian = Layout::new::<Buffer>()
-        .extend(Layout::new::<usize>())
-        .unwrap()
-        .0
-        .pad_to_align();
-    let expected = 3 * size_of::<Buffer>()
-        + 2 * size_of::<BufferSpec>()
-        + custodian.size()
-        + 5 * size_of::<usize>()
-        + size_of::<Int64Array>();
-    assert_eq!(facts.global().bytes(), expected);
-    assert_eq!(facts.global().requests(), 8);
-    assert_eq!(facts.global_peak_upper(), expected);
-    assert_eq!(facts.global_retained_upper(), expected);
+    // Only the custodian lives past construction. The typed group is
+    // independently registered by the allocator.
+    assert_eq!(
+        facts.global_retained_upper(),
+        crate::arrow_result_custody::custom_buffer_metadata()
+    );
+    assert!(facts.global_peak_upper() > facts.global_retained_upper());
+    assert_eq!(facts.global_peak_upper(), facts.global().bytes());
 }

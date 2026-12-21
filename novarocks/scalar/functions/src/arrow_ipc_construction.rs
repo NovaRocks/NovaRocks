@@ -24,8 +24,7 @@ pub use novarocks_arrow_batch_codec::construction::{
     FieldVerificationFailure, FieldVerificationPurpose, IpcFieldRole, IpcGeometryError,
     ReaderArrayHeaderClass, ReaderArrayStructureObserver, ReaderStructureClass,
     ReaderStructureFailure, ReaderStructureObserver, SchemaAllocationMetrics, SchemaGeometry,
-    SchemaRequestAccumulator, SchemaResourceSource, TypeHeaderGeometry,
-    original_reader_buffer_header_upper_bound, schema_backing_upper_bound,
+    SchemaRequestAccumulator, SchemaResourceSource, TypeHeaderGeometry, schema_backing_upper_bound,
     schema_writer_allocation_metrics, type_header_geometry, verify_field,
 };
 mod stream_geometry;

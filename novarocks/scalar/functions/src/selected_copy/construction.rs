@@ -83,9 +83,8 @@ fn preflight_interleave_with_profile<H>(
     let mut checkpoints = EvaluationCheckpoints::new(&observed);
     let mut invoice = take_host::CopyInvoiceTotals::default();
     let mut source_metadata = 0;
-    // Borrowed metadata geometry covers original to_data/freeze/make_array,
-    // source table/header coexistence and private Buffer owners, not source
-    // payload. Existing source custody remains the caller's independent hold.
+    // Borrowed descriptors coexist during construction. The caller
+    // retains the original source storage independently.
     for source in sources {
         checkpoints.step().map_err(CopyError::Control)?;
         source_metadata = add(
@@ -318,8 +317,7 @@ pub fn preflight_null_structure_construction<H>(
 }
 
 /// Size the buffers of Arrow's null-array constructor without building the array.
-/// The byte count follows the pinned constructor's buffer geometry and does not
-/// authorize any allocation.
+/// Use the public payload extent, including required empty offsets.
 pub fn null_array_buffer_capacity(ty: &DataType, rows: usize) -> Result<usize, CopyError> {
     let mut invoice = take_host::CopyInvoiceTotals::default();
     null_node(
@@ -353,9 +351,7 @@ pub(super) fn null_node<E: From<CopyError>>(
     raw_arrow: bool,
     work: &mut impl FnMut(bool) -> Result<(), E>,
 ) -> Result<usize, E> {
-    // Arrow 60.1.0 ArrayData::new_empty is exactly new_null(type, 0).
-    // One zeroed Buffer constructor rounds its actual requested extent once;
-    // no append/growth or guessed average value width enters this model.
+    // Observe the requested zeroed payload before construction.
     work(false)?;
     let bits = add(rows / 8, usize::from(!rows.is_multiple_of(8)))?;
     let (buffers, children, nulls) = if let Some(width) = ty.primitive_width() {
@@ -546,21 +542,6 @@ pub(super) fn null_node<E: From<CopyError>>(
     Ok(metadata)
 }
 
-/// The caller has already requested the actual primitive Vec backing. Its
-/// move into ScalarBuffer constructs only the locked private Buffer ownership
-/// metadata. An independently allocated array wrapper is a separate request.
-pub fn preflight_primitive_vec_adoption_construction<H>(
-    creation: &mut ValueSchemaCreation<'_, H>,
-    control: &dyn KernelEvaluationControl,
-) -> Result<(), CopyConstructionError<H>> {
-    control.checkpoint(0).map_err(CopyError::Control)?;
-    let metadata = crate::arrow_result_custody::custody_node_metadata_upper_bound(1, false, 0)
-        .map_err(CopyError::Control)?;
-    creation
-        .observe_opaque_upper_bound(metadata)
-        .map_err(CopyConstructionError::Creator)
-}
-
 /// Borrowed Arrow representation for the original constructor. This entry
 /// supplies structure geometry only; it never declares a semantic value type.
 pub fn preflight_null_arrow_structure_observed<H>(
@@ -588,17 +569,9 @@ pub fn preflight_null_structure_construction_observed<H>(
 ) -> Result<CopyOperationFacts, CopyConstructionError<H>> {
     preflight_null_arrow_structure_observed(layout.data_type(), rows, creation, observe)
 }
-pub fn preflight_primitive_vec_adoption_construction_observed<H>(
-    creation: &mut ValueSchemaCreation<'_, H>,
-    observe: &mut impl FnMut(bool) -> Result<(), H>,
-) -> Result<(), CopyConstructionError<H>> {
-    crate::arrow_result_custody::preflight_buffer_adoption_structure(creation, observe)
-}
 /// Metadata for one actual Arrow node, without payload allocation or semantic
 /// inference. Child nodes and their payloads must be constructed and observed
-/// separately. The envelope includes private Buffer owners, the concrete
-/// Array Arc and this node's retained child-reference table. Preflight before
-/// allocating that table; do not invoice those same headers/table twice.
+/// separately. Count this node's buffer and child descriptors once.
 pub fn preflight_arrow_node_structure_construction<H>(
     ty: &DataType,
     has_nulls: bool,
@@ -664,15 +637,6 @@ pub fn preflight_flat_array_structure_construction<H>(
     observe: &mut impl FnMut(bool) -> Result<(), H>,
 ) -> Result<(), CopyConstructionError<H>> {
     preflight_flat_arrow_structure_construction(layout.data_type(), has_nulls, creation, observe)
-}
-
-/// The original VALUES gather-index entry uses the same primitive adoption
-/// body. Its caller separately observes the actual UInt64 Vec payload.
-pub fn preflight_uint64_indices_construction<H>(
-    creation: &mut ValueSchemaCreation<'_, H>,
-    control: &dyn KernelEvaluationControl,
-) -> Result<(), CopyConstructionError<H>> {
-    preflight_primitive_vec_adoption_construction(creation, control)
 }
 
 /// Select the original flat Interleave or multi-source Mutable constructor.

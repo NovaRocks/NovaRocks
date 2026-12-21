@@ -27,7 +27,6 @@ use arrow::buffer::{BooleanBuffer, Buffer, NullBuffer, OffsetBuffer, ScalarBuffe
 use arrow::datatypes::{DataType, Field, FieldRef, Schema, TimeUnit};
 use arrow::record_batch::{RecordBatch, RecordBatchOptions};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_functions::array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND;
 use novarocks_functions::selected_copy::{
     CopyConstructionError, preflight_arrow_node_structure_construction,
 };
@@ -183,17 +182,7 @@ fn view_strings<'a>(
             let mut creation = creation.borrow_mut();
             match event {
                 ValueStructure::SharedOwner(layout) => request(&mut creation, layout),
-                ValueStructure::ByteArray {
-                    new_buffer_owners, ..
-                } => {
-                    let headers = ARROW_BUFFER_OWNER_METADATA_BOUND
-                        .checked_mul(new_buffer_owners)
-                        .ok_or_else(exhausted)?;
-                    creation
-                        .observe_opaque_upper_bound(headers)
-                        .map_err(control_error)?;
-                    request_arc::<StringViewArray>(&mut creation)
-                }
+                ValueStructure::ByteArray { .. } => request_arc::<StringViewArray>(&mut creation),
             }
         })
         .map(|result| result.array)

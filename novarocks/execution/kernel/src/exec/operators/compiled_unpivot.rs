@@ -57,7 +57,7 @@ use novarocks_local_program::{
 use super::compiled_expression::{RuntimeKernelControl, evaluate_all, instances, root_value_type};
 use super::unpivot_processor::{
     StatisticsBatchLayout, concat_owned_with_construction, next_bounded_output_with_construction,
-    unpivot_copy_failure, unpivot_vec,
+    unpivot_vec,
 };
 use super::unpivot_processor::{unpivot_arrow, unpivot_contract};
 use crate::exec::chunk::{Chunk, ChunkBatchProjection, ChunkSchemaRef};
@@ -77,7 +77,7 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_functions::array_projection::ArrayNormalizationStep;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
-use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
+use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 /// The frozen source of one literal channel for one mapping.
 #[derive(Clone)]
@@ -926,28 +926,17 @@ fn request_arc<T>(owner: &dyn InputConstructionOwner) -> ExecutionResult<()> {
     Ok(())
 }
 
-fn primitive_adoption(
+fn observe_primitive_construction(
     owner: &dyn InputConstructionOwner,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<()> {
     control.checkpoint(0)?;
-    let mut request = |layout| owner.request(layout);
-    let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-    let mut creation =
-        ValueSchemaCreation::new(owner.storage_lifetime(), &mut request, &mut opaque);
-    novarocks_functions::selected_copy::preflight_primitive_vec_adoption_construction_observed(
-        &mut creation,
-        &mut |boundary| {
-            owner.observe(
-                0,
-                &[],
-                ArrayNormalizationStep::InspectConstructionWork {
-                    units: usize::from(!boundary),
-                },
-            )
-        },
-    )
-    .map_err(unpivot_copy_failure)
+    owner.observe(
+        0,
+        &[],
+        ArrayNormalizationStep::InspectConstructionWork { units: 0 },
+    )?;
+    Ok(())
 }
 
 /// The fixed literal protocol remains Int32List/Utf8Map. This observes the
@@ -985,13 +974,13 @@ pub(crate) fn observe_fixed_literal<T: AsRef<str>>(
         .checked_add(1)
         .ok_or(KernelFailure::ResourceExhausted)?;
     Layout::array::<i32>(offsets).map_err(|_| KernelFailure::ResourceExhausted)?;
-    primitive_adoption(owner, control)?;
+    observe_primitive_construction(owner, control)?;
     match source {
         FixedLiteralView::Int32List(values) => {
             i32::try_from(extent(values.len())?).map_err(|_| KernelFailure::ResourceExhausted)?;
             Layout::array::<i32>(extent(values.len())?)
                 .map_err(|_| KernelFailure::ResourceExhausted)?;
-            primitive_adoption(owner, control)?;
+            observe_primitive_construction(owner, control)?;
             request_arc::<Int32Array>(owner)?;
             request_arc::<ListArray>(owner)?;
         }
@@ -1032,8 +1021,8 @@ pub(crate) fn observe_fixed_literal<T: AsRef<str>>(
                     .checked_add(values.size())
                     .ok_or(KernelFailure::ResourceExhausted)?;
                 control.checkpoint(0)?;
-                primitive_adoption(owner, control)?;
-                primitive_adoption(owner, control)?;
+                observe_primitive_construction(owner, control)?;
+                observe_primitive_construction(owner, control)?;
                 request_arc::<StringArray>(owner)?;
             }
             owner.request(

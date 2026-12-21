@@ -3071,7 +3071,7 @@ mod fixtures;
 mod source_custody_resources;
 pub use arrow_result_custody::{
     PreparedSourceCustody, SourceBackingOwner, custody_type_metadata_upper_bound,
-    preflight_buffer_adoption_structure, retain_source_backing,
+    retain_source_backing,
 };
 pub use source_custody_resources::{
     SourceCustodyAllocationFacts, SourceCustodyPrefixFacts, SourceCustodyRequestFacts,

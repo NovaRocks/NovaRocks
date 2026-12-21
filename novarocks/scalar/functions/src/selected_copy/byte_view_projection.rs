@@ -153,16 +153,10 @@ impl ByteViewOutputCharge {
 }
 
 fn view_structure_bytes(event: ValueStructure) -> Result<usize, KernelFailure> {
-    let (layout, new_buffer_owners) = match event {
+    let layout = match event {
         ValueStructure::SharedOwner(layout) => return Ok(layout.size()),
-        ValueStructure::ByteArray {
-            layout,
-            new_buffer_owners,
-        } => (layout, new_buffer_owners),
+        ValueStructure::ByteArray { layout, .. } => layout,
     };
-    let headers = crate::arrow_result_custody::original_buffer_header_upper_bound()?
-        .checked_mul(new_buffer_owners)
-        .ok_or(KernelFailure::ResourceExhausted)?;
     let payload = match layout {
         ByteLayout::Utf8 => Layout::new::<StringArray>(),
         ByteLayout::LargeUtf8 => Layout::new::<LargeStringArray>(),
@@ -173,10 +167,7 @@ fn view_structure_bytes(event: ValueStructure) -> Result<usize, KernelFailure> {
     };
     let array = novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
         .map_err(|_| KernelFailure::ResourceExhausted)?;
-    array
-        .size()
-        .checked_add(headers)
-        .ok_or(KernelFailure::ResourceExhausted)
+    Ok(array.size())
 }
 
 /// Borrowed values for an independently owned byte-array copy. Text borrows a

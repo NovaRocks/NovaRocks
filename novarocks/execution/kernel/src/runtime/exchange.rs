@@ -1780,27 +1780,7 @@ fn build_zero_column_marker_batch_for_schema_with_creation(
 ) -> crate::runtime::task::ExecutionResult<RecordBatch> {
     use crate::exec::pipeline::operator::ConstructionFailure;
     use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
-    let mut request = |layout| owner.request(layout);
-    let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-        owner.storage_lifetime(),
-        &mut request,
-        &mut opaque,
-    );
-    // Observe only the original primitive Buffer adoption structure. The
-    // existing marker Vec payload remains with its original accounting.
-    novarocks_functions::selected_copy::preflight_primitive_vec_adoption_construction(
-        &mut creation,
-        control,
-    )
-    .map_err(|cause| -> crate::runtime::task::ExecutionFailure {
-        use novarocks_functions::selected_copy::CopyConstructionError;
-        match cause {
-            CopyConstructionError::Creator(cause) => cause.into(),
-            CopyConstructionError::Resource(cause) => ConstructionFailure::Resource(cause).into(),
-            CopyConstructionError::Copy(cause) => cause.into_kernel().into(),
-        }
-    })?;
+    control.checkpoint(0)?;
     owner.request(
         arc_layout(std::alloc::Layout::new::<Int8Array>()).map_err(ConstructionFailure::from)?,
     )?;

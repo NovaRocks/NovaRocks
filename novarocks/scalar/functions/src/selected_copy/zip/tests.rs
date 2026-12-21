@@ -15,30 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Check the private byte capacity model and flat layout at exact boundaries.
+//! Check selected byte runs, offsets and representability.
 use super::*;
 use crate::testkit::selected_copy::{bytes, zip as copy};
 
 #[test]
-fn zip_actual_mask_runs_match_independent_mutable_buffer_growth_oracles() {
+fn zip_preserves_byte_ranges_across_mask_runs() {
     let a = vec![b'a'; 80];
     let b = vec![b'b'; 65];
     let truthy = bytes(&DataType::Utf8, &[&a, &b], &[true; 2]);
     let falsy = bytes(&DataType::Utf8, &[b"", &b], &[true; 2]);
-    // Initial rows hint 2 rounds to 64. The 80-byte first run grows to128;
-    // the second run requests145 bytes and doubles to256, not just round192.
     let output = copy(&BooleanArray::from(vec![true, false]), &truthy, &falsy);
     assert_eq!(
         output.to_data().buffers()[1].as_slice(),
         [a.as_slice(), b.as_slice()].concat()
     );
-    assert_eq!(output.to_data().buffers()[1].capacity(), 256);
-    let output = copy(&BooleanArray::from(vec![true, true]), &truthy, &falsy);
-    assert_eq!(output.to_data().buffers()[1].capacity(), 192);
-    let mut extent = ByteBufferExtent::new(2, false).unwrap();
-    extent.extend(80, false).unwrap();
-    extent.extend(65, false).unwrap();
-    assert_eq!((extent.len, extent.capacity), (145, 256));
+    let all_true = copy(&BooleanArray::from(vec![true, true]), &truthy, &falsy);
+    assert_eq!(all_true.to_data(), output.to_data());
 }
 
 #[test]

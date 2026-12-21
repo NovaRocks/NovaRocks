@@ -80,15 +80,6 @@ fn is_int64_utf8_dictionary(schema: &Schema) -> bool {
     })
 }
 
-/// Estimate the Arrow 60 Bytes record without the payload or Arc internals.
-/// With the pool feature disabled it carries a pointer, a length and the
-/// three-word release descriptor checked by Arrow's test_size_of_deallocation.
-pub fn original_reader_buffer_header_upper_bound() -> Result<usize, LayoutResourceError> {
-    std::mem::size_of::<usize>()
-        .checked_mul(5)
-        .ok_or(LayoutResourceError::Arithmetic)
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReaderArrayHeaderClass {
     Retained,

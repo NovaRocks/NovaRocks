@@ -377,9 +377,7 @@ impl StatisticsMaterializerOperatorFactory {
         })))
     }
 }
-/// The original root grant's fixed-backing calculation. Compiled execution
-/// calls it after actual schema preparation; numeric limits and coefficients
-/// are the same as the explicit legacy source adapter.
+/// Fixed backing for the prepared statistics schema and its column objects.
 fn statistics_fixed_capacity(schema: &ChunkSchemaRef) -> ExecutionResult<usize> {
     let metadata = borrowed_root_chunk_schema_storage(
         schema,
@@ -400,11 +398,9 @@ fn statistics_fixed_capacity(schema: &ChunkSchemaRef) -> ExecutionResult<usize> 
         + size_of::<MapArray>()
         + size_of::<StructArray>()
         + 8 * 4 * size_of::<usize>();
-    let buffers = crate::exec::chunk::ARROW_BUFFER_OWNER_METADATA_BOUND;
     let fixed_capacity = metadata
         .checked_mul(2)
         .and_then(|n| n.checked_add(objects))
-        .and_then(|n| n.checked_add(11 * buffers))
         .and_then(|n| n.checked_add(6 * size_of::<ArrayRef>()))
         .and_then(|n| {
             n.checked_add(size_of::<Chunk>() + size_of::<RecordBatch>() + size_of::<Workspace>())
