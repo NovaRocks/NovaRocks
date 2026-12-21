@@ -286,7 +286,6 @@ fn original_flat_recursive_resource_authors_keep_plain_laws_and_parent_results()
         rows: 2,
         buffer_count_upper_bound: 1,
         buffer_visits_bytes_upper_bound: 16,
-        retained_buffer_capacity_bytes_upper_bound: 16,
         view_validation_bytes_upper_bound: 0,
     };
     let plain = preflight_flat_pool_resources(&field, &ty, input, policy(), PHASE, &c).unwrap();
@@ -313,7 +312,6 @@ fn original_flat_recursive_resource_authors_keep_plain_laws_and_parent_results()
     let input = RecursiveConstantResourceInput {
         buffer_count_upper_bound: 1,
         buffer_visits_bytes_upper_bound: 16,
-        retained_buffer_capacity_bytes_upper_bound: 16,
         view_validation_bytes_upper_bound: 0,
         utf8_fallback_validation_bytes_upper_bound: 0,
     };

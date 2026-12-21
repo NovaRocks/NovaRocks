@@ -30,25 +30,6 @@ impl PureCompileControl for Control {
     }
 }
 #[test]
-fn exact_opaque_bytes_and_pinned_arc_requests_have_no_pool_feature() {
-    let control = Control(Mutex::new(Vec::new()));
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    let bytes = environment(&mut work).unwrap();
-    assert_eq!(bytes.size(), 5 * size_of::<usize>());
-    assert_eq!(
-        Layout::new::<MutableBuffer>(),
-        Layout::new::<NoPoolMutableBuffer>()
-    );
-    for payload in [Layout::new::<u8>(), Layout::new::<Schema>(), bytes] {
-        let request = arc_layout(payload).unwrap();
-        assert_eq!(request, payload);
-    }
-    assert!(array_layout::<Buffer>(usize::MAX).is_err());
-    let huge = Layout::from_size_align(isize::MAX as usize, 1).unwrap();
-    assert_eq!(arc_layout(huge).unwrap(), huge);
-    work.finish().unwrap();
-}
-#[test]
 fn view_header_payload_counts_variadic_records_before_and_after_insertion() {
     let control = Control(Mutex::new(Vec::new()));
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
@@ -76,44 +57,9 @@ fn concrete_flat_object_requests_follow_the_actual_make_array_classes() {
     ] {
         assert_eq!(concrete_array_layout(&ty).unwrap(), expected);
     }
-    let lock = include_str!("../../../../../../Cargo.lock");
-    assert!(locked_family(lock.as_bytes()));
-    assert_eq!(
-        crate::resource_source_model::LOCKED_ARROW_VERSION,
-        arrow::ARROW_VERSION
-    );
-    let changed = lock.replacen(
-        &format!(
-            "name = \"arrow-array\"\nversion = \"{}\"",
-            crate::resource_source_model::LOCKED_ARROW_VERSION
-        ),
-        "name = \"arrow-array\"\nversion = \"999.0.0\"",
-        1,
-    );
-    assert!(!locked_family(changed.as_bytes()));
-    // These probes test actual identity/source completeness, not an
-    // independently hardcoded release compatibility policy.
-    for member in ["arrow-array", "flatbuffers"] {
-        let record = lock
-            .split("[[package]]")
-            .find(|record| {
-                record
-                    .lines()
-                    .any(|line| line == format!("name = \"{member}\""))
-            })
-            .unwrap();
-        let duplicate = format!("{lock}\n[[package]]{record}");
-        assert!(!locked_family(duplicate.as_bytes()));
-        let bad_source = record.replacen(
-            "source = \"registry+https://github.com/rust-lang/crates.io-index\"",
-            "source = \"registry+https://example.invalid/index\"",
-            1,
-        );
-        assert_ne!(bad_source, record);
-        assert!(!locked_family(
-            lock.replacen(record, &bad_source, 1).as_bytes()
-        ));
-    }
+    assert!(array_layout::<Buffer>(usize::MAX).is_err());
+    let huge = Layout::from_size_align(isize::MAX as usize, 1).unwrap();
+    assert_eq!(arc_layout(huge).unwrap(), huge);
 }
 #[test]
 fn actual_flat_stream_families_supply_checked_structural_requests() {
@@ -191,7 +137,8 @@ fn actual_flat_stream_families_supply_checked_structural_requests() {
             .preflight_pool_resources(&ty, policy, &control)
             .unwrap();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-        let requests = preflight(&stream, &pool, &mut work).unwrap();
+        assert_eq!(pool.owned_body_capacity_bytes, stream.batch_body().len());
+        let requests = preflight(&stream, &mut work).unwrap();
         work.finish().unwrap();
         assert!(std::ptr::eq(stream.field(), field.as_ref()));
         assert!(
@@ -199,7 +146,10 @@ fn actual_flat_stream_families_supply_checked_structural_requests() {
                 >= arc_layout(Layout::new::<Schema>()).unwrap().size()
                     + ConstantPool::backing_allocation_layout().size()
         );
-        assert!(requests.allocation_requests_upper_bound >= 11);
+        assert!(
+            requests.retained_reader_request_bytes_upper_bound
+                >= concrete_array_layout(field.data_type()).unwrap().size()
+        );
         assert!(control.0.lock().unwrap().iter().all(|&units| units <= 256));
         by_family.push(requests);
     }

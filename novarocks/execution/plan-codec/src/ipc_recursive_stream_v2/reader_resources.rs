@@ -33,8 +33,8 @@ use crate::{
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_constant_types::{
-    ConstantPolicy, ConstantResourceFacts, RecursiveConstantResourceInput,
-    preflight_recursive_pool_resources,
+    ConstantPolicy, ConstantValidation, RecursiveConstantResourceBounds,
+    RecursiveConstantResourceInput, preflight_recursive_pool_resources,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, FunctionValueType};
 use std::alloc::Layout;
@@ -72,7 +72,7 @@ pub struct RecursiveReaderResourceFacts {
     pub new_allocation_request_bytes_upper_bound: usize,
     pub coexisting_source_and_request_bytes_upper_bound: usize,
     pub cumulative_library_work_upper_bound: usize,
-    pub pool: ConstantResourceFacts,
+    pub pool: RecursiveConstantResourceBounds,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -99,11 +99,10 @@ pub(super) fn mul(a: usize, b: usize) -> Result<usize, FlatPoolResourceError> {
 fn u64_extent(n: usize) -> Result<u64, FlatPoolResourceError> {
     u64::try_from(n).map_err(|_| invalid("recursive reader resource extent exceeds u64"))
 }
-pub(super) fn capacity(bytes: usize) -> Result<usize, FlatPoolResourceError> {
-    let rounded = add(bytes, 63)? & !63;
-    Layout::from_size_align(rounded, arrow_buffer::alloc::ALIGNMENT)
-        .map_err(|_| invalid("recursive reader payload layout is not representable"))?;
-    Ok(rounded)
+pub(super) fn payload_layout(bytes: usize) -> Result<usize, FlatPoolResourceError> {
+    Layout::from_size_align(bytes, arrow_buffer::alloc::ALIGNMENT)
+        .map(|layout| layout.size())
+        .map_err(|_| invalid("recursive reader payload layout is not representable"))
 }
 fn cap(actual: usize, limit: usize, message: &'static str) -> Result<(), FlatPoolResourceError> {
     if actual > limit {
@@ -140,7 +139,7 @@ pub(super) fn payload<W: ResourceWork>(
     work: &mut W,
 ) -> Result<PayloadRequests, W::Error> {
     let mut requests = PayloadRequests {
-        body_capacity: work.numeric(capacity(input.body.len()))?,
+        body_capacity: work.numeric(payload_layout(input.body.len()))?,
         ..Default::default()
     };
     let bytes = work.numeric(add(
@@ -185,12 +184,13 @@ pub(super) fn payload<W: ResourceWork>(
         };
         if let Some(width) = typed_width {
             let (offset, length) = descriptor(input, work.numeric(add(node.buffer_start, 1))?)?;
-            if !arrow_buffer::alloc::ALIGNMENT.is_multiple_of(width)
-                || !offset.is_multiple_of(width)
+            if length != 0
+                && (!arrow_buffer::alloc::ALIGNMENT.is_multiple_of(width)
+                    || !offset.is_multiple_of(width))
             {
                 requests.repair_capacity = work.numeric(add(
                     requests.repair_capacity,
-                    work.numeric(capacity(length))?,
+                    work.numeric(payload_layout(length))?,
                 ))?;
                 requests.repair_count = work.numeric(add(requests.repair_count, 1))?;
             }
@@ -198,8 +198,7 @@ pub(super) fn payload<W: ResourceWork>(
                 && node.rows == 0
                 && length == 0
             {
-                Layout::from_size_align(width, arrow_buffer::alloc::ALIGNMENT)
-                    .map_err(|_| invalid("recursive reader empty offset layout"))?;
+                let width = work.numeric(payload_layout(width))?;
                 requests.empty_offsets_capacity =
                     work.numeric(add(requests.empty_offsets_capacity, width))?;
                 requests.empty_offsets_count =
@@ -277,7 +276,7 @@ pub(crate) fn preflight_profile_core<E: ReaderResourceFailure>(
     limits: Option<RecursiveReaderProjectionLimits>,
     mut admission: Option<&mut Admission<'_, '_, E>>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(RecursiveReaderResourceFacts, ConstantPolicy), E> {
+) -> Result<(RecursiveReaderResourceFacts, ConstantValidation), E> {
     cap(
         input.body.len(),
         source_retained_bytes,
@@ -334,11 +333,6 @@ pub(crate) fn preflight_profile_core<E: ReaderResourceFailure>(
         add(payload.body_capacity, payload.repair_capacity)?,
         payload.empty_offsets_capacity,
     )?;
-    let retained = if matches!(input.field.data_type(), DataType::Null) {
-        0
-    } else {
-        requested_payload
-    };
     let visits = add(
         input.geometry.described_buffer_bytes,
         payload.empty_offsets_capacity,
@@ -353,7 +347,6 @@ pub(crate) fn preflight_profile_core<E: ReaderResourceFailure>(
     let constant_input = RecursiveConstantResourceInput {
         buffer_count_upper_bound: u64_extent(input.geometry.buffer_descriptors)?,
         buffer_visits_bytes_upper_bound: u64_extent(visits)?,
-        retained_buffer_capacity_bytes_upper_bound: u64_extent(retained)?,
         view_validation_bytes_upper_bound: u64_extent(input.geometry.view_validation_bytes)?,
         utf8_fallback_validation_bytes_upper_bound: u64_extent(payload.utf8_fallback)?,
     };
@@ -375,7 +368,7 @@ pub(crate) fn preflight_profile_core<E: ReaderResourceFailure>(
                 &mut capture,
                 work,
             )
-            .map(|facts| (facts, policy))
+            .map(|facts| (facts, policy.into()))
             .map_err(crate::ipc_flat_stream_v2::pool_resources::flatten_constant_failure)?
         } else {
             novarocks_constant_types::preflight_recursive_pool_resources_input_derived_observed(
@@ -402,7 +395,7 @@ pub(crate) fn preflight_profile_core<E: ReaderResourceFailure>(
                 CompilePhase::Decode,
                 work.control(),
             )?,
-            policy,
+            policy.into(),
         )
     };
     let structures = if let Some(a) = admission.as_deref_mut() {

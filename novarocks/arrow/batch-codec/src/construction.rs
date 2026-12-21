@@ -23,9 +23,9 @@
 mod schema_geometry;
 mod stream_geometry;
 pub use schema_geometry::{
-    LockedFieldLocation, SchemaAllocationMetrics, SchemaGeometry, SchemaRequestAccumulator,
-    SchemaResourceSource, TypeHeaderGeometry, locked_field_location_layout,
-    schema_backing_upper_bound, schema_writer_allocation_metrics, type_header_geometry,
+    SchemaAllocationMetrics, SchemaGeometry, SchemaRequestAccumulator, SchemaResourceSource,
+    TypeHeaderGeometry, schema_backing_upper_bound, schema_writer_allocation_metrics,
+    type_header_geometry,
 };
 pub use stream_geometry::{
     ConstructionWork, IpcConstructionError, IpcStreamBatchFacts, IpcStreamSchemaFacts,

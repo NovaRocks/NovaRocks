@@ -367,7 +367,7 @@ type HostError<H> = ProjectionFailure<TypeCodecError, H>;
 pub enum ConstantWriteRequest {
     /// The next reserve uses this exact layout.
     Layout(Layout),
-    /// Aggregate internal FlatBuffer builder requests.
+    /// Aggregate requests reported by a package component.
     OpaqueUpperBound(usize),
 }
 pub(crate) type WriteRequest<'a, H> =
@@ -603,7 +603,7 @@ fn emit_record<H>(
 ) -> Result<Vec<u8>, HostError<H>> {
     work.flush()?;
     if let Some(request) = request.as_deref_mut() {
-        request_record_backing_in(&prepared.construction, request, work)?;
+        request_writer_vec_in(prepared.construction.batch_backing, request, work)?;
     }
     let mut batch = reserve(prepared.construction.batch_backing, work)?;
     initialize_to(&mut batch, prepared.construction.batch_backing, work)?;
@@ -634,26 +634,6 @@ fn emit_record<H>(
         return Err((shape("flat pool encoded result exceeds admitted capacity")).into());
     }
     Ok(output)
-}
-
-pub(crate) fn request_record_backing_in<H>(
-    construction: &WriterConstruction,
-    request: &mut WriteRequest<'_, H>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), HostError<H>> {
-    let requests = allocations::batch_and_stream_requests(
-        construction.batch_backing,
-        construction.stream_backing,
-        work,
-    )?;
-    let primary = add(construction.batch_backing, construction.stream_backing)?;
-    let auxiliary = requests
-        .bytes
-        .checked_sub(primary)
-        .ok_or_else(|| shape("IPC record allocation model omits primary backing"))?;
-    work.flush()?;
-    request(ConstantWriteRequest::OpaqueUpperBound(auxiliary))?;
-    request_writer_vec_in(construction.batch_backing, request, work)
 }
 
 pub(crate) fn request_writer_vec_in<H>(

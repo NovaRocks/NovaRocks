@@ -236,8 +236,7 @@ fn own_work(
     let summary = geometry.nodes;
     let header_pushes = add(add(geometry.nodes, geometry.buffers)?, geometry.view_fields)?;
     // Each node's body work includes validity/range checks and <=N offsets;
-    // byte copies/initialization and opaque builder work use the same locked
-    // four-storage-visits source cover as the existing flat writer.
+    // count backing initialization and copying as in the flat writer.
     let body_checks = add(geometry.total_rows, mul(8, geometry.nodes)?)?;
     let storage = add(mul(4, request_bytes)?, request_count)?;
     let own_work = add(
@@ -510,7 +509,11 @@ fn emit_record<H>(
 ) -> Result<Vec<u8>, HostError<H>> {
     work.flush()?;
     if let Some(request) = request.as_deref_mut() {
-        ipc_flat_pool_v2::request_record_backing_in(&prepared.construction, request, work)?;
+        ipc_flat_pool_v2::request_writer_vec_in(
+            prepared.construction.batch_backing,
+            request,
+            work,
+        )?;
     }
     let mut batch = ipc_flat_pool_v2::reserve(prepared.construction.batch_backing, work)?;
     ipc_flat_pool_v2::initialize_to(&mut batch, prepared.construction.batch_backing, work)?;

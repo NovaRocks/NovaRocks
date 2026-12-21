@@ -1004,9 +1004,8 @@ pub(crate) fn observe_fixed_literal<T: AsRef<str>>(
             owner.request(
                 Layout::array::<&str>(count).map_err(|_| KernelFailure::ResourceExhausted)?,
             )?;
-            // byte_array::from_iter_values uses rounded MutableBuffer offsets
-            // and doubling byte growth. These are opaque operation bounds,
-            // separate from the two actual source-reference Vec requests.
+            // Validate the public offsets and value lengths before passing
+            // the two columns to Arrow.
             for key in [true, false] {
                 let mut bytes = 0usize;
                 for (k, v) in entries.iter() {
@@ -1021,26 +1020,18 @@ pub(crate) fn observe_fixed_literal<T: AsRef<str>>(
                 }
                 bytes = extent(bytes)?;
                 i32::try_from(bytes).map_err(|_| KernelFailure::ResourceExhausted)?;
-                let offset_bytes = count
+                let offsets = count
                     .checked_add(1)
-                    .and_then(|n| n.checked_mul(std::mem::size_of::<i32>()))
-                    .and_then(|n| n.checked_add(63))
-                    .map(|n| n & !63)
                     .ok_or(KernelFailure::ResourceExhausted)?;
-                let mut growth =
-                    novarocks_functions::arrow_ipc_construction::SchemaRequestAccumulator::default(
-                    );
-                growth.geometric::<u8, novarocks_functions::arrow_ipc_construction::IpcConstructionError<ConstructionFailure>>(bytes, 64, 1,
-                    &mut || control.checkpoint(0).map_err(novarocks_functions::arrow_ipc_construction::IpcConstructionError::Control))
-                    .map_err(|error| match error {
-                        novarocks_functions::arrow_ipc_construction::IpcConstructionError::Control(cause) => ExecutionFailure::from(cause),
-                        novarocks_functions::arrow_ipc_construction::IpcConstructionError::Creator(cause) => ExecutionFailure::from(cause),
-                        novarocks_functions::arrow_ipc_construction::IpcConstructionError::Geometry(novarocks_functions::arrow_ipc_construction::IpcGeometryError::Overflow) => ExecutionFailure::from(KernelFailure::ResourceExhausted),
-                        other => ExecutionFailure::from(ConstructionFailure::InvalidSource(other.to_string())),
-                    })?;
-                offset_bytes
-                    .checked_add(growth.bytes)
+                let offsets =
+                    Layout::array::<i32>(offsets).map_err(|_| KernelFailure::ResourceExhausted)?;
+                let values =
+                    Layout::array::<u8>(bytes).map_err(|_| KernelFailure::ResourceExhausted)?;
+                offsets
+                    .size()
+                    .checked_add(values.size())
                     .ok_or(KernelFailure::ResourceExhausted)?;
+                control.checkpoint(0)?;
                 primitive_adoption(owner, control)?;
                 primitive_adoption(owner, control)?;
                 request_arc::<StringArray>(owner)?;

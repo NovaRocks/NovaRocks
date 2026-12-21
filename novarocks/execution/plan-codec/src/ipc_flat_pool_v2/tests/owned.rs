@@ -67,6 +67,10 @@ fn parent_flat_same_source_stream_and_every_real_prefix() {
     assert_eq!(column.value(2), -9);
     assert_eq!(facts.rows, 3);
     assert_eq!(facts.buffer_descriptors, 2);
+    assert_eq!(
+        facts.new_allocation_request_bytes_upper_bound,
+        facts.batch_backing_bytes_upper_bound + facts.encoded_stream_bytes_upper_bound,
+    );
     let baseline = control.trace();
     assert!(baseline.iter().all(|(p, _)| *p == CompilePhase::Validate));
     for at in 0..baseline.len() {

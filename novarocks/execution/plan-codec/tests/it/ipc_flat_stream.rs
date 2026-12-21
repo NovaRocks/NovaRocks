@@ -740,7 +740,7 @@ fn pool_prefixes(
 }
 
 #[test]
-fn real_flat_stream_pool_projection_dominates_actual_owner_facts() {
+fn real_flat_stream_projects_body_and_validation_and_observes_retained_storage() {
     use novarocks_constant_types::ConstantPool;
     use novarocks_scalar_types::FunctionValueType;
     for array in [
@@ -774,11 +774,17 @@ fn real_flat_stream_pool_projection_dominates_actual_owner_facts() {
         .unwrap();
         let actual = pool.resource_facts();
         assert_eq!(actual.metadata_bytes, bounds.constant.metadata_bytes);
-        assert!(
-            actual.retained_buffer_capacity_bytes
-                <= (bounds.owned_body_capacity_bytes
-                    + bounds.alignment_repair_capacity_bytes_upper_bound
-                    + bounds.empty_offset_capacity_bytes) as u64
+        assert_eq!(bounds.owned_body_capacity_bytes, checked.batch_body().len());
+        let data = decoded.column(0).to_data();
+        let backing = data
+            .buffers()
+            .iter()
+            .chain(data.nulls().map(|n| n.buffer()))
+            .map(|b| (b.data_ptr(), b.capacity().max(b.len())))
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(
+            actual.retained_buffer_capacity_bytes,
+            backing.iter().map(|(_, bytes)| *bytes as u64).sum::<u64>()
         );
         assert!(
             actual.library_validation_work_upper_bound
@@ -824,7 +830,6 @@ fn pool_projection_checks_original_fvt_policy_and_ordinary_failure_tails() {
         .unwrap();
     let exact = novarocks_constant_types::ConstantPolicy {
         max_rows: 3,
-        max_retained_buffer_bytes: good.owned_body_capacity_bytes as u64,
         max_library_validation_work: good.constant.library_validation_work_upper_bound,
         max_library_validation_bytes: good.constant.library_validation_bytes_upper_bound,
         ..constant_policy()
@@ -842,13 +847,6 @@ fn pool_projection_checks_original_fvt_policy_and_ordinary_failure_tails() {
             &ty,
             novarocks_constant_types::ConstantPolicy {
                 max_rows: 2,
-                ..exact
-            },
-        ),
-        (
-            &ty,
-            novarocks_constant_types::ConstantPolicy {
-                max_retained_buffer_bytes: exact.max_retained_buffer_bytes - 1,
                 ..exact
             },
         ),
@@ -967,7 +965,12 @@ fn pool_projection_includes_synthesized_empty_offset_backing_and_inspection() {
         .unwrap();
         let actual = pool.resource_facts();
         assert_eq!(actual.rows, 0);
-        assert_eq!(actual.retained_buffer_capacity_bytes, width as u64);
+        let offsets = &pool.data().buffers()[0];
+        assert_eq!(offsets.len(), width);
+        assert_eq!(
+            actual.retained_buffer_capacity_bytes,
+            offsets.capacity().max(offsets.len()) as u64
+        );
         assert!(
             actual.library_validation_work_upper_bound
                 <= bounds.constant.library_validation_work_upper_bound
@@ -993,7 +996,7 @@ fn pool_projection_covers_full_unaligned_typed_descriptor_and_utf8_fallback() {
                 body[1..9].copy_from_slice(&71i64.to_le_bytes());
                 body
             },
-            128,
+            80,
         ),
         (
             DataType::Utf8,

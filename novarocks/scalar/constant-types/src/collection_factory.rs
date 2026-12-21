@@ -61,7 +61,8 @@ struct CollectionRecipe {
     depth: u32,
     elements: u64,
     buffers: u64,
-    backing: u64,
+    buffer_visits: u64,
+    requested_backing: u64,
 }
 fn preflight(
     field: &Field,
@@ -93,7 +94,8 @@ fn preflight_observed<E: super::PoolFailure>(
         depth,
         elements,
         buffers,
-        backing,
+        buffer_visits,
+        requested_backing,
     } = recipe;
     let metadata = super::validate_type_owned(field, ty, validation, observer, work)?;
     optional_limit(
@@ -116,28 +118,26 @@ fn preflight_observed<E: super::PoolFailure>(
         validation.volume.map(|policy| policy.max_logical_elements),
         "collection factory logical element limit exceeded",
     )?;
-    // Buffer::from_vec retains the actual Vec allocation. Include fixed Arrow
-    // representation headers conservatively, before the first Vec reserve.
-    let retained = checked_add(
-        backing,
+    // Check the distinct Vec requests before reserving. Repeated reads and
+    // validation headers contribute to construction work, not retained capacity.
+    optional_limit(
+        requested_backing,
+        validation.retained_limit(),
+        "collection factory backing limit exceeded",
+    )?;
+    let construction = checked_add(
+        requested_backing,
         checked_add(
             checked_mul(nodes, std::mem::size_of::<ArrayData>() as u64)?,
             checked_mul(buffers, std::mem::size_of::<Buffer>() as u64)?,
         )?,
-    )?;
-    optional_limit(
-        retained,
-        validation
-            .volume
-            .map(|policy| policy.max_retained_buffer_bytes),
-        "collection factory backing limit exceeded",
     )?;
     let bounds = validation_envelope_core(
         ValidationCounts {
             nodes,
             storage_elements: elements,
             buffer_count: buffers,
-            buffer_visits: backing,
+            buffer_visits,
             view_validation_bytes: 0,
             utf8_fallback_validation_bytes: 0,
             masks: 0,
@@ -164,7 +164,7 @@ fn preflight_observed<E: super::PoolFailure>(
         "collection factory library byte limit exceeded",
     )?;
     observer.step(work)?;
-    Ok(retained)
+    Ok(construction)
 }
 fn array(
     builder: arrow_data::ArrayDataBuilder,
@@ -232,7 +232,8 @@ impl ConstantValue {
                     depth: 2,
                     elements: checked_add(1, count)?,
                     buffers: 2,
-                    backing,
+                    buffer_visits: backing,
+                    requested_backing: backing,
                 },
                 validation,
                 &mut work,
@@ -341,7 +342,8 @@ impl ConstantValue {
                     depth: 3,
                     elements: checked_add(1, checked_mul(count, 3)?)?,
                     buffers: 5,
-                    backing,
+                    buffer_visits: backing,
+                    requested_backing: backing,
                 },
                 validation,
                 &mut work,
@@ -454,7 +456,7 @@ fn empty_recipe<E: super::PoolFailure>(
     recipe.depth = recipe.depth.max(depth);
     let (buffers, inspected) = empty_buffer_shape(ty, root);
     recipe.buffers = checked_add(recipe.buffers, buffers as u64)?;
-    recipe.backing = checked_add(recipe.backing, inspected as u64)?;
+    recipe.buffer_visits = checked_add(recipe.buffer_visits, inspected as u64)?;
     for index in 0..empty_child_count(ty) {
         empty_recipe(
             empty_child_type(ty, index),
@@ -642,7 +644,8 @@ fn empty_collection_data<E: super::PoolFailure>(
         depth: 0,
         elements: 1,
         buffers: 0,
-        backing: 16,
+        buffer_visits: 0,
+        requested_backing: std::mem::size_of::<u128>() as u64,
     };
     empty_recipe(
         field.data_type(),

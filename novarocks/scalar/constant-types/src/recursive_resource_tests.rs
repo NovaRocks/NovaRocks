@@ -81,7 +81,6 @@ fn input() -> RecursiveConstantResourceInput {
     RecursiveConstantResourceInput {
         buffer_count_upper_bound: 17,
         buffer_visits_bytes_upper_bound: 100,
-        retained_buffer_capacity_bytes_upper_bound: 512,
         view_validation_bytes_upper_bound: 20,
         utf8_fallback_validation_bytes_upper_bound: 10,
     }
@@ -98,7 +97,7 @@ fn project(
     input: RecursiveConstantResourceInput,
     policy: ConstantPolicy,
     control: &Control,
-) -> Result<ConstantResourceFacts, ConstantError> {
+) -> Result<RecursiveConstantResourceBounds, ConstantError> {
     preflight_recursive_pool_resources(
         field,
         &ty(field),
@@ -177,7 +176,6 @@ fn recursive_projection_uses_complete_child_extents_and_the_original_numerical_f
     assert_eq!(facts.array_nodes, 9);
     assert_eq!(facts.logical_elements_upper_bound, 44);
     assert_eq!(facts.buffer_count, 17);
-    assert_eq!(facts.retained_buffer_capacity_bytes, 512);
     let metadata = facts.metadata_bytes;
     assert_eq!(
         facts.library_validation_work_upper_bound,
@@ -202,7 +200,12 @@ fn recursive_projection_uses_complete_child_extents_and_the_original_numerical_f
     check_prefixes(&field, &LENGTHS, input(), policy());
 }
 
-fn raw_facts(data: &ArrayData, lengths: &mut Vec<u64>, input: &mut RecursiveConstantResourceInput) {
+fn raw_facts(
+    data: &ArrayData,
+    lengths: &mut Vec<u64>,
+    input: &mut RecursiveConstantResourceInput,
+) -> u64 {
+    let mut backing = 0;
     lengths.push(data.len() as u64);
     for b in data
         .buffers()
@@ -211,14 +214,15 @@ fn raw_facts(data: &ArrayData, lengths: &mut Vec<u64>, input: &mut RecursiveCons
     {
         input.buffer_count_upper_bound += 1;
         input.buffer_visits_bytes_upper_bound += b.len() as u64;
-        input.retained_buffer_capacity_bytes_upper_bound += b.capacity().max(b.len()) as u64;
+        backing += b.capacity().max(b.len()) as u64;
     }
     if matches!(data.data_type(), DataType::Utf8 | DataType::LargeUtf8) {
         input.utf8_fallback_validation_bytes_upper_bound += data.buffers()[1].len() as u64;
     }
     for child in data.child_data() {
-        raw_facts(child, lengths, input);
+        backing += raw_facts(child, lengths, input);
     }
+    backing
 }
 #[test]
 fn real_sliced_nested_pool_is_dominated_and_keeps_hidden_null_child_payload() {
@@ -249,11 +253,10 @@ fn real_sliced_nested_pool_is_dominated_and_keeps_hidden_null_child_payload() {
     let mut input = RecursiveConstantResourceInput {
         buffer_count_upper_bound: 0,
         buffer_visits_bytes_upper_bound: 0,
-        retained_buffer_capacity_bytes_upper_bound: 0,
         view_validation_bytes_upper_bound: 0,
         utf8_fallback_validation_bytes_upper_bound: 0,
     };
-    raw_facts(&data, &mut lengths, &mut input);
+    let backing = raw_facts(&data, &mut lengths, &mut input);
     assert_eq!(lengths, [2, 2, 6, 2]);
     let bound = project(&field, &lengths, input, policy(), &Control::good()).unwrap();
     // Complete List values has six rows, including sliced-away prefix and
@@ -278,7 +281,7 @@ fn real_sliced_nested_pool_is_dominated_and_keeps_hidden_null_child_payload() {
         actual.library_validation_bytes_upper_bound,
         bound.library_validation_bytes_upper_bound
     );
-    assert!(actual.retained_buffer_capacity_bytes <= bound.retained_buffer_capacity_bytes);
+    assert!(actual.retained_buffer_capacity_bytes <= backing);
 }
 
 #[test]
@@ -353,7 +356,6 @@ fn recursive_projection_limits_and_arithmetic_overflow_refuse_before_materializa
     exact.max_rows = 2;
     exact.max_array_nodes = 9;
     exact.max_logical_elements = 44;
-    exact.max_retained_buffer_bytes = 512;
     exact.max_type_depth = 4;
     exact.max_metadata_bytes = facts.metadata_bytes;
     exact.max_library_validation_work = facts.library_validation_work_upper_bound;
@@ -362,15 +364,14 @@ fn recursive_projection_limits_and_arithmetic_overflow_refuse_before_materializa
         project(&field, &LENGTHS, input(), exact, &Control::good()).unwrap(),
         facts
     );
-    for dimension in 0..7 {
+    for dimension in 0..6 {
         let mut over = exact;
         match dimension {
             0 => over.max_rows -= 1,
             1 => over.max_array_nodes -= 1,
             2 => over.max_logical_elements -= 1,
-            3 => over.max_retained_buffer_bytes -= 1,
-            4 => over.max_type_depth -= 1,
-            5 => over.max_library_validation_work -= 1,
+            3 => over.max_type_depth -= 1,
+            4 => over.max_library_validation_work -= 1,
             _ => over.max_library_validation_bytes -= 1,
         }
         assert!(matches!(
@@ -431,8 +432,6 @@ fn flat_and_recursive_resource_projections_share_the_same_validation_envelope() 
                 // The old flat API includes fallback in total visits.
                 buffer_visits_bytes_upper_bound: input.buffer_visits_bytes_upper_bound
                     + input.utf8_fallback_validation_bytes_upper_bound,
-                retained_buffer_capacity_bytes_upper_bound: input
-                    .retained_buffer_capacity_bytes_upper_bound,
                 view_validation_bytes_upper_bound: input.view_validation_bytes_upper_bound,
             },
             policy(),

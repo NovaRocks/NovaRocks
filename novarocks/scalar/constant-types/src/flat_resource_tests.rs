@@ -79,17 +79,15 @@ fn policy() -> ConstantPolicy {
 }
 fn resource_input(array: &dyn Array, view_bytes: u64) -> FlatConstantResourceInput {
     let data = array.to_data();
-    // Public buffer lengths/capacities form deliberately conservative fixture
+    // Public buffer lengths form deliberately conservative fixture
     // geometry. No post resource facts or private scanner feed this input.
     let mut visits = 0;
-    let mut capacity = 0;
     for buffer in data
         .buffers()
         .iter()
         .chain(data.nulls().map(|nulls| nulls.buffer()))
     {
         visits += buffer.len() as u64;
-        capacity += buffer.capacity().max(buffer.len()) as u64;
     }
     // The official UTF8 validator first scans the full values descriptor and
     // can then validate each referenced range; a successful fallback can visit
@@ -107,7 +105,6 @@ fn resource_input(array: &dyn Array, view_bytes: u64) -> FlatConstantResourceInp
         rows: array.len() as u64,
         buffer_count_upper_bound: count,
         buffer_visits_bytes_upper_bound: visits,
-        retained_buffer_capacity_bytes_upper_bound: capacity,
         view_validation_bytes_upper_bound: view_bytes,
     }
 }
@@ -171,9 +168,14 @@ fn dominate(array: ArrayRef, view_bytes: u64) {
     assert_eq!(actual.rows, input.rows);
     assert_eq!(actual.array_nodes, 1);
     assert!(actual.buffer_count <= input.buffer_count_upper_bound);
-    assert!(
-        actual.retained_buffer_capacity_bytes <= input.retained_buffer_capacity_bytes_upper_bound
-    );
+    let data = array.to_data();
+    let backing = data
+        .buffers()
+        .iter()
+        .chain(data.nulls().map(|n| n.buffer()))
+        .map(|b| b.capacity().max(b.len()) as u64)
+        .sum::<u64>();
+    assert!(actual.retained_buffer_capacity_bytes <= backing);
     assert_eq!(actual.metadata_bytes, bound.metadata_bytes);
     assert!(
         actual.library_validation_work_upper_bound <= bound.library_validation_work_upper_bound
@@ -409,7 +411,7 @@ fn source_attributes_never_reauthor_complete_type_and_timezone_presence_is_exact
 }
 
 #[test]
-fn every_existing_flat_policy_has_exact_near_and_over_boundary_with_control_tails() {
+fn flat_preflight_checks_shape_and_validation_limits_with_control_tails() {
     let array = Int64Array::from(vec![Some(7), None, Some(-1)]);
     let input = resource_input(&array, 0);
     let field = Field::new("source", DataType::Int64, true);
@@ -420,7 +422,7 @@ fn every_existing_flat_policy_has_exact_near_and_over_boundary_with_control_tail
         max_rows: 3,
         max_array_nodes: 1,
         max_logical_elements: 3,
-        max_retained_buffer_bytes: input.retained_buffer_capacity_bytes_upper_bound,
+        max_retained_buffer_bytes: policy().max_retained_buffer_bytes,
         max_type_depth: 1,
         max_type_nodes: 1,
         max_dictionary_depth: 0,
@@ -440,10 +442,6 @@ fn every_existing_flat_policy_has_exact_near_and_over_boundary_with_control_tail
         },
         ConstantPolicy {
             max_logical_elements: 2,
-            ..exact
-        },
-        ConstantPolicy {
-            max_retained_buffer_bytes: input.retained_buffer_capacity_bytes_upper_bound - 1,
             ..exact
         },
         ConstantPolicy {
@@ -485,7 +483,6 @@ fn arithmetic_overflow_and_nonflat_inputs_refuse_before_any_pool_publication() {
         rows: 1,
         buffer_count_upper_bound: 2,
         buffer_visits_bytes_upper_bound: 8,
-        retained_buffer_capacity_bytes_upper_bound: 64,
         view_validation_bytes_upper_bound: 0,
     };
     let unlimited = ConstantPolicy {

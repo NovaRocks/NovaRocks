@@ -282,7 +282,6 @@ impl<'ty> SyntaxLiteralPrefix<'ty> {
                 rows: self.rows as u64,
                 buffer_count_upper_bound: buffers as u64,
                 buffer_visits_bytes_upper_bound: backing as u64,
-                retained_buffer_capacity_bytes_upper_bound: backing as u64,
                 view_validation_bytes_upper_bound: self.view_validation as u64,
             },
             &mut |_| Ok::<_, Infallible>(()),

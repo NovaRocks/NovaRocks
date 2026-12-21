@@ -79,20 +79,10 @@ fn allocation_set<W: ResourceWork>(
     requests.record(layout, owners, work)
 }
 
-fn header_requests<W: ResourceWork>(
-    bytes: Layout,
-    owners: usize,
-    retains_body: bool,
-    work: &mut W,
-) -> Result<Requests, W::Error> {
+fn header_requests<W: ResourceWork>(work: &mut W) -> Result<Requests, W::Error> {
     let mut requests = Requests::default();
     requests.arc(work.numeric(array::<FieldRef>(1))?, 1, work)?;
     requests.arc(Layout::new::<Schema>(), 1, work)?;
-    if retains_body {
-        requests.retained_arc(bytes, owners, work)?;
-    } else {
-        requests.arc(bytes, owners, work)?;
-    }
     requests.exact_vec::<ArrayRef, _>(1, 1, work)?;
     Ok(requests)
 }
@@ -100,13 +90,8 @@ pub(super) fn initial_header(
     field: &arrow::datatypes::Field,
 ) -> Result<ReaderAllocationRequests, FlatPoolResourceError> {
     let mut work = crate::ipc_flat_stream_v2::resource_work::HeaderWork;
-    let bytes = environment(&mut work)?;
-    let mut requests = header_requests(
-        bytes,
-        1,
-        !matches!(field.data_type(), DataType::Null),
-        &mut work,
-    )?;
+    environment(&mut work)?;
+    let mut requests = header_requests(&mut work)?;
     requests.arc(concrete_array_layout(field.data_type())?, 2, &mut work)?;
     Ok(ReaderAllocationRequests {
         structural_request_bytes_upper_bound: requests.bytes,
@@ -122,17 +107,12 @@ pub(super) fn preflight<W: ResourceWork>(
     payload: &PayloadRequests,
     work: &mut W,
 ) -> Result<ReaderAllocationRequests, W::Error> {
-    let bytes = environment(work)?;
+    environment(work)?;
     let owners = work.numeric(add(
         work.numeric(add(1, payload.repair_count))?,
         payload.empty_offsets_count,
     ))?;
-    let mut requests = header_requests(
-        bytes,
-        owners,
-        input.geometry.buffer_descriptors != 0 || payload.empty_offsets_count != 0,
-        work,
-    )?;
+    let mut requests = header_requests(work)?;
     let mut constant_owner = 0usize;
     if input.geometry.view_fields != 0 {
         requests.exact_vec::<i64, _>(input.geometry.view_fields, 1, work)?; // variadic VecDeque

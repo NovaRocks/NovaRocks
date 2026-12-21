@@ -39,8 +39,8 @@ pub use source_owner::{
 
 mod recursive_resources;
 pub use recursive_resources::{
-    RecursiveConstantResourceInput, preflight_recursive_pool_resources,
-    preflight_recursive_pool_resources_in,
+    RecursiveConstantResourceBounds, RecursiveConstantResourceInput,
+    preflight_recursive_pool_resources, preflight_recursive_pool_resources_in,
     preflight_recursive_pool_resources_input_derived_observed,
     preflight_recursive_pool_resources_observed,
 };
@@ -85,7 +85,8 @@ pub struct ConstantPolicy {
 
 /// Selects the constant owner's checks independently of its source or creator.
 /// Input-derived validation retains the type shape checks and computes Arrow
-/// validation work from the actual input. It imposes no data volume quota.
+/// validation work from the actual input. A checked stream can also seal
+/// its shape and work bounds without imposing a retained capacity limit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConstantValidation {
     shape: ConstantTypeLimits,
@@ -105,7 +106,7 @@ struct ConstantVolumeLimits {
     max_rows: u64,
     max_array_nodes: u64,
     max_logical_elements: u64,
-    max_retained_buffer_bytes: u64,
+    max_retained_buffer_bytes: Option<u64>,
     max_library_validation_work: u64,
     max_library_validation_bytes: u64,
 }
@@ -120,6 +121,11 @@ impl ConstantValidation {
         },
         volume: None,
     };
+    fn retained_limit(self) -> Option<u64> {
+        self.volume
+            .and_then(|limits| limits.max_retained_buffer_bytes)
+    }
+
     /// Maximum number of contiguous null scalar ordinals in one pool.
     pub fn null_pool_rows(self) -> usize {
         let limit = u64::from(u32::MAX);
@@ -127,6 +133,38 @@ impl ConstantValidation {
             volume.max_rows.min(volume.max_logical_elements).min(limit)
         });
         rows as usize
+    }
+
+    /// Preserve the original policy, or seal only dimensions known before
+    /// construction. The stream cannot predict the capacity behind a slice.
+    fn for_input(
+        self,
+        rows: u64,
+        array_nodes: u64,
+        logical_elements: u64,
+        depth: u32,
+        ty: TypeResourceFacts,
+        envelope: &ValidationEnvelope,
+    ) -> Self {
+        if self.volume.is_some() {
+            return self;
+        }
+        Self {
+            shape: ConstantTypeLimits {
+                depth,
+                nodes: ty.nodes,
+                dictionary_depth: 0,
+                metadata_bytes: ty.metadata,
+            },
+            volume: Some(ConstantVolumeLimits {
+                max_rows: rows,
+                max_array_nodes: array_nodes,
+                max_logical_elements: logical_elements,
+                max_retained_buffer_bytes: None,
+                max_library_validation_work: envelope.work,
+                max_library_validation_bytes: envelope.bytes,
+            }),
+        }
     }
 
     /// Explicit validation mode for callers that own a bounded operation.
@@ -142,7 +180,7 @@ impl ConstantValidation {
                 max_rows: policy.max_rows,
                 max_array_nodes: policy.max_array_nodes,
                 max_logical_elements: policy.max_logical_elements,
-                max_retained_buffer_bytes: policy.max_retained_buffer_bytes,
+                max_retained_buffer_bytes: Some(policy.max_retained_buffer_bytes),
                 max_library_validation_work: policy.max_library_validation_work,
                 max_library_validation_bytes: policy.max_library_validation_bytes,
             }),
@@ -176,10 +214,9 @@ pub struct ConstantResourceFacts {
     pub library_validation_bytes_upper_bound: u64,
 }
 
-/// Conservative numeric inputs from a checked flat carrier projection and its
-/// real backing-allocation recipe. These are not ArrayData or allocation grants.
-/// The caller must cover discarded descriptors, full retained backing and
-/// repeated view inspection; byte length alone does not establish these bounds.
+/// Validation inputs from a checked flat carrier. Include discarded
+/// descriptors and repeated view inspection. Retention is observed on the
+/// constructed array, independently of these validation bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FlatConstantResourceInput {
     pub rows: u64,
@@ -187,11 +224,10 @@ pub struct FlatConstantResourceInput {
     /// Includes additional successful UTF8 fallback scans of the values
     /// descriptor, as well as each visited buffer (including validity).
     pub buffer_visits_bytes_upper_bound: u64,
-    pub retained_buffer_capacity_bytes_upper_bound: u64,
     pub view_validation_bytes_upper_bound: u64,
 }
 
-/// The same ConstantPolicy validation envelope before array materialization.
+/// Bounds on validation work before array materialization.
 /// Reader/schema/container/error allocation admission remains the caller's duty.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FlatConstantResourceBounds {
@@ -275,7 +311,7 @@ pub fn preflight_flat_pool_resources_input_derived_observed<H>(
     input: FlatConstantResourceInput,
     admit: &mut impl FnMut(&ConstantOwnerResourceFacts) -> Result<(), H>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(FlatConstantResourceBounds, ConstantPolicy), ConstantCreationFailure<H>> {
+) -> Result<(FlatConstantResourceBounds, ConstantValidation), ConstantCreationFailure<H>> {
     preflight_flat_pool_resources_profile_core(
         field,
         value_type,
@@ -312,7 +348,7 @@ fn preflight_flat_pool_resources_profile_core<E: PoolFailure>(
     validation: ConstantValidation,
     observer: &mut PoolObserver<'_, E>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(FlatConstantResourceBounds, ConstantPolicy), E> {
+) -> Result<(FlatConstantResourceBounds, ConstantValidation), E> {
     let type_facts =
         validate_type_profile_owned(field, value_type, validation.shape, observer, work)?;
     let policy = validation.volume;
@@ -342,11 +378,6 @@ fn preflight_flat_pool_resources_profile_core<E: PoolFailure>(
         policy.map(|p| p.max_logical_elements),
         "constant stored element limit exceeded",
     )?;
-    optional_limit(
-        input.retained_buffer_capacity_bytes_upper_bound,
-        policy.map(|p| p.max_retained_buffer_bytes),
-        "constant retained buffer limit exceeded",
-    )?;
     logical_elements_observed_owned(input.rows, input.rows, 1, observer, work)?;
     let counts = ValidationCounts {
         nodes: 1,
@@ -359,18 +390,7 @@ fn preflight_flat_pool_resources_profile_core<E: PoolFailure>(
         depth: 1,
     };
     let envelope = validation_envelope_owned(counts, metadata_bytes, validation, observer, work)?;
-    let sealed = ConstantPolicy {
-        max_rows: input.rows,
-        max_array_nodes: 1,
-        max_logical_elements: input.rows,
-        max_retained_buffer_bytes: input.retained_buffer_capacity_bytes_upper_bound,
-        max_type_depth: 1,
-        max_type_nodes: type_facts.nodes,
-        max_dictionary_depth: 0,
-        max_metadata_bytes: metadata_bytes,
-        max_library_validation_work: envelope.work,
-        max_library_validation_bytes: envelope.bytes,
-    };
+    let sealed = validation.for_input(input.rows, 1, input.rows, 1, type_facts, &envelope);
     Ok((
         FlatConstantResourceBounds {
             metadata_bytes,
@@ -1909,9 +1929,7 @@ fn scan_data<E: PoolFailure>(
             facts.retained = checked_add(facts.retained, capacity as u64)?;
             optional_limit(
                 facts.retained,
-                validation
-                    .volume
-                    .map(|policy| policy.max_retained_buffer_bytes),
+                validation.retained_limit(),
                 "constant retained buffer limit exceeded",
             )?;
         }
@@ -1944,7 +1962,7 @@ fn scan_data<E: PoolFailure>(
             .map_err(|_| ConstantError::Invalid("negative fixed-size list width"))?;
         if !field.is_nullable() && data.nulls().is_some() {
             let bits = checked_mul(data.len() as u64, width)?;
-            facts.masks = checked_add(facts.masks, checked_add(bits, 7)? / 8 + 64)?;
+            facts.masks = checked_add(facts.masks, checked_add(bits, 7)? / 8)?;
         }
     }
     let elements = value_elements::<E>(data.data_type(), children.into_iter().map(Ok));
@@ -3456,7 +3474,7 @@ impl ConstantValue {
         control: &dyn PureCompileControl,
     ) -> Result<Self, ConstantError> {
         let validation = validation.into();
-        factory_preflight(&field, &ty, 16, false, validation, phase, control)?;
+        factory_preflight(&field, &ty, 0, false, validation, phase, control)?;
         if ty.logical_type() != ValueLogicalType::Uuid
             || *ty.data_type() != DataType::FixedSizeBinary(16)
         {
@@ -3649,7 +3667,23 @@ fn factory_preflight(
     let mut pending = vec![(field.data_type(), 1u64, 1u32, 0u32)];
     let mut nodes = 0;
     let mut elements = 0;
-    let mut bytes = payload;
+    // Each public payload range must fit before Arrow builds the array.
+    // The pool checks total capacity once it can identify shared storage.
+    let check_range = |bytes: u64| {
+        let size = usize::try_from(bytes)
+            .map_err(|_| ConstantError::offset_extent(bytes, usize::MAX as u64))?;
+        std::alloc::Layout::from_size_align(size, arrow_buffer::alloc::ALIGNMENT)
+            .map_err(|source| ConstantError::array_backing::<u8>(size, source))?;
+        optional_limit(
+            bytes,
+            validation.retained_limit(),
+            "constant factory backing limit exceeded",
+        )
+    };
+    if !null {
+        check_range(payload)?;
+    }
+    let mut validation_bytes = payload;
     let mut max_depth = 1;
     while let Some((data_type, len, depth, dictionary_depth)) = pending.pop() {
         work.step()?;
@@ -3683,27 +3717,35 @@ fn factory_preflight(
             work.step()?;
             let size = match buffer {
                 arrow_data::BufferSpec::FixedWidth { byte_width, .. } => {
-                    // Offset arrays allocate len+1; using that for every fixed
-                    // buffer also bounds primitive/union/view construction.
-                    checked_mul(checked_add(len, 1)?, *byte_width as u64)?
+                    let offsets = matches!(
+                        data_type,
+                        DataType::Utf8
+                            | DataType::LargeUtf8
+                            | DataType::Binary
+                            | DataType::LargeBinary
+                            | DataType::List(_)
+                            | DataType::LargeList(_)
+                            | DataType::Map(_, _)
+                    );
+                    let entries = checked_add(len, u64::from(offsets))?;
+                    checked_mul(entries, *byte_width as u64)?
                 }
                 arrow_data::BufferSpec::BitMap => checked_add(len, 7)? / 8,
                 _ => 0,
             };
-            bytes = checked_add(bytes, checked_add(size, 63)? / 64 * 64)?;
-            bytes = checked_add(bytes, std::mem::size_of::<arrow_buffer::Buffer>() as u64)?;
+            check_range(size)?;
+            validation_bytes = checked_add(validation_bytes, size)?;
+            validation_bytes = checked_add(
+                validation_bytes,
+                std::mem::size_of::<arrow_buffer::Buffer>() as u64,
+            )?;
         }
-        if layout.can_contain_null_mask {
-            bytes = checked_add(bytes, checked_add(checked_add(len, 7)? / 8, 63)? / 64 * 64)?;
+        if null && layout.can_contain_null_mask {
+            let bytes = checked_add(len, 7)? / 8;
+            check_range(bytes)?;
+            validation_bytes = checked_add(validation_bytes, bytes)?;
         }
-        bytes = checked_add(bytes, std::mem::size_of::<ArrayData>() as u64)?;
-        optional_limit(
-            bytes,
-            validation
-                .volume
-                .map(|policy| policy.max_retained_buffer_bytes),
-            "constant factory backing limit exceeded",
-        )?;
+        validation_bytes = checked_add(validation_bytes, std::mem::size_of::<ArrayData>() as u64)?;
         if !null {
             continue;
         }
@@ -3768,7 +3810,10 @@ fn factory_preflight(
         }
     }
     let opaque_work = checked_mul(
-        checked_add(checked_add(bytes, metadata)?, checked_mul(nodes, nodes)?)?,
+        checked_add(
+            checked_add(validation_bytes, metadata)?,
+            checked_mul(nodes, nodes)?,
+        )?,
         max_depth,
     )?;
     optional_limit(
@@ -3779,7 +3824,7 @@ fn factory_preflight(
         "constant factory opaque work limit exceeded",
     )?;
     optional_limit(
-        checked_add(bytes, metadata)?,
+        checked_add(validation_bytes, metadata)?,
         validation
             .volume
             .map(|policy| policy.max_library_validation_bytes),

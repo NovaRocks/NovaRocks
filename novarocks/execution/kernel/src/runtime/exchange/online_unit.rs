@@ -643,9 +643,7 @@ fn decode_chunk(
         // nested geometry work and retained array backing traversal.
         control: None,
     };
-    observer.retained.observe_opaque_upper_bound(
-        novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?,
-    )?;
+    retained.checkpoint()?;
     let batch = novarocks_arrow_batch_codec::decode_unit_from_aligned_backing(
         &recipe.value,
         &wire.buffer(),
