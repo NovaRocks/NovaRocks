@@ -107,7 +107,7 @@ impl PreparedAggregateKernel for NKernel {
                 invalid("allocation-tracked min_n/max_n requires a host allocator")
             })?;
             work.step()?;
-            Ok(NState::new(HostAggregateAllocator::try_new(allocator)?))
+            Ok(NState::new(HostAggregateAllocator::for_state(allocator)?))
         })
     }
     fn prepare_update<'a>(

@@ -554,13 +554,15 @@ fn nested_float_key_uses_the_map_identity_and_keeps_the_observed_key() {
             true,
         ))));
         for signed_zero in [-0.0, 0.0] {
-            let mut key = ScalarVec::new_in(allocator.clone());
+            let mut key = ScalarVec::with_capacity_in(2, allocator.clone());
             key.push(Some(TrackedAggScalarValue::Float64(signed_zero)));
             key.push(None);
             append_entry(
                 &mut state,
                 &identity,
-                TrackedAggScalarValue::List(key),
+                TrackedAggScalarValue::List(
+                    novarocks_functions::aggregate_scalar::ScalarSlice::from_exact(key),
+                ),
                 None,
                 &mut work,
             )

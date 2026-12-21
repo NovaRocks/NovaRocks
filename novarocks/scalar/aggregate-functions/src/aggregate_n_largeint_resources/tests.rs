@@ -380,7 +380,7 @@ fn original_noop_trace_and_all_eight_codec_tags_remain_identical() {
                 TrackedAggScalarValue::Bool(true),
                 TrackedAggScalarValue::Int64(-9),
                 TrackedAggScalarValue::Float64(3.5),
-                TrackedAggScalarValue::Utf8(utf8),
+                TrackedAggScalarValue::Utf8(scalar::ScalarSlice::from_exact(utf8)),
                 TrackedAggScalarValue::Date32(-2),
                 TrackedAggScalarValue::Timestamp(123),
                 TrackedAggScalarValue::Decimal128(i128::MIN),

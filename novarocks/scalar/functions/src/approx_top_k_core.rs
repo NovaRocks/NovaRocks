@@ -381,9 +381,9 @@ pub fn decode_optional_scalar_tracked_observed<A: ScalarStateAllocator>(
                 *pos += len;
                 if tag == 4 {
                     std::str::from_utf8(&value).map_err(|source| failure::utf8("utf8", source))?;
-                    TrackedAggScalarValue::Utf8(value)
+                    TrackedAggScalarValue::Utf8(scalar::ScalarSlice::from_exact(value))
                 } else {
-                    TrackedAggScalarValue::Binary(value)
+                    TrackedAggScalarValue::Binary(scalar::ScalarSlice::from_exact(value))
                 }
             }
             5 => fixed!(4, "date32", |raw| TrackedAggScalarValue::Date32(
@@ -395,14 +395,14 @@ pub fn decode_optional_scalar_tracked_observed<A: ScalarStateAllocator>(
             7 => fixed!(16, "decimal128", |raw| {
                 TrackedAggScalarValue::Decimal128(i128::from_le_bytes(raw))
             }),
-            8 => TrackedAggScalarValue::Struct(decode_values(
+            8 => TrackedAggScalarValue::Struct(scalar::ScalarSlice::from_exact(decode_values(
                 bytes,
                 pos,
                 allocator,
                 "struct length",
                 work,
                 depth,
-            )?),
+            )?)),
             9 => {
                 let len = read_u32(bytes, pos, "map length")?;
                 let remaining = bytes.len().saturating_sub(*pos);
@@ -424,16 +424,16 @@ pub fn decode_optional_scalar_tracked_observed<A: ScalarStateAllocator>(
                         decode_optional(bytes, pos, allocator, work, depth + 1)?,
                     ));
                 }
-                TrackedAggScalarValue::Map(entries)
+                TrackedAggScalarValue::Map(scalar::ScalarSlice::from_exact(entries))
             }
-            10 => TrackedAggScalarValue::List(decode_values(
+            10 => TrackedAggScalarValue::List(scalar::ScalarSlice::from_exact(decode_values(
                 bytes,
                 pos,
                 allocator,
                 "list length",
                 work,
                 depth,
-            )?),
+            )?)),
             11 => {
                 let len = read_u32(bytes, pos, "decimal256 length")?;
                 need(bytes, *pos, len, "decimal256 payload")?;

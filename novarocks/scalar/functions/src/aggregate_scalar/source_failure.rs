@@ -94,7 +94,11 @@ impl FailureProjection for ScalarUtf8Contract {
 impl OuterFailureProjection for ScalarUtf8Contract {}
 pub(super) fn utf8(source: std::string::FromUtf8Error) -> KernelFailure {
     // Keep the original UTF-8 validation fact, not the rejected payload's Vec.
-    KernelFailure::from_domain(ScalarUtf8Contract(source.utf8_error()))
+    utf8_slice(source.utf8_error())
+}
+
+pub(super) fn utf8_slice(source: std::str::Utf8Error) -> KernelFailure {
+    KernelFailure::from_domain(ScalarUtf8Contract(source))
 }
 #[derive(Clone, Copy, Debug)]
 pub(super) enum OffsetLayout {
