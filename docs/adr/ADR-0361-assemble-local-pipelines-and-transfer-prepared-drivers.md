@@ -1,5 +1,5 @@
 ---
-id: ADR-0360
+id: ADR-0361
 title: "Assemble local pipelines from bound layouts and transfer prepared drivers to the executor"
 domain: [pipeline-execution]
 status: active
