@@ -632,10 +632,7 @@ fn one_release_batch_replies_on_its_original_token_and_charges_until_actual_drop
     assert_eq!(delivery.request(), request);
     assert!(matches!(
         delivery.body(),
-        NodeExecutionReplyBody::Release {
-            release: novarocks_execution_types::ReleaseOutcome::Released,
-            ..
-        }
+        NodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
     ));
     assert!(!advance(&mut f, work));
     assert!(

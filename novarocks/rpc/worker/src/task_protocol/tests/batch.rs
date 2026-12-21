@@ -74,10 +74,10 @@ impl RecordingAuthor {
             })
             .map(|owner| {
                 TaskOperationReceiptAck::NodeExecution(
-                    encode_node_execution_ack(
-                        &NodeExecutionReceipt::new(owner, NodeExecutionState::Active),
-                        None,
-                    )
+                    encode_node_execution_ack(&NodeExecutionReceipt::new(
+                        owner,
+                        NodeExecutionState::Active,
+                    ))
                     .unwrap(),
                 )
             });

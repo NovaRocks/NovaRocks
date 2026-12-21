@@ -707,6 +707,7 @@ impl Harness {
         assert!(
             self.command(
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: self.identity,
                     retirement: retirement.local()
                 },
@@ -735,6 +736,7 @@ impl Harness {
             .retirement_identity
             .expect("actual Core close or Actor failure proof");
         let ticket = self.one_control_effect(ControlInput::ExecutionRetired {
+            decision: None,
             node_execution: self.identity,
             retirement: retirement.local(),
         });

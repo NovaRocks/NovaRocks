@@ -159,7 +159,8 @@ impl SendMemberReport {
                         .entry(reference)
                         .or_insert(cause);
                 }
-                let delivery = receipt.submit();
+                let delivery =
+                    receipt.submit(self.lifecycle.as_ref().and_then(|report| report.deadline()));
                 if let Some(report) = self.lifecycle.take() {
                     report.complete(receipt.original_ack(), delivery.is_ok());
                 }
@@ -210,7 +211,8 @@ pub(crate) struct ActorSendReports {
 pub(super) struct SingleSendReply {
     pub(super) key: SendKey,
     pub(super) kind: novarocks_execution_types::OperationKind,
-    pub(super) value: Mutex<Option<OperationAcknowledgement>>,
+    pub(super) cut: tokio::time::Instant,
+    pub(super) value: Mutex<Option<(OperationAcknowledgement, bool)>>,
     pub(super) outcome: Mutex<Option<super::source_ports::BodyOutcome>>,
 }
 
@@ -235,7 +237,9 @@ impl SendReports {
                 assert_eq!(key, reply.key);
                 assert_eq!(ack.operation_id(), key.operation);
                 assert_eq!(ack.kind(), reply.kind);
-                assert!(reply.value.lock().unwrap().replace(ack).is_none());
+                let mut original = reply.value.lock().unwrap();
+                let eligible = !violation && tokio::time::Instant::now() < reply.cut;
+                assert!(original.replace((ack, eligible)).is_none());
             }
         }
     }
@@ -419,7 +423,7 @@ impl ActorSendReports {
         let mut loan = self.loan();
         let rows = loan.rows.as_mut().unwrap();
         for (member, operation) in rows.members.iter_mut().zip(&batch.operations) {
-            member.lifecycle = lifecycle.bind(operation, batch.deadline, clock);
+            member.lifecycle = lifecycle.bind(operation, batch.deadline, clock, self.effect.get());
         }
     }
 

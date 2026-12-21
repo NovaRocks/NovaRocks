@@ -6123,11 +6123,11 @@ pub(crate) mod tests {
                 node.deadline(),
             ))
             .unwrap();
-            let novarocks_worker::WorkerAbortDelivery::Hosted(delivery) = reply else {
+            let novarocks_worker::WorkerCloseDelivery::Hosted(delivery) = reply else {
                 panic!("original host retained")
             };
             assert!(
-                matches!(delivery.body(),novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::NodeExecutionTerminalReceipt && ack.termination_cause.is_none())
+                matches!(delivery.body(),novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::NodeExecutionTerminalReceipt && ack.receipt.termination_cause().is_none())
             );
             assert!(!host.node_execution_abort_returned.load(Ordering::Acquire));
         }
@@ -6766,7 +6766,7 @@ pub(crate) mod tests {
                     self.node.deadline(),
                 ))
                 .unwrap();
-            let novarocks_worker::WorkerAbortDelivery::Hosted(original) = original else {
+            let novarocks_worker::WorkerCloseDelivery::Hosted(original) = original else {
                 panic!("original host retained")
             };
             assert!(matches!(
@@ -6784,13 +6784,11 @@ pub(crate) mod tests {
                     self.node.deadline(),
                 ))
                 .unwrap();
+            let novarocks_worker::WorkerCloseDelivery::Hosted(original) = original else {
+                panic!("expected a hosted close")
+            };
             match original.body() {
-                novarocks_worker::WorkerNodeExecutionReplyBody::Release {
-                    release:
-                        novarocks_execution_types::ReleaseOutcome::Released
-                        | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                    ..
-                } => (),
+                novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted | novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none() => (),
                 other => panic!("unexpected original Release: {other:?}"),
             }
         }
@@ -7618,7 +7616,7 @@ pub(crate) mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             };
             let abort_result = abort.join().map(|original| {
-                let novarocks_worker::WorkerAbortDelivery::Hosted(original) = original else {
+                let novarocks_worker::WorkerCloseDelivery::Hosted(original) = original else {
                     panic!("original host retained")
                 };
                 let accepted = matches!(
@@ -7792,13 +7790,11 @@ pub(crate) mod tests {
                 deadline,
             ))
             .unwrap();
+            let novarocks_worker::WorkerCloseDelivery::Hosted(original) = original else {
+                panic!("expected a hosted close")
+            };
             match original.body() {
-                novarocks_worker::WorkerNodeExecutionReplyBody::Release {
-                    release:
-                        novarocks_execution_types::ReleaseOutcome::Released
-                        | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                    ..
-                } => {
+                novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted | novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none() => {
                     sent.send(original)
                         .unwrap_or_else(|_| panic!("original Release receiver exited"));
                 }
@@ -7851,10 +7847,7 @@ pub(crate) mod tests {
         drop(replay);
         assert!(matches!(
             released.body(),
-            novarocks_worker::WorkerNodeExecutionReplyBody::Release {
-                release: novarocks_execution_types::ReleaseOutcome::Released,
-                ..
-            }
+            novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
         ));
         drop(released);
         release.join().unwrap();

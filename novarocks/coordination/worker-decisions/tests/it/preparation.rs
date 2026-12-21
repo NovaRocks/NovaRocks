@@ -496,7 +496,9 @@ mod withdrawal {
 mod sequences {
     use crate::fixtures::*;
     use novarocks_execution_types::CancelReason;
-    use novarocks_worker_decisions::node_execution::{NodeExecutionClose, NodeExecutionReplyBody};
+    use novarocks_worker_decisions::node_execution::{
+        NodeExecutionAcknowledgement, NodeExecutionClose, NodeExecutionReplyBody,
+    };
 
     use novarocks_execution_types::{
         AbortCause, NodeExecutionState, OperationOutcome, TaskConclusion, TerminationDetail,
@@ -826,12 +828,13 @@ mod sequences {
         );
         assert_eq!(
             original.body.as_ref(),
-            &NodeExecutionReplyBody::Release {
-                node_execution: node_execution(),
-                release: novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                state: NodeExecutionState::Releasing,
-                termination_cause: None,
-            }
+            &NodeExecutionReplyBody::NodeExecution(NodeExecutionAcknowledgement {
+                outcome: novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt,
+                receipt: std::sync::Arc::new(novarocks_execution_types::NodeExecutionReceipt::new(
+                    node_execution(),
+                    NodeExecutionState::Releasing
+                ))
+            })
         );
         let exited = core
             .handle(
@@ -1110,6 +1113,7 @@ mod sequences {
         assert_eq!(
             expired.effects,
             vec![NodeExecutionEffect::Expired {
+                decision: core.close().unwrap(),
                 node_execution: node_execution(),
                 close_epoch: core.generation()
             }]
@@ -1127,11 +1131,21 @@ mod sequences {
                 &mut port,
             )
             .unwrap();
-        assert!(has_verdict(
-            &gone.requests,
-            port.request_token(operation(150)),
-            OperationOutcome::Gone
-        ));
+        let reply = gone
+            .requests
+            .iter()
+            .find(|reply| reply.request.token == port.request_token(operation(150)))
+            .unwrap();
+        assert_eq!(
+            reply.body.as_ref(),
+            &NodeExecutionReplyBody::NodeExecution(NodeExecutionAcknowledgement {
+                outcome: OperationOutcome::Gone,
+                receipt: std::sync::Arc::new(novarocks_execution_types::NodeExecutionReceipt::new(
+                    node_execution(),
+                    NodeExecutionState::Gone
+                ))
+            })
+        );
     }
     fn terminal_node_execution_commands() -> Vec<NodeExecutionCommand> {
         vec![

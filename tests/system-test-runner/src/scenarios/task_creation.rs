@@ -693,7 +693,7 @@ impl Scenario for NodeExecutionObservationResume {
                 let receipt =
                     release_session_with_wait(owner, wait, "close after cumulative creation")?;
                 ensure!(
-                    receipt.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
+                    receipt.0 == proto::TaskOperationOutcome::Accepted,
                     "first close failed: {receipt:?}"
                 );
             }
@@ -749,8 +749,8 @@ impl Scenario for NodeExecutionObservationResume {
         let mut release = |session: &RawBackendSession| {
             let receipt = session.release(context)?;
             ensure!(
-                receipt == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal
-                    || !closed && receipt == proto::ReleaseNodeExecutionOutcome::Released,
+                receipt == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
+                    || !closed && receipt == proto::TaskOperationOutcome::Accepted,
                 "unexpected cleanup reply on BE[{}]: {receipt:?}",
                 session.index
             );
@@ -1449,9 +1449,8 @@ impl RawBackendSession {
     pub(super) fn release(
         &self,
         context: &mut ScenarioContext,
-    ) -> Result<proto::ReleaseNodeExecutionOutcome> {
-        let ack = release_session(self)?;
-        let outcome = proto::ReleaseNodeExecutionOutcome::try_from(ack.outcome)?;
+    ) -> Result<proto::TaskOperationOutcome> {
+        let (outcome, _) = release_session(self)?;
         context.action(format!(
             "BE[{}] acknowledged closure of {}: {outcome:?}",
             self.index,
@@ -3142,13 +3141,13 @@ impl Scenario for AcceptedPreparationControlRaces {
             raw_create_identity(&racing),
         ];
         ensure!(
-            closure.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
+            closure.0 == proto::TaskOperationOutcome::Accepted,
             "first Release must close the original node execution"
         );
         let replay = release_session(&session)?;
         ensure!(
-            replay.outcome == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal as i32
-                && replay.termination_cause == closure.termination_cause,
+            replay.0 == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
+                && replay.1.termination_cause == closure.1.termination_cause,
             "repeated closure changed the original outcome"
         );
         context.action("the third Accepted receipt was followed immediately by Release and a replay of the same closure");
@@ -3197,7 +3196,7 @@ impl Scenario for AcceptedPreparationControlRaces {
         reject_invalid_covered_subscriptions(context, &session)?;
         let released = session.release(context)?;
         ensure!(
-            released == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal,
+            released == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
             "normally fenced NodeExecution did not release: {released:?}"
         );
         let late_establish = session.apply_header(
@@ -3265,14 +3264,14 @@ fn session_control_with_wait(
 
 pub(super) fn release_session(
     session: &RawBackendSession,
-) -> Result<proto::ReleaseNodeExecutionAck> {
+) -> Result<(proto::TaskOperationOutcome, proto::NodeExecutionAck)> {
     release_session_with_wait(session, 1_000, "control probe")
 }
 fn release_session_with_wait(
     session: &RawBackendSession,
     max_wait_millis: u64,
     subject: &str,
-) -> Result<proto::ReleaseNodeExecutionAck> {
+) -> Result<(proto::TaskOperationOutcome, proto::NodeExecutionAck)> {
     let node_execution = session.node_execution_under(session.coordinator, 1);
     let receipt = session_control_with_wait(
         session,
@@ -3284,22 +3283,28 @@ fn release_session_with_wait(
         max_wait_millis,
         subject,
     )?;
-    let Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) =
+    let Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) =
         receipt_verdict(&receipt)?.ack.clone()
     else {
         bail!("{subject} missing Release receipt: {receipt:?}")
     };
+    let verdict = outcome(&receipt)?;
+    use proto::{NodeExecutionState as S, TaskOperationOutcome as O};
     ensure!(
         ack.node_execution.as_ref() == Some(&node_execution)
+            && ack.accepted_domains.is_empty()
             && matches!(
-                proto::NodeExecutionState::try_from(ack.state)?,
-                proto::NodeExecutionState::Releasing
-                    | proto::NodeExecutionState::Aborting
-                    | proto::NodeExecutionState::TerminalRetained
+                (verdict, S::try_from(ack.state)?, ack.termination_cause),
+                (
+                    O::Accepted | O::NodeExecutionTerminalReceipt,
+                    S::Releasing,
+                    None
+                ) | (O::NodeExecutionTerminalReceipt, S::Aborting, Some(_))
+                    | (O::NodeExecutionTerminalReceipt, S::TerminalRetained, _)
             ),
-        "invalid closure: {ack:?}"
+        "invalid closure: {receipt:?}"
     );
-    Ok(ack)
+    Ok((verdict, ack))
 }
 
 /// Reject invalid requests at the authenticated server-streaming RPC boundary.

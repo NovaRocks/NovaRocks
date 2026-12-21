@@ -192,7 +192,7 @@ fn covered_convergence_publishes_final_counters_after_the_terminal_status() {
 fn computation_ready_starts_normal_drain_without_a_root_seal() {
     use novarocks_coordination_types::{AttemptComputationCut, LogicalToAttempt};
     use novarocks_execution_types::{
-        NodeExecutionReceipt, NodeExecutionState, ReleaseOutcome, root_result::RootResultEnd,
+        NodeExecutionReceipt, NodeExecutionState, root_result::RootResultEnd,
     };
     let mut input = start();
     for h in input.plan.headers.values_mut() {
@@ -295,10 +295,7 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     let accepted = worker(
         op,
         OperationOutcome::Accepted,
-        AckPayload::Release {
-            receipt: NodeExecutionReceipt::new(p, NodeExecutionState::Releasing),
-            outcome: ReleaseOutcome::Released,
-        },
+        AckPayload::NodeExecution(NodeExecutionReceipt::new(p, NodeExecutionState::Releasing)),
     );
     core.receive(*send, op.operation_id(), Some(accepted))
         .unwrap();

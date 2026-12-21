@@ -29,7 +29,7 @@ use novarocks_execution_types::task_execution::status::{
 };
 use novarocks_execution_types::task_execution::transition::NodeExecutionState;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_execution_types::{OperationKind, OperationOutcome, ReleaseOutcome};
+use novarocks_execution_types::{OperationKind, OperationOutcome};
 use novarocks_proto::{filter, novarocks};
 use novarocks_rpc_codec::descriptor::{
     decode_task_descriptor, decode_topology, encode_task_descriptor, encode_topology,
@@ -1974,10 +1974,10 @@ fn an_acknowledgement_for_another_task_is_not_this_task_s_proof() {
 
     let my_node_execution = node_execution(process);
     let their_node_execution = node_execution(process);
-    let ack = encode_node_execution_ack(
-        &NodeExecutionReceipt::new(their_node_execution, NodeExecutionState::Active),
-        None,
-    )
+    let ack = encode_node_execution_ack(&NodeExecutionReceipt::new(
+        their_node_execution,
+        NodeExecutionState::Active,
+    ))
     .expect("an active receipt encodes");
     assert_eq!(
         decode_node_execution_ack(&ack, my_node_execution, FieldPath::root("ack"))
@@ -1985,11 +1985,13 @@ fn an_acknowledgement_for_another_task_is_not_this_task_s_proof() {
             .kind(),
         &ProtocolErrorKind::InvalidValue
     );
-    let (receipt, cause) =
-        decode_node_execution_ack(&ack, their_node_execution, FieldPath::root("ack"))
-            .expect("its own acknowledgement decodes");
+    let receipt = decode_node_execution_ack(&ack, their_node_execution, FieldPath::root("ack"))
+        .expect("its own acknowledgement decodes");
     assert_eq!(receipt.state(), NodeExecutionState::Active);
-    assert!(cause.is_none(), "an active node execution has no cause");
+    assert!(
+        receipt.termination_cause().is_none(),
+        "an active node execution has no cause"
+    );
 }
 
 #[test]
@@ -2594,10 +2596,7 @@ fn installed_history_and_preparation_failure_phase_are_required_wire_facts() {
 #[test]
 fn a_terminated_node_execution_reports_why_rather_than_dropping_it() {
     use novarocks_execution_types::task_execution::operation::NodeExecutionReceipt;
-    use novarocks_rpc_codec::operation::{
-        decode_node_execution_ack, decode_release_ack, encode_node_execution_ack,
-        encode_release_ack,
-    };
+    use novarocks_rpc_codec::operation::{decode_node_execution_ack, encode_node_execution_ack};
 
     // The cause is the only statement of why a node execution the coordinator still
     // believed in is gone. Validating and discarding it would leave the
@@ -2605,34 +2604,15 @@ fn a_terminated_node_execution_reports_why_rather_than_dropping_it() {
     let process = backend();
     let node_execution_ref = node_execution(process);
     let ack = encode_node_execution_ack(
-        &NodeExecutionReceipt::new(node_execution_ref, NodeExecutionState::TerminalRetained),
-        Some(AbortCause::Abandoned),
+        &NodeExecutionReceipt::new(node_execution_ref, NodeExecutionState::TerminalRetained)
+            .with_termination_cause(Some(AbortCause::Abandoned)),
     )
     .expect("a terminally retained receipt encodes");
-    let (receipt, cause) =
-        decode_node_execution_ack(&ack, node_execution_ref, FieldPath::root("ack"))
-            .expect("decodes");
+    let receipt = decode_node_execution_ack(&ack, node_execution_ref, FieldPath::root("ack"))
+        .expect("decodes");
     assert_eq!(receipt.state(), NodeExecutionState::TerminalRetained);
-    assert_eq!(cause, Some(AbortCause::Abandoned));
+    assert_eq!(receipt.termination_cause(), Some(AbortCause::Abandoned));
 
-    // The release acknowledgement answers the same question, so it must
-    // not be the one path that validates the cause and throws it away.
-    let mut release = encode_release_ack(
-        node_execution_ref,
-        ReleaseOutcome::AlreadyTerminal,
-        NodeExecutionState::TerminalRetained,
-    )
-    .expect("a terminally retained release encodes");
-    release.termination_cause = Some(novarocks_rpc_codec::operation::encode_abort_cause_field(
-        AbortCause::Abandoned,
-    ));
-    let decoded = decode_release_ack(&release, FieldPath::root("ack")).expect("decodes");
-    let (acked, outcome, state, cause) = (
-        decoded.node_execution,
-        decoded.outcome,
-        decoded.state,
-        decoded.termination_cause,
-    );
     let sealed = novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry::parse(
         novarocks::QueryTerminalProfileContributionTelemetry {
             telemetry: Some(
@@ -2690,10 +2670,6 @@ fn a_terminated_node_execution_reports_why_rather_than_dropping_it() {
         novarocks::get_final_node_execution_info_response::Result::RuntimeFilter(Default::default()),
     );
     assert!(decode(&carried).is_err());
-    assert_eq!(acked, node_execution_ref);
-    assert_eq!(outcome, ReleaseOutcome::AlreadyTerminal);
-    assert_eq!(state, NodeExecutionState::TerminalRetained);
-    assert_eq!(cause, Some(AbortCause::Abandoned));
 }
 
 #[test]

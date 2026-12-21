@@ -1005,6 +1005,9 @@ impl NodeExecutionRequestCustody {
             NodeExecutionCommand::Abort { .. } => {
                 crate::control_runtime::request_observation::NodeExecutionObservationKind::Abort
             }
+            NodeExecutionCommand::Release => {
+                crate::control_runtime::request_observation::NodeExecutionObservationKind::Release
+            }
             _ => crate::control_runtime::request_observation::NodeExecutionObservationKind::Other,
         };
         let metadata = RequestMetadata {
@@ -1088,7 +1091,6 @@ impl NodeExecutionRequestCustody {
                 self.endpoint.metadata().operation,
                 self.protocol_observation_kind,
                 &body,
-                result,
             );
             if let Err((error, body)) =
                 self.runtime

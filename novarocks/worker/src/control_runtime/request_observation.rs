@@ -34,6 +34,7 @@ pub(super) enum NodeExecutionObservationKind {
     #[default]
     Other,
     Abort,
+    Release,
 }
 
 #[derive(Default)]
@@ -181,7 +182,6 @@ pub(super) fn node_execution_event(
     operation: novarocks_execution_types::TaskOperationId,
     kind: NodeExecutionObservationKind,
     body: &novarocks_worker_decisions::node_execution::NodeExecutionReplyBody,
-    result: novarocks_worker_decisions::node_execution::RequestResult,
 ) -> Option<TaskProtocolEvent> {
     use novarocks_worker_decisions::node_execution::NodeExecutionReplyBody;
     match body {
@@ -203,31 +203,12 @@ pub(super) fn node_execution_event(
                 NodeExecutionObservationKind::Abort => {
                     TaskProtocolEvent::abort_node_execution(ack.receipt.node_execution(), &original)
                 }
+                NodeExecutionObservationKind::Release => TaskProtocolEvent::release_node_execution(
+                    ack.receipt.node_execution(),
+                    &original,
+                ),
                 NodeExecutionObservationKind::Other => None,
             }
-        }
-        NodeExecutionReplyBody::Release {
-            node_execution,
-            release,
-            state,
-            termination_cause,
-        } => {
-            let novarocks_worker_decisions::node_execution::RequestResult::Outcome(outcome) =
-                result
-            else {
-                return None;
-            };
-            let original = crate::ReleaseNodeExecutionOutcome::acknowledged(
-                operation,
-                outcome,
-                crate::ReleaseAcknowledgement::new(
-                    *node_execution,
-                    *release,
-                    *state,
-                    *termination_cause,
-                ),
-            );
-            TaskProtocolEvent::release_node_execution(*node_execution, &original)
         }
         _ => None,
     }

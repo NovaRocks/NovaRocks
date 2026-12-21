@@ -1597,10 +1597,13 @@ fn preinstalled_protocol(
                                     panic!("no original logical Abort");
                                 };
                                 assert_eq!(request.envelope(), original.envelope());
-                                AckPayload::NodeExecution(NodeExecutionReceipt::new(
-                                    node_execution,
-                                    NodeExecutionState::Aborting,
-                                ))
+                                AckPayload::NodeExecution(
+                                    NodeExecutionReceipt::new(
+                                        node_execution,
+                                        NodeExecutionState::Aborting,
+                                    )
+                                    .with_termination_cause(Some(request.cause())),
+                                )
                             }
                             other => panic!("unexpected pristine RPC protocol operand: {other:?}"),
                         };

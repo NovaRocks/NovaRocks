@@ -311,7 +311,13 @@ impl LogicalExecutionCore {
         let deadline = attempt
             .remote_deadline
             .expect("closing attempt retains its original observation bound");
-        if self.now >= deadline && !attempt.stand_down.progress().tracking_complete {
+        // A live attempt owns the Backend input cut. Its completion can
+        // reach us after D even when every original receipt arrived before D.
+        // Only a dormant or failed owner has no such cut left to publish.
+        if self.now >= deadline
+            && (!attempt.activated || attempt.attempt_lost)
+            && !attempt.stand_down.progress().tracking_complete
+        {
             for &p in attempt.node_executions.iter() {
                 attempt
                     .stand_down
@@ -338,7 +344,7 @@ impl LogicalExecutionCore {
         if self.attempt.read_owner && !self.attempt.read_sealed {
             return Ok(());
         }
-        loop {
+        while !self.attempt.attempt_lost {
             let reserved = self.fresh_action();
             let abort_action = AttemptActionId::new(NonZeroU64::new(reserved.get()).unwrap());
             let attempt = &mut self.attempt;
@@ -444,33 +450,33 @@ impl LogicalExecutionCore {
     ) -> Result<(), CoreFault> {
         use RegistryNodeExecutionConvergence as C;
         use novarocks_coordination_types::AttemptNodeExecutionConvergence as F;
+        let project = |evidence| match evidence {
+            F::NeverEstablished => C::NeverEstablished,
+            F::ClosureAcknowledged => C::ClosureAcknowledged,
+            F::WorkerProcessReplaced => C::WorkerProcessReplaced,
+        };
         match closure {
-            AttemptConvergenceClosure::Evidence(rows) => Self::apply_closure(
-                attempt,
-                now,
-                rows.iter().map(|&(p, f)| {
-                    (
-                        p,
-                        match f {
-                            F::NeverEstablished => C::NeverEstablished,
-                            F::ClosureAcknowledged => C::ClosureAcknowledged,
-                            F::WorkerProcessReplaced => C::WorkerProcessReplaced,
-                        },
-                    )
-                }),
-            ),
+            AttemptConvergenceClosure::Evidence(rows) => {
+                Self::apply_closure(attempt, now, rows.iter().map(|&(p, f)| (p, project(f))))
+            }
             AttemptConvergenceClosure::RemoteTrackingEnded {
                 exact_node_executions,
+                resolved,
             } => Self::apply_closure(
                 attempt,
                 now,
-                exact_node_executions
-                    .iter()
-                    .map(|&p| (p, C::RemoteTrackingEnded)),
+                exact_node_executions.iter().map(|&p| {
+                    (
+                        p,
+                        resolved
+                            .get(&p)
+                            .copied()
+                            .map_or(C::RemoteTrackingEnded, project),
+                    )
+                }),
             ),
         }
     }
-
     fn apply_closure(
         attempt: &mut Attempt,
         now: MonotonicInstant,
@@ -620,12 +626,14 @@ impl LogicalExecutionCore {
             // Abort dispatch waits for the original read-close result. An
             // eligible retry time is not runnable work while that action is
             // still pending; its actual result supplies the next wake.
-            if (!attempt.read_owner || attempt.read_sealed)
+            if !attempt.attempt_lost
+                && (!attempt.read_owner || attempt.read_sealed)
                 && let Some(at) = attempt.stand_down.next_abort_at(self.now)
             {
                 offer(at);
             }
-            if !attempt.stand_down.progress().tracking_complete
+            if (!attempt.activated || attempt.attempt_lost)
+                && !attempt.stand_down.progress().tracking_complete
                 && let Some(at) = attempt.remote_deadline
             {
                 offer(at);

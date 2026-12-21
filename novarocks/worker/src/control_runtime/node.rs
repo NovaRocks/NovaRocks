@@ -2231,7 +2231,7 @@ impl WorkerNodeHost {
                 }
                 self.complete_root(ticket)
             }
-            WorkerAction::ControlReply(_) | WorkerAction::ForwardAbort(_) => self
+            WorkerAction::ControlReply(_) | WorkerAction::ForwardClose(_) => self
                 .control
                 .lock()
                 .publish_request_reply(ticket)

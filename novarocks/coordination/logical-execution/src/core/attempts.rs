@@ -180,6 +180,7 @@ impl LogicalExecutionCore {
             } => {
                 // Pending sends are already retained by their original dispatch reports.
                 // A lost owner may also have crossed the boundary before reporting.
+                self.attempt_mut(activation)?.attempt_lost = true;
                 for p in unknown_node_executions {
                     self.attempt_mut(activation)?
                         .stand_down

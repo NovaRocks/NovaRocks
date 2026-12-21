@@ -297,7 +297,7 @@ pub(crate) use novarocks_worker_decisions::control::ControlReplyBody;
 )]
 pub(crate) enum DirectoryDecision {
     Reply(ControlReplyBody),
-    ForwardAbort,
+    ForwardClose,
 }
 type Endpoint = RequestEndpoint<DirectoryDecision>;
 pub(crate) type ControlRequestHandle = RequestExternalWait<DirectoryDecision>;
@@ -326,7 +326,7 @@ impl std::fmt::Debug for EstablishIngressBeginRefusal {
 }
 #[derive(Clone, Copy)]
 enum RequestKind {
-    Abort,
+    Close,
     CreateWithoutNodeExecution,
     Establish,
 }
@@ -1362,7 +1362,7 @@ impl ControlRequestCustody {
             }
         }
         let kind = match &command {
-            ControlInput::Abort { .. } => RequestKind::Abort,
+            ControlInput::Abort { .. } | ControlInput::Release { .. } => RequestKind::Close,
             ControlInput::CreationHeader { request, .. }
                 if *request == self.request().operation =>
             {
@@ -1453,10 +1453,10 @@ impl ControlRequestCustody {
                 }
                 DirectoryDecision::Reply(reply.body.clone())
             }
-            WorkerAction::ForwardAbort(original)
-                if *original == self.request() && matches!(self.kind, Some(RequestKind::Abort)) =>
+            WorkerAction::ForwardClose(original)
+                if *original == self.request() && matches!(self.kind, Some(RequestKind::Close)) =>
             {
-                DirectoryDecision::ForwardAbort
+                DirectoryDecision::ForwardClose
             }
             _ => return Err(reject(ControlRequestError::WrongRequest, ticket)),
         };
@@ -2558,6 +2558,7 @@ mod tests {
         // NodeExecution metadata holder elected by its corresponding effect.
         let retained = f.host_input(
             ControlInput::ExecutionRetired {
+                decision: None,
                 node_execution: f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
@@ -2588,6 +2589,7 @@ mod tests {
         f.finish_ordered_host_input(retained);
         let expired = f.host_input(
             ControlInput::NodeExecutionExpired {
+                decision: None,
                 node_execution: f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },

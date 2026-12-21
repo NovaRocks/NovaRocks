@@ -1182,7 +1182,6 @@ fn the_task_operation_and_node_execution_command_sets_are_closed() {
                 "create_task",
                 "update_task",
                 "node_execution",
-                "release_node_execution",
                 "cancel_task",
             ][..],
         ),
@@ -1784,7 +1783,6 @@ fn retired_operation_fields_stay_reserved_and_receipts_remain_correlated() {
         ("TaskOperation", 9, "quiesce_participation"),
         ("TaskControlOperation", 2, "renew_lease"),
         ("TaskControlOperation", 6, "quiesce_participation"),
-        ("ReleaseNodeExecutionAck", 5, "runtime_filter"),
         ("TaskOperationVerdict", 10, "participation_admission_ticket"),
         ("TaskOperationVerdict", 11, "quiesce_participation"),
     ] {
@@ -1957,7 +1955,7 @@ fn shared_runtime_filter_diagnostics_do_not_travel_on_release_or_subscription() 
         read.output().full_name(),
         "novarocks.GetFinalNodeExecutionInfoResponse"
     );
-    for name in ["ReleaseNodeExecutionAck", "TaskStatusStreamEvent"] {
+    for name in ["NodeExecutionAck", "TaskStatusStreamEvent"] {
         let message = pool
             .get_message_by_name(&format!("novarocks.{name}"))
             .unwrap();

@@ -58,10 +58,6 @@ pub(crate) struct FailureCleanupRequest {
     pub(crate) publication: Result<(), Arc<super::failure_publication::FailurePublicationError>>,
     pub(crate) root_reply: Option<Result<(), Arc<super::publication::PublicationError>>>,
     pub(crate) observation_drain: Result<(), ObservationError>,
-    #[allow(
-        dead_code,
-        reason = "The original remote requests remain in raw custody independently of local exit."
-    )]
     pub(crate) unconfirmed: Box<[CleanupRequest]>,
 }
 

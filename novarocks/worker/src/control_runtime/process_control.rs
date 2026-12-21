@@ -1000,7 +1000,7 @@ impl ProcessControlOwner {
     ) -> Result<(), ControlRequestPublishRefusal> {
         let token = match &ticket.effect {
             super::actors::WorkerAction::ControlReply(reply) => reply.request.token,
-            super::actors::WorkerAction::ForwardAbort(request) => request.token,
+            super::actors::WorkerAction::ForwardClose(request) => request.token,
             _ => {
                 return Err(ControlRequestPublishRefusal::Rejected {
                     error: ControlRequestError::WrongEffect,
@@ -1639,7 +1639,10 @@ mod tests {
                     OperationOutcome::NodeExecutionTerminalReceipt
                 }
             );
-            assert_eq!(ack.termination_cause, Some(AbortCause::QueryFailed));
+            assert_eq!(
+                ack.receipt.termination_cause(),
+                Some(AbortCause::QueryFailed)
+            );
             assert_eq!(ack.receipt.node_execution(), node_execution);
             assert_eq!(
                 original.get_or_insert_with(|| ack.receipt.clone()),
@@ -1808,6 +1811,7 @@ mod tests {
                     // An impossible internal host report models a Core bug.
                     // It is not a supported I/O refusal or a query failure.
                     command: ControlInput::ExecutionRetired {
+                        decision: None,
                         node_execution: unknown,
                         retirement: crate::control_runtime::request_endpoint::local_key(
                             generation().get(),

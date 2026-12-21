@@ -27,28 +27,32 @@ use crate::{
     RuntimeFilterDiagnostic,
 };
 use novarocks_execution_types::{
-    AbortNodeExecution, NodeExecutionRef, NodeExecutionState, OperationOutcome, TaskIdentity,
-    TaskOperationId,
+    AbortCause, AbortNodeExecution, NodeExecutionRef, NodeExecutionState, OperationOutcome,
+    TaskIdentity, TaskOperationId,
 };
 
-/// Only Worker states proving admission closure can cross this settlement port.
+/// The original decision survives both intermediate states and expiry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AbortWorkerClosure {
-    Aborting,
+pub enum WorkerClosure {
+    Aborting(AbortCause),
     Releasing,
-    TerminalRetained,
-    Gone,
+    TerminalRetained(Option<AbortCause>),
+    Gone(Option<AbortCause>),
 }
-
-impl TryFrom<NodeExecutionState> for AbortWorkerClosure {
-    type Error = NodeExecutionState;
-    fn try_from(value: NodeExecutionState) -> Result<Self, Self::Error> {
-        match value {
-            NodeExecutionState::Aborting => Ok(Self::Aborting),
-            NodeExecutionState::Releasing => Ok(Self::Releasing),
-            NodeExecutionState::TerminalRetained => Ok(Self::TerminalRetained),
-            NodeExecutionState::Gone => Ok(Self::Gone),
-            other => Err(other),
+impl WorkerClosure {
+    pub const fn state(self) -> NodeExecutionState {
+        match self {
+            Self::Aborting(_) => NodeExecutionState::Aborting,
+            Self::Releasing => NodeExecutionState::Releasing,
+            Self::TerminalRetained(_) => NodeExecutionState::TerminalRetained,
+            Self::Gone(_) => NodeExecutionState::Gone,
+        }
+    }
+    pub const fn abort_cause(self) -> Option<AbortCause> {
+        match self {
+            Self::Aborting(cause) => Some(cause),
+            Self::Releasing => None,
+            Self::TerminalRetained(cause) | Self::Gone(cause) => cause,
         }
     }
 }
@@ -61,7 +65,7 @@ pub enum AbortIssueSettlement {
     TransportUnknown,
     Worker {
         outcome: OperationOutcome,
-        closure: AbortWorkerClosure,
+        closure: WorkerClosure,
     },
     FailedClosed,
 }

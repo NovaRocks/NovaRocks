@@ -929,7 +929,7 @@ impl RemoteTask {
             self.observe_status(receipt.current_status())?;
             return Ok(CreateSettlement::Created);
         }
-        match coordinator_action(ack.dispatch_result()) {
+        match coordinator_action(ack.kind(), ack.dispatch_result()) {
             CoordinatorAction::RetryExactRequest => {
                 if self.create_ownership_proven {
                     return Ok(CreateSettlement::Created);
@@ -1018,7 +1018,7 @@ impl RemoteTask {
             }
             return Ok(UpdateSettlement::Applied);
         }
-        match coordinator_action(ack.dispatch_result()) {
+        match coordinator_action(ack.kind(), ack.dispatch_result()) {
             CoordinatorAction::RetryExactRequest => {
                 if obsolete_input {
                     return Ok(UpdateSettlement::DiscardedAfterNormalStandDown);

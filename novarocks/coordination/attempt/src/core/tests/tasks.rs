@@ -230,7 +230,7 @@ fn current_unsent_retracts_a_contributor_only_without_prior_unknown() {
 
 #[test]
 fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
-    use novarocks_execution_types::{NodeExecutionReceipt, NodeExecutionState, ReleaseOutcome};
+    use novarocks_execution_types::{NodeExecutionReceipt, NodeExecutionState};
     let (mut core, initial) = boot(start());
     for (send, batch) in batches(&initial) {
         submit(&mut core, send, confirmed(batch.header().unwrap()));
@@ -272,10 +272,7 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
     let reply = worker(
         &op,
         OperationOutcome::Accepted,
-        AckPayload::Release {
-            receipt: NodeExecutionReceipt::new(p, NodeExecutionState::Releasing),
-            outcome: ReleaseOutcome::Released,
-        },
+        AckPayload::NodeExecution(NodeExecutionReceipt::new(p, NodeExecutionState::Releasing)),
     );
     core.receive(release, op.operation_id(), Some(reply))
         .unwrap();

@@ -59,7 +59,7 @@ fn worker_ack(
     f: &mut Fixture,
     activation: AttemptActivationIdentity,
     held: &[(AttemptActionId, AbortNodeExecution)],
-    closure: AbortWorkerClosure,
+    closure: WorkerClosure,
 ) {
     for &(action, request) in held {
         port(
@@ -70,7 +70,10 @@ fn worker_ack(
                 node_execution: request.node_execution(),
                 operation_id: request.envelope().operation_id(),
                 settlement: AbortIssueSettlement::Worker {
-                    outcome: if closure == AbortWorkerClosure::Gone {
+                    outcome: if closure
+                        == WorkerClosure::Gone(Some(
+                            novarocks_execution_types::AbortCause::QueryFailed,
+                        )) {
                         OperationOutcome::Gone
                     } else {
                         OperationOutcome::Accepted
@@ -239,7 +242,7 @@ fn nonempty_normal_success_never_stops_or_aborts_and_waits_positive_and_original
 }
 
 fn initial_worker_closure_still_requires_local_exit(
-    closure: AbortWorkerClosure,
+    closure: WorkerClosure,
     expected: NodeExecutionClosureState,
 ) {
     for local_first in [false, true] {
@@ -281,14 +284,14 @@ fn initial_worker_closure_still_requires_local_exit(
 #[test]
 fn initial_terminal_retained_worker_receipt_acknowledges_closure_and_requires_local_exit() {
     initial_worker_closure_still_requires_local_exit(
-        AbortWorkerClosure::TerminalRetained,
+        WorkerClosure::TerminalRetained(Some(novarocks_execution_types::AbortCause::QueryFailed)),
         NodeExecutionClosureState::TerminalRetained,
     );
 }
 #[test]
 fn initial_gone_worker_receipt_acknowledges_closure_and_requires_local_exit() {
     initial_worker_closure_still_requires_local_exit(
-        AbortWorkerClosure::Gone,
+        WorkerClosure::Gone(Some(novarocks_execution_types::AbortCause::QueryFailed)),
         NodeExecutionClosureState::Gone,
     );
 }

@@ -408,7 +408,10 @@ fn definitive_older_abort_withdraws_pending_replay_without_reusing_grant() {
     let success = worker(
         &item,
         OperationOutcome::Accepted,
-        AckPayload::NodeExecution(NodeExecutionReceipt::new(p, NodeExecutionState::Aborting)),
+        AckPayload::NodeExecution(
+            NodeExecutionReceipt::new(p, NodeExecutionState::Aborting)
+                .with_termination_cause(Some(request.cause())),
+        ),
     );
     core.receive(send, op, Some(success)).unwrap();
     assert!(core.execution.remote_node_execution(p).unwrap().closed());

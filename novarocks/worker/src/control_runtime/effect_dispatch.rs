@@ -59,7 +59,7 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
                     ..
                 }
                 | WorkerAction::ControlReply(_)
-                | WorkerAction::ForwardAbort(_)
+                | WorkerAction::ForwardClose(_)
                 | WorkerAction::ControlRetention(_) => EffectRelease::Completed,
                 WorkerAction::Control { .. } => EffectRelease::Started,
                 _ => return None,

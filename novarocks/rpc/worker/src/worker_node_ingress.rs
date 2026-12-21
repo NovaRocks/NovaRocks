@@ -22,19 +22,16 @@ use crate::{
     static_package_admission::StaticPackageAdmission,
     task_protocol::{TaskOperationBatchApplier, host_rejection_status},
 };
-use novarocks_execution_types::{
-    OperationOutcome, ReleaseOutcome, TaskOperationId, operation::OperationResult,
-};
+use novarocks_execution_types::{OperationOutcome, TaskOperationId, operation::OperationResult};
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::{
     operation::{
-        DecodedOperation, encode_abort_cause_field, encode_create_task_ack,
-        encode_node_execution_ack, encode_receipt, encode_release_ack,
+        DecodedOperation, encode_create_task_ack, encode_node_execution_ack, encode_receipt,
     },
     status::encode_task_status,
 };
 use novarocks_worker::{
-    WorkerAbortDelivery, WorkerCancelOutcome, WorkerControlDelivery, WorkerControlReplyBody,
+    WorkerCancelOutcome, WorkerCloseDelivery, WorkerControlDelivery, WorkerControlReplyBody,
     WorkerCreateDelivery, WorkerCreateReply, WorkerIngressResponsibility, WorkerMonotonicInstant,
     WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody, WorkerRequestError,
     WorkerRequestRefusal, WorkerRequestResult, WorkerTaskControl, WorkerTaskDelivery,
@@ -378,10 +375,10 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             }
             DecodedOperation::AbortNodeExecution(request) => {
                 match self.control.abort(request, deadline).await {
-                    Ok(WorkerAbortDelivery::Hosted(original)) => {
+                    Ok(WorkerCloseDelivery::Hosted(original)) => {
                         encode_node_execution(identity, original, ReplyKind::NodeExecution)
                     }
-                    Ok(WorkerAbortDelivery::Directory(original)) => {
+                    Ok(WorkerCloseDelivery::Directory(original)) => {
                         #[cfg(novarocks_dev_controls)]
                         if let WorkerControlReplyBody::NodeExecution(ack) = original.body()
                             && ack.outcome == OperationOutcome::Accepted
@@ -432,7 +429,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     .release_selected(request, deadline, claim.is_some())
                     .await;
                 #[cfg(novarocks_dev_controls)]
-                if let Ok(delivery) = &result {
+                if let Ok(WorkerCloseDelivery::Hosted(delivery)) = &result {
                     check_operation(identity, delivery.operation())?;
                     if let Some(claim) = claim.as_mut()
                         && delivery
@@ -444,12 +441,18 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 }
                 match result {
                     Ok(original) => {
-                        let receipt =
-                            encode_node_execution(identity, original, ReplyKind::Release)?;
+                        let receipt = match original {
+                            WorkerCloseDelivery::Hosted(delivery) => {
+                                encode_node_execution(identity, delivery, ReplyKind::NodeExecution)?
+                            }
+                            WorkerCloseDelivery::Directory(delivery) => {
+                                encode_control(identity, delivery)?
+                            }
+                        };
                         #[cfg(novarocks_dev_controls)]
                         if let Some(controls) = self.test_controls.get()
                             && matches!(receipt.result.as_ref(),Some(proto::task_operation_receipt::Result::Verdict(v))
-                                if matches!(v.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(_))))
+                                if matches!(v.ack.as_ref(),Some(proto::task_operation_verdict::Ack::NodeExecution(_))))
                         {
                             use novarocks_dev_controls::QueryLifecycleFaultKind;
                             use novarocks_observation_markers::{
@@ -649,7 +652,6 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
 enum ReplyKind {
     Create,
     NodeExecution,
-    Release,
 }
 fn check_operation(expected: TaskOperationId, actual: TaskOperationId) -> Result<(), Status> {
     if expected == actual {
@@ -715,9 +717,9 @@ fn encode_control(
     match original.body() {
         WorkerControlReplyBody::NodeExecution(ack) => {
             tracing::debug!(node_execution = ?ack.receipt.node_execution(), state = ?ack.receipt.state(), outcome = ?ack.outcome, "Worker returned original NodeExecution acknowledgement");
-            let body = encode_node_execution_ack(&ack.receipt, ack.termination_cause).ok_or_else(
-                || Status::internal("original NodeExecution acknowledgement has no wire state"),
-            )?;
+            let body = encode_node_execution_ack(&ack.receipt).ok_or_else(|| {
+                Status::internal("original NodeExecution acknowledgement has no wire state")
+            })?;
             Ok(verdict(
                 operation,
                 ack.outcome,
@@ -833,32 +835,10 @@ fn project_node_execution(
             },
         ) => (
             ack.outcome,
-            Ack::NodeExecution(
-                encode_node_execution_ack(&ack.receipt, ack.termination_cause).ok_or_else(
-                    || Status::internal("original NodeExecution acknowledgement has no wire state"),
-                )?,
-            ),
+            Ack::NodeExecution(encode_node_execution_ack(&ack.receipt).ok_or_else(|| {
+                Status::internal("original NodeExecution acknowledgement has no wire state")
+            })?),
         ),
-        (
-            ReplyKind::Release,
-            WorkerNodeExecutionReplyBody::Release {
-                node_execution,
-                release,
-                state,
-                termination_cause,
-            },
-        ) => {
-            let mut ack =
-                encode_release_ack(*node_execution, *release, *state).ok_or_else(|| {
-                    Status::internal("original Release acknowledgement has no wire state")
-                })?;
-            ack.termination_cause = termination_cause.map(encode_abort_cause_field);
-            let outcome = match release {
-                ReleaseOutcome::Released => OperationOutcome::Accepted,
-                ReleaseOutcome::AlreadyTerminal => OperationOutcome::NodeExecutionTerminalReceipt,
-            };
-            (outcome, Ack::ReleaseNodeExecution(ack))
-        }
         _ => {
             return Err(Status::internal(
                 "original Worker NodeExecution reply has another body shape",

@@ -88,10 +88,8 @@ impl ApplySend {
                     Ok(value) => value,
                     Err(error) => {
                         let mut receipts = send.receipts();
-                        // A failure cleanup operation is single-shot. Failure to
-                        // obtain a channel cannot prove submission or remote closure.
                         tracing::warn!(%error, "failure cleanup channel unavailable before submission");
-                        receipts.uniform(OperationDispatchResult::NonWorkerRejected);
+                        receipts.uniform(OperationDispatchResult::DefinitelyUnsent);
                         return BodyOutcome::ReceiptsRecorded;
                     }
                 };
@@ -124,7 +122,7 @@ impl ApplySend {
             .checked_duration_since(Instant::now())
             .and_then(|duration| MaxWait::new(duration).ok())
         else {
-            receipts.uniform(OperationDispatchResult::NonWorkerRejected);
+            receipts.uniform(OperationDispatchResult::DefinitelyUnsent);
             return BodyOutcome::ReceiptsRecorded;
         };
         for original in &mut self.operations {
@@ -142,7 +140,7 @@ impl ApplySend {
         };
         let now = Instant::now();
         if now >= self.deadline {
-            receipts.uniform(OperationDispatchResult::NonWorkerRejected);
+            receipts.uniform(OperationDispatchResult::DefinitelyUnsent);
             return BodyOutcome::ReceiptsRecorded;
         }
         let deadline = self.deadline.min(now + request.deadline);

@@ -1210,7 +1210,7 @@ impl FailureResidualPort for HoldCleanup {
                 let result = attempt.result.as_ref().unwrap();
                 assert!(attempt.confirmed());
                 assert_eq!(
-                    result.receipt.as_ref().unwrap().operation,
+                    result.receipt.as_ref().unwrap().key.operation,
                     attempt.request.envelope().operation_id()
                 );
             }
@@ -1523,8 +1523,11 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         node_execution.coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let mut lifecycle =
-        FailureLifecycle::freeze([node_execution, late_node_execution, unsent].into_iter());
+    let mut lifecycle = FailureLifecycle::freeze(
+        [node_execution, late_node_execution, unsent].into_iter(),
+        std::time::Duration::from_secs(30),
+        Default::default(),
+    );
     let header = || {
         crate::task_execution::intent::OperationAcknowledgement::transport_unknown(
             novarocks_execution_types::testkit::task_operation_id(),

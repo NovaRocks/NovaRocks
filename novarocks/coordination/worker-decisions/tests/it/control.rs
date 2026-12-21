@@ -383,7 +383,7 @@ mod header_routes {
                         receipt: std::sync::Arc::new(novarocks_execution_types::NodeExecutionReceipt::new(
                             node_execution(1), state,
 )),
-                        termination_cause: None,
+
                     }),
                     decided_at: at(now),
                 },
@@ -444,7 +444,7 @@ mod header_routes {
             ack.receipt.domains().is_empty(),
             "this fixture's original M authors no domain journal"
         );
-        assert_eq!(ack.termination_cause, None);
+        assert_eq!(ack.receipt.termination_cause(), None);
     }
 
     #[test]
@@ -662,6 +662,7 @@ mod header_routes {
         f.event(
             2,
             ControlInput::ExecutionRetired {
+                decision: None,
                 node_execution: node_execution(1),
                 retirement: NonZeroU64::new(3).unwrap(),
             },
@@ -669,6 +670,7 @@ mod header_routes {
         let removing = f.event(
             122,
             ControlInput::NodeExecutionExpired {
+                decision: None,
                 node_execution: node_execution(1),
                 retirement: NonZeroU64::new(3).unwrap(),
             },
@@ -2364,6 +2366,7 @@ mod sequences {
                 decision: active_header_decision(),
             },
             ControlInput::ExecutionRetired {
+                decision: None,
                 node_execution: foreign,
                 retirement: NonZeroU64::MIN,
             },
@@ -2382,6 +2385,7 @@ mod sequences {
         f.finish_original();
         let retirement = NonZeroU64::new(2).unwrap();
         let report = || ControlInput::ExecutionRetired {
+            decision: None,
             node_execution: node_execution(),
             retirement,
         };
@@ -2803,11 +2807,13 @@ mod sequences {
             for retire in [retire_first, !retire_first] {
                 let input = if retire {
                     ControlInput::ExecutionRetired {
+                        decision: None,
                         node_execution: node_execution(),
                         retirement,
                     }
                 } else {
                     ControlInput::NodeExecutionExpired {
+                        decision: None,
                         node_execution: node_execution(),
                         retirement,
                     }
@@ -2842,6 +2848,7 @@ mod sequences {
                 .handle(
                     at(121),
                     ControlInput::ExecutionRetired {
+                        decision: None,
                         node_execution: node_execution(),
                         retirement,
                     },
@@ -4604,6 +4611,7 @@ mod sequences {
             .handle(
                 at(2),
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: close_epoch,
                 },
@@ -4654,6 +4662,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4665,6 +4674,7 @@ mod sequences {
             .handle(
                 at(120),
                 ControlInput::NodeExecutionExpired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4820,6 +4830,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4843,6 +4854,7 @@ mod sequences {
             .handle(
                 at(120),
                 ControlInput::NodeExecutionExpired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4926,6 +4938,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4971,6 +4984,7 @@ mod sequences {
             .handle(
                 at(120),
                 ControlInput::NodeExecutionExpired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -5348,6 +5362,57 @@ mod claim_order {
     use novarocks_execution_types::{AbortCause, NodeExecutionState};
     use novarocks_worker_decisions::control::{ControlEffect, ControlReplyBody};
     #[test]
+    fn release_without_a_claim_does_not_allocate_or_prevent_early_abort() {
+        use novarocks_execution_types::OperationOutcome::*;
+        let mut directory = control();
+        let mut port = Port::default();
+        let id = node_execution();
+        let release = || ControlInput::Release { node_execution: id };
+        let abort = |cause| ControlInput::Abort {
+            node_execution: id,
+            cause,
+        };
+        for (i, (input, expected)) in [
+            (release(), NodeExecutionNotEstablished),
+            (abort(AbortCause::QueryFailed), Accepted),
+            (release(), NodeExecutionTerminalReceipt),
+            (
+                abort(AbortCause::PeerTaskFailed),
+                NodeExecutionTerminalReceipt,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tag = request(1 + i as u64, 10 + i as u8, 140);
+            let step = directory
+                .handle_request(at(1), tag, input, &mut port)
+                .unwrap();
+            assert!(step.effects.is_empty() && port.calls.is_empty());
+            assert_eq!(step.requests.len(), 1);
+            let reply = &step.requests[0];
+            assert_eq!(reply.request, tag);
+            assert_eq!(reply.result, RequestResult::Outcome(expected));
+            if i == 0 {
+                assert!(matches!(reply.body, ControlReplyBody::Verdict(_)));
+                assert_eq!(directory.route(id), NodeExecutionState::Absent);
+                assert_eq!(directory.next_deadline(), None);
+            } else {
+                let ControlReplyBody::NodeExecution(ack) = &reply.body else {
+                    panic!("original early abort")
+                };
+                assert_eq!(ack.receipt.node_execution(), id);
+                assert_eq!(ack.receipt.state(), NodeExecutionState::TerminalRetained);
+                assert!(ack.receipt.domains().is_empty());
+                assert_eq!(
+                    ack.receipt.termination_cause(),
+                    Some(AbortCause::QueryFailed)
+                );
+                assert_eq!(directory.next_deadline(), Some(at(121)));
+            }
+        }
+    }
+    #[test]
     fn early_abort_keeps_one_cause_without_a_host_or_a_second_horizon() {
         let mut root = control();
         let mut port = Port::default();
@@ -5385,7 +5450,7 @@ mod claim_order {
             assert!(matches!(
                 &receipt.requests[0].body,
                 ControlReplyBody::NodeExecution(ack)
-                    if ack.termination_cause == Some(AbortCause::QueryFailed)
+                    if ack.receipt.termination_cause() == Some(AbortCause::QueryFailed)
                         && ack.receipt.state() == NodeExecutionState::TerminalRetained
             ));
             assert_eq!(
@@ -5435,7 +5500,7 @@ mod claim_order {
                 )
                 .unwrap();
             assert!(
-                matches!(routed.effects.as_slice(), [ControlEffect::RouteAbort { request, .. }] if *request == tag)
+                matches!(routed.effects.as_slice(), [ControlEffect::RouteClose { request, .. }] if *request == tag)
             );
             assert!(routed.requests.is_empty());
             assert_eq!(port.calls.len(), 1);

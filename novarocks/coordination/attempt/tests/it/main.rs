@@ -24,3 +24,5 @@ mod withdrawal;
 mod split_receipts;
 
 mod domain_receipts;
+
+mod coordinator_action;

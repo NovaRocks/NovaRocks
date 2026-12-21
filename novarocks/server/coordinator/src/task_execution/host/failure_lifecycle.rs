@@ -23,15 +23,17 @@ use crate::task_execution::{
     operation::OperationDispatchResult,
 };
 use novarocks_attempt::{
+    config::TaskUpdateRetryPolicy,
     effect::OperationIntent,
     operation::{CoordinatorAction, coordinator_action},
-    port_projection::abort_worker_closure,
+    port_projection::worker_closure,
 };
-use novarocks_coordination_types::{MonotonicClock, MonotonicInstant};
+use novarocks_coordination_types::{MonotonicClock, MonotonicInstant, logical_port::WorkerClosure};
 use novarocks_execution_types::{
-    AbortCause, AbortNodeExecution, NodeExecutionRef, OperationEnvelope, OperationKind,
-    OperationOutcome, ReleaseNodeExecution, TaskOperationId,
+    AbortCause, AbortNodeExecution, NodeExecutionRef, OperationEnvelope, OperationOutcome,
+    ReleaseNodeExecution, TaskOperationId,
 };
+use std::time::Duration;
 use tokio::{sync::oneshot, time::Instant};
 
 #[derive(Clone, Copy, Debug)]
@@ -58,7 +60,7 @@ impl CleanupRequest {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Disposition {
-    Confirmed,
+    Confirmed(WorkerClosure),
     Unused,
     Retry,
     Unconfirmed,
@@ -68,21 +70,25 @@ pub(crate) enum Disposition {
 /// A single original SendKey has one reporting position. Keeping the receiver
 /// does not keep the whole send report, input positions or operation alive.
 pub(crate) struct LifecycleReport {
-    node: NodeExecutionRef,
     send: oneshot::Sender<Disposition>,
+    close: Option<(CleanupRequest, Instant)>,
 }
 
 impl LifecycleReport {
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.close.map(|(_, end)| end)
+    }
     pub(crate) fn unused(self) {
         let _ = self.send.send(Disposition::Unused);
     }
 
     pub(crate) fn complete(self, ack: &OperationAcknowledgement, delivered: bool) {
-        let disposition = if ack.kind() == OperationKind::CreationHeader {
+        let disposition = if self.close.is_none() {
             // A pending dispatch already has a TransportOwned fact. Only a
             // lost settlement with uncertain effects adds a lost-owner fact.
             let uncertain = match ack.dispatch_result() {
-                OperationDispatchResult::NonWorkerRejected => false,
+                OperationDispatchResult::DefinitelyUnsent
+                | OperationDispatchResult::NonWorkerRejected => false,
                 OperationDispatchResult::IngressRejected(reason) => !reason.proves_non_admission(),
                 OperationDispatchResult::WorkerReceipt(receipt) => {
                     receipt.outcome() == OperationOutcome::OwnerFailed
@@ -94,30 +100,42 @@ impl LifecycleReport {
             } else {
                 Disposition::Unconfirmed
             }
-        } else if confirmed(self.node, ack) {
-            Disposition::Confirmed
-        } else if coordinator_action(ack.dispatch_result()) == CoordinatorAction::RetryExactRequest
-        {
-            Disposition::Retry
         } else {
-            Disposition::Unconfirmed
+            let (request, deadline) = self.close.unwrap();
+            let verdict = disposition(request, ack);
+            let before_deadline = Instant::now() < deadline;
+            let result = if before_deadline {
+                verdict
+            } else {
+                Disposition::Unconfirmed
+            };
+            let _ = self.send.send(result);
+            if !matches!(result, Disposition::Confirmed(_)) {
+                tracing::debug!(node=?request.node_execution(),operation=?ack.operation_id(),?before_deadline,dispatch=?ack.dispatch_result(),"Worker closure sent without confirmation");
+            }
+            return;
         };
         let _ = self.send.send(disposition);
     }
 }
-
-pub(crate) fn confirmed(node: NodeExecutionRef, ack: &OperationAcknowledgement) -> bool {
-    let Some(outcome) = ack.worker_outcome() else {
-        return false;
-    };
-    let receipt = match (ack.kind(), ack.payload()) {
-        (OperationKind::AbortNodeExecution, AckPayload::NodeExecution(receipt))
-        | (OperationKind::ReleaseNodeExecution, AckPayload::Release { receipt, .. }) => receipt,
-        _ => return false,
-    };
-    abort_worker_closure(node, outcome, receipt).is_ok()
+pub(crate) fn disposition(request: CleanupRequest, ack: &OperationAcknowledgement) -> Disposition {
+    if request.envelope().operation_id() != ack.operation_id()
+        || request.envelope().kind() != ack.kind()
+    {
+        return Disposition::Unconfirmed;
+    }
+    if let (Some(outcome), AckPayload::NodeExecution(receipt)) =
+        (ack.worker_outcome(), ack.payload())
+        && let Ok(closure) = worker_closure(ack.kind(), request.node_execution(), outcome, receipt)
+    {
+        return Disposition::Confirmed(closure);
+    }
+    if coordinator_action(ack.kind(), ack.dispatch_result()) == CoordinatorAction::RetryExactRequest
+    {
+        return Disposition::Retry;
+    }
+    Disposition::Unconfirmed
 }
-
 struct Member {
     abort: AbortNodeExecution,
     dispatched: bool,
@@ -131,15 +149,18 @@ struct Closing {
     request: CleanupRequest,
     deadline: Instant,
     report: oneshot::Receiver<Disposition>,
+    generation: u64,
 }
 
 #[must_use]
-pub(crate) struct FailureLifecycle(Box<[Member]>);
+pub(crate) struct FailureLifecycle(Box<[Member]>, Duration, TaskUpdateRetryPolicy);
 
 pub(crate) struct NodeCleanup {
     pub(crate) request: CleanupRequest,
     pub(crate) deadline: Instant,
-    release: Option<oneshot::Receiver<Disposition>>,
+    pub(crate) generation: u64,
+    pub(crate) retry: TaskUpdateRetryPolicy,
+    original: Option<oneshot::Receiver<Disposition>>,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -148,26 +169,76 @@ pub(crate) enum Decision {
     Closed,
     Unconfirmed,
 }
-
 impl NodeCleanup {
-    /// Only this node waits for its already selected Release. A closed report
-    /// channel alone proves neither that the operation was unused nor success.
-    pub(crate) async fn decide(self) -> Decision {
-        if let Some(report) = self.release {
-            match tokio::time::timeout_at(self.deadline, report).await {
-                Ok(Ok(Disposition::Confirmed)) => return Decision::Closed,
-                Ok(Ok(Disposition::Unused | Disposition::Retry)) => {}
+    /// Release is exclusive. An in-flight Abort never delays independent
+    /// cancellation, but its original receipt can end further replays.
+    // The supervisor may already be sending its own Abort when the
+    // first one settles. Keep the two send results distinct.
+    pub(crate) fn take_original(&mut self) -> Option<Disposition> {
+        let report = self.original.as_mut()?;
+        match report.try_recv() {
+            Ok(value) => {
+                self.original = None;
+                Some(value)
+            }
+            Err(oneshot::error::TryRecvError::Empty) => None,
+            Err(oneshot::error::TryRecvError::Closed) => {
+                self.original = None;
+                Some(Disposition::Unused)
+            }
+        }
+    }
+
+    pub(crate) async fn decide(&mut self) -> Decision {
+        if self.original.is_some() {
+            let result = match self.request {
+                CleanupRequest::Release(_) => {
+                    tokio::time::timeout_at(self.deadline, self.original.take().unwrap())
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                }
+                CleanupRequest::Abort(_) => {
+                    Some(self.take_original().unwrap_or(Disposition::Unused))
+                }
+            };
+            match result {
+                Some(Disposition::Confirmed(_)) => return Decision::Closed,
+                Some(Disposition::Retry) => {
+                    return self.backoff(self.retry.initial_backoff()).await;
+                }
+                Some(Disposition::Unused) => {}
                 _ => return Decision::Unconfirmed,
             }
         }
+        self.remaining()
+    }
+
+    fn remaining(&self) -> Decision {
         if Instant::now() >= self.deadline {
             Decision::Unconfirmed
         } else {
             Decision::Send
         }
     }
-}
 
+    pub(crate) async fn backoff(&mut self, delay: Duration) -> Decision {
+        let end = (Instant::now() + delay).min(self.deadline);
+        if let Some(mut original) = self.original.take() {
+            match tokio::time::timeout_at(end, &mut original).await {
+                Ok(Ok(Disposition::Confirmed(_))) => return Decision::Closed,
+                Ok(Ok(Disposition::Unconfirmed)) => return Decision::Unconfirmed,
+                Err(_) => {
+                    self.original = Some(original);
+                    return self.remaining();
+                }
+                _ => {}
+            }
+        }
+        tokio::time::sleep_until(end).await;
+        self.remaining()
+    }
+}
 impl Member {
     fn collect_header(&mut self) {
         if let Some(mut report) = self.header.take() {
@@ -175,36 +246,36 @@ impl Member {
         }
     }
 
-    fn cleanup(self, at: Instant) -> Option<NodeCleanup> {
+    fn cleanup(self, fallback: Instant, retry: TaskUpdateRetryPolicy) -> Option<NodeCleanup> {
         if self.closed {
             return None;
         }
-        let mut deadline = at + self.abort.envelope().max_wait().get();
-        if let Some(mut closing) = self.closing {
+        let mut cleanup = NodeCleanup {
+            request: CleanupRequest::Abort(self.abort),
+            deadline: fallback,
+            generation: 0,
+            retry,
+            original: None,
+        };
+        if let Some(closing) = self.closing {
             if let CleanupRequest::Release(_) = closing.request {
-                return Some(NodeCleanup {
-                    request: closing.request,
-                    deadline: closing.deadline,
-                    release: Some(closing.report),
-                });
+                cleanup.request = closing.request;
+                cleanup.generation = closing.generation;
             }
-            if closing.report.try_recv() == Ok(Disposition::Confirmed) {
-                return None;
-            }
-            deadline = deadline.min(closing.deadline);
+            cleanup.deadline = closing.deadline;
+            cleanup.original = Some(closing.report);
         } else if !self.dispatched {
             return None;
         }
-        Some(NodeCleanup {
-            request: CleanupRequest::Abort(self.abort),
-            deadline,
-            release: None,
-        })
+        Some(cleanup)
     }
 }
-
 impl FailureLifecycle {
-    pub(crate) fn freeze(node_executions: impl ExactSizeIterator<Item = NodeExecutionRef>) -> Self {
+    pub(crate) fn freeze(
+        node_executions: impl ExactSizeIterator<Item = NodeExecutionRef>,
+        budget: Duration,
+        retry: TaskUpdateRetryPolicy,
+    ) -> Self {
         let mut members = node_executions
             .map(|node_execution| Member {
                 abort: AbortNodeExecution::new(
@@ -226,7 +297,7 @@ impl FailureLifecycle {
                 .windows(2)
                 .all(|pair| pair[0].abort.node_execution() != pair[1].abort.node_execution())
         );
-        Self(members)
+        Self(members, budget, retry)
     }
 
     fn member(&mut self, node: NodeExecutionRef) -> &mut Member {
@@ -243,7 +314,7 @@ impl FailureLifecycle {
         let (send, receive) = oneshot::channel();
         row.dispatched = true;
         row.header = Some(receive);
-        LifecycleReport { node, send }
+        LifecycleReport { send, close: None }
     }
 
     pub(crate) fn bind(
@@ -251,6 +322,7 @@ impl FailureLifecycle {
         operation: &OperationIntent,
         deadline: MonotonicInstant,
         clock: &dyn MonotonicClock,
+        generation: u64,
     ) -> Option<LifecycleReport> {
         let request = match operation {
             OperationIntent::CreationHeader { node_execution, .. } => {
@@ -260,13 +332,16 @@ impl FailureLifecycle {
             OperationIntent::AbortNodeExecution(r) => CleanupRequest::Abort(*r),
             _ => return None,
         };
-        let remaining = deadline
-            .saturating_duration_since(clock.now())
-            .min(request.envelope().max_wait().get());
-        Some(self.bind_close(request, Instant::now() + remaining))
+        let now = Instant::now();
+        let remaining = deadline.saturating_duration_since(clock.now());
+        Some(self.bind_close(request, now + remaining, generation))
     }
-
-    fn bind_close(&mut self, request: CleanupRequest, deadline: Instant) -> LifecycleReport {
+    fn bind_close(
+        &mut self,
+        request: CleanupRequest,
+        deadline: Instant,
+        generation: u64,
+    ) -> LifecycleReport {
         let node = request.node_execution();
         let row = self.member(node);
         let (send, report) = oneshot::channel();
@@ -284,22 +359,27 @@ impl FailureLifecycle {
                     );
                 }
                 let earlier = old.deadline.min(deadline);
-                if old.report.try_recv() == Ok(Disposition::Confirmed) {
+                if matches!(old.report.try_recv(), Ok(Disposition::Confirmed(_))) {
                     row.closed = true;
                 }
                 Closing {
                     request,
                     deadline: earlier,
                     report,
+                    generation,
                 }
             }
             None => Closing {
                 request,
                 deadline,
                 report,
+                generation,
             },
         });
-        LifecycleReport { node, send }
+        LifecycleReport {
+            send,
+            close: Some((request, row.closing.as_ref().unwrap().deadline)),
+        }
     }
 
     pub(crate) fn transfer(self) -> (Box<[NodeExecutionRef]>, Vec<NodeCleanup>) {
@@ -311,7 +391,7 @@ impl FailureLifecycle {
             if row.lost {
                 lost.push(row.abort.node_execution());
             }
-            cleanup.extend(row.cleanup(now));
+            cleanup.extend(row.cleanup(now + self.1, self.2));
         }
         (lost.into_boxed_slice(), cleanup)
     }

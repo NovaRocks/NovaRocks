@@ -734,7 +734,10 @@ fn original_runtime_commits_complete_batch_and_projects_isolated_failure() {
     );
     assert!(runtime.poll_one(Tick(1)).unwrap());
     assert!(runtime.snapshot(actor).unwrap().failed);
-    assert!(matches!(receipt.submit(), Err(ActorTurnError::ActorFailed)));
+    assert!(matches!(
+        receipt.submit(None),
+        Err(ActorTurnError::ActorFailed)
+    ));
     let failed = runtime.take_failure_payload(actor).unwrap();
     assert!(failed.is_some());
     let actions: Vec<_> = runtime

@@ -19,7 +19,7 @@
 //! No Root identity, output kind, result segment, End or ACK exists here.
 //! These external facts are not BE execution or FE local-exit evidence.
 use super::*;
-use novarocks_execution_types::ReleaseOutcome;
+
 use novarocks_rpc_codec::operation::DecodedOperation as D;
 use std::collections::BTreeMap;
 
@@ -340,27 +340,28 @@ impl NodeExecutionOnly {
                 }
                 D::ReleaseNodeExecution(release) => {
                     self.require_node_execution(release.node_execution())?;
-                    if !self.released {
+                    if !self.released && self.abort_cause.is_none() {
                         self.released = true;
                     } else {
-                        outcome = OperationOutcome::Idempotent;
+                        outcome = OperationOutcome::NodeExecutionTerminalReceipt;
                     }
-                    let mut receipt = codec::encode_release_ack(
+                    let mut receipt = encode_node_execution_ack(&NodeExecutionReceipt::new(
                         self.node_execution,
-                        ReleaseOutcome::Released,
-                        NodeExecutionState::TerminalRetained,
-                    )
+                        if outcome == OperationOutcome::Accepted {
+                            NodeExecutionState::Releasing
+                        } else {
+                            NodeExecutionState::TerminalRetained
+                        },
+                    ))
                     .unwrap();
                     receipt.termination_cause =
                         self.abort_cause.map(codec::encode_abort_cause_field);
-                    Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-                        receipt,
-                    ))
+                    Some(proto::task_operation_verdict::Ack::NodeExecution(receipt))
                 }
                 D::AbortNodeExecution(abort) => {
                     self.require_node_execution(abort.node_execution())?;
-                    if self.released {
-                        outcome = OperationOutcome::Idempotent;
+                    if self.released || self.abort_cause.is_some() {
+                        outcome = OperationOutcome::NodeExecutionTerminalReceipt;
                     } else if self.abort_cause.is_none() {
                         self.abort_cause = Some(abort.cause());
                     }
@@ -376,8 +377,8 @@ impl NodeExecutionOnly {
                     };
                     Some(proto::task_operation_verdict::Ack::NodeExecution(
                         encode_node_execution_ack(
-                            &NodeExecutionReceipt::new(self.node_execution, state),
-                            self.abort_cause,
+                            &NodeExecutionReceipt::new(self.node_execution, state)
+                                .with_termination_cause(self.abort_cause),
                         )
                         .unwrap(),
                     ))

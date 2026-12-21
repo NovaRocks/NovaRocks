@@ -158,7 +158,6 @@ impl Fixture {
                             NodeExecutionState::Active,
                         ),
                     ),
-                    termination_cause: None,
                 }),
                 decided_at: at(self.now),
             },
@@ -170,6 +169,7 @@ impl Fixture {
     fn remove(&mut self, node_execution: NodeExecutionRef) {
         let close_epoch = NonZeroU64::new(3).unwrap();
         let retired = self.event(ControlInput::ExecutionRetired {
+            decision: None,
             node_execution,
             retirement: close_epoch,
         });
@@ -189,6 +189,7 @@ impl Fixture {
         // manufacture H from a second TTL. No Backend exit is claimed here.
         self.now += 120;
         let due = self.event(ControlInput::NodeExecutionExpired {
+            decision: None,
             node_execution,
             retirement: close_epoch,
         });

@@ -464,6 +464,7 @@ impl UpdateTaskReceipt {
 /// The acknowledgement of a node execution operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NodeExecutionReceipt {
+    termination_cause: Option<AbortCause>,
     node_execution: NodeExecutionRef,
     state: NodeExecutionState,
     domains: Vec<NodeExecutionDomainReceipt>,
@@ -475,9 +476,17 @@ impl NodeExecutionReceipt {
             node_execution,
             state,
             domains: Vec::new(),
+            termination_cause: None,
         }
     }
 
+    pub const fn with_termination_cause(mut self, cause: Option<AbortCause>) -> Self {
+        self.termination_cause = cause;
+        self
+    }
+    pub const fn termination_cause(&self) -> Option<AbortCause> {
+        self.termination_cause
+    }
     pub fn with_domains(mut self, domains: Vec<NodeExecutionDomainReceipt>) -> Self {
         self.domains = domains;
         self
@@ -494,16 +503,6 @@ impl NodeExecutionReceipt {
     pub fn domains(&self) -> &[NodeExecutionDomainReceipt] {
         &self.domains
     }
-}
-
-/// How a release request was answered.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ReleaseOutcome {
-    /// Admission closed and the Worker took responsibility for cleanup.
-    Released,
-    /// The node execution was already terminal. The receipt reports the original
-    /// cause.
-    AlreadyTerminal,
 }
 
 /// One split-domain offer for one plan node: a contiguous batch, or the

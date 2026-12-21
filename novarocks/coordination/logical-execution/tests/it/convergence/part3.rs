@@ -17,7 +17,7 @@
 
 use crate::authorization::part3_support::*;
 use crate::support::*;
-use novarocks_coordination_types::logical_port::{AbortIssueSettlement, AbortWorkerClosure};
+use novarocks_coordination_types::logical_port::{AbortIssueSettlement, WorkerClosure};
 use novarocks_execution_types::{AbortNodeExecution, OperationKind, OperationOutcome};
 use novarocks_logical_execution::facts::{
     AbortNodeExecutionIssueState, CleanupPath, NodeExecutionClosureState,
@@ -158,7 +158,9 @@ fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_node_execution
         request2,
         AbortIssueSettlement::Worker {
             outcome: OperationOutcome::Accepted,
-            closure: AbortWorkerClosure::TerminalRetained,
+            closure: WorkerClosure::TerminalRetained(Some(
+                novarocks_execution_types::AbortCause::QueryFailed,
+            )),
         },
     );
     assert_eq!(
@@ -175,7 +177,7 @@ fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_node_execution
         request,
         AbortIssueSettlement::Worker {
             outcome: OperationOutcome::Accepted,
-            closure: AbortWorkerClosure::Aborting,
+            closure: WorkerClosure::Aborting(novarocks_execution_types::AbortCause::QueryFailed),
         },
     );
     assert_eq!(
@@ -308,7 +310,9 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
                 request,
                 AbortIssueSettlement::Worker {
                     outcome: OperationOutcome::Accepted,
-                    closure: AbortWorkerClosure::TerminalRetained,
+                    closure: WorkerClosure::TerminalRetained(Some(
+                        novarocks_execution_types::AbortCause::QueryFailed,
+                    )),
                 },
             );
         }
@@ -320,6 +324,14 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         no_finish(&f);
         f.now = MonotonicInstant::from_origin(Duration::from_millis(100));
         f.send(LogicalInput::Timer);
+        assert!(f.core.facts().attempt().cleanup_path.is_none());
+        f.port(AttemptToLogicalBody::ConvergenceProgress{
+           local_exited:false,lifecycle_runtime_filters:None,
+           closure:Some(Arc::new(AttemptConvergenceClosure::RemoteTrackingEnded{
+             exact_node_executions:participants.clone().into(),
+             resolved:BTreeMap::from([(participants[0],novarocks_coordination_types::AttemptNodeExecutionConvergence::ClosureAcknowledged)])
+           }))
+        });
         let attempt = f.core.facts().attempt();
         assert!(attempt.remote_tracking_ended);
         assert!(!attempt.all_node_executions_closed);

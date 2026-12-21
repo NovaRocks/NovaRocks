@@ -362,6 +362,17 @@ impl AttemptFactBank {
         else {
             return None;
         };
+        if let Some(AttemptConvergenceClosure::RemoteTrackingEnded {
+            exact_node_executions,
+            resolved,
+        }) = closure.as_deref()
+        {
+            let unconfirmed: Vec<_> = exact_node_executions
+                .iter()
+                .filter(|p| !resolved.contains_key(*p))
+                .collect();
+            tracing::warn!(activation=?message.activation, ?unconfirmed, "Worker closure deadline expired");
+        }
         let row = self.observation.get().cloned();
         let statement = (*local_exited || closure.is_some())
             .then(|| {

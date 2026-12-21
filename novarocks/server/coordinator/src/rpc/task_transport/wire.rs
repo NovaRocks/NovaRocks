@@ -251,7 +251,6 @@ fn payload(value: ReceiptPayload) -> AckPayload {
         ReceiptPayload::Create(v) => AckPayload::Create(v),
         ReceiptPayload::Update(v) => AckPayload::Update(v),
         ReceiptPayload::NodeExecution(v) => AckPayload::NodeExecution(v),
-        ReceiptPayload::Release { receipt, outcome } => AckPayload::Release { receipt, outcome },
     }
 }
 

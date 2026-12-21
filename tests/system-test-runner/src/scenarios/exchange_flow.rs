@@ -2843,7 +2843,7 @@ impl ExchangeFlow {
             result,
             session.release(context).and_then(|outcome| {
                 ensure!(
-                    outcome == proto::ReleaseNodeExecutionOutcome::Released,
+                    outcome == proto::TaskOperationOutcome::Accepted,
                     "independent Task release {outcome:?}"
                 );
                 Ok(())

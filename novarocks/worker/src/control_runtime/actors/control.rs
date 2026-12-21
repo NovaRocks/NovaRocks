@@ -210,7 +210,7 @@ impl Actor for ControlActor {
         let mut route_publications = Vec::new();
         for effect in result.effects {
             let dependencies: Vec<_> = projection.into_iter().collect();
-            if let ControlEffect::RouteAbort { request, .. } = &effect {
+            if let ControlEffect::RouteClose { request, .. } = &effect {
                 let token = input_id(request.token);
                 let proof = self
                     .request_authors
@@ -231,7 +231,7 @@ impl Actor for ControlActor {
                         kind: EffectKind::Reply,
                         dependencies,
                     },
-                    WorkerAction::ForwardAbort(original),
+                    WorkerAction::ForwardClose(original),
                 )
                 .unwrap_or_else(|(error, _)| panic!("Abort routing decision: {error:?}"));
                 continue;

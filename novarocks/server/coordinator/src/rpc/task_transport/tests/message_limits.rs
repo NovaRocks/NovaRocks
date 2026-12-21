@@ -334,7 +334,10 @@ async fn oversized_apply_without_a_phase_marker_preserves_uncertainty_and_stops_
     assert_eq!(acknowledgements.len(), 1);
     let ack = &acknowledgements[0].acknowledgement;
     assert_eq!(
-        coordinator_action(ack.dispatch_result()),
+        coordinator_action(
+            novarocks_execution_types::OperationKind::UpdateTask,
+            ack.dispatch_result()
+        ),
         CoordinatorAction::FailAttempt
     );
     assert_eq!(ack.operation_id(), operation_id);

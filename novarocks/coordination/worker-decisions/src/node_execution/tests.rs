@@ -426,10 +426,7 @@ fn rollback_terminal_pending_close_keeps_the_original_generation_and_release_ver
         let (_, release) = m.command(NodeExecutionCommand::Release);
         assert!(matches!(
             release.requests[0].body.as_ref(),
-            NodeExecutionReplyBody::Release {
-                release: novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                ..
-            }
+            NodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt)
         ));
         assert!(
             !release
@@ -839,4 +836,77 @@ fn filter_replay_conflict_and_older_receipts_retain_the_last_applied_content() {
         m.command(send(7, 5)).1.requests[0].body.as_ref(),
         NodeExecutionReplyBody::Domain(_)
     ));
+}
+
+#[test]
+fn closure_acknowledges_the_first_decision_at_its_actual_state_through_expiry() {
+    use NodeExecutionState::{Aborting, Gone, Releasing};
+    use OperationOutcome::{Accepted, NodeExecutionTerminalReceipt};
+    for abort_first in [false, true] {
+        let mut model = Model::new();
+        let release = || NodeExecutionCommand::Release;
+        let abort = |cause| NodeExecutionCommand::Abort { cause };
+        let cause = abort_first.then_some(AbortCause::PeerTaskFailed);
+        let state = if abort_first { Aborting } else { Releasing };
+        let mut horizon = None;
+        for (now, command, expected, status) in [
+            (
+                1,
+                if abort_first {
+                    abort(AbortCause::PeerTaskFailed)
+                } else {
+                    release()
+                },
+                Accepted,
+                state,
+            ),
+            (2, release(), NodeExecutionTerminalReceipt, state),
+            (
+                3,
+                abort(AbortCause::QueryFailed),
+                NodeExecutionTerminalReceipt,
+                state,
+            ),
+            (121, release(), OperationOutcome::Gone, Gone),
+            (
+                122,
+                abort(AbortCause::QueryFailed),
+                OperationOutcome::Gone,
+                Gone,
+            ),
+        ] {
+            model.now = now;
+            model.token += 1;
+            let request = RequestReplyTag {
+                token: NonZeroU64::new(model.token).unwrap(),
+                operation: TaskOperationId::try_from_bytes(bytes(30 + model.token as u8)).unwrap(),
+                deadline: at(200),
+            };
+            let step = model
+                .core
+                .handle_request(at(now), request, command, &mut model.port)
+                .unwrap();
+            assert_eq!(step.requests.len(), 1);
+            let reply = &step.requests[0];
+            assert_eq!(reply.request, request);
+            assert_eq!(reply.result, RequestResult::Outcome(expected));
+            let NodeExecutionReplyBody::NodeExecution(ack) = reply.body.as_ref() else {
+                panic!("missing original decision")
+            };
+            assert_eq!(ack.receipt.node_execution(), identity());
+            assert_eq!(ack.receipt.state(), status);
+            assert_eq!(ack.receipt.termination_cause(), cause);
+            assert!(ack.receipt.domains().is_empty());
+            assert_eq!(
+                step.effects
+                    .iter()
+                    .filter(|e| matches!(e, NodeExecutionEffect::CloseExternalAdmission { .. }))
+                    .count(),
+                usize::from(now == 1)
+            );
+            let origin = model.core.retention_origin().expect("original horizon");
+            assert_eq!(*horizon.get_or_insert(origin), origin);
+            assert_eq!(origin.expires_at(), at(121));
+        }
+    }
 }

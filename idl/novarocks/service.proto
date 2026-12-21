@@ -1081,26 +1081,10 @@ message NodeExecutionAck {
   reserved 3;
   reserved "lease";
   repeated NodeExecutionDomainReceipt accepted_domains = 4;  // <= 16
-  // Present once the context is terminal. It reports the shared-resource
-  // lifecycle cause only; it is never a second authority over a task terminal.
+  // Both close methods report the original decision. Only an Abort
+  // has a cause, including after retention or expiry. No close carries
+  // domain receipts or changes a Task's original conclusion.
   optional NodeExecutionAbortCause termination_cause = 5;
-}
-
-enum ReleaseNodeExecutionOutcome {
-  RELEASE_NODE_EXECUTION_OUTCOME_UNSPECIFIED = 0;
-  RELEASE_NODE_EXECUTION_OUTCOME_RELEASED = 1;
-  reserved 2;
-  reserved "RELEASE_PARTICIPATION_OUTCOME_NOT_READY";
-  RELEASE_NODE_EXECUTION_OUTCOME_ALREADY_TERMINAL = 3;
-}
-
-message ReleaseNodeExecutionAck {
-  NodeExecutionRef node_execution = 1;
-  ReleaseNodeExecutionOutcome outcome = 2;
-  NodeExecutionState state = 3;
-  optional NodeExecutionAbortCause termination_cause = 4;
-  reserved 5;
-  reserved "runtime_filter";
 }
 
 // A producer-authored operation failure, not a Task conclusion.
@@ -1121,11 +1105,10 @@ message TaskOperationVerdict {
     CreateTaskAck create_task = 5;
     UpdateTaskAck update_task = 6;
     NodeExecutionAck node_execution = 7;
-    ReleaseNodeExecutionAck release_node_execution = 8;
     TaskStatus cancel_task = 9;
   }
-  reserved 10, 11;
-  reserved "participation_admission_ticket", "quiesce_participation";
+  reserved 8, 10, 11;
+  reserved "release_node_execution", "participation_admission_ticket", "quiesce_participation";
 }
 // Exactly one mandatory result per request. No Task acceptance is inferred from failure.
 message TaskOperationReceipt {

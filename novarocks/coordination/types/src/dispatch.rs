@@ -66,6 +66,8 @@ impl IngressRejection {
 pub enum OperationDispatchResult {
     WorkerReceipt(WorkerReceiptOutcome),
     IngressRejected(IngressRejection),
+    /// The original call ended before submission without a permanent rejection.
+    DefinitelyUnsent,
     /// Deterministic failure before local submission.
     NonWorkerRejected,
     /// Permanent failure without a Worker verdict or proof of non-admission.

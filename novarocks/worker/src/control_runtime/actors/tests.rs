@@ -1720,7 +1720,6 @@ fn process_control_and_node_execution_share_one_scheduler_with_independent_origi
                                 novarocks_execution_types::NodeExecutionState::Active,
                             ),
                         ),
-                        termination_cause: None,
                     },
                 ),
                 decided_at: MonotonicInstant::from_origin(Duration::from_nanos(1)),

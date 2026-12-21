@@ -335,7 +335,7 @@ impl QueryTaskExecution {
         {
             // An applied verdict without a valid domain receipt proves no coverage.
             self.settle_split(operation, SplitDeliverySettlement::Local(error.to_string()));
-        } else if coordinator_action(reply.dispatch_result())
+        } else if coordinator_action(reply.kind, reply.dispatch_result())
             == CoordinatorAction::RetryExactRequest
             && self.task_by_identity_ref(row.task).is_some_and(|task| {
                 !task.update_request_matches(operation)

@@ -430,7 +430,11 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
                 },
                 (
                     FailureContext {
-                        lifecycle: FailureLifecycle::freeze([node_execution].into_iter()),
+                        lifecycle: FailureLifecycle::freeze(
+                            [node_execution].into_iter(),
+                            std::time::Duration::from_secs(30),
+                            Default::default(),
+                        ),
                         publications: Arc::new(FailurePublications::new(
                             registration.clone(),
                             activation,

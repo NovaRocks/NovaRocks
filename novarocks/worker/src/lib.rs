@@ -125,7 +125,7 @@ pub use clock::{ManualClock, ProcessMonotonicClock, WorkerMonotonicClock};
 pub use control_runtime::lifecycle_read::TaskReadError;
 pub use control_runtime::node_api::{
     ProcessMemoryAttempt, ProcessMemoryCandidate, ProcessMemoryOutcome, ProcessMemoryProtection,
-    ProcessMemorySubmission, ProcessMemoryTarget, WorkerAbortDelivery, WorkerCancelOutcome,
+    ProcessMemorySubmission, ProcessMemoryTarget, WorkerCancelOutcome, WorkerCloseDelivery,
     WorkerControlDelivery, WorkerControlReplyBody, WorkerCreateDelivery, WorkerCreateReply,
     WorkerIngressBacking, WorkerIngressPressure, WorkerIngressResponsibility,
     WorkerMonotonicInstant, WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody,
@@ -202,8 +202,7 @@ pub use novarocks_worker_decisions::retention::MonotonicInstant;
 pub use novarocks_execution_types::OperationWaitCaps;
 pub use receipt::{
     CancelTaskOutcome, CreateTaskOutcome, DynamicFilterReadOutcome, FinalTaskInfoOutcome,
-    NodeExecutionOutcome, OperationReceipt, ReleaseAcknowledgement, ReleaseNodeExecutionOutcome,
-    TaskDynamicFilterRead, UpdateTaskOutcome,
+    NodeExecutionOutcome, OperationReceipt, TaskDynamicFilterRead, UpdateTaskOutcome,
 };
 pub use reliable_transport::{
     ReliableTransportAckOutcome, ReliableTransportFailOpenReason, ReliableTransportFailureOutcome,

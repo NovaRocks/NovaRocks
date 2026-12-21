@@ -18,7 +18,7 @@
 //! Strict batch validation and independently attributable Worker effects.
 use novarocks_execution_types::{
     CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionRef, OperationKind, OperationOutcome,
-    OperationResult, ReleaseOutcome, TaskIdentity, TaskOperationId, UpdateTaskReceipt,
+    OperationResult, TaskIdentity, TaskOperationId, UpdateTaskReceipt,
 };
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::FieldPath;
@@ -30,10 +30,6 @@ pub enum ReceiptPayload {
     Create(Box<CreateTaskReceipt>),
     Update(UpdateTaskReceipt),
     NodeExecution(NodeExecutionReceipt),
-    Release {
-        receipt: NodeExecutionReceipt,
-        outcome: ReleaseOutcome,
-    },
 }
 
 /// Whether an owner consumes this kind's acknowledgement body.
@@ -67,12 +63,10 @@ pub(super) const fn is_applied(outcome: OperationOutcome) -> bool {
 /// A repeated Release or Abort can confirm closure without applying
 /// anything new. Both need the original node execution's closing state.
 pub const fn consumes_ack_body_for_outcome(kind: OperationKind, outcome: OperationOutcome) -> bool {
-    if matches!(kind, OperationKind::ReleaseNodeExecution)
-        && matches!(outcome, OperationOutcome::NodeExecutionTerminalReceipt)
-    {
-        return true;
-    }
-    if matches!(kind, OperationKind::AbortNodeExecution) {
+    if matches!(
+        kind,
+        OperationKind::ReleaseNodeExecution | OperationKind::AbortNodeExecution
+    ) {
         return matches!(
             outcome,
             OperationOutcome::Accepted
@@ -140,36 +134,22 @@ pub fn project_ack_payload(
         (
             OperationKind::CreationHeader
             | OperationKind::UpdateNodeExecution
-            | OperationKind::AbortNodeExecution,
+            | OperationKind::AbortNodeExecution
+            | OperationKind::ReleaseNodeExecution,
             proto::task_operation_verdict::Ack::NodeExecution(ack),
             AckAddress::NodeExecution(node_execution),
         ) => codec::decode_node_execution_ack(ack, node_execution, path())
-            .map(|(receipt, cause)| {
-                termination = cause.map(|cause| AckTerminationDiagnostic {
-                    node_execution,
-                    cause,
-                    release: false,
-                });
+            .map(|receipt| {
+                termination = receipt
+                    .termination_cause()
+                    .map(|cause| AckTerminationDiagnostic {
+                        node_execution,
+                        cause,
+                        release: kind == OperationKind::ReleaseNodeExecution,
+                    });
                 ReceiptPayload::NodeExecution(receipt)
             })
             .map_err(|error| error.to_string()),
-        (
-            OperationKind::ReleaseNodeExecution,
-            proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack),
-            AckAddress::NodeExecution(node_execution),
-        ) => {
-            let decoded =
-                codec::decode_release_ack(ack, path()).map_err(|error| error.to_string())?;
-            termination = decoded
-                .termination_cause
-                .map(|cause| AckTerminationDiagnostic {
-                    node_execution,
-                    cause,
-                    release: true,
-                });
-            release_payload(decoded, node_execution)
-        }
-
         (kind, _, _) => Err(format!(
             "an applied {kind} carries an acknowledgement body of another kind"
         )),
@@ -180,23 +160,7 @@ pub fn project_ack_payload(
     })
 }
 
-pub(super) fn release_payload(
-    decoded: codec::DecodedReleaseAck,
-    node_execution: NodeExecutionRef,
-) -> Result<ReceiptPayload, String> {
-    if decoded.node_execution != node_execution {
-        return Err(
-            "a release acknowledgement names a different node execution than the request"
-                .to_owned(),
-        );
-    }
-    Ok(ReceiptPayload::Release {
-        receipt: NodeExecutionReceipt::new(decoded.node_execution, decoded.state),
-        outcome: decoded.outcome,
-    })
-}
-/// A passive diagnostic fact; only the executor logs it.
-#[derive(Clone, Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct AckTerminationDiagnostic {
     pub node_execution: NodeExecutionRef,
     pub cause: novarocks_execution_types::task_execution::status::AbortCause,

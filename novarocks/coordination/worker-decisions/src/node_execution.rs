@@ -579,6 +579,7 @@ pub enum NodeExecutionEffect {
     /// The original NodeExecution's own retention horizon elapsed. This is no
     /// physical host-removal proof; Control continues its actual cleanup.
     Expired {
+        decision: NodeExecutionClose,
         node_execution: NodeExecutionRef,
         close_epoch: NonZeroU64,
     },
@@ -770,6 +771,7 @@ pub enum NodeExecutionEffect {
         convergence: crate::convergence::TaskConvergenceSnapshot,
     },
     RetainNodeExecution {
+        decision: NodeExecutionClose,
         node_execution: NodeExecutionRef,
         close_epoch: NonZeroU64,
         inventory: crate::retention::RetainedNodeExecutionInventory,
@@ -1038,10 +1040,20 @@ impl NodeExecutionCore {
         {
             let mut step = NodeExecutionStep::default();
             self.expire_retention(&mut step);
-            step.requests.push(NodeExecutionRequestSettlement::verdict(
+            let body = if matches!(
+                command,
+                NodeExecutionCommand::Abort { .. } | NodeExecutionCommand::Release
+            ) {
+                let mut view = answers::AnswerView::from_live(self);
+                view.state = NodeExecutionState::Gone;
+                NodeExecutionReplyBody::NodeExecution(view.acknowledgement(OperationOutcome::Gone))
+            } else {
+                NodeExecutionReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::Gone))
+            };
+            step.requests.push(NodeExecutionRequestSettlement::new(
                 request,
                 task,
-                RequestResult::Outcome(OperationOutcome::Gone),
+                Arc::new(body),
             ));
             step.effects.extend(refused_domain);
             return Ok(step);
@@ -1142,7 +1154,7 @@ impl NodeExecutionCore {
         let mut step = NodeExecutionStep::default();
         self.expire_retention(&mut step);
         if self.abandonment_deadline().is_some_and(|at| now >= at) {
-            self.begin_abort(None, NodeExecutionAbortOrigin::LocalAbandonment, &mut step)?;
+            self.begin_abort(NodeExecutionAbortOrigin::LocalAbandonment, &mut step)?;
         }
 
         match input {
@@ -1239,7 +1251,6 @@ impl NodeExecutionCore {
             }
             NodeExecutionInput::OwnerFenced | NodeExecutionInput::HostWorkFailed => {
                 self.begin_abort(
-                    None,
                     NodeExecutionAbortOrigin::RequestOrPolicy {
                         cause: AbortCause::QueryFailed,
                     },
@@ -1505,7 +1516,6 @@ impl NodeExecutionCore {
                         // before returning the original refusal; never keep
                         // using a host whose state may have advanced.
                         self.begin_abort(
-                            None,
                             NodeExecutionAbortOrigin::RequestOrPolicy {
                                 cause: AbortCause::QueryFailed,
                             },
@@ -1705,7 +1715,6 @@ impl NodeExecutionCore {
                         // The operation's domain facts remain independent.
                         if self.state != NodeExecutionState::Releasing {
                             self.begin_abort(
-                                None,
                                 NodeExecutionAbortOrigin::RequestOrPolicy {
                                     cause: AbortCause::QueryFailed,
                                 },
@@ -2167,24 +2176,13 @@ impl NodeExecutionCore {
                     NodeExecutionReplyBody::Verdict(RequestResult::Outcome(outcome)),
                 );
             }
-            NodeExecutionCommand::Abort { cause } => self.begin_abort(
-                Some(request),
-                NodeExecutionAbortOrigin::RequestOrPolicy { cause },
+            NodeExecutionCommand::Abort { cause } => self.request_close(
+                request,
+                NodeExecutionClose::Abort(NodeExecutionAbortOrigin::RequestOrPolicy { cause }),
                 step,
             )?,
             NodeExecutionCommand::Release => {
-                let first = self.closing.is_none();
-                if first {
-                    self.begin_close(NodeExecutionClose::Release, step)?;
-                }
-                step.reply(
-                    request,
-                    self.release_reply(if first {
-                        novarocks_execution_types::ReleaseOutcome::Released
-                    } else {
-                        novarocks_execution_types::ReleaseOutcome::AlreadyTerminal
-                    }),
-                );
+                self.request_close(request, NodeExecutionClose::Release, step)?
             }
         }
         Ok(())
@@ -2246,12 +2244,6 @@ impl NodeExecutionCore {
     }
     fn header_acknowledgement(&self, outcome: OperationOutcome) -> NodeExecutionAcknowledgement {
         answers::AnswerView::from_live(self).header_acknowledgement(outcome)
-    }
-    fn release_reply(
-        &self,
-        release: novarocks_execution_types::ReleaseOutcome,
-    ) -> NodeExecutionReplyBody {
-        answers::AnswerView::from_live(self).release(release)
     }
     fn closed_outcome(&self) -> OperationOutcome {
         answers::AnswerView::from_live(self).closed_outcome()
@@ -2699,26 +2691,31 @@ impl NodeExecutionCore {
         }
         Ok(())
     }
+    fn request_close(
+        &mut self,
+        token: NonZeroU64,
+        decision: NodeExecutionClose,
+        step: &mut NodeExecutionStep,
+    ) -> Result<(), CoreError> {
+        let outcome = if self.closing.is_none() {
+            self.begin_close(decision, step)?;
+            OperationOutcome::Accepted
+        } else {
+            OperationOutcome::NodeExecutionTerminalReceipt
+        };
+        step.reply(
+            token,
+            NodeExecutionReplyBody::NodeExecution(self.node_execution_acknowledgement(outcome)),
+        );
+        Ok(())
+    }
     fn begin_abort(
         &mut self,
-        request: Option<NonZeroU64>,
         origin: NodeExecutionAbortOrigin,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
-        let first = self.closing.is_none();
-        if first {
+        if self.closing.is_none() {
             self.begin_close(NodeExecutionClose::Abort(origin), step)?;
-        }
-        if let Some(token) = request {
-            let outcome = if first {
-                OperationOutcome::Accepted
-            } else {
-                OperationOutcome::NodeExecutionTerminalReceipt
-            };
-            step.reply(
-                token,
-                NodeExecutionReplyBody::NodeExecution(self.node_execution_acknowledgement(outcome)),
-            );
         }
         Ok(())
     }

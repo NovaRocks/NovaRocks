@@ -586,8 +586,8 @@ impl Default for TaskWirePeer {
 fn abort_ack(node: NodeExecutionRef) -> proto::task_operation_verdict::Ack {
     proto::task_operation_verdict::Ack::NodeExecution(
         encode_node_execution_ack(
-            &NodeExecutionReceipt::new(node, NodeExecutionState::Aborting),
-            Some(AbortCause::QueryFailed),
+            &NodeExecutionReceipt::new(node, NodeExecutionState::Aborting)
+                .with_termination_cause(Some(AbortCause::QueryFailed)),
         )
         .unwrap(),
     )
@@ -615,10 +615,10 @@ fn accept_header(
                     OperationOutcome::Accepted
                 }),
                 ack: Some(proto::task_operation_verdict::Ack::NodeExecution(
-                    encode_node_execution_ack(
-                        &NodeExecutionReceipt::new(node_execution, NodeExecutionState::Active),
-                        None,
-                    )
+                    encode_node_execution_ack(&NodeExecutionReceipt::new(
+                        node_execution,
+                        NodeExecutionState::Active,
+                    ))
                     .unwrap(),
                 )),
                 ..Default::default()
@@ -769,7 +769,6 @@ impl TaskWirePeer {
         request: proto::ApplyTaskOperationsRequest,
         control: Option<Vec<codec::DecodedOperation>>,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
-        use novarocks_execution_types::ReleaseOutcome;
         use novarocks_rpc_codec::operation::DecodedOperation as D;
         let decoded = if let Some(control) = control {
             control
@@ -895,19 +894,23 @@ impl TaskWirePeer {
                     if script.defer_release_until_abort && script.abort_cause.is_none() {
                         return Err(Status::unavailable("original Release reply is unavailable"));
                     } else {
-                        release = !script.released;
-                        script.released = true;
-                        let mut receipt = codec::encode_release_ack(
+                        release = !script.released && script.abort_cause.is_none();
+                        if !release {
+                            outcome = OperationOutcome::NodeExecutionTerminalReceipt;
+                        }
+                        script.released |= release;
+                        let mut receipt = encode_node_execution_ack(&NodeExecutionReceipt::new(
                             original.node_execution(),
-                            ReleaseOutcome::Released,
-                            NodeExecutionState::TerminalRetained,
-                        )
+                            if outcome == OperationOutcome::Accepted {
+                                NodeExecutionState::Releasing
+                            } else {
+                                NodeExecutionState::TerminalRetained
+                            },
+                        ))
                         .expect("the original single-root release encodes");
                         receipt.termination_cause =
                             script.abort_cause.map(codec::encode_abort_cause_field);
-                        Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-                            receipt,
-                        ))
+                        Some(proto::task_operation_verdict::Ack::NodeExecution(receipt))
                     }
                 }
                 D::AbortNodeExecution(abort) => {
@@ -918,10 +921,10 @@ impl TaskWirePeer {
                             .push((abort.envelope().operation_id(), error.code()));
                         return Err(error);
                     }
-                    if !script.released {
+                    if !script.released && script.abort_cause.is_none() {
                         script.abort_cause = Some(abort.cause());
                     } else {
-                        outcome = OperationOutcome::Idempotent;
+                        outcome = OperationOutcome::NodeExecutionTerminalReceipt;
                     }
                     Some(proto::task_operation_verdict::Ack::NodeExecution(
                         encode_node_execution_ack(
@@ -944,8 +947,8 @@ impl TaskWirePeer {
                                 } else {
                                     NodeExecutionState::Aborting
                                 },
-                            ),
-                            script.abort_cause,
+                            )
+                            .with_termination_cause(script.abort_cause),
                         )
                         .expect("the original abort cause and closed state encode"),
                     ))
@@ -2375,28 +2378,24 @@ impl Loopback {
     pub(in crate::rpc) fn accept_release(&self, node_execution: NodeExecutionRef) {
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
             OperationOutcome::Accepted,
-            Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-                codec::encode_release_ack(
+            Some(proto::task_operation_verdict::Ack::NodeExecution(
+                encode_node_execution_ack(&NodeExecutionReceipt::new(
                     node_execution,
-                    novarocks_execution_types::ReleaseOutcome::Released,
                     NodeExecutionState::Releasing,
-                )
+                ))
                 .unwrap(),
             )),
         )]));
     }
     pub(in crate::rpc) fn terminal_release(&self, node_execution: NodeExecutionRef) {
-        let ack = codec::encode_release_ack(
+        let ack = encode_node_execution_ack(&NodeExecutionReceipt::new(
             node_execution,
-            novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
             NodeExecutionState::TerminalRetained,
-        )
+        ))
         .unwrap();
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
             OperationOutcome::NodeExecutionTerminalReceipt,
-            Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-                ack,
-            )),
+            Some(proto::task_operation_verdict::Ack::NodeExecution(ack)),
         )]));
     }
     pub(crate) fn accept_abort(&self, node: NodeExecutionRef) {
@@ -4115,14 +4114,14 @@ async fn owner_failed_abort_keeps_its_exact_verdict_without_a_closure_body() {
 
 #[tokio::test]
 async fn repeated_release_requires_the_original_terminal_receipt() {
-    use novarocks_execution_types::{ReleaseNodeExecution, ReleaseOutcome};
+    use novarocks_execution_types::ReleaseNodeExecution;
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let node_execution = node_execution(backend);
     let fixture = wire_fixture(Loopback::start().await, backend);
     let state = NodeExecutionState::TerminalRetained;
     let outcome = OperationOutcome::NodeExecutionTerminalReceipt;
-    let ack = proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-        codec::encode_release_ack(node_execution, ReleaseOutcome::AlreadyTerminal, state).unwrap(),
+    let ack = proto::task_operation_verdict::Ack::NodeExecution(
+        encode_node_execution_ack(&NodeExecutionReceipt::new(node_execution, state)).unwrap(),
     );
     for body in [Some(ack), None] {
         let missing = body.is_none();
@@ -4144,7 +4143,7 @@ async fn repeated_release_requires_the_original_terminal_receipt() {
             assert_eq!(acks[0].worker_outcome(), Some(outcome));
             assert!(matches!(
                 acks[0].payload(),
-                AckPayload::Release { receipt, outcome: ReleaseOutcome::AlreadyTerminal }
+                AckPayload::NodeExecution(receipt)
                     if receipt.node_execution() == node_execution && receipt.state() == state
             ));
         }
@@ -4173,8 +4172,8 @@ async fn every_legal_abort_closing_outcome_keeps_its_node_execution_receipt() {
                 outcome,
                 Some(proto::task_operation_verdict::Ack::NodeExecution(
                     encode_node_execution_ack(
-                        &NodeExecutionReceipt::new(node_execution, state),
-                        Some(AbortCause::QueryFailed),
+                        &NodeExecutionReceipt::new(node_execution, state)
+                            .with_termination_cause(Some(AbortCause::QueryFailed)),
                     )
                     .expect("a closing node execution receipt encodes"),
                 )),

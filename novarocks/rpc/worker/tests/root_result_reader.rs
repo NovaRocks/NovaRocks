@@ -787,8 +787,11 @@ impl Fixture {
                 deadline(&control),
             ))
             .unwrap();
+            let novarocks_worker::WorkerCloseDelivery::Hosted(reply) = reply else {
+                panic!("expected a hosted close")
+            };
             match reply.body() {
-                WorkerNodeExecutionReplyBody::Release { state, .. } => *state,
+                WorkerNodeExecutionReplyBody::NodeExecution(ack) => ack.receipt.state(),
                 other => panic!("unexpected release {other:?}"),
             }
         }));
@@ -1217,8 +1220,11 @@ mod root_observation_tests {
             deadline(&fixture.control),
         ))
         .unwrap();
+        let novarocks_worker::WorkerCloseDelivery::Hosted(replay) = replay else {
+            panic!("expected a hosted close")
+        };
         assert!(
-            matches!(replay.body(),WorkerNodeExecutionReplyBody::Release{node_execution,release:novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,state:NodeExecutionState::Releasing,..}if *node_execution==fixture.node_execution)
+            matches!(replay.body(),WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none() && ack.receipt.node_execution()==fixture.node_execution)
         );
         drop(replay);
         let reply = owned(
@@ -1756,12 +1762,10 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
                     deadline(&control),
                 ))
                 .unwrap();
+let novarocks_worker::WorkerCloseDelivery::Hosted(result)=result else{panic!("expected a hosted close")};
                 assert!(matches!(
                     result.body(),
-                    WorkerNodeExecutionReplyBody::Release {
-                        state: NodeExecutionState::Releasing,
-                        ..
-                    }
+                    WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
                 ));
             }));
             wait_until(|| root.upgrade().unwrap().is_closed());

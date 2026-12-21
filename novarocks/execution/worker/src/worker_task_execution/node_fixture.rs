@@ -754,13 +754,18 @@ impl RpcNodePreparation {
             first.node.deadline(),
         ))
         .unwrap();
+        let novarocks_worker::WorkerCloseDelivery::Hosted(release) = release else {
+            panic!("expected a hosted close")
+        };
         match release.body() {
-            WorkerNodeExecutionReplyBody::Release {
-                release:
-                    novarocks_execution_types::ReleaseOutcome::Released
-                    | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                ..
-            } => {}
+            WorkerNodeExecutionReplyBody::NodeExecution(ack)
+                if matches!(
+                    ack.outcome,
+                    novarocks_execution_types::OperationOutcome::Accepted
+                        | novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt
+                ) && ack.receipt.state()
+                    == novarocks_execution_types::NodeExecutionState::Releasing
+                    && ack.receipt.termination_cause().is_none() => {}
             other => panic!("unexpected original Release: {other:?}"),
         }
     }

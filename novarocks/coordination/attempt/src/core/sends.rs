@@ -19,7 +19,7 @@
 use super::*;
 use crate::dispatch::Flight;
 use crate::operation::{CoordinatorAction, OperationDispatchResult as D, coordinator_action};
-use crate::port_projection::abort_worker_closure;
+use crate::port_projection::worker_closure;
 
 impl Core {
     // Run on the installed attempt before issuing any sends. A request or
@@ -288,7 +288,11 @@ impl Core {
             .convergence
             .end
             .map_or(deadline, |end| end.min(deadline));
-        *self.closure_started.entry(p).or_insert(deadline)
+        *self
+            .closure_started
+            .entry(p)
+            .and_modify(|end| *end = (*end).min(deadline))
+            .or_insert(deadline)
     }
     fn close_part(&mut self, p: Part, abort: bool) -> Result<(), Error> {
         if self.closure_started.contains_key(&p) {
@@ -449,18 +453,48 @@ impl Core {
                     ..
                 }
             ) {
+                if let Some(send) = self.dispatch.active.get(&id) {
+                    self.emit(
+                        EffectClass::Cleanup,
+                        EffectBody::Withdraw {
+                            effect: send.generation,
+                        },
+                    )?;
+                }
                 self.diagnostic_failure.get_or_insert(protocol(err));
             } else {
                 self.fail(protocol(err));
             }
         }
-        if self.failure.is_some() {
-            return Ok(());
-        }
         while let Some(id) = self.dispatch.retry_due(self.now) {
             let Some(op) = self.retries.remove(&id) else {
                 continue;
             };
+            if self.failure.is_some()
+                && !matches!(
+                    op.kind(),
+                    Kind::AbortNodeExecution | Kind::ReleaseNodeExecution
+                )
+            {
+                self.dispatch.finish(id);
+                continue;
+            }
+            if matches!(
+                op.kind(),
+                Kind::AbortNodeExecution | Kind::ReleaseNodeExecution
+            ) && let Some(p) = self
+                .execution
+                .graph()
+                .node_execution_on_backend(op.worker_process_id())
+                && (self.convergence.resolved(p)
+                    || self
+                        .execution
+                        .remote_node_execution(p)
+                        .is_some_and(|row| row.closed()))
+            {
+                self.dispatch.finish(id);
+                continue;
+            }
             let cleanup = match &op {
                 OperationIntent::CreationHeader { node_execution, .. } => {
                     self.create(*node_execution)?;
@@ -521,6 +555,29 @@ impl Core {
         }
         Ok(())
     }
+    pub(super) fn retire_late_closure(&mut self, generation: Action, id: Op) -> Result<(), Error> {
+        if let Some(flight) = self.dispatch.take(generation, id) {
+            self.dispatch.finish(id);
+            self.retries.remove(&id);
+            if let Some(abort_action) = self.aborts.remove(&id) {
+                let OperationIntent::AbortNodeExecution(request) = flight.operation else {
+                    return Err(Error::UnknownOperation);
+                };
+                self.port(Output::AbortSettlement {
+                    abort_action,
+                    generation,
+                    receipt_generation: None,
+                    node_execution: request.node_execution(),
+                    operation_id: id,
+                    settlement: AbortIssueSettlement::FailedClosed,
+                })?;
+            }
+        } else {
+            self.dispatch.late(generation, id);
+            self.late_aborts.remove(&(generation, id));
+        }
+        Ok(())
+    }
     pub(super) fn receive(
         &mut self,
         send: Action,
@@ -551,7 +608,7 @@ impl Core {
             .as_ref()
             .is_some_and(|r| r.dispatch_result() == D::TransportUnknown);
         let mut retry = reply.as_ref().is_none_or(|r| {
-            coordinator_action(r.dispatch_result()) == CoordinatorAction::RetryExactRequest
+            coordinator_action(r.kind, r.dispatch_result()) == CoordinatorAction::RetryExactRequest
         });
         match op {
             OperationIntent::CreationHeader {
@@ -610,14 +667,15 @@ impl Core {
                 if self.execution.remote_node_execution(p).unwrap().closed() {
                     retry = false;
                 }
-                if closure.is_some() {
+                if let Some((_, fact)) = closure {
                     self.execution
                         .remote_node_execution_mut(p)
                         .unwrap()
-                        .confirm_closure();
+                        .confirm_closure(fact)?;
                     self.convergence.ack(p);
                     self.info_candidates.insert(p);
                 }
+                let replayable = retry;
                 if let Some(action) = self.aborts.remove(&id) {
                     if unknown {
                         self.late_aborts.insert((send, id), action);
@@ -626,15 +684,11 @@ impl Core {
                             operation: op.clone(),
                         });
                     }
-                    let settlement = if let Some(verdict) = closure {
+                    let settlement = if let Some((verdict, _)) = closure {
                         AbortIssueSettlement::Worker(verdict)
                     } else if unknown {
                         AbortIssueSettlement::TransportUnknown
-                    } else if reply.is_none()
-                        || reply
-                            .as_ref()
-                            .is_some_and(|r| matches!(r.dispatch_result(), D::IngressRejected(reason) if reason.is_busy()))
-                    {
+                    } else if retry {
                         AbortIssueSettlement::DefinitelyUnsent
                     } else {
                         AbortIssueSettlement::FailedClosed
@@ -649,7 +703,7 @@ impl Core {
                     })?;
                     retry = false;
                 }
-                if !retry
+                if !replayable
                     && closure.is_none()
                     && let Some(r) = &reply
                     && !unknown
@@ -821,12 +875,15 @@ impl Core {
             if reply.kind != op.kind() || reply.operation_id != id {
                 return Err(Error::UnknownOperation);
             }
-            let Some(verdict) = closure(p, reply) else {
+            let Some((verdict, fact)) = closure(p, reply) else {
                 // A definitive owner failure retires the original Abort and
                 // withdraws its replay, without proving remote closure.
-                if reply.worker_outcome() == Some(OperationOutcome::OwnerFailed)
-                    && let Some(action) = self.late_aborts.remove(&(send, id))
+                if coordinator_action(reply.kind, reply.dispatch_result())
+                    == CoordinatorAction::RetryExactRequest
                 {
+                    return Ok(());
+                }
+                if let Some(action) = self.late_aborts.remove(&(send, id)) {
                     self.port(Output::AbortSettlement {
                         abort_action: action,
                         generation: send,
@@ -835,22 +892,28 @@ impl Core {
                         operation_id: id,
                         settlement: AbortIssueSettlement::FailedClosed,
                     })?;
-                    self.retries.remove(&id);
-                    self.dispatch.finish(id);
-                    if let Some(current) = self.dispatch.active.get(&id).map(|s| s.generation) {
-                        self.emit(
-                            EffectClass::Cleanup,
-                            EffectBody::Withdraw { effect: current },
-                        )?;
-                    }
+                }
+                self.retries.remove(&id);
+                self.dispatch.finish(id);
+                if let Some(current) = self.dispatch.active.get(&id).map(|s| s.generation) {
+                    self.emit(
+                        EffectClass::Cleanup,
+                        EffectBody::Withdraw { effect: current },
+                    )?;
+                }
+                if reply.worker_outcome() == Some(OperationOutcome::OwnerFailed) {
                     self.record_abort_failure(p, reply)?;
+                } else {
+                    self.diagnostic_failure.get_or_insert_with(|| {
+                        protocol(crate::error::dispatch_rejection(reply, reply.kind))
+                    });
                 }
                 return Ok(());
             };
             self.execution
                 .remote_node_execution_mut(p)
                 .unwrap()
-                .confirm_closure();
+                .confirm_closure(fact)?;
             self.convergence.ack(p);
             self.info_candidates.insert(p);
             self.retries.remove(&id);
@@ -921,14 +984,18 @@ fn target(op: &OperationIntent) -> Option<Task> {
     }
 }
 
-fn closure(p: Part, r: &OperationReply) -> Option<OperationOutcome> {
+fn closure(
+    p: Part,
+    r: &OperationReply,
+) -> Option<(
+    OperationOutcome,
+    novarocks_coordination_types::logical_port::WorkerClosure,
+)> {
     let verdict = r.worker_outcome()?;
-    let receipt = match r.payload() {
-        AckPayload::NodeExecution(receipt) if r.kind == Kind::AbortNodeExecution => receipt,
-        AckPayload::Release { receipt, .. } if r.kind == Kind::ReleaseNodeExecution => receipt,
-        _ => return None,
+    let AckPayload::NodeExecution(receipt) = r.payload() else {
+        return None;
     };
-    abort_worker_closure(p, verdict, receipt)
+    worker_closure(r.kind, p, verdict, receipt)
         .ok()
-        .map(|_| verdict)
+        .map(|fact| (verdict, fact))
 }

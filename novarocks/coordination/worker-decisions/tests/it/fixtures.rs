@@ -408,7 +408,7 @@ pub(crate) fn assert_node_execution_acknowledgement(
     assert_eq!(ack.outcome, outcome);
     assert_eq!(ack.receipt.node_execution(), node_execution());
     assert_eq!(ack.receipt.state(), state);
-    assert_eq!(ack.termination_cause, cause);
+    assert_eq!(ack.receipt.termination_cause(), cause);
 }
 pub(crate) fn assert_domain_reply(
     replies: &[NodeExecutionRequestSettlement],

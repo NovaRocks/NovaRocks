@@ -20,7 +20,8 @@ use crate::{
     creation::{AdmissionNeed, AdmissionPort, AdmissionRefusal, PayloadId, RequestReplyTag},
     node_execution::{
         CoreError, DomainRefusal, HeaderClaim, HeaderDecision, HeaderReplayRequest,
-        NodeExecutionAcknowledgement, NodeExecutionReplyBody, RequestResult, RequestSettlement,
+        NodeExecutionAcknowledgement, NodeExecutionClose, NodeExecutionReplyBody, RequestResult,
+        RequestSettlement,
     },
     retention::{MonotonicInstant, RetentionOrigin},
 };
@@ -71,6 +72,9 @@ pub enum ControlInput {
         semantics: HeaderFacts,
         generation: NonZeroU64,
     },
+    Release {
+        node_execution: NodeExecutionRef,
+    },
     Abort {
         node_execution: NodeExecutionRef,
         cause: AbortCause,
@@ -104,12 +108,14 @@ pub enum ControlInput {
     /// The original host proved execution custody actually retired. This
     /// releases bootstrap execution Work while preserving its metadata route.
     ExecutionRetired {
+        decision: Option<NodeExecutionClose>,
         node_execution: NodeExecutionRef,
         retirement: NonZeroU64,
     },
     /// The original NodeExecution lifecycle emitted expiry at its own H deadline.
     /// Root neither starts another timer nor infers this fact from phase.
     NodeExecutionExpired {
+        decision: Option<NodeExecutionClose>,
         node_execution: NodeExecutionRef,
         retirement: NonZeroU64,
     },
@@ -127,10 +133,9 @@ pub enum ControlInput {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ControlEffect {
     /// The host forwards this request with the original deadline and settles the reply.
-    RouteAbort {
+    RouteClose {
         node_execution: NodeExecutionRef,
         request: RequestReplyTag,
-        cause: AbortCause,
     },
     Materialize {
         node_execution: NodeExecutionRef,
@@ -248,6 +253,9 @@ enum DirectoryRecord {
 }
 #[derive(Debug)]
 struct Hosted {
+    // Only the original protocol instance can supply proof. Physical
+    // retirement after an owner failure does not imply either decision.
+    decision: Option<NodeExecutionClose>,
     state: NodeExecutionState,
     generation: NonZeroU64,
     reservation: Option<NonZeroU64>,
@@ -427,11 +435,10 @@ impl ControlCore {
     ) -> ControlReplyBody {
         ControlReplyBody::NodeExecution(NodeExecutionAcknowledgement {
             outcome,
-            receipt: Arc::new(NodeExecutionReceipt::new(
-                p,
-                NodeExecutionState::TerminalRetained,
-            )),
-            termination_cause: Some(cause),
+            receipt: Arc::new(
+                NodeExecutionReceipt::new(p, NodeExecutionState::TerminalRetained)
+                    .with_termination_cause(Some(cause)),
+            ),
         })
     }
     pub fn handle_request(
@@ -450,7 +457,8 @@ impl ControlCore {
                 node_execution,
                 ..
             } => (*request, *node_execution),
-            ControlInput::Abort { node_execution, .. }
+            ControlInput::Release { node_execution }
+            | ControlInput::Abort { node_execution, .. }
             | ControlInput::CreateWithoutNodeExecutionAddress { node_execution, .. } => {
                 (request.operation, *node_execution)
             }
@@ -499,8 +507,29 @@ impl ControlCore {
             None
         };
         let verdict = |v| ControlReplyBody::Verdict(RequestResult::Outcome(v));
+        let closing = matches!(
+            input,
+            ControlInput::Release { .. } | ControlInput::Abort { .. }
+        );
         let body = if let Some(outcome) = refusal {
-            Some(verdict(outcome))
+            if closing
+                && outcome == OperationOutcome::Gone
+                && let Some(DirectoryRecord::Hosted(row)) = self.directory.get(&p)
+                && row.expired
+                && let Some(decision) = row.decision
+            {
+                Some(ControlReplyBody::NodeExecution(
+                    NodeExecutionAcknowledgement {
+                        outcome,
+                        receipt: Arc::new(
+                            NodeExecutionReceipt::new(p, NodeExecutionState::Gone)
+                                .with_termination_cause(decision.abort_cause()),
+                        ),
+                    },
+                ))
+            } else {
+                Some(verdict(outcome))
+            }
         } else {
             match input {
                 ControlInput::CreateWithoutNodeExecutionAddress { .. } => {
@@ -515,27 +544,34 @@ impl ControlCore {
                         NodeExecutionReplyBody::Verdict(RequestResult::Outcome(outcome)),
                     )))
                 }
-                ControlInput::Abort { cause, .. } => match self.directory.get(&p) {
-                    None => {
-                        let origin = RetentionOrigin::new(now, self.config.info_max_age);
-                        self.insert(p, DirectoryRecord::EarlyAbort { cause, origin });
-                        self.early_deadlines.insert((origin.expires_at(), p));
-                        Some(Self::early_ack(p, cause, OperationOutcome::Accepted))
+                ControlInput::Release { .. } | ControlInput::Abort { .. } => {
+                    match self.directory.get(&p) {
+                        None if matches!(input, ControlInput::Release { .. }) => {
+                            Some(verdict(OperationOutcome::NodeExecutionNotEstablished))
+                        }
+                        None => {
+                            let ControlInput::Abort { cause, .. } = input else {
+                                unreachable!()
+                            };
+                            let origin = RetentionOrigin::new(now, self.config.info_max_age);
+                            self.insert(p, DirectoryRecord::EarlyAbort { cause, origin });
+                            self.early_deadlines.insert((origin.expires_at(), p));
+                            Some(Self::early_ack(p, cause, OperationOutcome::Accepted))
+                        }
+                        Some(DirectoryRecord::EarlyAbort { cause, .. }) => Some(Self::early_ack(
+                            p,
+                            *cause,
+                            OperationOutcome::NodeExecutionTerminalReceipt,
+                        )),
+                        Some(DirectoryRecord::Hosted(_)) => {
+                            step.effects.push(ControlEffect::RouteClose {
+                                node_execution: p,
+                                request,
+                            });
+                            None
+                        }
                     }
-                    Some(DirectoryRecord::EarlyAbort { cause, .. }) => Some(Self::early_ack(
-                        p,
-                        *cause,
-                        OperationOutcome::NodeExecutionTerminalReceipt,
-                    )),
-                    Some(DirectoryRecord::Hosted(_)) => {
-                        step.effects.push(ControlEffect::RouteAbort {
-                            node_execution: p,
-                            request,
-                            cause,
-                        });
-                        None
-                    }
-                },
+                }
 
                 ControlInput::CreationHeader {
                     payload,
@@ -573,6 +609,7 @@ impl ControlCore {
                             self.insert(
                                 p,
                                 DirectoryRecord::Hosted(Hosted {
+                                    decision: None,
                                     state: NodeExecutionState::Establishing,
                                     generation,
                                     reservation: Some(reservation),
@@ -817,10 +854,12 @@ impl ControlCore {
                 }
             }
             ControlInput::ExecutionRetired {
+                decision,
                 node_execution,
                 retirement,
             }
             | ControlInput::NodeExecutionExpired {
+                decision,
                 node_execution,
                 retirement,
             } => {
@@ -829,6 +868,9 @@ impl ControlCore {
                     return Err(CoreError::WrongIdentity);
                 }
                 row.retirement = Some(retirement);
+                if let Some(decision) = decision {
+                    row.decision.get_or_insert(decision);
+                }
                 row.state = NodeExecutionState::TerminalRetained;
                 if matches!(input, ControlInput::ExecutionRetired { .. }) {
                     if let Some(reservation) = row.reservation.take() {

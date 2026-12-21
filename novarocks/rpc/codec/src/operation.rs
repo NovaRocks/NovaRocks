@@ -47,8 +47,8 @@ use novarocks_execution_types::task_execution::operation::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask, CreateTaskReceipt,
     FetchTaskDynamicFilters, GetFinalTaskInfo, MaxWait, NodeExecutionCreationHeader,
     NodeExecutionDomainReceipt, NodeExecutionReceipt, OperationEnvelope, OperationKind,
-    OperationOutcome, ReleaseNodeExecution, ReleaseOutcome, TaskDomainReceipt, TaskDomainUpdate,
-    UpdateTask, UpdateTaskReceipt,
+    OperationOutcome, ReleaseNodeExecution, TaskDomainReceipt, TaskDomainUpdate, UpdateTask,
+    UpdateTaskReceipt,
 };
 use novarocks_execution_types::task_execution::status::TaskStatus;
 use novarocks_execution_types::task_execution::task_stop::{
@@ -877,27 +877,6 @@ fn encode_node_execution_state_body(value: NodeExecutionState) -> Option<i32> {
     Some(encoded as i32)
 }
 
-fn decode_release_outcome(value: i32, path: FieldPath) -> Result<ReleaseOutcome, ProtocolError> {
-    match novarocks::ReleaseNodeExecutionOutcome::try_from(value) {
-        Ok(novarocks::ReleaseNodeExecutionOutcome::Released) => Ok(ReleaseOutcome::Released),
-        Ok(novarocks::ReleaseNodeExecutionOutcome::AlreadyTerminal) => {
-            Ok(ReleaseOutcome::AlreadyTerminal)
-        }
-        Ok(novarocks::ReleaseNodeExecutionOutcome::Unspecified) | Err(_) => Err(invalid_enum(
-            path,
-            "release outcome must be a known non-default value",
-        )),
-    }
-}
-
-fn encode_release_outcome(value: ReleaseOutcome) -> i32 {
-    let encoded = match value {
-        ReleaseOutcome::Released => novarocks::ReleaseNodeExecutionOutcome::Released,
-        ReleaseOutcome::AlreadyTerminal => novarocks::ReleaseNodeExecutionOutcome::AlreadyTerminal,
-    };
-    encoded as i32
-}
-
 /// The original result branch, without decoding an acknowledgement body.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReceiptHeader {
@@ -1167,61 +1146,6 @@ pub fn encode_credential_receipt(
         credential_domain_id: domain_id.get(),
         accepted_epoch: epoch.get(),
     }
-}
-
-pub fn encode_release_ack(
-    node_execution: NodeExecutionRef,
-    outcome: ReleaseOutcome,
-    state: NodeExecutionState,
-) -> Option<novarocks::ReleaseNodeExecutionAck> {
-    Some(novarocks::ReleaseNodeExecutionAck {
-        node_execution: Some(encode_node_execution_ref(node_execution)),
-        outcome: encode_release_outcome(outcome),
-        state: encode_node_execution_state_body(state)?,
-        termination_cause: None,
-    })
-}
-
-/// Everything one release acknowledgement states.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DecodedReleaseAck {
-    pub node_execution: NodeExecutionRef,
-    pub outcome: ReleaseOutcome,
-    pub state: NodeExecutionState,
-    /// Why the node execution was terminated, when a release answered on one that was
-    /// terminated instead of released.
-    pub termination_cause: Option<novarocks_execution_types::task_execution::status::AbortCause>,
-}
-
-/// Decodes a release acknowledgement, returning the termination cause the
-/// backend reported rather than validating and discarding it.
-///
-/// A release that comes back on a node execution that was terminated instead of
-/// released carries the only statement of why.
-pub fn decode_release_ack(
-    src: &novarocks::ReleaseNodeExecutionAck,
-    path: FieldPath,
-) -> Result<DecodedReleaseAck, ProtocolError> {
-    let node_execution = src.node_execution.as_ref().ok_or_else(|| {
-        missing(
-            path.clone().field("node_execution"),
-            "a release acknowledgement requires a node execution reference",
-        )
-    })?;
-    let node_execution =
-        decode_node_execution_ref(node_execution, path.clone().field("node_execution"))?;
-    let outcome = decode_release_outcome(src.outcome, path.clone().field("outcome"))?;
-    let state = decode_node_execution_state(src.state, path.clone().field("state"))?;
-    let cause = src
-        .termination_cause
-        .map(|cause| decode_abort_cause(cause, path.clone().field("termination_cause")))
-        .transpose()?;
-    Ok(DecodedReleaseAck {
-        node_execution,
-        outcome,
-        state,
-        termination_cause: cause,
-    })
 }
 
 /// Encodes a cancel reason back onto the wire, for a receipt or a status.
@@ -1854,13 +1778,7 @@ pub fn decode_node_execution_ack(
     src: &novarocks::NodeExecutionAck,
     expected: NodeExecutionRef,
     path: FieldPath,
-) -> Result<
-    (
-        NodeExecutionReceipt,
-        Option<novarocks_execution_types::task_execution::status::AbortCause>,
-    ),
-    ProtocolError,
-> {
+) -> Result<NodeExecutionReceipt, ProtocolError> {
     let node_execution = src.node_execution.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("node_execution"),
@@ -1896,7 +1814,7 @@ pub fn decode_node_execution_ack(
         .termination_cause
         .map(|cause| decode_abort_cause(cause, path.field("termination_cause")))
         .transpose()?;
-    Ok((receipt, cause))
+    Ok(receipt.with_termination_cause(cause))
 }
 
 /// Encodes a node execution acknowledgement.
@@ -1905,7 +1823,6 @@ pub fn decode_node_execution_ack(
 /// representation.
 pub fn encode_node_execution_ack(
     value: &novarocks_execution_types::task_execution::operation::NodeExecutionReceipt,
-    termination_cause: Option<novarocks_execution_types::task_execution::status::AbortCause>,
 ) -> Option<novarocks::NodeExecutionAck> {
     Some(novarocks::NodeExecutionAck {
         node_execution: Some(encode_node_execution_ref(value.node_execution())),
@@ -1915,7 +1832,7 @@ pub fn encode_node_execution_ack(
             .iter()
             .map(encode_node_execution_domain_receipt)
             .collect::<Option<Vec<_>>>()?,
-        termination_cause: termination_cause.map(encode_abort_cause),
+        termination_cause: value.termination_cause().map(encode_abort_cause),
     })
 }
 

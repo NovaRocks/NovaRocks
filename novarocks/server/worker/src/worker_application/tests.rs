@@ -77,7 +77,7 @@ fn test_data_runtime() -> WorkerDataRuntime {
 fn the_production_timer_expires_the_original_early_abort() {
     use novarocks_execution_types::{AbortCause, AbortNodeExecution, OperationOutcome};
     use novarocks_execution_types::{QueryExecutionId, QueryId};
-    use novarocks_worker::{WorkerAbortDelivery, WorkerControlReplyBody};
+    use novarocks_worker::{WorkerCloseDelivery, WorkerControlReplyBody};
     use novarocks_worker_execution::worker_task_execution::node_test_support::{
         RpcNodeFixture, await_original, factory_from_host,
     };
@@ -106,14 +106,14 @@ fn the_production_timer_expires_the_original_early_abort() {
         node_execution,
         AbortCause::QueryFailed,
     );
-    let WorkerAbortDelivery::Directory(delivery) =
+    let WorkerCloseDelivery::Directory(delivery) =
         await_original(node.control.abort(request, node.deadline()))
             .expect("original abort delivery")
     else {
         panic!("no host exists")
     };
     assert!(
-        matches!(delivery.body(),WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted && ack.termination_cause==Some(AbortCause::QueryFailed))
+        matches!(delivery.body(),WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted && ack.receipt.termination_cause()==Some(AbortCause::QueryFailed))
     );
     drop(delivery);
     let initial_deadline = std::time::Instant::now() + Duration::from_secs(5);

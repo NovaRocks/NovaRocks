@@ -89,7 +89,7 @@ fn cleanup(context: &mut ScenarioContext, sessions: &[RawBackendSession]) -> Res
     let mut failures = Vec::new();
     for session in sessions {
         match session.release(context) {
-            Ok(proto::ReleaseNodeExecutionOutcome::Released) => {}
+            Ok(proto::TaskOperationOutcome::Accepted) => {}
             other => failures.push(format!("{}: {other:?}", session.query_id.lo)),
         }
     }

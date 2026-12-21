@@ -256,17 +256,10 @@ pub fn scalar_operation_reply_bound(operation: &DecodedOperation) -> SizeResult 
             return update_reply_bound(update.identity(), update.domain());
         }
         DecodedOperation::UpdateNodeExecution(_) => (7, node_execution_ack_bound(1)?),
-        DecodedOperation::AbortNodeExecution(_) => (7, node_execution_ack_bound(0)?),
+        DecodedOperation::AbortNodeExecution(_) | DecodedOperation::ReleaseNodeExecution(_) => {
+            (7, node_execution_ack_bound(0)?)
+        }
         DecodedOperation::CancelTask(_) => return cancel_reply_bound(),
-        DecodedOperation::ReleaseNodeExecution(_) => (
-            8,
-            sum([
-                message(1, maximum_node_execution()?)?,
-                max_small_enum(2),
-                max_small_enum(3),
-                max_small_enum(4),
-            ])?,
-        ),
     };
     operation_reply_bound(tag, body)
 }
