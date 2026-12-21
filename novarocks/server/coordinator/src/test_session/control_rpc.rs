@@ -54,6 +54,7 @@ struct Grant {
     execution: OnceLock<QueryExecutionId>,
     statistics: OnceLock<FinalTaskInfoKey>,
     replay: OnceLock<WorkerProcessId>,
+    dial_held: tokio::sync::Notify,
 }
 mod pool;
 pub(crate) struct ControlRpc(BTreeMap<String, Grant>, OnceLock<Box<dyn pool::Probe>>);
@@ -107,6 +108,7 @@ impl ControlRpc {
                         execution: OnceLock::new(),
                         statistics: OnceLock::new(),
                         replay: OnceLock::new(),
+                        dial_held: tokio::sync::Notify::new(),
                     },
                 )
                 .is_some()
@@ -256,7 +258,10 @@ impl ControlRpc {
 
     // The original attempt issues diagnostics serially. Replay one actual
     // retained key while it requests diagnostics from a different worker.
-    pub(crate) fn replay_for(&self, identity: TaskIdentity) -> Option<FinalTaskInfoKey> {
+    pub(crate) fn replay_for(
+        &self,
+        identity: TaskIdentity,
+    ) -> Option<(FinalTaskInfoKey, impl Future<Output = ()> + '_)> {
         let grant = self.grant(identity.query_execution_id())?;
         let key = *grant.statistics.get()?;
         let peer = key.identity().worker_process_id();
@@ -264,7 +269,7 @@ impl ControlRpc {
             return None;
         }
         grant.replay.set(peer).ok()?;
-        Some(key)
+        Some((key, grant.dial_held.notified()))
     }
 
     pub(crate) async fn before_dial(&self, execution: QueryExecutionId, backend: WorkerProcessId) {
@@ -296,6 +301,7 @@ impl ControlRpc {
             grant.target.token.escape_default(),
             execution_id(execution)
         );
+        grant.dial_held.notify_one();
         while scope.is_active() {
             if std::fs::read_to_string(barrier).is_ok_and(|text| text == grant.target.token) {
                 let _ = std::fs::write(barrier.with_extension("resumed"), &grant.target.token);
