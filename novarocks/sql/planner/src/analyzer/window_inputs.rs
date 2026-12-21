@@ -87,7 +87,20 @@ impl AnalyzerContext<'_> {
                     self.check_grouped_window_inputs(input, keys, span, true)?;
                 }
             }
-            ExprKind::ColumnRef { column, .. } if in_window => {
+            ExprKind::ColumnRef {
+                column_id, column, ..
+            } if in_window => {
+                // ROLLUP and GROUPING SETS produce a mask for each GROUPING
+                // call. Only this SELECT's allocated masks are post-grouping
+                // inputs. validate_grouping_calls checks their arguments.
+                if let Some(state) = self.grouping_scope.borrow().as_ref() {
+                    for call in state.calls.borrow().iter() {
+                        self.check_control()?;
+                        if call.column_id == Some(*column_id) {
+                            return Ok(());
+                        }
+                    }
+                }
                 return Err(not_grouped(column, span));
             }
             ExprKind::BooleanConnective { left, right, .. }

@@ -1210,6 +1210,23 @@ fn bitwise_window_grouping_checks_pruned_ordering_and_both_frame_offsets() {
 }
 
 #[test]
+fn bitwise_window_accepts_only_valid_grouping_masks_before_order_pruning() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Aggregate, Conversion, Value, Numeric];
+    let query = |column: &str| {
+        format!(
+            "SELECT bitwise_or_agg(v ORDER BY grouping({column})) OVER () \
+             FROM source GROUP BY ROLLUP(v)"
+        )
+    };
+    analyze(&query("v"), &source, functions).expect("the grouping mask is a window input");
+    let error = analyze(&query("off"), &source, functions).unwrap_err();
+    assert_eq!(error.kind(), AnalyzeErrorKind::InvalidArgument);
+}
+
+#[test]
 fn bitwise_window_dynamic_offsets_check_typed_dependencies_before_frame_support() {
     let source = SourceCatalog {
         offset_nullable: false,
