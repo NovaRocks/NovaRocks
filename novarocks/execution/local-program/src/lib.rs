@@ -104,10 +104,10 @@ pub use runtime_filter::{
 };
 pub use sink::{
     MAX_STATIC_SINK_BRANCHES, MAX_STATIC_SINK_COLUMNS, MAX_STATIC_SINK_EXPRESSIONS,
-    ProgramOutputRole, ProgramWriteLayoutPreference, SinkCompileError, StaticMulticastBranch,
-    StaticMulticastInput, StaticRetainedOutput, StaticRouterRoute, StaticSinkError,
-    StaticSinkProgram, StaticStreamBranch, StaticStreamContract, StaticStreamRouting,
-    StaticSummaryAuthor, StaticSummaryBranch, validate_summary_layout,
+    ProgramOutputRole, SinkCompileError, StaticMulticastBranch, StaticMulticastInput,
+    StaticRetainedOutput, StaticRouterRoute, StaticSinkError, StaticSinkProgram,
+    StaticStreamBranch, StaticStreamContract, StaticStreamRouting, StaticSummaryAuthor,
+    StaticSummaryBranch, validate_summary_layout,
 };
 pub use typed_channels::*;
 pub use values::{

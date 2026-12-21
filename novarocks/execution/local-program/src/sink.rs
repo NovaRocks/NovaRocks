@@ -392,18 +392,9 @@ impl StaticStreamBranch {
     }
 }
 
-/// Frozen connector layout preference, independent of expression compilation.
-#[derive(Clone, Debug)]
-pub enum ProgramWriteLayoutPreference {
-    None,
-    ClusterBy(Arc<[SlotId]>),
-    PartitionAffinity(Arc<[SlotId]>),
-}
-
 #[derive(Clone, Debug)]
 pub struct StaticRouterRoute {
     pub branch: u32,
-    pub layout: ProgramWriteLayoutPreference,
     pub accepted_effects: Arc<[novarocks_connector_types::ConnectorRowMutationEffect]>,
 }
 
@@ -597,26 +588,6 @@ fn validate_router_core<E: From<StaticSinkError>>(
         observe()?;
         if !valid {
             return Err(StaticSinkError::InvalidRouter.into());
-        }
-        if let ProgramWriteLayoutPreference::ClusterBy(keys)
-        | ProgramWriteLayoutPreference::PartitionAffinity(keys) = &route.layout
-        {
-            if keys.is_empty() {
-                return Err(StaticSinkError::InvalidRouter.into());
-            }
-            let mut seen = BTreeSet::new();
-            for key in keys.iter() {
-                let mut present = false;
-                for column in branch.output_columns() {
-                    present |= column == key;
-                    observe()?;
-                }
-                let valid = present && seen.insert(*key);
-                observe()?;
-                if !valid {
-                    return Err(StaticSinkError::InvalidRouter.into());
-                }
-            }
         }
         let mut effects = BTreeSet::new();
         for effect in route.accepted_effects.iter() {

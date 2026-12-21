@@ -87,6 +87,7 @@ fn exchange() -> ProgramNodeKind {
 #[derive(Clone, Copy)]
 enum RouteProjection {
     Data,
+    WrongCarrier,
     ExplicitEffect,
     ImplicitWholeRoot,
 }
@@ -100,6 +101,10 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
     ]);
     let (columns, route_layout) = match projection {
         RouteProjection::Data => (vec![SlotId::new(2)], input_layout.clone()),
+        RouteProjection::WrongCarrier => (
+            vec![SlotId::new(2)],
+            layout(&[("value", DataType::Int32, 2)]),
+        ),
         RouteProjection::ExplicitEffect => (
             vec![SlotId::new(1)],
             layout(&[("effect", DataType::Int8, 1)]),
@@ -131,7 +136,6 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
         &[],
         SlotId::new(1),
         vec![StaticRouterRoute {
-            layout: novarocks_local_program::ProgramWriteLayoutPreference::None,
             branch: 0,
             accepted_effects: Arc::from([ConnectorRowMutationEffect::Insert]),
         }],
@@ -289,6 +293,10 @@ fn program_summary_table_rejects_duplicate_kinds_and_all_current_node_authors() 
 fn router_connector_projection_rejects_explicit_and_implicit_control_columns() {
     router_graph(RouteProjection::Data)
         .expect("an actual expansion routes data beside an independent summary");
+    assert!(matches!(
+        router_graph(RouteProjection::WrongCarrier),
+        Err(LocalProgramError::InvalidSink)
+    ));
     for projection in [
         RouteProjection::ExplicitEffect,
         RouteProjection::ImplicitWholeRoot,

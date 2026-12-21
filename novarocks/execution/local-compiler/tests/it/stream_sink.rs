@@ -30,8 +30,12 @@ use novarocks_connector_types::{
     ConnectorWriteInputShape, ConnectorWriteRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_expression::testkit::HarnessControl;
-use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
-use novarocks_local_program::{ExchangeInputOrder, LocalProgram, ProgramOutputRole};
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
+};
+use novarocks_local_program::{
+    BindingRequirement, ExchangeInputOrder, LocalProgram, ProgramOutputRole,
+};
 use novarocks_physical_plan::{
     ChangeStreamWriterCut, ChangeStreamWriterCutField, ConnectorWriteRouteId, CutImport, CutValue,
     DeliveryRequirement, Distribution, EdgeId, EdgeKind, EdgePartitioning,
@@ -246,6 +250,90 @@ fn relational_stream_has_symmetric_unordered_contracts() {
         ProgramOutputRole::Relational,
         ExchangeInputOrder::Unordered,
     );
+}
+
+fn ordinary_projection(width: usize, positions: &[usize]) -> Arc<FragmentPackage> {
+    let mut producer = FragmentBuilder::new(PRODUCER);
+    let ty = ValueType::new(DataType::Int64, false);
+    let (root, values) = empty_values(&mut producer, &vec![ty.clone(); width]);
+    let projection: Box<[_]> = positions
+        .iter()
+        .map(|&position| CutValue {
+            value: values[position],
+            ty: ty.clone(),
+        })
+        .collect();
+    let destination_imports = projection
+        .iter()
+        .enumerate()
+        .map(|(index, source)| CutImport {
+            source: source.clone(),
+            destination: ValueId::new(10 + index as u32),
+        })
+        .collect();
+    let cut = OutboundFragmentCut {
+        edge: STREAM,
+        kind: EdgeKind::Stream,
+        destination_fragment: CONSUMER,
+        destination_node: NodeId::new(1),
+        projection,
+        destination_imports,
+        partitioning: singleton(),
+        source_port: FragmentOutputPort::Root,
+        payload: ExchangePayloadContract::Relational,
+        delivery: DeliveryRequirement::DemandDriven,
+    };
+    package(
+        finish(producer, root, FragmentSink::Stream { edge: STREAM }),
+        FragmentCuts {
+            outbound: Box::from([cut]),
+            ..FragmentCuts::default()
+        },
+        None,
+        BTreeMap::new(),
+    )
+}
+
+#[test]
+fn ordinary_stream_sends_each_distinct_column_in_declared_order() {
+    const WIDTH: usize = 601;
+    let functions = numeric_catalogue();
+    let mut positions: Vec<_> = (0..WIDTH).collect();
+    for reverse in [false, true] {
+        if reverse {
+            positions.reverse();
+        }
+        let package = ordinary_projection(WIDTH, &positions);
+        let program =
+            super::fragment_fixture::compile(&functions, package, &HarnessControl).unwrap();
+        let graph = program.graph();
+        let slots = graph.nodes()[graph.root().index()].output_layout().slots();
+        let branch = graph.stream_branches().next().unwrap();
+        let expected = (0..WIDTH)
+            .map(|i| slots[if reverse { WIDTH - 1 - i } else { i }])
+            .collect::<Vec<_>>();
+        assert_eq!(branch.output_columns(), expected);
+        assert!(graph.requirements().entries().iter().any(|entry| matches!(entry,
+            BindingRequirement::ExchangeOutput { branch: 0, layout, .. } if layout.slots() == expected
+        )));
+    }
+}
+
+#[test]
+fn ordinary_stream_rejects_repeated_slots_and_dropping_the_whole_nonempty_root() {
+    let functions = numeric_catalogue();
+    for (positions, expected) in [
+        (
+            &[1usize, 2, 1][..],
+            "ordinary stream duplicate projection without aliases",
+        ),
+        (&[][..], "empty stream projection of a non-empty root"),
+    ] {
+        assert!(matches!(
+            super::fragment_fixture::compile(&functions, ordinary_projection(3, positions), &HarnessControl),
+            Err(FragmentCompileError::Unsupported {node: None, feature}) if feature == expected
+        ));
+    }
 }
 
 fn position_shard(

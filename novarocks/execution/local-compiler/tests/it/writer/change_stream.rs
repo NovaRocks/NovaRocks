@@ -19,7 +19,7 @@
 use super::*;
 use novarocks_local_program::{
     DataStreamPartitionType, ExchangeDeliveryRequirement, ExchangeInputOrder, ProgramOutputRole,
-    ProgramWriteLayoutPreference, StaticStreamRouting,
+    StaticStreamRouting,
 };
 use novarocks_scalar_types::{PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId};
 
@@ -530,7 +530,8 @@ fn packages_with_content(
                     Colocation::Singleton => WriteColocation::Singleton,
                     Colocation::ByKey => WriteColocation::ByKey(Box::from([data])),
                 },
-                layout: WriteLayoutPreference::ClusterBy(Box::from([data])),
+                // Two provider fields both select the same source column.
+                layout: WriteLayoutPreference::ClusterBy(Box::from([data, data])),
             },
             edge: ROUTES[index],
         })
@@ -957,10 +958,24 @@ fn router_has_independent_summary_and_occurrence_preserving_connector_branches()
                 branch.contract().delivery,
                 ExchangeDeliveryRequirement::MustDrain
             );
-            let ProgramWriteLayoutPreference::ClusterBy(keys) = &route.layout else {
-                panic!("layout remains an explicit hint")
+            let expected_effects = if index == 0 {
+                [
+                    ConnectorRowMutationEffect::Insert,
+                    ConnectorRowMutationEffect::Replace,
+                ]
+            } else {
+                [
+                    ConnectorRowMutationEffect::Replace,
+                    ConnectorRowMutationEffect::Delete,
+                ]
             };
-            assert_eq!(keys.as_ref(), &columns[..1]);
+            assert_eq!(route.accepted_effects.as_ref(), expected_effects);
+            assert_eq!(route.branch as usize, index);
+            assert_eq!(*effect_slot, projection_slots[0]);
+            assert_eq!(
+                columns,
+                &projection_slots[input_slots.len() + index * 2..][..2]
+            );
             let mut read_slots = Vec::new();
             for slot in columns {
                 let ordinal = root
@@ -1174,6 +1189,275 @@ fn content_apply_lowers_independent_data_and_both_summary_ports() {
             graph.nodes()[input.index()].output_layout().slots()
         );
     }
+}
+
+#[test]
+fn connector_route_checks_field_identity_and_recipe_order_even_for_shared_values() {
+    use novarocks_connector_api::connector::{
+        ConnectorMutationRouteInput,
+        write_stack::{
+            ConnectorWriteColocation, ConnectorWriteLayoutPreference, ConnectorWriteRouteFacts,
+            ConnectorWriteRouteRequirements,
+        },
+    };
+
+    let [a, b, missing] = [1, 2, 3].map(|n| ConnectorWriteFieldToken::from_bytes([n; 32]));
+    let route = |layout| {
+        ConnectorWriteRouteFacts::try_new(
+            ConnectorWriteRouteId::from_bytes([4; 32]),
+            vec![ConnectorRowMutationEffect::Insert],
+            vec![
+                ConnectorMutationRouteInput::new(a, 0),
+                ConnectorMutationRouteInput::new(b, 0),
+            ],
+            ConnectorWriteRouteRequirements {
+                colocation: ConnectorWriteColocation::None,
+                layout,
+            },
+        )
+    };
+    for fields in [vec![], vec![a, a], vec![a, missing]] {
+        assert!(route(ConnectorWriteLayoutPreference::ClusterBy(fields)).is_err());
+    }
+    let binding = binding();
+    let recipe = ConnectorWriteLayoutRecipeDraft::try_new(
+        binding.clone(),
+        ConnectorEncodedPayload::new(
+            ConnectorEnvelopeHeader::new(
+                binding.connector_name().clone(),
+                binding.catalog_handle().clone(),
+                ConnectorCodecCategory::WriteLayout,
+            ),
+            vec![7].into(),
+        ),
+        vec![a, b],
+    )
+    .unwrap();
+    let affinity = |inputs| ConnectorWriteLayoutPreference::PartitionAffinity {
+        inputs,
+        recipe: recipe.clone(),
+    };
+    let accepted = route(affinity(vec![a, b])).unwrap();
+    assert_eq!(
+        accepted
+            .input_ordinals()
+            .iter()
+            .map(|i| (i.token(), i.input_ordinal()))
+            .collect::<Vec<_>>(),
+        [(a, 0), (b, 0)]
+    );
+    assert!(route(affinity(vec![b, a])).is_err());
+}
+
+#[test]
+fn physical_router_requires_unique_tokens_real_mappings_and_data_values() {
+    use novarocks_physical_plan::testkit::{
+        constant_fixture::ConstantFixture,
+        router_writer::{add_router_summary, change_event_root},
+    };
+    enum Fault {
+        DuplicateToken,
+        EffectAsData,
+        MissingInput,
+    }
+    let build = |fault| {
+        let (mut builder, root, effect, data) = change_event_root(&mut ConstantFixture::new());
+        add_router_summary(&mut builder, SUMMARY);
+        let a = ConnectorWriteFieldToken::from_bytes([1; 32]);
+        let b = ConnectorWriteFieldToken::from_bytes([2; 32]);
+        let mut route = ChangeStreamRoute {
+            route_id: ConnectorWriteRouteId::from_bytes([3; 32]),
+            write_target_ordinal: WriteTargetOrdinal::try_new(0).unwrap(),
+            accepted_effects: Box::from([ConnectorRowMutationEffect::Insert]),
+            input_mapping: Box::from([(a, data), (b, data)]),
+            requirements: WriteRouteRequirements {
+                colocation: WriteColocation::None,
+                layout: WriteLayoutPreference::ClusterBy(Box::from([data, data])),
+            },
+            edge: ROUTES[0],
+        };
+        match fault {
+            Some(Fault::DuplicateToken) => route.input_mapping[1].0 = a,
+            Some(Fault::EffectAsData) => route.input_mapping[1].1 = effect,
+            Some(Fault::MissingInput) => {
+                route.requirements.layout =
+                    WriteLayoutPreference::ClusterBy(Box::from([data, ValueId::new(99)]))
+            }
+            None => (),
+        }
+        builder.finish_fixture_definition(
+            root,
+            FragmentSink::Router {
+                effect,
+                routes: Box::from([route]),
+            },
+            dop_domain(),
+            StagePlacementPolicy::Singleton,
+        )
+    };
+    build(None).unwrap();
+    for (fault, diagnostic) in [
+        (
+            Fault::DuplicateToken,
+            "router route requires unique input tokens and root-output values",
+        ),
+        (
+            Fault::EffectAsData,
+            "router data input cannot contain its generated effect value",
+        ),
+        (
+            Fault::MissingInput,
+            "router requirements must name nonempty exact route inputs",
+        ),
+    ] {
+        let errors = build(Some(fault)).unwrap_err();
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|error| error.message() == diagnostic),
+            "{errors}"
+        );
+    }
+}
+
+#[test]
+fn router_partition_affinity_sends_actual_layout_key_after_connector_occurrences() {
+    use novarocks_connector_api::{
+        ConnectorWriteLayoutRecipeCompiler, PureConnectorManifestEntry,
+        PureConnectorProgramCatalog, PureConnectorProgramDefinition,
+    };
+    use novarocks_physical_plan::testkit::{
+        constant_fixture::ConstantFixture,
+        router_writer::{RouterWriterShape, finish_router_writer_plan},
+    };
+
+    struct LayoutPort;
+    impl ConnectorWriteLayoutRecipeCompiler for LayoutPort {
+        type Error = ConnectorError;
+        fn compile_private(
+            &self,
+            draft: &ConnectorWriteLayoutRecipeDraft,
+            _: &dyn PureCompileControl,
+        ) -> Result<ConnectorWriteLayoutRecipeDraft, PureConnectorCompileError<ConnectorError>>
+        {
+            Ok(draft.clone())
+        }
+    }
+
+    let mut constants = ConstantFixture::new();
+    let plan =
+        finish_router_writer_plan(RouterWriterShape::PartitionAffinity, &mut constants).unwrap();
+    let (&(id, node), recipe) = plan.write_layouts().first_key_value().unwrap();
+    let fragment = plan.fragments()[&id].clone();
+    let input = FragmentPackageInput {
+        version: plan.version(),
+        constants: constants.for_fragment(&fragment),
+        pruning: FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
+        cuts: fragment_cuts(&plan, id).unwrap(),
+        fragment,
+        result: None,
+        parameters: Default::default(),
+        scans: BTreeMap::new(),
+        writes: BTreeMap::new(),
+        layouts: BTreeMap::from([(node, recipe.clone())]),
+        annotations: Box::default(),
+    };
+    let package = |input| {
+        FragmentPackage::try_new(
+            input,
+            novarocks_local_compiler::testkit::ADMISSION,
+            &FixtureControl,
+        )
+    };
+    let valid = package(input.clone()).unwrap();
+    let mut wrong_recipe = input.clone();
+    wrong_recipe.layouts.insert(
+        node,
+        ConnectorWriteLayoutRecipeDraft::try_new(
+            recipe.binding().clone(),
+            recipe.payload().clone(),
+            vec![ConnectorWriteFieldToken::from_bytes([99; 32])],
+        )
+        .unwrap(),
+    );
+    assert!(package(wrong_recipe).is_err());
+    let mut missing = input;
+    let route = missing
+        .cuts
+        .outbound
+        .iter_mut()
+        .find(|cut| !cut.partitioning.routing_only.is_empty())
+        .unwrap();
+    route.partitioning.routing_only[0].0 = ValueId::new(u32::MAX);
+    assert!(package(missing).is_err());
+
+    let connector = recipe.binding().connector_name().clone();
+    let catalog = PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(connector.clone(), false, false).with_write_layout()],
+        vec![
+            PureConnectorProgramDefinition::new(connector, None, None)
+                .with_write_layout(Arc::new(LayoutPort)),
+        ],
+        &FixtureControl,
+    )
+    .unwrap();
+    let validated =
+        validate_fragment_connectors(Arc::new(valid), &catalog, &FixtureControl).unwrap();
+    let program =
+        compile_fragment(validated, &functions(), options(1, None), &FixtureControl).unwrap();
+    let graph = program.graph();
+    let root = &graph.nodes()[graph.root().index()];
+    let ProgramNodeKind::Project { input, exprs, .. } = root.kind() else {
+        panic!("expected connector occurrence projection")
+    };
+    let producer = &graph.nodes()[input.index()];
+    let ProgramNodeKind::WriteLayoutKey {
+        key_inputs,
+        output_key,
+        recipe: installed,
+        effects: Some(effects),
+        branch,
+        ..
+    } = producer.kind()
+    else {
+        panic!("expected routed key")
+    };
+    let source = producer.output_layout();
+    assert_eq!(installed.draft(), recipe);
+    assert_eq!(*branch, 0);
+    assert_eq!(key_inputs.as_ref(), &source.slots()[1..2]);
+    assert_eq!(*output_key, source.slots()[2]);
+    assert_eq!(effects.slot, source.slots()[0]);
+    assert_eq!(
+        effects.accepted.as_ref(),
+        [ConnectorRowMutationEffect::Insert]
+    );
+    let slots = root.output_layout().slots();
+    assert_eq!(slots.len(), 4);
+    assert_eq!(
+        root_input_slot(&program, exprs[3], source),
+        source.slots()[1]
+    );
+    assert_eq!(root_input_slot(&program, exprs[2], source), *output_key);
+    let Some(StaticSinkProgram::ChangeStreamRouter {
+        branches,
+        effect_slot,
+        ..
+    }) = graph.sink()
+    else {
+        panic!("expected router")
+    };
+    assert_eq!(*effect_slot, slots[0]);
+    assert_eq!(branches[0].output_columns(), [slots[3], slots[2]]);
+    assert_eq!(
+        root_input_slot(
+            &program,
+            branches[0].partition_exprs()[0],
+            root.output_layout()
+        ),
+        slots[2]
+    );
 }
 
 #[test]
