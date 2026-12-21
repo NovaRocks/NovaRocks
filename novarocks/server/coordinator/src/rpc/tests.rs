@@ -1223,7 +1223,6 @@ async fn run_actor_send_on(
                 actor_runtime.clone(),
                 inbox.registration().clone(),
                 (inbox.source(), inbox.source()),
-                roles.scope.clone(),
                 payloads,
                 [None, None, None, None, release_source, None, None],
                 None,

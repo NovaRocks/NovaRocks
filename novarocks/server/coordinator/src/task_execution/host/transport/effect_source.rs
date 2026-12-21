@@ -189,7 +189,6 @@ impl AttemptTransportSource {
         runtime: ActorRuntime<CoordinatorActor>,
         registration: ActorRegistration,
         (backend_source, transport_source): (ActorId, ActorId),
-        scope: ScopeHandle,
         payloads: SendPayloads,
         calls: [Option<AttemptCallSource>; CALL_SOURCES],
         subscriptions: Option<AttemptSubscriptions>,
@@ -197,6 +196,7 @@ impl AttemptTransportSource {
         failure: (FailureContext, AttemptFailureBinding),
         other: Box<dyn EffectSource>,
     ) -> Self {
+        let scope = send.report_author.work().scope().clone();
         assert!(registration.matches_scope(&scope));
         assert!(
             calls
@@ -204,7 +204,6 @@ impl AttemptTransportSource {
                 .flatten()
                 .all(|source| source.matches_scope(&scope))
         );
-        assert!(scope.same_scope(send.report_author.work().scope()));
         let capacity = send.idle.iter().map(VecDeque::len).sum();
         Self {
             executor,

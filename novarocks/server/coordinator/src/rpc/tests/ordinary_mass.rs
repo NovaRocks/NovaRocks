@@ -419,7 +419,6 @@ async fn rpc_apply_results_and_both_original_joins_retire_while_ordinary_stays_f
                 runtime.clone(),
                 registration.clone(),
                 (inbox.source(), inbox.source()),
-                roles.scope.clone(),
                 payloads,
                 std::array::from_fn(|_| None),
                 None,
