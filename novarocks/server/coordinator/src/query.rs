@@ -1508,7 +1508,7 @@ impl CoordinatorQuerySession {
         let context = resolve_database_context(
             &self.service.session_catalog_resolver,
             &self.access,
-            &cancellation,
+            cancellation,
             current_catalog.as_deref(),
             namespace,
             connector_context,
@@ -2671,7 +2671,7 @@ mod tests {
                     request,
                 )
                 .map(|result| match result {
-                    crate::view::command::ViewExecution::Complete(output) => output,
+                    crate::view::command::ViewExecution::Complete(output) => *output,
                     _ => panic!("DROP VIEW cannot create a declaration"),
                 })
             },

@@ -23,7 +23,7 @@ use novarocks_query::protocol_delivery::QuerySessionOutput as StatementResult;
 use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewStatementResult};
 
 pub(crate) enum ViewExecution {
-    Complete(StatementResult),
+    Complete(Box<StatementResult>),
     Create(Box<novarocks_query::view::PreparedViewCreation>),
 }
 
@@ -66,11 +66,15 @@ impl ViewCommandExecutor {
                 ViewStatementResult::PreparedCreate(prepared) => {
                     Ok(ViewExecution::Create(prepared))
                 }
-                ViewStatementResult::Ok => Ok(ViewExecution::Complete(StatementResult::Ok)),
+                ViewStatementResult::Ok => {
+                    Ok(ViewExecution::Complete(Box::new(StatementResult::Ok)))
+                }
                 ViewStatementResult::Definition { name, ddl } => producer
                     .expect("SHOW CREATE VIEW owns the original Local producer")
                     .text_row(&[("View", &name), ("Create View", &ddl)])
-                    .map(|result| ViewExecution::Complete(StatementResult::Local(result, None)))
+                    .map(|result| {
+                        ViewExecution::Complete(Box::new(StatementResult::Local(result, None)))
+                    })
                     .map_err(crate::query::procedure_command_error),
             })
     }

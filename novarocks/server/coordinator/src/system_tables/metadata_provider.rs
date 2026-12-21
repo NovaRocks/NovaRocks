@@ -36,6 +36,13 @@ enum DiscoveryTable {
     ViewDefinitions,
 }
 
+#[derive(Clone, Copy)]
+struct DiscoveryOutput {
+    table: DiscoveryTable,
+    projection: DiscoveryProjection,
+    jdbc: bool,
+}
+
 impl CoordinatorSystemTableProvider {
     async fn visible_catalogs(
         &self,
@@ -368,6 +375,11 @@ impl CoordinatorSystemTableProvider {
             }),
             view_definition: table == DiscoveryTable::ViewDefinitions && request.requires(3),
         };
+        let output = DiscoveryOutput {
+            table,
+            projection,
+            jdbc,
+        };
         let mut pending = ColumnBatch::default();
         let mut exact_names = None;
         if let Some(SystemTableKeyValues::Values(names)) = request.key_constraint.values_for(2) {
@@ -408,9 +420,7 @@ impl CoordinatorSystemTableProvider {
                         schema,
                         name,
                         kind,
-                        projection,
-                        table,
-                        jdbc,
+                        output,
                         &mut pending,
                     )
                     .await?;
@@ -506,9 +516,7 @@ impl CoordinatorSystemTableProvider {
                         schema,
                         name,
                         Some(kind),
-                        projection,
-                        table,
-                        jdbc,
+                        output,
                         &mut pending,
                     )
                     .await?;
@@ -654,11 +662,14 @@ impl CoordinatorSystemTableProvider {
         schema: &str,
         name: &str,
         kind: Option<DiscoveryRelationKind>,
-        projection: DiscoveryProjection,
-        table: DiscoveryTable,
-        jdbc: bool,
+        output: DiscoveryOutput,
         pending: &mut ColumnBatch,
     ) -> Result<(), SystemTableError> {
+        let DiscoveryOutput {
+            table,
+            projection,
+            jdbc,
+        } = output;
         let observed = match self
             .source
             .discover_relation(catalog, schema, name, kind, projection)

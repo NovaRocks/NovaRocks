@@ -37,12 +37,12 @@ pub(crate) const MV_DATA_UNAVAILABLE: &str =
 pub(crate) fn check_mv_data_operation(
     host: &novarocks_catalog::ConnectorControlHost,
 ) -> Result<(), novarocks_query::api::CommandError> {
-    use novarocks_query::api::{CommandError, CommandErrorKind};
     if host.restrict_materialized_views() {
-        return Err(CommandError::new(
-            CommandErrorKind::Unsupported,
-            MV_DATA_UNAVAILABLE,
-        ));
+        return Err(novarocks_sql::compiler::SqlCompileError::access(
+            novarocks_access_control::AccessError::NotSupported(MV_DATA_UNAVAILABLE.into()),
+            novarocks_sql_parser::SYNTHETIC,
+        )
+        .into());
     }
     Ok(())
 }

@@ -587,6 +587,11 @@ async fn restricted_refresh_checks_the_caller_before_refusing_computation() {
                             "{sql}: {error:?}"
                         );
                     } else {
+                        assert_eq!(
+                            error.user_error().unwrap().code().as_str(),
+                            "sql.analyze.unsupported_query_shape",
+                            "{sql}: {error:?}"
+                        );
                         assert!(
                             error
                                 .to_string()

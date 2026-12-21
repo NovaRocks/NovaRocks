@@ -1407,7 +1407,7 @@ impl CoordinatorQuerySession {
                 .await
                 .map_err(|error| product_command_error(error.into_command_error()))?;
                 let prepared = match result {
-                    crate::view::command::ViewExecution::Complete(output) => return Ok(output),
+                    crate::view::command::ViewExecution::Complete(output) => return Ok(*output),
                     crate::view::command::ViewExecution::Create(prepared) => prepared,
                 };
                 // INVOKER views use ordinary SELECT on the bound definition, from
