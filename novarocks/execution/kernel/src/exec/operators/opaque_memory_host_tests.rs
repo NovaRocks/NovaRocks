@@ -107,24 +107,30 @@ fn typed_and_opaque_host_refusals_roll_back_failed_layouts_but_keep_peak() {
     assert_eq!(root.current(), 0);
 }
 #[test]
-fn opaque_host_actual_underestimate_does_not_publish_retained_growth() {
+fn opaque_host_registers_retained_growth_beyond_the_operation() {
     let (tracker, host) = host();
+    let mut charge = OpaqueRetainedCharge::try_new(host).unwrap();
+    let mut lease = charge.reserve_operation(16).unwrap();
+    charge.reconcile_under_reservation(17, &mut lease).unwrap();
+    assert_eq!(charge.bytes(), 17);
+    assert_eq!(lease.remaining_bytes(), 0);
+    assert_eq!(tracker.current(), 17);
+    drop(lease);
+    assert_eq!(tracker.current(), 17);
+    drop(charge);
+    assert_eq!(tracker.current(), 0);
+}
+#[test]
+fn opaque_host_shortfall_refusal_keeps_the_original_reservation() {
+    let (tracker, host) = host();
+    tracker.reject_above(16);
     let mut charge = OpaqueRetainedCharge::try_new(host).unwrap();
     let mut lease = charge.reserve_operation(16).unwrap();
     let error = charge
         .reconcile_under_reservation(17, &mut lease)
         .unwrap_err();
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-    assert_eq!(error.failure_fact().reason().code(), 167);
-    let KernelFailure::Source(cause) = error else {
-        panic!("expected exact preflight violation")
-    };
-    let source = std::error::Error::source(&cause)
-        .unwrap()
-        .downcast_ref::<novarocks_functions::opaque_memory::OpaqueRetainedUnderestimate>()
-        .unwrap();
-    assert_eq!((source.reserved, source.growth), (16, 17));
+    assert_tracker_refusal(&error, 16, Some(1));
+    assert_eq!(tracker.current(), 16);
     assert_eq!(charge.bytes(), 0);
     assert_eq!(lease.remaining_bytes(), 16);
     drop(lease);

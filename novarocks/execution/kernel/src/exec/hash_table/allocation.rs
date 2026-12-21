@@ -246,9 +246,14 @@ impl AggregateRetainedCharge {
             &mut self.bytes,
             &mut reservation.bytes,
             new_bytes,
+            |bytes| {
+                novarocks_functions::opaque_memory::OpaqueAllocationHost::reserve_opaque(
+                    self.allocator.0.as_ref(),
+                    bytes,
+                )
+            },
             |bytes| self.allocator.release_charge(bytes),
         )
-        .map_err(novarocks_functions::KernelFailure::from_domain)
     }
 }
 

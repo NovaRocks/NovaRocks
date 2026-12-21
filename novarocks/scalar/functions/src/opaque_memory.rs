@@ -26,48 +26,23 @@ pub trait OpaqueAllocationHost: Send + Sync {
     fn release_opaque(&self, bytes: usize);
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct OpaqueRetainedUnderestimate {
-    pub reserved: usize,
-    pub growth: usize,
-}
-impl std::fmt::Display for OpaqueRetainedUnderestimate {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "opaque operation preflight underestimated retained growth: reserved={} growth={}",
-            self.reserved, self.growth
-        )
-    }
-}
-impl std::error::Error for OpaqueRetainedUnderestimate {}
-impl novarocks_failure_types::FailureProjection for OpaqueRetainedUnderestimate {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
-        FailureFact::new(
-            FailureClass::Invariant,
-            FailureReason::new(domain::KERNEL, std::num::NonZeroU16::new(167).unwrap()),
-        )
-    }
-}
-impl novarocks_failure_types::OuterFailureProjection for OpaqueRetainedUnderestimate {}
-/// The original retained transfer arithmetic. Each adapter preserves its
-/// exact preflight violation rather than recasting it as a capacity refusal.
-pub fn reconcile_opaque_retained(
+/// Transfer net growth from the operation and register only the shortfall.
+/// Both owners keep their original balances if the host refuses the request.
+pub fn reconcile_opaque_retained<E>(
     current: &mut usize,
     reservation: &mut usize,
     new_bytes: usize,
-    mut release: impl FnMut(usize),
-) -> Result<(), OpaqueRetainedUnderestimate> {
+    reserve_shortfall: impl FnOnce(usize) -> Result<(), E>,
+    release: impl FnOnce(usize),
+) -> Result<(), E> {
     if new_bytes >= *current {
         let growth = new_bytes - *current;
         if growth > *reservation {
-            return Err(OpaqueRetainedUnderestimate {
-                reserved: *reservation,
-                growth,
-            });
+            reserve_shortfall(growth - *reservation)?;
+            *reservation = 0;
+        } else {
+            *reservation -= growth;
         }
-        *reservation -= growth;
     } else {
         release(*current - new_bytes);
     }
@@ -130,9 +105,9 @@ impl OpaqueRetainedCharge {
             &mut self.bytes,
             &mut reservation.bytes,
             new_bytes,
+            |bytes| authority.reserve_opaque(bytes),
             |bytes| authority.release_opaque(bytes),
         )
-        .map_err(KernelFailure::from_domain)
     }
 }
 impl Drop for OpaqueRetainedCharge {
@@ -167,43 +142,63 @@ impl Drop for OpaqueReservation {
 }
 
 #[cfg(test)]
-mod retained_failure_tests {
+mod retained_tests {
     use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
+
     #[test]
-    fn underestimated_growth_keeps_both_charge_owners_and_the_exact_violation() {
-        let mut current = 0;
-        let mut reservation = 64;
-        let mut released = 0;
-        reconcile_opaque_retained(&mut current, &mut reservation, 24, |bytes| {
-            released += bytes
+    fn transfer_uses_the_reservation_and_returns_shrinkage_immediately() {
+        let (mut current, mut reservation) = (80, 40);
+        let mut registered = current + reservation;
+        let no_growth = |_| -> Result<(), ()> { panic!("unexpected host reservation") };
+        reconcile_opaque_retained(&mut current, &mut reservation, 112, no_growth, |_| {
+            panic!("growth must not release bytes")
         })
         .unwrap();
-        assert_eq!((current, reservation, released), (24, 40, 0));
-        let source = reconcile_opaque_retained(&mut current, &mut reservation, 96, |bytes| {
-            released += bytes
+        assert_eq!((current, reservation), (112, 8));
+        assert_eq!(registered, current + reservation);
+
+        reconcile_opaque_retained(&mut current, &mut reservation, 72, no_growth, |bytes| {
+            registered -= bytes
         })
+        .unwrap();
+        assert_eq!((current, reservation), (72, 8));
+        assert_eq!(registered, current + reservation);
+    }
+
+    #[test]
+    fn growth_registers_only_the_shortfall() {
+        let (mut current, mut reservation) = (80, 40);
+        let mut registered = current + reservation;
+        reconcile_opaque_retained(
+            &mut current,
+            &mut reservation,
+            128,
+            |bytes| {
+                assert_eq!(bytes, 8);
+                registered += bytes;
+                Ok::<_, ()>(())
+            },
+            |_| panic!("growth must not release bytes"),
+        )
+        .unwrap();
+        assert_eq!((current, reservation), (128, 0));
+        assert_eq!(registered, current + reservation);
+    }
+
+    #[test]
+    fn refusing_the_shortfall_preserves_both_owners() {
+        let (mut current, mut reservation) = (80, 40);
+        let registered = current + reservation;
+        let error = reconcile_opaque_retained(
+            &mut current,
+            &mut reservation,
+            128,
+            |bytes| Err(("host refusal", bytes)),
+            |_| panic!("refusal must not release bytes"),
+        )
         .unwrap_err();
-        assert_eq!((source.reserved, source.growth), (40, 72));
-        assert_eq!((current, reservation, released), (24, 40, 0));
-        assert_eq!(current + reservation + released, 64);
-        let expected = source.failure_fact();
-        assert_eq!(expected.class(), FailureClass::Invariant);
-        assert_eq!(expected.reason().code(), 167);
-        let failure = KernelFailure::from_domain(source);
-        assert_eq!(failure.failure_fact(), expected);
-        let KernelFailure::Source(cause) = failure else {
-            panic!("expected original opaque preflight cause")
-        };
-        assert_eq!(
-            std::error::Error::source(&cause)
-                .unwrap()
-                .downcast_ref::<OpaqueRetainedUnderestimate>(),
-            Some(&source)
-        );
-        reconcile_opaque_retained(&mut current, &mut reservation, 8, |bytes| released += bytes)
-            .unwrap();
-        assert_eq!((current, reservation, released), (8, 40, 16));
-        assert_eq!(current + reservation + released, 64);
+        assert_eq!(error, ("host refusal", 8));
+        assert_eq!((current, reservation), (80, 40));
+        assert_eq!(registered, current + reservation);
     }
 }
