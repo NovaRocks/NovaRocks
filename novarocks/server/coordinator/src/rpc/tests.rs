@@ -1857,7 +1857,10 @@ async fn run_actor_send_on(
             let messages = logical_seen.lock().unwrap();
             assert_eq!(messages.len(), 2);
             assert_eq!(messages[1].activation, activation);
-            let novarocks_coordination_types::logical_port::AttemptToLogicalBody::SupervisorSettled{confirmed}=&messages[1].body else{panic!("missing final supervisor report")};
+            use novarocks_coordination_types::logical_port::AttemptToLogicalBody;
+            let AttemptToLogicalBody::SupervisorSettled { confirmed } = &messages[1].body else {
+                panic!("missing final supervisor report");
+            };
             assert_eq!(
                 confirmed.len(),
                 usize::from(failure_verdict != Some(OperationOutcome::OwnerFailed))

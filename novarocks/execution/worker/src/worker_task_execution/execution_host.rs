@@ -1732,57 +1732,65 @@ impl WorkerTaskExecutionHost {
             ))
         })?;
         let control = SplitDecodeControl(runtime);
-        let outcome = queue.offer_with(assignment.offer(), |skip| {
-        #[cfg(novarocks_dev_controls)]
-        if let Some(controls) = self.test_controls.as_ref()
-            && let Some(hold) = split_consumption_hold::reserve(
-                controls,
-                identity,
-                node,
-                &queue,
-                runtime.stop.view(),
-                self.scan_stream_host.runtime_for_test(),
+        let outcome = queue
+            .offer_with(
+                assignment.offer(),
+                |skip| {
+                    #[cfg(novarocks_dev_controls)]
+                    if let Some(controls) = self.test_controls.as_ref()
+                        && let Some(hold) = split_consumption_hold::reserve(
+                            controls,
+                            identity,
+                            node,
+                            &queue,
+                            runtime.stop.view(),
+                            self.scan_stream_host.runtime_for_test(),
+                        )
+                        .map_err(|detail| {
+                            internal_failure(BackendPreparationContractFailure::new(
+                                BackendPreparationReason::TestControl,
+                                detail,
+                            ))
+                        })?
+                    {
+                        runtime.split_hold.set(hold).map_err(|_| {
+                            internal_failure(BackendPreparationContractFailure::new(
+                                BackendPreparationReason::TestControl,
+                                "scan consumption pause was already reserved",
+                            ))
+                        })?;
+                    }
+
+                    let mut received = Vec::with_capacity(assignment.splits().len() - skip);
+                    let binding = runtime.read_context.resolve(node).ok_or_else(|| {
+                        protocol_failure(BackendPreparationContractFailure::new(
+                            BackendPreparationReason::UnknownSplitRead,
+                            format_args!(
+                                "split assignment names plan node {node}, which has no connector read execution"
+                            ),
+                        ))
+                    })?;
+                    let decoder = binding.decoder();
+                    // A watermark partitions the strictly ordered sequence into a
+                    // duplicate prefix and a fresh suffix. Never touch private bytes
+                    // in that prefix, even on a partial retransmission.
+                    for split in &assignment.splits()[skip..] {
+                        control.check().map_err(execution_rejection)?;
+                        let decoded = decoder
+                            .decode_scheduled_split(split, &control)
+                            .map_err(split_decode_rejection)?;
+                        let (evidence, split) = decoded.into_parts();
+                        received.push(ReceivedReadSplit::new(
+                            evidence.sequence_id(),
+                            evidence.plan_node_id(),
+                            split,
+                        ));
+                    }
+                    Ok(received)
+                },
+                || control.check().map_err(execution_rejection),
             )
-            .map_err(|detail| {
-                internal_failure(BackendPreparationContractFailure::new(
-                    BackendPreparationReason::TestControl,
-                    detail,
-                ))
-            })?
-        {
-            runtime.split_hold.set(hold).map_err(|_| {
-                internal_failure(BackendPreparationContractFailure::new(
-                    BackendPreparationReason::TestControl,
-                    "scan consumption pause was already reserved",
-                ))
-            })?;
-        }
-
-        let mut received=Vec::with_capacity(assignment.splits().len()-skip);
-            let binding = runtime.read_context.resolve(node).ok_or_else(|| {
-                protocol_failure(BackendPreparationContractFailure::new(BackendPreparationReason::UnknownSplitRead, format_args!(
-                    "split assignment names plan node {node}, which has no connector read execution"
-                )))
-            })?;
-            let decoder = binding.decoder();
-            // A watermark partitions the strictly ordered sequence into a
-            // duplicate prefix and a fresh suffix. Never touch private bytes
-            // in that prefix, even on a partial retransmission.
-            for split in &assignment.splits()[skip..] {
-                control.check().map_err(execution_rejection)?;
-                let decoded = decoder
-                    .decode_scheduled_split(split, &control)
-                    .map_err(split_decode_rejection)?;
-                let (evidence, split) = decoded.into_parts();
-                received.push(ReceivedReadSplit::new(
-                    evidence.sequence_id(),
-                    evidence.plan_node_id(),
-                    split,
-                ));
-            }
-
-        Ok(received)
-        }, || control.check().map_err(execution_rejection)).map_err(split_queue_rejection)??;
+            .map_err(split_queue_rejection)??;
         if outcome.no_demand {
             return Ok(outcome);
         }
@@ -1819,7 +1827,7 @@ impl WorkerTaskExecutionHost {
                 node,
                 outcome.enqueued,
                 duplicate_count,
-                outcome.watermark.accepted_through().map_or(0,|seq|seq.get()),
+                outcome.watermark.accepted_through().map_or(0, |seq| seq.get()),
                 _operation,
                 outcome.newly_sealed,
                 assignment.as_proto().splits.iter().map(|split|prost::Message::encoded_len(split).to_string()).collect::<Vec<_>>().join(","),

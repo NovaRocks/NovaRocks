@@ -2042,18 +2042,28 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
     ));
     late_start.complete(&pending.await, true);
     peers.release();
-    let (original, aborts) =tokio::time::timeout(std::time::Duration::from_secs(1),async{
+    let (original, aborts) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
         loop {
-            facts.progress(3,false,false).unwrap();
-            while runtime.poll_one(Tick(3)).unwrap(){}
-            if logical_seen.lock().unwrap().iter().any(|item|matches!(item,
-                CoordinatorInput::Logical(input) if matches!(&**input, LogicalInput::AttemptPort(msg) if matches!(&msg.body,AttemptToLogicalBody::SupervisorSettled{confirmed} if confirmed.len()==expected.len())))){
+            facts.progress(3, false, false).unwrap();
+            while runtime.poll_one(Tick(3)).unwrap() {}
+            if logical_seen.lock().unwrap().iter().any(|item| {
+                let CoordinatorInput::Logical(input) = item else {
+                    return false;
+                };
+                let LogicalInput::AttemptPort(msg) = &**input else {
+                    return false;
+                };
+                matches!(&msg.body, AttemptToLogicalBody::SupervisorSettled { confirmed }
+                    if confirmed.len() == expected.len())
+            }) {
                 break;
             }
             tokio::task::yield_now().await;
         }
         reached_cleanup.await.unwrap()
-    }).await.unwrap();
+    })
+    .await
+    .unwrap();
     assert!(
         original.root_reply.is_none(),
         "failure publication invents no Root acknowledgement"

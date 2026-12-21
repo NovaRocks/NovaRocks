@@ -134,10 +134,11 @@ impl FailurePublications {
             Ok(session) => session,
             Err(error) => return (Err(Arc::new(FailurePublicationError::Runtime(error))), None),
         };
-        let message = novarocks_coordination_types::logical_port::AttemptToLogical {
+        use novarocks_coordination_types::logical_port::{AttemptToLogical, AttemptToLogicalBody};
+        let message = AttemptToLogical {
             activation: ports.activation(),
             action: AttemptActionId::new(NonZeroU64::new(ticket.descriptor.id.get()).unwrap()),
-            body: novarocks_coordination_types::logical_port::AttemptToLogicalBody::AttemptLost {
+            body: AttemptToLogicalBody::AttemptLost {
                 failure: novarocks_coordination_types::ExecutionFailure::from_input(
                     novarocks_attempt::port_projection::owner_failure(),
                 ),
@@ -163,9 +164,10 @@ impl FailurePublications {
             .into_iter()
             .filter_map(|r| r.confirmed().map(|closure| (r.node, closure)))
             .collect();
-        let settled=novarocks_coordination_types::logical_port::AttemptToLogical {
-            activation,action,
-            body:novarocks_coordination_types::logical_port::AttemptToLogicalBody::SupervisorSettled{confirmed},
+        let settled = AttemptToLogical {
+            activation,
+            action,
+            body: AttemptToLogicalBody::SupervisorSettled { confirmed },
         };
         let result = ports
             .facts
