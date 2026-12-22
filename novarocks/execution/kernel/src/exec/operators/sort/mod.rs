@@ -196,7 +196,6 @@ pub(crate) enum SortKeyConstruction<'a> {
     ArrayTable(usize),
     FieldTable(usize),
     SharedFields(usize),
-    BufferAdoption,
     ValueBuffer(usize),
     Field {
         source: &'a Field,
@@ -368,7 +367,7 @@ fn normalize_float_key<T: ArrowPrimitiveType, E: From<SortKeyFailure>>(
     let Some(normalized) = normalized else {
         return Ok(values.clone());
     };
-    observe(SortKeyConstruction::BufferAdoption)?;
+    observe(SortKeyConstruction::Work(0))?;
     observe(SortKeyConstruction::ArrayHeader(values.data_type()))?;
     Ok(Arc::new(PrimitiveArray::<T>::new(
         normalized.into(),
@@ -414,7 +413,7 @@ fn normalize_sort_key_array_body<E: From<SortKeyFailure>>(
     }
     match values.data_type() {
         DataType::Null => {
-            observe(SortKeyConstruction::BufferAdoption)?;
+            observe(SortKeyConstruction::Work(0))?;
             observe(SortKeyConstruction::ArrayHeader(&DataType::Int8))?;
             return Ok(Arc::new(Int8Array::from(vec![None::<i8>; values.len()])) as ArrayRef);
         }
@@ -448,7 +447,7 @@ fn normalize_sort_key_array_body<E: From<SortKeyFailure>>(
                 field.is_nullable(),
             ));
             observe(SortKeyConstruction::ArrayHeader(values.data_type()))?;
-            observe(SortKeyConstruction::BufferAdoption)?;
+            observe(SortKeyConstruction::Work(0))?;
             let normalized = ListArray::new(
                 normalized_field,
                 list.offsets().clone(),
@@ -487,7 +486,7 @@ fn normalize_sort_key_array_body<E: From<SortKeyFailure>>(
                 field.is_nullable(),
             ));
             observe(SortKeyConstruction::ArrayHeader(values.data_type()))?;
-            observe(SortKeyConstruction::BufferAdoption)?;
+            observe(SortKeyConstruction::Work(0))?;
             return Ok(Arc::new(LargeListArray::new(
                 normalized_field,
                 list.offsets().clone(),
@@ -621,7 +620,7 @@ fn normalize_sort_key_array_body<E: From<SortKeyFailure>>(
                 entries_field.is_nullable(),
             ));
             observe(SortKeyConstruction::ArrayHeader(values.data_type()))?;
-            observe(SortKeyConstruction::BufferAdoption)?;
+            observe(SortKeyConstruction::Work(0))?;
             let normalized = MapArray::new(
                 normalized_field,
                 map.offsets().clone(),
@@ -665,7 +664,7 @@ fn normalize_sort_key_array_body<E: From<SortKeyFailure>>(
     observe(SortKeyConstruction::ArrayHeader(&DataType::Decimal128(
         38, 0,
     )))?;
-    observe(SortKeyConstruction::BufferAdoption)?;
+    observe(SortKeyConstruction::Work(0))?;
     let decimal = Decimal128Array::from(decoded)
         .with_precision_and_scale(38, 0)
         .map_err(|source| E::from(SortKeyFailure::Arrow(source)))?;
@@ -742,7 +741,7 @@ fn build_ordered_sort_key<const WIDTH: usize, E: From<SortKeyFailure>>(
             ValueFailure::Caller(error) => error,
             ValueFailure::Value(error) => E::from(SortKeyFailure::Value(error)),
         })?;
-    observe(SortKeyConstruction::BufferAdoption)?;
+    observe(SortKeyConstruction::Work(0))?;
     observe(SortKeyConstruction::ArrayHeader(
         &DataType::FixedSizeBinary(WIDTH as i32),
     ))?;
@@ -766,7 +765,6 @@ pub(crate) fn append_stable_row_index_sort_column(
 pub(crate) enum StableIndexConstruction {
     ArrayHeader,
     ColumnGrowth(std::alloc::Layout),
-    BufferAdoption,
 }
 
 pub(crate) fn append_stable_row_index_sort_column_observed(
@@ -776,9 +774,7 @@ pub(crate) fn append_stable_row_index_sort_column_observed(
         StableIndexConstruction,
     ) -> Result<(), crate::exec::pipeline::operator::ConstructionFailure>,
 ) -> Result<(), crate::exec::pipeline::operator::ConstructionFailure> {
-    // The original UInt64 row-id payload remains its existing owner. Only the
-    // newly adopted Buffer header and public Array Arc belong to this seam.
-    observe(StableIndexConstruction::BufferAdoption)?;
+    // The caller owns the row-id payload. Account for the public array here.
     observe(StableIndexConstruction::ArrayHeader)?;
     let row_ids = UInt64Array::from_iter_values((0..num_rows).map(|idx| idx as u64));
     let growth = novarocks_scalar_types::owned_resources::vec::push_growth(sort_columns)

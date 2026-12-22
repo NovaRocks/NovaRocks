@@ -34,7 +34,7 @@ use arrow::{
 };
 use arrow_buffer::Buffer;
 use novarocks_arrow_ipc_frame::VerifierOptions;
-use novarocks_constant_types::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool, ConstantValidation};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
@@ -69,7 +69,7 @@ pub struct RecursiveConstantStream<'a, 'f> {
 struct PreparedRecursiveParts<'v> {
     field: Arc<Field>,
     value_type: Cow<'v, FunctionValueType>,
-    policy: ConstantPolicy,
+    validation: ConstantValidation,
     facts: RecursiveReaderResourceFacts,
     progress: Option<IpcReaderProgressFacts>,
 }
@@ -756,8 +756,8 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
                     header.allocation_requests_upper_bound,
                 )?;
                 let body_len = self.body.len();
-                let rounded = a.numeric(reader_resources::capacity(body_len))?;
-                a.requests(1, rounded, usize::from(rounded != 0))?;
+                let bytes = a.numeric(reader_resources::payload_layout(body_len))?;
+                a.requests(1, bytes, usize::from(bytes != 0))?;
                 a.clone_work(
                     crate::physical_type_v2::value_type_clone_preflight_work_upper_bound(),
                 )?;
@@ -819,7 +819,7 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
                     limits,
                     work,
                 )?,
-                policy,
+                policy.into(),
             )
         };
         let progress = admission.as_deref().map(Admission::facts);
@@ -840,7 +840,7 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
         Ok(PreparedRecursiveParts {
             field,
             value_type,
-            policy: sealed,
+            validation: sealed,
             facts,
             progress,
         })
@@ -864,7 +864,7 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
         let PreparedRecursiveParts {
             field,
             value_type,
-            policy,
+            validation,
             facts,
             progress,
         } = parts;
@@ -940,7 +940,7 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
                         field,
                         value_type,
                         data,
-                        policy,
+                        validation,
                         source,
                         &mut |facts| {
                             capture(facts)
@@ -954,7 +954,7 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
                     field,
                     value_type,
                     data,
-                    policy,
+                    validation,
                     &mut capture,
                     work,
                 )
@@ -965,7 +965,7 @@ impl<'a, 'f> RecursiveConstantStream<'a, 'f> {
                 field,
                 value_type,
                 data,
-                policy,
+                validation,
                 CompilePhase::Decode,
                 work.control(),
             )

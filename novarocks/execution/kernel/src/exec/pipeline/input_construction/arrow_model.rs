@@ -39,7 +39,7 @@ mod tests {
     use super::*;
     use arrow::array::ArrayRef;
     #[test]
-    fn value_publication_observes_only_actual_array_and_private_buffer_owners() {
+    fn value_publication_observes_the_array_and_propagates_its_refusal() {
         use novarocks_value_arrays::{ByteLayout, control::ValueStructure};
         let model = LockedArrowInputConstructionModel;
         let mut requests = Vec::new();
@@ -73,12 +73,7 @@ mod tests {
                 .unwrap()
             ]
         );
-        assert_eq!(opaque.len(), 1);
-        assert_eq!(opaque[0].requests_upper, 2);
-        assert_eq!(
-            opaque[0].bytes_upper,
-            2 * novarocks_functions::array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND
-        );
+        assert!(opaque.is_empty());
         let original =
             ConstructionFailure::Control(novarocks_scalar_types::CompileControlError::Cancelled);
         let refusal = model

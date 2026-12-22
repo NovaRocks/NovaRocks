@@ -22,17 +22,29 @@
 
 use super::*;
 
-/// Upper bounds supplied by a checked geometry and its reader allocation
-/// recipe. Retained capacity includes body backing, repairs and synthesized
-/// offsets. Visits include descriptors discarded by the reader; UTF8 fallback
-/// and repeated view references remain distinct, even below a NULL parent.
+/// Validation bounds supplied by checked geometry. Visits include descriptors
+/// discarded by the reader. UTF8 fallback and repeated view references remain
+/// distinct, even below a NULL parent.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RecursiveConstantResourceInput {
     pub buffer_count_upper_bound: u64,
     pub buffer_visits_bytes_upper_bound: u64,
-    pub retained_buffer_capacity_bytes_upper_bound: u64,
     pub view_validation_bytes_upper_bound: u64,
     pub utf8_fallback_validation_bytes_upper_bound: u64,
+}
+
+/// Shape and validation bounds known before construction. Only a materialized
+/// pool can report the capacity of its distinct backing allocations.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RecursiveConstantResourceBounds {
+    pub rows: u64,
+    pub array_nodes: u64,
+    pub buffer_count: u64,
+    pub logical_elements_upper_bound: u64,
+    pub metadata_bytes: u64,
+    pub library_validation_work_upper_bound: u64,
+    pub library_validation_temporary_bytes_upper_bound: u64,
+    pub library_validation_bytes_upper_bound: u64,
 }
 
 /// Reuses the complete Field/FVT validation and the actual constant owner's
@@ -51,7 +63,7 @@ pub fn preflight_recursive_pool_resources(
     policy: ConstantPolicy,
     phase: CompilePhase,
     control: &dyn PureCompileControl,
-) -> Result<ConstantResourceFacts, ConstantError> {
+) -> Result<RecursiveConstantResourceBounds, ConstantError> {
     let mut work = CompileCheckpoints::try_new(control, phase)?;
     let result = preflight_recursive_pool_resources_core(
         field,
@@ -79,7 +91,7 @@ pub fn preflight_recursive_pool_resources_in(
     policy: ConstantPolicy,
     admit: &mut impl FnMut(&ConstantOwnerResourceFacts) -> Result<(), CompileControlError>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<ConstantResourceFacts, ConstantError> {
+) -> Result<RecursiveConstantResourceBounds, ConstantError> {
     preflight_recursive_pool_resources_core(
         field,
         value_type,
@@ -99,7 +111,7 @@ pub fn preflight_recursive_pool_resources_observed<H>(
     policy: ConstantPolicy,
     admit: &mut impl FnMut(&ConstantOwnerResourceFacts) -> Result<(), H>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<ConstantResourceFacts, ConstantCreationFailure<H>> {
+) -> Result<RecursiveConstantResourceBounds, ConstantCreationFailure<H>> {
     preflight_recursive_pool_resources_core(
         field,
         value_type,
@@ -121,7 +133,7 @@ pub fn preflight_recursive_pool_resources_input_derived_observed<H>(
     input: RecursiveConstantResourceInput,
     admit: &mut impl FnMut(&ConstantOwnerResourceFacts) -> Result<(), H>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(ConstantResourceFacts, ConstantPolicy), ConstantCreationFailure<H>> {
+) -> Result<(RecursiveConstantResourceBounds, ConstantValidation), ConstantCreationFailure<H>> {
     preflight_recursive_pool_resources_profile_core(
         field,
         value_type,
@@ -142,7 +154,7 @@ fn preflight_recursive_pool_resources_core<E: PoolFailure>(
     policy: ConstantPolicy,
     observer: &mut PoolObserver<'_, E>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<ConstantResourceFacts, E> {
+) -> Result<RecursiveConstantResourceBounds, E> {
     preflight_recursive_pool_resources_profile_core(
         field,
         value_type,
@@ -162,7 +174,7 @@ fn preflight_recursive_pool_resources_profile_core<E: PoolFailure>(
     validation: ConstantValidation,
     observer: &mut PoolObserver<'_, E>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(ConstantResourceFacts, ConstantPolicy), E> {
+) -> Result<(RecursiveConstantResourceBounds, ConstantValidation), E> {
     let type_facts =
         validate_type_profile_owned(field, value_type, validation.shape, observer, work)?;
     let policy = validation.volume;
@@ -197,14 +209,8 @@ fn preflight_recursive_pool_resources_profile_core<E: PoolFailure>(
         policy.map(|p| p.max_logical_elements),
         "constant logical element limit exceeded",
     )?;
-    optional_limit(
-        input.retained_buffer_capacity_bytes_upper_bound,
-        policy.map(|p| p.max_retained_buffer_bytes),
-        "constant retained buffer limit exceeded",
-    )?;
     scanned.buffer_count = input.buffer_count_upper_bound;
     scanned.buffer_visits = input.buffer_visits_bytes_upper_bound;
-    scanned.retained = input.retained_buffer_capacity_bytes_upper_bound;
     scanned.view_validation_bytes = input.view_validation_bytes_upper_bound;
     scanned.utf8_fallback_validation_bytes = input.utf8_fallback_validation_bytes_upper_bound;
     observer.step(work)?;
@@ -215,26 +221,21 @@ fn preflight_recursive_pool_resources_profile_core<E: PoolFailure>(
         observer,
         work,
     )?;
-    let sealed = ConstantPolicy {
-        max_rows: root.len,
-        max_array_nodes: scanned.nodes,
-        max_logical_elements: logical,
-        max_retained_buffer_bytes: scanned.retained,
-        max_type_depth: u32::try_from(scanned.depth)
+    let sealed = validation.for_input(
+        root.len,
+        scanned.nodes,
+        logical,
+        u32::try_from(scanned.depth)
             .map_err(|_| ConstantError::Limit("constant array depth is not representable"))?,
-        max_type_nodes: type_facts.nodes,
-        max_dictionary_depth: 0,
-        max_metadata_bytes: metadata_bytes,
-        max_library_validation_work: envelope.work,
-        max_library_validation_bytes: envelope.bytes,
-    };
+        type_facts,
+        &envelope,
+    );
     Ok((
-        ConstantResourceFacts {
+        RecursiveConstantResourceBounds {
             rows: root.len,
             array_nodes: scanned.nodes,
             buffer_count: scanned.buffer_count,
             logical_elements_upper_bound: logical,
-            retained_buffer_capacity_bytes: scanned.retained,
             metadata_bytes,
             library_validation_work_upper_bound: envelope.work,
             library_validation_temporary_bytes_upper_bound: envelope.temporary,

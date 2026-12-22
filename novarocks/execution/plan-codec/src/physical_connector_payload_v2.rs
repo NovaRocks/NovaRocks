@@ -201,8 +201,7 @@ pub(crate) fn layout_resource_error_for_mode(
         LayoutResourceError::SourceModel => invalid(original_message),
         LayoutResourceError::ArcHeader
         | LayoutResourceError::ArcBacking
-        | LayoutResourceError::Arithmetic
-        | LayoutResourceError::BytesShared => {
+        | LayoutResourceError::Arithmetic => {
             if observed {
                 CompileControlError::ResourceExhausted.into()
             } else {
@@ -230,14 +229,6 @@ pub(crate) fn arc_u8_slice_bytes_for_mode(n: usize, observed: bool) -> Result<us
                 "connector identity Arc layout overflow",
             )
         })
-}
-pub(crate) fn bytes_shared_upper() -> Result<usize, Error> {
-    bytes_shared_upper_for_mode(false)
-}
-pub(crate) fn bytes_shared_upper_for_mode(observed: bool) -> Result<usize, Error> {
-    novarocks_scalar_types::owned_resources::layout::bytes_shared_upper().map_err(|error| {
-        layout_resource_error_for_mode(error, observed, "connector Bytes shared layout overflow")
-    })
 }
 #[derive(Default)]
 struct Requests {
@@ -570,8 +561,8 @@ impl<'wire, 'control> DecodedConnectorPayloads<'wire, 'control> {
                 floor,
                 arc_str_bytes(header.catalog().catalog_name().as_str().len())?,
             )?;
-            // Bytes' logical length is independently visible; opaque allocator
-            // capacity and Shared backing remain in the host's complete invoice.
+            // A Bytes view exposes its length. Its backing can outlive other
+            // aliases and remains part of the host's complete source invoice.
             floor = add(floor, payload.payload().len())?;
             work.step()?;
         }
@@ -612,29 +603,6 @@ impl<'wire, 'control> DecodedConnectorPayloads<'wire, 'control> {
         check_control(self.original_control(), work)?;
         self.retained_floor_observed(work)
     }
-    /// Capture the exact selected loan before its original Equal-comparison
-    /// completed observation. A caller may admit real Bytes promotion here.
-    pub fn payload_captured_in<E>(
-        &self,
-        id: u32,
-        capture: &mut (
-                 impl FnMut(&ConnectorEncodedPayload, &mut CompileCheckpoints<'_>) -> Result<(), E>
-                 + ?Sized
-             ),
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Option<&ConnectorEncodedPayload>, E>
-    where
-        E: From<Error> + From<BindingCodecError> + From<CompileControlError>,
-    {
-        check_control(self.original_control(), work).map_err(E::from)?;
-        let at = self.indices.find_captured(
-            id,
-            |at| self.wire[at].id,
-            &mut |at, work| capture(&self.payloads[at], work),
-            work,
-        )?;
-        Ok(at.map(|at| &self.payloads[at]))
-    }
 }
 
 pub fn encode_connector_payloads<'source, 'control>(
@@ -663,7 +631,6 @@ fn encode_core<'source, 'control>(
     mut admit: Option<&mut Admit<'_>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<EncodedConnectorPayloads<'source, 'control>, Error> {
-    crate::library_profile_v2::require_locked_bytes_request_model();
     let observed = admit.is_some();
     let add = |a: usize, b: usize| {
         numerical(
@@ -821,7 +788,6 @@ fn decode_core<'wire, 'control>(
     mut admit: Option<&mut Admit<'_>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<DecodedConnectorPayloads<'wire, 'control>, Error> {
-    crate::library_profile_v2::require_locked_bytes_request_model();
     let observed = admit.is_some();
     let add = |a: usize, b: usize| {
         numerical(
@@ -871,9 +837,6 @@ fn decode_core<'wire, 'control>(
                 input_bytes = add(input_bytes, value.payload.len())?;
                 payload = add(payload, value.payload.len())?;
                 requests.record(numerical_bytes::<u8>(value.payload.len(), true)?)?;
-                if !value.payload.is_empty() {
-                    requests.record(bytes_shared_upper_for_mode(observed)?)?;
-                }
                 if let Some(header) = value.header.as_ref() {
                     known = add(known, header.connector_name.capacity())?;
                     input_bytes = add(input_bytes, header.connector_name.len())?;
@@ -937,9 +900,6 @@ fn decode_core<'wire, 'control>(
                 observed,
             )?)?;
             requests.record(numerical_bytes::<u8>(value.payload.len(), observed)?)?;
-            if !value.payload.is_empty() {
-                requests.record(bytes_shared_upper_for_mode(observed)?)?;
-            }
         }
         work.step()?;
     }

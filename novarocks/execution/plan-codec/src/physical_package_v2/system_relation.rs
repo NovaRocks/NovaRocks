@@ -285,15 +285,10 @@ impl<H> UnitObserver for Observer<'_, '_, '_, '_, H> {
         self.checkpoint()
     }
     fn copy_body(&mut self, body: &[u8]) -> Result<Buffer, Self::Error> {
-        let rounded = body
-            .len()
-            .checked_add(63)
-            .ok_or(CompileControlError::ResourceExhausted)?
-            & !63;
         self.before_allocation(
-            Layout::from_size_align(rounded, 64).map_err(|_| LayoutResourceError::Arithmetic)?,
+            Layout::from_size_align(body.len(), arrow_buffer::alloc::ALIGNMENT)
+                .map_err(|_| LayoutResourceError::Arithmetic)?,
         )?;
-        self.creation.borrow_mut().observe_opaque_upper_bound(novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?).map_err(ProjectionFailure::Host)?;
         Ok(Buffer::from_slice_ref(body))
     }
     fn before_recipe(&mut self, _: &[RecipeField<'_>]) -> Result<(), Self::Error> {

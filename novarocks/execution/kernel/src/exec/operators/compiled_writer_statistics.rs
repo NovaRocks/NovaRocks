@@ -241,17 +241,6 @@ fn project_statistics_schema(
     Ok(Arc::new(schema))
 }
 
-fn statistics_copy_failure(
-    failure: novarocks_functions::selected_copy::CopyConstructionError<ConstructionFailure>,
-) -> ExecutionFailure {
-    use novarocks_functions::selected_copy::CopyConstructionError;
-    match failure {
-        CopyConstructionError::Creator(cause) => cause.into(),
-        CopyConstructionError::Resource(cause) => ConstructionFailure::Resource(cause).into(),
-        CopyConstructionError::Copy(cause) => cause.into_kernel().into(),
-    }
-}
-
 fn final_statistics_schema(
     mut calls: PartialCallIter<'_>,
     slots: impl ExactSizeIterator<Item = SlotId>,
@@ -1903,18 +1892,7 @@ impl WriterFinalAggregationOperator {
             indices.push(*group);
             statistics_work(owner.as_ref(), 1)?;
         }
-        let mut request = |layout| owner.request(layout);
-        let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            owner.storage_lifetime(),
-            &mut request,
-            &mut opaque,
-        );
-        novarocks_functions::selected_copy::preflight_primitive_vec_adoption_construction(
-            &mut creation,
-            &self.control,
-        )
-        .map_err(statistics_copy_failure)?;
+        self.control.checkpoint(0)?;
         owner.request(
             novarocks_scalar_types::owned_resources::layout::arc_layout(
                 Layout::new::<Int32Array>(),
@@ -2095,23 +2073,6 @@ fn grouped_hashmap_error(
         }
         HashMapResourceError::Arithmetic(_) => KernelFailure::ResourceExhausted.into(),
     }
-}
-pub(crate) fn grouped_primitive_adoption(
-    owner: &dyn InputConstructionOwner,
-    control: &dyn KernelEvaluationControl,
-) -> ExecutionResult<()> {
-    let mut request = |layout| owner.request(layout);
-    let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-        owner.storage_lifetime(),
-        &mut request,
-        &mut opaque,
-    );
-    novarocks_functions::selected_copy::preflight_primitive_vec_adoption_construction(
-        &mut creation,
-        control,
-    )
-    .map_err(super::unpivot_processor::unpivot_copy_failure)
 }
 pub(crate) fn grouped_null_array(
     layout: &novarocks_scalar_types::ValueLayout,

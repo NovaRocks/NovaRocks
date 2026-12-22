@@ -26,7 +26,7 @@ use crate::{
     binding_index_v2::BindingIndex,
     borrowed_type_resources::verify_type_binding,
     physical_binding_v2::BindingCodecError,
-    physical_connector_payload_v2::{ConnectorPayloadCodecError, bytes_shared_upper},
+    physical_connector_payload_v2::ConnectorPayloadCodecError,
     physical_connector_read_v2::{
         DecodedConnectorReads, EncodedConnectorReads, PlanConnectorReadCodecError,
     },
@@ -1293,15 +1293,6 @@ fn preflight_decode_observed<'admit>(
         known = add(known, r.known_backing()?)?;
         m.twice::<p::RelationField>(r.schema.len())?;
         m.twice::<p::PredicateGuarantee>(r.guarantees.len())?;
-        if m.observed() {
-            // Promotable Bytes sharing is bounded before namespace lookup:
-            // each column plus table/view can request at most one Shared.
-            // Empty payloads need no request, but this conservative bound
-            // avoids moving an already-known ceiling past a lookup callback.
-            for _ in 0..m.sum(r.schema.len(), 2)? {
-                m.request(bytes_shared_upper()?)?;
-            }
-        }
         if let Some((kind, cov)) = r.metadata {
             m.kinds = m.sum(m.kinds, kind.len())?;
             m.coverage = m.sum(m.coverage, cov.len())?;
@@ -1354,7 +1345,7 @@ fn preflight_decode_observed<'admit>(
     for def in defs {
         let r = raw(def, w)?;
         let id = required(r.read, w)?;
-        let read = reads
+        reads
             .read_observed(id, w)?
             .ok_or_else(|| invalid("relation read reference ID is unknown"))?;
         let valid = r.digest.len() == 32;
@@ -1364,13 +1355,10 @@ fn preflight_decode_observed<'admit>(
         }
         for f in r.schema {
             let id = required(f.column_payload_id, w)?;
-            let payload = reads
+            reads
                 .payloads()
                 .payload_observed(id, w)?
                 .ok_or_else(|| invalid("relation column payload ID is unknown"))?;
-            if !m.observed() && !payload.payload().is_empty() {
-                m.request(bytes_shared_upper()?)?;
-            }
             let id = required(f.value_type_id, w)?;
             let ty = typed(types, id, w)?;
             if !m.observed() {
@@ -1381,14 +1369,9 @@ fn preflight_decode_observed<'admit>(
             }
             w.step()?;
         }
-        // Cloning a checked read shares its version Arc and binding Arcs. Only
-        // two promotable Bytes clones can request new Shared blocks.
-        for payload in [read.relation.table(), read.relation.view()] {
-            if !m.observed() && !payload.payload().is_empty() {
-                m.request(bytes_shared_upper()?)?;
-            }
-            w.step()?;
-        }
+        // Keep the two reference observations for the shared read payloads.
+        w.step()?; // Table
+        w.step()?; // View
         for g in r.guarantees {
             required(g.predicate_root, w)?;
             let kind = decode_guarantee(g.kind);

@@ -636,15 +636,7 @@ fn normalize_nested_selected(
         &mut opaque,
     );
     // This is one selected batch projection, not one Arrow publication per key.
-    selected_copy::preflight_primitive_vec_adoption_construction_observed(
-        &mut creation,
-        &mut |_| checkpoint(),
-    )
-    .map_err(|error| match error {
-        CopyConstructionError::Creator(cause) => cause,
-        CopyConstructionError::Resource(cause) => ConstructionFailure::Resource(cause).into(),
-        CopyConstructionError::Copy(cause) => cause.into_kernel().into(),
-    })?;
+    checkpoint()?;
     let indices = arrow::array::UInt32Array::from(indices);
     selected_copy::preflight_take_construction_unified_observed(
         array.as_ref(),

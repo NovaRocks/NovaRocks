@@ -18,15 +18,6 @@
 #[path = "../../../build-support/development.rs"]
 mod development;
 
-#[path = "src/scalar_resources/profile.rs"]
-mod scalar_arrow_profile;
-
 fn main() {
     development::emit();
-    println!("cargo:rerun-if-changed=../../../Cargo.lock");
-    println!("cargo:rerun-if-changed=src/scalar_resources/profile.rs");
-    assert!(
-        scalar_arrow_profile::locked_sources_match(include_bytes!("../../../Cargo.lock")),
-        "scalar Arrow request source model requires re-audit"
-    );
 }

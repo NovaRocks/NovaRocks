@@ -68,13 +68,8 @@ impl Context<'_, '_> {
     ) -> Result<(), KernelFailure> {
         let end = buf.len().checked_add(additional).ok_or(EXHAUSTED)?;
         if end > buf.capacity() {
-            // Match MutableBuffer::try_reserve, including reallocation while
-            // the old backing is still live.
-            let target = end
-                .checked_next_multiple_of(64)
-                .ok_or(EXHAUSTED)?
-                .max(buf.capacity().saturating_mul(2));
-            let layout = Layout::from_size_align(target, ALIGNMENT).map_err(|_| EXHAUSTED)?;
+            Layout::from_size_align(end, ALIGNMENT).map_err(|_| EXHAUSTED)?;
+            let layout = Layout::from_size_align(additional, ALIGNMENT).map_err(|_| EXHAUSTED)?;
             self.work.checkpoints.borrow_mut().flush()?;
             self.charge.grow(layout)?;
             buf.try_reserve(additional).map_err(|_| EXHAUSTED)?;
@@ -580,12 +575,7 @@ impl Publication<'_, '_> {
     }
 
     pub(super) fn buffer(&mut self, buf: &MutableBuffer) -> Result<(), KernelFailure> {
-        self.keep(buf.capacity())?;
-        let header = crate::arrow_result_custody::original_buffer_header_upper_bound()?;
-        self.ctx
-            .charge
-            .grow(Layout::array::<u8>(header).map_err(|_| EXHAUSTED)?)?;
-        self.keep(header)
+        self.keep(buf.capacity())
     }
 
     pub(super) fn array<T: arrow_array::Array + 'static>(

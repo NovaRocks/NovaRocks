@@ -330,16 +330,15 @@ fn observed_read_recipe_hand_layout_and_each_axis_exact_under_cover_complete_cop
         },
     )
     .unwrap();
-    let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper().unwrap();
     let arc = novarocks_scalar_types::owned_resources::layout::arc_layout(
         Layout::array::<ConnectorEncodedPayload>(1).unwrap(),
     )
     .unwrap()
     .size();
-    assert_eq!(upper.allocation_requests, 25);
+    assert_eq!(upper.allocation_requests, 22);
     assert_eq!(
         upper.requested_bytes,
-        16 * 1024 + 5 + 4 + 3 + 3 * shared + 2 * size_of::<ConnectorEncodedPayload>() + arc
+        16 * 1024 + 5 + 4 + 3 + 2 * size_of::<ConnectorEncodedPayload>() + arc
     );
     assert_eq!(upper.coexistence_bytes, SOURCE + upper.requested_bytes);
     for axis in 0..4 {

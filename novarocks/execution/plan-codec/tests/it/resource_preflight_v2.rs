@@ -37,7 +37,6 @@ use std::mem::{align_of, size_of};
 use std::sync::Mutex;
 
 const _: () = assert!(novarocks_proto::resource_layout::RESOURCE_LAYOUT_REVISION == 1);
-const _: () = assert!(std::mem::size_of::<prost::encoding::DecodeContext>() != 0);
 
 #[derive(Default)]
 struct Control {
@@ -55,22 +54,6 @@ impl PureCompileControl for Control {
             _ => Ok(()),
         }
     }
-}
-
-#[test]
-fn library_profile_is_the_actual_locked_workspace_decoder_and_container_version() {
-    let lock = include_str!("../../../../../Cargo.lock");
-    let block = |name: &str| {
-        lock.split("[[package]]")
-            .find(|part| {
-                part.lines()
-                    .any(|line| line == format!("name = \"{name}\""))
-            })
-            .unwrap()
-    };
-    let models = block("novarocks-proto");
-    assert!(models.contains("\"prost 0.13.5\""));
-    assert!(block("bytes").contains("version = \"1.11.1\""));
 }
 
 #[test]

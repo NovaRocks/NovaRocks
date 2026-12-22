@@ -22,7 +22,6 @@ pub use crate::physical_node_v2::{
     NodeCodecError as ScanNodeCodecError, NodeProjectionFacts as ScanNodeProjectionFacts,
 };
 use crate::{
-    physical_connector_payload_v2::{bytes_shared_upper, bytes_shared_upper_for_mode},
     physical_expression_v2::{DecodedExpressions, EncodedExpressions},
     physical_node_v2::*,
     physical_properties_v2 as properties,
@@ -525,8 +524,8 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
         }
         work.step()?;
     }
-    // These bounded lookups determine whether each actual Bytes clone can
-    // promote a Shared owner. Even equal payload aliases count per occurrence.
+    // Validate every reference, including repeated IDs. The output shares
+    // each selected payload with the namespace.
     match admit.as_mut() {
         Some(callback) => {
             model.facts_in(source, values.count(), limits.node, &mut **callback, work)?
@@ -535,26 +534,9 @@ fn prepare_decode_core<'namespace, 'loan, 'wire, 'control>(
     };
     for column in &body.connector_outputs {
         let id = required(column.column_payload_id, work)?;
-        let payload = if let Some(callback) = admit.as_mut() {
-            values.payloads().payload_captured_in(
-                id,
-                &mut |payload, _| {
-                    if !payload.payload().is_empty() {
-                        model.request::<u8>(bytes_shared_upper_for_mode(true)?, 1)?;
-                    }
-                    model.admit_in(source, values.count(), limits.node, &mut **callback)?;
-                    Ok::<(), Error>(())
-                },
-                work,
-            )?
-        } else {
-            values.payloads().payload_observed(id, work)?
-        };
+        let payload = values.payloads().payload_in(id, work)?;
         work.step()?;
-        let payload = payload.ok_or_else(|| invalid("Scan column payload reference is unknown"))?;
-        if admit.is_none() && !payload.payload().is_empty() {
-            model.request::<u8>(bytes_shared_upper()?, 1)?;
-        }
+        payload.ok_or_else(|| invalid("Scan column payload reference is unknown"))?;
         reference(required(column.value_id, work)?, values, work)?;
     }
     for id in &port.value_ids {

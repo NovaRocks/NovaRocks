@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pinned Arrow 60.2.0 RecordBatchDecoder public array/header construction.
+//! Public array and descriptor requests for the IPC record batch reader.
 //! This model reads only the already constructed, verified source schema and the
 //! borrowed record metadata; it never authors execution semantics.
 use super::reader_geometry::ReaderStructureFailure;
@@ -38,7 +38,7 @@ pub fn flat_view_remap_fits(bytes: usize) -> bool {
 
 #[derive(Clone, Copy)]
 enum BufferRepair {
-    HeadersOnly,
+    None,
     All,
     Selected(&'static [usize]),
 }
@@ -57,13 +57,10 @@ enum ViewTraversal {
 }
 
 impl BufferRepair {
-    fn models_payload(self) -> bool {
-        !matches!(self, Self::HeadersOnly)
-    }
-
     fn covers(self, ordinal: usize) -> bool {
         match self {
-            Self::HeadersOnly | Self::All => true,
+            Self::None => false,
+            Self::All => true,
             Self::Selected(ordinals) => ordinals.contains(&ordinal),
         }
     }
@@ -83,15 +80,6 @@ fn is_int64_utf8_dictionary(schema: &Schema) -> bool {
     })
 }
 
-/// Estimate the Arrow 60 Bytes record without the payload or Arc internals.
-/// With the pool feature disabled it carries a pointer, a length and the
-/// three-word release descriptor checked by Arrow's test_size_of_deallocation.
-pub fn original_reader_buffer_header_upper_bound() -> Result<usize, LayoutResourceError> {
-    std::mem::size_of::<usize>()
-        .checked_mul(5)
-        .ok_or(LayoutResourceError::Arithmetic)
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReaderArrayHeaderClass {
     Retained,
@@ -106,11 +94,8 @@ struct ReadNodeFacts {
 }
 impl ReadNodeFacts {
     fn bitmap(rows: usize) -> Result<usize, LayoutResourceError> {
-        // Union gather uses one-null/one-valid constants even for an empty
-        // output with a dictionary child's Some(empty) logical null bitmap.
         rows.checked_add(7)
-            .map(|bits| (bits / 8).max(1))
-            .and_then(|bytes| bytes.checked_next_multiple_of(64))
+            .map(|bits| bits / 8)
             .ok_or(LayoutResourceError::Arithmetic)
     }
     fn add(&mut self, bytes: usize) -> Result<(), LayoutResourceError> {
@@ -460,17 +445,13 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         }
         Ok(())
     }
-    fn private_headers(
+    fn repair_payload(
         &mut self,
-        count: usize,
+        bytes: usize,
         class: ReaderArrayHeaderClass,
     ) -> Result<(), ReaderStructureFailure<H>> {
-        if count == 0 {
-            return Ok(());
-        }
-        let bytes = original_reader_buffer_header_upper_bound()?
-            .checked_mul(count)
-            .ok_or(LayoutResourceError::Arithmetic)?;
+        Layout::from_size_align(bytes, arrow_buffer::alloc::ALIGNMENT)
+            .map_err(|_| LayoutResourceError::Arithmetic)?;
         (self.opaque)(bytes, class).map_err(ReaderStructureFailure::Creator)
     }
     fn buffer_branches(
@@ -497,35 +478,14 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                 .ok_or(ReaderStructureFailure::SourceModel(
                     "IPC buffer extent exceeds original message body",
                 ))?;
-            if repair.covers(ordinal) {
-                self.private_headers(1, class)?;
-                if repair.models_payload() {
-                    // Repairable descriptors can overlap and still need
-                    // independent copies. Buffer::from_slice_ref rounds to
-                    // 64 bytes. Empty offset reconstruction needs at most
-                    // eight bytes instead of an alignment copy.
-                    let bytes = len
-                        .max(8)
-                        .checked_next_multiple_of(64)
-                        .ok_or(LayoutResourceError::Arithmetic)?;
-                    (self.opaque)(bytes, class).map_err(ReaderStructureFailure::Creator)?;
-                }
-            }
             if batch.compression().is_some() && !source.is_empty() {
-                let prefix: [u8; 8] = source
-                    .get(..8)
-                    .ok_or(ReaderStructureFailure::SourceModel(
-                        "IPC compressed buffer prefix missing",
-                    ))?
-                    .try_into()
-                    .expect("checked extent");
-                let length = i64::from_le_bytes(prefix);
-                if length >= 0 {
-                    // Same original decompression branch: empty Buffer or
-                    // decompressed Vec adoption creates exactly one Bytes Arc.
-                    // No decompressed payload bytes are invoiced here.
-                    self.private_headers(1, class)?;
-                }
+                source.get(..8).ok_or(ReaderStructureFailure::SourceModel(
+                    "IPC compressed buffer prefix missing",
+                ))?;
+            }
+            // Overlapping descriptors can still require separate copies.
+            if repair.covers(ordinal) && len != 0 {
+                self.repair_payload(len, class)?;
             }
         }
         Ok(())
@@ -571,10 +531,6 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                 "IPC delta values source is unsupported",
             ));
         }
-        // The original concat_bytes uses GenericByteBuilder::finish, NOT
-        // MutableArrayData: two adopted data headers and at most one null
-        // header. Its payload Vecs are unchanged original backing.
-        self.private_headers(3, ReaderArrayHeaderClass::Retained)?;
         self.pushes::<Buffer>(2, ReaderArrayHeaderClass::Temporary)?;
         self.body(ty, ReaderArrayHeaderClass::Temporary)
     }
@@ -592,43 +548,33 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         }
         Ok(())
     }
-    fn logical_null_headers(&mut self, ty: &DataType) -> Result<(), ReaderStructureFailure<H>> {
+    fn logical_null_tables(&mut self, ty: &DataType) -> Result<(), ReaderStructureFailure<H>> {
         self.step()?;
         match ty {
-            DataType::Null => self.private_headers(1, ReaderArrayHeaderClass::Temporary)?,
             DataType::Dictionary(_, values) => {
-                // Installed dictionaries have scalar string values. The
-                // original values logical_nulls is a cheap borrowed clone;
-                // key/value combination can create one BooleanBuffer header.
                 if !matches!(values.as_ref(), DataType::Utf8 | DataType::LargeUtf8) {
                     return Err(ReaderStructureFailure::SourceModel(
                         "IPC logical-null dictionary values unsupported",
                     ));
                 }
-                self.private_headers(1, ReaderArrayHeaderClass::Temporary)?;
             }
             DataType::RunEndEncoded(_, values) => {
-                self.logical_null_headers(values.data_type())?;
-                self.private_headers(1, ReaderArrayHeaderClass::Temporary)?;
+                self.logical_null_tables(values.data_type())?;
             }
             DataType::Union(fields, mode) => {
                 for (_, field) in fields.iter() {
-                    self.logical_null_headers(field.data_type())?;
+                    self.logical_null_tables(field.data_type())?;
                 }
                 if fields.len() == 1 {
                     // Single sparse field just returns its original logical
                     // NullBuffer. Dense remapping uses original gather only.
                     if *mode == arrow_schema::UnionMode::Dense {
-                        self.private_headers(3, ReaderArrayHeaderClass::Temporary)?;
                         self.array::<(i8, arrow_buffer::NullBuffer)>(
                             1,
                             ReaderArrayHeaderClass::Temporary,
                         )?;
                     }
                 } else if !fields.is_empty() {
-                    // Dense gather creates one-null, one-valid and result
-                    // buffers. Sparse mask strategies need no more headers.
-                    self.private_headers(3, ReaderArrayHeaderClass::Temporary)?;
                     self.possible_vector::<(i8, arrow_buffer::NullBuffer)>(fields.len())?;
                     if *mode == arrow_schema::UnionMode::Dense {
                         return Ok(());
@@ -640,21 +586,8 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                     )?;
                     self.possible_vector::<(i8, arrow_buffer::bit_chunk_iterator::BitChunkIterator<'_>)>(fields.len())?;
                     self.possible_vector::<i8>(fields.len())?;
-                    // Optional skip-fully-null strategy creates two unique-ID
-                    // HashSets. This is only an opaque Arrow scratch estimate.
-                    let work = &mut *self.work;
-                    let estimate = novarocks_scalar_types::owned_resources::hashmap::estimate_incremental_insert_bytes_observed::<i8, (), ReaderStructureFailure<H>>(
-                        fields.len(), || work().map_err(ReaderStructureFailure::Creator),
-                    )?;
-                    let estimate = estimate
-                        .checked_mul(2)
-                        .ok_or(LayoutResourceError::Arithmetic)?;
-                    (self.opaque)(estimate, ReaderArrayHeaderClass::Temporary)
-                        .map_err(ReaderStructureFailure::Creator)?;
                 }
             }
-            // Every other actual Array logical_nulls path shares its existing
-            // physical NullBuffer, with no new heap header.
             _ => {}
         }
         Ok(())
@@ -669,17 +602,6 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                 ReaderArrayHeaderClass::Temporary,
             )
             .map_err(ReaderStructureFailure::Creator)?;
-        }
-        Ok(())
-    }
-    fn validation_null_headers(&mut self, ty: &DataType) -> Result<(), ReaderStructureFailure<H>> {
-        // ArrayDataBuilder::validate_data calls validate_nulls once for its
-        // own root. It does not recurse child validate_nulls: child data has
-        // already passed its separate original decoder constructor.
-        if let DataType::FixedSizeList(field, _) = ty
-            && !field.is_nullable()
-        {
-            self.private_headers(1, ReaderArrayHeaderClass::Temporary)?;
         }
         Ok(())
     }
@@ -744,8 +666,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         // Real builder uses align_buffers(true), then validate_data. Child
         // validation invokes validate recursively via get_valid_child_data.
         self.data_layout_table(ty)?;
-        self.data_layout_table(ty)?;
-        self.validation_null_headers(ty)
+        self.data_layout_table(ty)
     }
     fn read_dictionary_node(
         &mut self,
@@ -757,8 +678,6 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         if !present {
             // An omitted dictionary authors its empty values array before
             // the same to_data/make_array route as a present dictionary.
-            self.private_headers(2, ReaderArrayHeaderClass::Retained)?;
-            self.private_headers(1, ReaderArrayHeaderClass::Temporary)?;
             self.array::<Buffer>(2, ReaderArrayHeaderClass::Temporary)?;
             self.body(values, ReaderArrayHeaderClass::Temporary)?;
         }
@@ -837,15 +756,27 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         };
         let mut facts = ReadNodeFacts::default();
         let ty = field.data_type();
+        if bitmap_upper == Some(0) {
+            // For an empty array the offsets descriptor may be omitted.
+            // The reader still needs a single zero offset of the declared width.
+            match ty {
+                DataType::Utf8 | DataType::Binary | DataType::List(_) | DataType::Map(..) => {
+                    self.repair_payload(size_of::<i32>(), class)?;
+                }
+                DataType::LargeUtf8 | DataType::LargeBinary | DataType::LargeList(_) => {
+                    self.repair_payload(size_of::<i64>(), class)?;
+                }
+                _ => {}
+            }
+        }
         match ty {
             DataType::Struct(fields) => {
                 for field in fields {
                     let child =
                         self.read_node(field, class, node_rows, variadic, dictionary_present)?;
                     if bitmap_upper.is_some() && !field.is_nullable() {
-                        // Borrow the original header author, then fund only
-                        // this actual child's independently synthesized bytes.
-                        self.logical_null_headers(field.data_type())?;
+                        // Only this required child's bitmap is synthesized.
+                        self.logical_null_tables(field.data_type())?;
                         self.logical_null_payload(child)?;
                     }
                 }
@@ -853,7 +784,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                 if bitmap_upper.is_none() {
                     for field in fields {
                         if !field.is_nullable() {
-                            self.logical_null_headers(field.data_type())?;
+                            self.logical_null_tables(field.data_type())?;
                         }
                     }
                 }
@@ -873,20 +804,11 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
                     )?;
                     facts.add(child.logical_null_payload_upper)?;
                 }
-                if let Some(bytes) = bitmap_upper {
-                    // Same 0/3 branches as the original header author. Dense
-                    // gather needs two one-bit constants and its result;
-                    // sparse chunk collection can retain old + at most twice
-                    // that backing when it appends one final remainder.
-                    let outputs = usize::from(
-                        fields.len() > 1
-                            || (fields.len() == 1 && *mode == arrow_schema::UnionMode::Dense),
-                    ) * 3;
-                    facts.add(
-                        bytes
-                            .checked_mul(outputs)
-                            .ok_or(LayoutResourceError::Arithmetic)?,
-                    )?;
+                if let Some(bytes) = bitmap_upper
+                    && (fields.len() > 1
+                        || (fields.len() == 1 && *mode == arrow_schema::UnionMode::Dense))
+                {
+                    facts.add(bytes)?;
                 }
                 let slots = self.union_slots(fields)?;
                 self.array::<i32>(slots, ReaderArrayHeaderClass::Temporary)?;
@@ -1095,7 +1017,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         repair_payload: bool,
     ) -> Result<(), ReaderStructureFailure<H>> {
         let repair = if !repair_payload {
-            BufferRepair::HeadersOnly
+            BufferRepair::None
         } else if batch.compression().is_none() && is_int64_utf8_dictionary(schema) {
             BufferRepair::Selected(UTF8_DICTIONARY_OFFSET_REPAIR)
         } else {
@@ -1167,8 +1089,7 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
 
     /// Price the array construction after the original metadata preflight.
     /// The rebased view vector itself is requested by the codec at its exact
-    /// row count. The existing one-buffer reader models a superset of header
-    /// allocations, including the temporary table and the backing header.
+    /// row count. The one-buffer reader accounts for the descriptor table.
     pub fn remapped_flat_int64_utf8_view_headers(
         &mut self,
         schema: &Schema,
@@ -1194,7 +1115,6 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         )?;
         self.read_view_buffers(variadic_buffers, retained, ViewTraversal::HeaderOnly)?;
         self.finish_read_node(tail.data_type(), retained)?;
-        self.private_headers(INT64_UTF8_VALUE_REPAIRS.len(), retained)?;
         self.pushes::<ArrayRef>(2, temporary)
     }
 
@@ -1253,11 +1173,11 @@ impl<H> ReaderArrayStructureObserver<'_, H> {
         backing: RecordBacking,
     ) -> Result<(), ReaderStructureFailure<H>> {
         let repair = if backing != RecordBacking::NeedsAlignmentRepair {
-            BufferRepair::HeadersOnly
+            BufferRepair::None
         } else if batch.compression().is_none()
             && (Self::int64_utf8_view_tail(schema).is_ok() || is_int64_utf8_dictionary(schema))
         {
-            // Arrow 60.2 aligns FixedWidth specs only. Validity and the
+            // The reader aligns fixed-width buffers. Validity and the
             // variadic u8 extents merely alias the original uncompressed body.
             // Geometry validation still checks all descriptors and offsets.
             BufferRepair::Selected(INT64_UTF8_VALUE_REPAIRS)
@@ -1527,8 +1447,7 @@ mod tests {
         assert_eq!(decoded.column(0).to_data(), batch.column(0).to_data());
     }
     #[test]
-    fn reader_decompression_empty_buffer_uses_original_arrow_constructor_and_first_header_refusal()
-    {
+    fn reader_decompression_empty_buffer_preserves_values_and_first_layout_refusal() {
         let mut builder = flatbuffers::FlatBufferBuilder::new();
         let nodes = builder.create_vector(&[arrow_ipc::FieldNode::new(0, 0)]);
         let buffers =
@@ -1559,13 +1478,13 @@ mod tests {
             DataType::Int32,
             false,
         )]));
-        let mut opaque = 0;
+        let mut layouts = Vec::new();
         ReaderArrayStructureObserver {
-            request: &mut |_, _| Ok::<_, &str>(()),
-            opaque: &mut |_, _| {
-                opaque += 1;
-                Ok(())
+            request: &mut |layout, _| {
+                layouts.push(layout);
+                Ok::<_, &str>(())
             },
+            opaque: &mut |_, _| Ok(()),
             work: &mut || Ok(()),
         }
         .record_batch(
@@ -1576,7 +1495,7 @@ mod tests {
             |_| Ok(false),
         )
         .unwrap();
-        assert!(opaque > 0);
+        assert!(layouts.contains(&Layout::new::<Int32Array>()));
         let decoded = arrow_ipc::reader::read_record_batch(
             &Buffer::from(body.to_vec()),
             metadata,
@@ -1591,17 +1510,18 @@ mod tests {
         let refused = std::cell::Cell::new(false);
         let calls = std::cell::Cell::new(0);
         let error = ReaderArrayStructureObserver {
-            request: &mut |_, _| {
+            request: &mut |layout, _| {
+                assert_eq!(layout, layouts[0]);
+                calls.set(calls.get() + 1);
+                refused.set(true);
+                Err("original layout refusal")
+            },
+            opaque: &mut |_, _| {
                 assert!(!refused.get());
                 Ok(())
             },
-            opaque: &mut |_, _| {
-                calls.set(calls.get() + 1);
-                refused.set(true);
-                Err("original header refusal")
-            },
             work: &mut || {
-                assert!(!refused.get(), "no tail after original header refusal");
+                assert!(!refused.get(), "no tail after original layout refusal");
                 Ok(())
             },
         }
@@ -1615,12 +1535,12 @@ mod tests {
         .unwrap_err();
         assert!(matches!(
             error,
-            ReaderStructureFailure::Creator("original header refusal")
+            ReaderStructureFailure::Creator("original layout refusal")
         ));
         assert_eq!(calls.get(), 1);
     }
     #[test]
-    fn reader_misaligned_original_buffer_roundtrip_uses_same_private_header_bound() {
+    fn reader_misaligned_buffer_requests_its_descriptor_bytes_and_roundtrips() {
         let mut builder = flatbuffers::FlatBufferBuilder::new();
         let nodes = builder.create_vector(&[arrow_ipc::FieldNode::new(1, 0)]);
         let buffers =
@@ -1643,16 +1563,17 @@ mod tests {
             DataType::Int32,
             false,
         )]));
-        let mut bounds = 0;
+        let mut repair_bytes = 0;
         ReaderArrayStructureObserver {
             request: &mut |_, _| Ok::<_, ()>(()),
-            opaque: &mut |_, _| {
-                bounds += 1;
+            opaque: &mut |bytes, class| {
+                assert_eq!(class, ReaderArrayHeaderClass::Retained);
+                repair_bytes += bytes;
                 Ok(())
             },
             work: &mut || Ok(()),
         }
-        .record_batch(
+        .record_batch_with_repair_payload(
             schema.as_ref(),
             metadata,
             &body,
@@ -1660,7 +1581,7 @@ mod tests {
             |_| Ok(false),
         )
         .unwrap();
-        assert!(bounds > 0);
+        assert_eq!(repair_bytes, size_of::<i32>());
         let decoded = arrow_ipc::reader::read_record_batch(
             &Buffer::from(body.to_vec()),
             metadata,
@@ -1738,7 +1659,7 @@ mod tests {
             .unwrap();
             bytes
         };
-        assert_eq!(measure(true) - measure(false), 4 * 64);
+        assert_eq!(measure(true) - measure(false), 2 * size_of::<i32>());
         let calls = std::cell::Cell::new(0);
         let stopped = std::cell::Cell::new(false);
         let failure = ReaderArrayStructureObserver {
@@ -1780,7 +1701,7 @@ mod tests {
         );
     }
     #[test]
-    fn reader_validation_nullmask_headers_preserve_masked_fixed_list_and_dictionary_values_nulls() {
+    fn reader_preserves_masked_fixed_list_and_dictionary_values_nulls() {
         let item = Arc::new(Field::new("item", DataType::Int32, false));
         let list: ArrayRef = Arc::new(
             FixedSizeListArray::try_new(
@@ -1858,25 +1779,8 @@ mod tests {
             // original reader to obtain that record's matching source schema.
             let decoded = reader.next().unwrap().unwrap();
             assert_eq!(decoded.column(0).to_data(), batch.column(0).to_data());
-            let mut calls = 0;
-            let ty = batch.column(0).data_type();
-            let mut model = ReaderArrayStructureObserver {
-                request: &mut |_, _| Ok::<_, ()>(()),
-                opaque: &mut |_, class| {
-                    assert_eq!(class, ReaderArrayHeaderClass::Temporary);
-                    calls += 1;
-                    Ok(())
-                },
-                work: &mut || Ok(()),
-            };
-            match ty {
-                DataType::FixedSizeList(..) => model.validation_null_headers(ty).unwrap(),
-                DataType::Struct(fields) => {
-                    model.logical_null_headers(fields[0].data_type()).unwrap()
-                }
-                _ => unreachable!(),
-            }
-            assert!(calls > 0);
+            let ty = decoded.column(0).data_type();
+            assert_eq!(ty, batch.column(0).data_type());
             // Preserve the required child declarations; NULL is allowed only
             // through the original parent mask or unused dictionary entry.
             match ty {
@@ -1984,7 +1888,7 @@ mod tests {
         }
 
         #[test]
-        fn online_empty_dictionary_union_reserves_its_one_bit_constants() {
+        fn online_empty_dictionary_union_has_empty_logical_nulls() {
             let dictionary =
                 DataType::Dictionary(Box::new(DataType::Int32), Box::new(DataType::Utf8));
             let fields =
@@ -2002,13 +1906,7 @@ mod tests {
                 &[],
                 true,
             );
-            assert!(
-                bounds.contains(&(4 * 64, ReaderArrayHeaderClass::Temporary)),
-                "dictionary child fact64 + dense Union constants/result fact3*64"
-            );
-            // This is the actual Arrow branch, independent of the model's byte count:
-            // installed nullable dictionary values return Some(empty logical nulls),
-            // and the dense Union gathers with one-null + one-valid constants.
+            assert!(bounds.is_empty());
             let keys: ArrayRef = Arc::new(
                 DictionaryArray::<Int32Type>::try_new(
                     Int32Array::from(Vec::<i32>::new()),
@@ -2028,7 +1926,7 @@ mod tests {
         }
 
         #[test]
-        fn online_run_value_fact_and_sparse_union_growth_use_their_own_row_geometry() {
+        fn online_run_values_and_sparse_union_bitmaps_follow_their_own_row_counts() {
             let run = DataType::RunEndEncoded(
                 Arc::new(Field::new("run_ends", DataType::Int32, false)),
                 Arc::new(Field::new("values", DataType::Null, true)),
@@ -2043,10 +1941,8 @@ mod tests {
                 &[0; 8],
                 true,
             );
-            assert!(
-                bounds.contains(&(64 + 192, ReaderArrayHeaderClass::Temporary)),
-                "values fact is 2 bits/64 bytes; the expanded run output is 1025 bits/192 bytes"
-            );
+            let expanded = 1025usize.div_ceil(8);
+            assert!(bounds.contains(&(1 + expanded, ReaderArrayHeaderClass::Temporary)));
             let fields = UnionFields::try_new(
                 vec![0, 1],
                 vec![
@@ -2067,9 +1963,7 @@ mod tests {
                 &vec![0; 4100],
                 true,
             );
-            assert!(bounds.contains(&(192 + 3 * 192, ReaderArrayHeaderClass::Temporary)));
-            // Pinned sparse helper initially collects floor(n/64) u64s, then pushes
-            // one remainder. MutableBuffer can grow128->256; cumulative384 <=3*192.
+            assert!(bounds.contains(&(2 * expanded, ReaderArrayHeaderClass::Temporary)));
         }
     }
 }

@@ -45,11 +45,10 @@ pub use construction::{
     preflight_interleave_construction, preflight_interleave_for_layout_construction,
     preflight_null_arrow_structure_observed, preflight_null_construction,
     preflight_null_structure_construction, preflight_null_structure_construction_observed,
-    preflight_primitive_vec_adoption_construction,
-    preflight_primitive_vec_adoption_construction_observed, preflight_uint64_indices_construction,
     values_copy_kind_for_layout_observed, values_copy_kind_observed,
 };
-mod copy_buffer_peak;
+#[cfg(test)]
+mod builder_custody_tests;
 #[path = "selected_copy/list_output.rs"]
 mod list_output;
 pub(crate) use list_output::array_from_segments;
@@ -988,12 +987,8 @@ fn visit<E: From<CopyError>>(
                         ))
                 })?;
                 let selection = full_child_selection(&children, work)?;
-                if let Some(invoice) = work.3.as_deref_mut() {
-                    invoice.original_dictionary_merge_scratch(&children, key, sources)?;
-                }
-                // Original merge/interleave produces at most the full values
-                // domain; original fallback concatenates that domain. No key or
-                // equality decoder and no Mutable dictionary cardinality gate.
+                // Visit the actual value arrays. The dictionary merge strategy
+                // and its lookup tables belong to Arrow.
                 visit(&children, &selection, mode, work)?;
             } else if rows == 0 && mode.is_take() && work.3.is_some() {
                 // ArrayData::new_empty creates an empty values child, instead
@@ -1161,20 +1156,6 @@ fn visit<E: From<CopyError>>(
                 // ids or children. Do not turn it into a preflight refusal.
                 return Ok(());
             }
-            if let Some(invoice) = work.3.as_deref_mut() {
-                if mode.is_raw_take() && raw_nulls != 0 {
-                    invoice.original_nullable_union_scratch(
-                        fields.len(),
-                        rows,
-                        mode,
-                        *union_mode,
-                    )?;
-                } else if mode == CopyMode::Extend && selection.nulls != 0 {
-                    // extend_nulls creates one temporary Vec<i8> per call;
-                    // total null slots bound their summed requests.
-                    invoice.original_union_padding_scratch(selection.nulls)?;
-                }
-            }
             let padding_child = fields.iter().position(|(_, field)| field.is_nullable());
             if *union_mode == UnionMode::Sparse {
                 for (id, _) in fields.iter() {
@@ -1247,9 +1228,6 @@ fn visit<E: From<CopyError>>(
                                     Err(cause) => return Err(original_projection_failure(cause)),
                                 };
                                 invoice.original_null_scratch_metadata(metadata)?;
-                                if matches!(children[0].data_type(), DataType::Union(..)) {
-                                    invoice.original_union_validation_scratch()?;
-                                }
                                 work.3 = Some(invoice);
                             }
                         } else {
@@ -1829,9 +1807,8 @@ pub fn preflight_original_take(
     work.boundary()
 }
 
-/// Observe the original take's source metadata, exact recursive scratch and
-/// locked copy invoice. The caller retains its original source/index lifetime;
-/// this borrowed port neither allocates the output nor authorizes memory.
+/// Observe source metadata, recursive scratch and the requested copy.
+/// The caller keeps the source and indices alive and funds the output.
 pub fn preflight_take_construction<H>(
     array: &dyn Array,
     indices: CopyIndexView<'_>,

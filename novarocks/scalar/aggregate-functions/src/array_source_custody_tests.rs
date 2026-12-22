@@ -134,7 +134,7 @@ fn source_union(id: i8) -> ArrayRef {
 }
 
 #[test]
-fn by_window_source_custody_union_sparse_ids_use_actual_indexed_table_request() {
+fn by_window_source_custody_preserves_sparse_union_ids_and_the_last_buffer_owner() {
     use arrow_array::UnionArray;
     let small = source_union(0);
     let high = source_union(127);
@@ -143,10 +143,8 @@ fn by_window_source_custody_union_sparse_ids_use_actual_indexed_table_request() 
         source_metadata_bytes(small.as_ref(), &mut EvaluationCheckpoints::new(&control)).unwrap();
     let high_envelope =
         source_metadata_bytes(high.as_ref(), &mut EvaluationCheckpoints::new(&control)).unwrap();
-    assert_eq!(
-        high_envelope - low_envelope,
-        4 * 2 * 127 * size_of::<Option<ArrayRef>>()
-    );
+    // Both arrays have one child, one type id and the same public buffers.
+    assert_eq!(high_envelope, low_envelope);
     for (array, id, envelope) in [(small, 0, low_envelope), (high, 127, high_envelope)] {
         let host = Arc::new(WindowHost::default());
         let source =

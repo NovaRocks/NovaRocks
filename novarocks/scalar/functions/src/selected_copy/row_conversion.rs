@@ -15,17 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Arrow-row 60.0 RowConverter::new STRUCTURES, not encoded row payload or
-//! lexsort's different comparator. No converter, null array or row is made here.
+//! Estimate the public sort fields, type clones and nested row conversion work.
 use super::{CopyConstructionError, CopyError, add, mul};
-use arrow_buffer::ScalarBuffer;
-use arrow_row::{OwnedRow, Row, RowConverter, Rows, SortField};
+use arrow_row::{OwnedRow, RowConverter, Rows, SortField};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{ValueSchemaCreation, owned_resources::layout::arc_layout};
-use std::{
-    alloc::Layout,
-    mem::{align_of, size_of},
-};
+use std::alloc::Layout;
 
 #[derive(Debug)]
 pub enum RowConversionStructureFailure<H> {
@@ -71,20 +66,12 @@ impl<H> Model<'_, '_, '_, '_, H> {
         };
         result.map_err(|h| CopyConstructionError::Creator(h).into())
     }
-    fn opaque(
-        &mut self,
-        bytes: usize,
-        retained: bool,
-    ) -> Result<(), RowConversionStructureFailure<H>> {
+    fn opaque(&mut self, bytes: usize) -> Result<(), RowConversionStructureFailure<H>> {
         if bytes == 0 {
             return Ok(());
         }
         (self.observe)(true).map_err(CopyConstructionError::Creator)?;
-        let result = if retained {
-            self.retained.observe_opaque_upper_bound(bytes)
-        } else {
-            self.temporary.observe_opaque_upper_bound(bytes)
-        };
+        let result = self.temporary.observe_opaque_upper_bound(bytes);
         result.map_err(|h| CopyConstructionError::Creator(h).into())
     }
     fn table<T>(
@@ -164,18 +151,6 @@ impl<H> Model<'_, '_, '_, '_, H> {
             )),
         }
     }
-    fn private_vector(
-        &mut self,
-        len: usize,
-        width: usize,
-        retained: bool,
-    ) -> Result<(), RowConversionStructureFailure<H>> {
-        if len == 0 {
-            return Ok(());
-        }
-        // Arrow owns each codec vector. Estimate its payload from the public fields.
-        self.opaque(mul(len, width)?, retained)
-    }
     fn converter<'s, I>(&mut self, types: I) -> Result<(), RowConversionStructureFailure<H>>
     where
         I: Iterator<Item = &'s DataType> + ExactSizeIterator + Clone,
@@ -188,7 +163,6 @@ impl<H> Model<'_, '_, '_, '_, H> {
         for ty in types.clone() {
             self.clone_type(ty)?;
         }
-        self.private_vector(count, codec_upper()?, true)?;
         for ty in types {
             self.codec(ty)?;
         }
@@ -281,7 +255,7 @@ impl<H> Model<'_, '_, '_, '_, H> {
         })?;
         let bytes = crate::arrow_result_custody::custody_type_metadata_upper_bound(nodes)
             .map_err(CopyError::Control)?;
-        self.opaque(bytes, false)
+        self.opaque(bytes)
     }
     fn null_conversion<'s, I>(
         &mut self,
@@ -291,29 +265,24 @@ impl<H> Model<'_, '_, '_, '_, H> {
     where
         I: Iterator<Item = &'s DataType> + ExactSizeIterator + Clone,
     {
-        let count = types.len();
-        self.null_conversion_borrowed(&mut types.into_iter(), count, rows_bound)
+        self.null_conversion_borrowed(&mut types.into_iter(), rows_bound)
     }
     fn null_conversion_borrowed(
         &mut self,
         types: &mut dyn Iterator<Item = &DataType>,
-        count: usize,
         rows_bound: usize,
     ) -> Result<(), RowConversionStructureFailure<H>> {
-        // Internal null sentinel conversion only. Offset/LengthTracker tables
-        // are conservative bounded original structure, not encoded byte stock.
-        self.opaque(mul(add(rows_bound, 1)?, size_of::<usize>())?, false)?;
-        self.opaque(mul(rows_bound, size_of::<usize>())?, false)?;
-        self.private_vector(count, encoder_upper()?, false)?;
+        // Logical offsets and lengths for the null-sentinel rows.
+        self.opaque(mul(add(rows_bound, 1)?, size_of::<usize>())?)?;
+        self.opaque(mul(rows_bound, size_of::<usize>())?)?;
         for ty in types {
             self.step()?;
             match ty {
                 DataType::Dictionary(_, value) => {
-                    self.null_conversion_borrowed(&mut std::iter::once(value.as_ref()), 1, 0)?
+                    self.null_conversion_borrowed(&mut std::iter::once(value.as_ref()), 0)?
                 }
                 DataType::Struct(fields) => self.null_conversion_borrowed(
                     &mut fields.iter().map(|f| f.data_type()),
-                    fields.len(),
                     rows_bound,
                 )?,
                 DataType::List(field)
@@ -321,11 +290,10 @@ impl<H> Model<'_, '_, '_, '_, H> {
                 | DataType::ListView(field)
                 | DataType::LargeListView(field) => {
                     self.temporary_slice_headers(field.data_type())?;
-                    self.null_conversion_borrowed(&mut std::iter::once(field.data_type()), 1, 0)?
+                    self.null_conversion_borrowed(&mut std::iter::once(field.data_type()), 0)?
                 }
                 DataType::FixedSizeList(field, width) => self.null_conversion_borrowed(
                     &mut std::iter::once(field.data_type()),
-                    1,
                     mul(
                         rows_bound,
                         usize::try_from(*width).map_err(|_| {
@@ -337,7 +305,6 @@ impl<H> Model<'_, '_, '_, '_, H> {
                     self.temporary_slice_headers(value.data_type())?;
                     self.null_conversion_borrowed(
                         &mut std::iter::once(value.data_type()),
-                        1,
                         rows_bound,
                     )?
                 }
@@ -347,7 +314,6 @@ impl<H> Model<'_, '_, '_, '_, H> {
                     for (_, field) in fields.iter() {
                         self.null_conversion_borrowed(
                             &mut std::iter::once(field.data_type()),
-                            1,
                             rows_bound,
                         )?;
                     }
@@ -358,33 +324,10 @@ impl<H> Model<'_, '_, '_, '_, H> {
         Ok(())
     }
 }
-fn codec_upper() -> Result<usize, CopyError> {
-    // Arrow 60 Codec adds Map(RowConverter), dominated by the existing
-    // Struct/Union payloads below. No mirrored enum or fabricated Layout:
-    // largest public payload plus tag/alignment padding remains an upper.
-    let payload = size_of::<(RowConverter, OwnedRow)>().max(size_of::<(
-        Vec<RowConverter>,
-        Vec<i8>,
-        Vec<OwnedRow>,
-    )>());
-    add(payload, mul(2, align_of::<usize>())?)
-}
-fn encoder_upper() -> Result<usize, CopyError> {
-    // Arrow 60 Encoder adds Map(Rows), dominated by the existing Rows/Row
-    // and four public Union payloads. This is temporary opaque geometry only.
-    let payload = size_of::<(Rows, Row<'static>)>().max(size_of::<(
-        Vec<Rows>,
-        Vec<i8>,
-        ScalarBuffer<i8>,
-        Option<ScalarBuffer<i32>>,
-    )>());
-    add(payload, mul(2, align_of::<usize>())?)
-}
 
 /// Inputs are previously validated immutable carrier declarations, borrowed
 /// through a cloneable exact-size iterator. No Arrow metadata supplies semantics.
-/// Observe the actual SortField Vec/type clones, RowConverter fields Arc,
-/// private codec vectors and internal null-sentinel constructor structures.
+/// Observe sort fields, type clones and nested null-sentinel construction.
 /// The caller invokes ONE original RowConverter::new only after success, keeps
 /// temporary through it, and retains the finite marker plus original TYPE hold
 /// in its converter wrapper. Never retain key arrays to represent this hold.

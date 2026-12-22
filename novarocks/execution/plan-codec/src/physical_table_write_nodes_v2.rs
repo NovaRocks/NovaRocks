@@ -30,7 +30,6 @@ use crate::{
         preflight_aggregate_binding_copy_types, preflight_aggregate_binding_copy_types_in,
     },
     physical_binding_v2::{BindingProjectionLimits, MaterializationModel},
-    physical_connector_payload_v2::{bytes_shared_upper, bytes_shared_upper_for_mode},
     physical_expression_v2::{DecodedExpressions, EncodedExpressions},
     physical_node_v2::*,
     physical_properties_v2 as properties,
@@ -976,36 +975,11 @@ fn prepare_decode_core(
                 None => m.numerical_facts(source, e.values().count(), l.node)?,
             };
             let id = required(t.handle_payload_id, w)?;
-            let payload = if let Some(callback) = admit.as_mut() {
-                e.values().payloads().payload_captured_in(
-                    id,
-                    &mut |payload, _| {
-                        if !payload.payload().is_empty() {
-                            m.requests = add(m.requests, 1)?;
-                            m.requested = add(m.requested, bytes_shared_upper_for_mode(true)?)?;
-                        }
-                        m.admit_in(source, e.values().count(), l.node, &mut **callback)?;
-                        Ok::<(), Error>(())
-                    },
-                    w,
-                )?
-            } else {
-                e.values().payloads().payload_observed(id, w)?
-            };
-            let payload = completed(
+            let payload = e.values().payloads().payload_in(id, w)?;
+            completed(
                 payload.ok_or_else(|| invalid("writer payload reference is unknown")),
                 w,
             )?;
-            if admit.is_none() && !payload.payload().is_empty() {
-                m.requests = add(m.requests, 1)?;
-                m.requested = add(m.requested, bytes_shared_upper()?)?;
-            }
-            match admit.as_mut() {
-                Some(callback) => {
-                    m.admit_in(source, e.values().count(), l.node, &mut **callback)?
-                }
-                None => m.numerical_facts(source, e.values().count(), l.node)?,
-            };
         }
         Raw::Finish(t) => {
             if admit.is_none() {

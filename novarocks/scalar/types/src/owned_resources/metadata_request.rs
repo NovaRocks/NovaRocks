@@ -93,8 +93,7 @@ impl From<super::layout::LayoutResourceError> for MetadataRequestError {
             }
             super::layout::LayoutResourceError::ArcHeader
             | super::layout::LayoutResourceError::ArcBacking
-            | super::layout::LayoutResourceError::Arithmetic
-            | super::layout::LayoutResourceError::BytesShared => Self::Arithmetic,
+            | super::layout::LayoutResourceError::Arithmetic => Self::Arithmetic,
         }
     }
 }

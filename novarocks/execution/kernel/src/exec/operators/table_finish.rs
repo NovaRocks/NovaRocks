@@ -1173,10 +1173,7 @@ pub(crate) fn root_artifact_chunk_with_construction(
                     .map_err(|_| KernelFailure::ResourceExhausted)?,
                 )?,
                 RootArtifactStep::KindWrapper => {
-                    super::compiled_writer_statistics::grouped_primitive_adoption(
-                        owner.as_ref(),
-                        control,
-                    )?;
+control.checkpoint(0)?;
                     owner.request(arc(Layout::new::<Int8Array>())?)?;
                 }
                 RootArtifactStep::ListWrapper => {

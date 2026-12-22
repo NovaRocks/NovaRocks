@@ -483,7 +483,7 @@ impl SortOperator {
         if keep_keys && selected.len() == source.len() {
             return Ok(Some(sorted));
         }
-        creation.buffer_adoption(temporary.as_ref())?;
+        creation.observe_work(0)?;
         let indices = arrow::array::UInt64Array::from(selected);
         let payload = creation.begin(&source)?;
         let key_owner = creation.begin(&source)?;

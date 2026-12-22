@@ -141,18 +141,16 @@ fn relation_caller_owned_hand_wire_layout_and_original_namespace_loans() {
             (DataType::Struct(a), DataType::Struct(b)) => assert!(Arc::ptr_eq(&a[0], &b[0])),
             _ => panic!("complete Struct source lost"),
         }
-        // Per occurrence: schema Vec/Box, guarantees Vec/Box, ordering
-        // Vec/Box and five promotable Shared ceilings (3 columns +
-        // table/view). Type handles share backing; Metadata adds String+coverage2.
-        assert_eq!(decoded.facts().allocation_requests_upper_bound, 27);
+        // Each occurrence owns schema, guarantees and ordering Vec/Box pairs.
+        // Metadata also owns its kind and a coverage Vec/Box pair.
+        assert_eq!(decoded.facts().allocation_requests_upper_bound, 17);
         let expected_bytes = Layout::array::<usize>(2).unwrap().size()
             + Layout::array::<p::Relation>(2).unwrap().size()
             + 2 * (2 * Layout::array::<p::RelationField>(3).unwrap().size()
                 + 2 * Layout::array::<p::PredicateGuarantee>(3).unwrap().size()
                 + 2 * Layout::array::<p::OrderingKey>(2).unwrap().size())
             + kind_bytes
-            + 6
-            + 10 * bytes_shared_upper()?;
+            + 6;
         assert_eq!(
             decoded.facts().allocation_request_bytes_upper_bound,
             expected_bytes
@@ -700,9 +698,8 @@ fn relation_receiver_actual_ordering_request_beats_late_control() {
             SOURCE,
             limits(),
             &mut |facts| {
-                // One root index+output, schema2, guarantees2, five Shared
-                // ceilings, ordering2 = 13. Type-handle clones add no requests.
-                if facts.allocation_requests_upper_bound == 13 && captured_at.is_none() {
+                // Index and output, then schema, guarantees and ordering pairs.
+                if facts.allocation_requests_upper_bound == 8 && captured_at.is_none() {
                     captured_at = Some(trace(&control).len());
                 }
                 Ok(())
@@ -717,7 +714,7 @@ fn relation_receiver_actual_ordering_request_beats_late_control() {
             control.arm(Some((at, cause)));
             let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode)?;
             let mut bounded = limits();
-            bounded.max_allocation_requests = 12;
+            bounded.max_allocation_requests = 7;
             let result = decode_relations_in(
                 &definitions,
                 &reads,

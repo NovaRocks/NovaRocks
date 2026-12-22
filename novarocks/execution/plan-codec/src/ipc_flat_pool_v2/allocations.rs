@@ -31,9 +31,6 @@ pub(crate) struct Requests {
     pub count: usize,
 }
 
-// The original locked private-layout author is shared with standard Arrow
-// stream construction; the codec retains its original source-model checks.
-type FieldLocation = novarocks_functions::arrow_ipc_construction::LockedFieldLocation;
 fn invalid() -> TypeCodecError {
     TypeCodecError::InvalidShape("flat writer allocation request is not representable")
 }
@@ -83,20 +80,8 @@ pub(crate) fn batch_and_stream_requests_core(
     stream_capacity: usize,
     mut work: Option<&mut CompileCheckpoints<'_>>,
 ) -> Result<Requests, TypeCodecError> {
-    let field_location = Layout::new::<FieldLocation>();
-    let matches_source = field_location.size() == 8 && field_location.align() == 4;
-    if let Some(work) = work.as_deref_mut() {
-        work.step()?;
-    }
-    if !matches_source {
-        return Err(TypeCodecError::InvalidShape(
-            "flat writer FieldLoc allocation source layout changed",
-        ));
-    }
     let mut requests = Requests { bytes: 0, count: 0 };
     requests.request::<u8>(batch_backing, work.as_deref_mut())?;
-    requests.request::<FieldLocation>(4, work.as_deref_mut())?;
-    requests.request::<u32>(4, work.as_deref_mut())?;
     requests.request::<u8>(stream_capacity, work)?;
     Ok(requests)
 }

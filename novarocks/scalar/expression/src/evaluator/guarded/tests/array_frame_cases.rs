@@ -290,7 +290,7 @@ fn original_domain_policy_does_not_expand_volatile_if_inside_coalesce() {
     else {
         panic!("expected RAND output admission before reading the selected rows")
     };
-    assert_eq!(facts.requests(), 12);
+    assert_eq!(facts.requests(), 8 + demand.len());
     assert!(facts.bytes() >= 2 * size_of::<i64>());
     assert_eq!(
         &calls[1..],

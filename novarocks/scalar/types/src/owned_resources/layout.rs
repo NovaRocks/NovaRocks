@@ -15,16 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Shared payloads and the separately versioned bytes model.
-//! Shared is a conservative private-layout upper bound. The actual caller
-//! owns conditional creation and each later promotion or clone occurrence.
+//! Layouts of publicly observable shared payloads.
 
-use super::profile::require_locked_bytes_request_model;
-use std::{
-    alloc::Layout,
-    mem::{align_of, size_of},
-    sync::atomic::AtomicUsize,
-};
+use std::alloc::Layout;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LayoutResourceError {
@@ -32,7 +25,6 @@ pub enum LayoutResourceError {
     ArcHeader,
     ArcBacking,
     Arithmetic,
-    BytesShared,
 }
 
 impl std::fmt::Display for LayoutResourceError {
@@ -42,7 +34,6 @@ impl std::fmt::Display for LayoutResourceError {
             Self::ArcHeader => "Arc header layout cannot be represented",
             Self::ArcBacking => "Arc backing layout cannot be represented",
             Self::Arithmetic => "allocation request layout arithmetic overflow",
-            Self::BytesShared => "shared Bytes backing layout cannot be represented",
         })
     }
 }
@@ -53,28 +44,6 @@ impl std::error::Error for LayoutResourceError {}
 /// Keep the fallible port shared with other request authors.
 pub fn arc_layout(payload: Layout) -> Result<Layout, LayoutResourceError> {
     Ok(payload)
-}
-
-pub fn bytes_shared_upper() -> Result<usize, LayoutResourceError> {
-    require_locked_bytes_request_model();
-    // bytes 1.11 From<Vec> reuses its payload and conditionally boxes Shared.
-    // Private repr(Rust) fields plus per-field padding are an upper bound,
-    // never an exact private mirror. An empty Vec with spare capacity can
-    // also take this branch; no condition is inferred from payload length.
-    let alignment = align_of::<*mut u8>()
-        .max(align_of::<usize>())
-        .max(align_of::<AtomicUsize>());
-    let fields = size_of::<*mut u8>()
-        .checked_add(size_of::<usize>())
-        .and_then(|n| n.checked_add(size_of::<AtomicUsize>()))
-        .ok_or(LayoutResourceError::Arithmetic)?;
-    let size = (alignment - 1)
-        .checked_mul(3)
-        .and_then(|n| fields.checked_add(n))
-        .ok_or(LayoutResourceError::Arithmetic)?;
-    Layout::from_size_align(size, alignment)
-        .map(|layout| layout.pad_to_align().size())
-        .map_err(|_| LayoutResourceError::BytesShared)
 }
 
 #[cfg(test)]
@@ -88,13 +57,5 @@ mod tests {
             assert_eq!(arc_layout(payload), Ok(payload));
         }
         assert!(Layout::array::<u32>(usize::MAX).is_err());
-    }
-
-    #[test]
-    fn shared_private_padding_upper_is_not_an_exact_or_conditional_request() {
-        assert_eq!(size_of::<usize>(), 8);
-        // Three eight-byte fields, each allowing seven padding bytes: 45,
-        // rounded to eight-byte alignment = 48. No payload-length parameter.
-        assert_eq!(bytes_shared_upper(), Ok(48));
     }
 }

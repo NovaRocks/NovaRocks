@@ -18,8 +18,8 @@
 //! Borrowed actual reader ports; this adapter owns no scope or policy.
 use arrow::{array::ArrayData, datatypes::Field};
 use novarocks_constant_types::{
-    ConstantCreationFailure, ConstantOwnerResourceFacts, ConstantPolicy, ConstantPool,
-    ConstantSourceOwner,
+    ConstantCreationFailure, ConstantOwnerResourceFacts, ConstantPool, ConstantSourceOwner,
+    ConstantValidation,
 };
 use novarocks_scalar_types::{CompileCheckpoints, ValueSchemaCreationScope};
 use std::sync::Arc;
@@ -79,14 +79,14 @@ impl<'a, E> ReaderCreation<'a, E> {
         field: Arc<Field>,
         value_type: novarocks_scalar_types::FunctionValueType,
         data: ArrayData,
-        policy: ConstantPolicy,
+        validation: ConstantValidation,
         source: ConstantSourceOwner,
         admit: &mut impl FnMut(&ConstantOwnerResourceFacts) -> Result<(), ConstantCreationFailure<E>>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<ConstantPool, ConstantCreationFailure<E>> {
         match self {
             Self::Single(creation) => ConstantPool::try_new_with_creator_in(
-                field, value_type, data, policy, source, creation, admit, work,
+                field, value_type, data, validation, source, creation, admit, work,
             ),
             Self::Paired {
                 temporary,
@@ -96,7 +96,7 @@ impl<'a, E> ReaderCreation<'a, E> {
                 field,
                 value_type,
                 data,
-                policy,
+                validation,
                 source,
                 temporary,
                 pool,

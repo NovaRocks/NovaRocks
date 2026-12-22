@@ -26,7 +26,6 @@ use crate::{
         geometry::{add, mul},
     },
     physical_type_v2::TypeCodecError,
-    resource_source_model::LOCKED_FAMILY,
 };
 use flatbuffers::FlatBufferBuilder;
 use novarocks_constant_types::ConstantPool;
@@ -236,8 +235,7 @@ fn own_work(
     let summary = geometry.nodes;
     let header_pushes = add(add(geometry.nodes, geometry.buffers)?, geometry.view_fields)?;
     // Each node's body work includes validity/range checks and <=N offsets;
-    // byte copies/initialization and opaque builder work use the same locked
-    // four-storage-visits source cover as the existing flat writer.
+    // count backing initialization and copying as in the flat writer.
     let body_checks = add(geometry.total_rows, mul(8, geometry.nodes)?)?;
     let storage = add(mul(4, request_bytes)?, request_count)?;
     let own_work = add(
@@ -252,12 +250,9 @@ type HostError<H> = ProjectionFailure<TypeCodecError, H>;
 type HostPoolAdmit<'a, H> = dyn FnMut(&RecursivePoolWriteFacts) -> Result<(), HostError<H>> + 'a;
 
 fn validate_writer_environment() -> Result<(), TypeCodecError> {
-    if !(LOCKED_FAMILY
-        && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
-        && cfg!(target_endian = "little"))
-    {
+    if !cfg!(target_endian = "little") {
         return Err(shape(
-            "recursive writer source model does not match this target",
+            "recursive pool writer requires a little-endian target",
         ));
     }
     Ok(())
@@ -510,7 +505,11 @@ fn emit_record<H>(
 ) -> Result<Vec<u8>, HostError<H>> {
     work.flush()?;
     if let Some(request) = request.as_deref_mut() {
-        ipc_flat_pool_v2::request_record_backing_in(&prepared.construction, request, work)?;
+        ipc_flat_pool_v2::request_writer_vec_in(
+            prepared.construction.batch_backing,
+            request,
+            work,
+        )?;
     }
     let mut batch = ipc_flat_pool_v2::reserve(prepared.construction.batch_backing, work)?;
     ipc_flat_pool_v2::initialize_to(&mut batch, prepared.construction.batch_backing, work)?;

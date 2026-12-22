@@ -68,31 +68,6 @@ fn by_copy_joint_invoice_optional_sink_keeps_original_work_and_extent_author() {
     assert!(facts.copied_root.is_none());
 }
 #[test]
-fn by_copy_joint_invoice_buffer_growth_covers_real_constructor_hint_and_overlap() {
-    for (initial, required) in [
-        (0, 0),
-        (1, 1),
-        (1, 65),
-        (1000, 7),
-        (64, 129),
-        (1024, 100000),
-    ] {
-        let facts = CopyBufferPeak::mutable(initial, required).unwrap();
-        let initial = zip::rounded_capacity(initial).unwrap();
-        let mut capacity = initial;
-        let mut observed_peak = initial;
-        for n in 0..=required {
-            if n > capacity {
-                let replacement = zip::rounded_capacity(n).unwrap().max(capacity * 2);
-                observed_peak = observed_peak.max(capacity + replacement);
-                capacity = replacement;
-            }
-        }
-        assert!(facts.retained_upper() >= capacity);
-        assert!(facts.transient_upper() >= observed_peak);
-    }
-}
-#[test]
 fn by_copy_joint_invoice_result_identity_cannot_be_reused_for_another_copy() {
     let original: ArrayRef = Arc::new(Int64Array::from(vec![1]));
     let another: ArrayRef = Arc::new(Int64Array::from(vec![1]));
@@ -155,8 +130,8 @@ fn by_copy_joint_invoice_original_empty_nested_offsets_are_actual_backing() {
         .unwrap(),
     );
     fn payload(data: &ArrayData) -> usize {
-        data.buffers().iter().map(|b| b.capacity()).sum::<usize>()
-            + data.nulls().map_or(0, |n| n.buffer().capacity())
+        data.buffers().iter().map(|b| b.len()).sum::<usize>()
+            + data.nulls().map_or(0, |n| n.buffer().len())
             + data.child_data().iter().map(payload).sum::<usize>()
     }
     for source in [strings, list, structure, view, dictionary, run] {
@@ -183,21 +158,6 @@ fn by_copy_joint_invoice_original_empty_nested_offsets_are_actual_backing() {
 }
 
 #[test]
-fn original_filter_null_compression_requests_the_extra_u64_word() {
-    for (selected, bytes) in [
-        (0, 8),
-        (1, 8),
-        (63, 8),
-        (64, 16),
-        (511, 64),
-        (512, 72),
-        (513, 72),
-    ] {
-        assert_eq!(original_filter_null_words_bytes(selected).unwrap(), bytes);
-    }
-}
-
-#[test]
 fn by_copy_original_scratch_counts_inline_entries_and_checks_layout() {
     assert_eq!(
         scratch_payload::<Option<usize>>(1).unwrap(),
@@ -207,4 +167,103 @@ fn by_copy_original_scratch_counts_inline_entries_and_checks_layout() {
     assert_eq!(scratch_payload::<u64>(0).unwrap(), 0);
     assert_eq!(scratch_payload::<()>(usize::MAX).unwrap(), 0);
     assert!(scratch_payload::<u64>(usize::MAX).is_err());
+}
+
+#[test]
+fn take_settles_the_same_output_once_and_preserves_shortfall_refusal() {
+    use crate::arrow_result_custody::{custom_buffer_metadata, retain_copied_result_backing};
+    use crate::testkit::custody::{Control, Host};
+    use arrow_buffer::NullBuffer;
+
+    let source: ArrayRef = Arc::new(Int64Array::from(vec![41, 43]));
+    let indices = UInt32Array::from(vec![1]);
+    let original = arrow_select::take::take(source.as_ref(), &indices, None).unwrap();
+    let capacity = original.to_data().buffers()[0].capacity();
+    let retained = capacity + custom_buffer_metadata();
+    let run = |with_index_bitmap: bool, grant: usize, refuse: Option<usize>| {
+        // The optional all-valid index bitmap adds real temporary traversal
+        // work without changing the selected value or its output backing.
+        let indices = UInt32Array::new(
+            vec![1].into(),
+            with_index_bitmap.then(|| NullBuffer::new_valid(1)),
+        );
+        let sources = CopySources {
+            source: source.clone(),
+            indices: CopyIndices::UInt32(Arc::new(indices)),
+            _original_owner: (),
+        };
+        let host = Arc::new(Host::default());
+        if let Some(at) = refuse {
+            host.refuse_at(at, KernelFailure::DeadlineExceeded);
+        }
+        let control = Control::default();
+        let mut work = EvaluationCheckpoints::new(&control);
+        let mut invoice = CopyInvoiceTotals::default();
+        super::super::preflight_take_with_invoice(
+            source.as_ref(),
+            &[Some(1)],
+            |_| Ok(()),
+            |_| Ok(()),
+            None,
+            ScratchCoverage::RecursiveSelections,
+            Some(&mut invoice),
+        )
+        .unwrap();
+        let mut facts = invoice.finish(0).unwrap();
+        facts.bind_original_copy(&original);
+        let charge = OpaqueRetainedCharge::try_new(host.clone()).unwrap();
+        let allocator = HostAggregateAllocator::try_new(host.clone()).unwrap();
+        let mut reservation = charge.reserve_operation(grant).unwrap();
+        let result = retain_copied_result_backing(
+            original.clone(),
+            sources,
+            charge,
+            &mut reservation,
+            allocator,
+            &facts,
+            &mut work,
+        );
+        let events = host.ledger.lock().unwrap().events.clone();
+        let opaque = events
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &(is_opaque, bytes))| is_opaque.then_some((i, bytes)))
+            .collect::<Vec<_>>();
+        assert_eq!(opaque[0].1, grant);
+        if grant < retained {
+            assert_eq!(opaque.len(), 2);
+            assert_eq!(opaque[1].1, retained - grant);
+        } else {
+            assert_eq!(opaque.len(), 1);
+        }
+        if let Some(at) = refuse {
+            assert_eq!(opaque[1].0, at);
+            assert_eq!(result.err(), Some(KernelFailure::DeadlineExceeded));
+            assert_eq!(reservation.remaining_bytes(), grant);
+            assert_eq!(host.opaque_bytes(), grant);
+            drop(reservation);
+        } else {
+            let copied = result.unwrap();
+            assert_eq!(copied.new_buffer_stock, capacity);
+            assert_eq!(copied.values.to_data(), original.to_data());
+            assert_eq!(
+                reservation.remaining_bytes(),
+                grant.saturating_sub(retained)
+            );
+            drop(reservation);
+            let alias = copied.values.to_data().buffers()[0].clone();
+            drop(copied);
+            assert_eq!(host.opaque_bytes(), retained);
+            drop(alias);
+        }
+        work.finish().unwrap();
+        host.zero();
+        let units = control.trace.lock().unwrap().iter().sum::<u32>();
+        (opaque.last().unwrap().0, units)
+    };
+    let (_, plain) = run(false, retained, None);
+    let (_, bitmap) = run(true, retained, None);
+    assert!(bitmap > plain);
+    let (at, _) = run(false, capacity, None);
+    run(false, capacity, Some(at));
 }

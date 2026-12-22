@@ -199,10 +199,10 @@ fn check_original_value_namespace_geometry(caps: Option<ValueProjectionLimits>) 
                 std::slice::from_ref(value)
             );
             let final_facts = prefixes.last().unwrap();
-            assert_eq!(final_facts.allocation_requests_upper_bound, 3);
+            assert_eq!(final_facts.allocation_requests_upper_bound, 2);
             assert_eq!(
                 final_facts.allocation_request_bytes_upper_bound,
-                size_of::<usize>() + size_of::<p::ValueDef>() + bytes_shared_upper().unwrap()
+                size_of::<usize>() + size_of::<p::ValueDef>()
             );
             assert_eq!(final_facts.origin_reference_count, 2);
             assert!(

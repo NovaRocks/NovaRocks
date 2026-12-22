@@ -997,10 +997,8 @@ fn reserve(
 ) -> ExecutionResult<()> {
     let needed = add(buffer.len(), additional)?;
     if needed > buffer.capacity() {
-        // MutableBuffer rounds to Arrow's 64-byte alignment and can double.
-        let rounded = add(needed, 63)? & !63;
-        let capacity = rounded.max(buffer.capacity().saturating_mul(2));
-        owner.request(array_layout::<u8>(capacity)?)?;
+        array_layout::<u8>(needed)?;
+        owner.request(array_layout::<u8>(additional)?)?;
         buffer.try_reserve(additional).map_err(buffer_error)?;
     }
     Ok(())

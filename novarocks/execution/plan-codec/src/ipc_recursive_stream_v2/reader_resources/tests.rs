@@ -381,7 +381,7 @@ fn recursive_source_retention_and_checked_arithmetic_fail_before_hidden_work() {
     assert_eq!(control.trace().len(), 2); // entry + ordinary tail, no nested owner
     assert!(add(usize::MAX, 1).is_err());
     assert!(mul(usize::MAX, 2).is_err());
-    assert!(capacity(usize::MAX).is_err());
+    assert!(payload_layout(usize::MAX).is_err());
     let control = Control::default();
     let work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     work.finish().unwrap();
@@ -661,16 +661,19 @@ fn recursive_request_count_includes_body_repair_and_empty_offset_payload_request
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     let payload = payload(&input, &mut work).unwrap();
-    assert_eq!(payload.body_capacity, 64);
+    assert_eq!(payload.body_capacity, body.len());
     assert_eq!(payload.repair_count, 1);
-    assert_eq!(payload.repair_capacity, 64);
+    assert_eq!(payload.repair_capacity, size_of::<i32>());
     assert_eq!(payload.empty_offsets_count, 1);
     assert_eq!(payload.empty_offsets_capacity, 4);
     let structures = reader_allocations::preflight(&input, &payload, &mut work).unwrap();
     let diagnostic = reader_diagnostics::preflight(&input, &mut work).unwrap();
     work.finish().unwrap();
     let facts = admitted(&input, 1 << 20, reader_limits(), &Control::default()).unwrap();
-    assert_eq!(facts.payload_request_bytes_upper_bound, 64 + 64 + 4);
+    assert_eq!(
+        facts.payload_request_bytes_upper_bound,
+        body.len() + 2 * size_of::<i32>()
+    );
     assert_eq!(
         facts.allocation_request_count_upper_bound,
         structures.allocation_requests_upper_bound
