@@ -2305,7 +2305,7 @@ struct PendingPayload {
     rows: usize,
 }
 
-// Design: ADR-0360 (docs/adr/ADR-0360-let-exchange-receivers-bound-delivery.md)
+// Design: ADR-0362 (docs/adr/ADR-0362-let-exchange-receivers-bound-delivery.md)
 // Twice the normal 1 MiB builder target leaves room for a whole input
 // segment. Only the encoded NRU1 length decides whether to split.
 const ENCODED_BATCH_TARGET: usize = 2 * 1024 * 1024;
