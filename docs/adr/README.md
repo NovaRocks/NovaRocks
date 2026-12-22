@@ -194,9 +194,9 @@ code-anchors:
 
 - [ADR-0223](ADR-0223-result-content-identity-and-deterministic-fingerprints.md) — 内容身份为何逐列显式选择、NaN 规范化与首次接纳代表为何分开、确定指纹为何只作证据并由原 owner 判定适用资格（active；补充 ADR-0205，限当前准入支持面）
 - [ADR-0222](ADR-0222-typed-task-summaries-and-per-kind-completion.md) — summary 为何按封闭种类声明准确作者、先冻结贡献单位、逐种类公平归并并独立核对 Root 与 Task 完成（active；补充 ADR-0206/0208，原发布、严格消费与真实退出保留；生产节点作者一项由 ADR-0278 部分替代）
-- [ADR-0218](ADR-0218-work-credentials-and-credentialed-entries.md) — 查询工作为何把原义务留在 join owner，由身份 owner 签发窄入口，并分开捕获析构、报告退休与真实收敛（active；补充 ADR-0211/0216/0194，第三方内部作业与监督覆盖边界另列。FE 共同监督的方向由 [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替代，BE 凭证规则保留）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，规则 6 的等待责任可移交，保留真实退出要求）
+- [ADR-0218](ADR-0218-work-credentials-and-credentialed-entries.md) — 查询工作为何把原义务留在 join owner，由身份 owner 签发窄入口，并分开捕获析构、报告退休与真实收敛（active；补充 ADR-0211/0216/0194，第三方内部作业与监督覆盖边界另列。FE 共同监督的方向由 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代，BE 凭证规则保留）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，规则 6 的等待责任可移交，保留真实退出要求）
 - [ADR-0221](ADR-0221-schema-free-online-units-and-prepared-layout-recipes.md) — 在线数据为何在准备期冻结完整布局、只传独立标准批次，并分开物理NULL、逻辑requiredness、原预算与真实线程退出（active；补充ADR-0209，普通root IPC保持）（COW 结果用途与编码由 ADR-0233 部分替代，共享 NRU1/BatchRecipe 与原 root IPC 保留）
-- [ADR-0211](ADR-0211-deterministic-control-runtime-and-task-ownership.md) — BE 如何保管工作、同步准入和终态记录（active，FE 采用共同运行时的方向由 [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替代，角色协调与回收监督由 ADR-0355 部分替代，历史和保留期由 ADR-0350 部分替代，保留原来源结算和真实工作保管；部分替代 ADR-0193 的同步实现与无角色结算登记、ADR-0161 的注册表与保留容量承载，既有身份、裁决与真实退出语义保留）
+- [ADR-0211](ADR-0211-deterministic-control-runtime-and-task-ownership.md) — BE 如何保管工作、同步准入和终态记录（active，FE 采用共同运行时的方向由 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代，角色协调与回收监督由 ADR-0355 部分替代，历史和保留期由 ADR-0350 部分替代，保留原来源结算和真实工作保管；部分替代 ADR-0193 的同步实现与无角色结算登记、ADR-0161 的注册表与保留容量承载，既有身份、裁决与真实退出语义保留）
 - [ADR-0212](ADR-0212-shared-join-stages-and-exact-demand-retirement.md) — 本地 join 为何以实际 E/F/Q/T 与原 K 分区分别推进、仅 T>0 安装 Handoff，并分开正常退休与 Task 原因（active）（共享阶段件的归属与参数化由 ADR-0243 修订，原 join 需求和退休规则保留）
 - [ADR-0206](ADR-0206-frozen-write-placement-and-task-completion-assembly.md) — change-stream 写入为何从同一冻结图独立绑定放置、实际 driver、准确 summary 来源和 strict 成功尾部，再交原 FE publication（active；补充 ADR-0208 与 ADR-0198，不替代 Provider 或发布 owner）
 - [ADR-0209](ADR-0209-receiver-authorized-exchange-units-and-shared-wait-graph.md) — push exchange 为何先授予再接管、有序重放，消费与实际退出为何分开，等待图为何只有一个算法（active；部分替代 ADR-0027/0208，保留耦合 multicast 与原治理）（集合运算的探测门由 ADR-0243 细化，共享等待图与耦合背压保留）
@@ -322,7 +322,7 @@ code-anchors:
 #### 历史
 
 - ADR-0143 — 存储实例签发的尝试与提交核实（superseded → ADR-0343）
-- [ADR-0230](ADR-0230-frontend-attempt-decisions-and-transport-custody.md) — FE 原发送代次与联合准入（superseded → ADR-0335，[ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替换共用宿主并沿用裁决 3 的接收次序）
+- [ADR-0230](ADR-0230-frontend-attempt-decisions-and-transport-custody.md) — FE 原发送代次与联合准入（superseded → ADR-0335，[ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替换共用宿主并沿用裁决 3 的接收次序）
 
 - [ADR-0077](ADR-0077-hadoop-catalog-create-uses-storage-conditional-publication.md) — Hadoop catalog 曾以存储条件创建发布空表（superseded → ADR-0303）
 - [ADR-0196](ADR-0196-hadoop-test-catalog-complete-version-installation.md) — Hadoop catalog 曾使用完整不替换安装与只读版本发现（superseded → ADR-0303）
@@ -356,10 +356,10 @@ code-anchors:
 - ADR-0131 — Server 为何从 role-local resource 组装 provider binding（superseded → ADR-0132）
 ### distributed-query-lifecycle
 
-- [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) — FE 如何用一个写者按接收次序推进每段执行，并在同一任务中监督失败收尾（active，部分替代 ADR-0237 第 5 至 9 条的宿主机制及 ADR-0211、工作凭证 ADR-0218、ADR-0230 的 FE 运行时安排，沿用 ADR-0230 裁决 3 的接收次序）
 - [ADR-0362](ADR-0362-authorize-original-operations-with-role-local-policies.md) — 原语句、元数据和查询控制如何使用可刷新的系统与实例策略（active，部分替代 ADR-0102、0334、0335，保留原取消、认证、登记与结算）
+- [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) — FE 如何用一个写者按接收次序推进每段执行，并在同一任务中监督失败收尾（active，部分替代 ADR-0237 第 5 至 9 条的宿主机制及 ADR-0211、工作凭证 ADR-0218、ADR-0230 的 FE 运行时安排，沿用 ADR-0230 裁决 3 的接收次序）
 - [ADR-0360](ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md) — 连接池如何独立完成首拨，调用者如何结算各次发送并在失效时按节点接续关闭（active，部分替代 ADR-0355 第 3 条）
-- [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360，FE 逻辑执行迁移复核见 [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md)）
+- [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360，FE 逻辑执行迁移复核见 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md)）
 
 领域哲学：FE 每段逻辑执行由一个写者推进。逻辑执行核心决定单次启动、失败与计算结果，attempt 核心决定 Task 和节点协议。BE Worker 拥有本地执行与资源。外层语句/job 拥有累计业务结果，领域/Provider 拥有 publication。计算就绪、提交、诊断和实际收敛分别取证；内部安全交接后可立即推进领域业务。角色之间只通过版本化 wire 交换事实，FE 内共享契约仅含实际使用的身份、消息与中立事实，不携带 runtime 或领域 policy。取消、丢失、过期 ownership 与进程失败不能抹去已发生效果或未退出责任。
 
@@ -373,12 +373,12 @@ code-anchors:
 - [ADR-0328](ADR-0328-isolate-frontend-control-sends-and-observation-connections.md) — FE 收尾和观察发送为何退出逐次联合准入，如何隔离订阅与短读，并按参与历史处理本地拒绝（active，长连接数量和票据路径由 ADR-0350 部分替代，保留控制与短观察隔离，部分替代 ADR-0227 规则 6 和 ADR-0230 的 FE 控制预付条款）（ADR-0335 部分替代，保留控制推进和长短连接隔离）
 - [ADR-0325](ADR-0325-select-root-formats-by-consumer.md) — 根结果按消费用途选择格式，物理端口逐列核对逻辑类型与结果域（active，部分替代 ADR-0217、ADR-0273）
 - [ADR-0308](ADR-0308-statement-execution-statistics-follow-original-task-work.md) — 语句统计如何消费实际 Task 运行与收敛，原结算如何决定成功与错误终页的交付时序（active，部分替代 ADR-0203、ADR-0217）（ADR-0335 部分替代，保留原执行统计和终页呈现）
-- [ADR-0237](ADR-0237-pure-logical-execution-and-original-host-custody.md) — 逻辑执行与 attempt 为何由两个纯核心决定，如何区分结果交付和实际退出（active，[ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替代裁决 5 至 9 的 FE 宿主机制，保留纯决定和交付责任。替换轮次的决定和宿主职责由 ADR-0329 部分替代；部分替代 ADR-0198 的异步逻辑 actor 妥协及 ADR-0230 的桥，其余业务、协议与原传输规则保留）（ADR-0335 部分替代，保留纯决定与原宿主职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，允许移交 FE 本地清理，保留纯决定与原工作凭证）
+- [ADR-0237](ADR-0237-pure-logical-execution-and-original-host-custody.md) — 逻辑执行与 attempt 为何由两个纯核心决定，如何区分结果交付和实际退出（active，[ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代裁决 5 至 9 的 FE 宿主机制，保留纯决定和交付责任。替换轮次的决定和宿主职责由 ADR-0329 部分替代；部分替代 ADR-0198 的异步逻辑 actor 妥协及 ADR-0230 的桥，其余业务、协议与原传输规则保留）（ADR-0335 部分替代，保留纯决定与原宿主职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，允许移交 FE 本地清理，保留纯决定与原工作凭证）
 - [ADR-0227](ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md) — 元数据列举与任务传输为何使用真实容量边界，组批为何只作目标，回复布局如何独立于组批（active，组批目标和排队报价由 ADR-0350 部分替代，保留真实方法边界和解码保护；部分替代 Task创建版0158、0170、0196、HMS版0216与0224的准确固定额度条款，其余规则保留，FE 控制回复的预报价由 ADR-0328 部分替代，普通布局保留）（ADR-0335 部分替代，保留完整列举与方法尺寸）（assignment 字节门由 ADR-0347 取消，方法上限保留）（缓冲容量规则见 ADR-0365）
 - [ADR-0222](ADR-0222-typed-task-summaries-and-per-kind-completion.md) — summary 为何按封闭种类声明准确作者、先冻结贡献单位、逐种类公平归并并独立核对 Root 与 Task 完成（active；补充 ADR-0206/0208，原发布、严格消费与真实退出保留；生产节点作者一项由 ADR-0278 部分替代）
-- [ADR-0218](ADR-0218-work-credentials-and-credentialed-entries.md) — 查询工作为何把原义务留在 join owner，由身份 owner 签发窄入口，并分开捕获析构、报告退休与真实收敛（active；补充 ADR-0211/0216/0194，第三方内部作业与监督覆盖边界另列。FE 共同监督的方向由 [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替代，BE 凭证规则保留）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，规则 6 的等待责任可移交，保留真实退出要求）
+- [ADR-0218](ADR-0218-work-credentials-and-credentialed-entries.md) — 查询工作为何把原义务留在 join owner，由身份 owner 签发窄入口，并分开捕获析构、报告退休与真实收敛（active；补充 ADR-0211/0216/0194，第三方内部作业与监督覆盖边界另列。FE 共同监督的方向由 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代，BE 凭证规则保留）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，规则 6 的等待责任可移交，保留真实退出要求）
 - [ADR-0217](ADR-0217-sole-trino-entry-and-application-owned-completion.md) — 客户端为何只保留 Trino，命令形状、领域计数与协议投影为何各有原作者，计数数据页为何仍须终页确认（active；部分替代 ADR-0102/0172/0095/0203，原授权、查询期限、typed 事实与实际退出保留，Scalar 输出由 ADR-0325 退役）（ADR-0335 部分替代，保留命令计数和效果）。ADR-0334 部分替代，唯一 Trino 协议和完成投影保留（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，规则 6 的语句等待有界，保留完成投影与页重放）
-- [ADR-0211](ADR-0211-deterministic-control-runtime-and-task-ownership.md) — BE 如何保管工作、同步准入和终态记录（active，FE 采用共同运行时的方向由 [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替代，角色协调与回收监督由 ADR-0355 部分替代，历史和保留期由 ADR-0350 部分替代，保留原来源结算和真实工作保管；部分替代 ADR-0193 的同步实现与无角色结算登记、ADR-0161 的注册表与保留容量承载，既有身份、裁决与真实退出语义保留）
+- [ADR-0211](ADR-0211-deterministic-control-runtime-and-task-ownership.md) — BE 如何保管工作、同步准入和终态记录（active，FE 采用共同运行时的方向由 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代，角色协调与回收监督由 ADR-0355 部分替代，历史和保留期由 ADR-0350 部分替代，保留原来源结算和真实工作保管；部分替代 ADR-0193 的同步实现与无角色结算登记、ADR-0161 的注册表与保留容量承载，既有身份、裁决与真实退出语义保留）
 - [ADR-0203](ADR-0203-client-result-presentation-and-trino-paged-delivery.md) — 客户端结果为何由 FE 冻结呈现族、BE 根任务编码，并以页确认决定 Trino 送达、重放与唯一结算；会话值、变化与查询身份归原应用 owner（active；实现与验证状态独立核对；双族过渡与完成投影由 ADR-0217 部分替代，原查询期限与实际退出规则保留）（ADR-0335 部分替代，保留呈现与重放）。ADR-0334 部分替代，页确认和结算保留。
 - [ADR-0206](ADR-0206-frozen-write-placement-and-task-completion-assembly.md) — change-stream 写入为何从同一冻结图独立绑定放置、实际 driver、准确 summary 来源和 strict 成功尾部，再交原 FE publication（active；补充 ADR-0208 与 ADR-0198，不替代 Provider 或发布 owner）
 - [ADR-0198](ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) — 各分布式意图为何共用逻辑执行 owner，分离计算就绪、累计效果、publication 与真实收敛，并复用唯一实际资源预算和可取消背压（active，自动恢复与轮次切换由 ADR-0329 部分替代；部分替代 lake publication ADR-0110、后端自注册 ADR-0111、ADR-0133/0161/0171；不承诺永久阻塞隔离；架构已实施，验证范围、失败处置与验收资格独立核对；FE 发起的 BE attempt 的决定 owner 由 ADR-0230 部分替代；异步逻辑 actor 与分散授权的妥协由 ADR-0237 部分替代；显式孤儿扫描与自有 ref 回收由 [ADR-0243](ADR-0243-statement-authorized-iceberg-metadata-maintenance.md) 部分替代，原 publication 与实际退出规则保留。无表锚 CTAS 扫描由 [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) 退役）（ADR-0335 部分替代，保留单一执行作者与发布职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，失败结算不再等待已分离工作，保留就绪与累计效果）
@@ -404,7 +404,7 @@ code-anchors:
 
 #### 历史
 
-- [ADR-0230](ADR-0230-frontend-attempt-decisions-and-transport-custody.md) — FE 原发送代次与联合准入（superseded → ADR-0335，[ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替换共用宿主并沿用裁决 3 的接收次序）
+- [ADR-0230](ADR-0230-frontend-attempt-decisions-and-transport-custody.md) — FE 原发送代次与联合准入（superseded → ADR-0335，[ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替换共用宿主并沿用裁决 3 的接收次序）
 
 - ADR-0146 — 逻辑执行为何拥有 attempts、结果可见性与残余收敛，并在其下保留 Task 唯一生命周期权威（superseded → ADR-0161）
 - ADR-0157 — Native RPC 接收保护为何分布在认证后入口、方法尺寸门和 codec（superseded → ADR-0161）
@@ -558,10 +558,10 @@ normalizer、AST mutation或printer生成的内部表示。运行期可以按请
 
 ### runtime-role
 
-- [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) — FE 协调线程如何推进每段执行，原语句结束等待后谁继续关闭节点（active，复核 ADR-0355 的调度与保管边界）
+- [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) — FE 协调线程如何推进每段执行，原语句结束等待后谁继续关闭节点（active，复核 ADR-0355 的调度与保管边界）
 - [ADR-0362](ADR-0362-authorize-original-operations-with-role-local-policies.md) — 原语句、元数据和查询控制如何使用可刷新的系统与实例策略（active，部分替代 ADR-0102、0334、0335，保留原取消、认证、登记与结算）
 - [ADR-0360](ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md) — 连接池如何独立完成首拨，调用者如何结算各次发送并在失效时按节点接续关闭（active，部分替代 ADR-0355 第 3 条）
-- [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360，FE 逻辑执行迁移复核见 [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md)）
+- [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360，FE 逻辑执行迁移复核见 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md)）
 
 - [ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) — 查询级失败域与有界等待，如何结算原语句、移交等待责任、区分本地分离与实际退休并限制角色关闭等待（active，部分替代 ADR-0198、0217、工作凭证 ADR-0218 和 ADR-0237）
 - [ADR-0357](ADR-0357-own-directory-logins-and-verification-keys-per-role.md) — 角色如何共享目录登录、选择验签资源及监督密钥轮换与退出（active，补充 ADR-0334）
@@ -608,13 +608,13 @@ Worker 负责接管、重放与退出。RPC 负责监听、收发与传输事实
 角色组合层连接这些能力。生产依赖图约束调用方向。
 
 - [ADR-0353](ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md) — WorkerService 如何按端点接收调用，谁决定重放并承担执行与退出（active，部分替代 ADR-0091、ADR-0297）（缓冲容量规则见 ADR-0365）
-- [ADR-0211](ADR-0211-deterministic-control-runtime-and-task-ownership.md) — BE 如何保管工作、同步准入和终态记录（active，FE 采用共同运行时的方向由 [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替代，角色协调与回收监督由 ADR-0355 部分替代，历史和保留期由 ADR-0350 部分替代，保留原来源结算和真实工作保管；部分替代 ADR-0193 的同步实现与无角色结算登记、ADR-0161 的注册表与保留容量承载，既有身份、裁决与真实退出语义保留）
+- [ADR-0211](ADR-0211-deterministic-control-runtime-and-task-ownership.md) — BE 如何保管工作、同步准入和终态记录（active，FE 采用共同运行时的方向由 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代，角色协调与回收监督由 ADR-0355 部分替代，历史和保留期由 ADR-0350 部分替代，保留原来源结算和真实工作保管；部分替代 ADR-0193 的同步实现与无角色结算登记、ADR-0161 的注册表与保留容量承载，既有身份、裁决与真实退出语义保留）
 - ADR-0091 — Backend 模块为何按领域 owner 归位，并保留窄 RPC 基础设施（active，适配器与宿主的目录分工见 ADR-0353）
 
 ### cluster-membership
 
 - [ADR-0360](ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md) — 连接池如何独立完成首拨，调用者如何结算各次发送并在失效时按节点接续关闭（active，部分替代 ADR-0355 第 3 条）
-- [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360，FE 逻辑执行迁移复核见 [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md)）
+- [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360，FE 逻辑执行迁移复核见 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md)）
 
 领域哲学：外部 orchestrator 是 backend desired lifecycle 的唯一权威；Frontend 只保存可丢失的
 announce、heartbeat 与发布版本观察，并从中派生可调度 topology。core 只消费稳定的
@@ -700,7 +700,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 #### 历史
 
-- [ADR-0230](ADR-0230-frontend-attempt-decisions-and-transport-custody.md) — FE 原发送代次与联合准入（superseded → ADR-0335，[ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替换共用宿主并沿用裁决 3 的接收次序）
+- [ADR-0230](ADR-0230-frontend-attempt-decisions-and-transport-custody.md) — FE 原发送代次与联合准入（superseded → ADR-0335，[ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替换共用宿主并沿用裁决 3 的接收次序）
 
 - ADR-0063 — Copy-on-Write row mutation 的match与rewrite读源为何由Provider按exact base签发（superseded → ADR-0233）
 - ADR-0045 — change-stream 为何由 SQL 绑定 layout、Iceberg Connector 拥有 provider binding，DML/MV 只共享该 binding（superseded → ADR-0049）
@@ -773,7 +773,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 #### 历史
 
-- [ADR-0230](ADR-0230-frontend-attempt-decisions-and-transport-custody.md) — FE 原发送代次与联合准入（superseded → ADR-0335，[ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替换共用宿主并沿用裁决 3 的接收次序）
+- [ADR-0230](ADR-0230-frontend-attempt-decisions-and-transport-custody.md) — FE 原发送代次与联合准入（superseded → ADR-0335，[ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替换共用宿主并沿用裁决 3 的接收次序）
 
 - [ADR-0196](ADR-0196-hadoop-test-catalog-complete-version-installation.md) — Hadoop catalog 曾使用完整不替换安装与只读版本发现（superseded → ADR-0303）
 - ADR-0009 — 表维护为何由 frontend 拥有 application/lifecycle，并通过 core domain port 调用 connector truth（superseded → ADR-0083）
@@ -828,13 +828,13 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 - [ADR-0366](ADR-0366-settle-retained-storage-from-public-capacities.md) — 资源估计为何只用公开请求，交付时如何结算留存差额，依赖身份由谁管理（active，部分替代 ADR-0342、ADR-0190、ADR-0170）
 - [ADR-0343](ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md) — 目录变更如何报告生效点，FE 如何脱离通用存储并从湖上恢复 MV（active）
-- [ADR-0237](ADR-0237-pure-logical-execution-and-original-host-custody.md) — 逻辑执行与 attempt 为何由两个纯核心决定，如何区分结果交付和实际退出（active，[ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替代裁决 5 至 9 的 FE 宿主机制，保留纯决定和交付责任。替换轮次的决定和宿主职责由 ADR-0329 部分替代；部分替代 ADR-0198 的异步逻辑 actor 妥协及 ADR-0230 的桥，其余业务、协议与原传输规则保留）（ADR-0335 部分替代，保留纯决定与原宿主职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，允许移交 FE 本地清理，保留纯决定与原工作凭证）
+- [ADR-0237](ADR-0237-pure-logical-execution-and-original-host-custody.md) — 逻辑执行与 attempt 为何由两个纯核心决定，如何区分结果交付和实际退出（active，[ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代裁决 5 至 9 的 FE 宿主机制，保留纯决定和交付责任。替换轮次的决定和宿主职责由 ADR-0329 部分替代；部分替代 ADR-0198 的异步逻辑 actor 妥协及 ADR-0230 的桥，其余业务、协议与原传输规则保留）（ADR-0335 部分替代，保留纯决定与原宿主职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，允许移交 FE 本地清理，保留纯决定与原工作凭证）
 - [ADR-0242](ADR-0242-constant-folding-compiles-expression-units.md) — 常量折叠为何逐节点使用同一表达式单元、缓存结果并在规划期保留原失败语义，标量调用事实为何归表达式层（active；部分替代 ADR-0100、折叠 ADR-0191 与 ADR-0238，承接求值器 ADR-0239 的单节点入口退役条件；取负按 ADR-0244 进入普通调用折叠范围）
 - [ADR-0239](ADR-0239-expression-evaluation-and-host-admission.md) — 表达式层为何共用编译与求值，如何由求值器撰写唯一调用协议并由宿主提供准入与保管（active；已接入生产路径，部分替代 ADR-0238 中求值器暂留 Execution 的安排；单节点折叠的退役条件由 ADR-0242 承接）
 - [ADR-0238](ADR-0238-self-contained-expression-units-and-explicit-environments.md) — 表达式为何按自包含单元携带端口、根与调用事实，并把共享环境、关系调用和纯编译留在准确 owner（active；节点、wire 27 和编译路径已接入，求值器暂留 Execution 由 ADR-0239 部分替代，标量调用撰写所有权由 ADR-0242 部分替代）
 - [ADR-0229](ADR-0229-rust-test-placement-dependency-direction-and-fixture-ownership.md) — Rust 测试为何按断言 owner 放置、为何先找公开边界、测试依赖为何只向显式登记的输入契约生产者放宽、无生产边的组合为何进接缝测试 package、测试支持为何按性质暴露，以及 fixture、增长规则与存量随改动迁移（active；沿用 ADR-0056/0069/0140、测试控制 ADR-0175、ADR-0181/0190，不替代其中任何一条）
 - [ADR-0224](ADR-0224-mv-document-capacity-comes-from-real-boundaries.md) — MV 文档为何不自设容量额度、读方为何覆盖写方、REST 为何按期望值核验并把 413 归为确定拒绝（active；部分替代 ADR-0180 的额度与首条重评条件，以及 REST 会话版 ADR-0175 的属性保留量与拒绝集；原存放、身份、生命周期、认证与路由保留；薄清单条目/名字/token固定界由 ADR-0227 部分替代，其余文档边界保留，旧 P 的 u16 来源数例证由 ADR-0326 替代）
-- [ADR-0218](ADR-0218-work-credentials-and-credentialed-entries.md) — 查询工作为何把原义务留在 join owner，由身份 owner 签发窄入口，并分开捕获析构、报告退休与真实收敛（active；补充 ADR-0211/0216/0194，第三方内部作业与监督覆盖边界另列。FE 共同监督的方向由 [ADR-0369](ADR-0369-run-each-logical-execution-with-one-writer.md) 替代，BE 凭证规则保留）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，规则 6 的等待责任可移交，保留真实退出要求）
+- [ADR-0218](ADR-0218-work-credentials-and-credentialed-entries.md) — 查询工作为何把原义务留在 join owner，由身份 owner 签发窄入口，并分开捕获析构、报告退休与真实收敛（active；补充 ADR-0211/0216/0194，第三方内部作业与监督覆盖边界另列。FE 共同监督的方向由 [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) 替代，BE 凭证规则保留）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，规则 6 的等待责任可移交，保留真实退出要求）
 - [ADR-0216](ADR-0216-hms-uses-upstream-catalog-with-read-fallbacks.md) — HMS 只读入口为何直接依赖未修改的上游 catalog crate，并接受缺表报为不可用、metadata 读取不计入请求、列表含库中全部名称三项回退（active；部分替代 ADR-0174 的 HMS H3/H4 保留行与 ADR-0215 的 HMS 继续 vendor；固定列举额度由 ADR-0227 部分替代，只读及三项读取回退保留）
 - [ADR-0215](ADR-0215-released-iceberg-package-provenance.md) — Iceberg 正式发布为何以 registry 原包为来源、无分歧包退出 vendor，并分离发布与验证 lock（active；部分替代 ADR-0174 来源、macro 保留与四 path 妥协；HMS 继续 vendor 的部分由 ADR-0216 部分替代，core 的保留规则仍有效）
 

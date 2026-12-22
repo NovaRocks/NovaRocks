@@ -17,7 +17,7 @@ date: 2026-12-19
 provenance:
   - "discussion: 2026-12-19 role-local scheduling, single-writer membership and original job custody"
 related:
-  - "ADR-0369-run-each-logical-execution-with-one-writer.md"
+  - "ADR-0370-run-each-logical-execution-with-one-writer.md"
 code-anchors:
   - "novarocks/resource/api/src/stop.rs (StopSource)"
   - "novarocks/coordination/runtime/src/scope.rs (JobScope)"

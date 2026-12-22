@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0369
+  - id: ADR-0370
     scope: "FE host mechanisms in decisions 5 through 9. Keep pure decisions, query isolation, original work, delivery commitments and deadlines that can only shorten."
-    link: "ADR-0369-run-each-logical-execution-with-one-writer.md"
+    link: "ADR-0370-run-each-logical-execution-with-one-writer.md"
   - id: ADR-0340
     scope: "Allow the coordinator to transfer the original cleanup or unresolved custody before physical exit. Preserve pure decisions and original work credentials."
     link: "ADR-0340-query-failure-isolation-and-bounded-waits.md"

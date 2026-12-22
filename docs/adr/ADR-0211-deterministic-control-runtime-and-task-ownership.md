@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0369
+  - id: ADR-0370
     scope: "Only the plan to run FE logical executions on the common control runtime. Worker scheduling, settlement and custody remain unchanged."
-    link: "ADR-0369-run-each-logical-execution-with-one-writer.md"
+    link: "ADR-0370-run-each-logical-execution-with-one-writer.md"
   - id: ADR-0355
     scope: "Scheduling and supervision of membership, worker announcements, control connections and query cleanup. Existing task decisions, Work custody and protocol retention remain active."
     link: "ADR-0355-supervise-role-coordination-separately-from-query-execution.md"

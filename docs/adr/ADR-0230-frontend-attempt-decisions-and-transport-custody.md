@@ -6,9 +6,9 @@ status: superseded
 supersedes: []
 superseded-by: ADR-0335
 partially-superseded-by:
-  - id: ADR-0369
+  - id: ADR-0370
     scope: "Replace shared runtime hosting of FE attempts. Carry forward the receive order in decision 3 without the prepaid slots. ADR-0335 still supersedes the historical admission model."
-    link: "ADR-0369-run-each-logical-execution-with-one-writer.md"
+    link: "ADR-0370-run-each-logical-execution-with-one-writer.md"
   - id: ADR-0328
     scope: "FE prepayment per control or observation send. Ordinary admission, attempt decisions and custody through actual exit remain active."
     link: "ADR-0328-isolate-frontend-control-sends-and-observation-connections.md"

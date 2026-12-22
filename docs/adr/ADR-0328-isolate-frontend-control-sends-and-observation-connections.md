@@ -23,7 +23,7 @@ date: 2026-12-15
 provenance:
   - "discussion: 2026-12-14 FE control RPC admission and observation transport"
 related:
-  - "ADR-0369-run-each-logical-execution-with-one-writer.md"
+  - "ADR-0370-run-each-logical-execution-with-one-writer.md"
 code-anchors:
   - "novarocks/coordination/attempt/src/effect.rs (requires_control_progress)"
   - "novarocks/server/coordinator/src/task_execution/send/job.rs (SendJob::prepare)"
@@ -36,7 +36,7 @@ FE 如何在普通工作等待资源时发出收尾操作，如何让状态订�
 
 ## 背景与执行事实
 
-同一执行尝试可以有多台 BE 参与。每台先发票据，Establish 生效后才有可中止的参与关系。每个操作可以有多次物理发送。一次发送确定没有提交，不能排除更早一次已经生效。FE 的纯核心决定顺序、重放与中止，宿主（[现行 FE 写者与作业](ADR-0369-run-each-logical-execution-with-one-writer.md)）执行交接并保管实际调用、回执和退出。
+同一执行尝试可以有多台 BE 参与。每台先发票据，Establish 生效后才有可中止的参与关系。每个操作可以有多次物理发送。一次发送确定没有提交，不能排除更早一次已经生效。FE 的纯核心决定顺序、重放与中止，宿主（[现行 FE 写者与作业](ADR-0370-run-each-logical-execution-with-one-writer.md)）执行交接并保管实际调用、回执和退出。
 
 | 操作 | FE 发送资格与物理连接 |
 |---|---|

@@ -202,7 +202,7 @@ SQL client
   `novarocks/server/coordinator/src/coordination/` 在 FE 协调运行时上为每段逻辑执行启动一个 Tokio 任务。
   内层写者独占两个纯核心，外层监督保管同一份状态和作业。写者失效后，外层只为这一段执行收尾。
   `task_execution/` 实现发送、订阅、关闭等动作，语句侧 `coordination/executor/` 执行消费和治理等动作。
-  两个核心按显式时间和被动输入作决定，不持 Session 或资源。见 [ADR-0369](docs/adr/ADR-0369-run-each-logical-execution-with-one-writer.md)。
+  两个核心按显式时间和被动输入作决定，不持 Session 或资源。见 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
   FE 不开本地数据库。开发目录发布、进程状态和湖上恢复见 [ADR-0343](docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)。
@@ -906,7 +906,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    判断末页是否已交出、Internal Ready 是否已被接受。交付后不重发。语句仍按首因和成功封定结算。
    Frontend Action 编排准备、领域发布和必要的最终确认。稳定 Source 在启动前接过原 Root 责任和访问能力。
    取消等待保留原件，计算就绪、启动观察结束、实际退出和未知结果分别处理。
-   分工见 ADR-0198 和 [ADR-0369](docs/adr/ADR-0369-run-each-logical-execution-with-one-writer.md)。
+   分工见 ADR-0198 和 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
    `novarocks/coordination/attempt/src/core.rs` drives creation headers and Task creation through Apply.
    Each operation gets one verdict per domain -- Apply / Idempotent / Older /
    Conflict -- and a domain never rolls back, which is why replaying the exact
@@ -1214,7 +1214,7 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/gu
 - 全局基线只放宽 Databend 与 RisingWave 共同放宽的项：`Cargo.toml` 的 `[workspace.lints.clippy] result_large_err = "allow"`，根 `clippy.toml` 的 `too-many-arguments-threshold = 10`；`large_enum_variant` 与 `type_complexity` 保持默认。新增局部例外使用带理由的 `#[expect(lint, reason = "...")]`，不新增 `#[allow]`。升级 `rust-toolchain.toml` 时，负责修复新诊断，或按相同对齐规则调整并写明理由。
 - 根 `clippy.toml` 默认禁止裸启动 API，是禁用清单的唯一出处；新增共享 crate 没有近邻
   配置时自动受其约束。BE 查询工作走带原义务或 Worker 签发令牌的入口。
-  FE 每段逻辑执行的作业由 `coordination/jobs/scopes.rs` 登记和收取，见 ADR-0369。
+  FE 每段逻辑执行的作业由 `coordination/jobs/scopes.rs` 登记和收取，见 ADR-0370。
   服务 carrier 与已有凭证的私有提交点仅在最小位置写
   `#[expect(clippy::disallowed_methods, reason = "...")]`（类型禁令用对应 lint），
   不用共享 crate 全局 allow 绕过；例外必须说明真实 join/退出或服务移交边界。见 ADR-0218。
@@ -1589,7 +1589,7 @@ the guide differ.
   保持 Installed/normal-close 的准确 edge-open 门与各域 Apply/Idempotent/Older/Conflict。
   每段执行只允许一个写者。写者失效后，监督层不得再读失败核心或重置远端清理预算。
   分布式部署与 all-in-one 使用同一条 RPC 路径。见 ADR-0198、ADR-0335 和
-  [ADR-0369](docs/adr/ADR-0369-run-each-logical-execution-with-one-writer.md)。
+  [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
 
 - **Connector behavior**：读取 `novarocks/connector/**` 与 `novarocks/storage/fs/**`。
   sealed manifest 注册 Iceberg 与 Paimon，Paimon 能力已暂停；

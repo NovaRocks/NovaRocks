@@ -1,5 +1,5 @@
 ---
-id: ADR-0369
+id: ADR-0370
 title: "Run each logical execution with one writer"
 domain: [distributed-query-lifecycle, runtime-role]
 status: active
