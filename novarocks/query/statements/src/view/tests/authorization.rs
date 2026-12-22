@@ -27,7 +27,7 @@ pub(super) fn admitted_create<'a>(
     source: &'a str,
     node: &'a TrinoCreateView,
 ) -> Result<ViewCommand<'a>, crate::session_error::QueryServiceError> {
-    ViewCommand::trino_create(source, node)
+    ViewCommand::trino_create(source, node, "EffectiveUser".into())
 }
 
 fn definer(name: &str) -> ViewExecutionMode {
@@ -497,4 +497,23 @@ fn create_with_properties_is_still_unsupported() {
         error.user_error().unwrap().code().as_str(),
         "sql.admit.unsupported_statement"
     );
+}
+
+#[test]
+fn create_security_defaults_to_the_effective_user_and_invoker_has_no_owner() {
+    for (clause, expected) in [
+        ("", definer("EffectiveUser")),
+        ("SECURITY DEFINER", definer("EffectiveUser")),
+        ("SECURITY INVOKER", ViewExecutionMode::Invoker),
+    ] {
+        let sql = format!("CREATE VIEW v {clause} AS SELECT 1 AS x");
+        let TrinoStatement::CreateView(node) = crate::sql::parse_single_statement(&sql).unwrap()
+        else {
+            panic!("expected CREATE VIEW");
+        };
+        let ViewCommand::Create(command) = admitted_create(&sql, &node).unwrap() else {
+            panic!("expected CREATE VIEW command");
+        };
+        assert_eq!(command.execution_mode, expected);
+    }
 }

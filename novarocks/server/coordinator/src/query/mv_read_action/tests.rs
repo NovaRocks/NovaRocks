@@ -159,6 +159,7 @@ impl Fixture {
         };
         let explain_ports = input.ports.clone();
         let mut state = State {
+            view_owners: Default::default(),
             family: novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,

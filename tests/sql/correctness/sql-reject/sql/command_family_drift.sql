@@ -124,98 +124,94 @@ CREATE MATERIALIZED VIEW reject_mv COMMENT 42 AS SELECT 1 AS x;
 
 -- query 27
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-CREATE VIEW reject_view SECURITY INVOKER AS SELECT 1 AS x;
-
--- query 28
--- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE VIEW reject_view WITH (a = DEFAULT) AS SELECT 1 AS x;
 
--- query 29
+-- query 28
 -- @expect_trino_error=MISSING_SCHEMA_NAME,USER_ERROR
 -- @expect_error=[sql.admit.mv_rename_missing_schema] Schema must be specified when session schema is not set
 ALTER MATERIALIZED VIEW IF EXISTS reject_mv RENAME TO reject_mv2;
 
--- query 30
+-- query 29
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER MATERIALIZED VIEW reject_mv EXECUTE rebuild WHERE true;
 
--- query 31
+-- query 30
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER VIEW v RENAME TO w;
 
--- query 32
+-- query 31
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER VIEW v REFRESH;
 
--- query 33
+-- query 32
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE OR REPLACE FUNCTION f(x bigint) RETURNS bigint RETURN x;
 
--- query 34
+-- query 33
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 DROP FUNCTION IF EXISTS f(x bigint);
 
--- query 35
+-- query 34
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE BRANCH dev IN TABLE reject_ice.reject_ns.t FROM work;
 
--- query 36
+-- query 35
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER BRANCH work IN TABLE reject_ice.reject_ns.t FAST FORWARD TO dev;
 
--- query 37
+-- query 36
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW BRANCHES FROM TABLE reject_ice.reject_ns.t;
 
--- query 38
+-- query 37
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 CREATE ROLE reader WITH ADMIN CURRENT_USER IN reject_ice;
 
--- query 39
+-- query 38
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 DROP ROLE IF EXISTS reader IN reject_ice;
 
--- query 40
+-- query 39
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 GRANT r TO USER u;
 
--- query 41
+-- query 40
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 GRANT SELECT ON TABLE reject_ice.reject_ns.t TO USER u;
 
--- query 42
+-- query 41
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 REVOKE r FROM USER u;
 
--- query 43
+-- query 42
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 REVOKE SELECT ON TABLE reject_ice.reject_ns.t FROM USER u;
 
--- query 44
+-- query 43
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 DENY SELECT ON TABLE reject_ice.reject_ns.t TO USER u;
 
--- query 45
+-- query 44
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 SHOW GRANTS ON TABLE reject_ice.reject_ns.t;
 
--- query 46
+-- query 45
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 EXPLAIN (FORMAT GRAPHVIZ) SELECT 1 AS answer;
 
--- query 47
+-- query 46
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 EXPLAIN (FORMAT JSON) SELECT 1 AS answer;
 
--- query 48
+-- query 47
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 EXPLAIN (TYPE VALIDATE) SELECT 1 AS answer;
 
--- query 49
+-- query 48
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 EXPLAIN (TYPE IO) SELECT 1 AS answer;
 
--- query 50
+-- query 49
 -- @expect_trino_error=MISSING_CATALOG_NAME,USER_ERROR
 -- @expect_error=[sql.admit.mv_rename_missing_catalog] Catalog must be specified when session catalog is not set
 ALTER MATERIALIZED VIEW IF EXISTS reject_ns.reject_mv RENAME TO reject_mv2;

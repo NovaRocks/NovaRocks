@@ -486,6 +486,7 @@ mod tests {
         let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
         let gate = Arc::new(MvRefreshPreparationIo::new(
             MvRefreshPreparationServices {
+                view_owners: Default::default(),
                 cpu: cpu.runtime(),
                 scope: scope.clone(),
                 window: window.clone(),

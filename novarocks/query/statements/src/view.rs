@@ -135,16 +135,16 @@ impl<'a> ViewCommand<'a> {
     pub fn trino_create(
         source: &'a str,
         node: &'a TrinoCreateView,
+        user: std::sync::Arc<str>,
     ) -> Result<Self, crate::session_error::QueryServiceError> {
         use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
         use crate::sql::trino_admission::unsupported_statement;
-        if node.security.is_some() {
-            return Err(unsupported_statement(
-                source,
-                node.span,
-                "CREATE VIEW SECURITY",
-            ));
-        }
+        use novarocks_connector_types::ViewExecutionMode;
+        use novarocks_sql_parser::ast::ViewSecurity;
+        let execution_mode = match node.security {
+            None | Some(ViewSecurity::Definer) => ViewExecutionMode::Definer { owner: user },
+            Some(ViewSecurity::Invoker) => ViewExecutionMode::Invoker,
+        };
         if !node.properties.is_empty() {
             return Err(unsupported_statement(
                 source,
@@ -162,7 +162,7 @@ impl<'a> ViewCommand<'a> {
             })?;
         Ok(Self::Create(CreateViewCommand {
             source,
-            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
+            execution_mode,
             span: node.span,
             name: &node.name,
             query: &node.query,

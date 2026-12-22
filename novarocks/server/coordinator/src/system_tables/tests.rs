@@ -1036,7 +1036,8 @@ async fn default_catalog_reads_the_original_local_view_snapshot_without_table_li
     else {
         panic!("view");
     };
-    let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement).unwrap();
+    let command =
+        novarocks_query::view::ViewCommand::trino_create(sql, &statement, "alice".into()).unwrap();
     let result = service
         .execute_command(
             &ViewEngine,

@@ -23,7 +23,9 @@ use std::sync::Mutex;
 use tokio_util::task::TaskTracker;
 
 pub struct FileTasks {
-    runtime: tokio::runtime::Handle,
+    // A file-free authenticator can be started without a runtime. Actual file
+    // work must always run on the runtime that started the service.
+    runtime: Option<tokio::runtime::Handle>,
     reads: Mutex<TaskTracker>,
     observation: Option<novarocks_memory::LaneShards>,
 }
@@ -41,7 +43,7 @@ impl FileTasks {
 
     pub(crate) fn with_observation(observation: Option<novarocks_memory::LaneShards>) -> Self {
         Self {
-            runtime: tokio::runtime::Handle::current(),
+            runtime: tokio::runtime::Handle::try_current().ok(),
             reads: Mutex::default(),
             observation,
         }
@@ -66,7 +68,9 @@ impl FileTasks {
                     Some(owner) => owner.run_service(read),
                     None => read(),
                 },
-                &self.runtime,
+                self.runtime
+                    .as_ref()
+                    .ok_or(AuthenticationError::Unavailable)?,
             )
         };
         task.await.map_err(|_| AuthenticationError::Unavailable)

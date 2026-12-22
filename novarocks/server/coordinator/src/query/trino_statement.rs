@@ -967,13 +967,13 @@ impl CoordinatorQuerySession {
                     .await;
             }
             Prep::SetViewAuthorization(node) => {
-                return Err(
-                    novarocks_query::sql::trino_admission::unsupported_statement(
-                        &source,
-                        node.span,
-                        "ALTER VIEW SET AUTHORIZATION",
-                    ),
-                );
+                return self
+                    .execute_trino_view(
+                        source,
+                        TrinoViewInput::SetAuthorization(node),
+                        CommandEntry { statement, input },
+                    )
+                    .await;
             }
             Prep::CreateView(node) => {
                 return self
@@ -1099,6 +1099,7 @@ enum TrinoWrite {
 }
 
 enum TrinoViewInput {
+    SetAuthorization(ast::TrinoSetAuthorization),
     Create(Box<ast::TrinoCreateView>),
     Drop(ast::TrinoDropView),
     ShowCreate(ast::TrinoShowCreate),
@@ -1380,12 +1381,16 @@ impl CoordinatorQuerySession {
         let access = self.access.clone();
         let worker = Box::pin(async move {
             let publisher = view.clone();
+            let user = access.subject.user().clone();
             let original = source.clone();
             let body = move |request: &RequestContext, context: &CommandContext| {
                 let command = match &command {
-                    TrinoViewInput::Create(node) => {
-                        ViewCommand::trino_create(&source, node).map_err(procedure_command_error)?
-                    }
+                    TrinoViewInput::Create(node) => ViewCommand::trino_create(&source, node, user)
+                        .map_err(procedure_command_error)?,
+                    TrinoViewInput::SetAuthorization(node) => ViewCommand::SetAuthorization {
+                        source: &source,
+                        node,
+                    },
                     TrinoViewInput::Drop(node) => ViewCommand::Drop {
                         source: &source,
                         node,
@@ -1418,10 +1423,45 @@ impl CoordinatorQuerySession {
                 .map_err(|error| product_command_error(error.into_command_error()))?;
                 let prepared = match result {
                     crate::view::command::ViewExecution::Complete(output) => return Ok(*output),
+                    crate::view::command::ViewExecution::Transfer(prepared) => {
+                        use novarocks_access_control::{CatalogAction, TableName};
+                        let target = &prepared.target;
+                        crate::query_execution::completion_facts::wait_for_access(
+                            input.command.connector_context().stop(),
+                            prepared.span,
+                            access.check_catalog(
+                                &target.catalog,
+                                CatalogAction::SetViewAuthorization {
+                                    view: TableName::new(&target.database, &target.view),
+                                    user: prepared.owner.clone(),
+                                },
+                            ),
+                        )
+                        .await
+                        .map_err(|error| {
+                            product_command_error(
+                                CommandError::from(error).with_analysis_source(&original),
+                            )
+                        })?;
+                        return execute_product_command_edge(
+                            executor,
+                            input.request,
+                            input.command,
+                            move |_, context| {
+                                publisher.publish_transfer(
+                                    *prepared,
+                                    &original,
+                                    context.connector_context(),
+                                )
+                            },
+                        )
+                        .await
+                        .map_err(product_command_error);
+                    }
                     crate::view::command::ViewExecution::Create(prepared) => prepared,
                 };
-                // INVOKER views use ordinary SELECT on the bound definition, from
-                // the same analysis that produced the declaration for publication.
+                // The analysis that produced the declaration also fixed the
+                // caller or nested view owner for each access.
                 for read in &prepared.reads {
                     crate::query_execution::completion_facts::check_access_record(
                         input.command.connector_context().stop(),

@@ -25,6 +25,7 @@ use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewStatementResult
 pub(crate) enum ViewExecution {
     Complete(Box<StatementResult>),
     Create(Box<novarocks_query::view::PreparedViewCreation>),
+    Transfer(Box<novarocks_query::view::PreparedViewTransfer>),
 }
 
 #[derive(Clone)]
@@ -66,8 +67,8 @@ impl ViewCommandExecutor {
                 ViewStatementResult::PreparedCreate(prepared) => {
                     Ok(ViewExecution::Create(prepared))
                 }
-                ViewStatementResult::PreparedTransfer(_) => {
-                    Err("View transfer is not supported".to_string().into())
+                ViewStatementResult::PreparedTransfer(prepared) => {
+                    Ok(ViewExecution::Transfer(prepared))
                 }
                 ViewStatementResult::Ok => {
                     Ok(ViewExecution::Complete(Box::new(StatementResult::Ok)))
@@ -80,6 +81,21 @@ impl ViewCommandExecutor {
                     })
                     .map_err(crate::query::procedure_command_error),
             })
+    }
+
+    pub(crate) fn publish_transfer(
+        &self,
+        prepared: novarocks_query::view::PreparedViewTransfer,
+        source: &str,
+        context: &ConnectorRequestContext,
+    ) -> Result<StatementResult, novarocks_query::api::CommandError> {
+        self.kernel.view_service().publish_transfer(
+            &crate::view::engine::CoordinatorViewEngine::new(self.kernel.clone()),
+            prepared,
+            source,
+            context,
+        )?;
+        Ok(StatementResult::Ok)
     }
 
     pub(crate) fn publish_create(

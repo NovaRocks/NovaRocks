@@ -399,8 +399,9 @@ impl ViewEngine for CoordinatorViewEngine {
                 control.clone(),
                 qualifications,
             )?;
+        let owners = novarocks_query::admitted_query_context::ViewOwners::default();
         while !preparation.needs().is_empty() {
-            let facts = preparation
+            let mut facts = preparation
                 .needs()
                 .iter()
                 .map(|need| {
@@ -412,6 +413,14 @@ impl ViewEngine for CoordinatorViewEngine {
                     )
                 })
                 .collect::<Result<Vec<_>, novarocks_sql::compiler::SqlCompileError>>()?;
+            futures::executor::block_on(
+                crate::query_execution::completion_facts::complete_view_owners(
+                    &mut facts,
+                    &owners,
+                    self.kernel.user_groups(),
+                    context.stop(),
+                ),
+            )?;
             preparation = preparation.continue_catalog(facts.into_boxed_slice())?;
         }
         connector.seal_catalog_observations();
@@ -583,7 +592,9 @@ mod tests {
         else {
             panic!("expected view statement");
         };
-        let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement).unwrap();
+        let command =
+            novarocks_query::view::ViewCommand::trino_create(sql, &statement, "alice".into())
+                .unwrap();
         assert!(
             service
                 .execute_command(&engine, command, ctx)

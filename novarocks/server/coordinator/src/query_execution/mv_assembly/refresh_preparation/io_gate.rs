@@ -191,6 +191,7 @@ enum State {
 }
 
 pub(crate) struct MvRefreshPreparationServices {
+    pub(crate) view_owners: novarocks_query::admitted_query_context::ViewOwners,
     pub(crate) cpu: crate::query_execution::internal_result_cpu::InternalResultCpu,
     pub(crate) scope: novarocks_workload_control::WorkScope,
     pub(crate) window: novarocks_workload_control::ResultWindowAlias,
@@ -315,6 +316,10 @@ impl Drop for Loan<'_> {
     }
 }
 impl MvRefreshPreparationIo {
+    pub(super) fn view_owners(&self) -> &novarocks_query::admitted_query_context::ViewOwners {
+        &self.services.view_owners
+    }
+
     pub(crate) fn new(
         services: MvRefreshPreparationServices,
         original: ConnectorOriginalResultScope,

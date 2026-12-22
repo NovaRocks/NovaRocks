@@ -200,7 +200,7 @@ fn execute_view_statement(
     else {
         return Err("expected typed CREATE VIEW statement".to_string());
     };
-    let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement)
+    let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement, "alice".into())
         .map_err(|error| error.to_string())?;
     service
         .execute_command(engine, command, context)

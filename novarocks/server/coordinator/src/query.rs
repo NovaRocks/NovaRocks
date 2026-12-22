@@ -2637,6 +2637,7 @@ mod tests {
             Arc::new(new_query_catalog_service()),
             None,
             Arc::new(novarocks_catalog::ConnectorControlHost::new()),
+            Arc::new(novarocks_access_control::NoUserGroups),
             Arc::new(QueryViewService::new()),
             crate::application::test_constant_policy(),
             Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),

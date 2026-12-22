@@ -810,7 +810,7 @@ pub(crate) fn acquire_standalone_test_guard() -> TestSerializationGuard {
     dead_code,
     reason = "Shared coordinator test fixture preserves explicit all-in-one request contexts."
 )]
-fn test_request_context(
+pub(super) fn test_request_context(
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> novarocks_query::admitted_query_context::RequestContext {
@@ -1040,6 +1040,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         .cloned()
         .ok_or_else(|| "async DML compilation requires the admitted result capacity".to_owned())?;
     let scope = crate::query_execution::completion_facts::StatementFactScope::binding_only(
+        execution.view_owners(),
         Arc::clone(&table_bindings),
         connector_context.clone(),
         current_catalog,

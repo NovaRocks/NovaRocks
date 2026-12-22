@@ -144,6 +144,7 @@ impl CoordinatorQueryCompiler {
             let connector_context = connector_planning_context.request();
             let facts =
                 crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
+                    execution.view_owners(),
                     Arc::clone(&bindings),
                     connector_context.clone(),
                     current_catalog.as_deref(),
