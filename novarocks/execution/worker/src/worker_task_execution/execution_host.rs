@@ -68,7 +68,7 @@ use novarocks_execution::runtime::profile::fragment_root_profiler;
 use novarocks_execution::runtime::task::ExecutionFailureCause;
 use novarocks_execution::runtime::task::io::{
     ExchangeDestinationKey, ExchangeEdgeGates, ExchangeFrameTransmitter, ExchangeReceiverPort,
-    TaskEvent, TaskEventSink, TaskResultWriter,
+    TaskEvent, TaskEventSink,
 };
 use novarocks_execution::runtime::task::scan::compiled_scan_nodes;
 use novarocks_execution::runtime::task::{
@@ -263,7 +263,6 @@ pub struct WorkerTaskExecutionHost {
     node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
     capabilities: Arc<TaskInboundCapabilities>,
     exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
-    result_writer: Arc<dyn TaskResultWriter>,
     result_retained_budget: Arc<novarocks_worker::result_buffer::ResultRetainedBudget>,
     result_retained_limits: novarocks_worker::WorkerResultRetainedLimits,
     root_producer_pool: Arc<RootProducerPool>,
@@ -749,7 +748,6 @@ impl WorkerTaskExecutionHost {
         node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
         capabilities: Arc<TaskInboundCapabilities>,
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
-        result_writer: Arc<dyn TaskResultWriter>,
         result_retained_budget: Arc<novarocks_worker::result_buffer::ResultRetainedBudget>,
         result_retained_limits: novarocks_worker::WorkerResultRetainedLimits,
         root_producer_pool: Arc<RootProducerPool>,
@@ -763,7 +761,6 @@ impl WorkerTaskExecutionHost {
             node_execution_facts,
             capabilities,
             exchange_transmitter,
-            result_writer,
             result_retained_budget,
             result_retained_limits,
             root_producer_pool,
@@ -823,9 +820,7 @@ impl WorkerTaskExecutionHost {
                 {
                     return Err(host_failure(RootPreparationFailure::StatisticsSource));
                 }
-                // V1 input/hydrate coexistence uses the frozen joint root
-                // allowance. Legacy Arrow results keep their original limit;
-                // both paths still debit the same process budget below.
+                // V1 input and hydration use the joint Root allowance.
                 let bounded_limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
                     usize::try_from(novarocks_worker::root_result_channel::ROOT_RETAINED_BYTES)
                         .map_err(|source| {
@@ -1155,10 +1150,7 @@ impl WorkerTaskExecutionHost {
             scan_assignments,
             instance_input.exchange_inputs,
             sink_assignment,
-            TaskRuntimeOptions::new(
-                instance_input.query_options,
-                instance_input.typed_result_sink,
-            ),
+            TaskRuntimeOptions::new(instance_input.query_options),
             instance_input.pipeline_dop,
             instance_input.instance_ordinal,
         );
@@ -1306,7 +1298,6 @@ impl WorkerTaskExecutionHost {
             .into_prepare_context(
                 profiler,
                 Arc::clone(&self.exchange_transmitter),
-                Arc::clone(&self.result_writer),
                 event_sink,
                 identity,
                 task_control,
@@ -3620,6 +3611,7 @@ pub(super) mod ordinary_preparation_test_support;
 pub(crate) mod tests {
     mod compiled_aggregate;
     pub(in crate::worker_task_execution) mod receiver_probe;
+    mod result;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, BackendRunnableTask,
         CompositeTaskEventSink, EstablishedQueryOptions, PreparationStopGuard,
@@ -4309,9 +4301,7 @@ pub(crate) mod tests {
                         novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1,
                     partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                    operator_buffer_chunks: 1,
-                    local_exchange_buffer_mem_limit_per_driver: 1,
-                    local_exchange_max_buffered_rows: 1,
+                    local_exchange_buffer_bytes: 1,
                     runtime_filter_scan_wait_time_ms_override: None,
                     runtime_filter_wait_timeout_ms_override: None,
                     sink_io_worker_threads: 1,
@@ -4366,7 +4356,6 @@ pub(crate) mod tests {
             facts,
             Arc::clone(&inbound_capabilities),
             Arc::new(crate::execution_test_support::UnusedTransport),
-            crate::task_result_writer::rpc_result_writer(Arc::clone(&budget), limits.per_root()),
             budget,
             limits,
             pool,
@@ -5379,77 +5368,6 @@ pub(crate) mod tests {
     }
 
     // ----------------------------------------------------- prepared lifecycle
-
-    #[test]
-    fn opaque_result_writer_failure_keeps_nominal_source_in_preparation_projection() {
-        use novarocks_execution::runtime::task::io::{
-            ResultPresentation, ResultWriteSpec, TaskIoError, TaskIoErrorKind, TaskIoOperation,
-            TaskResultSession, TaskResultWriter,
-        };
-        use novarocks_execution::runtime::task::{
-            LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
-        };
-        struct RefusingWriter {
-            opens: AtomicUsize,
-            message: &'static str,
-        }
-        impl TaskResultWriter for RefusingWriter {
-            fn open(
-                &self,
-                _spec: ResultWriteSpec,
-            ) -> Result<Arc<dyn TaskResultSession>, TaskIoError> {
-                self.opens.fetch_add(1, Ordering::SeqCst);
-                Err(TaskIoError::new(
-                    TaskIoOperation::ResultOpen,
-                    TaskIoErrorKind::Internal,
-                    self.message,
-                ))
-            }
-        }
-        for (index, message) in [
-            "Internal: same launch text",
-            "Cancelled",
-            "ResourceExhausted",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let task = identity(80_030 + index as i64, 1, 1);
-            let writer = RefusingWriter {
-                opens: AtomicUsize::new(0),
-                message,
-            };
-            let source = match writer.open(
-                ResultWriteSpec::new(
-                    UniqueId::new(80_030 + index as i64, 1),
-                    ResultPresentation::ArrowIpc,
-                    None,
-                    true,
-                )
-                .with_task_identity(task),
-            ) {
-                Err(original) => original,
-                Ok(_) => panic!("the actual callback must refuse opening"),
-            };
-            let error = LocalTaskLaunchError::from_failure(
-                LocalTaskLaunchStage::BuildPipelines,
-                LocalTaskLaunchErrorKind::PipelineBuild,
-                ExecutionFailure::from_domain(source),
-            );
-            let refusal = super::preparation_failure_to_host(task, &error);
-            assert_eq!(writer.opens.load(Ordering::SeqCst), 1);
-            assert_eq!(refusal.category(), TaskFailureCategory::Internal);
-            let original = crate::execution_test_support::find_source::<TaskIoError>(&refusal)
-                .expect("the actual writer refusal survives the projection");
-            assert_eq!(original.kind(), TaskIoErrorKind::Internal);
-            assert_eq!(
-                original.to_string(),
-                format!("{} {}: {message}", original.operation(), original.kind())
-            );
-            assert!(!refusal.detail().as_str().contains(message));
-            assert!(refusal.detail().as_str().contains("Unexpected failure"));
-        }
-    }
 
     #[test]
     fn preparation_registration_rolls_back_when_a_prepared_receiver_is_removed() {
@@ -10911,10 +10829,6 @@ pub(crate) mod tests {
                 facts,
                 Arc::clone(&inbound_capabilities),
                 Arc::new(crate::execution_test_support::UnusedTransport),
-                crate::task_result_writer::rpc_result_writer(
-                    Arc::clone(&budget),
-                    limits.per_root(),
-                ),
                 budget,
                 limits,
                 pool,
@@ -11456,10 +11370,6 @@ pub(crate) mod tests {
                 facts,
                 Arc::clone(&inbound_capabilities),
                 Arc::new(crate::execution_test_support::UnusedTransport),
-                crate::task_result_writer::rpc_result_writer(
-                    Arc::clone(&budget),
-                    limits.per_root(),
-                ),
                 budget,
                 limits,
                 pool,

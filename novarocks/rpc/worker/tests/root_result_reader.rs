@@ -85,8 +85,7 @@ use novarocks_worker::root_result_channel::RootResultChannel;
 use novarocks_worker::{
     FinalNodeExecutionEvidence, HostRejection, ManualClock, PreparedTaskInstallation, RunnableTask,
     SharedFactsRequest, TaskExecutionHost, TaskExecutionMetrics, TaskExecutionPorts,
-    TaskProtocolEvent, TaskProtocolObserver, TaskResultLifecycle, TaskStatusReporter,
-    WorkerResultRetainedLimits,
+    TaskProtocolEvent, TaskProtocolObserver, TaskStatusReporter, WorkerResultRetainedLimits,
 };
 use novarocks_worker_rpc::root_result_reader::{
     RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply, rpc_root_send_metadata_bytes,
@@ -170,10 +169,6 @@ impl NodeExecutionHostInstance for FixtureNodeExecutionHost {
 struct Noop;
 impl TaskProtocolObserver for Noop {
     fn observe(&self, _: TaskProtocolEvent) {}
-}
-impl TaskResultLifecycle for Noop {
-    fn discard_task(&self, _: TaskIdentity) {}
-    fn retire_task_result(&self, _: TaskIdentity) {}
 }
 impl TaskExecutionMetrics for Noop {
     fn record_task_created(&self) {}
@@ -917,7 +912,6 @@ fn start_node(
             novarocks_execution::runtime::termination::Termination::worker(
                 novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
             ),
-            Arc::new(Noop),
             Arc::new(Noop),
             Arc::new(Noop),
             health,

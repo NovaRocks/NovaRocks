@@ -224,10 +224,10 @@ use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::{
     driver_step::DriverStep,
-    input::{PreparedInput, RawInput},
+    input::PreparedInput,
     operator::{ExitObservation, FinishWatch, InputEncodingPolicy, Operator},
     shape::{ControlStep, SinkKernel, SinkStep, Transform},
-    step::{AdmissionNext, NextStep, WaitFact, WaitReason},
+    step::{NextStep, WaitFact, WaitReason},
 };
 use crate::runtime::profile::{CompiledOperatorProfile, ProfileUnit, clamp_u128_to_i64};
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
@@ -2478,6 +2478,12 @@ impl OperatorLifecycle for DataStreamSinkOperator {
             let _ = self.output_groups.set(groups);
         }
         self.private_builders = self.groups().private_builders();
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observer) = state.exchange_test_observer()
+            && let Some(route) = self.groups().streams.first()
+        {
+            self.send_buffer.bind_observer(observer, route.stream);
+        }
         let configs = self
             .groups()
             .streams
@@ -3391,13 +3397,11 @@ impl DataStreamSinkOperator {
         })
     }
 
-    fn can_start_publication(&self) -> bool {
-        self.send_buffer.can_start_publication()
-    }
-
     fn held_can_publish(&self, group: usize) -> bool {
         self.group_withdrawn(group)
-            || (self.can_start_publication()
+            || (self
+                .send_buffer
+                .writable(self.driver_id, "publication_wait")
                 && self.groups().destinations_for(group).iter().all(|route| {
                     self.route_withdrawn(*route)
                         || self.destination_state_at(route.destination)
@@ -3438,7 +3442,10 @@ impl DataStreamSinkOperator {
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let chunk = parts.assemble(factory, control)?;
-        self.publish_batch(group, chunk, ctx)
+        self.publish_batch(group, chunk, ctx)?;
+        #[cfg(test)]
+        tests::pressure::after_publication(self);
+        Ok(())
     }
 
     fn publish_batch(
@@ -3640,7 +3647,7 @@ impl InputEncodingPolicy for DataStreamSinkOperator {
     }
 }
 impl DataStreamSinkOperator {
-    fn input_admissible(&self) -> bool {
+    fn idle_for_input(&self) -> bool {
         !self.aborting.load(Ordering::Acquire)
             && !self.finishing.load(Ordering::Acquire)
             && !self.finished.load(Ordering::Acquire)
@@ -3649,7 +3656,10 @@ impl DataStreamSinkOperator {
                 .as_ref()
                 .is_some_and(|state| state.is_stopped())
             && !self.has_pending_data()
-            && self.can_start_publication()
+    }
+
+    fn input_admissible(&self) -> bool {
+        self.idle_for_input() && self.send_buffer.writable(self.driver_id, "input_wait")
     }
 
     fn seal_next_tail(&mut self, ctx: &mut DriverStep<'_>) {
@@ -3732,7 +3742,10 @@ impl DataStreamSinkOperator {
                 return NextStep::Runnable;
             }
         }
-        if self.input_admissible() {
+        // No publication is outstanding. The receiver can take EOF even
+        // while full. Recheck the watermark before both pulling and accepting
+        // data, including a pending route from an already accepted parent.
+        if self.idle_for_input() {
             return NextStep::NeedInput;
         }
         NextStep::Wait(WaitFact {
@@ -3774,11 +3787,7 @@ impl SinkKernel for DataStreamSinkOperator {
         }
         Ok(ControlStep::Active)
     }
-    fn admission(
-        &self,
-        _: &mut DriverStep<'_>,
-        _: &RawInput,
-    ) -> ExecutionResult<Option<AdmissionNext>> {
+    fn upstream_wait(&self) -> ExecutionResult<Option<WaitFact>> {
         if !self.prepared {
             return Err(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner.into());
         }
@@ -3789,12 +3798,12 @@ impl SinkKernel for DataStreamSinkOperator {
         if self.input_admissible() {
             Ok(None)
         } else {
-            Ok(Some(AdmissionNext::Wait(WaitFact {
+            Ok(Some(WaitFact {
                 reason: WaitReason::Output,
                 observable: self.send_observable.clone(),
                 observed_generation,
                 deadline: None,
-            })))
+            }))
         }
     }
     fn consume(
@@ -3826,6 +3835,8 @@ impl SinkKernel for DataStreamSinkOperator {
         }
         let compiled_keys = self.compiled_partition_keys(ctx, &chunk)?;
         self.buffer_chunk_with_keys(ctx, chunk, compiled_keys)?;
+        #[cfg(test)]
+        tests::pressure::after_buffer(self);
         Ok(SinkStep::new(self.next_work(generation), rows))
     }
     fn poll(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<SinkStep> {

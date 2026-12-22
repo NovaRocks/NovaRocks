@@ -614,6 +614,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Sampled whole-query total memory, currently equal to user memory" => "Enforce combined query and revocable memory across execution processes";
     Server, "memory.heap-headroom-per-node", Be, Resource(ProtectionKey::HeapHeadroom.request()), Unavailable,
         "Reserve for untracked allocations" => "Reserve process headroom outside governed capacity";
+    Server, "task.max-local-exchange-buffer-size", Be, Supported(DataSize), Trino("128MB"),
+        "Shared retained byte watermark per local exchange or fan-in queue";
     Server, "exchange.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
         "Outstanding wire payload bytes per exchange receive instance";
     Server, "sink.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
@@ -748,14 +750,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Bytes";
     Sidecar, "novarocks.runtime.io-coalesce-read-max-distance-size", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.local-exchange-buffer-mem-limit-per-driver", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.local-exchange-max-buffered-rows", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
     Sidecar, "novarocks.runtime.mem-limit", Both, Supported(Text), Unavailable,
         "Process memory bound";
-    Sidecar, "novarocks.runtime.operator-buffer-chunks", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
     Sidecar, "novarocks.runtime.optimizer-query-mem-limit-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
     Sidecar, "novarocks.runtime.pipeline-exec-thread-pool-thread-num", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),

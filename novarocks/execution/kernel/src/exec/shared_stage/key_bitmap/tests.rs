@@ -496,7 +496,7 @@ fn relaxed_bitmap_read_after_original_join_tail_gate_precedes_thread_join() {
     )
     .unwrap();
     let installed = participants(2, 1, 1);
-    let handoff = LocalExchange::new_handoff(installed.probes + installed.tails, 1, 4);
+    let handoff = LocalExchange::new_handoff(installed.probes + installed.tails, 1, 1 << 20);
     let completion = StageCompletion::new(
         installed,
         Some(installed.probes + installed.tails),

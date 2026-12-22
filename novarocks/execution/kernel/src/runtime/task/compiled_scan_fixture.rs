@@ -474,7 +474,10 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
     let fragment = builder
         .finish_definition(
             PROJECT,
-            FragmentSink::Result,
+            FragmentSink::RootResult(Box::new(novarocks_result_types::RootOutputContract::new(
+                novarocks_result_types::RootProfileId::V1,
+                novarocks_result_types::FrozenRootOutput::CountOnly,
+            ))),
             PipelineDopDomain {
                 min: 1,
                 max: 4,

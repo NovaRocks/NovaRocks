@@ -183,14 +183,6 @@ FE 交付逻辑执行结果的通道容量。实际组装要求非零，即使 0
 
 `novarocks.properties` · BE · 非负整数，线程数 · 运行时默认值为 `0`。示例为 `novarocks.runtime.execution-services.sink-io-worker-threads=0`。
 
-### `novarocks.runtime.operator-buffer-chunks`
-
-<!-- doc:config novarocks.properties -->
-
-算子间缓冲的 Chunk 数量。增大后同时检查内存峰值和生产者阻塞。
-
-`novarocks.properties` · BE · 非负整数 · 运行时默认值为 `8`。示例为 `novarocks.runtime.operator-buffer-chunks=8`。
-
 ### `novarocks.runtime.pipeline-exec-thread-pool-thread-num`
 
 <!-- doc:config novarocks.properties -->
@@ -507,25 +499,9 @@ FE 在生成 Connector 初始分片时等待动态过滤器的上限。0 不增�
 
 `novarocks.properties` · BE · 正整数 · 运行时默认值为 `4`。示例为 `novarocks.runtime.scan-range-source-window=4`。
 
-## 本地交换与结果保留
+## 结果保留
 
 每个 Root 在途结果与进程总额度要一起核对，保留字节包括执行中仍由本地持有的输入和输出。结合[结果保留](../administration/resources.md#root-保留与大快照)检查慢客户端、快照和真实释放时间。
-
-### `novarocks.runtime.local-exchange-buffer-mem-limit-per-driver`
-
-<!-- doc:config novarocks.properties -->
-
-每个 driver 本地交换的内存限制。不要直接用缓冲上限推算实际驻留量。
-
-`novarocks.properties` · BE · 非负整数字节 · 运行时默认值为 `134217728`。示例为 `novarocks.runtime.local-exchange-buffer-mem-limit-per-driver=134217728`。
-
-### `novarocks.runtime.local-exchange-max-buffered-rows`
-
-<!-- doc:config novarocks.properties -->
-
-本地交换可缓存行数设置，默认 −1。与按字节的限制分开核对，宽行尤其要观察缓冲占用。
-
-`novarocks.properties` · BE · 有符号整数，行 · 运行时默认值为 `-1`。示例为 `novarocks.runtime.local-exchange-max-buffered-rows=-1`。
 
 ### `novarocks.runtime.result-retained-bytes-per-process`
 

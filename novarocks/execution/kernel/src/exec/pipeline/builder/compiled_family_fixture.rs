@@ -590,6 +590,68 @@ pub(crate) fn int64_rows(chunks: &[Chunk]) -> Vec<Vec<Option<i64>>> {
     rows
 }
 
+/// Exercise lifecycle ownership without a result or exchange registration.
+/// This is a local operator graph. The physical compiler admits Noop only
+/// for verification fragments and does not produce it for SQL VALUES.
+pub(crate) fn empty_local_program() -> Arc<LocalProgram> {
+    use novarocks_local_program::{
+        BindingRequirements, CompileProfile, CompiledProgramFacts, DiagnosticSourceNodeId,
+        LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance, LocalProgramGraph,
+        MetricAggregation, OperatorMetricAggregation, ProgramNode, ProgramNodeId, ProgramNodeKind,
+        StaticSinkProgram, StaticValues,
+    };
+    let schema = Arc::new(arrow::datatypes::Schema::empty());
+    let layout = crate::exec::chunk::typed_fixture::layout(schema.clone(), &[], &[]);
+    let values = StaticValues::try_new(
+        arrow::record_batch::RecordBatch::new_empty(schema),
+        layout.clone(),
+    )
+    .unwrap();
+    let root = ProgramNodeId::new(0);
+    let source = DiagnosticSourceNodeId::new(1);
+    let node = ProgramNode::new_local(
+        root,
+        vec![source],
+        ProgramNodeKind::Values { values },
+        layout,
+    );
+    let graph = LocalProgramGraph::try_new_with_sink(
+        vec![node],
+        root,
+        &[],
+        CompileProfile::new(NonZeroUsize::MIN, None, KernelAbiVersion::CURRENT),
+        BindingRequirements::try_new(vec![]).unwrap(),
+        Some(StaticSinkProgram::Noop),
+    )
+    .unwrap();
+    let id = LocalOperatorId::new(0);
+    let operator = LocalOperatorProvenance {
+        id,
+        lowered_nodes: Box::from([root]),
+        sources: Box::from([source]),
+        origin: LocalOperatorOrigin::Direct,
+        cost_owner: id,
+        metrics: OperatorMetricAggregation {
+            cpu_time: MetricAggregation::Sum,
+            wall_time: MetricAggregation::Maximum,
+            peak_retained_bytes: MetricAggregation::Maximum,
+        },
+    };
+    Arc::new(
+        LocalProgram::try_new(
+            graph,
+            vec![],
+            vec![],
+            vec![],
+            vec![operator],
+            &[source].into(),
+            CompiledProgramFacts::default(),
+            &FixtureControl,
+        )
+        .unwrap(),
+    )
+}
+
 /// Compile the fixture's complete declared columns as constant Values. This
 /// authors a checked package; lifecycle tests do not retain a decoder bridge.
 pub(crate) fn values_chunk_program(chunk: &Chunk, sink: FragmentSink) -> Arc<LocalProgram> {

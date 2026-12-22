@@ -262,7 +262,7 @@ mod tests {
                 .unwrap(),
                 ExchangeInputAssignments::default(),
                 TaskSinkAssignment::None,
-                TaskRuntimeOptions::new(QueryOptions::default(), false),
+                TaskRuntimeOptions::new(QueryOptions::default()),
                 NonZeroUsize::MIN,
                 InstanceOrdinal::try_new(1).unwrap(),
             );

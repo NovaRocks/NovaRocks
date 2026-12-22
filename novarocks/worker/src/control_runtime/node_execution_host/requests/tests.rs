@@ -653,14 +653,6 @@ fn one_release_batch_replies_on_its_original_token_and_charges_until_actual_drop
             assert!(self.0.lock().unwrap().replace(event).is_none());
         }
     }
-    impl crate::TaskResultLifecycle for ReleaseObserver {
-        fn discard_task(&self, _: TaskIdentity) {
-            panic!("no Task in this release");
-        }
-        fn retire_task_result(&self, _: TaskIdentity) {
-            panic!("no Task in this release");
-        }
-    }
     impl crate::TaskExecutionMetrics for ReleaseObserver {
         fn record_task_created(&self) {
             panic!("no Task in this release");
@@ -670,7 +662,6 @@ fn one_release_batch_replies_on_its_original_token_and_charges_until_actual_drop
     use novarocks_execution::runtime::termination::Termination;
     let ports = crate::TaskExecutionPorts::new(
         Termination::worker(Termination::DEFAULT_TIMEOUT),
-        observer.clone(),
         observer.clone(),
         observer.clone(),
         Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
@@ -1783,14 +1774,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
                 panic!("a Reserved Task never publishes a Task event");
             }
         }
-        impl crate::TaskResultLifecycle for NoTaskEffects {
-            fn discard_task(&self, _: TaskIdentity) {
-                panic!("a Reserved Task never owns a Task result");
-            }
-            fn retire_task_result(&self, _: TaskIdentity) {
-                panic!("a Reserved Task never owns a Task result");
-            }
-        }
         impl crate::TaskExecutionMetrics for NoTaskEffects {
             fn record_task_created(&self) {
                 panic!("a Reserved Task never reaches the Task creation gate");
@@ -2000,7 +1983,6 @@ fn task_adoption_rejects_a_foreign_original_runtime_even_with_identical_wire_and
             novarocks_execution::runtime::termination::Termination::worker(
                 novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
             ),
-            no_task.clone(),
             no_task.clone(),
             no_task,
             health,

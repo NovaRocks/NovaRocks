@@ -62,7 +62,7 @@ fn build_frame_with_participants(
     let handoff = participants
         .handoff_producers()
         .unwrap()
-        .map(|count| LocalExchange::new_handoff(count, 2, 4));
+        .map(|count| LocalExchange::new_handoff(count, 2, 1 << 20));
     JoinBuildFrame::new(
         domains,
         FinalizeOptions {
@@ -450,7 +450,7 @@ fn original_handoff_all_closed_event_wakes_frame_without_partial_close_withdrawa
         IndexPurpose::KeyIds,
         &work,
     );
-    let handoff = LocalExchange::new_handoff(4, 2, 4);
+    let handoff = LocalExchange::new_handoff(4, 2, 1 << 20);
     let frame = JoinBuildFrame::new(
         domains,
         FinalizeOptions {

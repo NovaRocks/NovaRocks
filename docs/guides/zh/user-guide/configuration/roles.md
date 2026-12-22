@@ -112,6 +112,8 @@ novarocks.runtime.internal-communication-ingress.control-response-max-bytes=6710
 未指定映射时，通告端口取各自的绑定端口。使用 `novarocks.internal-communication.bind-ip` 可为 RPC
 监听单独指定绑定地址。端口冲突取决于地址族、地址覆盖和端口。
 
+Worker 的 `config.properties` 可设置 `task.max-local-exchange-buffer-size=128MB`，默认每个本地交换或独立汇聚队列使用 `128MB` 的字节水位。生产者数量和分区数量都不放大水位。
+
 RPC ingress 的 worker 容量按 listener 生效。worker 的 `config.properties` 中，
 `exchange.max-buffer-size` 设置每个接收实例的线路字节窗口，`sink.max-buffer-size` 设置每个输出缓冲
 的发送留存软阈值，两项默认均为 `32MB`。空窗口可为首个完整 Unit 授信，即使该 Unit 大于配置窗口。

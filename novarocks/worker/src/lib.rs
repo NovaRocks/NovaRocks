@@ -65,7 +65,6 @@ mod local_activity;
 pub mod read_attempt;
 mod receipt;
 mod reliable_transport;
-pub mod result_batch;
 pub mod result_buffer;
 pub mod root_result_channel;
 mod runtime_filter_error;
@@ -237,7 +236,6 @@ pub use task_domain_execution::{
 };
 pub use task_execution_ports::{
     NodeExecutionLifecycleObserver, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver,
-    TaskResultLifecycle,
 };
 pub use task_lifecycle::{
     CompletionExitCapability, CompletionExitNotice, TaskLifecycleHandoffError,

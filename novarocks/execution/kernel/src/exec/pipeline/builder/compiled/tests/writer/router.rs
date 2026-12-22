@@ -537,6 +537,10 @@ fn source_runtime_case(rows: &[i64]) {
 }
 
 fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool, dop: usize) {
+    run_source(Fixture::new(), rows, from_exchange, dop);
+}
+
+fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usize) {
     let (program, upstream) = if from_exchange {
         let (fragment, source_value) = upstream_fragment(rows);
         let (package, receiver, imported) = source_package_with_input(&[], Some(source_value));
@@ -591,7 +595,6 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool, dop: usize)
         novarocks_result_types::SummaryKind::WriteCounts
     );
     let summary_branch = branches.len();
-    let fixture = Fixture::new();
     let port = fixture.port.clone();
     let mut keys = Vec::new();
     let mut groups = Vec::new();
@@ -869,4 +872,28 @@ fn compiled_router_empty_exchange_finishes_all_four_contributors_with_one_zero_s
 #[test]
 fn two_exchange_contributors_and_one_write_counts_source_share_three_slots() {
     source_runtime_case_with_input(&[5, 8, 13, 5], true, 2);
+}
+
+// The real compiled graph binds both connector routes to one output and
+// owns a separate summary driver. Every nonempty unit can cross this limit.
+#[test]
+fn compiled_router_and_summary_complete_with_a_single_byte_output_watermark() {
+    use crate::runtime::execution_runtime::{
+        ExecutionRuntime, test_execution_function_set, test_execution_runtime, test_memory_manager,
+    };
+    let mut config = test_execution_runtime().config().clone();
+    config.exchange_send_buffer_bytes = 1;
+    config.partitioning_buffer_bytes = 1;
+    let runtime = Arc::new(
+        ExecutionRuntime::new(config, test_execution_function_set(), test_memory_manager())
+            .unwrap(),
+    );
+    run_source(
+        Fixture::with_runtime(runtime.clone()),
+        &[7, 11, 19, 23, 31, 41, 47, 53],
+        true,
+        4,
+    );
+    assert_eq!(runtime.exchange_send_buffer_retained_bytes(), 0);
+    runtime.shutdown_driver_execution().unwrap();
 }

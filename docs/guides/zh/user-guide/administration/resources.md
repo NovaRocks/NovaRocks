@@ -227,6 +227,12 @@ coordinator 保留进程内存观测，并以条数和最小寿命约束查询�
 `EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
 见 [ADR-0318](../../../../adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md)。
 
+在 Worker 的 `config.properties` 中设置 `task.max-local-exchange-buffer-size=128MB` 可使用默认水位。
+每个本地交换实例按排队批次的 Arrow 存储估算和队列项大小统计留存，所有分区共用一份水位。
+Handoff 的多个消费者从同一队列领取整批，UNION ALL 与 Writer 的各条汇聚队列独立计量。
+已获准的批次可完整入队，因此并发生产或单个大批次可能暂时越过水位。
+出队后消费者仍可持有数据，判断查询内存压力时要检查实际分配。
+
 ## Worker 压力与进程保护
 
 FE、BE 按配对版本整体切换。上面的池容量是布局预算 B。

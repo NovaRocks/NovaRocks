@@ -52,7 +52,6 @@ pub struct RpcTaskInstanceInput {
     pub pipeline_dop: NonZeroUsize,
     pub raw_scan_ranges: BTreeMap<FragmentNodeId, Vec<ScanRangeParams>>,
     pub exchange_inputs: ExchangeInputAssignments,
-    pub typed_result_sink: bool,
     /// In static sink/route order, the outbound topology edge whose
     /// destination set serves that sink or route.
     pub sink_edge_ids: Vec<u32>,
@@ -173,7 +172,6 @@ pub fn project_task_instance(
         pipeline_dop: descriptor.pipeline_dop(),
         raw_scan_ranges,
         exchange_inputs: ExchangeInputAssignments::new(exchange_inputs),
-        typed_result_sink: sink_kind == FragmentSinkKind::Result,
         sink_edge_ids: assignment.sink_edge_ids,
     })
 }

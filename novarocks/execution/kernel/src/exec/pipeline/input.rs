@@ -35,9 +35,6 @@ impl RawInput {
     pub fn rows(&self) -> usize {
         self.chunk.len()
     }
-    pub fn result_metadata(&self) -> crate::runtime::task::io::ResultInputMetadata {
-        (&self.chunk).into()
-    }
     #[cfg(test)]
     pub(crate) fn for_test(chunk: Chunk) -> Self {
         Self::new(chunk, None)

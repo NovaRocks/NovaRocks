@@ -233,7 +233,6 @@ pub fn observe_original_worker_preparation(
         facts.clone(),
         capabilities.clone(),
         Arc::new(crate::execution_test_support::UnusedTransport),
-        crate::task_result_writer::rpc_result_writer(budget.clone(), limits.per_root()),
         budget,
         limits,
         pool,

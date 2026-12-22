@@ -513,8 +513,7 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
         runtime_state.error_state(),
         ordered.as_ref(),
 
-        execution_runtime.config().local_exchange_buffer_mem_limit_per_driver,
-        execution_runtime.config().local_exchange_max_buffered_rows,
+        execution_runtime.config().local_exchange_buffer_bytes,
         super::driver_step::WorkPages::new(output_policy),
     )?;
         Ok(graph)

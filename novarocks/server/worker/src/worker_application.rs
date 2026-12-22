@@ -71,7 +71,7 @@ use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnve
 use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
 use novarocks_worker_execution::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
 use novarocks_worker_execution::task_execution_observation::worker_task_execution_ports;
-use novarocks_worker_execution::task_result_writer::rpc_result_writer;
+
 use novarocks_worker_execution::worker_task_execution::{
     CompiledPackageCompiler, CompiledPackageInterpreter,
 };
@@ -706,10 +706,6 @@ fn compose_worker_application_services(
                         faults: Arc::clone(&session.rpc_controls),
                     }
                 }),
-            ),
-            rpc_result_writer(
-                Arc::clone(&result_retained_budget),
-                result_retained_limits.per_root(),
             ),
             result_retained_budget,
             result_retained_limits,

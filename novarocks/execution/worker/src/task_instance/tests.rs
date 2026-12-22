@@ -182,20 +182,7 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
         vec![(20, 2), (21, 1)],
         "each inbound node's sender count is its complete frozen source set"
     );
-    assert!(!instance.typed_result_sink);
     assert_eq!(instance.sink_edge_ids, vec![5]);
-
-    let root = project_task_instance(
-        &descriptor,
-        assignment(),
-        QueryOptions::default(),
-        FragmentSinkKind::Result,
-    )
-    .expect("every owner supplied its fact");
-    assert!(
-        root.typed_result_sink,
-        "only a validated result sink is typed"
-    );
 }
 
 #[test]

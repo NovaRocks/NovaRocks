@@ -571,10 +571,7 @@ fn compiled_project_schema_scope_keeps_original_early_factory_errors() {
         assert_eq!(failure.detail(), direct.detail());
         assert_eq!((host.calls, host.bodies), (0, 0));
     }
-    let program = crate::exec::expr::fixtures::program(
-        crate::exec::expr::fixtures::RandArgument::Input,
-        false,
-    );
+    let program = super::super::family_fixture::empty_local_program();
     let mut host = schema_scope(&program, CompiledSchemaSite::FinalResult);
     let error = Arc::new(RuntimeErrorState::default());
     let direct = ProjectOperatorFactory::try_new_final_result_boundary(

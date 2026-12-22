@@ -179,6 +179,14 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 `config.properties` · BE · 正数据量 · 默认值为 `32MB`。示例为 `driver.max-page-partitioning-buffer-size=32MB`。
 
+### `task.max-local-exchange-buffer-size`
+
+<!-- doc:config config.properties -->
+
+每个本地交换的所有分区共用一个字节水位。UNION ALL 和 Writer 的每条汇聚队列分别应用同一设置。达到水位后暂停接收新批次，降到水位以下后恢复。增加并行度不会提高水位。
+
+`config.properties` · BE · 正数据量 · 默认值为 `128MB`。示例为 `task.max-local-exchange-buffer-size=128MB`。
+
 ### `exchange.max-buffer-size`
 
 <!-- doc:config config.properties -->

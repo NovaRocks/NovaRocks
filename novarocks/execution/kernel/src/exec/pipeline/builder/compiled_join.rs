@@ -257,7 +257,7 @@ fn assemble(
         tails: t,
     };
     let handoff = participants.handoff_producers()?.map(|positions| {
-        LocalExchange::new_handoff(positions, q.get(), ctx.operator_buffer_chunks)
+        LocalExchange::new_handoff(positions, q.get(), ctx.local_exchange_buffer_bytes)
     });
     let declaration = Arc::new(match hash {
         Some(plan) => CompiledJoinFrame::new(program.clone(), plan, participants, handoff.clone()),

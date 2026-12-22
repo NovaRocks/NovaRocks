@@ -291,6 +291,11 @@ pub(crate) fn apply_runtime_and_state(
         "task.info.max-age",
         &mut runtime.task_info_max_age_ms,
     )?;
+    runtime.local_exchange_buffer_bytes = positive_buffer_bytes(
+        input,
+        "task.max-local-exchange-buffer-size",
+        runtime.local_exchange_buffer_bytes,
+    )?;
     runtime.exchange_receive_window_bytes = positive_buffer_bytes(
         input,
         "exchange.max-buffer-size",
@@ -385,9 +390,6 @@ pub(crate) fn apply_runtime_and_state(
         "task-preparation-max-workers" => task_preparation_max_workers: "Count",
         "result-retained-bytes-per-root" => result_retained_bytes_per_root: "Bytes",
         "result-retained-bytes-per-process" => result_retained_bytes_per_process: "Bytes",
-        "local-exchange-buffer-mem-limit-per-driver" => local_exchange_buffer_mem_limit_per_driver: "Count",
-        "local-exchange-max-buffered-rows" => local_exchange_max_buffered_rows: "Count",
-        "operator-buffer-chunks" => operator_buffer_chunks: "Count",
         "root-result-producer-threads" => root_result_producer_threads: "Count",
         "root-result-producer-positions" => root_result_producer_positions: "Count",
         "root-result-producer-stack-bytes" => root_result_producer_stack_bytes: "Bytes",

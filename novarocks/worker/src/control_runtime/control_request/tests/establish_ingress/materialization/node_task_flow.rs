@@ -55,10 +55,7 @@ use novarocks_execution::{
             CompiledTaskSubmission, ExchangeInputAssignments, InstanceOrdinal, LocalTaskOutcome,
             LocalTaskPrepareContext, PreparedTaskExecution, RunningTaskExecution, ScanAssignments,
             TaskCancelDetail, TaskInstanceSpec, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
-            io::{
-                ExchangeFrameTransmitter, NoopTaskEventSink, ResultWriteSpec, TaskIoError,
-                TaskResultSession, TaskResultWriter,
-            },
+            io::{ExchangeFrameTransmitter, NoopTaskEventSink, TaskIoError},
             prepare_compiled_task,
         },
     },
@@ -232,9 +229,7 @@ fn execution_runtime() -> Arc<ExecutionRuntime> {
                     novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1024,
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1024,
-                local_exchange_max_buffered_rows: 1,
+                local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
@@ -464,11 +459,6 @@ impl ExchangeFrameTransmitter for Ports {
         panic!("CountOnly Root fixture attempted Unit retry")
     }
 }
-impl TaskResultWriter for Ports {
-    fn open(&self, _: ResultWriteSpec) -> Result<Arc<dyn TaskResultSession>, TaskIoError> {
-        panic!("Noop has no result output")
-    }
-}
 #[derive(Debug)]
 struct Assignment;
 impl CreationContent for Assignment {
@@ -520,14 +510,6 @@ impl crate::TaskProtocolObserver for Observations {
 impl crate::TaskExecutionMetrics for Observations {
     fn record_task_created(&self) {
         self.created.fetch_add(1, Ordering::SeqCst);
-    }
-}
-impl crate::TaskResultLifecycle for Observations {
-    fn discard_task(&self, identity: TaskIdentity) {
-        crate::result_buffer::discard_task(identity);
-    }
-    fn retire_task_result(&self, identity: TaskIdentity) {
-        crate::result_buffer::retire_task_result(identity);
     }
 }
 struct Runnable {
@@ -893,7 +875,7 @@ impl TaskExecutionHost for CompiledTaskHost {
             ScanAssignments::default(),
             ExchangeInputAssignments::default(),
             TaskSinkAssignment::None,
-            TaskRuntimeOptions::new(QueryOptions::default(), false),
+            TaskRuntimeOptions::new(QueryOptions::default()),
             NonZeroUsize::new(1).unwrap(),
             InstanceOrdinal::try_new(1).unwrap(),
         );
@@ -921,7 +903,6 @@ impl TaskExecutionHost for CompiledTaskHost {
         let node_execution = LocalTaskPrepareContext::new(
             None,
             None,
-            Arc::new(Ports),
             Arc::new(Ports),
             Arc::new(NoopTaskEventSink),
             descriptor.identity(),
@@ -1250,7 +1231,6 @@ fn start_task_pools(
         close_handoff_gate: host.bundle.as_ref().map(|bundle| bundle.close.clone()),
         protocol_events: Some(crate::TaskExecutionPorts::new(
             novarocks_execution::runtime::termination::Termination::worker(Duration::from_secs(1)),
-            host.observed.clone(),
             host.observed.clone(),
             host.observed.clone(),
             host.execution.execution_health(),

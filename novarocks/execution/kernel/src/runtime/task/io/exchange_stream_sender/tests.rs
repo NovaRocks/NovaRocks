@@ -1140,6 +1140,53 @@ fn contract_failures_keep_prior_custody_and_cannot_prove_a_stop() {
     }
 }
 
+// Keep the original sender's private retry queue and the shared buffer's
+// generation visible while replaying a real granted range.
+#[test]
+fn granted_busy_reuses_the_unit_without_releasing_shared_pressure() {
+    use super::super::exchange_retained_payload::ExchangeSendBuffer;
+    let transport = Scripted::granting();
+    let sender = sender(
+        transport.clone(),
+        scheduler(1),
+        1,
+        ExchangeDeliveryRequirement::MustDrain,
+    );
+    let buffer = Arc::new(ExchangeSendBuffer::new(3, Arc::new(AtomicUsize::new(0))));
+    let mut payload = ExchangeRetainedPayload::new(b"one".to_vec());
+    assert!(payload.charge_send_buffer(&buffer));
+    sender.publish_retained(&payload).unwrap();
+    drop(payload);
+    let first = transport.take();
+    let original = first.frame.receiver.units[0].clone();
+    assert_eq!(original.range.sequence.get(), 1);
+    assert_eq!(sender.snapshot().credit_end_offset, 3);
+    let generation = buffer.observable().generation();
+    (first.done)(ExchangeCallOutcome::NotProcessed("data jobs full".into()));
+    drop(first.activity);
+    assert_eq!(sender.snapshot().retention.consumed_through, 0);
+    assert_eq!(buffer.snapshot(), (3, 3));
+    assert!(!buffer.writable(1, "input_wait"));
+    assert_eq!(buffer.observable().generation(), generation);
+
+    transport.retry();
+    let retry = transport.take();
+    let [unit] = retry.frame.receiver.units.as_slice() else {
+        panic!("retry one unit")
+    };
+    assert_eq!(unit.range, original.range);
+    assert_eq!(unit.payload.as_ptr(), original.payload.as_ptr());
+    assert_eq!(buffer.observable().generation(), generation);
+    assert_eq!(buffer.snapshot(), (3, 3));
+    retry.complete(1);
+    assert_eq!(sender.snapshot().retention.consumed_through, 1);
+    assert_eq!(buffer.snapshot(), (0, 3));
+    assert_ne!(buffer.observable().generation(), generation);
+    assert_eq!(original.payload.as_ref(), b"one");
+    assert_eq!(transport.queued(), 0);
+    sender.stop();
+}
+
 #[test]
 fn repeated_busy_on_distinct_granted_ranges_cannot_restart_stopped_data() {
     let transport = Scripted::granting();

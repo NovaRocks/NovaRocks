@@ -1247,7 +1247,7 @@
 | `task.low-memory-killer.policy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | resource-protection | novarocks-server-application | Resource limits or memory accounting |
 | `task.max-drivers-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.max-index-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `task.max-local-exchange-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `task.max-local-exchange-buffer-size` | `config.properties` | worker | supported |  | novarocks-server-application | Shared retained byte watermark per local exchange or fan-in queue |
 | `task.max-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `task.max-partial-aggregation-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `task.max-partial-top-n-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1419,11 +1419,8 @@
 | `novarocks.runtime.io-coalesce-read-enable` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Boolean |
 | `novarocks.runtime.io-coalesce-read-max-buffer-size` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.io-coalesce-read-max-distance-size` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.local-exchange-buffer-mem-limit-per-driver` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.local-exchange-max-buffered-rows` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.mem-limit` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Process memory bound |
 | `novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.runtime.operator-buffer-chunks` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.optimizer-query-mem-limit-bytes` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.pipeline-exec-thread-pool-thread-num` | `novarocks.properties` | coordinator, worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.prefetch-input-bytes-per-stream` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Bytes |

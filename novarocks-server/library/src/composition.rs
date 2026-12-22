@@ -948,11 +948,7 @@ fn backend_execution_runtime_config(config: &NovaRocksConfig) -> ExecutionRuntim
             novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
         exchange_send_buffer_bytes: runtime.exchange_send_buffer_bytes,
         partitioning_buffer_bytes: runtime.partitioning_buffer_bytes,
-        operator_buffer_chunks: runtime.operator_buffer_chunks.max(1),
-        local_exchange_buffer_mem_limit_per_driver: runtime
-            .local_exchange_buffer_mem_limit_per_driver
-            .max(1),
-        local_exchange_max_buffered_rows: runtime.local_exchange_max_buffered_rows,
+        local_exchange_buffer_bytes: runtime.local_exchange_buffer_bytes,
         runtime_filter_scan_wait_time_ms_override: runtime
             .runtime_filter_scan_wait_time_ms_override,
         runtime_filter_wait_timeout_ms_override: runtime.runtime_filter_wait_timeout_ms_override,
