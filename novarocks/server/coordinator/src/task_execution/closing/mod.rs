@@ -16,3 +16,21 @@
 // under the License.
 
 //! Per-node closure records and supervised retries.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The execution writer will install these jobs at the production switch."
+    )
+)]
+
+mod record;
+pub(crate) mod resend;
+mod roster;
+
+pub(super) use record::{CloseRecord, Delivery, Disposition, disposition};
+pub(crate) use roster::{CleanupRequest, ClosingRoster, NodeCleanup};
+
+#[cfg(test)]
+mod tests;

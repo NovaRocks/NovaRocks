@@ -1309,3 +1309,116 @@ pub(crate) fn split_component_chain_graph() -> TaskGraph {
     build_graph(&schedule, &chain_edges(), &backends(2), 64)
         .expect("the original split component chain is a legal graph")
 }
+
+pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
+    use novarocks_attempt::{
+        config::{CoordinationBudgets, FrozenTransportLimits},
+        ids::IdSeed,
+        input::AttemptSourceId,
+        start::{
+            AttemptSources, AttemptStart, FrozenAttemptPlan, FrozenCreation, FrozenHeader,
+            FrozenTask, FrozenTaskGraph, OperationSize, PayloadRef,
+        },
+    };
+    use novarocks_coordination_types::{
+        AttemptActivation, AttemptActivationIdentity, AttemptCompletionPolicy,
+        AttemptLifecyclePolicy, MonotonicInstant,
+    };
+    use std::time::Duration;
+    let positive = |n| NonZeroU64::new(n).unwrap();
+    let graph = crate::task_execution::tests::unstarted_chain_graph();
+    let root = graph.root_identity();
+    let original = graph.task(root.task_id()).unwrap();
+    let node_execution = original.node_execution();
+    let activation = AttemptActivationIdentity::from_parts(92, root.query_execution_id(), 1);
+    let coordination = CoordinationBudgets::DEFAULT;
+    let source = |id| AttemptSourceId(positive(id));
+    AttemptStart {
+        activation: AttemptActivation {
+            identity: activation,
+            policy: AttemptLifecyclePolicy {
+                completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
+                retain_diagnostics: false,
+                observe_task_summaries: false,
+            },
+        },
+        plan: FrozenAttemptPlan {
+            graph: FrozenTaskGraph {
+                root,
+                tasks: [(
+                    root.task_id(),
+                    FrozenTask {
+                        identity: root,
+                        node_execution,
+                        fragment_id: original.fragment_id(),
+                        split_plan_nodes: Box::new([]),
+                        creation: FrozenCreation {
+                            resource: PayloadRef(positive(1)),
+                            size: OperationSize {
+                                request: 256,
+                                reply: 256,
+                            },
+                        },
+                    },
+                )]
+                .into(),
+                stages: [(root.stage_id(), Box::<[_]>::from([root]))].into(),
+                edges: Default::default(),
+            },
+            writers: Default::default(),
+            summary_sources: Default::default(),
+            wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
+            max_error_duration: Duration::from_secs(20),
+            statement_deadline: None,
+            headers: [(
+                node_execution,
+                FrozenHeader {
+                    material: PayloadRef(positive(2)),
+                    size: OperationSize {
+                        request: 256,
+                        reply: 256,
+                    },
+                    has_runtime_filter: false,
+                },
+            )]
+            .into(),
+            coordination,
+            transport: {
+                let limits = novarocks_rpc_codec::TransportBudget::DEFAULT.message_limits();
+                let field = |control| {
+                    let method = crate::rpc::task_transport::wire::apply_method(control);
+                    novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
+                        crate::rpc::transport::apply_response_limit(limits, method),
+                    )
+                };
+                FrozenTransportLimits {
+                    ordinary_request_max_bytes: limits.request_max_bytes(false),
+                    ordinary_response_max_bytes: limits.response_max_bytes(false),
+                    control_request_max_bytes: limits.request_max_bytes(true),
+                    control_response_max_bytes: limits.response_max_bytes(true),
+                    ordinary_response_limit_field_bytes: field(false),
+                    control_response_limit_field_bytes: field(true),
+                }
+            },
+            retry: Default::default(),
+            pumps: Box::new([]),
+            require_all_task_terminals: false,
+        },
+        ids: IdSeed::new(1, 100),
+        initial_now: MonotonicInstant::from_origin(Duration::ZERO),
+        sources: AttemptSources {
+            actor: source(1),
+            owner: source(1),
+            publication: source(2),
+            process: source(4),
+            backend_source: source(5),
+            observation: source(6),
+            membership: source(8),
+            subscription: source(9),
+            transport: source(10),
+            mailbox: [8; 4],
+        },
+        observe_dev_root: false,
+        observe_lifecycle_diagnostics: false,
+    }
+}

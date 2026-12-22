@@ -16,3 +16,26 @@
 // under the License.
 
 //! Binding and dispatch of backend operations.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The execution writer will install these jobs at the production switch."
+    )
+)]
+
+mod gate;
+mod header;
+pub(crate) mod job;
+mod payloads;
+pub(super) mod plan;
+pub(crate) mod report;
+mod settlement;
+
+pub(crate) use header::{AttemptCreationHeaderMaterial, CreationHeaderMaterialPreparation};
+pub(crate) use payloads::SendPayloads;
+pub(crate) use plan::{FrozenSendRequests, PreparedSendBatch, SendBindingError};
+
+#[cfg(test)]
+mod tests;

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{AttemptCreationHeaderMaterial, SendKey, SendPayloads};
+use super::{SendKey, SendPayloads};
 use crate::{
     control_runtime::transport_withdrawal::AttemptEffectEnvelope,
     task_execution::{
@@ -27,32 +27,22 @@ use crate::{
     },
 };
 use novarocks_attempt::{
-    effect::{EffectBody, OperationIntent as ProtocolIntent, TaskDomainIntent},
+    effect::{EffectBody, OperationIntent as ProtocolIntent},
     start::PayloadRef,
 };
+use novarocks_execution_types::OperationEnvelope;
+use std::{any::Any, collections::BTreeSet, num::NonZeroU64, sync::Arc};
+
+use crate::task_execution::send::plan::FrozenSplitPayload;
+pub(crate) use crate::task_execution::send::{FrozenSendRequests, SendBindingError};
+#[cfg(test)]
+use novarocks_attempt::effect::TaskDomainIntent;
+#[cfg(test)]
 use novarocks_execution_types::{
-    OperationEnvelope, SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, UpdateTask,
+    SplitAssignmentIntent, TaskDomainUpdate, TaskIdentity, UpdateTask,
 };
-use std::{
-    any::Any,
-    collections::{BTreeMap, BTreeSet},
-    num::NonZeroU64,
-    sync::{Arc, OnceLock},
-};
-
-/// Holds each frozen rich request once for its logical operation. Physical
-/// replays borrow the same backing by cloning the original intent handle.
-#[derive(Default)]
-pub(crate) struct FrozenSendRequests {
-    split_payloads: BTreeMap<PayloadRef, FrozenSplitPayload>,
-    creation_header: Option<Arc<AttemptCreationHeaderMaterial>>,
-}
-
-struct FrozenSplitPayload {
-    task: TaskIdentity,
-    assignment: SplitAssignmentIntent,
-    request: OnceLock<Arc<UpdateTask>>,
-}
+#[cfg(test)]
+use std::collections::BTreeMap;
 
 pub(super) struct BackendSplitPayloadStore<'a> {
     pub(super) requests: &'a mut FrozenSendRequests,
@@ -73,10 +63,9 @@ impl SplitPayloadStore for BackendSplitPayloadStore<'_> {
             .next
             .checked_add(1)
             .ok_or(SplitPayloadError::ReferenceExhausted)?;
-        if !self.requests.payload_ref_is_unused(reference) {
-            return Err(SplitPayloadError::DuplicateReference);
-        }
-        self.requests.install_split_payload(reference, original);
+        self.requests
+            .install_split_payload(reference, original.task, original.assignment.clone())
+            .map_err(|_| SplitPayloadError::DuplicateReference)?;
         *self.next = next;
         Ok(Some(reference))
     }
@@ -93,40 +82,15 @@ impl SplitPayloadStore for BackendSplitPayloadStore<'_> {
             return Ok(None);
         }
         Ok(Some(Box::new(DetachedSplitPayload {
-            _request: self.requests.take_split_payload(reference),
+            _request: self
+                .requests
+                .take_split_payload(reference)
+                .expect("original split payload"),
         })))
     }
 }
 
 impl FrozenSendRequests {
-    pub(crate) fn with_creation_header(
-        creation_header: Arc<AttemptCreationHeaderMaterial>,
-    ) -> Self {
-        Self {
-            creation_header: Some(creation_header),
-            ..Self::default()
-        }
-    }
-
-    fn payload_ref_is_unused(&self, reference: PayloadRef) -> bool {
-        !self.split_payloads.contains_key(&reference)
-    }
-    fn install_split_payload(
-        &mut self,
-        reference: PayloadRef,
-        original: &SplitPayloadRegistration,
-    ) {
-        assert!(self.payload_ref_is_unused(reference));
-        self.split_payloads.insert(
-            reference,
-            FrozenSplitPayload {
-                task: original.task,
-                assignment: original.assignment.clone(),
-                request: OnceLock::new(),
-            },
-        );
-    }
-
     fn split_payload_unaliased(&self, reference: PayloadRef) -> Option<bool> {
         let payload = self.split_payloads.get(&reference)?;
         // Only this host can clone the canonical request once the executor
@@ -138,130 +102,6 @@ impl FrozenSendRequests {
                 .is_none_or(|request| Arc::strong_count(request) == 1),
         )
     }
-
-    fn take_split_payload(&mut self, reference: PayloadRef) -> FrozenSplitPayload {
-        assert_eq!(self.split_payload_unaliased(reference), Some(true));
-        self.split_payloads
-            .remove(&reference)
-            .expect("original split payload")
-    }
-
-    fn resolve_split_payload(
-        &self,
-        envelope: OperationEnvelope,
-        identity: TaskIdentity,
-        domain: &TaskDomainIntent,
-    ) -> Result<OperationIntent, SendBindingError> {
-        let TaskDomainIntent::SplitAssignment {
-            node,
-            offer,
-            payload,
-            queued_bytes,
-        } = domain
-        else {
-            unreachable!("original split domain");
-        };
-        let original = self
-            .split_payloads
-            .get(payload)
-            .ok_or(SendBindingError::MissingRequest)?;
-        if original.task != identity
-            || original.assignment.node() != *node
-            || original.assignment.offer() != *offer
-            || original.assignment.payload().encoded_len() != *queued_bytes
-        {
-            return Err(SendBindingError::WrongRequest);
-        }
-        if original.request.get().is_none() {
-            let request = UpdateTask::try_new(
-                envelope.operation_id(),
-                identity,
-                TaskDomainUpdate::SplitAssignment(original.assignment.clone()),
-            )
-            .map_err(|_| SendBindingError::WrongRequest)?;
-            let request = request.with_max_wait(envelope.max_wait());
-            if request.envelope() != envelope {
-                return Err(SendBindingError::WrongRequest);
-            }
-            assert!(original.request.set(Arc::new(request)).is_ok());
-        }
-        let request = original
-            .request
-            .get()
-            .expect("original frozen split request");
-        if request.envelope().operation_id() != envelope.operation_id() {
-            return Err(SendBindingError::WrongRequest);
-        }
-        if request.envelope() == envelope {
-            return Ok(OperationIntent::UpdateTask(request.clone()));
-        }
-        Ok(OperationIntent::UpdateTask(Arc::new(
-            request.as_ref().clone().with_max_wait(envelope.max_wait()),
-        )))
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.split_payloads.is_empty() && self.creation_header.is_none()
-    }
-    fn resolve(&self, passive: &ProtocolIntent) -> Result<OperationIntent, SendBindingError> {
-        let original = match passive {
-            ProtocolIntent::CancelTask(request) => OperationIntent::CancelTask(*request),
-            ProtocolIntent::AbortNodeExecution(request) => {
-                OperationIntent::AbortNodeExecution(*request)
-            }
-            ProtocolIntent::ReleaseNodeExecution(request) => {
-                OperationIntent::ReleaseNodeExecution(*request)
-            }
-            ProtocolIntent::CreationHeader { .. } => OperationIntent::CreationHeader(
-                self.creation_header
-                    .as_ref()
-                    .ok_or(SendBindingError::MissingRequest)?
-                    .resolve(passive)?,
-            ),
-            ProtocolIntent::UpdateTask {
-                envelope,
-                identity,
-                domain,
-            } if matches!(domain.as_ref(), TaskDomainIntent::SplitAssignment { .. }) => {
-                self.resolve_split_payload(*envelope, *identity, domain)?
-            }
-            ProtocolIntent::UpdateTask {
-                envelope,
-                identity,
-                domain,
-            } => {
-                let value = match domain.as_ref() {
-                    TaskDomainIntent::OpenExchangeEdges { edges } => {
-                        TaskDomainUpdate::OpenExchangeEdges {
-                            edges: edges.clone(),
-                        }
-                    }
-                    TaskDomainIntent::CloseExchangeDestination { destinations } => {
-                        TaskDomainUpdate::CloseExchangeDestination {
-                            destinations: destinations.clone(),
-                        }
-                    }
-                    _ => return Err(SendBindingError::MissingRequest),
-                };
-                let request = UpdateTask::try_new(envelope.operation_id(), *identity, value)
-                    .map_err(|_| SendBindingError::WrongRequest)?;
-                let request = request.with_max_wait(envelope.max_wait());
-                if request.envelope() != *envelope {
-                    return Err(SendBindingError::WrongRequest);
-                }
-                OperationIntent::UpdateTask(Arc::new(request))
-            }
-
-            _ => return Err(SendBindingError::MissingRequest),
-        };
-        Ok(original)
-    }
-}
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum SendBindingError {
-    WrongBatch,
-    MissingRequest,
-    WrongRequest,
 }
 
 enum Original {
