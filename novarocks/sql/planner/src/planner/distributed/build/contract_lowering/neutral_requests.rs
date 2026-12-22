@@ -26,9 +26,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use {
     novarocks_expression_types::PhysicalCallRequest,
     novarocks_physical_plan::{
-        ConstantReference, FragmentId, MAX_FRAGMENT_DYNAMIC_BYTES, MAX_FRAGMENT_DYNAMIC_ITEMS,
-        MAX_PLAN_DYNAMIC_BYTES, MAX_PLAN_DYNAMIC_ITEMS, StaticFunctionArgument,
-        StaticFunctionCandidate, ValueType,
+        ConstantReference, FragmentId, StaticFunctionArgument, StaticFunctionCandidate, ValueType,
     },
 };
 
@@ -61,23 +59,7 @@ pub(super) fn transfer_neutral_requests_observed(
         &mut CompileCheckpoints<'_>,
     ) -> Result<ConstantReference, ContractLoweringError>,
 ) -> Result<Transferred, ContractLoweringError> {
-    let total = journal
-        .expression_entries
-        .len()
-        .checked_add(journal.window_entries.len())
-        .and_then(|count| count.checked_add(journal.table_entries.len()))
-        .and_then(|count| count.checked_add(journal.entries.len()))
-        .ok_or(CompileControlError::ResourceExhausted)?;
-    let layout = Layout::array::<(RequestTarget, PhysicalCallRequest)>(total)
-        .map_err(|_| CompileControlError::ResourceExhausted)?;
-    if total > MAX_PLAN_DYNAMIC_ITEMS || layout.size() > MAX_PLAN_DYNAMIC_BYTES {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
-    work.step()?;
-
-    // Count every definition before reserving any output Vec. Map nodes are
-    // original caller-admitted opaque scratch; total source cardinality was
-    // checked before the first insertion.
+    // Count each destination once for its actual output allocation.
     let mut counts = BTreeMap::<FragmentId, usize>::new();
     for fragment in journal
         .expression_entries
@@ -257,9 +239,6 @@ fn count_fragment(
     let next = count
         .checked_add(1)
         .ok_or(CompileControlError::ResourceExhausted)?;
-    if next > MAX_FRAGMENT_DYNAMIC_ITEMS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     *count = next;
     work.step()?;
     Ok(())
@@ -336,43 +315,6 @@ fn transfer_request(
     Layout::array::<StaticFunctionArgument<ConstantReference>>(count)
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     work.step()?;
-    // Known inline request storage is a necessary lower bound under the same
-    // structural ceilings. Full nested type/backing accounting stays with the
-    // original mandatory attachment/resource author and caller admission.
-    let mut items = count;
-    let mut bytes = count
-        .checked_mul(std::mem::size_of::<StaticFunctionArgument<ConstantReference>>())
-        .ok_or(CompileControlError::ResourceExhausted)?;
-    for argument in request.arguments {
-        work.step()?;
-        let (nested, layout) = match argument {
-            FunctionArgument::Value { .. } => continue,
-            FunctionArgument::Lambda {
-                parameter_types, ..
-            } => (
-                parameter_types.len(),
-                Layout::array::<ValueType>(parameter_types.len()),
-            ),
-            FunctionArgument::CandidateGroup { members, .. } => (
-                members.len(),
-                Layout::array::<StaticFunctionCandidate<ConstantReference>>(members.len()),
-            ),
-        };
-        items = items
-            .checked_add(nested)
-            .ok_or(CompileControlError::ResourceExhausted)?;
-        let layout = layout.map_err(|_| CompileControlError::ResourceExhausted)?;
-        bytes = bytes
-            .checked_add(layout.size())
-            .ok_or(CompileControlError::ResourceExhausted)?;
-        work.step()?;
-        if items > MAX_FRAGMENT_DYNAMIC_ITEMS || bytes > MAX_FRAGMENT_DYNAMIC_BYTES {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
-    }
-    if items > MAX_FRAGMENT_DYNAMIC_ITEMS || bytes > MAX_FRAGMENT_DYNAMIC_BYTES {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     work.flush()?;
     let mut arguments = Vec::new();
     arguments
@@ -400,6 +342,8 @@ fn transfer_request(
                 element_type,
                 members,
             } => {
+                Layout::array::<StaticFunctionCandidate<ConstantReference>>(members.len())
+                    .map_err(|_| CompileControlError::ResourceExhausted)?;
                 let mut transferred = Vec::new();
                 work.flush()?;
                 transferred
@@ -429,6 +373,8 @@ fn transfer_request(
                 parameter_types,
                 result_type,
             } => {
+                Layout::array::<ValueType>(parameter_types.len())
+                    .map_err(|_| CompileControlError::ResourceExhausted)?;
                 let parameters = parameter_types.clone_observed(|| work.step())?;
                 work.flush()?;
                 StaticFunctionArgument::Lambda {

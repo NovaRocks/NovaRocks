@@ -42,9 +42,6 @@ pub(crate) fn inbound_cut_matches_exchange_source(
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::resource::{
-    CutResourcePreflight, CutResourceUsage, MAX_PLAN_DERIVED_CUT_BYTES, MAX_PLAN_DERIVED_CUT_ITEMS,
-};
 use crate::{
     CutImport, CutValue, Edge, EdgeId, Fragment, FragmentCuts, FragmentId, FragmentSink,
     InboundFragmentCut, NodeId, NodeKind, OutboundFragmentCut, PhysicalPlan, RuntimeFilterBinding,
@@ -62,25 +59,10 @@ pub fn fragment_cuts(plan: &PhysicalPlan, fragment_id: FragmentId) -> Option<Fra
 pub fn derive_fragment_cuts(plan: &PhysicalPlan) -> Option<BTreeMap<FragmentId, FragmentCuts>> {
     let mut work = super::plain_validation_work();
     let index = FragmentCutDerivation::try_new_observed(plan, &mut work).ok()?;
-    let mut total = CutTotals::default();
     plan.fragments()
         .keys()
-        .map(|&id| Some((id, index.export_counted(id, &mut total, &mut work).ok()??)))
+        .map(|&id| Some((id, index.export(id, &mut work).ok()??)))
         .collect()
-}
-
-#[derive(Default)]
-pub(crate) struct CutTotals {
-    items: usize,
-    bytes: usize,
-}
-
-impl CutTotals {
-    pub(crate) fn accept(&mut self, usage: CutResourceUsage) -> bool {
-        self.items = self.items.saturating_add(usage.items);
-        self.bytes = self.bytes.saturating_add(usage.bytes);
-        self.items <= MAX_PLAN_DERIVED_CUT_ITEMS && self.bytes <= MAX_PLAN_DERIVED_CUT_BYTES
-    }
 }
 
 #[derive(Debug)]
@@ -188,31 +170,8 @@ impl<'a> FragmentCutDerivation<'a> {
         self.filters.bindings
     }
 
-    /// Preflight and export a single boundary. Whole-plan extraction also
-    /// accounts for every repeated description in the publication.
+    /// Export only the requested boundary from the indexed graph.
     pub fn export(
-        &self,
-        id: FragmentId,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Option<FragmentCuts>, CompileControlError> {
-        self.export_counted(id, &mut CutTotals::default(), work)
-    }
-    pub(crate) fn export_counted(
-        &self,
-        id: FragmentId,
-        total: &mut CutTotals,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Option<FragmentCuts>, CompileControlError> {
-        let mut errors = ValidationContext::new();
-        let Some(usage) = self.preflight(id, &mut errors, work)? else {
-            return Ok(None);
-        };
-        if !errors.is_empty() || !total.accept(usage) {
-            return Ok(None);
-        }
-        self.derive_preflighted(id, work)
-    }
-    pub(crate) fn derive_preflighted(
         &self,
         id: FragmentId,
         work: &mut CompileCheckpoints<'_>,
@@ -221,106 +180,6 @@ impl<'a> FragmentCutDerivation<'a> {
         let result = fragment_cuts_from_edges(self.plan, id, self, work)?;
         work.flush()?;
         Ok(result)
-    }
-    pub(crate) fn preflight(
-        &self,
-        id: FragmentId,
-        errors: &mut ValidationContext,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Option<CutResourceUsage>, CompileControlError> {
-        work.step()?;
-        let Some(fragment) = self.plan.fragments().get(&id) else {
-            return Ok(None);
-        };
-        let inbound = self.inbound(id);
-        let outbound = self.outbound(id);
-        let path = format!("fragments[{}].cuts.preflight", id.get());
-        let mut usage = CutResourcePreflight::new();
-        usage.add_items(inbound.len() + outbound.len());
-        for (edge, is_outbound) in inbound
-            .iter()
-            .map(|e| (*e, false))
-            .chain(outbound.iter().map(|e| (*e, true)))
-        {
-            work.step()?;
-            let Some(source) = self.plan.fragments().get(&edge.source.fragment) else {
-                return Ok(None);
-            };
-            if let crate::OutputRole::Summary(kind) = edge.role {
-                usage.add_items(kind.fields().len() * 2);
-            }
-            usage.add_items(edge.destination.receive_mapping.len());
-            usage.add_items(edge.partitioning.routing_only.len());
-            usage.add_bytes(std::mem::size_of_val(
-                edge.partitioning.routing_only.as_ref(),
-            ));
-            usage.add_distribution(&edge.partitioning.source);
-            usage.add_distribution(&edge.partitioning.destination);
-            for (value, _) in &edge.destination.receive_mapping {
-                work.step()?;
-                let Some(definition) = source.values().get(value) else {
-                    return Ok(None);
-                };
-                usage.add_value_type(&definition.ty, &path, errors);
-            }
-            if is_outbound {
-                usage.add_items(edge.source.projection.len());
-                for value in &edge.source.projection {
-                    work.step()?;
-                    let Some(definition) = source.values().get(value) else {
-                        return Ok(None);
-                    };
-                    usage.add_value_type(&definition.ty, &path, errors);
-                }
-            }
-            if let Some(proof) = self.change_stream_writer(edge.id) {
-                usage.add_items(proof.fields().len());
-            }
-            if let Some(proof) = self.writer_result(edge.id) {
-                usage.add_items(proof.fields().len());
-                for field in proof.fields() {
-                    work.step()?;
-                    usage.add_bytes(field.name.len());
-                    usage.add_value_type(field.ty, &path, errors);
-                }
-            }
-        }
-        usage.add_items(fragment.runtime_filters().len());
-        for filter in fragment.runtime_filters() {
-            work.step()?;
-            let Some(filter) = self.plan.runtime_filters().get(filter) else {
-                return Ok(None);
-            };
-            let (bindings, witnesses) = self.filters.local(id, filter.id);
-            usage.add_items(bindings.len());
-            usage.add_items(witnesses.len());
-            match &filter.domain {
-                crate::RuntimeFilterDomain::Membership { ty, .. } => {
-                    usage.add_value_type(ty, &path, errors)
-                }
-                crate::RuntimeFilterDomain::Ordered { key, .. } => {
-                    usage.add_items(1);
-                    usage.add_value_type(&key.ty, &path, errors);
-                }
-            }
-            for binding in bindings {
-                work.step()?;
-                match binding.role {
-                    RuntimeFilterBindingRole::Producer(i) => {
-                        let producer = &filter.producers[i];
-                        usage.add_items(producer.endpoint.values.len());
-                        usage.add_items(producer.contribution_kinds.len());
-                    }
-                    RuntimeFilterBindingRole::Consumer(i) => {
-                        let consumer = &filter.consumers[i];
-                        usage.add_items(consumer.endpoint.values.len());
-                        usage.add_items(consumer.capabilities.len());
-                    }
-                }
-            }
-        }
-        work.flush()?;
-        Ok(Some(usage.validate(&format!("{path}.resources"), errors)))
     }
 }
 

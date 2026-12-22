@@ -1,4 +1,4 @@
-//! Track private fragment and cut usage as the type visitor borrows caller work.
+//! Check fragment and cut declarations as the type visitor borrows caller work.
 
 // Licensed to the Apache Software Foundation (ASF) under one
 // or more contributor license agreements. See the NOTICE file
@@ -20,10 +20,9 @@
 use super::super::*;
 use crate::*;
 use novarocks_scalar_types::{
-    CompilePhase, PureCompileControl,
-    owned_resources::{btree, copy::copy_string},
+    CompilePhase, PureCompileControl, owned_resources::copy::copy_string,
 };
-use std::{alloc::Layout, collections::BTreeMap, mem::size_of, sync::Mutex};
+use std::{collections::BTreeMap, sync::Mutex};
 
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -153,43 +152,13 @@ fn fixture_policy() -> novarocks_constant_types::ConstantPolicy {
         max_library_validation_bytes: 67_108_864,
     }
 }
-// The original fixture producer records the retained control constructor's
-// actual public requests. This is a quote of source geometry, not an SDK
-// capacity inference or a runtime grant. Temporary requests are kept separate.
-#[derive(Default)]
-struct SourceQuote {
-    bytes: usize,
-}
-impl novarocks_scalar_types::ValueSchemaCreationScope<std::convert::Infallible> for SourceQuote {
-    fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure()
-    }
-    fn request_layout(&mut self, layout: Layout) -> Result<(), std::convert::Infallible> {
-        self.bytes = self.bytes.checked_add(layout.size()).unwrap();
-        Ok(())
-    }
-    fn observe_opaque_upper_bound(&mut self, bytes: usize) -> Result<(), std::convert::Infallible> {
-        self.bytes = self.bytes.checked_add(bytes).unwrap();
-        Ok(())
-    }
-}
-struct Definitions(usize);
-impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Definitions {
-    fn definition_count(&self) -> usize {
-        self.0
-    }
-    fn contains_definition(&self, id: ExprId) -> bool {
-        (id.get() as usize) < self.0
-    }
-}
 fn checked_scalar_unit() -> (
     std::sync::Arc<novarocks_expression_types::BoundExprSet>,
     ConstantPools,
-    usize,
 ) {
     use novarocks_expression_types::{
-        BoundExprSet, BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim,
-        PhysicalCallRequest, RootScope, UnitLimits,
+        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, PhysicalCallRequest,
+        RootScope, UnitLimits,
     };
     use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, ControlShape, EvaluationDemand,
@@ -238,7 +207,6 @@ fn checked_scalar_unit() -> (
         .add(None, ty(), ExprKind::Constant(reference))
         .unwrap();
     let call_function = function(FunctionKind::Scalar, true);
-    let mut source = function_heap(&call_function) + 2 * size_of::<ValueType>();
     let original = PhysicalCallRequest {
         json_path: None,
         arguments: Box::new([
@@ -341,59 +309,10 @@ fn checked_scalar_unit() -> (
     assert_eq!(unit.roots().len(), 2);
     assert_eq!(unit.requests().len(), 1);
     assert_eq!(unit.claims().len(), 2);
-    // Replace only the pure producer's control container, through that same
-    // real control constructor. Use its retained request records directly.
-    let mut parts = unit.into_parts();
-    let mut temporary = SourceQuote::default();
-    let mut retained = SourceQuote::default();
-    let mut work = CompileCheckpoints::try_new(&UnitControl, CompilePhase::Validate).unwrap();
-    parts.control = novarocks_scalar_types::ExpressionControlFlow::try_new_with_creator_in(
-        parts.control.regions().values().copied().collect(),
-        parts.control.uses().values().cloned().collect(),
-        &Definitions(parts.definitions.len()),
-        &mut temporary,
-        &mut retained,
-        &mut work,
-    )
-    .unwrap();
-    source += retained.bytes;
-    // Actual owned argument boxes were supplied to the control constructor.
-    source += parts
-        .control
-        .uses()
-        .values()
-        .map(|u| u.arguments.len() * size_of::<novarocks_scalar_types::ExpressionUseId>())
-        .sum::<usize>();
-    source += parts.definitions.len() * size_of::<ExprNode>()
-        + parts.roots.len() * size_of::<novarocks_expression_types::ExprRoot>()
-        + parts.root_uses.len() * size_of::<novarocks_scalar_types::ExpressionUseId>();
-    source +=
-        btree::insertion_only::<novarocks_scalar_types::ExpressionUseId, ExpressionCallClaim>(
-            parts.claims.len(),
-        )
-        .unwrap()
-        .request_bytes_upper_bound;
-    source += btree::insertion_only::<ExprId, PhysicalCallRequest>(parts.requests.len())
-        .unwrap()
-        .request_bytes_upper_bound;
-    source += 2 * size_of::<novarocks_function_types::FunctionArgument<ConstantReference>>();
-    source +=
-        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<BoundExprSet>())
-            .unwrap()
-            .size();
-    let unit = BoundExprSet::try_from_parts_in(
-        parts,
-        UnitLimits {
-            expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-        },
-        &mut work,
-    )
-    .unwrap();
-    work.finish().unwrap();
-    (std::sync::Arc::new(unit), pools, source)
+    (std::sync::Arc::new(unit), pools)
 }
 
-fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usize) {
+fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools) {
     let mut values = BTreeMap::new();
     for ordinal in 0..width {
         let id = ValueId::new(ordinal);
@@ -423,17 +342,14 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usiz
             },
         ),
     );
-    let mut heap = 0;
     let mut pools = ConstantPools::empty();
     if rich {
         // Only the outer relation fixture isolates resource laws; every
         // installed expression unit is genuinely sealed and type-correct.
-        let (unit, actual_pools, unit_source) = checked_scalar_unit();
+        let (unit, actual_pools) = checked_scalar_unit();
         pools = actual_pools;
-        heap += unit_source;
         nodes.get_mut(&NodeId::new(0)).unwrap().expressions = Some(unit);
         let aggregate = binding();
-        heap += binding_heap(&aggregate) + size_of::<AggregateCall>();
         nodes.insert(
             NodeId::new(1),
             node(
@@ -467,10 +383,6 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usiz
             ])),
             novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([ty(), ty()])),
         );
-        heap += table.function_id.as_str().len()
-            + table.overload.as_str().len()
-            + size_of::<FunctionArgumentType>()
-            + 4 * size_of::<ValueType>();
         nodes.insert(
             NodeId::new(2),
             node(
@@ -484,9 +396,6 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usiz
             ),
         );
         let aggregate = binding();
-        heap += binding_heap(&aggregate)
-            + size_of::<WriterAggregateCall>()
-            + 2 * (size_of::<WriterRelationField>() + "rows".len());
         nodes.insert(
             NodeId::new(3),
             node(
@@ -513,10 +422,6 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usiz
         // Aggregate OVER is an actual WindowCallSpec, never a scalar ExprKind.
         let aggregate = binding();
         let call = aggregate.function.clone();
-        // The binding's shared signature metadata is one source; the window
-        // owns its independent boxed aggregate descriptor and call array.
-        heap +=
-            binding_heap(&aggregate) + size_of::<AggregateBinding>() + size_of::<WindowCallSpec>();
         nodes.insert(
             NodeId::new(4),
             node(
@@ -539,26 +444,6 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usiz
         );
     }
 
-    // These maps are actually fresh insertion-only sources. The sole locked
-    // BTree bound funds their backing, not a private retained-capacity guess.
-    let source = size_of::<Fragment>()
-        + novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
-            BTreeMap<PhysicalCallSite, PhysicalCallRequest>,
-        >())
-        .unwrap()
-        .size()
-        + novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
-            BTreeMap<PhysicalCallSite, FrozenPhysicalCall>,
-        >())
-        .unwrap()
-        .size()
-        + heap
-        + btree::insertion_only::<ValueId, ValueDef>(values.len())
-            .unwrap()
-            .request_bytes_upper_bound
-        + btree::insertion_only::<NodeId, PhysicalNode>(nodes.len())
-            .unwrap()
-            .request_bytes_upper_bound;
     let fragment = Fragment::from(crate::plan::FragmentParts {
         summaries: Box::default(),
         stage_placement: crate::StagePlacementPolicy::Singleton,
@@ -577,69 +462,33 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usiz
         call_requests: FragmentCallRequests::unpublished_empty(FragmentId::new(7)),
         calls: FrozenFragmentCalls::unpublished_empty(FragmentId::new(7)),
     });
-    (fragment, pools, source)
-}
-fn function_heap(function: &BoundFunction) -> usize {
-    function.function_id.as_str().len()
-        + function.overload.as_str().len()
-        + function.argument_types.len() * size_of::<FunctionArgumentType>()
-        + function
-            .argument_types
-            .iter()
-            .map(|argument| match argument {
-                FunctionArgumentType::Value(_) | FunctionArgumentType::CandidateGroup { .. } => 0,
-                FunctionArgumentType::Lambda {
-                    parameter_types, ..
-                } => parameter_types.len() * size_of::<ValueType>(),
-            })
-            .sum::<usize>()
-}
-fn binding_heap(binding: &AggregateBinding) -> usize {
-    function_heap(&binding.function)
-        + binding
-            .merge_state
-            .as_ref()
-            .unwrap()
-            .state_format
-            .as_str()
-            .len()
+    (fragment, pools)
 }
 #[derive(Debug)]
 struct Outcome {
-    items: usize,
-    bytes: usize,
     errors: Vec<ValidationError>,
     facts: ControlOwnedResourceFacts,
 }
-fn run_fragment(
-    fragment: &Fragment,
-    source: usize,
-    control: &Control,
-) -> Result<Outcome, ControlResourceError> {
+fn run_fragment(fragment: &Fragment, control: &Control) -> Result<Outcome, ControlResourceError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
     let mut counter = ControlResourceCounter::default();
-    let mut cut = CutResourcePreflight::new();
     let mut errors = ValidationContext::new();
-    cut.add_fragment_in(
+    validate_fragment_types_in(
         fragment,
         &mut errors,
-        source,
         &mut counter,
         &mut |_| Ok(()),
         &mut work,
     )?;
     work.finish()?;
     Ok(Outcome {
-        items: cut.usage.items,
-        bytes: cut.usage.bytes,
         errors: errors.into_vec(),
         facts: counter.facts(),
     })
 }
 fn assert_plain(fragment: &Fragment, actual: &Outcome) {
     let mut errors = ValidationContext::new();
-    let usage = fragment_usage(fragment, &mut errors);
-    assert_eq!((actual.items, actual.bytes), (usage.items, usage.bytes));
+    validate_fragment_types(fragment, &mut errors);
     assert_eq!(actual.errors, errors.into_vec());
 }
 fn assert_primitives(facts: ControlOwnedResourceFacts, data_roots: usize, logical_roots: usize) {
@@ -653,8 +502,8 @@ fn assert_primitives(facts: ControlOwnedResourceFacts, data_roots: usize, logica
 
 #[test]
 fn actual_fragment_call_lambda_cast_window_aggregate_table_and_writer_types_keep_occurrences() {
-    let (fragment, _pools, source) = fragment(1, true, false);
-    let actual = run_fragment(&fragment, source, &Control::default()).unwrap();
+    let (fragment, _pools) = fragment(1, true, false);
+    let actual = run_fragment(&fragment, &Control::default()).unwrap();
     assert_plain(&fragment, &actual);
     assert!(actual.errors.is_empty());
     // Value1 + checked unit13 + Window5 + Aggregate3 + Table5 + Finish5.
@@ -666,11 +515,10 @@ fn actual_fragment_call_lambda_cast_window_aggregate_table_and_writer_types_keep
 
 #[test]
 fn actual_wide_fragment_preserves_all_320_original_value_type_occurrences() {
-    let (fragment, _pools, source) = fragment(320, false, false);
-    let actual = run_fragment(&fragment, source, &Control::default()).unwrap();
+    let (fragment, _pools) = fragment(320, false, false);
+    let actual = run_fragment(&fragment, &Control::default()).unwrap();
     assert_plain(&fragment, &actual);
     assert_primitives(actual.facts, 320, 320);
-    assert_eq!(actual.items, 641); // 320 definitions, one Values node, 320 carrier nodes.
 }
 
 fn partitioning() -> EdgePartitioning {
@@ -762,44 +610,26 @@ fn cuts() -> FragmentCuts {
         ),
     }
 }
-fn cuts_source(cuts: &FragmentCuts) -> usize {
-    // Each fixture owns disjoint boxed arrays and literal-name copies; there is
-    // no sharing to deduplicate and no private container backing to infer.
-    size_of::<FragmentCuts>()
-        + size_of::<InboundFragmentCut>()
-        + size_of::<OutboundFragmentCut>()
-        + 3 * size_of::<CutImport>()
-        + 2 * size_of::<CutValue>()
-        + 2 * (size_of::<WriterResultCutField>() + "rows".len())
-        + cuts.runtime_filters.len() * size_of::<crate::FragmentRuntimeFilter>()
-}
 #[test]
 fn actual_cuts_keep_inbound_writer_and_both_outbound_type_occurrences_and_filter() {
-    let (fragment, _pools, fragment_source) = fragment(0, false, false);
+    let (fragment, _pools) = fragment(0, false, false);
     let cuts = cuts();
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     let mut counter = ControlResourceCounter::default();
     let mut errors = ValidationContext::new();
-    let mut actual = CutResourcePreflight::new();
-    actual
-        .add_cuts_in(
-            &fragment,
-            &cuts,
-            &mut errors,
-            fragment_source + cuts_source(&cuts),
-            &mut counter,
-            &mut |_| Ok(()),
-            &mut work,
-        )
-        .unwrap();
+    validate_cut_types_in(
+        &fragment,
+        &cuts,
+        &mut errors,
+        &mut counter,
+        &mut |_| Ok(()),
+        &mut work,
+    )
+    .unwrap();
     work.finish().unwrap();
     let mut plain_errors = ValidationContext::new();
-    let plain = fragment_cut_usage(&fragment, &cuts, &mut plain_errors);
-    assert_eq!(
-        (actual.usage.items, actual.usage.bytes),
-        (plain.items, plain.bytes)
-    );
+    validate_cut_types(&fragment, &cuts, &mut plain_errors);
     assert_eq!(errors.into_vec(), plain_errors.into_vec());
     assert_primitives(counter.facts(), 8, 8); // inbound2+writer1, outbound2+import1+writer1, RF1.
 }
@@ -807,9 +637,9 @@ fn actual_cuts_keep_inbound_writer_and_both_outbound_type_occurrences_and_filter
 #[test]
 fn each_actual_small_fragment_type_variant_callback_keeps_caller_cause() {
     for bad in [false, true] {
-        let (fragment, _pools, source) = fragment(1, false, bad);
+        let (fragment, _pools) = fragment(1, false, bad);
         let control = Control::default();
-        let actual = run_fragment(&fragment, source, &control).unwrap();
+        let actual = run_fragment(&fragment, &control).unwrap();
         assert_plain(&fragment, &actual);
         assert!(actual.errors.is_empty());
         let trace = control.trace();
@@ -821,7 +651,7 @@ fn each_actual_small_fragment_type_variant_callback_keeps_caller_cause() {
                     trace: Mutex::new(Vec::new()),
                     refusal: Some((stop, cause.clone())),
                 };
-                let error = run_fragment(&fragment, source, &control).unwrap_err();
+                let error = run_fragment(&fragment, &control).unwrap_err();
                 assert!(matches!(error, ControlResourceError::Control(actual) if actual == cause));
                 assert_eq!(control.trace(), trace[..=stop]);
             }
@@ -831,7 +661,7 @@ fn each_actual_small_fragment_type_variant_callback_keeps_caller_cause() {
 
 #[test]
 fn fragment_cuts_and_filter_type_visits_preserve_pending_late_controls() {
-    let (fragment, _pools, fragment_source) = fragment(1, false, false);
+    let (fragment, _pools) = fragment(1, false, false);
     let cuts = cuts();
     let filter = filter();
     for route in 0..3 {
@@ -846,35 +676,31 @@ fn fragment_cuts_and_filter_type_visits_preserve_pending_late_controls() {
             assert_eq!(control.trace(), [0, 0, 1]);
             let mut counter = ControlResourceCounter::default();
             let mut errors = ValidationContext::new();
-            let mut actual = CutResourcePreflight::new();
             let mut refuse = |facts: &ControlOwnedResourceFacts| {
                 assert_eq!(facts.allocation_requests_upper_bound, 0);
                 assert_eq!(facts.allocation_request_bytes_upper_bound, 0);
                 Ok(())
             };
             let result = match route {
-                0 => actual.add_fragment_in(
+                0 => validate_fragment_types_in(
                     &fragment,
                     &mut errors,
-                    fragment_source,
                     &mut counter,
                     &mut refuse,
                     &mut work,
                 ),
-                1 => actual.add_cuts_in(
+                1 => validate_cut_types_in(
                     &fragment,
                     &cuts,
                     &mut errors,
-                    fragment_source + cuts_source(&cuts),
                     &mut counter,
                     &mut refuse,
                     &mut work,
                 ),
-                _ => actual.add_filter_in(
+                _ => validate_filter_types_in(
                     &filter,
                     "filter",
                     &mut errors,
-                    size_of::<RuntimeFilter>(),
                     &mut counter,
                     &mut refuse,
                     &mut work,
@@ -896,7 +722,6 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
         ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
         ConnectorReadRelationPayload,
     };
-    use novarocks_scalar_types::owned_resources::layout::arc_layout;
     let connector = ConnectorName::parse("iceberg").unwrap();
     let selected_catalog_name = CatalogName::parse("resource-fixture").unwrap();
     let binding = ConnectorReadBinding::new(
@@ -904,7 +729,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
         connector.clone(),
     );
     let encoded = |category| {
-        ConnectorEncodedPayload::new(
+        novarocks_connector_types::ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
                 connector.clone(),
                 binding.catalog_handle().clone(),
@@ -934,7 +759,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
         predicate_guarantees: Box::default(),
         provided_properties: properties(),
     });
-    let (base, _pools, base_source) = fragment(0, false, false);
+    let (base, _pools) = fragment(0, false, false);
     let mut parts = base.into_parts();
     parts.nodes.insert(
         NodeId::new(0),
@@ -949,20 +774,7 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
         ),
     );
     let fragment = Fragment::from(parts);
-    // Only two identity Arcs, one input-version Arc and three one-byte Bytes
-    // sources were authored. Cloned header/column handles do not mint sources.
-    let source = base_source
-        + size_of::<Relation>()
-        + size_of::<RelationField>()
-        + arc_layout(Layout::array::<u8>("iceberg".len()).unwrap())
-            .unwrap()
-            .size()
-        + arc_layout(Layout::array::<u8>("resource-fixture".len()).unwrap())
-            .unwrap()
-            .size()
-        + arc_layout(Layout::array::<u8>(1).unwrap()).unwrap().size()
-        + 3;
-    let actual = run_fragment(&fragment, source, &Control::default()).unwrap();
+    let actual = run_fragment(&fragment, &Control::default()).unwrap();
     assert_plain(&fragment, &actual);
     assert_primitives(actual.facts, 1, 1);
 
@@ -981,47 +793,41 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     let mut counter = ControlResourceCounter::default();
     let mut errors = ValidationContext::new();
-    let mut actual = CutResourcePreflight::new();
-    actual
-        .add_filter_in(
-            &filter,
-            "filter",
-            &mut errors,
-            size_of::<RuntimeFilter>(),
-            &mut counter,
-            &mut |_| Ok(()),
-            &mut work,
-        )
-        .unwrap();
+    validate_filter_types_in(
+        &filter,
+        "filter",
+        &mut errors,
+        &mut counter,
+        &mut |_| Ok(()),
+        &mut work,
+    )
+    .unwrap();
     work.finish().unwrap();
     let mut plain_errors = ValidationContext::new();
-    let mut plain = CutResourcePreflight::new();
-    plain.add_filter(&filter, "filter", &mut plain_errors);
-    assert_eq!(
-        (actual.usage.items, actual.usage.bytes),
-        (plain.usage.items, plain.usage.bytes)
-    );
+    validate_runtime_filter_types(
+        &filter,
+        "filter",
+        &mut plain_errors,
+        &mut PlainTypeValidation,
+    )
+    .unwrap();
     assert_eq!(errors.into_vec(), plain_errors.into_vec());
     assert_primitives(counter.facts(), 1, 1);
 }
 
 #[test]
 fn actual_fragment_work_accepts_exact_snapshot_and_refuses_one_under() {
-    let (fragment, _pools, source) = fragment(1, true, false);
-    let complete = run_fragment(&fragment, source, &Control::default())
-        .unwrap()
-        .facts;
+    let (fragment, _pools) = fragment(1, true, false);
+    let complete = run_fragment(&fragment, &Control::default()).unwrap().facts;
     for under in [false, true] {
         let cap = complete.cumulative_work_upper_bound - usize::from(under);
         let control = Control::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
         let mut counter = ControlResourceCounter::default();
         let mut errors = ValidationContext::new();
-        let mut actual = CutResourcePreflight::new();
-        let result = actual.add_fragment_in(
+        let result = validate_fragment_types_in(
             &fragment,
             &mut errors,
-            source,
             &mut counter,
             &mut |facts| {
                 assert_eq!(facts.allocation_requests_upper_bound, 0);

@@ -16,11 +16,11 @@
 // under the License.
 
 //! Fragment-level constant consumers and checked backing projection.
-#[cfg(test)]
-use novarocks_constant_types::{ConstantPool, ConstantPoolId};
 use novarocks_constant_types::{
     ConstantError, ConstantPools, ConstantReference, ConstantTableError,
 };
+#[cfg(test)]
+use novarocks_constant_types::{ConstantPool, ConstantPoolId};
 use novarocks_function_types::{FunctionArgument, json_path::JsonPathSourceFact};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, FunctionValueType};
 use std::fmt;
@@ -231,21 +231,6 @@ pub(crate) fn validate_fragment_constants_in(
     require_closed: bool,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ConstantReferenceError> {
-    // A whole plan has one table spanning peer fragments; its enclosing
-    // plan gate accounts that table. Only a closed local package owns it
-    // within this fragment envelope.
-    if require_closed {
-        let mut errors = crate::validation::ValidationContext::new();
-        let mut usage = crate::resource::CutResourcePreflight::new();
-        usage.add_fragment(fragment, &mut errors);
-        usage.add_constants_observed(pools, work)?;
-        usage.validate("package.constants.resources", &mut errors);
-        if !errors.is_empty() {
-            return Err(ConstantReferenceError::Structure(
-                crate::ValidationErrors::from_collector(errors),
-            ));
-        }
-    }
     let mut used = std::collections::BTreeSet::new();
     visit_typed_constant_references_observed(fragment, work, |reference, expected, work| {
         pools.resolve_observed(reference, expected, work)?;
@@ -375,13 +360,6 @@ fn validate_plan_constants_core(
     mode: ConstantValidationMode,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ConstantReferenceError> {
-    let mut errors = crate::validation::ValidationContext::new();
-    crate::resource::validate_plan_resources_observed(plan, &mut errors, work)?;
-    if !errors.is_empty() {
-        return Err(ConstantReferenceError::Structure(
-            crate::ValidationErrors::from_collector(errors),
-        ));
-    }
     let mut used = std::collections::BTreeSet::new();
     for fragment in plan.fragments().values() {
         work.step()?;

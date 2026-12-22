@@ -24,8 +24,7 @@ use super::{SemanticsCodecError, required_id};
 use crate::physical_control_v2::{decode_demand, encode_demand};
 use crate::physical_node_v2::{NodeProjectionFacts, NodeProjectionLimits};
 use novarocks_physical_plan::{
-    Fragment, FrozenFragmentCalls, FrozenPhysicalCall, MAX_PLAN_DERIVED_CUT_ITEMS, NodeId,
-    PhysicalCallSite,
+    Fragment, FrozenFragmentCalls, FrozenPhysicalCall, NodeId, PhysicalCallSite,
 };
 use novarocks_proto::{physical_control_v2 as control_wire, physical_semantics_v2 as wire};
 use novarocks_scalar_types::{
@@ -491,20 +490,11 @@ fn decode_effects<P: CallProjection>(
         )?,
     })
 }
-fn count_references(items: usize, environment: usize) -> Result<usize, E> {
-    if environment > MAX_SEMANTIC_PARAMETERS {
+fn validate_environment_length(count: usize) -> Result<(), E> {
+    if count > MAX_SEMANTIC_PARAMETERS {
         return Err(E::InvalidShape("too many call environment references"));
     }
-    count_dynamic_items(items, environment)
-}
-fn count_dynamic_items(items: usize, additional: usize) -> Result<usize, E> {
-    let count = items
-        .checked_add(additional)
-        .ok_or(E::InvalidShape("call reference count overflow"))?;
-    if count > MAX_PLAN_DERIVED_CUT_ITEMS {
-        return Err(E::InvalidShape("too many call dynamic items"));
-    }
-    Ok(count)
+    Ok(())
 }
 
 fn encode_relation_id(id: novarocks_scalar_types::RelationEffectId) -> wire::RelationEffectId {
@@ -670,7 +660,6 @@ fn encode_calls_core(
     resources: &mut Projection<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::FrozenCalls, E> {
-    let mut count = count_references(input.entries().len(), 0)?;
     resources.items(input.entries().len())?;
     resources.buffers::<wire::FrozenCall>(input.entries().len(), 1)?;
     resources.known::<FrozenFragmentCalls>(1)?;
@@ -678,10 +667,7 @@ fn encode_calls_core(
     // Guard the cumulative component footprint before output allocation.
     for call in input.entries().values() {
         let strict = call.effects.null_behavior.strict_positions().len();
-        count = count_dynamic_items(
-            count_references(count, call.effects.environment.len())?,
-            strict,
-        )?;
+        validate_environment_length(call.effects.environment.len())?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 1)?;
         resources.items(call.effects.environment.len())?;
@@ -715,7 +701,6 @@ fn prepare_decode_calls_prefix(
     work: &mut CompileCheckpoints<'_>,
     include_final_constructor: bool,
 ) -> Result<ControlOwnedResourceFacts, E> {
-    let mut count = count_references(input.entries.len(), 0)?;
     resources.items(input.entries.len())?;
     resources.buffers::<FrozenPhysicalCall>(input.entries.len(), 1)?;
     resources.known::<wire::FrozenCalls>(1)?;
@@ -749,7 +734,7 @@ fn prepare_decode_calls_prefix(
             .as_ref()
             .ok_or(E::InvalidShape("missing call effects"))?;
         let strict = effects.strict_argument_ordinals.len();
-        count = count_dynamic_items(count_references(count, effects.environment.len())?, strict)?;
+        validate_environment_length(effects.environment.len())?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 2)?;
         resources.known::<u32>(effects.strict_argument_ordinals.capacity())?;
@@ -1013,21 +998,17 @@ pub(crate) fn encode_expression_claims_in(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(wire::ExpressionClaims, NodeProjectionFacts), E> {
     let mut resources = Projection::observed(source, limits, admit, 0)?;
-    let mut count = count_references(unit.claims().len(), 0)?;
     resources.items(unit.claims().len())?;
     resources.buffers::<wire::ExpressionCallClaim>(unit.claims().len(), 1)?;
     for call in unit.claims().values() {
         if let Some(source) = &call.temporal_source {
-            count = count_references(
-                count,
+            resources.items(
                 source
-                    .facts
-                    .cast_chain()
+                    .sources
                     .len()
-                    .checked_add(source.sources.len())
+                    .checked_add(source.facts.cast_chain().len())
                     .ok_or(E::InvalidShape("temporal source footprint overflow"))?,
             )?;
-            resources.items(source.sources.len() + source.facts.cast_chain().len())?;
             resources.buffers::<wire::TemporalSourceOccurrence>(source.sources.len(), 1)?;
             resources.buffers::<i32>(source.facts.cast_chain().len(), 1)?;
             resources.known::<novarocks_scalar_types::TemporalSourceOccurrence<
@@ -1038,10 +1019,7 @@ pub(crate) fn encode_expression_claims_in(
             )?;
         }
         let strict = call.effects.null_behavior.strict_positions().len();
-        count = count_dynamic_items(
-            count_references(count, call.effects.environment.len())?,
-            strict,
-        )?;
+        validate_environment_length(call.effects.environment.len())?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 1)?;
         resources.items(call.effects.environment.len())?;
@@ -1061,7 +1039,6 @@ fn prepare_expression_claims_decode(
     resources: &mut Projection<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), E> {
-    let mut count = count_references(input.entries.len(), 0)?;
     resources.items(input.entries.len())?;
     resources.buffers::<novarocks_expression_types::ExpressionCallClaim>(input.entries.len(), 1)?;
     for call in &input.entries {
@@ -1071,8 +1048,13 @@ fn prepare_expression_claims_decode(
             .ok_or(E::InvalidShape("missing scalar effects"))?;
         if let Some(source) = &call.temporal_source {
             validate_wire_source_extent(source)?;
-            count = count_references(count, source.cast_chain.len() + source.sources.len())?;
-            resources.items(source.sources.len() + source.cast_chain.len())?;
+            resources.items(
+                source
+                    .sources
+                    .len()
+                    .checked_add(source.cast_chain.len())
+                    .ok_or(E::InvalidShape("temporal source footprint overflow"))?,
+            )?;
             resources.buffers::<novarocks_scalar_types::TemporalSourceOccurrence<
                 novarocks_physical_plan::ExprId,
             >>(source.sources.len(), 2)?;
@@ -1082,7 +1064,7 @@ fn prepare_expression_claims_decode(
             resources.known::<i32>(source.cast_chain.capacity())?;
         }
         let strict = effects.strict_argument_ordinals.len();
-        count = count_dynamic_items(count_references(count, effects.environment.len())?, strict)?;
+        validate_environment_length(effects.environment.len())?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 2)?;
         resources.known::<u32>(effects.strict_argument_ordinals.capacity())?;

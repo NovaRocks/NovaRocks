@@ -1488,13 +1488,6 @@ fn each_call_preserves_its_original_environment_references() {
 
 #[test]
 fn duplicate_calls_and_oversized_environments_are_rejected() {
-    assert_eq!(
-        count_references(MAX_PLAN_DERIVED_CUT_ITEMS - 1, 1).unwrap(),
-        MAX_PLAN_DERIVED_CUT_ITEMS
-    );
-    assert!(count_references(MAX_PLAN_DERIVED_CUT_ITEMS, 1).is_err());
-    assert!(count_references(usize::MAX, 1).is_err());
-    assert!(count_references(0, MAX_SEMANTIC_PARAMETERS + 1).is_err());
     let fixture = relation_fixture(1, 0);
     let dto =
         encode_relation_checked(&fixture.checked().unwrap(), &TestControl::default()).unwrap();

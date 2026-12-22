@@ -123,9 +123,7 @@ impl Fragment {
             calls: crate::FrozenFragmentCalls::unpublished_empty(input.id),
         });
         work.flush()?;
-        let mut usage = crate::resource::CutResourcePreflight::new();
-        usage.add_fragment(&fragment, &mut errors);
-        usage.validate("fragment.structure.resources", &mut errors);
+        crate::resource::validate_fragment_types(&fragment, &mut errors);
         work.step()?;
         work.flush()?;
         if !errors.is_empty() {

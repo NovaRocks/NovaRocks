@@ -64,7 +64,7 @@ impl FragmentBuilder {
     /// Source ownership and the structural validator's internal allocations
     /// remain the caller's admission responsibility. This port observes their
     /// opaque boundary, not internal cooperative work or a MEM allocation
-    /// grant. Counts precede the new runtime-filter array request; the request
+    /// grant. The runtime-filter array request
     /// is fallible and its actual refusal retains the first control cause.
     pub fn finish_structure(
         self,
@@ -81,15 +81,10 @@ impl FragmentBuilder {
             let (parts, runtime_filters) =
                 self.into_fragment_parts(root, sink, dop_domain, stage_placement);
             let source = Fragment::from(parts);
-            // Account the exact source before the new reference array exists.
-            // The pending set contributes its actual reference count once;
-            // the temporary construction input owns no replacement array.
+            // Validate the original types before constructing the filter array.
             work.flush()?;
             let mut errors = crate::validation::ValidationContext::for_construction(limits);
-            let mut usage = crate::resource::CutResourcePreflight::new();
-            usage.add_fragment(&source, &mut errors);
-            usage.add_items(runtime_filters.len());
-            usage.validate("fragment.structure.resources", &mut errors);
+            crate::resource::validate_fragment_types(&source, &mut errors);
             work.step()?;
             work.flush()?;
             if !errors.is_empty() {

@@ -873,39 +873,6 @@ fn writer_package_separates_declared_value_binding_from_connector_dictionary_fac
     }
 }
 
-#[test]
-fn extraction_reference_preallocation_uses_the_existing_fragment_profile_boundary() {
-    let fragment = parameter_fragment(SemanticParameterRef {
-        id: SemanticParameterId::new(0),
-        expected_key: SemanticParameterKey::TimeZone,
-    });
-    let mut errors = crate::validation::ValidationContext::new();
-    let mut usage = crate::resource::CutResourcePreflight::new();
-    usage.add_fragment(&fragment, &mut errors);
-    let actual = usage.validate("fixture.resources", &mut errors);
-    assert!(errors.is_empty());
-    let remaining = crate::MAX_FRAGMENT_DYNAMIC_ITEMS - actual.items;
-    // Counts come from the allocation-free observed walk. Test the real
-    // preallocation gate without allocating millions of repeated references.
-    crate::validation::validate_fragment_parameter_resource_usage(
-        &fragment,
-        PlanLimits::FROZEN,
-        remaining,
-    )
-    .unwrap();
-    for count in [remaining + 1, usize::MAX] {
-        let errors = crate::validation::validate_fragment_parameter_resource_usage(
-            &fragment,
-            PlanLimits::FROZEN,
-            count,
-        )
-        .unwrap_err();
-        assert!(errors.errors().iter().any(|error| {
-            error.path() == "package.resources" && error.message().contains("dynamic items")
-        }));
-    }
-}
-
 fn package_window_fragment() -> Fragment {
     use novarocks_scalar_types::{RelationCallId, RelationEffectContext};
     let mut builder = FragmentBuilder::new(FragmentId::new(81));

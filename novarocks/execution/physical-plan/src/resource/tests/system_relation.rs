@@ -80,9 +80,9 @@ fn batch_count_is_a_data_fact_not_a_structural_item() {
     let one = snapshot(Arc::from([single]));
     let many = snapshot(Arc::from(split));
     let mut errors = ValidationContext::new();
-    let a = fragment_usage(&one, &mut errors);
-    let b = fragment_usage(&many, &mut errors);
-    assert_eq!((a.items, a.bytes), (b.items, b.bytes));
+    validate_fragment_types(&one, &mut errors);
+    validate_fragment_types(&many, &mut errors);
+    assert!(errors.is_empty());
     for (fragment, count) in [(&one, 1), (&many, 10000)] {
         let crate::NodeKind::SystemRelation { data, .. } = &fragment.nodes()[&NodeId::new(0)].kind
         else {

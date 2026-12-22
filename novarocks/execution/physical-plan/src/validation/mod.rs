@@ -58,9 +58,7 @@ pub(crate) use summary::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::resource::{
-    validate_fragment_cut_resources, validate_fragment_resources, validate_plan_resources,
-};
+use crate::resource::{validate_cut_types, validate_fragment_types, validate_plan_types};
 use crate::{
     AnnotationSubject, Fragment, FragmentCuts, FragmentId, NodeId, NodeKind, PhysicalPlan, ValueId,
 };
@@ -78,7 +76,7 @@ pub const MAX_PIPELINE_DOP: u32 = 1 << 20;
 pub fn validate_fragment(fragment: &Fragment, cuts: &FragmentCuts) -> Result<(), ValidationErrors> {
     let mut errors = ValidationContext::new();
     validate_fragment_into(fragment, &mut errors);
-    validate_fragment_cut_resources(fragment, cuts, &mut errors);
+    validate_cut_types(fragment, cuts, &mut errors);
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors));
     }
@@ -210,7 +208,7 @@ pub(crate) fn validate_plan_structure_in(
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::PlanConstructionError> {
     let mut errors = ValidationContext::with_limits(limits);
-    validate_plan_resources(plan, &mut errors);
+    validate_plan_types(plan, &mut errors);
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors).into());
     }
@@ -313,29 +311,9 @@ pub(crate) fn validate_plan_structure_in(
                 return Err(ValidationErrors::from_collector(errors).into());
             }
         };
-        let mut total = CutTotals::default();
         for fragment in plan.fragments().values() {
-            let Some(usage) = derivation
-                .preflight(fragment.id(), &mut errors, work)
-                .map_err(crate::ConstantReferenceError::from)?
-            else {
-                errors.push(ValidationError::new(
-                    format!("fragments[{}].cuts", fragment.id().get()),
-                    "cannot preflight the complete fragment cuts",
-                ));
-                return Err(ValidationErrors::from_collector(errors).into());
-            };
-            if !total.accept(usage) {
-                errors.push(ValidationError::resource_limit(
-                    "fragments.cuts.resources",
-                    "aggregate derived fragment cuts exceed the plan publication budget",
-                ));
-            }
-            if !errors.is_empty() {
-                return Err(ValidationErrors::from_collector(errors).into());
-            }
             let Some(cuts) = derivation
-                .derive_preflighted(fragment.id(), work)
+                .export(fragment.id(), work)
                 .map_err(crate::ConstantReferenceError::from)?
             else {
                 errors.push(ValidationError::new(
@@ -392,18 +370,20 @@ pub(crate) fn validate_connector_read_occurrences(
 }
 
 fn validate_fragment_into(fragment: &Fragment, errors: &mut ValidationContext) {
+    let previous_errors = errors.len();
+    validate_fragment_types(fragment, errors);
+    if errors.len() != previous_errors {
+        return;
+    }
     validate_fragment_structure_and_calls(fragment, errors, CallValidation::Plain);
 }
+// Whole plans check all declarations before inspecting structure. The
+// standalone entry point checks this fragment's declarations above.
 fn validate_fragment_structure_and_calls(
     fragment: &Fragment,
     errors: &mut ValidationContext,
     calls: CallValidation,
 ) {
-    let previous_errors = errors.len();
-    validate_fragment_resources(fragment, errors);
-    if errors.len() != previous_errors {
-        return;
-    }
     validate_fragment_structure_into(fragment, errors);
     if matches!(calls, CallValidation::Plain)
         && let Err(error) = fragment

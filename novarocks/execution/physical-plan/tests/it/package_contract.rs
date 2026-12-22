@@ -603,19 +603,11 @@ fn parameter_free_actual_definitions_keep_original_control_at_every_package_boun
     };
     FragmentPackage::try_new(input.clone(), package_admission(), &good).unwrap();
     let trace = good.calls.into_inner().unwrap();
-    // The original entry is observed before the constant/resource and call
-    // passes. Those independently observed passes may add earlier callbacks;
-    // their positions are not a contract for the parameter count pass.
+    // The definition walk is still observed. Parameter projection visits
+    // actual claims and requests, both empty for these literal definitions.
     assert_eq!(trace.first(), Some(&0));
-    // Both actual 320-definition walks remain observed. Node/unit bookkeeping
-    // can move their tails; a complete 256-unit quantum is still bounded and visible.
-    assert!(
-        trace
-            .iter()
-            .filter(|&&units| units == novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK)
-            .count()
-            >= 2
-    );
+    assert!(trace.contains(&novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK));
+    assert!(trace.iter().copied().sum::<u32>() >= 320);
     for index in 0..trace.len() {
         for error in [
             CompileControlError::Cancelled,

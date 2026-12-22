@@ -104,8 +104,6 @@ fn borrowed_package_resource_stage_visits_original_fragment_types_on_decode_scop
     let result = crate::validation::validate_package_in(
         &input,
         PlanLimits::FROZEN,
-        0,
-        package_admission().source_retained_bytes,
         &mut resources,
         &mut |facts| {
             snapshots.push(*facts);
@@ -167,8 +165,6 @@ fn borrowed_package_fragment_type_visit_preserves_pending_control_refusal() {
         let result = crate::validation::validate_package_in(
             &input,
             PlanLimits::FROZEN,
-            0,
-            package_admission().source_retained_bytes,
             &mut resources,
             &mut |facts| {
                 if facts.allocation_requests_upper_bound > 1 {

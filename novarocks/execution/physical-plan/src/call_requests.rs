@@ -246,7 +246,7 @@ impl FragmentCallRequests {
             + From<CompileControlError>
             + From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     {
-        crate::resource::validate_call_request_source_observed(&entries, entries.capacity(), work)?;
+        crate::resource::validate_call_request_source_observed(&entries, work)?;
         let storage = if let Some(creation) = creation {
             work.flush()?;
             let storage = creation

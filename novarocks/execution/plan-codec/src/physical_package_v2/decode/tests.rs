@@ -443,14 +443,13 @@ fn caller_scope_package_admission_charges_nested_field_lookups_linearly() {
         .map(|value| nested_fields(value.ty.data_type()))
         .sum();
     assert!(nested >= 2, "the fixture carries {nested} nested fields");
-    let source = 2 * 1024 * 1024 * 1024;
+    let source: usize = 2 * 1024 * 1024 * 1024;
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     let mut peak = 0usize;
     let readmitted = p::FragmentPackage::try_new_input_derived_in(
         package.clone().into_input(),
         decode_limits().plan_limits,
-        source,
         &mut |facts| {
             peak = peak.max(facts.cumulative_work_upper_bound);
             Ok(())

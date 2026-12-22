@@ -185,8 +185,12 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
     )
     .unwrap();
     assert_eq!(extracted[&fragment.id()].fragment(), package.fragment());
-    let counts = visit_fragment_parameter_references(&fragment, &Control, |_| {}).unwrap();
-    assert_eq!(counts.total, 1);
+    assert_eq!(
+        fragment_parameter_references(&fragment, &Control)
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(fragment.calls().entries().is_empty());
     assert_eq!(
         fragment
@@ -198,8 +202,4 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
             .sum::<usize>(),
         1
     );
-    // The full source already owns this one scalar environment reference.
-    // No external relation/intrinsic item remains to add to that source.
-    // Red on the extracted current production expression: left=1/right=0.
-    assert_eq!(parameter_preallocation_items(&fragment, counts), 0);
 }

@@ -552,11 +552,15 @@ fn encode_fragment_package_structural_in<'s>(
             expressions: &expressions,
             relations: &relations,
         };
+        let node_source = add(
+            source,
+            crate::physical_simple_nodes_v2::simple_node_source_backing(node, work)?,
+        )?;
         let (mut encoded, _) = prepare_node_encode_in(
             node,
             &context,
             ids,
-            source,
+            node_source,
             dispatch,
             seen!(allocation_request_bytes_upper_bound),
             work,

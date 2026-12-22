@@ -395,15 +395,16 @@ impl FrozenFragmentCalls {
             .values()
             .flat_map(|call| call.effects.environment.iter().copied())
     }
-    pub(crate) fn dynamic_items_observed(
+    #[cfg(test)]
+    fn parameter_walk_items_observed(
         &self,
         control: &dyn PureCompileControl,
     ) -> Result<usize, FrozenCallError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-        let result = self.dynamic_items_in(&mut work);
+        let result = self.parameter_walk_items_in(&mut work);
         finish_frozen_calls(work, result)
     }
-    pub(crate) fn dynamic_items_in(
+    pub(crate) fn parameter_walk_items_in(
         &self,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<usize, FrozenCallError> {

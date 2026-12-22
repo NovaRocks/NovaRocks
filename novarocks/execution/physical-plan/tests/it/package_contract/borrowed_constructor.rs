@@ -86,7 +86,6 @@ fn input_derived_package_keeps_original_unit_and_parameter_membership() {
     let package = FragmentPackage::try_new_input_derived_in(
         input.clone(),
         limits,
-        package_admission().source_retained_bytes,
         &mut |_| Ok(()),
         &mut work,
     )
@@ -105,13 +104,7 @@ fn input_derived_package_keeps_original_unit_and_parameter_membership() {
     missing.parameters = SemanticParameters::try_new([]).unwrap();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     assert!(matches!(
-        FragmentPackage::try_new_input_derived_in(
-            missing,
-            limits,
-            package_admission().source_retained_bytes,
-            &mut |_| Ok(()),
-            &mut work,
-        ),
+        FragmentPackage::try_new_input_derived_in(missing, limits, &mut |_| Ok(()), &mut work,),
         Err(FragmentPackageError::Parameter(
             SemanticParameterError::MissingId(_)
         ))

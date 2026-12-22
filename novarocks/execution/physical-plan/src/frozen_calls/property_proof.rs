@@ -16,7 +16,6 @@
 // under the License.
 
 use super::*;
-use crate::resource::CutResourcePreflight;
 use crate::validation::ValidationContext;
 use crate::{ExprId, ExprKind, ExprNode, PhysicalNode, PlanLimits, ValueDef, ValueId};
 use std::alloc::Layout;
@@ -523,25 +522,11 @@ impl FrozenFragmentCalls {
                 }
             }
             work.flush()?;
-            let call_items = if admit.is_some() {
-                self.dynamic_items_in(work)?
-            } else {
-                self.dynamic_items_observed(work.control())?
-            };
-            // Reuse the source's numerical vocabulary. This is a structural
-            // envelope, not a model of source/validator allocations or MEM.
             let mut errors = ValidationContext::with_limits(*limits);
-            let mut source = CutResourcePreflight::new();
             work.flush()?;
-            source.add_fragment(fragment, &mut errors);
+            crate::resource::validate_fragment_types(fragment, &mut errors);
             work.step()?;
             work.flush()?;
-            // Unit-owned control and scalar claim collections were counted by
-            // add_fragment. Only the separate relation table remains here.
-            source.add_items(call_items);
-            work.step()?;
-            source.validate("fragment.property_proof.resources", &mut errors);
-            work.step()?;
             if !errors.is_empty() {
                 return Err(FrozenCallError::TooManyItems);
             }

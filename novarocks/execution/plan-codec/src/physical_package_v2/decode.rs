@@ -1572,7 +1572,6 @@ fn decode_fragment_package_factory_core<
             layouts,
         },
         plan_limits,
-        invoice,
         &mut |facts| {
             let requested = facts.allocation_request_bytes_upper_bound;
             if let Some(creator) = creation.as_deref_mut()

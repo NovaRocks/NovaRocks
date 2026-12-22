@@ -956,11 +956,12 @@ fn branch_end_receipts(
             } else {
                 continue;
             };
-            let raw: String = scalar(line, "task_key")?;
-            let (hi, lo) = raw.split_once(':').context("invalid prepared task key")?;
-            let key = novarocks_cluster_types::UniqueId::new(
-                u64::from_str_radix(hi, 16)? as i64,
-                u64::from_str_radix(lo, 16)? as i64,
+            // Source completion names the protocol Task, not the local driver key.
+            let key = novarocks_execution_types::TaskIdentity::new(
+                stream.source().task().query_execution_id(),
+                novarocks_execution_types::StageId::new(stage)?,
+                novarocks_execution_types::TaskId::new(scalar(line, "task")?)?,
+                scalar(line, "backend")?,
             );
             tasks.insert(key.to_string(), scalar(line, "dop")?);
         }

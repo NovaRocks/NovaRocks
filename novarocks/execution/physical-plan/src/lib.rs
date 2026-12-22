@@ -75,10 +75,6 @@ pub use package::*;
 pub use plan::*;
 pub use predicate::*;
 pub use relation::*;
-pub use resource::{
-    MAX_FRAGMENT_DYNAMIC_BYTES, MAX_FRAGMENT_DYNAMIC_ITEMS, MAX_PLAN_DERIVED_CUT_BYTES,
-    MAX_PLAN_DERIVED_CUT_ITEMS, MAX_PLAN_DYNAMIC_BYTES, MAX_PLAN_DYNAMIC_ITEMS,
-};
 pub use runtime_filter_binding::*;
 pub use structure_input::FragmentStructureInput;
 pub use validation::*;
