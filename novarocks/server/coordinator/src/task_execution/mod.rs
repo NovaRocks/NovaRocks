@@ -25,19 +25,29 @@
 //!
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)
 
+pub(crate) mod activation;
 pub(crate) mod blocking_io;
 pub(crate) mod clock;
+pub(crate) mod closing;
 pub(crate) mod completion;
 pub(crate) mod creation;
+pub(crate) mod diagnostics;
 pub(crate) mod error;
+pub(crate) mod filters;
 pub(crate) mod graph;
 pub(crate) mod intent;
 pub(crate) mod manifest_projection;
+pub(crate) mod members;
 pub(crate) mod operation;
 pub(crate) mod profile_diagnostics;
 pub(crate) mod protocol_facts;
+pub(crate) mod publish;
 pub(crate) mod pump_health;
+pub(crate) mod send;
 pub(crate) mod sources;
+pub(crate) mod split;
+pub(crate) mod statement;
+pub(crate) mod subscription;
 
 #[cfg(test)]
 pub(crate) mod tests;

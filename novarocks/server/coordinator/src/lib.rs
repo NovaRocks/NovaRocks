@@ -41,6 +41,7 @@ pub(crate) mod capabilities;
 mod catalog_application;
 mod catalog_prune;
 pub(crate) mod connector;
+pub(crate) mod coordination;
 mod dml;
 pub(crate) mod metrics;
 mod mv;
