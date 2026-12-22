@@ -283,14 +283,6 @@ BE 的 Control 监听和四类执行器分别使用此线程数。四类执行�
 
 `novarocks.properties` · FE、BE · 正整数，线程数 · 运行时默认值为 `8`。示例为 `novarocks.runtime.internal-communication-ingress.worker-threads=8`。
 
-### `novarocks.runtime.task-dispatch-control-permits`
-
-<!-- doc:config novarocks.properties -->
-
-调度任务时供控制工作使用的并发许可数。检查普通发送拥塞时控制更新的进展。
-
-`novarocks.properties` · FE · 正整数 · 运行时默认值为 `4`。示例为 `novarocks.runtime.task-dispatch-control-permits=4`。
-
 ### `novarocks.runtime.task-status-subscription-error-budget`
 
 <!-- doc:config novarocks.properties -->

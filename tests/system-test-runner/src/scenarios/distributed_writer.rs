@@ -880,9 +880,6 @@ fn seed_delay_source_files(
     Ok(())
 }
 
-// Keep the original control report storage while DMLs run concurrently.
-const CONCURRENT_FE_PROPERTIES: &[(&str, u64)] =
-    &[("novarocks.runtime.task-dispatch-control-permits", 4)];
 const CONCURRENT_WRITERS: usize = 3;
 const CONCURRENT_APPEND_HOLD: &str = "connector-write-append-hold";
 const CONCURRENT_CATALOG: &str = "distributed_writer_concurrent";
@@ -937,7 +934,6 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
         }
         Ok(())
     };
-    require_values(coordinator[0], CONCURRENT_FE_PROPERTIES)?;
     require_values(
         coordinator[0],
         &[("query.max-concurrent-queries", CONCURRENT_WRITERS as u64)],
@@ -1016,11 +1012,6 @@ impl Scenario for DistributedWriterConcurrentProgress {
             "query.max-concurrent-queries",
             CONCURRENT_WRITERS.to_string(),
         );
-        for &(key, value) in CONCURRENT_FE_PROPERTIES {
-            launch
-                .config_overlay
-                .set(RoleTarget::Fe, RoleFile::Sidecar, key, value.to_string());
-        }
         Ok(launch)
     }
 
