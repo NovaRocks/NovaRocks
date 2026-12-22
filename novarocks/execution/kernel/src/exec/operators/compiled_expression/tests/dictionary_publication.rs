@@ -594,7 +594,6 @@ fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
             construction: None,
             control: kernel,
             instances: None,
-            root_rows: None,
         });
         let tracker = LayoutProbe::new("actual dictionary retention");
 

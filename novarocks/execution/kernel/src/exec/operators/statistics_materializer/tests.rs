@@ -17,7 +17,7 @@
 
 use super::test_support::{actual_factory, covered, finish, permit, push, with_context};
 use super::*;
-use crate::exec::chunk::{ChunkSchema, RootArrayStorageLimits, borrowed_root_chunk_storage};
+use crate::exec::chunk::{ChunkSchema, validate_root_chunk};
 use crate::runtime::runtime_state::RuntimeState;
 use novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 use novarocks_local_program::arrow_metadata_owner::{
@@ -171,11 +171,6 @@ fn operator(factory: StatisticsMaterializerOperatorFactory) -> StatisticsMateria
         next: NextStep::NeedInput,
         failure: None,
         output: factory.0.schema.fixture_schema().cloned(),
-        fixed_capacity: match &factory.0.schema {
-            #[cfg(test)]
-            StatisticsSchemaPreparation::Fixture { fixed_capacity, .. } => *fixed_capacity,
-            StatisticsSchemaPreparation::Compiled(_) => 0,
-        },
         definition: factory.0,
         construction: None,
         input: None,
@@ -254,11 +249,6 @@ fn unicode_large_body_continues_without_growth_and_finalizes_on_a_separate_turn(
         covered(&mut source, &state, &permit).unwrap(),
         RootStep::Pending(RootPending::Runnable)
     ));
-    let reserved = Sizes::default()
-        .add(3, label.len(), body.len())
-        .unwrap()
-        .capacity(1, source.fixed_capacity)
-        .unwrap();
     let capacities = |w: &Workspace| {
         [
             w.ids_offsets.capacity(),
@@ -309,19 +299,7 @@ fn unicode_large_body_continues_without_growth_and_finalizes_on_a_separate_turn(
             .value(0),
         body
     );
-    let actual = borrowed_root_chunk_storage(
-        &output,
-        RootArrayStorageLimits {
-            bytes: MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
-            nodes: 8192,
-            depth: 64,
-        },
-    )
-    .unwrap();
-    assert!(
-        actual <= reserved,
-        "actual {actual} exceeds prepaid {reserved}"
-    );
+    validate_root_chunk(&output).unwrap();
     assert!(weak.upgrade().is_none());
     assert!(matches!(source.data_next(), NextStep::Finished));
 }
@@ -695,17 +673,7 @@ fn real_compiled_builder_selects_the_protected_source_only_for_statistics_root()
                                 .value(0),
                             b"actual decoded aggregate"
                         );
-                        assert!(
-                            borrowed_root_chunk_storage(
-                                &chunk,
-                                RootArrayStorageLimits {
-                                    bytes: 32 << 20,
-                                    nodes: 8192,
-                                    depth: 64
-                                }
-                            )
-                            .is_ok()
-                        );
+                        validate_root_chunk(&chunk).unwrap();
                         break;
                     }
                     RootStep::Complete(StepResult { output: None, .. }) => {
@@ -772,17 +740,7 @@ fn one_large_artifact_per_batch_does_not_shrink_the_upstream_aggregate() {
                             .value(0),
                         bytes
                     );
-                    assert!(
-                        borrowed_root_chunk_storage(
-                            &chunk,
-                            RootArrayStorageLimits {
-                                bytes: permit.original_backing_bytes(),
-                                nodes: 8192,
-                                depth: 64
-                            }
-                        )
-                        .is_ok()
-                    );
+                    validate_root_chunk(&chunk).unwrap();
                     break;
                 }
                 RootStep::Complete(StepResult { output: None, .. }) => {
@@ -871,17 +829,7 @@ fn one_36_mib_input_is_grouped_by_its_actual_output_layout() {
                         assert_eq!(bodies.value(row), bytes.as_slice());
                         assert_eq!(properties.value_length(row), 0);
                     }
-                    assert!(
-                        borrowed_root_chunk_storage(
-                            &chunk,
-                            RootArrayStorageLimits {
-                                bytes: MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
-                                nodes: 8192,
-                                depth: 64
-                            }
-                        )
-                        .is_ok()
-                    );
+                    validate_root_chunk(&chunk).unwrap();
                     break;
                 }
                 RootStep::Complete(StepResult { output: None, .. }) => {
@@ -943,7 +891,7 @@ fn per_node_row_limit_preserves_mapping_major_order_across_original_grants() {
     assert!(matches!(source.data_next(), NextStep::Finished));
 }
 #[test]
-fn invalid_static_ids_and_unfunded_backing_fail_before_workspace() {
+fn invalid_static_ids_fail_before_workspace() {
     for ids in [vec![-1], vec![1, 1], Vec::new()] {
         use novarocks_failure_types::FailureProjection;
         let error = match factory(ids, "theta".into(), 1, 1) {
@@ -956,26 +904,30 @@ fn invalid_static_ids_and_unfunded_backing_fail_before_workspace() {
         );
         assert_eq!(error.failure_fact().reason().code(), 536);
     }
+}
+#[test]
+fn a_first_record_can_exceed_the_batch_target() {
     let state = RuntimeState::default();
     let mut source = operator(factory(vec![1], "theta".into(), 1, 1).unwrap());
-    let grant = permit();
-    let original_bytes = grant.original_backing_bytes();
-    source.fixed_capacity = original_bytes;
-    let (chunk, weak) = input(&[b"body"]);
+    Arc::get_mut(&mut source.definition)
+        .unwrap()
+        .batch_target_bytes = 1;
+    let (chunk, _) = input(&[b"body"]);
     push(&mut source, &state, chunk).unwrap();
-    let failure = covered(&mut source, &state, &grant).err().unwrap();
-    use novarocks_failure_types::{FailureClass, FailureProjection, ResourceDimension};
-    assert!(failure.to_string().contains("statistics artifact backing"));
-    assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
-    let facts = failure.failure_fact().resource().unwrap();
-    assert_eq!(facts.dimension, ResourceDimension::Bytes);
-    assert!(facts.requested.unwrap() > original_bytes as u64);
-    assert_eq!(facts.limit, Some(original_bytes as u64));
-    assert_eq!(facts.live, None);
-    assert_eq!(facts.committed, None);
-    assert!(source.workspace.is_none());
-    source.cancel();
-    assert!(weak.upgrade().is_none());
+    let grant = permit();
+    loop {
+        match covered(&mut source, &state, &grant).unwrap() {
+            RootStep::Pending(RootPending::Runnable) => continue,
+            RootStep::Complete(StepResult {
+                output: Some(batch),
+                ..
+            }) => {
+                assert_eq!(batch.len(), 1);
+                break;
+            }
+            _ => panic!("the first record must make progress"),
+        }
+    }
 }
 #[test]
 fn cancellation_and_generation_conflict_leave_cleanup_under_the_original_grant() {
@@ -996,4 +948,16 @@ fn cancellation_and_generation_conflict_leave_cleanup_under_the_original_grant()
     source.cancel();
     assert!(weak.upgrade().is_none());
     assert!(matches!(source.initial_step(), NextStep::Finished));
+}
+
+#[test]
+fn arrow_offsets_split_between_records_and_reject_one_unrepresentable_record() {
+    let edge = i32::MAX as usize;
+    for (ids, blob, body) in [(edge, 0, 0), (0, edge, 0), (0, 0, edge)] {
+        let largest = Sizes { ids, blob, body };
+        assert!(largest.fits(0, 1).unwrap());
+        let larger = largest.add(1, 1, 1).unwrap();
+        assert!(!larger.fits(1, 1).unwrap());
+        assert!(larger.fits(0, 1).is_err());
+    }
 }

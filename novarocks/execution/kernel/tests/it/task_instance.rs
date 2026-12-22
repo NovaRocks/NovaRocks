@@ -94,7 +94,7 @@ fn instance_spec_exposes_immutable_domain_parts() {
         exchange_node,
         ExchangeInputAssignment::new(NonZeroUsize::new(2).expect("sender count")),
     )]));
-    let runtime_options = TaskRuntimeOptions::new(QueryOptions::default(), true);
+    let runtime_options = TaskRuntimeOptions::new(QueryOptions::default());
     let spec = TaskInstanceSpec::new(
         FragmentContractVersion::CURRENT,
         QueryId::new(13, 17),
@@ -129,6 +129,5 @@ fn instance_spec_exposes_immutable_domain_parts() {
             .query_options()
             .eq(&QueryOptions::default())
     );
-    assert!(spec.runtime_options().typed_result_sink());
     assert_eq!(spec.pipeline_dop().get(), 4);
 }

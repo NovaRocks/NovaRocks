@@ -240,6 +240,10 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
         default.config.runtime.exchange_send_buffer_bytes,
         33_554_432
     );
+    assert_eq!(
+        default.config.runtime.local_exchange_buffer_bytes,
+        134_217_728
+    );
     assert_eq!(default.config.runtime.partitioning_buffer_bytes, 33_554_432);
     assert_eq!(
         default
@@ -254,6 +258,7 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     fixture.config(
         "be",
         concat!(
+            "task.max-local-exchange-buffer-size=1B\n",
             "exchange.max-buffer-size=1.5MB\n",
             "sink.max-buffer-size=256kB\n",
             "driver.max-page-partitioning-buffer-size=3MB\n",
@@ -263,6 +268,7 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
         panic!("Expected worker role configuration");
     };
     assert_eq!(explicit.config.runtime.exchange_send_buffer_bytes, 262_144);
+    assert_eq!(explicit.config.runtime.local_exchange_buffer_bytes, 1);
     assert_eq!(explicit.config.runtime.partitioning_buffer_bytes, 3_145_728);
     assert_eq!(
         explicit
@@ -276,6 +282,7 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
 
     let coordinator = Directory::role("fe");
     for key in [
+        "task.max-local-exchange-buffer-size",
         "exchange.max-response-size",
         "exchange.http-client.max-response-content-length",
         "exchange.max-buffer-size",
@@ -412,7 +419,6 @@ fn worker_prepares_exchange_and_ingress_limits() {
             "novarocks.internal-communication.control-port=19082\n",
             "novarocks.runtime.coordination-runtime-worker-threads=2\n",
             "novarocks.runtime.exchange-transport-timeout-ms=71\n",
-            "novarocks.runtime.operator-buffer-chunks=3\n",
             "novarocks.runtime.internal-communication-ingress.worker-threads=12\n",
             "novarocks.runtime.internal-communication-ingress.max-blocking-threads=16\n",
             "novarocks.runtime.internal-communication-ingress.control-worker-threads=6\n",
@@ -423,7 +429,6 @@ fn worker_prepares_exchange_and_ingress_limits() {
         panic!("Expected worker role configuration");
     };
     let runtime = &worker.config.runtime;
-    assert_eq!(runtime.operator_buffer_chunks, 3);
     assert_eq!(
         runtime.exchange_flow_limits().unwrap().transport_timeout(),
         std::time::Duration::from_millis(71)

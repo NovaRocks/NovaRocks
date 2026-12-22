@@ -36,9 +36,8 @@ use arrow_buffer::i256;
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime::task::io::{
-    ResultAbort, ResultWriteAdmission, RootInputAdmission, RootInputAuthority, RootInputPermit,
-    RootInputReservationAdmission, RootProducerState, RootResultInput, RootResultSession,
-    RootResultWriteSpec, RootWorkExitProgress,
+    ResultAbort, RootInputAdmission, RootInputAuthority, RootInputPermit, RootProducerState,
+    RootResultInput, RootResultSession, RootResultWriteSpec, RootWorkExitProgress,
 };
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
 use novarocks_execution_types::TaskIdentity;
@@ -57,8 +56,6 @@ use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
     RenderType, RootOutputContract, RootProfileId,
 };
-use novarocks_worker::WorkerResultRetainedLimits;
-use novarocks_worker::result_buffer::ResultRetainedBudget;
 use novarocks_worker::root_result_channel::{RootResultChannel, RootResultDelivery};
 
 const DEADLINE: Duration = Duration::from_secs(5);
@@ -106,7 +103,6 @@ fn client(columns: usize) -> FrozenRootOutput {
 
 struct Fixture {
     pool: Arc<RootProducerPool>,
-    budget: Arc<ResultRetainedBudget>,
     channel: Arc<RootResultChannel>,
     session: Arc<RpcRootResultSession>,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
@@ -129,31 +125,28 @@ impl Fixture {
         observation: &LaneShards,
         binding: Option<&QueryMemoryBinding>,
     ) -> Self {
-        let limits = WorkerResultRetainedLimits::try_new(256 << 20, 512 << 20).unwrap();
-        let budget = ResultRetainedBudget::new(limits.per_process());
+        Self::with_watermark(output, observation, binding, 32 << 20)
+    }
+    fn with_watermark(
+        output: FrozenRootOutput,
+        observation: &LaneShards,
+        binding: Option<&QueryMemoryBinding>,
+        watermark: usize,
+    ) -> Self {
         let health =
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new());
         let pool = RootProducerPool::try_new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(8).unwrap(),
             1 << 20,
-            Arc::clone(&budget),
             Arc::clone(&health),
         )
         .unwrap();
-        let (session, control, original_node) = open_original(
-            output,
-            &pool,
-            &budget,
-            limits,
-            &health,
-            observation,
-            binding,
-        );
+        let (session, control, original_node) =
+            open_original(output, &pool, watermark, &health, observation, binding);
         let channel = session.channel().clone();
         Self {
             pool,
-            budget,
             channel,
             session,
             health,
@@ -166,8 +159,7 @@ impl Fixture {
 fn open_original(
     output: FrozenRootOutput,
     pool: &Arc<RootProducerPool>,
-    budget: &Arc<ResultRetainedBudget>,
-    limits: WorkerResultRetainedLimits,
+    watermark: usize,
     health: &Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     observation: &LaneShards,
     binding: Option<&QueryMemoryBinding>,
@@ -178,7 +170,6 @@ fn open_original(
 ) {
     let task = task();
     let pool = pool.clone();
-    let budget = budget.clone();
     let body_health = health.clone();
     let observation = observation.clone();
     let binding = binding.cloned();
@@ -191,8 +182,7 @@ fn open_original(
                     task,
                     contract: Arc::new(RootOutputContract::new(RootProfileId::V1, output)),
                 },
-                budget,
-                limits,
+                watermark,
                 body_health,
                 &observation,
                 binding.as_ref(),
@@ -295,7 +285,7 @@ async fn shutdown_with_issuer_notification_unknown(fixture: &Fixture) {
     assert!(fixture.session.try_acquire_input().is_err());
 }
 
-async fn shutdown_with_channel_metadata_unknown(fixture: &Fixture, metadata_before_fault: usize) {
+async fn shutdown_with_channel_metadata_unknown(fixture: &Fixture) {
     use novarocks_execution::runtime::execution_health::ExecutionExitOrigin;
     use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
     shutdown_result(&fixture.pool)
@@ -322,9 +312,7 @@ async fn shutdown_with_channel_metadata_unknown(fixture: &Fixture, metadata_befo
         original.fact().reason(),
         FailureReason::new(domain::WORKER, std::num::NonZeroU16::new(163).unwrap())
     );
-    let snapshot = fixture.channel.try_ownership_snapshot().unwrap().unwrap();
-    assert!(snapshot.metadata_holders > 0);
-    assert!(snapshot.metadata_holders > metadata_before_fault);
+    assert!(fixture.channel.notification_pending());
     assert!(!fixture.channel.physical_idle());
     fixture.session.abort(ResultAbort::Cancelled(
         "late channel failure observation".into(),
@@ -352,7 +340,9 @@ async fn input(session: &RpcRootResultSession) -> RootInputPermit {
         loop {
             match session.try_acquire_input().unwrap() {
                 RootInputAdmission::Granted(permit) => return permit,
-                RootInputAdmission::Blocked => tokio::time::sleep(Duration::from_millis(1)).await,
+                RootInputAdmission::Blocked | RootInputAdmission::PoolBlocked => {
+                    tokio::time::sleep(Duration::from_millis(1)).await
+                }
             }
         }
     })
@@ -622,8 +612,6 @@ async fn count_only_accepts_a_view_without_rendering_cells() {
 
 #[tokio::test]
 async fn one_original_input_position_and_same_task_foreign_issuer_are_distinct() {
-    // Two CountOnly grants fit the same 256 MiB root budget. ClientRows would
-    // require two 192 MiB grants and correctly block at the budget first.
     let fixture = Fixture::new(FrozenRootOutput::CountOnly);
     let permit = input(&fixture.session).await;
     let generation = permit.generation();
@@ -632,20 +620,7 @@ async fn one_original_input_position_and_same_task_foreign_issuer_are_distinct()
         RootInputAdmission::Blocked
     ));
     let foreign = RootInputAuthority::new(fixture.session.spec(), Arc::clone(&fixture.health));
-    let RootInputReservationAdmission::Granted(mut reservation) = foreign.try_reserve().unwrap()
-    else {
-        panic!("foreign issuer reservation")
-    };
-    let ResultWriteAdmission::Granted(credit) = fixture
-        .channel
-        .try_reserve(foreign.required_bytes())
-        .unwrap()
-    else {
-        panic!("foreign issuer uses the same existing retained budget");
-    };
-    let mut credit = Some(credit);
-    let RootInputAdmission::Granted(foreign_permit) = reservation.try_bind(&mut credit).unwrap()
-    else {
+    let RootInputAdmission::Granted(foreign_permit) = foreign.try_acquire().unwrap() else {
         panic!("foreign issuer has a free position");
     };
     let error = {
@@ -865,10 +840,9 @@ async fn root_first_producer_turn_reports_the_original_limit_before_end() {
 async fn root_after_the_last_input_completes_or_reports_the_original_query_refusal() {
     use novarocks_execution_types::failure::ResourceScope;
 
-    let fixed = novarocks_worker::root_result_channel::ROOT_FIXED_BYTES;
-    let scratch = novarocks_worker::root_result_channel::ROOT_SCRATCH_BYTES;
-    let segment = novarocks_worker::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
-    for cap in [segment, scratch, fixed + scratch + segment] {
+    let segment = (novarocks_result_types::RootProfileV1::EMIT_BYTES_PER_TURN
+        + ATTRIBUTION_TOKEN_BYTES) as u64;
+    for cap in [segment, 1 << 20, 4 << 20] {
         let execution = task().query_execution_id();
         let id = execution.query_id();
         let manager = novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 0, cap).unwrap();
@@ -885,7 +859,7 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
         let fixture = Fixture::with_memory(client(1), binding.observation(), Some(&binding));
         let root = fixture.channel.memory_context().unwrap();
         let initial = root.accounted_bytes();
-        assert!(initial > 0 && initial < fixed as i64);
+        assert!(initial > 0 && initial < segment as i64);
         // Verify a real tagged allocation on this target before relying on
         // the observed segment delta. The input itself is borrowed.
         let probe = root.run(|| vec![0u8; 1024]).unwrap();
@@ -927,7 +901,7 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
             };
             let resources = failure.fact().resource().unwrap();
             assert_eq!(resources.constraint_scope, Some(ResourceScope::Query));
-            assert_eq!(resources.requested, Some(segment));
+            assert!(resources.requested.is_some_and(|bytes| bytes > 0));
             assert_eq!(resources.required_growth, None);
             assert_eq!(resources.limit, Some(segment));
             assert!(resources.committed.is_some_and(|bytes| bytes > 0));
@@ -940,8 +914,6 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
                 fixture.session.producer_state(),
                 RootProducerState::NodeExecutionHeld
             );
-            // Even the 2 MiB scratch-window case can publish a 1 MiB segment:
-            // idle capacity does not occupy query memory.
             assert!(root.accounted_bytes() >= segment as i64);
             assert!(scope.check_limit().is_ok());
             let data = read(&fixture.channel, Some(1), 0).await;
@@ -980,7 +952,7 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
             })
             .join()
             .unwrap();
-            assert_eq!(before_alias_exit - root.accounted_bytes(), segment as i64);
+            assert!(before_alias_exit - root.accounted_bytes() >= segment as i64);
             assert_eq!(scope.query().outstanding_growth_bytes(), 0);
         }
         shutdown(&fixture.pool).await;
@@ -988,13 +960,10 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
 }
 
 #[tokio::test]
-async fn ordinary_upstream_output_beyond_the_input_allowance_fails_after_pull() {
+async fn ordinary_upstream_output_keeps_its_actual_large_backing() {
     use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
     let fixture = Fixture::new(client(1));
-    // The upstream owner materialized this batch under its own scope. Its
-    // standard allocation reserves more than one root input allowance even
-    // though only one byte is visible; the root never extends its permit.
-    let mut bytes = Vec::<u8>::with_capacity(97 << 20);
+    let mut bytes = Vec::<u8>::with_capacity(128 << 20);
     bytes.push(b'x');
     let array = StringArray::try_new(
         OffsetBuffer::new(ScalarBuffer::from(vec![0_i32, 1])),
@@ -1002,51 +971,40 @@ async fn ordinary_upstream_output_beyond_the_input_allowance_fails_after_pull() 
         None,
     )
     .unwrap();
-    let error = {
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                owned_chunk(Arc::new(array)),
-                input(&fixture.session).await,
-            ),
-        );
-        let original_array =
-            Arc::as_ptr(submitted.as_ref().unwrap().chunk().record_batch().column(0));
-        let generation = submitted.as_ref().unwrap().permit().generation();
-        let error = fixture.session.submit_input(&mut submitted).unwrap_err();
-        let returned = submitted
-            .as_ref()
-            .expect("preaccept refusal returns the original caller slot");
-        assert!(std::ptr::eq(
-            original_array,
-            Arc::as_ptr(returned.chunk().record_batch().column(0))
-        ));
-        assert_eq!(returned.permit().generation(), generation);
-        let (chunk, permit) = submitted.take().unwrap().into_cleanup_parts();
-        drop(chunk);
-        drop(permit);
-        error
-    };
-    assert_original_root_storage_cause(
-        &error,
-        novarocks_execution::exec::chunk::RootArrayStorageError::CapacityExceeded,
+    let alias: ArrayRef = Arc::new(array);
+    let weak = Arc::downgrade(&alias);
+    let mut submitted = Some(
+        novarocks_execution::runtime::task::io::RootResultInput::new(
+            owned_chunk(alias.clone()),
+            input(&fixture.session).await,
+        ),
     );
-    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-    // The refused input exits with its position; nothing was published.
-    drop(input(&fixture.session).await);
-    assert_eq!(fixture.channel.snapshot().produced_through, 0);
-    assert_eq!(fixture.channel.snapshot().data_positions, 0);
+    assert!(Arc::ptr_eq(
+        submitted.as_ref().unwrap().chunk().record_batch().column(0),
+        &alias
+    ));
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
+    assert_eq!(
+        body(&read(&fixture.channel, Some(1), 0).await),
+        b"\x05\0\0\0[\"x\"]"
+    );
+    assert_eq!(weak.strong_count(), 1);
+    drop(alias);
+    assert!(weak.upgrade().is_none());
     shutdown(&fixture.pool).await;
 }
 
 #[tokio::test]
-async fn sliced_view_with_oversized_unreferenced_backing_stays_in_the_original_input_slot() {
+async fn sliced_view_keeps_the_actual_alias_until_handoff_and_renders_only_visible_rows() {
     use arrow::array::make_view;
     use arrow::buffer::{Buffer, ScalarBuffer};
 
     let fixture = Fixture::new(client(1));
     let payload = b"one short non-inline value";
-    let mut oversized = Vec::<u8>::with_capacity(97 << 20);
+    let mut oversized = Vec::<u8>::with_capacity(128 << 20);
     oversized.extend_from_slice(payload);
     let array = StringViewArray::try_new(
         ScalarBuffer::from(vec![make_view(payload, 0, 0), make_view(b"x", 0, 0)]),
@@ -1063,35 +1021,26 @@ async fn sliced_view_with_oversized_unreferenced_backing_stays_in_the_original_i
             input(&fixture.session).await,
         ),
     );
-    let generation = submitted.as_ref().unwrap().permit().generation();
-    let error = fixture.session.submit_input(&mut submitted).unwrap_err();
-    assert_original_root_storage_cause(
-        &error,
-        novarocks_execution::exec::chunk::RootArrayStorageError::CapacityExceeded,
-    );
-    let returned = submitted.take().expect("refusal leaves the original input");
-    assert_eq!(returned.permit().generation(), generation);
     assert!(Arc::ptr_eq(
-        returned.chunk().record_batch().column(0),
+        submitted.as_ref().unwrap().chunk().record_batch().column(0),
         &alias
     ));
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
     assert_eq!(
-        fixture.session.producer_state(),
-        RootProducerState::Accepting
+        body(&read(&fixture.channel, Some(1), 0).await),
+        b"\x05\0\0\0[\"x\"]"
     );
-    assert_eq!(fixture.channel.snapshot().produced_through, 0);
-    let (chunk, permit) = returned.into_cleanup_parts();
-    drop(chunk);
-    drop(permit);
-    drop(input(&fixture.session).await);
-    assert!(origin.upgrade().is_some());
+    assert_eq!(origin.strong_count(), 1);
     drop(alias);
     assert!(origin.upgrade().is_none());
     shutdown(&fixture.pool).await;
 }
 
 #[tokio::test]
-async fn unknown_actual_schema_refuses_before_producer_and_drops_chunk_before_credit_wake() {
+async fn unknown_actual_schema_refuses_before_producer_and_drops_chunk_before_position_wake() {
     let fixture = Fixture::new(client(1));
     let array: ArrayRef = Arc::new(StringArray::from(vec!["unproven"]));
     let weak = Arc::downgrade(&array);
@@ -1143,7 +1092,7 @@ async fn unknown_actual_schema_refuses_before_producer_and_drops_chunk_before_cr
         assert_eq!(
             callbacks.load(Ordering::SeqCst),
             0,
-            "refusal retains the caller input and credit"
+            "refusal retains the caller input and position"
         );
         let (chunk, permit) = submitted.take().unwrap().into_cleanup_parts();
         drop(chunk);
@@ -1182,7 +1131,7 @@ async fn full_window_suspends_original_input_and_abort_exits_with_response_alias
             MemoryConsumer::Stage(1),
         )
         .unwrap();
-    let fixture = Fixture::with_observation(client(1), &producer);
+    let fixture = Fixture::with_watermark(client(1), &producer, None, 2 << 20);
     let value = "q".repeat(3 << 20);
     let array: ArrayRef = Arc::new(StringArray::from(vec![value.as_str()]));
     let weak = Arc::downgrade(&array);
@@ -1228,17 +1177,17 @@ async fn full_window_suspends_original_input_and_abort_exits_with_response_alias
     assert!(fixture.session.try_acquire_input().is_err());
     assert!(!fixture.channel.physical_idle());
     assert!(!alias.is_empty());
-    // Drop the session's fixed metadata holder too: only the response alias
-    // remains as the deliberately live physical result owner.
     let channel = Arc::clone(&fixture.channel);
     let pool = Arc::clone(&fixture.pool);
     let original_node = fixture._original_node.clone();
     drop(fixture);
     assert!(!channel.physical_idle());
     let before_release = producer.snapshot().tagged_bytes;
-    let expected = i128::from(novarocks_worker::root_result_channel::ROOT_SEGMENT_BACKING_BYTES)
-        + ATTRIBUTION_TOKEN_BYTES as i128;
-    assert_eq!(before_release, expected);
+    assert!(
+        before_release
+            >= novarocks_result_types::RootProfileV1::SEGMENT_BYTES as i128
+                + ATTRIBUTION_TOKEN_BYTES as i128
+    );
     releasing_task.run(|| drop(alias)).unwrap();
     flush_current();
     wait_until(|| channel.physical_idle()).await;
@@ -1250,7 +1199,12 @@ async fn full_window_suspends_original_input_and_abort_exits_with_response_alias
 
 #[tokio::test]
 async fn pool_shutdown_drains_an_active_blocked_session_without_consumer_ack() {
-    let fixture = Fixture::new(client(1));
+    let fixture = Fixture::with_watermark(
+        client(1),
+        crate::root_producer_pool::test_job_observation(),
+        None,
+        2 << 20,
+    );
     let value = "x".repeat(3 << 20);
     let array: ArrayRef = Arc::new(StringArray::from(vec![value.as_str()]));
     let weak = Arc::downgrade(&array);
@@ -1343,13 +1297,6 @@ async fn repeated_cancel_issuer_observer_panics_keep_notification_unknown_after_
         RootProducerState::Failed(_)
     ));
     drop(subscription);
-    let available = (512 << 20) - (1 << 20);
-    let ResultWriteAdmission::Granted(credit) =
-        fixture.budget.try_reserve_process(available).unwrap()
-    else {
-        panic!("original input grant remained retained after its physical exit");
-    };
-    drop(credit);
     crate::root_unknown_test::complete_and_abort();
 }
 
@@ -1396,15 +1343,6 @@ async fn count_only_panicking_issuer_observer_keeps_unknown_after_cpu_and_grant_
         RootProducerState::Failed(_)
     ));
     assert!(fixture.session.try_acquire_input().is_err());
-    // Reserving the process budget minus the channel allowance checks
-    // that the original 96 MiB grant has returned.
-    let available = (512 << 20) - (1 << 20);
-    let ResultWriteAdmission::Granted(credit) =
-        fixture.budget.try_reserve_process(available).unwrap()
-    else {
-        panic!("original input grant remained retained after its physical exit");
-    };
-    drop(credit);
     crate::root_unknown_test::complete_and_abort();
 }
 
@@ -1435,12 +1373,7 @@ async fn encoder_handoff_notification_panic_keeps_node_execution_held_and_channe
     }
 
     let fixture = Fixture::new(client(1));
-    let metadata_before_fault = fixture
-        .channel
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap()
-        .metadata_holders;
+    assert!(!fixture.channel.notification_pending());
     let fired = Arc::new(AtomicBool::new(false));
     let observed = Arc::clone(&fired);
     let channel = Arc::downgrade(&fixture.channel);
@@ -1461,7 +1394,7 @@ async fn encoder_handoff_notification_panic_keeps_node_execution_held_and_channe
         }));
     fixture.session.finish_input().unwrap();
     wait_until(|| fired.load(Ordering::SeqCst)).await;
-    shutdown_with_channel_metadata_unknown(&fixture, metadata_before_fault).await;
+    shutdown_with_channel_metadata_unknown(&fixture).await;
     assert_eq!(
         fixture.session.producer_state(),
         RootProducerState::NodeExecutionHeld
@@ -1473,25 +1406,19 @@ async fn encoder_handoff_notification_panic_keeps_node_execution_held_and_channe
 }
 
 #[tokio::test]
-async fn writable_snapshot_retains_fixed_metadata_after_last_session_arc_exits() {
-    // Construct these owners directly: no Fixture session alias or automatic
-    // pool shutdown may hide which owner keeps the metadata grant alive.
-    let limits = WorkerResultRetainedLimits::try_new(256 << 20, 512 << 20).unwrap();
-    let budget = ResultRetainedBudget::new(limits.per_process());
+async fn writable_snapshot_retains_notification_owner_after_last_session_arc_exits() {
     let health = Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new());
     let pool = RootProducerPool::try_new(
         NonZeroUsize::new(1).unwrap(),
         NonZeroUsize::new(8).unwrap(),
         1 << 20,
-        Arc::clone(&budget),
         Arc::clone(&health),
     )
     .unwrap();
     let (session, control, original_node) = open_original(
         FrozenRootOutput::CountOnly,
         &pool,
-        &budget,
-        limits,
+        32 << 20,
         &health,
         crate::root_producer_pool::test_job_observation(),
         None,
@@ -1549,9 +1476,6 @@ async fn writable_snapshot_retains_fixed_metadata_after_last_session_arc_exits()
         .expect("observer gate owner disappeared");
     assert_eq!(Arc::strong_count(&session), 1);
     drop(session);
-    // The exported readiness token now also retains the fixed backing grant.
-    // Drop it while the already captured notification is still blocked, so
-    // the remaining holder below is the real callback/snapshot itself.
     drop(_subscription);
     assert!(
         weak_session.upgrade().is_none(),
@@ -1565,7 +1489,7 @@ async fn writable_snapshot_retains_fixed_metadata_after_last_session_arc_exits()
         tokio::time::timeout(Duration::from_millis(20), &mut owners)
             .await
             .is_err(),
-        "the blocked callback snapshot still retains fixed metadata"
+        "the blocked callback snapshot still retains notification owner"
     );
     release.0.take().unwrap().send(()).unwrap();
     tokio::time::timeout(DEADLINE, joined_rx)
@@ -1576,7 +1500,7 @@ async fn writable_snapshot_retains_fixed_metadata_after_last_session_arc_exits()
     assert!(released_in_time.load(Ordering::SeqCst));
     tokio::time::timeout(DEADLINE, &mut owners)
         .await
-        .expect("fixed metadata did not exit with the callback snapshot");
+        .expect("notification owner did not exit with the callback snapshot");
     assert!(channel.physical_idle());
     shutdown(&pool).await;
     drop(control);
@@ -1830,8 +1754,6 @@ async fn statistics_original_permit_admits_one_36_mib_batch_and_delivers_all_rec
     ];
     let (chunk, weak) = statistics_batch(&rows);
     let permit = input(&fixture.session).await;
-    assert!(permit.original_backing_bytes() >= 36 << 20);
-    assert!(permit.retained_bytes() > permit.original_backing_bytes());
     let mut submitted = Some(RootResultInput::new(chunk, permit));
     fixture.session.submit_input(&mut submitted).unwrap();
     assert!(submitted.is_none());
@@ -1917,9 +1839,12 @@ async fn a_twenty_four_mib_statistics_body_crosses_actual_root_segments() {
 #[tokio::test]
 async fn statistics_record_can_cross_segments_and_cancel_releases_its_original_backing() {
     use novarocks_result_types::InternalResultDomain;
-    let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
-        InternalResultDomain::StatisticsArtifactV1,
-    ));
+    let fixture = Fixture::with_watermark(
+        FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1),
+        crate::root_producer_pool::test_job_observation(),
+        None,
+        2 << 20,
+    );
     let body_bytes = vec![0xf3; 3 << 20];
     let (chunk, weak) = statistics_chunk(&[1], "theta", &body_bytes);
     {
@@ -2157,14 +2082,11 @@ async fn write_commit_without_summary_fails_instead_of_a_success_end() {
 #[tokio::test]
 async fn every_internal_domain_opens() {
     use novarocks_result_types::InternalResultDomain;
-    let limits = WorkerResultRetainedLimits::try_new(256 << 20, 512 << 20).unwrap();
-    let budget = ResultRetainedBudget::new(limits.per_process());
     let health = Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new());
     let pool = RootProducerPool::try_new(
         NonZeroUsize::new(1).unwrap(),
         NonZeroUsize::new(8).unwrap(),
         1 << 20,
-        Arc::clone(&budget),
         Arc::clone(&health),
     )
     .unwrap();
@@ -2176,8 +2098,7 @@ async fn every_internal_domain_opens() {
         let (session, _control, original_node) = open_original(
             FrozenRootOutput::InternalFacts(domain),
             &pool,
-            &budget,
-            limits,
+            32 << 20,
             &health,
             crate::root_producer_pool::test_job_observation(),
             None,
@@ -2272,4 +2193,206 @@ fn assert_original_root_storage_cause(
         source = cause.source();
     }
     assert_eq!(original, Some(expected));
+}
+
+#[tokio::test]
+async fn client_logical_type_and_internal_domain_mismatches_fail_before_end() {
+    use novarocks_result_types::InternalResultDomain;
+    for (output, chunk) in [
+        (
+            client(2),
+            owned_chunk(Arc::new(arrow::array::Int64Array::from(vec![17]))),
+        ),
+        (
+            FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1),
+            write_chunk(&[(0, b"a")], Some(1)),
+        ),
+        (
+            FrozenRootOutput::InternalFacts(InternalResultDomain::PreparedWriteCommitV1),
+            statistics_chunk(&[1], "theta", b"body").0,
+        ),
+        (
+            FrozenRootOutput::InternalFacts(InternalResultDomain::DeleteVerificationV1),
+            strings(vec![Some("1")]),
+        ),
+    ] {
+        let fixture = Fixture::new(output);
+        let mut submitted = Some(
+            novarocks_execution::runtime::task::io::RootResultInput::new(
+                chunk,
+                input(&fixture.session).await,
+            ),
+        );
+        fixture.session.submit_input(&mut submitted).unwrap();
+        assert!(submitted.is_none());
+        await_whole_exit(&fixture.session).await;
+        assert!(matches!(
+            fixture.session.producer_state(),
+            RootProducerState::Failed(_)
+        ));
+        assert_eq!(fixture.session.channel().snapshot().end_sequence, None);
+        shutdown(&fixture.pool).await;
+    }
+}
+
+#[tokio::test]
+async fn ack_continues_a_restricted_root_but_only_pool_recovery_admits_new_input() {
+    let execution = task().query_execution_id();
+    let id = execution.query_id();
+    let manager = LocalMemoryManager::for_worker(64 << 20, 0, 32 << 20).unwrap();
+    let scope = manager
+        .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
+        .unwrap()
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(task().stage_id().get()),
+        )
+        .unwrap();
+    let binding =
+        QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
+    let fixture = Fixture::with_watermark(client(1), binding.observation(), Some(&binding), 1);
+    let pool = manager.pool_handle().unwrap();
+    let pump = fixture
+        .session
+        .shared
+        .node
+        .attach_pool(pool.clone())
+        .unwrap();
+    let (done, stop) = tokio::sync::oneshot::channel();
+    let worker = tokio::spawn(pump.run_until(async move {
+        let _ = stop.await;
+    }));
+    let permit = input(&fixture.session).await;
+    let mut held = scope.growth();
+    held.set_bytes(2 << 20).unwrap();
+    pool.publish_capacity_bytes(1 << 20);
+    let value = "s".repeat((2 << 20) + 123);
+    let mut submitted = Some(RootResultInput::new(strings(vec![Some(&value)]), permit));
+    fixture.session.submit_input(&mut submitted).unwrap();
+    wait_until(|| {
+        fixture
+            .channel
+            .try_ownership_snapshot()
+            .ok()
+            .flatten()
+            .is_some_and(|s| s.output_blocked == 1)
+    })
+    .await;
+    assert_eq!(fixture.channel.snapshot().produced_through, 1);
+    assert!(scope.is_task_restricted());
+    let first = read(&fixture.channel, Some(1), 0).await;
+    let RootReadOutcome::Data(data) = &first.reply().outcome else {
+        panic!("missing first segment")
+    };
+    let alias = data.body().clone();
+    drop(first);
+    drop(read(&fixture.channel, None, 1).await);
+    wait_until(|| fixture.channel.snapshot().produced_through == 2).await;
+    drop(read(&fixture.channel, Some(2), 1).await);
+    drop(read(&fixture.channel, None, 2).await);
+    wait_until(|| fixture.channel.snapshot().produced_through == 3).await;
+    assert!(scope.is_task_restricted());
+    drop(read(&fixture.channel, Some(3), 2).await);
+    drop(read(&fixture.channel, None, 3).await);
+    wait_until(|| {
+        matches!(
+            fixture.session.try_acquire_input().unwrap(),
+            RootInputAdmission::PoolBlocked
+        )
+    })
+    .await;
+    assert_eq!(fixture.channel.queued_bytes(), 0);
+    assert!(matches!(
+        fixture.session.try_acquire_input().unwrap(),
+        RootInputAdmission::PoolBlocked
+    ));
+    let observable = fixture.session.writable_observable();
+    let generation = observable.generation();
+    pool.publish_capacity_bytes(64 << 20);
+    wait_until(|| observable.generation() != generation).await;
+    let next = input(&fixture.session).await;
+    drop((alias, next, held));
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
+    assert_end(&read(&fixture.channel, Some(4), 3).await, 4, 1);
+    done.send(()).unwrap();
+    worker.await.unwrap().unwrap();
+    shutdown(&fixture.pool).await;
+}
+
+#[test]
+fn original_limit_crossed_only_during_final_publication_exposes_neither_data_nor_end() {
+    use novarocks_execution_types::failure::{FailureProjection, memory_reason};
+    for fused in [false, true] {
+        let task = task();
+        let execution = task.query_execution_id();
+        let id = execution.query_id();
+        let limit = 16 << 20;
+        let manager = LocalMemoryManager::for_worker(64 << 20, 0, limit).unwrap();
+        let query = manager
+            .open_query(ExternalRef::new(id.high() as u64, id.low() as u64), None)
+            .unwrap();
+        let scope = query
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(task.stage_id().get()),
+            )
+            .unwrap();
+        let binding =
+            QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
+        let channel = RootResultChannel::try_open_with_memory(
+            RootResultWriteSpec {
+                task,
+                contract: Arc::new(RootOutputContract::new(RootProfileId::V1, client(1))),
+            },
+            limit as usize,
+            Arc::default(),
+            Some(&binding),
+        )
+        .unwrap();
+        channel.mark_node_execution_owned().unwrap();
+        // Fill a power-of-two metadata allocation. The initial tiny queue
+        // falls below the allocator's attribution threshold. Growing past
+        // 32 entries crosses that threshold even for a standalone End.
+        let make_segment = || {
+            let mut builder = channel.first_segment().unwrap();
+            channel
+                .memory_context()
+                .unwrap()
+                .run(|| builder.output_at(0).unwrap()[..7].copy_from_slice(b"\x03\0\0\0[1]"))
+                .unwrap();
+            channel.note_rows(1).unwrap();
+            builder
+        };
+        for _ in 0..32 {
+            channel.publish_segment(make_segment(), 7, false).unwrap();
+        }
+        let prefix = channel.snapshot();
+        let queued = channel.queued_bytes();
+        let builder = fused.then(make_segment);
+        channel.request_finish().unwrap();
+        // Use the original allocator to leave exactly one byte before the
+        // final queue and immutable body allocations.
+        let room = limit as usize - query.accounted_bytes() as usize - ATTRIBUTION_TOKEN_BYTES - 1;
+        let padding = scope.run(|| vec![0u8; room]).unwrap();
+        assert_eq!(query.accounted_bytes(), limit as i64 - 1);
+        assert!(channel.check_memory_limit().is_ok());
+        let refusal = match builder {
+            Some(builder) => channel.publish_segment(builder, 7, true),
+            None => channel.publish_end(),
+        }
+        .unwrap_err();
+        let cause = refusal.failure_fact();
+        assert_eq!(cause.reason(), memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT);
+        assert_eq!(cause.resource().unwrap().limit, Some(limit));
+        assert_eq!(
+            channel.check_memory_limit().unwrap_err().failure_fact(),
+            cause
+        );
+        assert_eq!(channel.queued_bytes(), queued);
+        assert_eq!(channel.snapshot(), prefix);
+        channel.close(RootRetentionClose::NodeExecutionAborted);
+        assert!(channel.physical_idle());
+        drop(padding);
+    }
 }

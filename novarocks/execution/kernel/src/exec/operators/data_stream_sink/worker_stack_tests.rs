@@ -253,9 +253,7 @@ fn runtime() -> Arc<ExecutionRuntime> {
                 // Seal a nonempty payload on append so the driver can publish
                 // it while the source waits to exercise real cancellation.
                 partitioning_buffer_bytes: 1,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1024,
-                local_exchange_max_buffered_rows: 1024,
+                local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,

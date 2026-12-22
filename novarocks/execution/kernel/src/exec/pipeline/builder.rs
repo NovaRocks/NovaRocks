@@ -191,9 +191,7 @@ struct PipelineBuildContext {
 
     next_pipeline_id: u32,
     pipeline_dop: i32,
-    operator_buffer_chunks: usize,
-    local_exchange_buffer_mem_limit_per_driver: usize,
-    local_exchange_max_buffered_rows: i64,
+    local_exchange_buffer_bytes: usize,
     work_pages: WorkPages,
 }
 
@@ -323,12 +321,11 @@ fn gather_to_one(
         build.stream = StreamDesc::single();
         return Ok(build);
     }
-    let exchange = LocalExchange::new_with_limits(
+    let exchange = LocalExchange::with_watermark(
         1,
         producers,
         LocalExchangePartitionSpec::Single,
-        ctx.local_exchange_buffer_mem_limit_per_driver,
-        ctx.local_exchange_max_buffered_rows,
+        ctx.local_exchange_buffer_bytes,
     );
     exchange_pipeline(build, ctx, owner, exchange, 1, StreamDesc::single())
 }
@@ -366,8 +363,7 @@ fn exchange_pipeline(
 ///
 /// The consumers take whole chunks from one shared queue, so an idle consumer
 /// takes the next chunk instead of it waiting behind a busy one. The queue
-/// holds at most `operator_buffer_chunks` chunks for the whole exchange and
-/// only applies backpressure when full; it never spills. The output carries
+/// shares one byte watermark across all producers. The output carries
 /// no key ownership or order.
 fn hand_off_to_dop(
     build: PipelineBuildResult,
@@ -377,8 +373,11 @@ fn hand_off_to_dop(
 ) -> ExecutionResult<PipelineBuildResult> {
     let consumer_count = positive_dop(target_dop)?;
     let producer_count = positive_dop(build.pipeline.dop)?;
-    let exchange =
-        LocalExchange::new_handoff(producer_count, consumer_count, ctx.operator_buffer_chunks);
+    let exchange = LocalExchange::new_handoff(
+        producer_count,
+        consumer_count,
+        ctx.local_exchange_buffer_bytes,
+    );
     exchange_pipeline(build, ctx, owner, exchange, 1, StreamDesc::any(target_dop))
 }
 
@@ -482,12 +481,11 @@ fn shuffle_local_partition(
         build.stream = StreamDesc::single();
         return Ok(build);
     }
-    let exchange = LocalExchange::new_with_limits(
+    let exchange = LocalExchange::with_watermark(
         partition_count,
         positive_dop(build.pipeline.dop)?,
         partition,
-        ctx.local_exchange_buffer_mem_limit_per_driver,
-        ctx.local_exchange_max_buffered_rows,
+        ctx.local_exchange_buffer_bytes,
     );
     exchange_pipeline(
         build,

@@ -218,12 +218,16 @@ async fn original_consumer(kind: RootOutputKind) -> (ConsumerExecutor, QueryResu
     (owner, stream)
 }
 struct Port {
+    defer: std::sync::atomic::AtomicBool,
+    hold_second: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     requests: Mutex<Vec<(Option<u64>, u64)>>,
     outcomes: Mutex<VecDeque<RootReadOutcome>>,
 }
 impl Port {
     fn new(outcomes: Vec<RootReadOutcome>) -> Arc<Self> {
         Arc::new(Self {
+            defer: false.into(),
+            hold_second: Mutex::new(None),
             requests: Mutex::new(Vec::new()),
             outcomes: Mutex::new(outcomes.into()),
         })
@@ -248,14 +252,30 @@ impl BoundedRootReadPort for Port {
             .unwrap()
             .pop_front()
             .unwrap_or(RootReadOutcome::NotReady);
-        let response = RootReadResponse::Reply(RootResultReply {
-            root_task: request.root_task(),
-            profile: request.profile(),
-            kind: request.kind(),
-            accepted_consumed: request.consumed(),
-            outcome,
-        });
+        let gate = if request.wanted() == NonZeroU64::new(2) {
+            self.hold_second.lock().unwrap().take()
+        } else {
+            None
+        };
+        let response = if self.defer.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            use novarocks_execution_types::root_result::{RootReadDeferral, RootReadDeferred};
+            RootReadResponse::Deferred(RootReadDeferred::for_request(
+                &request,
+                RootReadDeferral::Preparing,
+            ))
+        } else {
+            RootReadResponse::Reply(RootResultReply {
+                root_task: request.root_task(),
+                profile: request.profile(),
+                kind: request.kind(),
+                accepted_consumed: request.consumed(),
+                outcome,
+            })
+        };
         Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.await.unwrap();
+            }
             RetainedRootReply::try_new(response, physical_guard, 64 * 1024).map_err(|_| {
                 RootResultFetchFailure::from_input(
                     protocol("test reply retention failed")
@@ -399,6 +419,84 @@ async fn relay_prefetches_one_segment_and_waits_for_original_receipts_before_end
         "optional ACK factory waits for core success"
     );
 }
+#[tokio::test]
+async fn not_ready_prefetch_retries_only_after_an_actual_receipt_before_deadline() {
+    let kind = RootOutputKind::ClientRows;
+    let window = original_window(kind);
+    let (consumer, mut stream) = original_consumer(kind).await;
+    let port = Port::new(vec![
+        rows(1, &[5, 0, 0, 0, b'a', b'b'], None),
+        RootReadOutcome::NotReady,
+        rows(2, &[b'c', b'd', b'e', 1, 0, 0, 0, b'f'], Some((3, 2))),
+    ]);
+    let (state, mut source) = state_and_source();
+    let (_stop, mut stopped) = watch::channel(false);
+    let mut original = binding(&window, port.clone(), kind);
+    original.max_wait = Duration::from_secs(1);
+    let mut pump = Box::pin(RelayExecutor::pump_data(
+        &state,
+        &consumer,
+        activation(1),
+        &mut source,
+        &mut stopped,
+        original,
+    ));
+    assert!(poll_once(pump.as_mut()).await.is_pending());
+    let ResultDelivery::Segment(first) = stream.next().await.unwrap().unwrap() else {
+        panic!("first original segment expected");
+    };
+    assert_eq!(first.rows(), 0);
+    assert_eq!(port.requests(), vec![(Some(1), 0), (Some(2), 0)]);
+    assert!(poll_once(pump.as_mut()).await.is_pending());
+    assert_eq!(port.requests().len(), 2);
+    first.complete();
+    assert!(poll_once(pump.as_mut()).await.is_pending());
+    assert_eq!(
+        port.requests(),
+        vec![(Some(1), 0), (Some(2), 0), (Some(2), 1)]
+    );
+    let ResultDelivery::Segment(second) = stream.next().await.unwrap().unwrap() else {
+        panic!("second original segment expected");
+    };
+    assert_eq!(second.rows(), 2);
+    assert!(poll_once(pump.as_mut()).await.is_pending());
+    second.complete();
+    let (end, ack, summary) = pump.await.unwrap().unwrap();
+    assert_eq!(end.output_rows, 2);
+    assert_eq!(summary.accepted_packets, 2);
+    assert_eq!(summary.delivered_through, Some(1));
+    assert!(ack.is_some());
+    assert_eq!(
+        port.requests(),
+        vec![(Some(1), 0), (Some(2), 0), (Some(2), 1)],
+        "optional ACK factory waits for core success"
+    );
+}
+#[test]
+fn only_progress_after_not_ready_shortens_a_read_wait() {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+    let wait = ReadRetry {
+        deadline,
+        advance_after: Some(4),
+    };
+    assert!(!wait.ready(4));
+    assert!(wait.ready(5));
+    assert!(
+        !ReadRetry {
+            deadline,
+            advance_after: None
+        }
+        .ready(5)
+    );
+    assert!(
+        ReadRetry {
+            deadline: tokio::time::Instant::now(),
+            advance_after: None
+        }
+        .ready(4)
+    );
+}
+
 #[tokio::test]
 async fn root_withdrawal_requests_exact_control_and_stops_all_read_and_ack() {
     let kind = RootOutputKind::CountOnly;
@@ -966,4 +1064,80 @@ async fn supervised_failure_drains_original_relay_reply_once_and_rejects_late_re
         source.requests.lock().unwrap().is_empty(),
         "no fresh source send after failure latch"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn timer_only_retry_obeys_deadline_and_stop_for_not_ready_and_deferred() {
+    for deferred in [false, true] {
+        let kind = RootOutputKind::ClientRows;
+        let window = original_window(kind);
+        let (consumer, _stream) = original_consumer(kind).await;
+        let port = Port::new(vec![]);
+        port.defer
+            .store(deferred, std::sync::atomic::Ordering::SeqCst);
+        let (state, mut source) = state_and_source();
+        let (stop, mut stopped) = watch::channel(false);
+        let mut original = binding(&window, port.clone(), kind);
+        original.max_wait = Duration::from_millis(100);
+        let mut pump = Box::pin(RelayExecutor::pump_data(
+            &state,
+            &consumer,
+            activation(1),
+            &mut source,
+            &mut stopped,
+            original,
+        ));
+        assert!(poll_once(pump.as_mut()).await.is_pending());
+        tokio::time::advance(Duration::from_millis(99)).await;
+        assert!(poll_once(pump.as_mut()).await.is_pending());
+        assert_eq!(port.requests(), vec![(Some(1), 0)]);
+        tokio::time::advance(Duration::from_millis(1)).await;
+        assert!(poll_once(pump.as_mut()).await.is_pending());
+        assert_eq!(port.requests(), vec![(Some(1), 0); 2]);
+        stop.send_replace(true);
+        assert!(pump.await.unwrap().is_none());
+        assert_eq!(port.requests().len(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn receipt_before_or_simultaneous_with_prefetch_reply_retries_once_with_progress() {
+    for simultaneous in [false, true] {
+        let kind = RootOutputKind::ClientRows;
+        let window = original_window(kind);
+        let (consumer, mut stream) = original_consumer(kind).await;
+        let port = Port::new(vec![
+            rows(1, &[1, 0, 0, 0, b'a'], None),
+            RootReadOutcome::NotReady,
+        ]);
+        let (release, gate) = tokio::sync::oneshot::channel();
+        *port.hold_second.lock().unwrap() = Some(gate);
+        let (state, mut source) = state_and_source();
+        let (stop, mut stopped) = watch::channel(false);
+        let mut pump = Box::pin(RelayExecutor::pump_data(
+            &state,
+            &consumer,
+            activation(1),
+            &mut source,
+            &mut stopped,
+            binding(&window, port.clone(), kind),
+        ));
+        assert!(poll_once(pump.as_mut()).await.is_pending());
+        let ResultDelivery::Segment(first) = stream.next().await.unwrap().unwrap() else {
+            panic!("first segment expected")
+        };
+        first.complete();
+        if !simultaneous {
+            assert!(poll_once(pump.as_mut()).await.is_pending());
+            assert_eq!(port.requests(), vec![(Some(1), 0), (Some(2), 0)]);
+        }
+        release.send(()).unwrap();
+        assert!(poll_once(pump.as_mut()).await.is_pending());
+        assert_eq!(
+            port.requests(),
+            vec![(Some(1), 0), (Some(2), 0), (Some(2), 1)]
+        );
+        stop.send_replace(true);
+        assert!(pump.await.unwrap().is_none());
+    }
 }

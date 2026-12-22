@@ -80,7 +80,6 @@ pub mod runtime_filter_terminal;
 pub mod runtime_filter_test_support;
 pub mod task_execution_observation;
 pub mod task_instance;
-pub mod task_result_writer;
 pub mod task_shared_facts;
 pub mod task_submission;
 #[cfg(test)]

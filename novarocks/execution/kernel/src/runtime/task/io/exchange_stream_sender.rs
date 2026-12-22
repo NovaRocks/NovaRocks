@@ -866,6 +866,12 @@ impl ExchangeStreamSender {
                 ))
             })?;
             self.check_memory_publication()?;
+            // All fallible publication checks are complete. Only an actual
+            // queue entry acquires custody, never a tentative offer.
+            #[cfg(novarocks_dev_controls)]
+            if let Some(obligation) = &send_buffer {
+                obligation.mark_accepted();
+            }
             state.payloads.push_back(RetainedPayload {
                 range,
                 bytes: payload.clone(),

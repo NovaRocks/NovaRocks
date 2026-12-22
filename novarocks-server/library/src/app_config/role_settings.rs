@@ -303,6 +303,11 @@ pub(crate) fn apply_runtime_and_state(
         "task.info.max-age",
         &mut runtime.task_info_max_age_ms,
     )?;
+    runtime.local_exchange_buffer_bytes = positive_buffer_bytes(
+        input,
+        "task.max-local-exchange-buffer-size",
+        runtime.local_exchange_buffer_bytes,
+    )?;
     use novarocks_rpc_codec::budget::ExchangeReceiveLimits;
     let exchange = &mut runtime.native_ingress.exchange;
     let (response_size, soft_private) = checked_buffer_bytes(
@@ -443,11 +448,6 @@ pub(crate) fn apply_runtime_and_state(
         "catalog-bind-provider-max-concurrent" => catalog_bind_connector_max_concurrent: "Count",
         "catalog-bind-provider-min-interval-ms" => catalog_bind_connector_min_interval_ms: "Milliseconds",
         "task-preparation-max-workers" => task_preparation_max_workers: "Count",
-        "result-retained-bytes-per-root" => result_retained_bytes_per_root: "Bytes",
-        "result-retained-bytes-per-process" => result_retained_bytes_per_process: "Bytes",
-        "local-exchange-buffer-mem-limit-per-driver" => local_exchange_buffer_mem_limit_per_driver: "Count",
-        "local-exchange-max-buffered-rows" => local_exchange_max_buffered_rows: "Count",
-        "operator-buffer-chunks" => operator_buffer_chunks: "Count",
         "root-result-producer-threads" => root_result_producer_threads: "Count",
         "root-result-producer-positions" => root_result_producer_positions: "Count",
         "root-result-producer-stack-bytes" => root_result_producer_stack_bytes: "Bytes",

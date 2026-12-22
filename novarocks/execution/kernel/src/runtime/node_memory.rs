@@ -189,6 +189,11 @@ pub struct NodeMemory {
 }
 
 impl NodeMemory {
+    #[cfg(novarocks_dev_controls)]
+    pub fn for_component() -> Self {
+        Self::new()
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             #[cfg(novarocks_dev_controls)]
@@ -246,8 +251,8 @@ impl NodeMemory {
             .watch_task(scope)
     }
 
-    /// The caller has already established a positive step. Retain the
-    /// registration only if the original Task is still restricted.
+    /// Drivers check positive growth before parking. Asynchronous Root
+    /// intake checks the original Task independently of the driver step.
     pub(crate) fn restrict_task(
         &self,
         scope: &novarocks_memory::MemoryTrackingContext,

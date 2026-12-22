@@ -26,7 +26,7 @@ use std::sync::Arc;
 use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_worker::{
     RuntimeFilterSealObservation, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent,
-    TaskProtocolObserver, TaskResultLifecycle,
+    TaskProtocolObserver,
 };
 
 #[derive(Debug)]
@@ -43,16 +43,6 @@ impl TaskProtocolObserver for RpcTaskExecutionPorts {
         }
         #[cfg(not(novarocks_dev_controls))]
         let _ = event;
-    }
-}
-
-impl TaskResultLifecycle for RpcTaskExecutionPorts {
-    fn discard_task(&self, identity: TaskIdentity) {
-        novarocks_worker::result_buffer::discard_task(identity);
-    }
-
-    fn retire_task_result(&self, identity: TaskIdentity) {
-        novarocks_worker::result_buffer::retire_task_result(identity);
     }
 }
 
@@ -78,15 +68,8 @@ pub fn worker_task_execution_ports(
         observations,
     });
     let observer: Arc<dyn TaskProtocolObserver> = adapter.clone();
-    let result_lifecycle: Arc<dyn TaskResultLifecycle> = adapter.clone();
     let metrics: Arc<dyn TaskExecutionMetrics> = adapter;
-    let ports = TaskExecutionPorts::new(
-        termination,
-        observer,
-        result_lifecycle,
-        metrics,
-        execution_health,
-    );
+    let ports = TaskExecutionPorts::new(termination, observer, metrics, execution_health);
     #[cfg(novarocks_dev_controls)]
     let ports = match node_execution_observer {
         Some(observer) => ports.with_node_execution_observer(observer),

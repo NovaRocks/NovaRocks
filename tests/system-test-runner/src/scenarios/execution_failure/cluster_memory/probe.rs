@@ -5,8 +5,8 @@
 use super::*;
 use crate::scenarios::sql_execution_controls::StatementSpec;
 use novarocks_observation_markers::{
-    CLUSTER_MEMORY_CONCLUSION, EXCHANGE_SNAPSHOT, ObservationAction, ROOT_QUEUE_PROGRESS,
-    WORKER_MEMORY_CYCLE,
+    CLUSTER_MEMORY_CONCLUSION, EXCHANGE_SEND_PRESSURE, EXCHANGE_SNAPSHOT, ObservationAction,
+    ROOT_QUEUE_PROGRESS, WORKER_MEMORY_CYCLE,
 };
 use std::sync::mpsc;
 
@@ -324,34 +324,17 @@ pub(super) fn since<'a>(snapshot: &'a str, earlier: &str, stdout: bool) -> Resul
 }
 
 fn lines(log: &str) -> Vec<Value> {
-    records(log, &[EXCHANGE_SNAPSHOT, ROOT_QUEUE_PROGRESS])
+    records(
+        log,
+        &[
+            EXCHANGE_SNAPSHOT,
+            EXCHANGE_SEND_PRESSURE,
+            ROOT_QUEUE_PROGRESS,
+        ],
+    )
 }
 
-pub(super) fn records(log: &str, markers: &[&str]) -> Vec<Value> {
-    log.lines()
-        .filter_map(|line| {
-            let mut parts = line.split_ascii_whitespace();
-            let marker = parts.next()?;
-            if !markers.contains(&marker) {
-                return None;
-            }
-            let mut fields = json!({"marker":marker});
-            for field in parts {
-                if let Some((key, value)) = field.split_once('=') {
-                    fields[key] = json!(value);
-                }
-            }
-            Some(fields)
-        })
-        .collect()
-}
-
-pub(super) fn num(row: &Value, key: &str) -> Result<u64> {
-    row[key]
-        .as_u64()
-        .or_else(|| row[key].as_str()?.parse().ok())
-        .with_context(|| format!("missing {key} in {row}"))
-}
+pub(super) use crate::scenarios::observation_records::{num, records};
 
 pub(super) fn pause_for(context: &ScenarioContext, duration: Duration) -> Result<()> {
     thread::sleep(

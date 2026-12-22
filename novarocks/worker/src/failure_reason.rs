@@ -34,13 +34,10 @@ pub(crate) enum WorkerFailureReason {
     RuntimeFilterInvalidContract = 12,
     RuntimeFilterParticipantMismatch = 13,
     ScanMissingExecutionSource = 14,
-    ResultProcessReservation = 20,
-    ResultStreamReservation = 21,
-    ResultWriterFinished = 22,
-    ResultWriterAborted = 23,
+    // 20..=23 retired with the private result queue.
     RootCapacity = 30,
     RootBackingReservation = 38,
-    RootMetadataTooSmall = 39,
+    // 39 retired with the Root metadata grant.
     RootProducerContract = 41,
     RootPayloadContract = 42,
     RootReadIdentity = 43,
@@ -60,9 +57,7 @@ pub(crate) enum WorkerFailureReason {
     CatalogPropertiesConflict = 81,
     CatalogNotReadyAfterInstall = 82,
     // 83–85 retired with the process-global QueryContext manager.
-    ResultPolicyZeroRoot = 86,
-    ResultPolicyZeroProcess = 87,
-    ResultPolicyRootExceedsProcess = 88,
+    // 86..=88 reserved.
     FilterTransportZeroRouteIdentity = 100,
     FilterTransportIdentityKindMismatch = 101,
     FilterTransportPayloadRequired = 102,

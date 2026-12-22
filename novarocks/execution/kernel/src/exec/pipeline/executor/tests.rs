@@ -61,9 +61,7 @@ fn test_execution_runtime() -> Arc<ExecutionRuntime> {
                     exchange_send_buffer_bytes: 1024,
                     partitioning_buffer_bytes:
                         crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                    operator_buffer_chunks: 1,
-                    local_exchange_buffer_mem_limit_per_driver: 1024,
-                    local_exchange_max_buffered_rows: 1024,
+                    local_exchange_buffer_bytes: 1024,
                     runtime_filter_scan_wait_time_ms_override: None,
                     runtime_filter_wait_timeout_ms_override: None,
                     sink_io_worker_threads: 1,
@@ -816,11 +814,14 @@ fn stopped_dormant_scan_joins_unclaimed_data_through_its_original_driver() {
         TaskKey::new(novarocks_cluster_types::UniqueId::new(98_711, 1)),
         ExchangeInputAssignments::default(),
         TaskSinkAssignment::None,
-        TaskRuntimeOptions::new(QueryOptions::default(), false),
+        TaskRuntimeOptions::new(QueryOptions::default()),
         NonZeroUsize::MIN,
     );
     let submission = CompiledTaskSubmission::try_new(program, sources, instance).unwrap();
     let context = LocalTaskPrepareContext::default()
+        .with_root_result_session(crate::runtime::task::handle::scan_root_session_for_test(
+            identity,
+        ))
         .with_execution_runtime(test_execution_runtime())
         .with_task_control(control.clone())
         .with_result_identity(identity)

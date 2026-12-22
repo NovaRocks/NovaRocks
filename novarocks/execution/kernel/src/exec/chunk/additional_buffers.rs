@@ -25,7 +25,7 @@ use std::sync::{Arc, OnceLock};
 use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
 use novarocks_functions::{
     AggregateStateAllocator, EvaluationCheckpoints, KernelDiagnostic, KernelEvaluationControl,
-    KernelFailure, ScalarResourceError, SourceBackingOwner, source_custody_prefix_facts,
+    KernelFailure, SourceBackingOwner, source_custody_prefix_facts,
 };
 
 use super::Chunk;
@@ -102,14 +102,6 @@ impl AdditionalBufferLedger {
 
     pub(super) fn source_authority(&self) -> ChunkSourceAuthorityRef<'_> {
         self.0.borrowed().source.borrowed()
-    }
-
-    pub(super) fn holder_bytes(&self) -> Result<usize, ScalarResourceError> {
-        Ok(
-            SourceBackingOwner::<AdditionalBufferStock>::owned_request_facts()?
-                .typed()
-                .bytes(),
-        )
     }
 }
 

@@ -1795,7 +1795,7 @@ fn decode_root_result_chunks_uses_expected_schema_positionally() {
 
 #[test]
 fn exchange_publication_retains_descriptor_metadata_ownership() {
-    use crate::exec::chunk::{RootArrayStorageLimits, borrowed_root_chunk_storage};
+    use crate::exec::chunk::validate_root_chunk;
     use novarocks_local_program::arrow_metadata_owner::{
         ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
     };
@@ -1834,12 +1834,8 @@ fn exchange_publication_retains_descriptor_metadata_ownership() {
         ChunkSchema::try_ref_from_schema_and_slot_ids(source.schema().as_ref(), &[SlotId::new(5)])
             .unwrap();
     let original = Chunk::new_with_chunk_schema(source, unknown);
-    let limits = RootArrayStorageLimits {
-        bytes: 96 * 1024 * 1024,
-        nodes: 65536,
-        depth: 64,
-    };
-    assert!(borrowed_root_chunk_storage(&original, limits).is_err());
+
+    assert!(validate_root_chunk(&original).is_err());
     let payload = online_unit(&[original], true).unwrap();
     let key = ExchangeKey {
         task: crate::runtime::exchange::test_task(),
@@ -1868,7 +1864,7 @@ fn exchange_publication_retains_descriptor_metadata_ownership() {
             .value(0),
         42
     );
-    assert!(borrowed_root_chunk_storage(&decoded[0], limits).is_ok());
+    assert!(validate_root_chunk(&decoded[0]).is_ok());
     assert!(Arc::ptr_eq(
         decoded[0].chunk_schema().slots()[0].field_ref(),
         expected.slots()[0].field_ref()

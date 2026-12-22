@@ -5,6 +5,8 @@ domain: [backend-architecture]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - {id: ADR-0365, link: "ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Root metadata prepayment in rule 4. Preserve real send positions and delivery custody."}
 partially-supersedes:
   - id: ADR-0091
     scope: "Separate the wire adapter and listener from the execution host. Preserve domain ownership."

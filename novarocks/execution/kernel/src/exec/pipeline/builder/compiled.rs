@@ -525,7 +525,6 @@ pub(crate) fn build_compiled_pipeline_graph(
         error,
         None,
         1,
-        0,
         WorkPages::ENGINE,
     )
     .map(|(graph, _preparation)| graph)
@@ -548,8 +547,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
     error: Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
 
-    local_exchange_bytes_per_driver: usize,
-    local_exchange_max_rows: i64,
+    local_exchange_buffer_bytes: usize,
     work_pages: WorkPages,
 ) -> ExecutionResult<(
     PipelineGraph,
@@ -576,9 +574,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
 
         next_pipeline_id: 0,
         pipeline_dop,
-        operator_buffer_chunks: 1,
-        local_exchange_buffer_mem_limit_per_driver: local_exchange_bytes_per_driver,
-        local_exchange_max_buffered_rows: local_exchange_max_rows,
+        local_exchange_buffer_bytes,
         work_pages,
     };
     let mut build = build_node(program, graph.root(), &mut ctx, &error, ordered)?;
@@ -1669,12 +1665,11 @@ fn build_position_shards(
 
     let dop = ctx.pipeline_dop;
     let partitions = positive_dop(dop)?;
-    let local_exchange = LocalExchange::new_with_limits(
+    let local_exchange = LocalExchange::with_watermark(
         partitions,
         producers,
         LocalExchangePartitionSpec::HierarchicalFileInput(key),
-        ctx.local_exchange_buffer_mem_limit_per_driver,
-        ctx.local_exchange_max_buffered_rows,
+        ctx.local_exchange_buffer_bytes,
     );
     let mut extra_pipelines = PipelineSpan::default();
     for mut build in builds {

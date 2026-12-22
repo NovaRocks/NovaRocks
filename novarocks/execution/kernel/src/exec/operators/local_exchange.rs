@@ -38,8 +38,8 @@ use std::sync::{Arc, Mutex};
 use crate::exec::chunk::Chunk;
 #[cfg(test)]
 use crate::exec::operators::data_stream_sink::partition_chunk_by_hash_arrays;
-use crate::exec::pipeline::chunk_buffer_memory_manager::ChunkBufferMemoryManager;
-use crate::exec::pipeline::driver_step::{DriverStep, publish_to_queue};
+use crate::exec::pipeline::chunk_buffer_memory_manager::{ChunkBufferMemoryManager, QueuedChunk};
+use crate::exec::pipeline::driver_step::DriverStep;
 use crate::exec::pipeline::operator::InputConstructionOwner;
 use crate::exec::pipeline::schedule::observer::Observable;
 
@@ -72,7 +72,7 @@ fn should_notify_on_push() -> bool {
 }
 
 struct LocalExchangeState {
-    partitions: Vec<VecDeque<Chunk>>,
+    partitions: Vec<VecDeque<QueuedChunk>>,
     /// Consumers that have left, by consumer index.
     consumer_closed: Vec<bool>,
     /// Consumers still reading each partition.
@@ -96,18 +96,6 @@ pub(crate) enum LocalExchangePartitionSpec {
     },
 }
 
-/// How a local exchange bounds the chunks it queues.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum LocalExchangeCapacity {
-    /// Byte/row thresholds scaled by the producer count. A full queue
-    /// applies backpressure until a consumer frees capacity.
-    Buffered,
-    /// Pure work handoff: at most `max_chunks` queued chunks in the whole
-    /// exchange, independent of producer and consumer counts. A full queue
-    /// only applies backpressure; it never spills.
-    QueuedChunks { max_chunks: usize },
-}
-
 /// In-process exchange buffer that routes chunks by passthrough, broadcast, or partitioned policy.
 ///
 /// Design: docs/adr/ADR-0162-in-memory-query-execution-boundary.md
@@ -117,8 +105,7 @@ pub(crate) struct LocalExchange {
     partition_count: usize,
     consumer_count: usize,
     partition_spec: LocalExchangePartitionSpec,
-    capacity: LocalExchangeCapacity,
-    memory_manager: Arc<ChunkBufferMemoryManager>,
+    memory_manager: ChunkBufferMemoryManager,
     source_observable: Arc<Observable>,
     sink_observable: Arc<Observable>,
     /// Notified once, when every consumer has left.
@@ -128,8 +115,6 @@ pub(crate) struct LocalExchange {
     closed_partitions: Vec<AtomicBool>,
 
     remaining_producers: AtomicUsize,
-    /// Chunks currently queued over all partitions; changed only under `inner`.
-    queued_chunks: AtomicUsize,
     all_consumers_closed: AtomicBool,
     pushed_rows: Vec<AtomicU64>,
     popped_rows: Vec<AtomicU64>,
@@ -142,68 +127,43 @@ pub(crate) struct LocalExchange {
     reason = "The explicit constructor is retained for local-exchange integration tests."
 )]
 impl LocalExchange {
+    #[cfg(test)]
     pub(crate) fn new(
         partition_count: usize,
         producer_count: usize,
         partition_spec: LocalExchangePartitionSpec,
     ) -> Arc<Self> {
-        Self::new_with_limits(partition_count, producer_count, partition_spec, 1, i64::MAX)
+        Self::with_watermark(partition_count, producer_count, partition_spec, 1)
     }
 
-    /// Exchange whose consumers each read one partition, bounded by bytes and
-    /// rows per producer.
-    pub(crate) fn new_with_limits(
+    /// Consumers own distinct partitions sharing a single byte watermark.
+    pub(crate) fn with_watermark(
         partition_count: usize,
         producer_count: usize,
         partition_spec: LocalExchangePartitionSpec,
-        buffer_mem_limit_per_driver: usize,
-        max_buffered_rows: i64,
+        watermark: usize,
     ) -> Arc<Self> {
-        let max_rows = if max_buffered_rows <= 0 {
-            i64::MAX
-        } else {
-            max_buffered_rows
-        };
-        let partition_count = partition_count.max(1);
-        let memory_manager = Arc::new(ChunkBufferMemoryManager::new(
-            producer_count.max(1),
-            buffer_mem_limit_per_driver.max(1) as i64,
-            max_rows,
-        ));
         Self::build(
             partition_count,
             partition_count,
             producer_count,
             partition_spec,
-            LocalExchangeCapacity::Buffered,
-            memory_manager,
+            watermark,
         )
     }
 
-    /// Work-handoff exchange: `consumer_count` consumers take whole chunks
-    /// from one shared queue that holds at most `max_queued_chunks` chunks.
-    /// Output carries no key ownership or order; the queue never spills.
+    /// Consumers compete for whole chunks from one unordered queue.
     pub(crate) fn new_handoff(
         producer_count: usize,
         consumer_count: usize,
-        max_queued_chunks: usize,
+        watermark: usize,
     ) -> Arc<Self> {
-        // Bytes are still accounted for peaks and trackers, but only the chunk
-        // count decides admission.
-        let memory_manager = Arc::new(ChunkBufferMemoryManager::new(
-            producer_count.max(1),
-            i64::MAX,
-            i64::MAX,
-        ));
         Self::build(
             1,
-            consumer_count.max(1),
+            consumer_count,
             producer_count,
             LocalExchangePartitionSpec::Single,
-            LocalExchangeCapacity::QueuedChunks {
-                max_chunks: max_queued_chunks.max(1),
-            },
-            memory_manager,
+            watermark,
         )
     }
 
@@ -212,8 +172,7 @@ impl LocalExchange {
         consumer_count: usize,
         producer_count: usize,
         partition_spec: LocalExchangePartitionSpec,
-        capacity: LocalExchangeCapacity,
-        memory_manager: Arc<ChunkBufferMemoryManager>,
+        watermark: usize,
     ) -> Arc<Self> {
         let partition_count = partition_count.max(1);
         let consumer_count = consumer_count.max(1);
@@ -248,15 +207,13 @@ impl LocalExchange {
             partition_count,
             consumer_count,
             partition_spec,
-            capacity,
-            memory_manager,
+            memory_manager: ChunkBufferMemoryManager::new(watermark),
             source_observable: Arc::new(Observable::new()),
             sink_observable: Arc::new(Observable::new()),
             closed_observable: Arc::new(Observable::new()),
             closed_partitions,
 
             remaining_producers: AtomicUsize::new(producer_count.max(1)),
-            queued_chunks: AtomicUsize::new(0),
             all_consumers_closed: AtomicBool::new(false),
             pushed_rows,
             popped_rows,
@@ -321,29 +278,28 @@ impl LocalExchange {
             *closed = true;
             let partition = consumer % self.partition_count;
             guard.open_consumers[partition] = guard.open_consumers[partition].saturating_sub(1);
-            let mut discarded = VecDeque::new();
-            if guard.open_consumers[partition] == 0
-                && !self.closed_partitions[partition].swap(true, Ordering::AcqRel)
-            {
-                discarded = self.drain_partition_locked(&mut guard, partition);
-                // Demand withdrawal changes routing even when a necessary
-                // sibling still keeps the byte/row queue full. Publish that
-                // exact transition once, as well as any capacity relief.
-                notify_sink.arm();
+            if guard.open_consumers[partition] != 0 {
+                return;
             }
-            let all_closed = self
-                .closed_partitions
-                .iter()
-                .all(|closed| closed.load(Ordering::Acquire));
-            (discarded, all_closed)
+            self.closed_partitions[partition].store(true, Ordering::Release);
+            let all_closed = guard.open_consumers.iter().all(|&count| count == 0);
+            if all_closed {
+                // Close demand before releasing retained bytes can reopen intake.
+                self.all_consumers_closed.store(true, Ordering::Release);
+            }
+            (
+                self.drain_partition_locked(&mut guard, partition),
+                all_closed,
+            )
         };
         drop(discarded);
-        if all_closed && !self.all_consumers_closed.swap(true, Ordering::AcqRel) {
+        // Routing changes even when a necessary sibling still holds the queue full.
+        notify_sink.arm();
+        if all_closed {
             debug!(
                 "LocalExchange all consumers closed: exchange_id={} consumers={}",
                 self.exchange_id, self.consumer_count
             );
-            notify_sink.arm();
             notify_closed.arm();
         }
     }
@@ -352,19 +308,15 @@ impl LocalExchange {
         &self,
         guard: &mut LocalExchangeState,
         partition: usize,
-    ) -> VecDeque<Chunk> {
+    ) -> VecDeque<QueuedChunk> {
         let queue = guard
             .partitions
             .get_mut(partition)
             .expect("local exchange partition");
         let drained = std::mem::take(queue);
-        for chunk in &drained {
-            let bytes = i64::try_from(chunk.estimated_bytes()).unwrap_or(i64::MAX);
-            let rows = i64::try_from(chunk.len()).unwrap_or(i64::MAX);
-            self.memory_manager.update_memory_usage(-bytes, -rows);
+        for entry in &drained {
+            self.memory_manager.release(entry);
         }
-        self.queued_chunks
-            .fetch_sub(drained.len(), Ordering::AcqRel);
         drained
     }
 
@@ -374,61 +326,40 @@ impl LocalExchange {
             .is_some_and(|closed| closed.load(Ordering::Acquire))
     }
 
-    /// Whether the queue has reached its admission bound.
-    fn capacity_full(&self) -> bool {
-        match self.capacity {
-            LocalExchangeCapacity::Buffered => self.memory_manager.is_full(),
-            LocalExchangeCapacity::QueuedChunks { max_chunks } => {
-                self.queued_chunks.load(Ordering::Acquire) >= max_chunks
-            }
-        }
-    }
-
     pub(crate) fn finish_producer(&self) -> bool {
         let notify = self.source_observable.defer_notify();
-        let mut current = self.remaining_producers.load(Ordering::Acquire);
-        loop {
-            if current == 0 {
-                return true;
-            }
-            let next = current - 1;
-            match self.remaining_producers.compare_exchange(
-                current,
-                next,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => {
-                    if next == 0 {
-                        debug!(
-                            "LocalExchange all producers finished: exchange_id={} remaining_before={} remaining_after={}",
-                            self.exchange_id, current, next
-                        );
-                        notify.arm();
-                        return true;
-                    }
-                    return false;
-                }
-                Err(actual) => current = actual,
-            }
+        // Serialize the last close with the last shared dequeue. Whichever
+        // makes EOF observable wakes readers after unlocking.
+        let _guard = self.inner.lock().expect("local exchange lock");
+        let current = self.remaining_producers();
+        if current == 0 {
+            return true;
         }
+        self.remaining_producers
+            .store(current - 1, Ordering::Release);
+        if current == 1 {
+            debug!(
+                "LocalExchange all producers finished: exchange_id={}",
+                self.exchange_id
+            );
+            notify.arm();
+        }
+        current == 1
     }
 
     pub(crate) fn need_input(&self) -> bool {
-        !self.all_consumers_closed() && !self.capacity_full()
+        !self.memory_manager.is_full() && !self.all_consumers_closed()
     }
 
     #[cfg(test)]
     pub(crate) fn accept(
         self: &Arc<Self>,
-
         chunk: Chunk,
     ) -> crate::runtime::task::ExecutionResult<()> {
         self.accept_with(chunk, |chunk| self.partition_chunk(chunk))
     }
     pub(crate) fn accept_created(
         self: &Arc<Self>,
-
         chunk: Chunk,
         factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
         ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
@@ -444,8 +375,6 @@ impl LocalExchange {
                 LocalExchangePartitionSpec::Single | LocalExchangePartitionSpec::InputSlotIds(_)
             )
         {
-            let chunk = chunk;
-
             return self.publish_partition(0, chunk, Some(ctx));
         }
         for (index, part) in self.partition_chunk_created(&chunk, factory, ctx, bypass_cursor)? {
@@ -460,7 +389,6 @@ impl LocalExchange {
     #[cfg(test)]
     fn accept_with(
         self: &Arc<Self>,
-
         chunk: Chunk,
         mut partition: impl FnMut(&Chunk) -> crate::runtime::task::ExecutionResult<Vec<(usize, Chunk)>>,
     ) -> crate::runtime::task::ExecutionResult<()> {
@@ -473,8 +401,6 @@ impl LocalExchange {
                 LocalExchangePartitionSpec::Single | LocalExchangePartitionSpec::InputSlotIds(_)
             )
         {
-            let chunk = chunk;
-
             self.push_chunk_to_partition(0, chunk);
             return Ok(());
         }
@@ -500,12 +426,15 @@ impl LocalExchange {
         let observable = self.source_observable();
         let observed_generation = observable.generation();
         let guard = self.inner.lock().expect("local exchange lock");
-        if !guard.partitions[partition].is_empty() {
+        if guard.partitions[partition].is_empty() {
+            if self.remaining_producers() == 0 {
+                return SourceDrain::Finished;
+            }
+        } else if self.consumer_count == self.partition_count {
             return SourceDrain::Intake;
         }
-        if self.remaining_producers.load(Ordering::Acquire) == 0 {
-            return SourceDrain::Finished;
-        }
+        // Another Handoff reader can consume the tail while this driver
+        // cannot pull. Keep the sampled generation even with data queued.
         SourceDrain::Wait {
             fact: WaitFact {
                 reason: WaitReason::Input,
@@ -902,51 +831,29 @@ impl LocalExchange {
     ) -> crate::exec::pipeline::shape::SourceRead {
         use crate::exec::pipeline::shape::SourceRead;
         let notify = self.sink_observable.defer_notify();
-        let mut popped_rows = 0u64;
-        let mut popped_chunks = 0u64;
-        let mut has_chunk = false;
-        let mut notify_sink = false;
-        let chunk = {
-            let mut guard = self.inner.lock().expect("local exchange lock");
-            let was_full = self.capacity_full();
-            let queue = guard
-                .partitions
-                .get_mut(partition)
-                .expect("local exchange partition");
-            let chunk = queue.pop_front();
-            if let Some(ref c) = chunk {
-                let bytes = i64::try_from(c.estimated_bytes()).unwrap_or(i64::MAX);
-                let rows = i64::try_from(c.len()).unwrap_or(i64::MAX);
-                self.memory_manager.update_memory_usage(-bytes, -rows);
-                self.queued_chunks.fetch_sub(1, Ordering::AcqRel);
-                has_chunk = true;
-                popped_rows = c.len() as u64;
-                popped_chunks = 1;
-            }
-            let is_full = self.capacity_full();
-            if was_full && !is_full {
-                notify_sink = true;
-            }
-            match chunk {
-                Some(chunk) => SourceRead::Chunk(chunk),
-                None if self.remaining_producers.load(Ordering::Acquire) == 0 => {
-                    SourceRead::Finished
-                }
-                None => SourceRead::Pending,
-            }
+        let finished = self.source_observable.defer_notify();
+        let mut guard = self.inner.lock().expect("local exchange lock");
+        let queue = &mut guard.partitions[partition];
+        let Some(entry) = queue.pop_front() else {
+            return if self.remaining_producers() == 0 {
+                SourceRead::Finished
+            } else {
+                SourceRead::Pending
+            };
         };
-        if notify_sink {
+        if self.memory_manager.release(&entry) {
             notify.arm();
         }
-        if has_chunk {
-            if let Some(counter) = self.popped_rows.get(partition) {
-                counter.fetch_add(popped_rows, Ordering::Relaxed);
-            }
-            if let Some(counter) = self.popped_chunks.get(partition) {
-                counter.fetch_add(popped_chunks, Ordering::Relaxed);
-            }
+        if self.consumer_count > self.partition_count
+            && queue.is_empty()
+            && self.remaining_producers() == 0
+        {
+            finished.arm();
         }
-        chunk
+        drop(guard);
+        self.popped_rows[partition].fetch_add(entry.chunk.len() as u64, Ordering::Relaxed);
+        self.popped_chunks[partition].fetch_add(1, Ordering::Relaxed);
+        SourceRead::Chunk(entry.chunk)
     }
 
     #[cfg(test)]
@@ -962,8 +869,6 @@ impl LocalExchange {
     ) -> ExecutionResult<()> {
         let notify = self.source_observable.defer_notify();
         let row_count = chunk.len();
-        let bytes = i64::try_from(chunk.estimated_bytes()).unwrap_or(i64::MAX);
-        let rows = i64::try_from(row_count).unwrap_or(i64::MAX);
         let (notify_source, buffered_after) = {
             let mut guard = self.inner.lock().expect("local exchange lock");
             if self.partition_closed(partition) {
@@ -977,9 +882,7 @@ impl LocalExchange {
                 .get_mut(partition)
                 .expect("local exchange partition");
             let was_empty = queue.is_empty();
-            publish_to_queue(step, queue, chunk)?;
-            self.queued_chunks.fetch_add(1, Ordering::AcqRel);
-            self.memory_manager.update_memory_usage(bytes, rows);
+            self.memory_manager.publish(step, queue, chunk)?;
             (was_empty, queue.len())
         };
         if let Some(counter) = self.pushed_rows.get(partition) {
@@ -1022,187 +925,7 @@ pub(crate) struct LocalExchangeStats {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use arrow::datatypes::Schema;
-
-    use crate::exec::chunk::ChunkSchema;
-
-    fn local_exchange() -> Arc<LocalExchange> {
-        LocalExchange::new(1, 1, LocalExchangePartitionSpec::Single)
-    }
-
-    fn int_chunk(value: i32) -> Chunk {
-        use arrow::array::{ArrayRef, Int32Array};
-        use arrow::datatypes::{DataType, Field};
-        use arrow::record_batch::RecordBatch;
-        let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
-        let array = Arc::new(Int32Array::from(vec![value])) as ArrayRef;
-        let batch = RecordBatch::try_new(schema, vec![array]).expect("record batch");
-        let chunk_schema = ChunkSchema::try_ref_from_schema_and_slot_ids(
-            batch.schema().as_ref(),
-            &[SlotId::new(1)],
-        )
-        .expect("chunk schema");
-        Chunk::new_with_chunk_schema(batch, chunk_schema)
-    }
-
-    #[test]
-    fn closed_hash_partition_drops_late_chunks_without_rerouting() {
-        let local_exchange = LocalExchange::new_with_limits(
-            2,
-            1,
-            LocalExchangePartitionSpec::InputSlotIds(vec![SlotId::new(1)]),
-            1 << 30,
-            -1,
-        );
-        let queued = int_chunk(1);
-        let queued_array = Arc::downgrade(&queued.columns()[0]);
-        local_exchange.push_chunk_to_partition(1, queued);
-        assert!(queued_array.upgrade().is_some());
-        local_exchange.close_consumer(1);
-        assert!(
-            queued_array.upgrade().is_none(),
-            "closing releases the queued Arrow owner"
-        );
-        assert_eq!(
-            local_exchange
-                .partition_buffered_chunks(1)
-                .map(|(chunks, _)| chunks),
-            Some(0)
-        );
-
-        // Late pushes for the closed partition are dropped; the
-        // partition's keys are not handed to the other consumer.
-        let late = int_chunk(2);
-        let late_array = Arc::downgrade(&late.columns()[0]);
-        local_exchange.push_chunk_to_partition(1, late);
-        assert!(
-            late_array.upgrade().is_none(),
-            "late pushes release their Arrow owner"
-        );
-        assert_eq!(
-            local_exchange
-                .partition_buffered_chunks(1)
-                .map(|(chunks, _)| chunks),
-            Some(0)
-        );
-        local_exchange.push_chunk_to_partition(0, int_chunk(3));
-        assert_eq!(
-            local_exchange
-                .partition_buffered_chunks(0)
-                .map(|(chunks, _)| chunks),
-            Some(1)
-        );
-        assert!(!local_exchange.all_consumers_closed());
-        assert!(local_exchange.need_input());
-
-        local_exchange.close_consumer(0);
-        assert!(local_exchange.all_consumers_closed());
-        assert!(!local_exchange.need_input());
-        assert_eq!(
-            local_exchange
-                .partition_buffered_chunks(0)
-                .map(|(chunks, _)| chunks),
-            Some(0)
-        );
-    }
-
-    #[test]
-    fn closed_partition_leaves_the_existing_delta_for_the_open_partition_to_check() {
-        use crate::exec::pipeline::driver_step::DriverTurn;
-        use novarocks_memory::attribution::AttributingAllocator;
-        use novarocks_memory::{
-            AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryLimitStatus,
-        };
-        use novarocks_value_arrays::decode::ValueConversionContext;
-        use std::alloc::{GlobalAlloc, Layout, System};
-        use std::num::NonZeroU64;
-
-        let manager = LocalMemoryManager::for_worker(4096, 0, 1024).unwrap();
-        let query = manager.open_query(ExternalRef::new(4, 3), None).unwrap();
-        let attempt = Arc::new(AttemptMemoryLimit::new());
-        let scope = query
-            .open_memory_context(&attempt, MemoryConsumer::Stage(1))
-            .unwrap();
-        let control = crate::runtime::runtime_state::RuntimeErrorState::default();
-        let mut turn = DriverTurn::new(NonZeroU64::MIN);
-        let mut conversions = ValueConversionContext::default();
-        let step = DriverStep::new(&control, &mut turn, &mut conversions)
-            .with_memory_context(Some(&scope));
-        let local_exchange = LocalExchange::new_with_limits(
-            2,
-            1,
-            LocalExchangePartitionSpec::InputSlotIds(vec![SlotId::new(1)]),
-            1 << 30,
-            -1,
-        );
-        local_exchange
-            .publish_partition(0, int_chunk(17), Some(&step))
-            .unwrap();
-        local_exchange.close_consumer(1);
-        let allocator = AttributingAllocator::new(System);
-        let layout = Layout::from_size_align(1024, 8).unwrap();
-        scope
-            .run(|| {
-                let backing = unsafe { allocator.alloc(layout) };
-                assert!(!backing.is_null());
-                local_exchange
-                    .publish_partition(1, int_chunk(19), Some(&step))
-                    .unwrap();
-                assert_eq!(attempt.status(), MemoryLimitStatus::Open);
-                assert_eq!(query.accounted_bytes(), 0);
-                let failure = local_exchange
-                    .publish_partition(0, int_chunk(23), Some(&step))
-                    .unwrap_err();
-                use novarocks_execution_types::failure::{FailureProjection, memory_reason};
-                assert_eq!(
-                    failure.failure_fact().reason(),
-                    memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
-                );
-                unsafe { allocator.dealloc(backing, layout) };
-            })
-            .unwrap();
-        let first = local_exchange.pop_chunk(0).unwrap();
-        assert_eq!(
-            first.columns()[0]
-                .as_any()
-                .downcast_ref::<arrow::array::Int32Array>()
-                .unwrap()
-                .value(0),
-            17
-        );
-        assert!(local_exchange.pop_chunk(0).is_none());
-        assert!(local_exchange.pop_chunk(1).is_none());
-        assert_eq!(query.accounted_bytes(), 0);
-    }
-
-    #[test]
-    fn natural_end_of_one_consumer_does_not_close_a_shared_handoff_queue() {
-        let local_exchange = LocalExchange::new_handoff(1, 3, 4);
-        local_exchange.close_consumer(0);
-        local_exchange.close_consumer(0);
-        local_exchange.close_consumer(1);
-        assert!(
-            !local_exchange.all_consumers_closed(),
-            "two of three consumers left, and a repeated close counts once"
-        );
-        local_exchange.close_consumer(2);
-        assert!(local_exchange.all_consumers_closed());
-    }
-
-    #[test]
-    fn observable_identity_is_stable_for_the_local_exchange_lifetime() {
-        let local_exchange = local_exchange();
-        let source = local_exchange.source_observable();
-        let sink = local_exchange.sink_observable();
-
-        assert!(Arc::ptr_eq(&source, &local_exchange.source_observable()));
-        assert!(Arc::ptr_eq(&sink, &local_exchange.sink_observable()));
-        assert!(!Arc::ptr_eq(&source, &sink));
-    }
-}
+mod tests;
 
 #[derive(Debug)]
 struct LocalPartitionContract;
@@ -1219,247 +942,5 @@ impl novarocks_failure_types::FailureProjection for LocalPartitionContract {
             FailureClass::Invariant,
             crate::runtime::task::ExecutionReason::LocalPartitionContract.reason(),
         )
-    }
-}
-
-#[cfg(test)]
-mod hierarchical_tests {
-    use super::*;
-    use crate::exec::{
-        hash_table::partition_keys::exchange_v1_hashes_observed,
-        pipeline::driver_step::{DriverStep, DriverTurn},
-    };
-    use arrow::{
-        array::{ArrayRef, Int32Array},
-        datatypes::DataType,
-    };
-    use novarocks_scalar_types::{FunctionValueType, PartitionHashDomain};
-    use novarocks_value_arrays::{decode::ValueConversionContext, reachability::ReachableRows};
-    use std::collections::{HashMap, HashSet};
-
-    fn with_test_step<T>(rt: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
-        let control = rt.error_state();
-        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
-        action(&mut DriverStep::new(
-            &control,
-            &mut work,
-            &mut ValueConversionContext::default(),
-        ))
-    }
-    fn input(keys: Vec<i32>) -> Chunk {
-        let rows = keys.len();
-        crate::exec::chunk::typed_fixture::columns(
-            &["key"],
-            &[SlotId::new(1)],
-            &[FunctionValueType::new(DataType::Int32, false)],
-            vec![Arc::new(Int32Array::from(keys)) as ArrayRef],
-            rows,
-        )
-    }
-    #[test]
-    fn ordinary_v2_driver_shuffle_keeps_reordered_map_rows_together() {
-        use arrow::array::Int64Array;
-
-        let (source, ty) = crate::exec::chunk::typed_fixture::reordered_map_keys();
-        let rt = RuntimeState::default();
-        let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            LayoutProbe::new("MAP driver partition fixture"),
-            rt.error_state(),
-        ).unwrap();
-        let local_exchange = LocalExchange::new_with_limits(
-            127,
-            3,
-            LocalExchangePartitionSpec::CanonicalMapInputSlots(vec![(SlotId::new(1), ty)]),
-            1 << 30,
-            -1,
-        );
-        let mut bypass = 0;
-        let rows = with_test_step(&rt, |ctx| {
-            local_exchange.partition_chunk_created(&source, factory.as_ref(), ctx, &mut bypass)
-        })
-        .unwrap();
-        assert_eq!(bypass, 0);
-        let groups = rows
-            .iter()
-            .filter(|(_, chunk)| !chunk.is_empty())
-            .map(|(_, chunk)| {
-                chunk.columns()[1]
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .unwrap()
-                    .values()
-            })
-            .collect::<Vec<_>>();
-        assert!(groups.iter().any(|group| group.starts_with(&[0, 1])));
-        assert_eq!(
-            groups.iter().map(|group| group.len()).sum::<usize>(),
-            source.len()
-        );
-    }
-
-    #[test]
-    fn variant_driver_shuffle_spreads_independent_occurrences_and_keeps_each_row_intact() {
-        let (keys, ty) = crate::exec::hash_table::partition_keys::variant_partition_fixture();
-        let source = crate::exec::chunk::typed_fixture::columns(
-            &["key", "payload"],
-            &[SlotId::new(1), SlotId::new(2)],
-            &[ty.clone(), FunctionValueType::new(DataType::Int32, false)],
-            vec![keys, Arc::new(Int32Array::from(vec![0, 1, 2, 3, 4, 5]))],
-            6,
-        );
-        let runtime = RuntimeState::default();
-        let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            LayoutProbe::new("Variant driver partition fixture"),
-            runtime.error_state(),
-        ).unwrap();
-        let local_exchange = LocalExchange::new_with_limits(
-            3,
-            1,
-            LocalExchangePartitionSpec::VariantGroupingInputSlots(vec![(SlotId::new(1), ty)]),
-            1 << 30,
-            -1,
-        );
-        let mut cursor = 0;
-        for expected_nans in [(0, 1), (2, 0)] {
-            // Reuse the identical Arrow input and logical row coordinates.
-            let parts = with_test_step(&runtime, |step| {
-                local_exchange.partition_chunk_created(&source, factory.as_ref(), step, &mut cursor)
-            })
-            .unwrap();
-            let mut routes = [None; 6];
-            for (partition, chunk) in parts {
-                let payload = chunk.columns()[1]
-                    .as_any()
-                    .downcast_ref::<Int32Array>()
-                    .unwrap();
-                for &row in payload.values() {
-                    assert!(routes[row as usize].replace(partition).is_none());
-                }
-            }
-            assert!(routes.iter().all(Option::is_some));
-            assert_eq!(routes[0], routes[1]);
-            assert_eq!((routes[2].unwrap(), routes[3].unwrap()), expected_nans);
-        }
-    }
-
-    #[test]
-    fn instance_and_driver_levels_keep_one_author_and_use_multiple_drivers() {
-        let rt = RuntimeState::default();
-        let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), LayoutProbe::new("two-level partition fixture"),rt.error_state()).unwrap();
-        let source = input((0..1024).collect());
-        let owner = factory.begin_input_construction(&source).unwrap();
-        let hashes = exchange_v1_hashes_observed(
-            source.columns(),
-            &[FunctionValueType::new(DataType::Int32, false)],
-            &ReachableRows::all(source.len()),
-            &mut ValueConversionContext::default(),
-            owner.as_ref(),
-            &|| Ok(()),
-        )
-        .unwrap();
-        for (instances, drivers) in [(4, 4), (4, 2), (3, 4)] {
-            let mut authors = HashMap::new();
-            let mut coverage = vec![HashSet::new(); instances];
-            for (instance, instance_coverage) in coverage.iter_mut().enumerate() {
-                let local_exchange = LocalExchange::new_with_limits(
-                    drivers,
-                    4,
-                    LocalExchangePartitionSpec::HierarchicalInputSlotIds(vec![(
-                        SlotId::new(1),
-                        FunctionValueType::new(DataType::Int32, false),
-                    )]),
-                    1 << 30,
-                    -1,
-                );
-                let keys = (0..1024)
-                    .filter(|&key| {
-                        PartitionHashDomain::InstanceV1.mix(hashes.as_slice()[key].unwrap())
-                            % instances as u64
-                            == instance as u64
-                    })
-                    .map(|key| key as i32)
-                    .collect::<Vec<_>>();
-                for _producer in 0..4 {
-                    let chunk = input(keys.clone());
-                    let mut cursor = 0;
-                    let parts = with_test_step(&rt, |ctx| {
-                        local_exchange.partition_chunk_created(
-                            &chunk,
-                            factory.as_ref(),
-                            ctx,
-                            &mut cursor,
-                        )
-                    })
-                    .unwrap();
-                    for (driver, part) in parts {
-                        instance_coverage.insert(driver);
-                        for &key in part.columns()[0]
-                            .as_any()
-                            .downcast_ref::<Int32Array>()
-                            .unwrap()
-                            .values()
-                        {
-                            if let Some(author) = authors.insert(key, (instance, driver)) {
-                                assert_eq!(author, (instance, driver));
-                            }
-                        }
-                    }
-                }
-            }
-            assert_eq!(authors.len(), 1024);
-            assert!(coverage.iter().all(|drivers| drivers.len() > 1));
-        }
-    }
-    #[test]
-    fn conditional_local_uses_explicit_l_when_actual_string_is_dictionary() {
-        use arrow::array::{BooleanArray, DictionaryArray, StringArray};
-        use arrow::datatypes::Int32Type;
-        let rt = RuntimeState::default();
-        let frozen = FunctionValueType::new(DataType::Utf8View, true);
-        let dictionary = Arc::new(
-            DictionaryArray::<Int32Type>::try_new(
-                Int32Array::from(vec![0, 1]),
-                Arc::new(StringArray::from(vec![Some("matched"), None])) as ArrayRef,
-            )
-            .unwrap(),
-        ) as ArrayRef;
-        let source = crate::exec::hash_table::partition_keys::typed_encoded_tuple_fixture(
-            &["key", "applies"],
-            &[SlotId::new(1), SlotId::new(2)],
-            &[
-                frozen.clone(),
-                FunctionValueType::new(DataType::Boolean, false),
-            ],
-            vec![dictionary, Arc::new(BooleanArray::from(vec![true, false]))],
-            2,
-        );
-        let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),LayoutProbe::new("local frozen L fixture"),rt.error_state()).unwrap();
-        let local_exchange = LocalExchange::new_with_limits(
-            4,
-            1,
-            LocalExchangePartitionSpec::ConditionalKey {
-                applies: SlotId::new(2),
-                keys: vec![(SlotId::new(1), frozen)],
-            },
-            1 << 30,
-            -1,
-        );
-        let mut cursor = 0;
-        let output = with_test_step(&rt, |ctx| {
-            local_exchange.partition_chunk_created(&source, factory.as_ref(), ctx, &mut cursor)
-        })
-        .unwrap();
-        assert_eq!(
-            output.iter().map(|(_, chunk)| chunk.len()).sum::<usize>(),
-            2
-        );
-        assert_eq!(
-            cursor, 1,
-            "excluded dictionary NULL follows the explicit bypass stream"
-        );
     }
 }

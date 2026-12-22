@@ -331,12 +331,11 @@ fn shared_exchange_keeps_one_file_author_across_routes_and_waits_for_every_produ
     for dop in [1, 4] {
         let mut authors = BTreeMap::new();
         for instance in 0..2 {
-            let routes = LocalExchange::new_with_limits(
+            let routes = LocalExchange::with_watermark(
                 dop,
                 3,
                 LocalExchangePartitionSpec::HierarchicalFileInput(file_type.clone()),
                 64,
-                i64::MAX,
             );
             let own_rows = rows
                 .iter()

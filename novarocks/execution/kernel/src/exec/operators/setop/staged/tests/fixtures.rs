@@ -99,7 +99,7 @@ impl Fixture {
         );
         let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
         let owner = factory.begin_typed_construction(&schema).unwrap();
-        let handoff = LocalExchange::new_handoff(3, 2, 4);
+        let handoff = LocalExchange::new_handoff(3, 2, 1 << 20);
         let declaration = Arc::new(SetOpDeclaration::new(
             ProgramNodeId::new(0),
             layout,

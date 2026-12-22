@@ -26,7 +26,6 @@
 use std::sync::Arc;
 
 use novarocks_execution::runtime::execution_health::ExecutionHealth;
-use novarocks_execution_types::task_execution::identity::TaskIdentity;
 
 use crate::{NodeExecutionLifecycleEvent, TaskProtocolEvent};
 
@@ -38,18 +37,6 @@ pub trait TaskProtocolObserver: Send + Sync {
 /// Submits an accepted fact without waiting for diagnostics or external I/O.
 pub trait NodeExecutionLifecycleObserver: Send + Sync {
     fn try_observe(&self, event: NodeExecutionLifecycleEvent);
-}
-
-/// Reclaims role-local result material for an exact Worker task identity.
-///
-/// `discard_task` is idempotent and may be called before a task owns a root
-/// result. `retire_task_result` preserves the distinction between a terminal
-/// task record and its result material: the role decides what to retain, while
-/// the Worker decides when retirement is legal.
-pub trait TaskResultLifecycle: Send + Sync {
-    fn discard_task(&self, identity: TaskIdentity);
-
-    fn retire_task_result(&self, identity: TaskIdentity);
 }
 
 /// Records a role-local observation that one task passed the Worker creation
@@ -68,7 +55,6 @@ pub struct TaskExecutionPorts {
     activity: crate::WorkerLocalActivity,
     observer: Arc<dyn TaskProtocolObserver>,
     node_execution_observer: Option<Arc<dyn NodeExecutionLifecycleObserver>>,
-    result_lifecycle: Arc<dyn TaskResultLifecycle>,
     metrics: Arc<dyn TaskExecutionMetrics>,
     execution_health: Arc<ExecutionHealth>,
 }
@@ -77,7 +63,6 @@ impl TaskExecutionPorts {
     pub fn new(
         termination: novarocks_execution::runtime::termination::Termination,
         observer: Arc<dyn TaskProtocolObserver>,
-        result_lifecycle: Arc<dyn TaskResultLifecycle>,
         metrics: Arc<dyn TaskExecutionMetrics>,
         execution_health: Arc<ExecutionHealth>,
     ) -> Self {
@@ -85,7 +70,6 @@ impl TaskExecutionPorts {
             observer,
             activity: crate::WorkerLocalActivity::new(termination),
             node_execution_observer: None,
-            result_lifecycle,
             metrics,
             execution_health,
         }
@@ -119,14 +103,6 @@ impl TaskExecutionPorts {
 
     pub fn observe(&self, event: TaskProtocolEvent) {
         self.observer.observe(event);
-    }
-
-    pub fn discard_task(&self, identity: TaskIdentity) {
-        self.result_lifecycle.discard_task(identity);
-    }
-
-    pub fn retire_task_result(&self, identity: TaskIdentity) {
-        self.result_lifecycle.retire_task_result(identity);
     }
 
     pub fn record_task_created(&self) {

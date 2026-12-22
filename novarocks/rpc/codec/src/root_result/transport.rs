@@ -374,7 +374,9 @@ mod tests {
         wire.max_wait_millis = 1001;
         assert!(decode_read(&wire, FieldPath::root("read")).is_err());
         wire = encode_read(&request);
-        wire.profile_id = 2;
+        wire.profile_id = (1..=u32::MAX)
+            .find(|id| RootProfileId::try_from_wire(*id).is_err())
+            .unwrap();
         assert!(decode_read(&wire, FieldPath::root("read")).is_err());
     }
     #[test]
@@ -412,7 +414,9 @@ mod tests {
         wire.root_task = Some(encode_task_identity(read(Some(1), 0).root_task()));
         assert!(decode_reply(wire, &request, 0, FieldPath::root("reply")).is_err());
         let mut wire = encode_reply(&reply).unwrap();
-        wire.profile_id = 2;
+        wire.profile_id = (1..=u32::MAX)
+            .find(|id| RootProfileId::try_from_wire(*id).is_err())
+            .unwrap();
         assert!(decode_reply(wire, &request, 0, FieldPath::root("reply")).is_err());
         let mut wire = encode_reply(&reply).unwrap();
         wire.output_kind = Some(encode_kind(RootOutputKind::CountOnly));

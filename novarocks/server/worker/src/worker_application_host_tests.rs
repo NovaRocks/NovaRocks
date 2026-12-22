@@ -8,7 +8,6 @@ use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
-use novarocks_worker::WorkerResultRetainedLimits;
 use novarocks_worker_rpc::{WorkerDataRuntime, WorkerRpcTransport};
 
 fn test_rpc_trust() -> Arc<RpcTrust> {
@@ -77,11 +76,6 @@ fn worker_config(
         rpc_transport: WorkerRpcTransport::Plaintext,
         announce: crate::worker_announce::WorkerAnnounceConfig::prepare(&[])
             .expect("no announcement destinations"),
-        result_retained_limits: WorkerResultRetainedLimits::try_new(
-            16 * 1024 * 1024,
-            novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize,
-        )
-        .expect("valid test result retained-byte limits"),
         termination_timeout:
             novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         root_producer_limits:
@@ -100,9 +94,7 @@ fn worker_config(
             exchange_send_buffer_bytes: 1,
             partitioning_buffer_bytes:
                 novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-            operator_buffer_chunks: 1,
-            local_exchange_buffer_mem_limit_per_driver: 1,
-            local_exchange_max_buffered_rows: -1,
+            local_exchange_buffer_bytes: 1,
             runtime_filter_scan_wait_time_ms_override: None,
             runtime_filter_wait_timeout_ms_override: None,
             sink_io_worker_threads: 1,

@@ -17,20 +17,17 @@
 
 //! Owned, transport-independent RPC root reads. No RPC is installed here.
 //!
-//! The consumer retains the returned delivery and metadata owner through
+//! The consumer retains the returned delivery owner through
 //! the response body and the last physical DATA alias.
 //! Pure protobuf projection or handler return is not a send-exit receipt.
 
-use std::alloc::Layout;
 use std::sync::Arc;
 
 use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadDeferred, RootReadRefusal, RootResultRead, RootResultReply,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_worker::root_result_channel::{
-    RootChannelError, RootDeliveryOwner, RootMetadataReservation,
-};
+use novarocks_worker::root_result_channel::{RootChannelError, RootDeliveryOwner};
 use novarocks_worker::{
     TaskRootDrainOutcome, WorkerRootRead, WorkerRootReadError, WorkerTaskControl,
 };
@@ -43,16 +40,14 @@ pub enum RpcRootReadResponse {
     Refused(Box<RootReadRefusal>),
 }
 
-/// The original delivery position and fixed metadata follow the send owner.
+/// The original delivery position follows the last send alias.
 pub struct RpcRootSendOwnership {
     resources: Option<Arc<RpcRootSendResources>>,
 }
 
 struct RpcRootSendResources {
     // Physical wire backings live in the caller's wrapper, before this owner.
-    // Delivery exits before the fixed wrapper metadata reservation.
-    _delivery: RootDeliveryOwner,
-    metadata: RootMetadataReservation,
+    delivery: RootDeliveryOwner,
 }
 
 impl RpcRootSendOwnership {
@@ -61,7 +56,7 @@ impl RpcRootSendOwnership {
         create: impl FnOnce() -> T,
     ) -> Result<T, novarocks_memory::lane::CoverageError> {
         let resources = self.resources.as_ref().expect("live root send owner");
-        match resources.metadata.memory_context() {
+        match resources.delivery.memory_context() {
             Some(scope) => scope.run(create),
             None => Ok(create()),
         }
@@ -83,7 +78,7 @@ impl Drop for RpcRootSendOwnership {
         // No Weak, raw Arc, or Deref escapes this strong-only handle. Pinned
         // std Arc::into_inner drops its implicit Weak (freeing the allocation)
         // before returning the last Resources value. Only then can its
-        // delivery position and metadata reservation physically exit.
+        // delivery position physically exit.
         let resources = Arc::into_inner(self.resources.take().expect("live root send owner"));
         drop(resources);
     }
@@ -107,15 +102,6 @@ impl RpcRootResultReply {
     pub fn ownership(&self) -> RpcRootSendOwnership {
         self.ownership.clone()
     }
-}
-
-/// One shared ownership record and one response per sending position.
-/// Worker separately covers the delivery position.
-pub fn rpc_root_send_metadata_bytes() -> usize {
-    Layout::new::<RpcRootSendResources>()
-        .size()
-        .checked_add(Layout::new::<RpcRootReadResponse>().size())
-        .expect("fixed root reply layout fits usize")
 }
 
 /// A composition handle over the same original Worker Node. The Context
@@ -337,30 +323,13 @@ impl RpcRootResultReader {
     }
 
     pub async fn read(&self, request: &RootResultRead) -> RpcRootReadResponse {
-        self.read_with_transport_metadata(request, 0).await
-    }
-
-    /// Pregrant the transport's exact post-admission allocation inventory
-    /// from the same fixed root metadata envelope, before ACK or projection.
-    /// Pre-decode lane/stream allocations remain the caller's responsibility.
-    pub(crate) async fn read_with_transport_metadata(
-        &self,
-        request: &RootResultRead,
-        transport_metadata_bytes: usize,
-    ) -> RpcRootReadResponse {
-        let response = self
-            .read_owned_with_transport_metadata(request, transport_metadata_bytes)
-            .await;
+        let response = self.read_owned(request).await;
         #[cfg(novarocks_dev_controls)]
         self.observe_read(request, &response);
         response
     }
 
-    async fn read_owned_with_transport_metadata(
-        &self,
-        request: &RootResultRead,
-        transport_metadata_bytes: usize,
-    ) -> RpcRootReadResponse {
+    async fn read_owned(&self, request: &RootResultRead) -> RpcRootReadResponse {
         let deadline = self.control.now().saturating_add(request.max_wait());
         let admitted = match self.control.begin_task_root_read(
             novarocks_execution_types::TaskOperationId::try_from_uuid(uuid::Uuid::now_v7())
@@ -372,35 +341,7 @@ impl RpcRootResultReader {
             Err(error) => return worker_refusal(request, error, "begin"),
         };
         tracing::debug!(task = ?request.root_task(), wanted = ?request.wanted(), consumed = request.consumed(), data_wait = ?request.max_wait(), deadline = ?deadline, "Root admitted original read");
-        // Reserve the Root-owned metadata before ACK and reply/Arc projection.
-        // Encoding buffers belong to the transport.
-        let metadata_bytes = rpc_root_send_metadata_bytes().checked_add(transport_metadata_bytes);
-        let Some(metadata_bytes) = metadata_bytes else {
-            use novarocks_execution_types::failure::{
-                FailureClass, FailureFact, FailureReason, domain,
-            };
-            let reason = FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9698).unwrap());
-            return RpcRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
-                request,
-                FailureFact::new(FailureClass::Invariant, reason),
-                SafeDetail::truncating("Root read transport metadata size overflow"),
-            )));
-        };
-        let metadata = match admitted.try_reserve_send_metadata(metadata_bytes) {
-            Ok(metadata) => metadata,
-            Err(RootChannelError::Closed) => {
-                return RpcRootReadResponse::AwaitTerminalControl {
-                    accepted_consumed: admitted.accepted_consumed(),
-                };
-            }
-            Err(RootChannelError::Capacity(cause)) => {
-                return deferred(
-                    request,
-                    RootReadDeferral::SendMetadataBusy(cause.resource_facts()),
-                );
-            }
-            Err(error) => return refusal(request, error),
-        };
+
         if let Err(error) = admitted.apply_consumed() {
             tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), error = ?error, "Root cumulative ACK refused");
             return if error == RootChannelError::Closed {
@@ -460,15 +401,12 @@ impl RpcRootResultReader {
         };
         // Construct the Root-owned response under its original scope. The
         // transport's encoding buffers retain their own attribution.
-        let scope = metadata.memory_context().cloned();
+        let scope = guard.memory_context().cloned();
         let create = || {
             RpcRootReadResponse::Owned(RpcRootResultReply {
                 reply,
                 ownership: RpcRootSendOwnership {
-                    resources: Some(Arc::new(RpcRootSendResources {
-                        _delivery: guard,
-                        metadata,
-                    })),
+                    resources: Some(Arc::new(RpcRootSendResources { delivery: guard })),
                 },
             })
         };
@@ -682,21 +620,6 @@ fn write_root_read_fault(
             .failure_fact(),
         SafeDetail::truncating("injected write Root read failure after accepted prefix"),
     )))
-}
-
-/// Supplies the transport footprint without allocating a response body.
-#[cfg(novarocks_dev_controls)]
-#[doc(hidden)]
-pub mod testkit {
-    use super::*;
-
-    pub async fn read_with_transport_metadata(
-        reader: &RpcRootResultReader,
-        request: &RootResultRead,
-        bytes: usize,
-    ) -> RpcRootReadResponse {
-        reader.read_with_transport_metadata(request, bytes).await
-    }
 }
 
 #[cfg(all(test, novarocks_dev_controls))]

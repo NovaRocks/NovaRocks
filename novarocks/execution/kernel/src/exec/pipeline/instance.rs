@@ -115,8 +115,16 @@ impl OperatorInstance {
         }
         match control {
             super::shape::ControlStep::Active | super::shape::ControlStep::PagePending => {}
-            super::shape::ControlStep::Runnable => self.next = NextStep::Runnable,
-            super::shape::ControlStep::Withdrawn => self.next = NextStep::Finished,
+            super::shape::ControlStep::Runnable => {
+                // Control may have withdrawn the destination that supplied
+                // the old wait. Recheck after advancing the receiver.
+                self.admission_next = None;
+                self.next = NextStep::Runnable;
+            }
+            super::shape::ControlStep::Withdrawn => {
+                self.admission_next = None;
+                self.next = NextStep::Finished;
+            }
         }
         Ok(control)
     }
@@ -298,6 +306,11 @@ impl OperatorInstance {
         )
     }
 
+    pub(super) fn blocks_intake(&self) -> bool {
+        self.waiting_admission().is_some()
+            || matches!(&self.next, NextStep::Wait(wait) if !wait.is_ready())
+    }
+
     pub(crate) fn waiting_admission(&self) -> Option<&WaitFact> {
         match self.admission_next.as_ref() {
             Some(AdmissionNext::Wait(wait)) if !wait.is_ready() => Some(wait),
@@ -468,6 +481,7 @@ impl StepOperator for OperatorInstance {
         self.inner.finish(&mut ctx)?;
         ctx.check_publication()?;
         self.finishing = true;
+        self.admission_next = None;
         if matches!(self.next, NextStep::NeedInput) {
             self.next = NextStep::Runnable;
         }

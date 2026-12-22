@@ -677,31 +677,6 @@ impl Chunk {
         self.chunk_schema.as_ref()
     }
 
-    /// Fixed input holder scaffolds are part of the result input allowance.
-    /// Shared MEM tracker/connector governance authorities retain their existing
-    /// accounting owner and are not traversed as if they were Arrow payload.
-    pub(super) fn inspect_root_holder_scaffolds(
-        &self,
-        inspection: &mut super::root_schema_backing::RootSchemaInspection,
-    ) -> Result<(), super::root_schema_backing::RootSchemaBackingError> {
-        inspection.charge(std::mem::size_of::<Self>())?;
-        inspection.charge_arc(self.batch.as_ref())?;
-        if let Some(BufferSource::Filtered(ledger)) = &self.accounting {
-            inspection.charge(ledger.holder_bytes().map_err(|_| {
-                super::root_schema_backing::RootSchemaBackingError::UnsupportedType
-            })?)?;
-        }
-        if let Some(output_memory) = &self.connector_output_memory {
-            inspection.charge_arc(output_memory.as_ref())?;
-        }
-        if let Some(metadata) = &self.output_column_metadata {
-            inspection.charge(metadata.holder_bytes().map_err(|_| {
-                super::root_schema_backing::RootSchemaBackingError::UnsupportedType
-            })?)?;
-        }
-        Ok(())
-    }
-
     pub fn chunk_schema_ref(&self) -> ChunkSchemaRef {
         Arc::clone(&self.chunk_schema)
     }

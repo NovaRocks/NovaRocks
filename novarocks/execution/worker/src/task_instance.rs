@@ -39,7 +39,6 @@ pub struct RpcTaskInstanceInput {
     pub query_options: QueryOptions,
     pub pipeline_dop: NonZeroUsize,
     pub exchange_inputs: ExchangeInputAssignments,
-    pub typed_result_sink: bool,
 }
 
 /// The descriptor freezes the complete source set at every receiver.
@@ -78,6 +77,5 @@ pub fn project_task_instance(
         query_options,
         pipeline_dop: descriptor.pipeline_dop(),
         exchange_inputs: ExchangeInputAssignments::new(exchange_inputs),
-        typed_result_sink: sink_kind == FragmentSinkKind::Result,
     }
 }

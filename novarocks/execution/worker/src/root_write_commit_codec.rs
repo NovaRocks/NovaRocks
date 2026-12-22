@@ -107,11 +107,6 @@ pub struct WriteCommitEncoder {
     state: CursorState,
 }
 impl WriteCommitEncoder {
-    /// No extra heap backing. A boxed cursor requires this inline layout
-    /// prepaid before allocating that box.
-    pub const fn inline_capacity_bytes() -> usize {
-        std::mem::size_of::<Self>()
-    }
     pub fn try_new(
         batch: RecordBatch,
         totals: WriteCommitTotals,

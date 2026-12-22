@@ -169,14 +169,6 @@ impl crate::TaskProtocolObserver for ConflictObservation {
         assert_eq!(self.calls.fetch_add(1, Ordering::SeqCst), 0);
     }
 }
-impl crate::TaskResultLifecycle for ConflictObservation {
-    fn discard_task(&self, _: novarocks_execution_types::TaskIdentity) {
-        panic!("this NodeExecution-only replay admitted no Task result");
-    }
-    fn retire_task_result(&self, _: novarocks_execution_types::TaskIdentity) {
-        panic!("this NodeExecution-only replay admitted no Task result");
-    }
-}
 impl crate::TaskExecutionMetrics for ConflictObservation {
     fn record_task_created(&self) {
         panic!("this NodeExecution-only replay admitted no Task");
@@ -619,7 +611,6 @@ impl RouteFixture {
             novarocks_execution::runtime::termination::Termination::worker(
                 novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
             ),
-            observed.clone(),
             observed.clone(),
             observed.clone(),
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new()),

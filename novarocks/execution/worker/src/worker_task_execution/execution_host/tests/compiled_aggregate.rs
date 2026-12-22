@@ -29,7 +29,7 @@ fn aggregate_fixture(
 ) {
     let mut pump = None;
     let mut port = None;
-    let fixture = OwnerFixture::with_host(query, dop, 256 * 1024 * 1024, profile, None, |host| {
+    let fixture = OwnerFixture::with_host(query, dop, profile, None, |host| {
         pump = host.test_pool_pump.take();
         host.compiler = Arc::new(crate::execution_fixture::interpreter_with_functions(
             count_catalog(),

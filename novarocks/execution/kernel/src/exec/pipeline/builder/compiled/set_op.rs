@@ -70,8 +70,11 @@ pub(super) fn build_set_op(
     })?;
     let dop = ctx.pipeline_dop;
     let workers = installed_positions(dop)?;
-    let handoff =
-        LocalExchange::new_handoff(workers.get(), workers.get(), ctx.operator_buffer_chunks);
+    let handoff = LocalExchange::new_handoff(
+        workers.get(),
+        workers.get(),
+        ctx.local_exchange_buffer_bytes,
+    );
     let declaration = Arc::new(SetOpDeclaration::new(
         id,
         output.clone(),
