@@ -10817,7 +10817,6 @@ enum NullableEmission {
 }
 #[derive(Default)]
 struct NullableConstructionOrder {
-    definitions: usize,
     events: Vec<NullableEmission>,
 }
 

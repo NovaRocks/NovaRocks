@@ -345,28 +345,6 @@ fn structure_stage_original_controls_cover_success_ordinary_tail_and_runtime_fil
     let good = Control::default();
     let fragment = wide(&good).unwrap();
     assert_eq!(fragment.runtime_filters().len(), 320);
-    let with_filter_limit = |limit| {
-        let mut builder = empty_builder(u32::MAX);
-        for id in 0..320 {
-            builder
-                .attach_runtime_filter(RuntimeFilterId::new(id))
-                .unwrap();
-        }
-        finish(
-            builder,
-            u32::MAX,
-            PlanLimits {
-                plan_runtime_filters: limit,
-                ..PlanLimits::FROZEN
-            },
-            &Control::default(),
-        )
-    };
-    with_filter_limit(320).unwrap();
-    assert!(matches!(
-        with_filter_limit(319),
-        Err(FragmentStructureError::Structure(_))
-    ));
     assert!(
         good.trace
             .lock()
@@ -375,4 +353,50 @@ fn structure_stage_original_controls_cover_success_ordinary_tail_and_runtime_fil
             .any(|(_, units)| *units == 256)
     );
     compare_prefixes(wide, true, false);
+}
+
+#[test]
+fn publication_and_plain_validators_reject_missing_relational_calls() {
+    let fixture = crate::testkit::frozen_calls::wide_relation_fixture(3);
+    let mut parts = fixture.fragment.into_parts();
+    parts.calls = FrozenFragmentCalls::unpublished_empty(parts.id);
+    let fragment = Fragment::from(parts);
+    let seed = PlanBuilder::new(PlanVersionId::try_new([4; 16]).unwrap());
+    let plan = PhysicalPlan::from(PhysicalPlanParts {
+        constants: seed.constants,
+        parameters: seed.parameters,
+        version: seed.version,
+        fragments: BTreeMap::from([(fragment.id(), fragment.clone())]),
+        edges: BTreeMap::new(),
+        write_layouts: BTreeMap::new(),
+        runtime_filters: BTreeMap::new(),
+        result_port: None,
+        annotations: Box::default(),
+    });
+    for errors in [
+        validate_plan(&plan).unwrap_err(),
+        validate_fragment(&fragment, &FragmentCuts::default()).unwrap_err(),
+    ] {
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|error| error.path() == "fragment.calls"),
+            "{errors:?}"
+        );
+    }
+    assert!(matches!(
+        validate_plan_observed(&plan, &Control::default()),
+        Err(PlanConstructionError::Calls(FrozenCallError::MissingSite(
+            _
+        )))
+    ));
+    for cause in CAUSES {
+        let control = Control {
+            refusal: Some((0, cause.clone())),
+            ..Default::default()
+        };
+        assert!(matches!(validate_plan_observed(&plan, &control),
+            Err(PlanConstructionError::Constants(crate::ConstantReferenceError::Control(error))) if error == cause));
+    }
 }

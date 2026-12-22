@@ -193,30 +193,33 @@ pub(crate) fn validate_plan_with_limits_in(
     limits: PlanLimits,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::PlanConstructionError> {
+    validate_plan_structure_in(plan, limits, CallValidation::Plain, work)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CallValidation {
+    Plain,
+    /// Publication has already checked calls with the caller's control.
+    AlreadyObserved,
+}
+
+pub(crate) fn validate_plan_structure_in(
+    plan: &PhysicalPlan,
+    limits: PlanLimits,
+    calls: CallValidation,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<(), crate::PlanConstructionError> {
     let mut errors = ValidationContext::with_limits(limits);
     validate_plan_resources(plan, &mut errors);
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors).into());
     }
-    bounded_count(
-        &mut errors,
-        "fragments",
-        plan.fragments().len(),
-        limits.plan_fragments,
-    );
-    bounded_count(&mut errors, "edges", plan.edges().len(), limits.plan_edges);
-    bounded_count(
-        &mut errors,
-        "runtime_filters",
-        plan.runtime_filters().len(),
-        limits.plan_runtime_filters,
-    );
     if plan.fragments().is_empty() {
         errors.push(ValidationError::new("fragments", "plan has no fragments"));
     }
 
     for fragment in plan.fragments().values() {
-        validate_fragment_into(fragment, &mut errors);
+        validate_fragment_structure_and_calls(fragment, &mut errors, calls);
         for reference in fragment.calls().parameter_references().chain(
             fragment
                 .nodes()
@@ -388,14 +391,21 @@ pub(crate) fn validate_connector_read_occurrences(
     }
 }
 
-pub(crate) fn validate_fragment_into(fragment: &Fragment, errors: &mut ValidationContext) {
+fn validate_fragment_into(fragment: &Fragment, errors: &mut ValidationContext) {
+    validate_fragment_structure_and_calls(fragment, errors, CallValidation::Plain);
+}
+fn validate_fragment_structure_and_calls(
+    fragment: &Fragment,
+    errors: &mut ValidationContext,
+    calls: CallValidation,
+) {
     let previous_errors = errors.len();
     validate_fragment_resources(fragment, errors);
     if errors.len() != previous_errors {
         return;
     }
     validate_fragment_structure_into(fragment, errors);
-    if errors.checks_output_and_effect_proofs()
+    if matches!(calls, CallValidation::Plain)
         && let Err(error) = fragment
             .calls()
             .validate_fragment(fragment, &PlainValidationControl)
@@ -536,29 +546,6 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
     scratch: &mut S,
 ) -> Result<(), S::Error> {
     let prefix = format!("fragments[{}]", fragment.id().get());
-    bounded_count(
-        errors,
-        &format!("{prefix}.nodes"),
-        fragment.nodes().len(),
-        errors.limits().fragment_nodes,
-    );
-    bounded_count(
-        errors,
-        &format!("{prefix}.values"),
-        fragment.values().len(),
-        errors.limits().fragment_values,
-    );
-    bounded_count(
-        errors,
-        &format!("{prefix}.expressions"),
-        fragment
-            .nodes()
-            .values()
-            .filter_map(|n| n.expressions.as_ref())
-            .map(|u| u.definitions().len())
-            .sum(),
-        errors.limits().fragment_expressions,
-    );
     if !fragment.nodes().contains_key(&fragment.root()) {
         errors.push(ValidationError::new(
             format!("{prefix}.root"),

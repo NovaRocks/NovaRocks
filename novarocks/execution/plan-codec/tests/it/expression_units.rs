@@ -21,9 +21,7 @@ use novarocks_physical_plan as p;
 use novarocks_plan_codec::{
     physical_package_v2::*, resource_preflight_v2::FragmentDecodeResourceModel,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, EvaluationDemand};
 use prost::Message;
 use std::sync::Arc;
 fn pair() -> p::FragmentPackage {
@@ -189,38 +187,9 @@ fn node_units_keep_local_zero_distinct_ports_source_pool_and_repeated_outputs() 
         encoded
     );
 }
-#[test]
-fn two_small_units_still_share_the_original_fragment_expression_limit() {
-    let package = pair();
-    let encoded = encode_fragment_package(&package, &Control).unwrap();
-    let raw = encoded.encode_to_vec();
-    let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
-    let mut receiver = PackageDecodeLimits::FROZEN;
-    assert!(decode_fragment_package(&raw, &model, &receiver, &Control).is_ok());
-
-    assert_eq!(package.fragment().nodes().len(), 2);
-    for node in package.fragment().nodes().values() {
-        assert_eq!(
-            node.expressions
-                .as_ref()
-                .unwrap()
-                .definitions()
-                .iter()
-                .count(),
-            1
-        );
-    }
-    receiver.plan_limits.fragment_expressions = 1;
-    assert!(matches!(
-        decode_fragment_package(&raw, &model, &receiver, &Control),
-        Err(PackageDecodeError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-}
 
 #[test]
-fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
+fn unit_root_wire_presence_is_required_at_the_last_node() {
     let package = pair();
     let encoded = encode_fragment_package(&package, &Control).unwrap();
     let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
@@ -263,43 +232,6 @@ fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
             assert!(
                 matches!(result,Err(PackageDecodeError::Invalid(message)) if message==expected)
             );
-        }
-    }
-    for count in [
-        novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES - 2,
-        novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES - 1,
-        novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES,
-    ] {
-        let mut source = encoded.clone();
-        let unit = source.fragment.as_mut().unwrap().nodes[1]
-            .expressions
-            .as_mut()
-            .unwrap();
-        let mut malformed = unit.roots[0];
-        malformed.definition_id = None;
-        unit.roots = vec![malformed; count];
-        let result = decode_fragment_package(
-            &source.encode_to_vec(),
-            &model,
-            &PackageDecodeLimits::FROZEN,
-            &Control,
-        );
-        if count < novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES {
-            assert!(matches!(
-                result,
-                Err(PackageDecodeError::Expression(novarocks_plan_codec::physical_expression_v2::ExpressionCodecError::InvalidShape("unit root definition is absent")))
-            ));
-        } else {
-            assert!(matches!(
-                result,
-                Err(PackageDecodeError::Expression(
-                    novarocks_plan_codec::physical_expression_v2::ExpressionCodecError::Unit(
-                        novarocks_expression_types::UnitError::Flow(
-                            novarocks_scalar_types::ExpressionControlFlowError::TooManyItems
-                        )
-                    )
-                ))
-            ));
         }
     }
 }

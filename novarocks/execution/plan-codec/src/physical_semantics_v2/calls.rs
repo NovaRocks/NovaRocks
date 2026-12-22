@@ -32,7 +32,7 @@ use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, DecimalOverflowPolicy,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionFailureBehavior,
     FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility,
-    MAX_CONTROL_USE_REFERENCES, MAX_SEMANTIC_PARAMETERS, ObservableEffects, PureCompileControl,
+    MAX_SEMANTIC_PARAMETERS, ObservableEffects, PureCompileControl,
 };
 use novarocks_scalar_types::{CompileControlError, ControlOwnedResourceFacts};
 
@@ -670,9 +670,6 @@ fn encode_calls_core(
     resources: &mut Projection<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::FrozenCalls, E> {
-    if input.entries().len() > MAX_CONTROL_USE_REFERENCES {
-        return Err(E::InvalidShape("too many call entries"));
-    }
     let mut count = count_references(input.entries().len(), 0)?;
     resources.items(input.entries().len())?;
     resources.buffers::<wire::FrozenCall>(input.entries().len(), 1)?;
@@ -718,9 +715,6 @@ fn prepare_decode_calls_prefix(
     work: &mut CompileCheckpoints<'_>,
     include_final_constructor: bool,
 ) -> Result<ControlOwnedResourceFacts, E> {
-    if input.entries.len() > MAX_CONTROL_USE_REFERENCES {
-        return Err(E::InvalidShape("too many call entries"));
-    }
     let mut count = count_references(input.entries.len(), 0)?;
     resources.items(input.entries.len())?;
     resources.buffers::<FrozenPhysicalCall>(input.entries.len(), 1)?;

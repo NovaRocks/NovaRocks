@@ -278,11 +278,7 @@ pub(super) fn visit_occurrence_calls<E: From<FrozenCallError>>(
 }
 #[derive(Default)]
 struct UnitCounts {
-    definitions: usize,
     uses: usize,
-    references: usize,
-    roots: usize,
-    regions: usize,
     claims: usize,
     ports: usize,
 }
@@ -295,14 +291,7 @@ impl UnitCounts {
         for node in fragment.nodes().values() {
             if let Some(unit) = &node.expressions {
                 for (count, amount) in [
-                    (&mut counts.definitions, unit.definitions().len()),
                     (&mut counts.uses, unit.control_flow().uses().len()),
-                    (
-                        &mut counts.references,
-                        unit.control_flow().use_reference_count(),
-                    ),
-                    (&mut counts.roots, unit.roots().len()),
-                    (&mut counts.regions, unit.control_flow().regions().len()),
                     (&mut counts.claims, unit.claims().len()),
                     (&mut counts.ports, unit.ports().len()),
                 ] {
@@ -474,37 +463,12 @@ impl FrozenFragmentCalls {
             if !std::ptr::eq(self, fragment.calls()) {
                 return Err(FrozenCallError::WrongFragment);
             }
-            // These bounded header laws require no source scan. Keep their
-            // ordinary refusal ahead of later controller observations.
-            if fragment.nodes().len() > limits.fragment_nodes
-                || fragment.values().len() > limits.fragment_values
-                || self.entries.len() > MAX_CONTROL_USE_REFERENCES
-            {
-                return Err(FrozenCallError::TooManyItems);
-            }
             if let Some((source, _)) = admission
                 && source < source_header_floor(fragment, self)?
             {
                 return Err(FrozenCallError::TooManyItems);
             }
             let counts = UnitCounts::read(fragment, work)?;
-            // Bound source cardinalities before a source validator or the new
-            // canonical node index allocates. Limits count definitions, not IDs.
-            for (count, maximum) in [
-                (fragment.nodes().len(), limits.fragment_nodes),
-                (fragment.values().len(), limits.fragment_values),
-                (counts.definitions, limits.fragment_expressions),
-                (self.entries.len(), MAX_CONTROL_USE_REFERENCES),
-                (counts.references, MAX_CONTROL_USE_REFERENCES),
-                (counts.roots, MAX_CONTROL_USE_REFERENCES),
-                (counts.roots, MAX_CONTROL_USE_REFERENCES),
-            ] {
-                let admitted = count <= maximum;
-                work.step()?;
-                if !admitted {
-                    return Err(FrozenCallError::TooManyItems);
-                }
-            }
             let projected = (|| {
                 if let Some((source, _)) = admission
                     && source < source_floor_in(fragment, self, work)?

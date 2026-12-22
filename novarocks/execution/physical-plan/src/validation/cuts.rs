@@ -583,24 +583,6 @@ pub(crate) fn validate_fragment_cuts_into(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), CompileControlError> {
     let path = format!("fragments[{}].cuts", fragment.id().get());
-    bounded_count(
-        errors,
-        &format!("{path}.inbound"),
-        cuts.inbound.len(),
-        errors.limits().plan_edges,
-    );
-    bounded_count(
-        errors,
-        &format!("{path}.outbound"),
-        cuts.outbound.len(),
-        errors.limits().plan_edges,
-    );
-    bounded_count(
-        errors,
-        &format!("{path}.runtime_filters"),
-        cuts.runtime_filters.len(),
-        errors.limits().plan_runtime_filters,
-    );
     super::limit::validate_limit_cuts(fragment, cuts, errors);
     let mut inbound_ids = BTreeSet::new();
     for cut in &cuts.inbound {
@@ -632,12 +614,6 @@ pub(crate) fn validate_fragment_cuts_into(
             &cut.imports,
             false,
             errors,
-        );
-        bounded_count(
-            errors,
-            &format!("{path}.inbound.imports"),
-            cut.imports.len(),
-            errors.limits().fragment_values,
         );
         if !inbound_ids.insert(cut.edge) {
             errors.push(ValidationError::new(&path, "duplicate inbound edge"));
@@ -893,12 +869,6 @@ pub(crate) fn validate_fragment_cuts_into(
             &cut.destination_imports,
             true,
             errors,
-        );
-        bounded_count(
-            errors,
-            &format!("{path}.outbound.projection"),
-            cut.projection.len(),
-            errors.limits().fragment_values,
         );
         if !outbound_ids.insert(cut.edge) {
             errors.push(ValidationError::new(&path, "duplicate outbound edge"));

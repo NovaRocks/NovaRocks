@@ -74,25 +74,6 @@ impl Fragment {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FragmentStructureError> {
         let mut errors = ValidationContext::for_construction(limits);
-        crate::builder::admit_structure_counts(
-            input.nodes.len(),
-            input.values.len(),
-            input
-                .nodes
-                .values()
-                .filter_map(|n| n.expressions.as_ref())
-                .map(|u| u.definitions().len())
-                .sum(),
-            input.runtime_filters.len(),
-            limits,
-            &mut errors,
-            work,
-        )?;
-        if !errors.is_empty() {
-            return Err(FragmentStructureError::Structure(
-                ValidationErrors::from_collector(errors),
-            ));
-        }
         // Public maps preserve sparse keys, but each key must still name
         // its original definition. Mutable builders established this while
         // inserting; receiving ownership establishes it here before use.

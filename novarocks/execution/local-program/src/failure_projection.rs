@@ -109,7 +109,6 @@ enum ProgramReason {
     LocalProgramInvalidRequirement = 251,
     LocalProgramInvalidSink = 252,
     LocalProgramUnsupportedKernelAbi = 253,
-    ProgramResolvedCallsTooManyItems = 280,
     ProgramResolvedCallsInvalidSite = 281,
     ProgramResolvedCallsDuplicateSite = 282,
     ProgramResolvedCallsMissingSite = 283,
@@ -297,10 +296,6 @@ impl FailureProjection for ProgramResolvedCallsError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
-            Self::TooManyItems => fact(
-                FailureClass::Resource,
-                ProgramReason::ProgramResolvedCallsTooManyItems as u16,
-            ),
             Self::InvalidSite => fact(
                 FailureClass::Invariant,
                 ProgramReason::ProgramResolvedCallsInvalidSite as u16,
@@ -538,11 +533,6 @@ impl FailureProjection for LocalProgramCompileError {
             Self::Calls(source) => source.failure_fact(),
             Self::Channels(source) => source.failure_fact(),
             Self::Sink(source) => source.failure_fact(),
-            Self::TooManyDefinitions => limit(
-                300,
-                ResourceDimension::Items,
-                novarocks_expression::MAX_STATIC_EXPRESSIONS,
-            ),
             Self::InvalidExpression => LocalProgramError::InvalidExpression.failure_fact(),
             Self::MissingSink => fact(
                 FailureClass::Invariant,

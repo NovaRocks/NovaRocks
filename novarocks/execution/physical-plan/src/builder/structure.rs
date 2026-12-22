@@ -16,9 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::validation::{
-    ValidationContext, bounded_count, validate_fragment_construction_after_admission,
-};
+use crate::validation::validate_fragment_construction_after_admission;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
@@ -80,25 +78,6 @@ impl FragmentBuilder {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
         let result = (|| {
             self.ensure_units_finished()?;
-            let mut errors = ValidationContext::for_construction(limits);
-            admit_structure_counts(
-                self.nodes.len(),
-                self.values.len(),
-                self.nodes
-                    .values()
-                    .filter_map(|n| n.expressions.as_ref())
-                    .map(|u| u.definitions().len())
-                    .sum(),
-                self.runtime_filters.len(),
-                limits,
-                &mut errors,
-                &mut work,
-            )?;
-            if !errors.is_empty() {
-                return Err(FragmentStructureError::Structure(
-                    ValidationErrors::from_collector(errors),
-                ));
-            }
             let (parts, runtime_filters) =
                 self.into_fragment_parts(root, sink, dop_domain, stage_placement);
             let source = Fragment::from(parts);
@@ -106,6 +85,7 @@ impl FragmentBuilder {
             // The pending set contributes its actual reference count once;
             // the temporary construction input owns no replacement array.
             work.flush()?;
+            let mut errors = crate::validation::ValidationContext::for_construction(limits);
             let mut usage = crate::resource::CutResourcePreflight::new();
             usage.add_fragment(&source, &mut errors);
             usage.add_items(runtime_filters.len());
@@ -147,30 +127,4 @@ impl FragmentBuilder {
         work.finish()?;
         result
     }
-}
-
-/// The same count gate for mutable construction and owned receiving inputs.
-pub(crate) fn admit_structure_counts(
-    nodes: usize,
-    values: usize,
-    expressions: usize,
-    runtime_filters: usize,
-    limits: crate::PlanLimits,
-    errors: &mut ValidationContext,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), FragmentStructureError> {
-    for (path, actual, limit) in [
-        ("nodes", nodes, limits.fragment_nodes),
-        ("values", values, limits.fragment_values),
-        ("expressions", expressions, limits.fragment_expressions),
-        (
-            "runtime_filters",
-            runtime_filters,
-            limits.plan_runtime_filters,
-        ),
-    ] {
-        work.step()?;
-        bounded_count(errors, path, actual, limit);
-    }
-    Ok(())
 }

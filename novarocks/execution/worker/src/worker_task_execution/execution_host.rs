@@ -980,6 +980,7 @@ impl WorkerTaskExecutionHost {
             .validate_task_catalogs(execution, &handles)?;
         let task_catalogs = managed.then_some(handles);
         let nodes = compiled_scan_nodes(program).map_err(protocol_failure)?;
+        check_split_progress_capacity(nodes.len())?;
         let splits = self.split_queues.open_attempt(
             attempt,
             SplitQueueConfig {
@@ -3147,10 +3148,20 @@ fn split_queue_rejection(error: SplitQueueError) -> HostRejection {
     HostRejection::from_domain(category, error)
 }
 
-const _: () = assert!(
-    novarocks_physical_plan::PlanLimits::FROZEN.fragment_nodes
-        == novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES
-);
+// Each installed scan contributes one entry to every Task status reply.
+fn check_split_progress_capacity(scan_count: usize) -> Result<(), HostRejection> {
+    let capacity = novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES;
+    if scan_count > capacity {
+        return Err(HostRejection::from_domain_with_detail(
+            TaskFailureCategory::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
+            SafeDetail::truncating_display(format_args!(
+                "task status can report split progress for {capacity} scans, got {scan_count}"
+            )),
+        ));
+    }
+    Ok(())
+}
 
 /// The task's own stop stays primary; a package this interpreter refuses is
 /// content a peer of the same node version must not have sent.
@@ -3388,6 +3399,14 @@ pub(crate) mod tests {
         FinalNodeExecutionEvidence, HostRejection, NodeExecutionHost, RunnableTask,
         SharedFactsRequest, TaskExecutionHost, TaskStatusReporter,
     };
+
+    #[test]
+    fn task_status_must_carry_progress_for_all_installed_scans() {
+        let capacity = novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES;
+        super::check_split_progress_capacity(capacity).unwrap();
+        let failure = super::check_split_progress_capacity(capacity + 1).unwrap_err();
+        assert_eq!(failure.category(), TaskFailureCategory::ResourceExhausted);
+    }
 
     #[test]
     fn runtime_scalar_memory_nominal_categories_preserve_original_transport() {

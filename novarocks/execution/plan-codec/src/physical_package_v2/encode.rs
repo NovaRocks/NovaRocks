@@ -326,7 +326,6 @@ fn encode_fragment_package_structural_in<'s>(
     // upper bound and inline header join every later invoice once
     // (conservative: temporary requests are included).
     let requested = Cell::new(0usize);
-    let mut unit_roots = 0;
     macro_rules! seen {
         ($field:ident) => {
             &mut |f: &_| {
@@ -564,7 +563,6 @@ fn encode_fragment_package_structural_in<'s>(
         )?
         .emit_in(seen!(allocation_request_bytes_upper_bound), work)?;
         if let Some(unit) = node.expressions.as_deref() {
-            super::unit_headers::admit_fragment_roots(&mut unit_roots, unit.roots().len())?;
             let _ = super::unit_headers::encode(
                 unit,
                 source,

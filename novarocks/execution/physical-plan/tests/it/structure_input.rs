@@ -22,8 +22,7 @@ use std::collections::BTreeMap;
 mod owned;
 use arrow_schema::DataType;
 use novarocks_physical_plan::{
-    Distribution, NodeKind, OutputPort, PhysicalProperties, RowMultiplicity,
-    ValidationErrorCategory, ValueOrigin, ValueType,
+    Distribution, NodeKind, OutputPort, PhysicalProperties, RowMultiplicity, ValueOrigin, ValueType,
 };
 use novarocks_scalar_types::CompileControlError;
 use std::sync::Mutex;
@@ -208,38 +207,11 @@ fn receiving_structure_preserves_zero_max_namespaces_and_original_ordered_fields
     );
 }
 #[test]
-fn receiving_structure_rejects_key_drift_and_keeps_original_count_graph_and_dop_gates() {
+fn receiving_structure_rejects_key_drift_and_checks_graph_and_dop() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let exact = PlanLimits {
-        fragment_nodes: 2,
-        fragment_values: 2,
-        fragment_expressions: 2,
-        plan_runtime_filters: 2,
-        ..PlanLimits::FROZEN
-    };
+    let exact = PlanLimits::FROZEN;
     construct(input(2, &mut fixture_constants), exact, &Control::default()).unwrap();
-    for axis in 0..4 {
-        let mut l = exact;
-        match axis {
-            0 => l.fragment_nodes = 1,
-            1 => l.fragment_values = 1,
-            2 => l.fragment_expressions = 1,
-            3 => l.plan_runtime_filters = 1,
-            _ => unreachable!(),
-        }
-        let Err(FragmentStructureError::Structure(errors)) =
-            construct(input(2, &mut fixture_constants), l, &Control::default())
-        else {
-            panic!("axis {axis}")
-        };
-        assert!(
-            errors
-                .errors()
-                .iter()
-                .any(|e| e.category() == ValidationErrorCategory::ResourceLimit)
-        );
-    }
     for fault in 0..5 {
         let mut s = input(2, &mut fixture_constants);
         match fault {

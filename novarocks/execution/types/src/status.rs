@@ -778,8 +778,8 @@ impl TaskExecutionCounters {
     }
 }
 
-/// One entry per validated scan node. The native binding checks this
-/// protocol bound against the frozen fragment structure at compile time.
+/// The Task status reply reserves one progress entry per installed scan.
+/// Worker preparation checks the actual scan set before opening split queues.
 pub const MAX_SPLIT_PROGRESS_NODES: usize = 4_096;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

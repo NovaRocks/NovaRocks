@@ -299,21 +299,6 @@ pub(crate) fn validate_runtime_filter_shape(
         ));
         return false;
     }
-    if filter.producers.len() > errors.limits().runtime_filter_endpoints
-        || filter.consumers.len() > errors.limits().runtime_filter_endpoints
-        || filter.equality_witnesses.len() > errors.limits().runtime_filter_endpoints
-        || filter
-            .producers
-            .len()
-            .saturating_add(filter.consumers.len())
-            > errors.limits().runtime_filter_endpoints
-    {
-        errors.push(ValidationError::resource_limit(
-            path,
-            "runtime filter endpoint count exceeds the contract maximum",
-        ));
-        return false;
-    }
     if !matches!(
         (filter.kind, &filter.domain),
         (

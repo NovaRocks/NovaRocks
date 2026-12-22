@@ -600,7 +600,7 @@ fn fragment_checks_the_callers_semantic_depth_against_an_already_sealed_unit() {
     assert!(errors.to_string().contains("semantic depth"));
 }
 #[test]
-fn fragment_definition_limit_is_the_sum_of_its_node_units() {
+fn adjacent_filter_units_bind_their_own_definitions() {
     let (mut builder, first, _) = filter(EvaluationDemand::TruthOnly, RootScope::Port(0));
     let ports = builder.node_ports(first).unwrap();
     install(&mut builder, first, ports);
@@ -620,16 +620,8 @@ fn fragment_definition_limit_is_the_sum_of_its_node_units() {
     let fragment = &plan.fragments()[&FragmentId::new(0)];
     assert_eq!(fragment.unit(first).unwrap().definitions().len(), 1);
     assert_eq!(fragment.unit(second).unwrap().definitions().len(), 1);
-    let errors = validate_plan_with_limits(
-        &plan,
-        PlanLimits {
-            fragment_expressions: 1,
-            ..PlanLimits::FROZEN
-        },
-    )
-    .unwrap_err();
-    assert!(errors.has(ValidationErrorCategory::ResourceLimit));
-    assert!(!errors.is_producer_defect());
+    validate_plan(&plan).unwrap();
+    validate_plan_observed(&plan, &Control).unwrap();
 }
 
 #[test]

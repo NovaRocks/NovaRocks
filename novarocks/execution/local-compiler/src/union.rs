@@ -22,7 +22,6 @@
 //! not a host allocation grant or a model of Arrow's internal copy behavior.
 
 use crate::{FragmentCompileError, assert_rows::reserve_vec, channels::UnionChannelBranch};
-use novarocks_expression::MAX_STATIC_EXPRESSIONS;
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     DiagnosticSourceNodeId, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode,
@@ -111,7 +110,6 @@ fn lower_core_with_creation<H>(
     let expression_count = branches
         .len()
         .checked_mul(width)
-        .filter(|&count| count <= MAX_STATIC_EXPRESSIONS)
         .ok_or(CompileControlError::ResourceExhausted)?;
     let channel_count = node_count
         .checked_mul(width)
