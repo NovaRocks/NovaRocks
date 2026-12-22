@@ -87,7 +87,6 @@ pub(crate) mod setop;
 mod sort;
 #[cfg(novarocks_dev_controls)]
 mod sort_execution_test_support;
-mod statistics_materializer;
 pub(crate) mod table_finish;
 mod table_finish_failure;
 pub(crate) mod table_writer;
@@ -120,9 +119,6 @@ pub use setop::{UnionAllSinkOperatorFactory, UnionAllSourceOperatorFactory};
 pub use sort::creation::test_support as sort_test_support;
 #[cfg(novarocks_dev_controls)]
 pub use sort_execution_test_support::{run_funded_program_for_test, run_sort_for_test};
-#[cfg(novarocks_dev_controls)]
-pub use statistics_materializer::StatisticsMaterializerForTest;
-pub(crate) use statistics_materializer::StatisticsMaterializerOperatorFactory;
 pub use table_finish::TableFinishOperatorFactory;
 pub use table_writer::TableWriterOperatorFactory;
 pub use values_source::ValuesSourceFactory;

@@ -15,14 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Shared geometry, bounded output search, and typed construction helpers.
-//! Compiled Unpivot, Writer statistics, and table functions retain one owner.
+//! Geometry and typed construction for grouped writer statistics.
 
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use novarocks_failure_types::{
-    BoundedDetail, FailureClass, FailureFact, FailureProjection, ResourceDimension, ResourceFacts,
-    ResourceScope,
-};
+use novarocks_failure_types::{BoundedDetail, FailureClass, FailureFact, FailureProjection};
 #[derive(Debug)]
 struct UnpivotContractFailure(BoundedDetail);
 impl std::fmt::Display for UnpivotContractFailure {
@@ -44,52 +40,67 @@ pub(super) fn unpivot_contract(detail: impl std::fmt::Display) -> ExecutionFailu
         detail,
     )))
 }
-#[derive(Debug)]
-struct UnpivotLimit {
-    dimension: ResourceDimension,
-    requested: usize,
-    limit: usize,
-}
-impl std::fmt::Display for UnpivotLimit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "unpivot {:?} request {} exceeds limit {}",
-            self.dimension, self.requested, self.limit
-        )
-    }
-}
-impl std::error::Error for UnpivotLimit {}
-impl FailureProjection for UnpivotLimit {
-    fn failure_fact(&self) -> FailureFact {
-        FailureFact::new(
-            FailureClass::Resource,
-            crate::runtime::task::ExecutionReason::UnpivotLimit.reason(),
-        )
-        .with_resource(ResourceFacts {
-            request_scope: Some(ResourceScope::Request),
-            constraint_scope: Some(ResourceScope::Request),
-            dimension: self.dimension,
-            requested: u64::try_from(self.requested).ok(),
-            required_growth: None,
-            limit: u64::try_from(self.limit).ok(),
-            live: None,
-            committed: None,
-        })
-    }
-}
-fn unpivot_limit(dimension: ResourceDimension, requested: usize, limit: usize) -> ExecutionFailure {
-    ExecutionFailure::from_domain(UnpivotLimit {
-        dimension,
-        requested,
-        limit,
-    })
-}
 pub(super) fn unpivot_arrow(source: arrow::error::ArrowError) -> ExecutionFailure {
-    size_probe::UnpivotProbeFailure::Encoding(source).into_execution()
+    ExecutionFailure::from_domain(WriterArrayFailure::Encoding(source))
+}
+use arrow::error::ArrowError;
+#[derive(Debug)]
+enum WriterArrayFailure {
+    Encoding(ArrowError),
+}
+impl std::fmt::Display for WriterArrayFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self::Encoding(source) = self;
+        source.fmt(f)
+    }
+}
+impl std::error::Error for WriterArrayFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        let Self::Encoding(source) = self;
+        Some(source)
+    }
+}
+impl novarocks_failure_types::FailureProjection for WriterArrayFailure {
+    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
+        use crate::runtime::task::ExecutionReason;
+        use novarocks_failure_types::{
+            FailureClass, FailureFact, RepresentationBoundary, RepresentationFacts,
+            RepresentationLayout, domain,
+        };
+        let layout = |code| RepresentationLayout {
+            domain: domain::EXECUTION,
+            code: std::num::NonZeroU16::new(code).unwrap(),
+        };
+        match self {
+            Self::Encoding(ArrowError::MemoryError(_)) => FailureFact::new(
+                FailureClass::Resource,
+                ExecutionReason::UnpivotIpcMemory.reason(),
+            ),
+            Self::Encoding(ArrowError::OffsetOverflowError(required)) => FailureFact::new(
+                FailureClass::Representation,
+                ExecutionReason::UnpivotIpcOffset.reason(),
+            )
+            .with_representation(RepresentationFacts {
+                boundary: RepresentationBoundary::SingleOutput,
+                layout: layout(10),
+                required: u64::try_from(*required).ok(),
+                extent_limit: None,
+                representable_prefix: None,
+            }),
+            Self::Encoding(ArrowError::IoError(..) | ArrowError::ExternalError(_)) => {
+                FailureFact::new(
+                    FailureClass::Unexpected,
+                    ExecutionReason::UnpivotIpcUnexpected.reason(),
+                )
+            }
+            Self::Encoding(_) => FailureFact::new(
+                FailureClass::Invariant,
+                ExecutionReason::UnpivotIpcShape.reason(),
+            ),
+        }
+    }
 }
 
-/// A failure from the actual column extension, independent of IPC size probes.
 #[derive(Debug)]
 struct UnpivotExtensionFailure(arrow::error::ArrowError);
 impl std::fmt::Display for UnpivotExtensionFailure {
@@ -119,130 +130,11 @@ fn unpivot_extension_failure(source: arrow::error::ArrowError) -> ExecutionFailu
     ExecutionFailure::from_domain(UnpivotExtensionFailure(source))
 }
 
-#[path = "unpivot_processor/size_probe.rs"]
-mod size_probe;
-
 use arrow::array::{Array, ArrayRef, make_array};
 use arrow_data::transform::MutableArrayData;
 
-use crate::exec::chunk::Chunk;
 use novarocks_functions::array_projection::ArrayNormalizationStep;
 use novarocks_local_program::SlotId;
-
-/// Strong caller entry to the SAME expansion budget search. The caller's
-/// constructor must return a fully typed immutable Chunk and retain its own
-/// actual creation/source ownership; this function adds no declaration author
-/// or fallback. Each IPC/logical-size measurement has independent temp scopes.
-pub(crate) fn next_bounded_output_with_construction(
-    remaining: usize,
-    max_output_rows: usize,
-    max_output_bytes: usize,
-    hint: &mut Option<usize>,
-
-    factory: &dyn crate::exec::pipeline::operator::input_construction::InputConstructionFactory,
-    control: &dyn novarocks_functions::KernelEvaluationControl,
-    build: impl FnMut(usize) -> ExecutionResult<Chunk>,
-) -> ExecutionResult<(Chunk, usize)> {
-    next_bounded_output_core(
-        remaining,
-        max_output_rows,
-        max_output_bytes,
-        hint,
-        build,
-        Ok,
-        |chunk| {
-            size_probe::output_size_with_construction(chunk, factory, control)
-                .map_err(size_probe::UnpivotProbeFailure::into_execution)
-        },
-        |actual_bytes, max_output_bytes| {
-            unpivot_limit(ResourceDimension::Bytes, actual_bytes, max_output_bytes)
-        },
-    )
-}
-
-fn next_bounded_output_core<E>(
-    remaining: usize,
-    max_output_rows: usize,
-    max_output_bytes: usize,
-    hint: &mut Option<usize>,
-    mut build: impl FnMut(usize) -> Result<Chunk, E>,
-    mut track: impl FnMut(Chunk) -> Result<Chunk, E>,
-    mut measure: impl FnMut(&Chunk) -> Result<usize, E>,
-    mut budget_refusal: impl FnMut(usize, usize) -> E,
-) -> Result<(Chunk, usize), E> {
-    let row_limit = remaining.min(max_output_rows);
-    let had_size_hint = hint.is_some();
-    let mut candidate_rows = if max_output_bytes == usize::MAX {
-        row_limit
-    } else {
-        hint.unwrap_or(1).min(row_limit)
-    };
-    let mut output = track(build(candidate_rows)?)?;
-    let mut upper_bound = row_limit;
-    let candidate_bytes = if max_output_bytes == usize::MAX {
-        None
-    } else {
-        Some(measure(&output)?)
-    };
-    if candidate_bytes.is_some_and(|bytes| bytes > max_output_bytes) {
-        upper_bound = candidate_rows - 1;
-        loop {
-            if candidate_rows == 1 {
-                let actual_bytes = measure(&output)?;
-                return Err(budget_refusal(actual_bytes, max_output_bytes));
-            }
-            candidate_rows = (candidate_rows / 2).max(1);
-            output = track(build(candidate_rows)?)?;
-            if max_output_bytes == usize::MAX || measure(&output)? <= max_output_bytes {
-                break;
-            }
-        }
-    } else if had_size_hint || candidate_rows == row_limit {
-        // Reuse the preceding batch's exact fit, but allow one bounded
-        // doubling probe when it now occupies at most half the budget.
-        // This recovers from a hint reduced by an earlier large value
-        // without repeating a logarithmic search for every output batch.
-        upper_bound = candidate_rows;
-        if candidate_rows < row_limit
-            && candidate_bytes.is_some_and(|bytes| bytes.saturating_mul(2) <= max_output_bytes)
-        {
-            let next_rows = candidate_rows.saturating_mul(2).min(row_limit);
-            let next = track(build(next_rows)?)?;
-            if max_output_bytes == usize::MAX || measure(&next)? <= max_output_bytes {
-                candidate_rows = next_rows;
-                output = next;
-                upper_bound = candidate_rows;
-            }
-        }
-    } else {
-        // The first byte-bounded batch grows from one row so a small budget
-        // never materializes the complete wide expansion merely to learn it
-        // is too large.
-        while candidate_rows < row_limit {
-            let next_rows = candidate_rows.saturating_mul(2).min(row_limit);
-            let next = track(build(next_rows)?)?;
-            if max_output_bytes == usize::MAX || measure(&next)? <= max_output_bytes {
-                candidate_rows = next_rows;
-                output = next;
-            } else {
-                upper_bound = next_rows - 1;
-                break;
-            }
-        }
-    }
-    while candidate_rows < upper_bound {
-        let middle = candidate_rows + (upper_bound - candidate_rows).div_ceil(2);
-        let candidate = track(build(middle)?)?;
-        if max_output_bytes == usize::MAX || measure(&candidate)? <= max_output_bytes {
-            candidate_rows = middle;
-            output = candidate;
-        } else {
-            upper_bound = middle - 1;
-        }
-    }
-    *hint = Some(candidate_rows);
-    Ok((output, candidate_rows))
-}
 
 /// A borrowed layout of one writer-statistics batch. The variables are the
 /// six independent i32 offset extents (IDs, blob, body, map entries, keys and

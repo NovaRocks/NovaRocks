@@ -221,17 +221,7 @@ pub(crate) fn visit_node_roots(
                 )?;
             }
         }
-        NodeKind::Unpivot { spec } => {
-            for mapping in &spec.mappings {
-                work.step()?;
-                for constant in &mapping.constants {
-                    work.step()?;
-                    if let crate::UnpivotConstant::Scalar(root) = constant {
-                        add(*root, Value, Port(0), true, work)?;
-                    }
-                }
-            }
-        }
+
         NodeKind::ChangeEventExpand { events, .. } => {
             for event in events {
                 work.step()?;

@@ -1420,10 +1420,6 @@ impl PlanBuilder {
                         crate::constants::collection_reference(constant).is_some()
                     };
                     match &node.kind {
-                        crate::NodeKind::Unpivot { spec } => spec
-                            .mappings
-                            .iter()
-                            .any(|mapping| mapping.constants.iter().any(special)),
                         crate::NodeKind::TableFinish(spec) => {
                             spec.grouped_unpivot.as_ref().is_some_and(|grouped| {
                                 grouped

@@ -650,22 +650,6 @@ pub enum UnpivotConstant {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct UnpivotValueMapping {
-    pub input: ValueId,
-    pub constants: Box<[UnpivotConstant]>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct UnpivotSpec {
-    pub passthrough: Box<[(ValueId, ValueId)]>,
-    pub value_output: ValueId,
-    pub literal_outputs: Box<[ValueId]>,
-    pub mappings: Box<[UnpivotValueMapping]>,
-    pub max_output_rows: u64,
-    pub max_output_bytes: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct WriterGroupedUnpivotMapping {
     /// Exact writer target whose final aggregate group selects this mapping.
     pub write_target_ordinal: WriteTargetOrdinal,
@@ -1060,9 +1044,7 @@ pub enum NodeKind {
         grouping_values: Box<[(ValueId, ValueId)]>,
         grouping_outputs: Box<[GroupingOutput]>,
     },
-    Unpivot {
-        spec: UnpivotSpec,
-    },
+
     GenerateSeries {
         start: RootOrdinal,
         stop: RootOrdinal,
@@ -1219,15 +1201,7 @@ impl NodeKind {
                 output.extend(*step);
             }
             Self::TableFunction { arguments, .. } => output.extend(arguments.iter().copied()),
-            Self::Unpivot { spec } => {
-                for mapping in &spec.mappings {
-                    for constant in &mapping.constants {
-                        if let UnpivotConstant::Scalar(expression) = constant {
-                            output.push(*expression);
-                        }
-                    }
-                }
-            }
+
             Self::ChangeEventExpand { events, .. } => {
                 for event in events {
                     output.extend(event.predicate);

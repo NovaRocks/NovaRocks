@@ -631,7 +631,6 @@ pub(crate) fn visit_package_type_sources_admitted_in<'source, E: From<CompileCon
             | p::NodeKind::SetOp { .. }
             | p::NodeKind::Values { .. }
             | p::NodeKind::Repeat { .. }
-            | p::NodeKind::Unpivot { .. }
             | p::NodeKind::GenerateSeries { .. }
             | p::NodeKind::AssertOneRow(_)
             | p::NodeKind::PositionShard(_)

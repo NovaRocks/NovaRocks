@@ -3089,20 +3089,7 @@ condition,
                     output.output.get()
                 ))
         )),
-        NodeKind::Unpivot { spec } => lines.push(format_args!(
-            "{pad}  passthrough=[{}], value-output=v{}, literal-outputs=[{}], mappings=[{}], limits={{rows={}, bytes={}}}",
-            joined(&spec.passthrough, ", ", |(input, output): &(ValueId, ValueId), formatter: &mut fmt::Formatter<'_>| write!(formatter, "v{}->v{}", input.get(), output.get())),
-            spec.value_output.get(),
-            format_value_ids(&spec.literal_outputs),
-            joined(&spec.mappings, ", ", |mapping: &novarocks_physical_plan::UnpivotValueMapping, formatter: &mut fmt::Formatter<'_>| write!(
-                    formatter,
-                    "v{}:[{}]",
-                    mapping.input.get(),
-                    format_unpivot_constants(plan, fragment_id, fragment, node.id, &mapping.constants)
-                )),
-            spec.max_output_rows,
-            spec.max_output_bytes
-        )),
+
         NodeKind::GenerateSeries { start, stop, step } => lines.push(format_args!(
             "{pad}  start={}, stop={}, step={}",
             format_root(plan, fragment_id, fragment, node.id, *start),
@@ -3898,7 +3885,7 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             }
             NodeKind::Values { .. } => formatter.write_str("VALUES")?,
             NodeKind::Repeat { .. } => formatter.write_str("REPEAT")?,
-            NodeKind::Unpivot { .. } => formatter.write_str("UNPIVOT")?,
+
             NodeKind::GenerateSeries { .. } => formatter.write_str("GENERATE SERIES")?,
             NodeKind::TableFunction { function, .. } => write!(
                 formatter,

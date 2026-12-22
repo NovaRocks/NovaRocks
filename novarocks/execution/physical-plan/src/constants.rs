@@ -23,12 +23,10 @@ use novarocks_constant_types::{
 };
 use novarocks_function_types::{FunctionArgument, json_path::JsonPathSourceFact};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, FunctionValueType};
-#[cfg(test)]
-use std::collections::BTreeMap;
 use std::fmt;
 
 /// Preserve every actual pool address used by expressions, original call
-/// requests or either relational/writer-statistics Unpivot. Identity is sparse
+/// requests or writer statistics mappings. Identity is sparse
 /// namespace identity, even when two keys loan the same checked backing.
 pub fn project_fragment_constants_observed(
     pools: &ConstantPools,
@@ -233,20 +231,6 @@ pub(crate) fn visit_unpivot_constants_observed(
     for node in fragment.nodes().values() {
         work.step()?;
         match &node.kind {
-            crate::NodeKind::Unpivot { spec } => {
-                for mapping in &spec.mappings {
-                    work.step()?;
-                    for (index, constant) in mapping.constants.iter().enumerate() {
-                        work.step()?;
-                        let output = spec
-                            .literal_outputs
-                            .get(index)
-                            .and_then(|id| fragment.values().get(id))
-                            .map(|v| &v.ty);
-                        visit(node.id, constant, output, work)?;
-                    }
-                }
-            }
             crate::NodeKind::TableFinish(spec) => {
                 if let Some(spec) = &spec.grouped_unpivot {
                     for mapping in &spec.mappings {

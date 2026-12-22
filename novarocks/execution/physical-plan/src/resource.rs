@@ -1402,25 +1402,7 @@ fn add_node_usage_core<P: TypeValidationPolicy>(
                 usage.add_items(output.arguments.len());
             }
         }
-        NodeKind::Unpivot { spec } => {
-            usage.add_item_counts([
-                spec.passthrough.len(),
-                spec.literal_outputs.len(),
-                spec.mappings.len(),
-            ]);
-            for mapping in &spec.mappings {
-                if usage.exhausted() {
-                    return Ok(());
-                }
-                usage.add_items(mapping.constants.len());
-                for constant in &mapping.constants {
-                    if usage.exhausted() {
-                        return Ok(());
-                    }
-                    add_unpivot_constant_usage(constant, usage);
-                }
-            }
-        }
+
         NodeKind::TableFunction {
             function,
             arguments,

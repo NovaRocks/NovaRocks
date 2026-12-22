@@ -125,7 +125,7 @@ fn operator_name(kind: &NodeKind) -> &'static str {
         NodeKind::Values { .. } => "values",
         NodeKind::SystemRelation { .. } => "systemRelation",
         NodeKind::Repeat { .. } => "repeat",
-        NodeKind::Unpivot { .. } => "unpivot",
+
         NodeKind::GenerateSeries { .. } => "generateSeries",
         NodeKind::TableFunction { .. } => "tableFunction",
         NodeKind::AssertOneRow(_) => "assertOneRow",

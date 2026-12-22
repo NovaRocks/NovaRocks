@@ -114,7 +114,9 @@ fn root_positive_source_structural_local_compiler_unknown_owner_and_materialized
         .map(|field| new_empty_array(field.data_type()))
         .collect();
     let chunk = Chunk::try_new_with_columns(schema, columns).unwrap();
-    assert!(validate_root_chunk(&chunk).is_ok());
+    assert!(
+        validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &chunk).is_ok()
+    );
 
     // Structural equality never substitutes for the actual published SchemaArc.
     let foreign = Arc::new(chunk.record_batch().schema().as_ref().clone());
@@ -123,7 +125,7 @@ fn root_positive_source_structural_local_compiler_unknown_owner_and_materialized
             .unwrap();
     let foreign = Chunk::try_new_with_chunk_schema(batch, chunk.chunk_schema_ref()).unwrap();
     assert_eq!(
-        validate_root_chunk(&foreign),
+        validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &foreign),
         Err(RootArrayStorageError::UnknownMetadataOwner)
     );
 }

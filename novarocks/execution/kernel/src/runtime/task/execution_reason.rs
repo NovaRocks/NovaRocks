@@ -86,8 +86,6 @@ pub(crate) enum ExecutionReason {
     AsyncSinkInputAfterFinish = 44,
     AsyncSinkInterrupted = 46,
     AsyncSinkPanicked = 47,
-    StatisticsInputAfterFinish = 48,
-    StatisticsMissingRootGrant = 49,
     ReceiverMissingRootGrant = 50,
     ReceiverForeignRootTask = 51,
     RootInvalidDop = 52,
@@ -305,14 +303,13 @@ pub(crate) enum ExecutionReason {
     WriterArrowMemory = 298,
     WriterArrowOffset = 299,
     WriterArrowUnexpected = 300,
-    UnpivotIpcBytes = 301,
-    UnpivotIpcRows = 302,
+
     UnpivotIpcMemory = 303,
     UnpivotIpcOffset = 304,
     UnpivotIpcUnexpected = 305,
     UnpivotIpcShape = 306,
     UnpivotContract = 307,
-    UnpivotLimit = 308,
+
     UnpivotLiteralOffset = 309,
     #[cfg(test)]
     RepeatConfiguration = 310,
@@ -578,11 +575,7 @@ pub(crate) enum ExecutionReason {
     AnalyticArrowAllocation = 509,
     AnalyticRowIndexExtent = 511,
     ExecutorDrainDeadline = 513,
-    StatisticsContract = 536,
     // 537 retired with the statistics result credit.
-    StatisticsArtifactExtent = 538,
-    StatisticsArrowContract = 540,
-    StatisticsArrowAllocation = 541,
     // 544 is reserved for the retired derived Variant Scan output.
     FilterOperationContract = 546,
     FilterArrowContract = 547,

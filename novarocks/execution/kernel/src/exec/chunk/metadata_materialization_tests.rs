@@ -786,7 +786,10 @@ fn project_original_metadata_materialization_survives_actual_output_and_nullable
             schema.field(0).unwrap().is_nullable(),
             output.record_batch().column(0).null_count() > 0
         );
-        assert!(validate_root_chunk(&output).is_ok());
+        assert!(
+            validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &output)
+                .is_ok()
+        );
     }
 }
 
@@ -810,7 +813,7 @@ fn project_foreign_metadata_is_not_promoted_by_equal_original_field_values() {
     let output = materialize_project_output(vec![column], &foreign, false).unwrap();
     assert!(output.chunk_schema().metadata_materializations().is_none());
     assert_eq!(
-        validate_root_chunk(&output),
+        validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &output),
         Err(RootArrayStorageError::UnknownMetadataOwner),
     );
 }

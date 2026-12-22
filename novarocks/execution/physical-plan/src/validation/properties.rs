@@ -1937,7 +1937,7 @@ fn derive_node_output_properties_from(
             }
             return Ok(Some(expected));
         }
-        NodeKind::Repeat { .. } | NodeKind::Unpivot { .. } => {
+        NodeKind::Repeat { .. } => {
             let Some(input) = node
                 .inputs
                 .first()
@@ -1949,20 +1949,14 @@ fn derive_node_output_properties_from(
             else {
                 return Ok(None);
             };
-            let value_mapping = match &node.kind {
-                NodeKind::Unpivot { spec } => {
-                    spec.passthrough.iter().copied().collect::<BTreeMap<_, _>>()
-                }
-                NodeKind::Repeat { .. } => input_node
-                    .output
-                    .columns
-                    .iter()
-                    .copied()
-                    .filter(|value| node.output.columns.contains(value))
-                    .map(|value| (value, value))
-                    .collect::<BTreeMap<_, _>>(),
-                _ => unreachable!(),
-            };
+            let value_mapping = input_node
+                .output
+                .columns
+                .iter()
+                .copied()
+                .filter(|value| node.output.columns.contains(value))
+                .map(|value| (value, value))
+                .collect::<BTreeMap<_, _>>();
             let mut expected = crate::remap_properties_through_values(input, &value_mapping);
             expected.ordering = Box::default();
             if target.actual(node, &expected) != &expected {

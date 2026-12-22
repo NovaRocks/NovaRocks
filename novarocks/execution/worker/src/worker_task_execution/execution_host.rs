@@ -788,21 +788,12 @@ impl WorkerTaskExecutionHost {
         &self,
         identity: TaskIdentity,
         sink: Option<&novarocks_local_program::StaticSinkProgram>,
-        statistics_source_is_unpivot: bool,
         preparation: &novarocks_worker::TaskPreparationContext,
         preparation_child: &Arc<BackendPreparationChild>,
         memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<Option<Arc<RpcRootResultSession>>, HostRejection> {
         let root_session = match sink {
             Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) => {
-                if contract.kind()
-                    == novarocks_result_types::RootOutputKind::InternalFacts(
-                        novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
-                    )
-                    && !statistics_source_is_unpivot
-                {
-                    return Err(host_failure(RootPreparationFailure::StatisticsSource));
-                }
                 preparation_child.begin_root_birth().map_err(host_failure)?;
                 let channel =
                     novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
@@ -1120,10 +1111,6 @@ impl WorkerTaskExecutionHost {
         let root_session = self.open_root_result_session(
             identity,
             program.graph().sink(),
-            matches!(
-                program.graph().nodes()[program.graph().root().index()].kind(),
-                novarocks_local_program::ProgramNodeKind::Unpivot { .. }
-            ),
             &preparation_scope,
             &preparation_child,
             memory.binding(),
@@ -3174,31 +3161,6 @@ fn compiled_package_rejection(
     HostRejection::from_domain_with_detail(failure_category(&failure), failure, detail)
 }
 
-#[derive(Debug)]
-enum RootPreparationFailure {
-    StatisticsSource,
-}
-impl std::fmt::Display for RootPreparationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::StatisticsSource => {
-                f.write_str("StatisticsArtifactV1 requires its bounded final Unpivot source")
-            }
-        }
-    }
-}
-impl std::error::Error for RootPreparationFailure {}
-impl novarocks_execution_types::failure::FailureProjection for RootPreparationFailure {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        use novarocks_execution_types::failure::*;
-        match self {
-            Self::StatisticsSource => FailureFact::new(
-                FailureClass::Invariant,
-                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9400).unwrap()),
-            ),
-        }
-    }
-}
 pub(super) fn execution_rejection(source: ExecutionFailure) -> HostRejection {
     let detail = source.safe_detail();
     HostRejection::from_domain_with_detail(failure_category(&source), source, detail)
@@ -7796,89 +7758,12 @@ pub(crate) mod tests {
         };
         assert_eq!(
             data.body().as_ref(),
-            &[
-                83, 84, 65, 49, 36, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 7, 0,
-                0, 0, 116, 104, 101, 116, 97, 255, 0, 3
-            ]
+            &[83, 84, 65, 49, 15, 0, 0, 0, 0, 0, 0, 0, 255, 0, 3]
         );
         assert_single_row_end_without_ack(&fixture, root, data, &runtime);
         drop(delivery);
         fixture.abort();
         fixture.host.inner.root_producer_pool.shutdown().unwrap();
-    }
-
-    #[test]
-    fn statistics_host_refuses_an_unprotected_source_before_channel_installation() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(facts.clone()));
-        let root = identity(91_007, 1, 1);
-        let descriptor = consistent_descriptor(root);
-        let body = Body::bounded_root(
-            novarocks_result_types::FrozenRootOutput::InternalFacts(
-                novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
-            ),
-            &[1],
-        );
-        inspect_rpc_receiver(
-            &host,
-            facts,
-            descriptor.clone(),
-            body.input(),
-            None,
-            move |result| {
-                let error = result
-                    .as_ref()
-                    .expect_err("the actual backend install must refuse this input");
-                use novarocks_execution_types::failure::{FailureClass, domain};
-                let author = assert_host_refusal_source::<super::RootPreparationFailure>(
-                    error,
-                    TaskFailureCategory::Internal,
-                    expected_refusal_fact(FailureClass::Invariant, domain::RPC, 9400),
-                    "Invariant failure (reason 13:9400)",
-                );
-                assert!(matches!(
-                    author,
-                    super::RootPreparationFailure::StatisticsSource
-                ));
-                assert_eq!(
-                    author.to_string(),
-                    "StatisticsArtifactV1 requires its bounded final Unpivot source"
-                );
-            },
-        );
-        assert!(host.task_runtime(root).is_none());
-        host.root_producer_pool.shutdown().unwrap();
-    }
-
-    #[test]
-    fn statistics_host_rejects_a_field_id_that_the_generic_unpivot_would_accept() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(facts.clone()));
-        let root = identity(91_006, 1, 1);
-        let descriptor = consistent_descriptor(root);
-        let body = Body::bounded_statistics_with_field_id(0);
-        inspect_rpc_receiver(
-            &host,
-            facts,
-            descriptor.clone(),
-            body.input(),
-            None,
-            move |result| {
-                let error = result
-                    .as_ref()
-                    .expect_err("generic Unpivot must not replace the protected Statistics source");
-                assert!(
-                    format!("{error:?}")
-                        .contains("statistics field IDs must be positive and unique"),
-                    "unexpected Statistics preparation refusal: {error:?}"
-                );
-            },
-        );
-        assert!(host.task_runtime(root).is_none());
-        // Prepare rollback activates asynchronous producer cleanup. Joining
-        // proves the last worker pin has exited; shutdown keeps the pool's
-        // original fixed reservation, so the full-capacity oracle is unchanged.
-        host.root_producer_pool.shutdown().unwrap();
     }
 
     #[test]

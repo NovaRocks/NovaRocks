@@ -15,13 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Materialize every frozen statistics mapping at the compiled aggregate port.
-
-use arrow::array::{Array, ArrayRef, BinaryArray, Int32Array, ListArray, MapArray, StringArray};
+//! Check the compiled final statistics aggregate at its actual result boundary.
+use arrow::array::{ArrayRef, BinaryArray};
 use arrow::datatypes::DataType;
-use novarocks_execution::exec::operators::StatisticsMaterializerForTest;
-use novarocks_execution::exec::pipeline::step::{NextStep, RootPending, RootStep, StepResult};
-use novarocks_local_program::{LocalProgram, ProgramNodeKind, UnpivotConstant};
+use arrow::record_batch::RecordBatch;
+use novarocks_execution::exec::chunk::{Chunk, ChunkSchema};
+use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_result_types::{
     FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,
 };
@@ -196,92 +195,42 @@ fn sql_authored_statistics_program(label: &str, artifact_count: i32) -> Arc<Loca
 }
 
 #[test]
-fn frozen_statistics_mappings_emit_all_artifacts_past_the_old_metadata_limit() {
-    let label = "x".repeat(65_520);
-    let local = sql_authored_statistics_program(&label, 256);
+fn final_aggregate_projects_one_body_per_manifest_ordinal() {
+    let local = sql_authored_statistics_program("theta", 256);
     let root = &local.graph().nodes()[local.graph().root().index()];
-    let ProgramNodeKind::Unpivot {
-        input,
-        value_mappings,
+    let ProgramNodeKind::Aggregate {
+        functions,
+        group_by,
+        need_finalize,
+        input_is_intermediate,
         ..
     } = root.kind()
     else {
-        panic!("SQL-authored statistics must lower its original Unpivot arm");
+        panic!("expected final aggregate")
     };
-    assert_eq!(value_mappings.len(), 256);
-    for mapping in value_mappings {
-        for literal in &mapping.constants {
-            if let UnpivotConstant::Utf8Map(entries) = literal {
-                assert!(entries.is_empty(), "ANALYZE must use empty properties");
-            }
-        }
-    }
-    let input = local.graph().nodes()[input.index()].output_layout();
-    // Isolate the materializer by supplying the original compiled final
-    // aggregate port. The bound fields and constants come from the same
-    // frozen package; the short body is this fixture's independent input.
-    let arrays: Vec<ArrayRef> = input
-        .schema()
-        .fields()
-        .iter()
-        .map(|field| {
-            assert_eq!(field.data_type(), &DataType::Binary);
-            Arc::new(BinaryArray::from_iter_values([
-                b"actual decoded aggregate".as_slice()
-            ])) as ArrayRef
-        })
+    assert!(group_by.is_empty() && *need_finalize && *input_is_intermediate);
+    assert_eq!(functions.len(), 256);
+    let layout = root.output_layout();
+    assert_eq!(layout.schema().fields().len(), 256);
+    let columns = (0..256u16)
+        .map(|i| Arc::new(BinaryArray::from_vec(vec![i.to_le_bytes().as_slice()])) as ArrayRef)
         .collect();
-    let mut materializer = StatisticsMaterializerForTest::try_new(local, arrays).unwrap();
-    assert_eq!(
-        materializer.batch_target_bytes(),
-        novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
-    );
-
-    let mut next_id = 1;
-    let mut metadata_bytes = 0;
-    let mut batches = 0;
-    while next_id <= 256 {
-        let permit = StatisticsMaterializerForTest::permit();
-        loop {
-            match materializer.drive(&permit).unwrap() {
-                RootStep::Pending(RootPending::Runnable) => {}
-                RootStep::Complete(StepResult {
-                    output: Some(chunk),
-                    ..
-                }) => {
-                    batches += 1;
-                    let columns = chunk.record_batch().columns();
-                    let ids = columns[0].as_any().downcast_ref::<ListArray>().unwrap();
-                    let labels = columns[1].as_any().downcast_ref::<StringArray>().unwrap();
-                    let bodies = columns[2].as_any().downcast_ref::<BinaryArray>().unwrap();
-                    let properties = columns[3].as_any().downcast_ref::<MapArray>().unwrap();
-                    assert_eq!(bodies.null_count(), 0);
-                    for row in 0..chunk.len() {
-                        let id = ids.value(row);
-                        let id = id.as_any().downcast_ref::<Int32Array>().unwrap();
-                        assert_eq!(id.values().as_ref(), &[next_id]);
-                        assert_eq!(labels.value(row), label);
-                        assert_eq!(bodies.value(row), b"actual decoded aggregate");
-                        assert_eq!(properties.value_length(row), 0);
-                        metadata_bytes += 24 + 4 * id.len() + labels.value(row).len();
-                        next_id += 1;
-                    }
-                    break;
-                }
-                _ => panic!("frozen statistics did not reach the materializer output"),
-            }
-        }
+    let input = Chunk::try_new_with_chunk_schema(
+        RecordBatch::try_new(layout.schema().clone(), columns).unwrap(),
+        ChunkSchema::from_compiled_layout(layout).unwrap(),
+    )
+    .unwrap();
+    let output = crate::project_materialization::run_project(local, None, input);
+    assert_eq!(output.len(), 1);
+    assert_eq!(output.columns().len(), 256);
+    for (i, array) in output.columns().iter().enumerate() {
+        assert_eq!(
+            array
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+                .value(0),
+            (i as u16).to_le_bytes()
+        );
     }
-    assert_eq!(next_id, 257);
-    assert!(batches > 1);
-    assert_eq!(metadata_bytes, (16 << 20) + 3072);
-    let last = StatisticsMaterializerForTest::permit();
-    assert!(matches!(
-        materializer.drive(&last).unwrap(),
-        RootStep::Complete(StepResult {
-            output: None,
-            next: NextStep::Finished,
-            ..
-        })
-    ));
 }

@@ -1,0 +1,7 @@
+-- query 6
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+a	NULL	3.0	0.0	NULL	0	2
+b	NULL	10.0	0.0	NULL	0	9
+c	NULL	100.0	0.0	NULL	1	100
+NULL	NULL	NULL	NULL	100.0	NULL	NULL

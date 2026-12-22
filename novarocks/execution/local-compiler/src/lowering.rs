@@ -38,7 +38,6 @@ use crate::{
         plan_multicast_output,
     },
     topn::lower_topn,
-    unpivot::{UnpivotLoweringError, UnpivotLoweringInput, lower_unpivot_with_creation},
     values::lower_values_with_creation,
 };
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
@@ -219,18 +218,7 @@ impl From<RepeatLoweringError> for FragmentCompileError {
         }
     }
 }
-impl From<UnpivotLoweringError> for FragmentCompileError {
-    fn from(error: UnpivotLoweringError) -> Self {
-        match error {
-            UnpivotLoweringError::Control(c) => Self::Control(c),
-            UnpivotLoweringError::Invalid(m) => Self::Invalid(m),
-            e => Self::Owner {
-                phase: "Unpivot",
-                error: novarocks_failure_types::SharedFailureCause::new(e),
-            },
-        }
-    }
-}
+
 owner_error!(LayoutCompileError, "layout");
 owner_error!(ValuesCompileError, "values");
 owner_error!(BindingRequirementsCompileError, "requirements");
@@ -680,7 +668,6 @@ fn lower_with_creation<
             | NodeKind::Limit { .. }
             | NodeKind::AssertOneRow(_)
             | NodeKind::Repeat { .. }
-            | NodeKind::Unpivot { .. }
             | NodeKind::ChangeEventExpand { .. }
             | NodeKind::Aggregate { .. } => node.inputs.len() == 1,
             NodeKind::WriteLayoutKey { .. } => node.id == physical.root() && node.inputs.len() == 1,
@@ -1654,32 +1641,7 @@ fn lower_with_creation<
                     nodes[child.index()].output_layout().clone(),
                 )
             }
-            NodeKind::Unpivot { .. } => {
-                let child =
-                    *local_ids
-                        .get(&node.inputs[0])
-                        .ok_or(FragmentCompileError::Invalid(
-                            "missing lowered Unpivot child",
-                        ))?;
-                let sources = channels_plan.unpivot_sources.get(&source).ok_or(
-                    FragmentCompileError::Invalid("missing planned Unpivot input sources"),
-                )?;
-                work.flush()?;
-                lower_unpivot_with_creation(
-                    package,
-                    node,
-                    id,
-                    UnpivotLoweringInput {
-                        node: child,
-                        layout: nodes[child.index()].output_layout(),
-                        sources,
-                        expressions: expressions.roots(source)?,
-                    },
-                    &planned.slots,
-                    work.control(),
-                    creation,
-                )?
-            }
+
             NodeKind::WriteLayoutKey {
                 key_inputs,
                 output_key,

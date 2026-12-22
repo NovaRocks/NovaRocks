@@ -80,10 +80,10 @@ pub use program::{
     ProgramWriteLayoutEffects, ProjectExpressionSlot, ProjectExpressionSlots, RowAssertion,
     SetOpKind, SortExpression, StaticAggregateCall, StaticAggregateOrder,
     StaticAggregateTypeSignature, StaticWindowFunction, StaticWriterProjection,
-    StreamingPreaggregationMode, TableFunctionOutputSlot, UnpivotConstant, UnpivotMapping,
-    UnpivotPassthrough, WindowBoundary, WindowFrame, WindowFunctionKind, WindowType,
-    WriterFinalAggregateCall, WriterFinalAggregatePlan, WriterGroupedUnpivotMapping,
-    WriterGroupedUnpivotPlan, WriterPartialAggregateCall,
+    StreamingPreaggregationMode, TableFunctionOutputSlot, UnpivotConstant, WindowBoundary,
+    WindowFrame, WindowFunctionKind, WindowType, WriterFinalAggregateCall,
+    WriterFinalAggregatePlan, WriterGroupedUnpivotMapping, WriterGroupedUnpivotPlan,
+    WriterPartialAggregateCall,
 };
 pub use provenance::*;
 pub use requirements::{

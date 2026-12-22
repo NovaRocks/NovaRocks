@@ -28,7 +28,6 @@ enum Reason {
     Expression = 12,
     Channels = 20,
     Repeat = 21,
-    Unpivot = 22,
 }
 fn fact(class: FailureClass, reason: Reason) -> FailureFact {
     FailureFact::new(
@@ -101,7 +100,7 @@ impl FailureProjection for crate::channels::ChannelLoweringError {
             Self::Control(source) => source.failure_fact(),
             Self::ValueType(source) => source.failure_fact(),
             Self::Repeat(source) => source.failure_fact(),
-            Self::Unpivot(source) => source.failure_fact(),
+
             Self::Compile(source) => source.failure_fact(),
             Self::Invalid(_) => fact(FailureClass::Invariant, Reason::Channels),
         }
@@ -114,17 +113,6 @@ impl FailureProjection for crate::repeat::RepeatLoweringError {
             Self::ValueType(source) => source.failure_fact(),
             Self::Layout(source) => source.failure_fact(),
             Self::Invalid(_) => fact(FailureClass::Invariant, Reason::Repeat),
-        }
-    }
-}
-impl FailureProjection for crate::unpivot::UnpivotLoweringError {
-    fn failure_fact(&self) -> FailureFact {
-        match self {
-            Self::Control(source) => source.failure_fact(),
-            Self::ValueType(source) => source.failure_fact(),
-            Self::Layout(source) => source.failure_fact(),
-            Self::Constant(source) => source.failure_fact(),
-            Self::Invalid(_) => fact(FailureClass::Invariant, Reason::Unpivot),
         }
     }
 }

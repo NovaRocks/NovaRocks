@@ -27,8 +27,7 @@ use crate::column_id::ColumnId;
 use crate::planner::payload::{
     AggregateCall, PlanAssertOneRowNode, PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode,
     PlanFilterNode, PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode,
-    PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanUnpivotNode, PlanValuesNode,
-    PlanWindowNode,
+    PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
 };
 use crate::planner::physical::runtime_filter::{
     AggregateTopNRuntimeFilterBuildIntent, RuntimeFilterBuildIntent, RuntimeFilterProbeIntent,
@@ -239,7 +238,7 @@ pub enum PhysicalPlanKind {
     Scan(PhysicalScanNode),
     Filter(PlanFilterNode),
     Project(PlanProjectNode),
-    Unpivot(PlanUnpivotNode),
+
     Sort(PlanSortNode),
     Limit(PlanLimitNode),
     Values(PlanValuesNode),
@@ -274,7 +273,6 @@ impl PhysicalPlanKind {
             "Scan",
             "Filter",
             "Project",
-            "Unpivot",
             "Sort",
             "Limit",
             "Values",

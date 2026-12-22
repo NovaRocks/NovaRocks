@@ -15,32 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compiled Unpivot: every input row becomes one output row per frozen value
-//! mapping.
-//!
-//! Output channels follow the node's frozen layout exactly: passthrough
-//! channels copy their input channel, the value channel takes the mapping's
-//! input channel, and each literal channel takes the mapping's constant. A
-//! scalar constant is a compiled `UnpivotConstant` root, evaluated by this
-//! driver's own instance once per input batch over every input row; Int32List
-//! and Utf8Map constants are frozen values materialized with the output
-//! channel's exact Arrow type. Expansion is mapping-major (the relational
-//! contract promises no order), and every output batch honors the frozen row
-//! and byte budgets through the same budget search as the legacy Unpivot.
-//!
-//! Reused legacy pieces are array code only: segment flattening, owned part
-//! concatenation and the budget search. The legacy ExprArena constant
-//! evaluation is not used.
-//!
-//! The expansion itself -- per-channel producers over one input batch and its
-//! evaluated constants, emitted under the frozen budgets -- is the reusable
-//! `UnpivotExpansion` core; the writer's grouped Unpivot runs it once per
-//! target with that target's own mappings.
+//! Materialize a grouped writer statistics batch from the final aggregate.
+//! Each target uses its own mappings and output literal types.
 
-use crate::exec::fragment::error::{
-    FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
-};
-use crate::exec::pipeline::operator::OperatorLifecycle;
 use std::alloc::Layout;
 use std::sync::Arc;
 
@@ -49,32 +26,17 @@ use arrow::array::{
 };
 use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, FieldRef};
-use novarocks_local_program::SlotId;
-use novarocks_local_program::{
-    LocalProgram, ProgramNodeId, ProgramNodeKind, ProgramRootRef, StaticLayout, UnpivotConstant,
-};
 
-use super::compiled_expression::{RuntimeKernelControl, evaluate_all, instances, root_value_type};
 use super::unpivot_processor::{
-    StatisticsBatchLayout, concat_owned_with_construction, next_bounded_output_with_construction,
-    unpivot_vec,
+    StatisticsBatchLayout, concat_owned_with_construction, unpivot_vec,
 };
 use super::unpivot_processor::{unpivot_arrow, unpivot_contract};
 use crate::exec::chunk::{Chunk, ChunkBatchProjection, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{
-    ConstructionFailure, InputConstructionFactory, InputConstructionOwner, InputEncodingPolicy,
-    Operator,
+    ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
 };
-use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::exec::pipeline::{
-    driver_step::DriverStep,
-    input::PreparedInput,
-    shape::{Transform, TransformKernel},
-    step::{NextStep, StepResult},
-};
-use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
+use crate::exec::pipeline::step::{NextStep, StepResult};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use novarocks_expression::CompiledExpressionInstance;
 use novarocks_functions::array_projection::ArrayNormalizationStep;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
 use novarocks_scalar_types::ValueTypeStorageLifetime;
@@ -106,20 +68,6 @@ pub(crate) enum Producer {
     },
 }
 
-pub struct UnpivotOperatorFactory {
-    name: String,
-    node: ProgramNodeId,
-    program: Arc<LocalProgram>,
-    sites: Vec<ProgramRootRef>,
-    producers: Arc<[Producer]>,
-    mappings: usize,
-    max_output_rows: usize,
-    max_output_bytes: usize,
-    output_layout: StaticLayout,
-    input_layout: StaticLayout,
-    error: Arc<RuntimeErrorState>,
-}
-
 pub(crate) fn list_item_field(data_type: &DataType) -> Option<&FieldRef> {
     match data_type {
         DataType::List(item) if item.data_type() == &DataType::Int32 => Some(item),
@@ -141,251 +89,6 @@ pub(crate) fn map_entries_field(data_type: &DataType) -> Option<(&FieldRef, bool
     .then_some((entries, *sorted))
 }
 
-impl UnpivotOperatorFactory {
-    pub(crate) fn try_new(
-        program: Arc<LocalProgram>,
-        node: ProgramNodeId,
-        error: Arc<RuntimeErrorState>,
-    ) -> ExecutionResult<Self> {
-        let at = node.index();
-        let nodes = program.graph().nodes();
-        let graph_node = nodes.get(at).ok_or_else(|| {
-            program_binding_failure(
-                PlanBindingKind::MissingAssignment,
-                format!("compiled Unpivot node {at} is absent"),
-            )
-        })?;
-        let ProgramNodeKind::Unpivot {
-            input,
-            passthrough_columns,
-            value_output_slot_id,
-            literal_output_slot_ids,
-            value_mappings,
-            max_output_rows,
-            max_output_bytes,
-        } = graph_node.kind()
-        else {
-            return Err(program_binding_failure(
-                PlanBindingKind::InvalidAssignment,
-                format!("compiled local node {at} is not an Unpivot"),
-            ));
-        };
-        let invalid = |what: String| {
-            program_binding_failure(
-                PlanBindingKind::InvalidAssignment,
-                format!("compiled Unpivot at local node {at} {what}"),
-            )
-        };
-        if value_mappings.is_empty() || *max_output_rows == 0 || *max_output_bytes == 0 {
-            return Err(invalid(
-                "needs a mapping and nonzero output budgets".to_string(),
-            ));
-        }
-        let input_layout = nodes
-            .get(input.index())
-            .ok_or_else(|| invalid("has no input".to_string()))?
-            .output_layout();
-        let layout = graph_node.output_layout();
-        let input_ordinal = |slot: SlotId| {
-            input_layout
-                .slots()
-                .iter()
-                .position(|candidate| *candidate == slot)
-                .ok_or_else(|| invalid(format!("reads slot {slot} outside its input")))
-        };
-        let output_ordinal = |slot: SlotId| {
-            layout
-                .slots()
-                .iter()
-                .position(|candidate| *candidate == slot)
-                .ok_or_else(|| invalid(format!("writes slot {slot} outside its output")))
-        };
-        if !input_layout.is_typed() || !layout.is_typed() {
-            return Err(invalid(
-                "requires complete typed input and output declarations".to_owned(),
-            ));
-        }
-        let binding_matches = |source: usize, target: usize| -> ExecutionResult<bool> {
-            let source = input_layout
-                .value_binding(input_layout.slots()[source])
-                .ok_or_else(|| invalid("has no source value binding".to_owned()))?;
-            let target = layout
-                .value_binding(layout.slots()[target])
-                .ok_or_else(|| invalid("has no target value binding".to_owned()))?;
-            Ok((!source.nullable() || target.nullable())
-                && source
-                    .borrowed()
-                    .same_physical_binding_ignoring_root_nullability_observed(
-                        target.borrowed(),
-                        || Ok::<(), std::convert::Infallible>(()),
-                    )
-                    .unwrap_or_else(|never| match never {}))
-        };
-        let output_type = |ordinal: usize| layout.schema().field(ordinal).data_type();
-        let mut producers: Vec<Option<Producer>> = vec![None; layout.slots().len()];
-        let mut assign = |ordinal: usize, producer: Producer| {
-            if producers[ordinal].replace(producer).is_some() {
-                return Err(invalid(format!(
-                    "output channel {ordinal} has two producers"
-                )));
-            }
-            Ok(())
-        };
-        for column in passthrough_columns {
-            let source = input_ordinal(column.input_slot_id)?;
-            let target = output_ordinal(column.output_slot_id)?;
-            if !binding_matches(source, target)? {
-                return Err(invalid(format!(
-                    "passthrough slot {} changes type",
-                    column.input_slot_id
-                )));
-            }
-            assign(target, Producer::Passthrough { input: source })?;
-        }
-        let value = output_ordinal(*value_output_slot_id)?;
-        let mut value_inputs = Vec::with_capacity(value_mappings.len());
-        for mapping in value_mappings {
-            let source = input_ordinal(mapping.input_value_slot_id)?;
-            if !binding_matches(source, value)? {
-                return Err(invalid(format!(
-                    "value slot {} differs from the value channel type",
-                    mapping.input_value_slot_id
-                )));
-            }
-            value_inputs.push(source);
-        }
-        assign(
-            value,
-            Producer::Value {
-                inputs: value_inputs,
-            },
-        )?;
-        let mut sites = Vec::new();
-        for (literal, slot) in literal_output_slot_ids.iter().enumerate() {
-            let target = output_ordinal(*slot)?;
-            let mut sources = Vec::with_capacity(value_mappings.len());
-            for (mapping_ordinal, mapping) in value_mappings.iter().enumerate() {
-                let constant = mapping.constants.get(literal).ok_or_else(|| {
-                    invalid(format!("mapping {mapping_ordinal} lacks literal {literal}"))
-                })?;
-                let source = match constant {
-                    UnpivotConstant::Scalar { expr_id, .. } => {
-                        sites.push(*expr_id);
-                        let declared =
-                            root_value_type(&program, *sites.last().expect("site was added"))?;
-                        let target_binding = layout
-                            .value_binding(*slot)
-                            .ok_or_else(|| invalid("literal binding is absent".to_owned()))?;
-                        if (declared.nullable() && !target_binding.nullable())
-                            || !declared
-                                .typed_binding()
-                                .borrowed()
-                                .same_physical_binding_ignoring_root_nullability_observed(
-                                    target_binding.borrowed(),
-                                    || Ok::<(), std::convert::Infallible>(()),
-                                )
-                                .unwrap_or_else(|never| match never {})
-                        {
-                            return Err(invalid(
-                                "literal changes its complete value declaration".to_owned(),
-                            ));
-                        }
-                        LiteralSource::Root(sites.len() - 1)
-                    }
-                    UnpivotConstant::Int32List(values) => {
-                        if list_item_field(output_type(target)).is_none()
-                            || !matches!(
-                                layout.value_binding(*slot).map(|binding| binding.value_type().kind()),
-                                Some(novarocks_scalar_types::ValueKind::List(item)) if matches!(item.kind(), novarocks_scalar_types::ValueKind::Scalar(DataType::Int32))
-                            )
-                        {
-                            return Err(invalid(format!(
-                                "Int32List constant targets {:?}",
-                                output_type(target)
-                            )));
-                        }
-                        LiteralSource::Int32List(Arc::from(values.as_slice()))
-                    }
-                    UnpivotConstant::Utf8Map(entries) => {
-                        if map_entries_field(output_type(target)).is_none()
-                            || !matches!(
-                                layout.value_binding(*slot).map(|binding| binding.value_type().kind()),
-                                Some(novarocks_scalar_types::ValueKind::Map { key, value }) if matches!(key.kind(), novarocks_scalar_types::ValueKind::String) && matches!(value.kind(), novarocks_scalar_types::ValueKind::String)
-                            )
-                        {
-                            return Err(invalid(format!(
-                                "Utf8Map constant targets {:?}",
-                                output_type(target)
-                            )));
-                        }
-                        LiteralSource::Utf8Map(Arc::from(entries.as_slice()))
-                    }
-                };
-                sources.push(source);
-            }
-            assign(target, Producer::Literal { sources })?;
-        }
-        if value_mappings
-            .iter()
-            .any(|mapping| mapping.constants.len() != literal_output_slot_ids.len())
-        {
-            return Err(invalid(
-                "has a mapping of another literal width".to_string(),
-            ));
-        }
-        let producers = producers
-            .into_iter()
-            .enumerate()
-            .map(|(ordinal, producer)| {
-                producer.ok_or_else(|| invalid(format!("output channel {ordinal} has no producer")))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let output_layout = layout.clone();
-        let input_layout = input_layout.clone();
-        let (max_output_rows, max_output_bytes) = (*max_output_rows, *max_output_bytes);
-        let mappings = value_mappings.len();
-        Ok(Self {
-            node,
-            name: format!("COMPILED_UNPIVOT (node={at})"),
-            program,
-            sites,
-            producers: Arc::from(producers),
-            mappings,
-            max_output_rows,
-            max_output_bytes,
-            output_layout,
-            input_layout,
-            error,
-        })
-    }
-}
-
-impl OperatorFactory for UnpivotOperatorFactory {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(UnpivotOperator {
-            name: self.name.clone(),
-            program: Arc::clone(&self.program),
-            sites: self.sites.clone(),
-            control: RuntimeKernelControl::new(Arc::clone(&self.error))
-                .at_expression_node(self.node),
-            instances: None,
-            expansion: None,
-            output_layout: self.output_layout.clone(),
-            input_layout: self.input_layout.clone(),
-            producers: self.producers.clone(),
-            mappings: self.mappings,
-            max_output_rows: self.max_output_rows,
-            max_output_bytes: self.max_output_bytes,
-            construction: None,
-            instance_storage: None,
-        }))
-    }
-}
-
 /// One input batch and its evaluated scalar constant columns.
 struct Expanding {
     batch: ChunkBatchProjection,
@@ -404,7 +107,6 @@ pub(crate) struct UnpivotExpansion {
     output: ChunkSchemaRef,
     input: Option<Expanding>,
     cursor: usize,
-    hint: Option<usize>,
 }
 
 impl UnpivotExpansion {
@@ -423,7 +125,6 @@ impl UnpivotExpansion {
             output,
             input: None,
             cursor: 0,
-            hint: None,
         }
     }
 
@@ -488,36 +189,6 @@ impl UnpivotExpansion {
         Ok(())
     }
 
-    pub(crate) fn step_typed(
-        &mut self,
-
-        factory: &dyn InputConstructionFactory,
-        control: &dyn KernelEvaluationControl,
-    ) -> ExecutionResult<StepResult> {
-        let Some(input) = self.input.as_ref() else {
-            return Ok(StepResult::new(None, NextStep::NeedInput, 0));
-        };
-        let total = input
-            .batch
-            .len()
-            .checked_mul(self.mappings)
-            .ok_or(KernelFailure::ResourceExhausted)?;
-        let (producers, output, cursor) = (&self.producers, &self.output, self.cursor);
-        let (chunk, rows) = next_bounded_output_with_construction(
-            total - cursor,
-            self.max_output_rows,
-            self.max_output_bytes,
-            &mut self.hint,
-            factory,
-            control,
-            |len| build_output_typed(producers, output, input, cursor, len, factory, control),
-        )?;
-        Ok(self.finish_prefix(chunk, rows, total))
-    }
-
-    /// Group the compound writer artifact before constructing any candidate
-    /// arrays. Generic SQL Unpivot continues to enforce its explicit byte
-    /// constraint through step_typed.
     pub(crate) fn step_writer_statistics(
         &mut self,
 
@@ -654,23 +325,6 @@ fn statistics_row_layout(
         }
     }
     Ok(layout)
-}
-
-struct UnpivotOperator {
-    name: String,
-    program: Arc<LocalProgram>,
-    sites: Vec<ProgramRootRef>,
-    control: RuntimeKernelControl,
-    instances: Option<Vec<CompiledExpressionInstance>>,
-    expansion: Option<UnpivotExpansion>,
-    output_layout: StaticLayout,
-    input_layout: StaticLayout,
-    producers: Arc<[Producer]>,
-    mappings: usize,
-    max_output_rows: usize,
-    max_output_bytes: usize,
-    construction: Option<Arc<dyn InputConstructionFactory>>,
-    instance_storage: Option<ValueTypeStorageLifetime>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1117,165 +771,3 @@ fn build_output_typed(
         owner.observe(0, &[], step)
     })?)
 }
-
-impl OperatorLifecycle for UnpivotOperator {
-    fn creates_typed_storage(&self) -> bool {
-        true
-    }
-    fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
-        self.control.bind_construction_factory(factory.clone());
-        self.construction = Some(factory);
-    }
-    fn prepare(&mut self) -> ExecutionResult<()> {
-        if self.expansion.is_some() {
-            return Ok(());
-        }
-        let factory = self
-            .construction
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        let output = factory.create_compiled_chunk_schema(&self.output_layout)?;
-        self.expansion = Some(UnpivotExpansion::new(
-            self.producers.clone(),
-            output,
-            self.mappings,
-            self.max_output_rows,
-            self.max_output_bytes,
-        ));
-        Ok(())
-    }
-    fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
-        self.control.bind_runtime_memory(state);
-        Ok(())
-    }
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        if let Some(expansion) = &mut self.expansion {
-            expansion.input = None;
-        }
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        if let Some(expansion) = &mut self.expansion {
-            expansion.input = None;
-        }
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        if let Some(expansion) = &mut self.expansion {
-            expansion.input = None;
-        }
-    }
-}
-impl InputEncodingPolicy for UnpivotOperator {}
-impl TransformKernel for UnpivotOperator {
-    fn apply(
-        &mut self,
-        _ctx: &mut DriverStep<'_>,
-        chunk: PreparedInput,
-    ) -> ExecutionResult<StepResult> {
-        let chunk = chunk.into_uncovered_chunk()?;
-        let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
-        if chunk.is_empty() {
-            return Ok(StepResult::new(None, NextStep::NeedInput, 0));
-        }
-        self.expansion
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        if chunk.chunk_schema().slot_ids() != self.input_layout.slots() {
-            return Err(ConstructionFailure::InvalidSource(
-                "compiled Unpivot input occurrences differ from its declaration".to_owned(),
-            )
-            .into());
-        }
-        let factory = self
-            .construction
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        let owner = factory.begin_input_construction(&chunk)?;
-        for (ordinal, slot) in chunk.chunk_schema().slots().iter().enumerate() {
-            let declared = self
-                .input_layout
-                .value_binding(self.input_layout.slots()[ordinal])
-                .ok_or_else(|| {
-                    ConstructionFailure::InvalidSource(
-                        "compiled Unpivot input binding is absent".to_owned(),
-                    )
-                })?;
-            if slot.name() != self.input_layout.schema().field(ordinal).name()
-                || !slot.typed_binding().borrowed().exactly_equals_observed(
-                    declared.borrowed(),
-                    || {
-                        owner.observe(
-                            ordinal,
-                            &[],
-                            ArrayNormalizationStep::InspectConstructionWork { units: 1 },
-                        )
-                    },
-                )?
-            {
-                return Err(ConstructionFailure::InvalidSource(
-                    "compiled Unpivot input changes its complete value binding".to_owned(),
-                )
-                .into());
-            }
-        }
-        if self.instances.is_none() {
-            if !self.sites.is_empty() {
-                owner.request(
-                    Layout::array::<CompiledExpressionInstance>(self.sites.len())
-                        .map_err(|_| KernelFailure::ResourceExhausted)?,
-                )?;
-            }
-            self.instance_storage = Some(owner.storage_lifetime());
-        }
-        instances(
-            &mut self.instances,
-            &self.program,
-            &self.sites,
-            &self.control,
-        )?;
-        let instances = self.instances.as_mut().expect("instances were created");
-        let mut constants = unpivot_vec::<ArrayRef>(self.sites.len(), owner.as_ref())?;
-        for (instance, site) in instances.iter_mut().zip(&self.sites) {
-            constants.push(evaluate_all(
-                instance,
-                *site,
-                chunk.record_batch(),
-                &self.control,
-            )?);
-        }
-        let storage = chunk.source_storage_lifetime_observed::<ConstructionFailure>(
-            owner.storage_lifetime(),
-            |layout| owner.request(layout),
-        )?;
-        let expansion = self
-            .expansion
-            .as_mut()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        expansion.input = Some(Expanding {
-            batch: chunk.into_batch_projection(),
-            constants,
-            storage: Some(storage),
-        });
-        expansion.cursor = 0;
-        Ok(StepResult::new(None, NextStep::Runnable, rows))
-    }
-    fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        let factory = self
-            .construction
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        self.expansion
-            .as_mut()
-            .ok_or(ConstructionFailure::MissingOwner)?
-            .step_typed(factory.as_ref(), &self.control)
-    }
-}
-
-#[cfg(test)]
-#[path = "compiled_unpivot/creation_tests.rs"]
-mod creation_tests;

@@ -46,11 +46,8 @@ use std::sync::Arc;
 
 mod compiled;
 #[cfg(test)]
-pub(crate) use compiled::expand_tests::{unpivot_program, unpivot_rows};
-#[cfg(test)]
 pub(crate) use compiled::family_fixture::{
     compile as compile_family_fixture, package_with_sink as family_package_with_sink,
-    package_with_sink_and_names as family_package_with_sink_and_names, values as family_values,
     values_chunk_program,
 };
 #[cfg(test)]

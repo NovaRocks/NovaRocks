@@ -94,13 +94,13 @@ use {
         RuntimeFilterProducer, RuntimeFilterProducerProgress, RuntimeFilterProducerTarget,
         RuntimeFilterReduction, RuntimeFilterWitnessId, SetOperationKind, SortDirection, SortExpr,
         SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase,
-        UnpivotConstant as ContractUnpivotConstant, UnpivotSpec, UnpivotValueMapping,
-        ValidationErrorCategory, ValidationErrors, ValueId, ValueOrigin, ValueType,
-        WRITER_MULTIPLEX_SCHEMA_REVISION, WindowBound as ContractWindowBound, WindowCallSpec,
-        WindowFrame as ContractWindowFrame, WindowFrameExclusion, WindowFrameUnits, WindowSpec,
-        WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterGroupedUnpivotMapping,
-        WriterGroupedUnpivotSpec, WriterRelationField, WriterRelationFieldRole,
-        WriterRelationSchema, WriterTarget, WriterTargetField,
+        UnpivotConstant as ContractUnpivotConstant, ValidationErrorCategory, ValidationErrors,
+        ValueId, ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
+        WindowBound as ContractWindowBound, WindowCallSpec, WindowFrame as ContractWindowFrame,
+        WindowFrameExclusion, WindowFrameUnits, WindowSpec, WriterAggregateCall, WriterDerivedKind,
+        WriterFinishSpec, WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
+        WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
+        WriterTargetField,
     },
 };
 
@@ -2284,7 +2284,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             PhysicalPlanKind::PersistentGroupingHash(hash) => {
                 self.lower_persistent_grouping_hash(plan, hash)
             }
-            PhysicalPlanKind::Unpivot(unpivot) => self.lower_unpivot(plan, unpivot),
+
             PhysicalPlanKind::Limit(limit) => self.lower_limit(plan, limit),
             PhysicalPlanKind::Sort(sort) => self.lower_sort(plan, sort),
             PhysicalPlanKind::TopN(topn) => self.lower_topn(plan, topn),
@@ -8222,160 +8222,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn lower_unpivot(
-        &mut self,
-        plan: &PhysicalPlanNode,
-        unpivot: &crate::planner::payload::PlanUnpivotNode,
-    ) -> Result<LoweredNode, ContractLoweringError> {
-        expect_children(plan, 1)?;
-        require_output_shape("Unpivot", &plan.output_columns, &unpivot.output_columns)?;
-        unpivot
-            .validate_against(
-                &plan.children[0].output_columns,
-                self.constant_policy,
-                self.control,
-            )
-            .map_err(|error| match error {
-                crate::compiler::SqlCompileError::Cancelled => {
-                    ContractLoweringError::Control(CompileControlError::Cancelled)
-                }
-                crate::compiler::SqlCompileError::DeadlineExceeded => {
-                    ContractLoweringError::Control(CompileControlError::DeadlineExceeded)
-                }
-                crate::compiler::SqlCompileError::ResourceExhausted => {
-                    ContractLoweringError::Control(CompileControlError::ResourceExhausted)
-                }
-                error => ContractLoweringError::InvalidUnpivot {
-                    detail: error.to_string(),
-                },
-            })?;
-
-        let child = self.lower_node(&plan.children[0])?;
-        let node = self.fragment_mut().reserve_node_id()?;
-        let mut output = Vec::with_capacity(plan.output_columns.len());
-        let mut columns = BTreeMap::new();
-        for (ordinal, column) in plan.output_columns.iter().enumerate() {
-            let value = self.fragment_mut().add_value(
-                value_type(column),
-                ValueOrigin::NodeOutput {
-                    node,
-                    output_ordinal: checked_ordinal("Unpivot output", ordinal)?,
-                },
-            )?;
-            insert_output_column("Unpivot", ordinal, column, value, &mut columns)?;
-            output.push(value);
-        }
-
-        let passthrough = unpivot
-            .passthrough_columns
-            .iter()
-            .map(|mapping| {
-                Ok((
-                    child.columns.get(&mapping.input_column_id).copied().ok_or(
-                        ContractLoweringError::UnknownColumnReference(mapping.input_column_id),
-                    )?,
-                    columns.get(&mapping.output_column_id).copied().ok_or(
-                        ContractLoweringError::UnknownColumnReference(mapping.output_column_id),
-                    )?,
-                ))
-            })
-            .collect::<Result<Vec<_>, ContractLoweringError>>()?;
-        let value_output = columns
-            .get(&unpivot.value_output_column_id)
-            .copied()
-            .ok_or(ContractLoweringError::UnknownColumnReference(
-                unpivot.value_output_column_id,
-            ))?;
-        let literal_outputs = unpivot
-            .literal_output_column_ids
-            .iter()
-            .map(|column| {
-                columns
-                    .get(column)
-                    .copied()
-                    .ok_or(ContractLoweringError::UnknownColumnReference(*column))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut mappings = Vec::with_capacity(unpivot.value_mappings.len());
-        for mapping in &unpivot.value_mappings {
-            let input = child
-                .columns
-                .get(&mapping.input_value_column_id)
-                .copied()
-                .ok_or(ContractLoweringError::UnknownColumnReference(
-                    mapping.input_value_column_id,
-                ))?;
-            let mut constants = Vec::with_capacity(mapping.constants.len());
-            for constant in &mapping.constants {
-                constants.push(match constant {
-                    crate::analysis::UnpivotConstant::Scalar(expression) => {
-                        let definition =
-                            self.lower_expression(node, expression, &BTreeMap::new())?;
-                        ContractUnpivotConstant::Scalar(self.root_definition(
-                            node,
-                            definition,
-                            EvaluationDemand::Value,
-                            RootScope::Port(0),
-                        )?)
-                    }
-                    crate::analysis::UnpivotConstant::Int32List(_)
-                    | crate::analysis::UnpivotConstant::Utf8Map(_) => {
-                        self.author_unpivot_collection(constant)?
-                    }
-                });
-            }
-            mappings.push(UnpivotValueMapping {
-                input,
-                constants: constants.into_boxed_slice(),
-            });
-        }
-        let max_output_rows = u64::try_from(unpivot.max_output_rows).map_err(|_| {
-            ContractLoweringError::InvalidUnpivot {
-                detail: "max_output_rows exceeds u64".to_string(),
-            }
-        })?;
-        let max_output_bytes = u64::try_from(unpivot.max_output_bytes).map_err(|_| {
-            ContractLoweringError::InvalidUnpivot {
-                detail: "max_output_bytes exceeds u64".to_string(),
-            }
-        })?;
-        let passthrough_map = passthrough.iter().copied().collect::<BTreeMap<_, _>>();
-        self.fragment_mut().add_row_rewriting(
-            node,
-            child.node,
-            Some(&passthrough_map),
-            output.clone().into_boxed_slice(),
-            NodeKind::Unpivot {
-                spec: UnpivotSpec {
-                    passthrough: passthrough.into_boxed_slice(),
-                    value_output,
-                    literal_outputs: literal_outputs.into_boxed_slice(),
-                    mappings: mappings.into_boxed_slice(),
-                    max_output_rows,
-                    max_output_bytes,
-                },
-            },
-        )?;
-        let properties = self
-            .fragment_mut()
-            .node_output_properties(node)
-            .expect("the node was just inserted")
-            .clone();
-        Ok(LoweredNode {
-            fragment: self.current_fragment,
-            node,
-            output: output.into_boxed_slice(),
-            columns,
-            properties,
-            display_names: plan
-                .output_columns
-                .iter()
-                .map(|column| column.name.clone())
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        })
-    }
-
     fn lower_limit(
         &mut self,
         plan: &PhysicalPlanNode,
@@ -13129,7 +12975,6 @@ fn check_maintenance_input(kind: &PhysicalPlanKind) -> Result<(), ContractLoweri
         | Values(_)
         | Filter(_)
         | Project(_)
-        | Unpivot(_)
         | Sort(_)
         | TopN(_)
         | Window(_)
@@ -13164,7 +13009,7 @@ fn physical_kind_name(kind: &PhysicalPlanKind) -> &'static str {
         PhysicalPlanKind::Scan(_) => "Scan",
         PhysicalPlanKind::Filter(_) => "Filter",
         PhysicalPlanKind::Project(_) => "Project",
-        PhysicalPlanKind::Unpivot(_) => "Unpivot",
+
         PhysicalPlanKind::Sort(_) => "Sort",
         PhysicalPlanKind::Limit(_) => "Limit",
         PhysicalPlanKind::Values(_) => "Values",
@@ -13268,9 +13113,7 @@ pub(crate) enum ContractLoweringError {
     InvalidAggregate {
         detail: &'static str,
     },
-    InvalidUnpivot {
-        detail: String,
-    },
+
     InvalidRepeat {
         detail: String,
     },
@@ -13448,7 +13291,7 @@ impl fmt::Display for ContractLoweringError {
             Self::InvalidAggregate { detail } => {
                 write!(formatter, "invalid HashAggregate: {detail}")
             }
-            Self::InvalidUnpivot { detail } => write!(formatter, "invalid Unpivot: {detail}"),
+
             Self::InvalidRepeat { detail } => write!(formatter, "invalid Repeat: {detail}"),
             Self::InvalidWindow { detail } => write!(formatter, "invalid Window: {detail}"),
             Self::InvalidTableFunction { detail } => {

@@ -18,8 +18,7 @@
 //! Module-only PreparedWriteCommitV1 codec evidence: exact records, limits
 //! refused before a byte is written, bounded turns and no cursor allocation.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use super::no_allocation;
 use std::sync::Arc;
 
 use arrow::array::{
@@ -33,38 +32,6 @@ use novarocks_connector_types::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES;
 use novarocks_result_render::RenderTurnStatus;
 use novarocks_rpc_codec::root_write_commit_codec::*;
 use novarocks_worker_execution::root_write_commit_codec::*;
-
-thread_local! {
-    static TRACK: Cell<bool> = const { Cell::new(false) };
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-struct Probe;
-fn allocated() {
-    if TRACK.try_with(Cell::get).unwrap_or(false) {
-        let _ = ALLOCATIONS.try_with(|calls| calls.set(calls.get() + 1));
-    }
-}
-// SAFETY: All requests are forwarded unchanged to System; observation uses
-// allocation-free per-thread scalar cells and never allocation contents.
-unsafe impl GlobalAlloc for Probe {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        allocated();
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        allocated();
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        allocated();
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-#[global_allocator]
-static ALLOCATOR: Probe = Probe;
 
 #[derive(Clone)]
 enum ExpectedRecord {
@@ -249,11 +216,7 @@ fn encode(batch: RecordBatch, totals: WriteCommitTotals, output: usize) -> Encod
         error: None,
     };
     loop {
-        TRACK.with(|track| track.set(true));
-        ALLOCATIONS.with(|calls| calls.set(0));
-        let turn = encoder.step(&mut buffer);
-        TRACK.with(|track| track.set(false));
-        assert_eq!(ALLOCATIONS.with(Cell::get), 0, "cursor step allocated");
+        let turn = no_allocation(|| encoder.step(&mut buffer));
         let turn = match turn {
             Ok(turn) => turn,
             Err(error) => {

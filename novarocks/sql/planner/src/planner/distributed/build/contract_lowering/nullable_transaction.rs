@@ -1217,64 +1217,7 @@ impl ContractLoweringVisitor<'_> {
                             }
                         }
                     }
-                    NodeKind::Unpivot { spec } => {
-                        if value.id == spec.value_output {
-                            for mapping in spec.mappings.iter() {
-                                self.work.step()?;
-                                revised = revised
-                                    .with_nullable(
-                                        revised.nullable()
-                                            || (self
-                                                .construction_value(fragment, mapping.input)?
-                                                .ty
-                                                .nullable()),
-                                    )
-                                    .expect("validated root NULL contract");
-                            }
-                        } else if let Some((input, _)) = spec
-                            .passthrough
-                            .iter()
-                            .find(|(_, output)| *output == value.id)
-                        {
-                            revised = published_value_type(
-                                &value.ty,
-                                &self.construction_value(fragment, *input)?.ty,
-                            );
-                        }
-                        if let Some(literal_ordinal) = spec
-                            .literal_outputs
-                            .iter()
-                            .position(|output| *output == value.id)
-                        {
-                            for mapping in spec.mappings.iter() {
-                                self.work.step()?;
-                                let constant = mapping.constants.get(literal_ordinal)
-                                    .ok_or_else(|| invalid("unpivot literal occurrence differs from its original width"))?;
-                                if let novarocks_physical_plan::UnpivotConstant::Scalar(expr) =
-                                    constant
-                                {
-                                    self.work.step()?;
-                                    let expr =
-                                        self.construction_root_definition(fragment, node, *expr)?;
-                                    if dirty_expressions.contains(&(fragment, node, expr)) {
-                                        revised = revised
-                                            .with_nullable(
-                                                revised.nullable()
-                                                    || (self
-                                                        .construction_expression(
-                                                            fragment, node, expr,
-                                                        )?
-                                                        .ty
-                                                        .nullable()),
-                                            )
-                                            .expect("validated root NULL contract");
-                                    }
-                                }
-                            }
-                        }
-                        // Pool/list/map literals preserve their original checked
-                        // constant admission; no NULL fact is guessed from a tag.
-                    }
+
                     NodeKind::ChangeEventExpand {
                         events,
                         effect_output,

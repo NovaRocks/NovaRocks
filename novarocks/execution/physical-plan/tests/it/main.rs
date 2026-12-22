@@ -43,5 +43,5 @@ mod set_operation;
 mod sink;
 mod structure_input;
 mod table_writer;
-mod unpivot;
+
 mod wait_graph;

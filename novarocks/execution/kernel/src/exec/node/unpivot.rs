@@ -16,19 +16,6 @@
 // under the License.
 
 use novarocks_local_program::ProgramRootRef;
-use novarocks_local_program::SlotId;
-
-#[derive(Clone, Debug)]
-pub struct UnpivotPassthroughColumn {
-    pub input_slot_id: SlotId,
-    pub output_slot_id: SlotId,
-}
-
-#[derive(Clone, Debug)]
-pub struct UnpivotValueMapping {
-    pub input_value_slot_id: SlotId,
-    pub constants: Vec<UnpivotConstant>,
-}
 
 #[derive(Clone, Debug)]
 pub enum UnpivotConstant {

@@ -748,7 +748,7 @@ mod tests {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicU64, AtomicUsize};
+    use std::sync::atomic::AtomicUsize;
     use std::time::Duration;
 
     struct Session {
@@ -1780,27 +1780,23 @@ mod tests {
     }
 
     #[derive(Clone, Copy)]
-    enum QuantumExit {
+    enum PullExit {
         Chunk,
         Empty,
         Error,
         Panic,
     }
-    struct QuantumSource {
+    struct PullSource {
         session: Arc<Session>,
         pulls: Arc<AtomicUsize>,
-        generation: Arc<AtomicU64>,
-        workspace: Option<Arc<Int32Array>>,
-        exit: QuantumExit,
-        last_turn: Option<u64>,
-        pause: Option<Arc<Observable>>,
+        exit: PullExit,
     }
-    impl OperatorLifecycle for QuantumSource {
+    impl OperatorLifecycle for PullSource {
         fn name(&self) -> &str {
-            "ROOT_QUANTUM_PROOF_SOURCE"
+            "ROOT_PULL_SOURCE"
         }
     }
-    impl crate::exec::pipeline::shape::StepOperator for QuantumSource {
+    impl crate::exec::pipeline::shape::StepOperator for PullSource {
         fn initial_step(&self) -> crate::exec::pipeline::step::NextStep {
             crate::exec::pipeline::step::NextStep::Runnable
         }
@@ -1815,7 +1811,40 @@ mod tests {
             &mut self,
             _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         ) -> ExecutionResult<crate::exec::pipeline::step::StepResult> {
-            panic!("protected source must borrow the original root grant")
+            use crate::exec::pipeline::step::{NextStep, StepResult};
+            assert!(self.session.position_held());
+            self.pulls.fetch_add(1, Ordering::SeqCst);
+            let array = Arc::new(Int32Array::from(vec![1, 2, 3]));
+            *self.session.input_backing.lock().unwrap() = Some(Arc::downgrade(&array));
+            match self.exit {
+                PullExit::Empty => Ok(StepResult::new(None, NextStep::Finished, 0)),
+                PullExit::Error => Err(novarocks_functions::KernelFailure::Internal(
+                    novarocks_functions::KernelDiagnostic::new("source failed"),
+                )
+                .into()),
+                PullExit::Panic => panic!("source panic"),
+                PullExit::Chunk => {
+                    let schema = Arc::new(
+                        ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
+                            SlotId::new(1),
+                            arrow::datatypes::Field::new("input", DataType::Int32, false),
+                            None,
+                            None,
+                        )])
+                        .unwrap(),
+                    );
+                    let batch = arrow::record_batch::RecordBatch::try_new(
+                        schema.arrow_schema_ref(),
+                        vec![array],
+                    )
+                    .unwrap();
+                    Ok(StepResult::new(
+                        Some(Chunk::new_with_chunk_schema(batch, schema)),
+                        NextStep::Finished,
+                        3,
+                    ))
+                }
+            }
         }
         fn finish(
             &mut self,
@@ -1823,119 +1852,25 @@ mod tests {
         ) -> ExecutionResult<()> {
             panic!("source must not receive input EOS")
         }
-        fn drive_with_root_input(
-            &mut self,
-            ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
-            input: &RootInputPermit,
-        ) -> ExecutionResult<crate::exec::pipeline::step::RootStep> {
-            (|| -> ExecutionResult<crate::exec::pipeline::step::RootStep> {
-                use crate::exec::pipeline::step::{NextStep, RootPending, RootStep, StepResult};
-                assert_eq!(input.task(), self.session.spec.task);
-                assert!(self.session.authority.owns_original(input));
-                let turn = self.pulls.fetch_add(1, Ordering::SeqCst);
-                if turn == 0 {
-                    self.generation.store(input.generation(), Ordering::SeqCst);
-                    let array = Arc::new(Int32Array::from(vec![1, 2, 3]));
-                    *self.session.input_backing.lock().unwrap() = Some(Arc::downgrade(&array));
-                    self.workspace = Some(array);
-                }
-                assert_eq!(input.generation(), self.generation.load(Ordering::SeqCst));
-                assert_ne!(self.last_turn, Some(ctx.turn_generation().get()));
-                self.last_turn = Some(ctx.turn_generation().get());
-                if turn == 1
-                    && let Some(observable) = self.pause.take()
-                {
-                    let observed_generation = observable.generation();
-                    return Ok(RootStep::Pending(RootPending::Wait(
-                        crate::exec::pipeline::step::WaitFact {
-                            reason: crate::exec::pipeline::step::WaitReason::Output,
-                            observable,
-                            observed_generation,
-                            deadline: None,
-                        },
-                    )));
-                }
-                if turn < 2 {
-                    return Ok(RootStep::Pending(RootPending::Runnable));
-                }
-                match self.exit {
-                    QuantumExit::Empty => Ok(RootStep::Complete(StepResult::new(
-                        None,
-                        NextStep::Finished,
-                        0,
-                    ))),
-                    QuantumExit::Error => Err(novarocks_functions::KernelFailure::Internal(
-                        novarocks_functions::KernelDiagnostic::new("protected materializer failed"),
-                    )
-                    .into()),
-                    QuantumExit::Panic => panic!("protected materializer panic"),
-                    QuantumExit::Chunk => {
-                        let schema = Arc::new(
-                            ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-                                SlotId::new(1),
-                                arrow::datatypes::Field::new("input", DataType::Int32, false),
-                                None,
-                                None,
-                            )])
-                            .unwrap(),
-                        );
-                        let batch = arrow::record_batch::RecordBatch::try_new(
-                            schema.arrow_schema_ref(),
-                            vec![self.workspace.as_ref().unwrap().clone()],
-                        )
-                        .unwrap();
-                        // Keep construction scratch until the driver synchronously
-                        // clears it before transferring the grant into the host.
-                        Ok(RootStep::Complete(StepResult::new(
-                            Some(Chunk::new_with_chunk_schema(batch, schema)),
-                            NextStep::Finished,
-                            3,
-                        )))
-                    }
-                }
-            })()
-        }
-        fn release_root_workspace(&mut self) {
-            if self.workspace.is_some() {
-                assert!(self.session.position_held());
-                drop(self.workspace.take());
-            }
-        }
     }
-    fn quantum_driver(
-        session: &Arc<Session>,
-        exit: QuantumExit,
-    ) -> (Driver, Arc<AtomicUsize>, Arc<AtomicU64>) {
-        quantum_driver_with_pause(session, exit, None)
+    fn pull_driver(session: &Arc<Session>, exit: PullExit) -> (Driver, Arc<AtomicUsize>) {
+        pull_driver_with_state(session, exit, Arc::new(RuntimeState::default()))
     }
-    fn quantum_driver_with_pause(
+    fn pull_driver_with_state(
         session: &Arc<Session>,
-        exit: QuantumExit,
-        pause: Option<Arc<Observable>>,
-    ) -> (Driver, Arc<AtomicUsize>, Arc<AtomicU64>) {
-        quantum_driver_with_state(session, exit, pause, Arc::new(RuntimeState::default()))
-    }
-    fn quantum_driver_with_state(
-        session: &Arc<Session>,
-        exit: QuantumExit,
-        pause: Option<Arc<Observable>>,
+        exit: PullExit,
         state: Arc<RuntimeState>,
-    ) -> (Driver, Arc<AtomicUsize>, Arc<AtomicU64>) {
+    ) -> (Driver, Arc<AtomicUsize>) {
         Session::observe_backing(session);
         let factory = factory(session, 1);
         let pulls = Arc::new(AtomicUsize::new(0));
-        let generation = Arc::new(AtomicU64::new(0));
         let driver = Driver::new(
             1,
             vec![
-                Box::new(QuantumSource {
+                Box::new(PullSource {
                     session: session.clone(),
                     pulls: pulls.clone(),
-                    generation: generation.clone(),
-                    workspace: None,
                     exit,
-                    last_turn: None,
-                    pause,
                 }),
                 factory.create(1, 0),
             ],
@@ -1944,9 +1879,9 @@ mod tests {
             state,
             None,
         );
-        (driver, pulls, generation)
+        (driver, pulls)
     }
-    fn assert_workspace_exited_before_position(session: &Session) {
+    fn assert_backing_exited_before_position(session: &Session) {
         assert!(
             session
                 .input_backing
@@ -1956,7 +1891,7 @@ mod tests {
                 .unwrap()
                 .upgrade()
                 .is_none(),
-            "the actual Arrow workspace must have exited"
+            "the actual Arrow backing must have exited"
         );
         assert!(
             !session.released_live_backing.load(Ordering::SeqCst),
@@ -1967,44 +1902,33 @@ mod tests {
     #[test]
     fn runnable_root_pull_keeps_the_same_original_grant_until_host_input_exit() {
         let session = Session::new();
-        let (mut driver, pulls, generation) = quantum_driver(&session, QuantumExit::Chunk);
-        for turn in 1..=2 {
-            assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
-            assert_eq!(pulls.load(Ordering::SeqCst), turn);
-            assert!(session.position_held());
-            assert!(
-                session
-                    .input_backing
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .upgrade()
-                    .is_some()
-            );
-            assert!(session.input.lock().unwrap().is_none());
-        }
+        let (mut driver, pulls) = pull_driver(&session, PullExit::Chunk);
         assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
-        assert_eq!(pulls.load(Ordering::SeqCst), 3);
+        assert_eq!(pulls.load(Ordering::SeqCst), 1);
+        assert!(session.position_held());
+        assert!(
+            session
+                .input_backing
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .upgrade()
+                .is_some()
+        );
         assert!(session.input.lock().unwrap().is_none());
         assert_eq!(
             driver.process(Duration::from_millis(100)),
             DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::OutputFull)
         );
-        assert_eq!(pulls.load(Ordering::SeqCst), 3);
-        assert_eq!(
+        assert_eq!(pulls.load(Ordering::SeqCst), 1);
+        assert!(
             session
-                .input
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .permit()
-                .generation(),
-            generation.load(Ordering::SeqCst)
+                .authority
+                .owns_original(session.input.lock().unwrap().as_ref().unwrap().permit())
         );
         session.complete_input();
-        assert_workspace_exited_before_position(&session);
+        assert_backing_exited_before_position(&session);
         session.actual_exit();
         assert_eq!(
             driver.process(Duration::from_millis(100)),
@@ -2012,102 +1936,45 @@ mod tests {
         );
     }
     #[test]
-    fn waiting_root_workspace_keeps_its_original_grant_and_resumes_only_on_its_event() {
-        let session = Session::new();
-        let event = Arc::new(Observable::new());
-        let (mut driver, pulls, generation) =
-            quantum_driver_with_pause(&session, QuantumExit::Chunk, Some(event.clone()));
-        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
-        let original_generation = generation.load(Ordering::SeqCst);
-        for _ in 0..2 {
-            assert_eq!(
-                driver.process(Duration::ZERO),
-                DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::InputEmpty)
-            );
-            let (wait, observed, _) = driver.blocked_observable_snapshot().unwrap();
-            assert_eq!(wait.generation(), observed);
-            assert_eq!(
-                pulls.load(Ordering::SeqCst),
-                2,
-                "same-generation wait must not reenter producer work"
-            );
-            assert!(session.position_held());
-            assert!(session.input.lock().unwrap().is_none());
-        }
-        let (endpoint, observed, _) = driver.blocked_observable_snapshot().unwrap();
-        event.notify_observers();
-        assert_ne!(endpoint.generation(), observed);
-        driver.set_ready();
-        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
-        assert_eq!(pulls.load(Ordering::SeqCst), 3);
-        assert!(session.input.lock().unwrap().is_none());
-        assert_eq!(
-            driver.process(Duration::from_millis(100)),
-            DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::OutputFull)
-        );
-        assert_eq!(pulls.load(Ordering::SeqCst), 3);
-        assert_eq!(
-            session
-                .input
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .permit()
-                .generation(),
-            original_generation
-        );
-        session.complete_input();
-        assert_workspace_exited_before_position(&session);
-        session.actual_exit();
-        assert_eq!(
-            driver.process(Duration::from_millis(100)),
-            DriverState::Finished
-        );
-    }
-
-    #[test]
-    fn empty_and_failed_quantum_drop_workspace_before_returning_original_grant() {
-        for exit in [QuantumExit::Empty, QuantumExit::Error] {
+    fn empty_and_failed_pull_drop_backing_before_returning_original_grant() {
+        for exit in [PullExit::Empty, PullExit::Error] {
             let session = Session::new();
-            let (mut driver, pulls, _) = quantum_driver(&session, exit);
-            assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
-            assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+            let (mut driver, pulls) = pull_driver(&session, exit);
             let mut state = driver.process(Duration::ZERO);
             if state == DriverState::Ready {
                 state = driver.process(Duration::from_millis(100));
             }
             match exit {
-                QuantumExit::Empty => assert_eq!(
+                PullExit::Empty => assert_eq!(
                     state,
                     DriverState::Blocked(
                         crate::exec::pipeline::operator::BlockedReason::OutputFull
                     )
                 ),
-                QuantumExit::Error => assert_eq!(state, DriverState::PendingFinish),
+                PullExit::Error => assert_eq!(state, DriverState::PendingFinish),
                 _ => unreachable!(),
             }
-            assert_eq!(pulls.load(Ordering::SeqCst), 3);
-            assert_workspace_exited_before_position(&session);
+            assert_eq!(pulls.load(Ordering::SeqCst), 1);
+            assert_backing_exited_before_position(&session);
             session.actual_exit();
             let state = driver.process(Duration::from_millis(100));
             match exit {
-                QuantumExit::Empty => assert_eq!(state, DriverState::Finished),
-                QuantumExit::Error => assert!(matches!(state,
-                    DriverState::Failed(error) if error.to_string().ends_with("protected materializer failed"))),
-                QuantumExit::Chunk | QuantumExit::Panic => unreachable!(),
+                PullExit::Empty => assert_eq!(state, DriverState::Finished),
+                PullExit::Error => assert!(matches!(state,
+                    DriverState::Failed(error) if error.to_string().ends_with("source failed"))),
+                PullExit::Chunk | PullExit::Panic => unreachable!(),
             }
         }
     }
     #[test]
-    fn cancelled_and_dropped_driver_clear_runnable_workspace_before_original_grant() {
+    fn cancelled_and_dropped_driver_release_edge_backing_before_original_grant() {
         for cancel in [true, false] {
             let session = Session::new();
-            let (mut driver, _, _) = quantum_driver(&session, QuantumExit::Chunk);
+            let (mut driver, _) = pull_driver(&session, PullExit::Chunk);
             assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
             if cancel {
                 assert_eq!(driver.cancel_for_task_abort(), DriverState::PendingFinish);
-                assert_workspace_exited_before_position(&session);
+                assert_backing_exited_before_position(&session);
                 session.actual_exit();
                 assert_eq!(
                     driver.process(Duration::from_millis(100)),
@@ -2115,7 +1982,7 @@ mod tests {
                 );
             } else {
                 drop(driver);
-                assert_workspace_exited_before_position(&session);
+                assert_backing_exited_before_position(&session);
             }
         }
     }
@@ -2165,7 +2032,7 @@ mod tests {
                 assert!(session.position_held());
             }
             sink.cancel();
-            assert_workspace_exited_before_position(&session);
+            assert_backing_exited_before_position(&session);
             assert!(pending_exit(&mut sink));
             session.actual_exit();
             assert!(!pending_exit(&mut sink));
@@ -2177,14 +2044,11 @@ mod tests {
         let session = Session::new();
         let state = Arc::new(RuntimeState::default());
         let failures = state.error_state();
-        let (mut driver, _, _) =
-            quantum_driver_with_state(&session, QuantumExit::Panic, None, state);
-        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
-        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
+        let (mut driver, _) = pull_driver_with_state(&session, PullExit::Panic, state);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             driver.process(Duration::ZERO)
         }));
-        let payload = result.expect_err("the actual upstream materializer panicked");
+        let payload = result.expect_err("the actual upstream source panicked");
         assert!(session.position_held());
         assert!(
             session
@@ -2194,7 +2058,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .upgrade()
-                .is_some()
+                .is_none()
         );
         let mut published = None;
         assert_eq!(
@@ -2206,7 +2070,7 @@ mod tests {
         );
         let failure = published.expect("the actual executor handoff publishes its original cause");
         assert!(failures.error().unwrap().same_occurrence(&failure));
-        assert_workspace_exited_before_position(&session);
+        assert_backing_exited_before_position(&session);
         session.actual_exit();
         match driver.process(Duration::from_millis(100)) {
             DriverState::Failed(actual) => assert!(actual.same_occurrence(&failure)),
@@ -2442,7 +2306,7 @@ mod tests {
         let accepted = port.accepted().unwrap();
         sink.cancel();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_workspace_exited_before_position(&session);
+        assert_backing_exited_before_position(&session);
         assert!(pending_exit(&mut sink));
         assert!(Arc::ptr_eq(&port.accepted().unwrap(), &accepted));
         assert!(port.health.is_healthy());
@@ -2623,7 +2487,7 @@ mod tests {
         assert!(port.health.is_healthy());
         session.actual_exit();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_workspace_exited_before_position(&session);
+        assert_backing_exited_before_position(&session);
         assert!(!pending_exit(&mut sink));
         assert!(Arc::ptr_eq(&port.accepted().unwrap(), &accepted));
         assert!(state.error_state().error().unwrap().same_occurrence(&error));

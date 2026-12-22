@@ -20,7 +20,7 @@
 //! node ID. Unsupported node families are refused explicitly.
 //!
 //! Reuse boundary: families that evaluate expressions (Project, Filter, Sort
-//! and every row-count TopN phase, Unpivot, ChangeEventExpand, Aggregate,
+//! and every row-count TopN phase, ChangeEventExpand, Aggregate,
 //! Analytic) run compiled operators that own one instance per root and
 //! driver; Aggregate reuses only the key table that owns group-key
 //! equivalence, and Analytic runs pure window kernels over its own partition
@@ -55,7 +55,6 @@ use crate::exec::operators::compiled_grouped_topn::GroupedTopNOperatorFactory;
 use crate::exec::operators::compiled_repeat::RepeatOperatorFactory;
 use crate::exec::operators::compiled_sort::SortOperatorFactory;
 use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
-use crate::exec::operators::compiled_unpivot::UnpivotOperatorFactory;
 use crate::exec::operators::compiled_window::WindowOperatorFactory;
 use crate::exec::operators::runtime_filter::{
     CompiledOrderedScanFactory, CompiledRuntimeFilterConsumers,
@@ -578,14 +577,7 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
         work_pages,
     };
     let mut build = build_node(program, graph.root(), &mut ctx, &error, ordered)?;
-    // Statistics owns its specific original bounded materializer. Other root
-    // purposes validate the actual computing root output at one final boundary.
-    if let Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) = graph.sink()
-        && contract.kind()
-            != novarocks_result_types::RootOutputKind::InternalFacts(
-                novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
-            )
-    {
+    if let Some(novarocks_local_program::StaticSinkProgram::RootResult(_)) = graph.sink() {
         let factory = ProjectOperatorFactory::try_new_final_result_boundary(
             Arc::clone(program),
             Arc::clone(&error),
@@ -1189,84 +1181,7 @@ fn build_recursive_node(
             build.stream = StreamDesc::any(build.pipeline.dop);
             Ok(build)
         }
-        ProgramNodeKind::Unpivot {
-            input,
-            passthrough_columns,
-            value_output_slot_id,
-            literal_output_slot_ids,
-            value_mappings,
-            max_output_rows,
-            max_output_bytes,
-        } => {
-            let mut build = build_node(program, *input, ctx, error, ordered)?;
-            let statistics_root = id == program.graph().root()
-                && matches!(program.graph().sink(),
-                Some(novarocks_local_program::StaticSinkProgram::RootResult(contract))
-                    if contract.kind()==novarocks_result_types::RootOutputKind::InternalFacts(novarocks_result_types::InternalResultDomain::StatisticsArtifactV1));
-            if statistics_root {
-                let mappings = value_mappings
-                    .iter()
-                    .map(|mapping| {
-                        Ok(crate::exec::node::unpivot::UnpivotValueMapping {
-                            input_value_slot_id: mapping.input_value_slot_id,
-                            constants: mapping
-                                .constants
-                                .iter()
-                                .map(|value| match value {
-                                    novarocks_local_program::UnpivotConstant::Scalar {
-                                        expr_id,
-                                        nullable,
-                                    } => Ok(crate::exec::node::unpivot::UnpivotConstant::Scalar {
-                                        expr_id: *expr_id,
-                                        nullable: *nullable,
-                                    }),
-                                    novarocks_local_program::UnpivotConstant::Int32List(values) => {
-                                        Ok(crate::exec::node::unpivot::UnpivotConstant::Int32List(
-                                            values.clone(),
-                                        ))
-                                    }
-                                    novarocks_local_program::UnpivotConstant::Utf8Map(values) => {
-                                        Ok(crate::exec::node::unpivot::UnpivotConstant::Utf8Map(
-                                            values
-                                                .iter()
-                                                .map(|(k, v)| (k.to_string(), v.to_string()))
-                                                .collect(),
-                                        ))
-                                    }
-                                })
-                                .collect::<ExecutionResult<Vec<_>>>()?,
-                        })
-                    })
-                    .collect::<ExecutionResult<Vec<_>>>()?;
-                let node = &program.graph().nodes()[id.index()];
-                owner.push(&mut build.pipeline, Box::new(
-                    crate::exec::operators::StatisticsMaterializerOperatorFactory::try_new_compiled(
-                        Arc::clone(program),
-                        *value_output_slot_id,
-                        literal_output_slot_ids.clone(),
-                        mappings,
-                        program.graph().nodes()[input.index()]
-                            .output_layout()
-                            .slots(),
-                        node.output_layout().clone(),
-                        passthrough_columns.len(),
-                        *max_output_rows,
-                        *max_output_bytes,
-                    )?,
-                ));
-            } else {
-                owner.push(
-                    &mut build.pipeline,
-                    Box::new(UnpivotOperatorFactory::try_new(
-                        Arc::clone(program),
-                        id,
-                        Arc::clone(error),
-                    )?),
-                );
-            }
-            build.stream = StreamDesc::any(build.pipeline.dop);
-            Ok(build)
-        }
+
         ProgramNodeKind::WriteLayoutKey {
             input,
             key_inputs,

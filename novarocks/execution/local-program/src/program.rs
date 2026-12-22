@@ -137,12 +137,6 @@ impl std::ops::Deref for ProjectExpressionSlots {
 }
 
 #[derive(Clone, Debug)]
-pub struct UnpivotPassthrough {
-    pub input_slot_id: SlotId,
-    pub output_slot_id: SlotId,
-}
-
-#[derive(Clone, Debug)]
 pub enum UnpivotConstant {
     Scalar {
         expr_id: ProgramRootRef,
@@ -150,12 +144,6 @@ pub enum UnpivotConstant {
     },
     Int32List(Vec<i32>),
     Utf8Map(Vec<(Arc<str>, Arc<str>)>),
-}
-
-#[derive(Clone, Debug)]
-pub struct UnpivotMapping {
-    pub input_value_slot_id: SlotId,
-    pub constants: Vec<UnpivotConstant>,
 }
 
 #[derive(Clone, Debug)]
@@ -617,15 +605,7 @@ pub enum ProgramNodeKind {
         expr_slot_schemas: Option<ProjectExpressionSlots>,
         output_indices: Option<Vec<usize>>,
     },
-    Unpivot {
-        input: ProgramNodeId,
-        passthrough_columns: Vec<UnpivotPassthrough>,
-        value_output_slot_id: SlotId,
-        literal_output_slot_ids: Vec<SlotId>,
-        value_mappings: Vec<UnpivotMapping>,
-        max_output_rows: usize,
-        max_output_bytes: usize,
-    },
+
     Filter {
         input: ProgramNodeId,
         predicates: Box<[ProgramRootRef]>,
@@ -802,7 +782,6 @@ impl ProgramNodeKind {
             | Self::ExchangeSource { .. } => {}
             Self::AssertNumRows { input, .. }
             | Self::Project { input, .. }
-            | Self::Unpivot { input, .. }
             | Self::Filter { input, .. }
             | Self::Repeat { input, .. }
             | Self::ChangeEventExpand { input, .. }
@@ -874,20 +853,7 @@ impl ProgramNodeKind {
                     visit(Some(*id), Value)?;
                 }
             }
-            Self::Unpivot { value_mappings, .. } => {
-                for mapping in value_mappings {
-                    visit(None, Value)?;
-                    for value in &mapping.constants {
-                        visit(
-                            match value {
-                                UnpivotConstant::Scalar { expr_id, .. } => Some(*expr_id),
-                                _ => None,
-                            },
-                            Value,
-                        )?;
-                    }
-                }
-            }
+
             Self::Filter { predicates, .. } => {
                 for predicate in predicates {
                     visit(Some(*predicate), TruthOnly)?;
@@ -2358,13 +2324,7 @@ fn validate_shape(
                 }
             }
         }
-        ProgramNodeKind::Unpivot {
-            max_output_rows,
-            max_output_bytes,
-            ..
-        } if *max_output_rows == 0 || *max_output_bytes == 0 => {
-            return Err(LocalProgramError::InvalidNodeShape.into());
-        }
+
         ProgramNodeKind::Repeat {
             null_slot_ids,
             grouping_slot_ids,

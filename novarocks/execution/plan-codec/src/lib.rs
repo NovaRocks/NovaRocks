@@ -68,7 +68,7 @@ pub mod physical_table_function_node_v2;
 pub mod physical_table_write_nodes_v2;
 pub mod physical_topn_node_v2;
 pub mod physical_type_v2;
-pub mod physical_unpivot_v2;
+mod physical_unpivot_v2;
 pub mod physical_value_origin_v2;
 pub mod physical_value_v2;
 pub mod physical_writer_grouped_unpivot_v2;

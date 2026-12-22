@@ -465,10 +465,7 @@ pub(crate) fn validate_node_output_closure(
                     .collect(),
             )
         }
-        // The explicit output port orders Unpivot's independently assigned
-        // roles. validate_unpivot proves exact, distinct role coverage; the
-        // value-origin checks below still bind every produced port ordinal.
-        NodeKind::Unpivot { .. } => None,
+
         NodeKind::TableFunction { outputs, .. } => {
             Some(outputs.iter().map(|output| output.value()).collect())
         }
@@ -773,7 +770,6 @@ pub(crate) fn value_origin_allowed(
             | NodeKind::Values { .. }
             | NodeKind::SystemRelation { .. }
             | NodeKind::Repeat { .. }
-            | NodeKind::Unpivot { .. }
             | NodeKind::GenerateSeries { .. }
             | NodeKind::TableFunction { .. }
             | NodeKind::ChangeEventExpand { .. }
@@ -2366,7 +2362,6 @@ pub(crate) fn validate_node_semantics(
                 }
             }
         }
-        NodeKind::Unpivot { spec } => validate_unpivot(fragment, node, indexes, spec, path, errors),
     }
 }
 
@@ -2763,147 +2758,6 @@ pub(crate) fn validate_writer_aggregate_ports(
             errors.push(ValidationError::new(
                 path,
                 "writer aggregate output is not owned by this writer node",
-            ));
-        }
-    }
-}
-
-pub(crate) fn validate_unpivot(
-    fragment: &Fragment,
-    node: &PhysicalNode,
-    indexes: &FragmentValidationIndexes,
-    spec: &crate::UnpivotSpec,
-    path: &str,
-    errors: &mut ValidationContext,
-) {
-    if spec.mappings.is_empty() {
-        errors.push(ValidationError::new(path, "unpivot requires mappings"));
-    }
-    if !validate_unpivot_resource_limits(
-        fragment,
-        spec.mappings.len(),
-        spec.mappings
-            .iter()
-            .map(|mapping| mapping.constants.as_ref()),
-        spec.max_output_rows,
-        spec.max_output_bytes,
-        path,
-        errors,
-    ) {
-        return;
-    }
-    let child_values = indexes
-        .visible_input(node.id)
-        .expect("every fragment node has one indexed visible-input port");
-    let mut output_roles = BTreeSet::new();
-    for (input, output) in &spec.passthrough {
-        require_value(fragment, *input, path, errors);
-        require_value(fragment, *output, path, errors);
-        if !child_values.contains(input) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot passthrough input is absent from its exact child output",
-            ));
-        }
-        if !output_roles.insert(*output) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot output roles contain a duplicate value",
-            ));
-        }
-        if let (Some(input), Some(output)) =
-            (fragment.values().get(input), fragment.values().get(output))
-            && input.ty != output.ty
-        {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot passthrough changes the value type",
-            ));
-        }
-    }
-    require_value(fragment, spec.value_output, path, errors);
-    if !output_roles.insert(spec.value_output) {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot output roles contain a duplicate value",
-        ));
-    }
-    for value in &spec.literal_outputs {
-        require_value(fragment, *value, path, errors);
-        if !output_roles.insert(*value) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot output roles contain a duplicate value",
-            ));
-        }
-    }
-    let port_values = node.output.columns.iter().copied().collect::<BTreeSet<_>>();
-    if port_values.len() != node.output.columns.len() || port_values != output_roles {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot output roles do not exactly cover the node output port",
-        ));
-    }
-    let mut value_nullable = false;
-    let mut literal_nullable = vec![false; spec.literal_outputs.len()];
-    for mapping in &spec.mappings {
-        require_value(fragment, mapping.input, path, errors);
-        if !child_values.contains(&mapping.input) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot mapping input is absent from its exact child output",
-            ));
-        }
-        if let (Some(input), Some(output)) = (
-            fragment.values().get(&mapping.input),
-            fragment.values().get(&spec.value_output),
-        ) {
-            if !super::value_bindings_match_ignoring_root_nullability(&input.ty, &output.ty) {
-                errors.push(ValidationError::new(
-                    path,
-                    "unpivot mapping input type differs from its value output",
-                ));
-            }
-            value_nullable |= input.ty.nullable();
-        }
-        if mapping.constants.len() != spec.literal_outputs.len() {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot constant width differs from literal output width",
-            ));
-        }
-        for (index, (constant, output)) in mapping
-            .constants
-            .iter()
-            .zip(&spec.literal_outputs)
-            .enumerate()
-        {
-            if let Some(nullable) = validate_unpivot_constant(
-                fragment, node, constant, *output, "unpivot", path, errors,
-            ) {
-                literal_nullable[index] |= nullable;
-            }
-        }
-    }
-    if fragment
-        .values()
-        .get(&spec.value_output)
-        .is_some_and(|output| output.ty.nullable() != value_nullable)
-    {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot value output nullability differs from its mapping inputs",
-        ));
-    }
-    for (output, nullable) in spec.literal_outputs.iter().zip(literal_nullable) {
-        if fragment
-            .values()
-            .get(output)
-            .is_some_and(|output| output.ty.nullable() != nullable)
-        {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot literal output nullability differs from its constants",
             ));
         }
     }

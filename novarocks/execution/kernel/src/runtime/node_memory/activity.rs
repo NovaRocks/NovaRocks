@@ -31,7 +31,6 @@ pub enum MemoryActivityState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReleaseDependency {
     InputEdge { receiver: usize, rows: usize },
-    RootWorkspace { producer: usize },
     SourceContinuation { source: usize },
     HostRetainedInput { operation: u64 },
 }

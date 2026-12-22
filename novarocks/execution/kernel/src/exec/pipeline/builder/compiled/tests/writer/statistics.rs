@@ -2060,8 +2060,13 @@ fn root_positive_source_structural_compiled_statistics_canonical_owner() {
             assert!(chunk.chunk_schema().metadata_materializations().is_none());
             assert!(chunk.chunk_schema().field_metadata_origins().is_none());
             assert!(chunk.chunk_schema().schema_metadata_origin().is_none());
-            crate::exec::chunk::validate_root_chunk(&chunk)
-                .expect("canonical schema and actual batch carriers");
+            crate::exec::chunk::validate_root_chunk(
+                novarocks_result_types::RootOutputKind::InternalFacts(
+                    novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+                ),
+                &chunk,
+            )
+            .expect("canonical schema and actual batch carriers");
         }
     }
 }

@@ -16,7 +16,8 @@
 // under the License.
 
 use super::*;
-use crate::physical_unpivot_v2::tests::{Control, Fixture, limits};
+mod fixture;
+use fixture::{Control, Fixture, limits};
 use novarocks_expression_types::RootOrdinal;
 use novarocks_scalar_types::CompileControlError;
 use std::alloc::Layout;

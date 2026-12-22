@@ -168,7 +168,6 @@ macro_rules! compiler_cause {
 compiler_cause!(novarocks_functions::array_projection::ArrayProjectionFailure);
 compiler_cause!(novarocks_scalar_types::ValueTypeError);
 compiler_cause!(crate::repeat::RepeatLoweringError);
-compiler_cause!(crate::unpivot::UnpivotLoweringError);
 compiler_cause!(crate::channels::ChannelLoweringError);
 compiler_cause!(crate::expressions::ExpressionLoweringError);
 compiler_cause!(novarocks_local_program::ProgramCompileError);

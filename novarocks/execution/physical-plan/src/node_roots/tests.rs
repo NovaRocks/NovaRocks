@@ -144,36 +144,6 @@ fn aggregate() -> AggregateCall {
         output: v(0),
     }
 }
-fn unpivot() -> UnpivotSpec {
-    // Collection addresses are deliberately not scalar roots. This pure field
-    // author authenticates neither their pools nor any runtime capability.
-    let address = ConstantReference {
-        pool: ConstantPoolId::new(77),
-        ordinal: 3,
-    };
-    UnpivotSpec {
-        passthrough: Box::default(),
-        value_output: v(0),
-        literal_outputs: Box::default(),
-        mappings: Box::new([
-            UnpivotValueMapping {
-                input: v(1),
-                constants: Box::default(),
-            },
-            UnpivotValueMapping {
-                input: v(2),
-                constants: Box::new([
-                    UnpivotConstant::Int32List(address),
-                    UnpivotConstant::Scalar(r(9)),
-                    UnpivotConstant::Utf8Map(address),
-                    UnpivotConstant::Scalar(r(4)),
-                ]),
-            },
-        ]),
-        max_output_rows: 64,
-        max_output_bytes: 1024,
-    }
-}
 #[test]
 fn filter_and_project_fields_preserve_order_and_repeated_root_references() {
     use EvaluationDemand::*;
@@ -511,16 +481,7 @@ fn table_function_arguments_keep_zero_port_and_one_port_scopes() {
         );
     }
 }
-#[test]
-fn unpivot_skips_collection_addresses_and_keeps_scalar_occurrences_in_actual_mapping_order() {
-    use EvaluationDemand::*;
-    use RootScope::*;
-    check(
-        NodeKind::Unpivot { spec: unpivot() },
-        1,
-        &[(9, Value, Port(0), true), (4, Value, Port(0), true)],
-    );
-}
+
 #[test]
 fn change_events_keep_optional_predicates_and_assignment_holes_in_actual_order() {
     use EvaluationDemand::*;
@@ -559,17 +520,30 @@ fn change_events_keep_optional_predicates_and_assignment_holes_in_actual_order()
 fn finish_unpivot_scalars_use_the_actual_writer_results_port() {
     use EvaluationDemand::*;
     use RootScope::*;
-    let unpivot = unpivot();
-    let mappings = unpivot
-        .mappings
-        .into_vec()
-        .into_iter()
-        .map(|m| WriterGroupedUnpivotMapping {
-            write_target_ordinal: WriteTargetOrdinal::try_new(0).unwrap(),
-            input: m.input,
-            constants: m.constants,
-        })
-        .collect();
+    let address = ConstantReference {
+        pool: ConstantPoolId::new(77),
+        ordinal: 3,
+    };
+    let mappings = [
+        (v(1), Box::default()),
+        (
+            v(2),
+            vec![
+                UnpivotConstant::Int32List(address),
+                UnpivotConstant::Scalar(r(9)),
+                UnpivotConstant::Utf8Map(address),
+                UnpivotConstant::Scalar(r(4)),
+            ]
+            .into_boxed_slice(),
+        ),
+    ]
+    .into_iter()
+    .map(|(input, constants)| WriterGroupedUnpivotMapping {
+        write_target_ordinal: WriteTargetOrdinal::try_new(0).unwrap(),
+        input,
+        constants,
+    })
+    .collect();
     check(
         NodeKind::TableFinish(WriterFinishSpec {
             count_mode: FinishCountMode::WriterReported,

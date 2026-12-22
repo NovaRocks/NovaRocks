@@ -15,22 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use arrow_schema::DataType;
 use novarocks_physical_plan::testkit::borrowed_package::{
     BorrowedControl, CAUSES, construct, every_prefix, finished, parameter_input, snapshots,
 };
 use novarocks_physical_plan::testkit::package::{
     Control, assert_no_constant_package_equal, package_admission, package_input, parameter_unit,
 };
-use novarocks_physical_plan::testkit::plan::{literal_fragment, ty};
-use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
+use novarocks_physical_plan::testkit::plan::literal_fragment;
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlOwnedResourceFacts,
-    ControlResourceCounter, EvaluationDemand, SemanticParameterError, SemanticParameterId,
-    SemanticParameterKey, SemanticParameterRef, SemanticParameterValue, SemanticParameters,
+    ControlResourceCounter, SemanticParameterError, SemanticParameterId, SemanticParameterKey,
+    SemanticParameterRef, SemanticParameterValue, SemanticParameters,
 };
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[test]
@@ -292,198 +289,7 @@ fn borrowed_package_known_parameter_allocations_refuse_before_actual_late_contro
     }
 }
 
-use arrow_array::ArrayRef;
-use arrow_array::builder::{Int32Builder, ListBuilder, MapBuilder, StringBuilder};
-use arrow_schema::Field;
 use std::alloc::Layout;
-fn original_pool(array: ArrayRef) -> novarocks_physical_plan::ConstantPool {
-    let value_type = ty(array.data_type().clone(), false);
-    novarocks_physical_plan::ConstantPool::try_new(
-        Arc::new(value_type.try_to_field("selected").unwrap()),
-        value_type,
-        array.to_data(),
-        novarocks_physical_plan::testkit::constant_fixture::policy(),
-        CompilePhase::Validate,
-        &Control,
-    )
-    .unwrap()
-}
-fn collection_fragment(
-    constants: &[UnpivotConstant],
-    ty: &novarocks_physical_plan::FunctionValueType,
-    _fixture_constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
-) -> (Fragment, ValueId) {
-    let mut builder =
-        novarocks_physical_plan::FragmentBuilder::new(novarocks_physical_plan::FragmentId::new(91));
-    let empty = novarocks_physical_plan::NodeId::new(u32::MAX);
-    let project = novarocks_physical_plan::NodeId::new(0);
-    let unpivot = novarocks_physical_plan::NodeId::new(901);
-    let integer = novarocks_physical_plan::FunctionValueType::new(DataType::Int64, false);
-    let source_value = builder
-        .add_value(
-            integer.clone(),
-            novarocks_physical_plan::ValueOrigin::NodeOutput {
-                node: empty,
-                output_ordinal: 0,
-            },
-        )
-        .unwrap();
-    builder
-        .add_values(empty, Box::default(), Box::from([source_value]))
-        .unwrap();
-    let expression = builder
-        .define(
-            project,
-            integer.clone(),
-            novarocks_expression_types::ExprKind::input(source_value),
-        )
-        .unwrap();
-    let root = builder.root_definition(
-        project,
-        expression,
-        EvaluationDemand::Value,
-        novarocks_expression_types::RootScope::Port(0),
-    );
-    let input = builder
-        .add_value(
-            integer.clone(),
-            novarocks_physical_plan::ValueOrigin::Expr {
-                node: project,
-                root,
-            },
-        )
-        .unwrap();
-    builder
-        .add_project(
-            project,
-            empty,
-            Box::from([(root, input)]),
-            Box::from([input]),
-        )
-        .unwrap();
-    let value = builder
-        .add_value(
-            integer,
-            novarocks_physical_plan::ValueOrigin::NodeOutput {
-                node: unpivot,
-                output_ordinal: 0,
-            },
-        )
-        .unwrap();
-    let literal = builder
-        .add_value(
-            ty.clone(),
-            novarocks_physical_plan::ValueOrigin::NodeOutput {
-                node: unpivot,
-                output_ordinal: 1,
-            },
-        )
-        .unwrap();
-    builder
-        .add_row_rewriting(
-            unpivot,
-            project,
-            Some(&BTreeMap::new()),
-            Box::from([value, literal]),
-            novarocks_physical_plan::NodeKind::Unpivot {
-                spec: novarocks_physical_plan::UnpivotSpec {
-                    passthrough: Box::default(),
-                    value_output: value,
-                    literal_outputs: Box::from([literal]),
-                    mappings: constants
-                        .iter()
-                        .cloned()
-                        .map(|constant| novarocks_physical_plan::UnpivotValueMapping {
-                            input,
-                            constants: Box::from([constant]),
-                        })
-                        .collect(),
-                    max_output_rows: 1024,
-                    max_output_bytes: 1 << 20,
-                },
-            },
-        )
-        .unwrap();
-    novarocks_physical_plan::testkit::unit_fixture::seal_pure_unit(&mut builder, project);
-    let fragment = builder
-        .finish_structure(
-            unpivot,
-            novarocks_physical_plan::FragmentSink::Noop,
-            novarocks_physical_plan::PipelineDopDomain {
-                min: 1,
-                max: 1,
-                requires_power_of_two: false,
-            },
-            PlanLimits::FROZEN,
-            &Control,
-            novarocks_physical_plan::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
-    (fragment, literal)
-}
-
-#[test]
-fn borrowed_complete_list_and_map_packages_keep_resource_stage_on_original_decode_scope() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let mut list = ListBuilder::new(Int32Builder::new()).with_field(Arc::new(Field::new(
-        "item",
-        DataType::Int32,
-        false,
-    )));
-    for row in [[8, 9], [2, 3]] {
-        for item in row {
-            list.values().append_value(item);
-        }
-        list.append(true);
-    }
-    let mut map = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new())
-        .with_keys_field(Arc::new(Field::new("key", DataType::Utf8, false)))
-        .with_values_field(Arc::new(Field::new("value", DataType::Utf8, false)));
-    for row in [
-        [("a", "unused"), ("b", "unused")],
-        [("a", "λ\0"), ("z", "tail")],
-    ] {
-        for (key, value) in row {
-            map.keys().append_value(key);
-            map.values().append_value(value);
-        }
-        map.append(true).unwrap();
-    }
-    for (pool_id, backing, is_map) in [
-        (0, original_pool(Arc::new(list.finish())), false),
-        (u32::MAX, original_pool(Arc::new(map.finish())), true),
-    ] {
-        let address = novarocks_physical_plan::ConstantReference {
-            pool: novarocks_physical_plan::ConstantPoolId::new(pool_id),
-            ordinal: 1,
-        };
-        let constant = if is_map {
-            UnpivotConstant::Utf8Map(address)
-        } else {
-            UnpivotConstant::Int32List(address)
-        };
-        let (fragment, _) = collection_fragment(
-            std::slice::from_ref(&constant),
-            backing.value_type(),
-            &mut fixture_constants,
-        );
-        let mut input = package_input(fragment, &mut fixture_constants);
-        input
-            .constants
-            .insert(address.pool, backing.clone())
-            .unwrap();
-        let plain = FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
-        let actual = construct(&input, &BorrowedControl::new(None)).unwrap();
-        assert_eq!(actual.fragment().nodes(), plain.fragment().nodes());
-        assert_eq!(
-            actual.constants().entries()[&address.pool].backing_identity(),
-            backing.backing_identity()
-        );
-        every_prefix(&input, Ok(()));
-    }
-}
-
 #[test]
 fn borrowed_result_package_counts_both_original_type_walks_in_existing_decode_scope() {
     let mut fixture_constants =

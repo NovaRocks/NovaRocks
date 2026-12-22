@@ -85,7 +85,7 @@ pub(crate) fn original_program() -> StatisticsCollectionProgram {
 }
 
 pub(crate) fn original_statistics_body() -> Vec<u8> {
-    crate::query_execution::statistics::statistics_record(&[1], "test/blob", b"original artifact")
+    crate::query_execution::statistics::statistics_record(0, b"original artifact")
 }
 
 pub(crate) struct TypedStatisticsCustody {

@@ -630,6 +630,8 @@ message RootScope {
 message RootOrdinals { repeated uint32 ordinals = 1; }
 
 message PhysicalNode {
+  reserved 19;
+  reserved "unpivot";
   uint32 id = 1;
   ExpressionUnit expressions = 30;
   repeated uint32 input_node_ids = 2;
@@ -650,7 +652,6 @@ message PhysicalNode {
     SetOperationNode set_operation = 16;
     ValuesNode values = 17;
     RepeatNode repeat = 18;
-    UnpivotNode unpivot = 19;
     GenerateSeriesNode generate_series = 20;
     TableFunctionNode table_function = 21;
     RowCountAssertionNode assert_one_row = 22;
@@ -912,18 +913,6 @@ message UnpivotConstant {
     novarocks.call_request.ConstantReference int32_list = 2;
     novarocks.call_request.ConstantReference utf8_map = 3;
   }
-}
-message UnpivotMapping {
-  optional uint32 input_value_id = 1;
-  repeated UnpivotConstant constants = 2;
-}
-message UnpivotNode {
-  repeated ValueMapping passthrough = 1;
-  optional uint32 value_output_id = 2;
-  repeated uint32 literal_output_ids = 3;
-  repeated UnpivotMapping mappings = 4;
-  uint64 max_output_rows = 5;
-  uint64 max_output_bytes = 6;
 }
 message GenerateSeriesNode {
   reserved 1, 2, 3;

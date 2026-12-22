@@ -104,7 +104,7 @@ pub(crate) enum RootSchemaBackingError {
 }
 
 pub(crate) struct RootSchemaInspection<'a> {
-    node_limit: usize,
+    node_limit: Option<usize>,
     depth_limit: usize,
     nodes: usize,
     auxiliary_nodes: usize,
@@ -114,12 +114,20 @@ pub(crate) struct RootSchemaInspection<'a> {
 }
 
 impl<'a> RootSchemaInspection<'a> {
+    #[cfg(test)]
     pub(crate) fn new(nodes: usize, depth: usize) -> Self {
         Self {
-            // Carrier-only Dictionary key/value and Map entries also consume
-            // work. This does not enlarge the frozen semantic schema budget.
-            node_limit: nodes.min(2 * RootProfileV1::SCHEMA_TYPE_NODES),
+            node_limit: Some(nodes.min(2 * RootProfileV1::SCHEMA_TYPE_NODES)),
             depth_limit: depth.min(RootProfileV1::MAX_DEPTH),
+            ..Self::for_root(true)
+        }
+    }
+
+    pub(crate) fn for_root(client: bool) -> Self {
+        Self {
+            // Carrier-only Dictionary keys and Map entries also consume client work.
+            node_limit: client.then_some(2 * RootProfileV1::SCHEMA_TYPE_NODES),
+            depth_limit: RootProfileV1::MAX_DEPTH,
             nodes: 0,
             auxiliary_nodes: 0,
             inspected_origin_index: None,
@@ -136,7 +144,7 @@ impl<'a> RootSchemaInspection<'a> {
         self.auxiliary_nodes = self
             .auxiliary_nodes
             .checked_add(1)
-            .filter(|nodes| *nodes <= MAX_AUXILIARY_NODES)
+            .filter(|nodes| self.node_limit.is_none() || *nodes <= MAX_AUXILIARY_NODES)
             .ok_or(RootSchemaBackingError::WorkExceeded)?;
         Ok(())
     }
@@ -218,7 +226,7 @@ impl<'a> RootSchemaInspection<'a> {
         if !known {
             return Err(RootSchemaBackingError::UnknownSchemaMetadataOwner);
         }
-        if schema.fields.len() > RootProfileV1::MAX_COLUMNS {
+        if self.node_limit.is_some() && schema.fields.len() > RootProfileV1::MAX_COLUMNS {
             return Err(RootSchemaBackingError::WorkExceeded);
         }
         self.preflight_tree_fields(&schema.fields)?;
@@ -364,20 +372,25 @@ impl<'a> RootSchemaInspection<'a> {
         self.nodes = self
             .nodes
             .checked_add(1)
-            .filter(|nodes| *nodes <= self.node_limit)
+            .filter(|nodes| self.node_limit.is_none_or(|limit| *nodes <= limit))
             .ok_or(RootSchemaBackingError::WorkExceeded)?;
         Ok(())
     }
 
     fn preflight_tree_fields(&self, fields: &Fields) -> Result<(), RootSchemaBackingError> {
-        if fields.len() > self.node_limit.saturating_sub(self.nodes) {
+        if self
+            .node_limit
+            .is_some_and(|limit| fields.len() > limit.saturating_sub(self.nodes))
+        {
             return Err(RootSchemaBackingError::WorkExceeded);
         }
         Ok(())
     }
 
     fn preflight_auxiliary(&self, nodes: usize) -> Result<(), RootSchemaBackingError> {
-        if nodes > MAX_AUXILIARY_NODES.saturating_sub(self.auxiliary_nodes) {
+        if self.node_limit.is_some()
+            && nodes > MAX_AUXILIARY_NODES.saturating_sub(self.auxiliary_nodes)
+        {
             return Err(RootSchemaBackingError::WorkExceeded);
         }
         Ok(())

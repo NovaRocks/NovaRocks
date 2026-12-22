@@ -1835,7 +1835,13 @@ fn exchange_publication_retains_descriptor_metadata_ownership() {
             .unwrap();
     let original = Chunk::new_with_chunk_schema(source, unknown);
 
-    assert!(validate_root_chunk(&original).is_err());
+    assert!(
+        validate_root_chunk(
+            novarocks_result_types::RootOutputKind::ClientRows,
+            &original
+        )
+        .is_err()
+    );
     let payload = online_unit(&[original], true).unwrap();
     let key = ExchangeKey {
         task: crate::runtime::exchange::test_task(),
@@ -1864,7 +1870,13 @@ fn exchange_publication_retains_descriptor_metadata_ownership() {
             .value(0),
         42
     );
-    assert!(validate_root_chunk(&decoded[0]).is_ok());
+    assert!(
+        validate_root_chunk(
+            novarocks_result_types::RootOutputKind::ClientRows,
+            &decoded[0]
+        )
+        .is_ok()
+    );
     assert!(Arc::ptr_eq(
         decoded[0].chunk_schema().slots()[0].field_ref(),
         expected.slots()[0].field_ref()

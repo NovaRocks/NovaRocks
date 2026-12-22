@@ -19,7 +19,7 @@
 //!
 //! Connector control freezes the exact scan inputs, aggregate functions, and
 //! artifact identities. SQL then plans only ordinary scan/aggregate/exchange/
-//! unpivot/result operators. This module retains the frozen expectations and
+//! result operators. This module retains the frozen expectations and
 //! validates the Root result stream before the connector session may finish.
 
 pub(crate) mod completion;
@@ -31,11 +31,7 @@ use crate::query_execution::root_record_assembly::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-#[cfg(test)]
-use arrow::array::{Array, BinaryArray, Int32Array, ListArray, MapArray, StringArray};
 use arrow::datatypes::Schema;
-#[cfg(test)]
-use arrow::datatypes::{DataType, Field, Fields};
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorPayloadRetentionGuard, StatisticsArtifactDraft,
 };
@@ -113,26 +109,6 @@ impl std::error::Error for StatisticsDecodeFailure {
             Self::Contract(_) => None,
         }
     }
-}
-
-#[cfg(test)]
-fn artifact_input_fields_type() -> DataType {
-    DataType::List(Arc::new(Field::new("item", DataType::Int32, false)))
-}
-
-#[cfg(test)]
-fn artifact_properties_type() -> DataType {
-    DataType::Map(
-        Arc::new(Field::new(
-            "entries",
-            DataType::Struct(Fields::from(vec![
-                Field::new("key", DataType::Utf8, false),
-                Field::new("value", DataType::Utf8, false),
-            ])),
-            false,
-        )),
-        false,
-    )
 }
 
 /// Move-only execution contract retained by the FE coordinator until Root EOF
@@ -349,9 +325,8 @@ fn admit_statistics_scan_binding(
 
 /// Streaming decoder for the ordinary Root Result relation.
 ///
-/// Identity and body are data-plane values. Properties are intentionally empty
-/// for ANALYZE; the connector session validates the compact body and derives
-/// connector metadata while consuming `finish`.
+/// Only ordinals and bodies cross the wire. The original manifest supplies
+/// identities. The connector derives metadata from the finished drafts.
 pub struct StatisticsRootResultDecoder {
     relay_assembly: RootRecordAssembly,
     relayed_record_count: u64,
@@ -430,9 +405,7 @@ impl StatisticsRootResultDecoder {
     }
 
     fn new(expected: impl IntoIterator<Item = StatisticsArtifactIdentity>) -> Self {
-        let mut expected: Vec<_> = expected.into_iter().collect();
-        expected.sort_unstable();
-        expected.dedup();
+        let expected: Vec<_> = expected.into_iter().collect();
         Self {
             relayed_record_count: 0,
             relay_assembly: RootRecordAssembly::new(RootRecordDomain::Statistics),
@@ -468,96 +441,7 @@ impl StatisticsRootResultDecoder {
         Ok(())
     }
 
-    #[cfg(test)]
-    pub fn apply_chunk(
-        &mut self,
-        chunk: &novarocks_execution::exec::chunk::Chunk,
-    ) -> Result<(), StatisticsDecodeFailure> {
-        if self.root_eof {
-            return Err("statistics Root emitted a trailing batch after EOF".into());
-        }
-        let batch = &chunk.record_batch();
-        let schema = batch.schema();
-        // The Root relation is these four columns in this order. Only the
-        // body's nullability is left to the plan: it is whatever the
-        // aggregates the connector asked for return, and an aggregate that
-        // cannot return null produces a column that says so. A null body is
-        // refused per row below either way, so the plan is free to state the
-        // stronger fact without the decoder having to predict it.
-        let expected_schema = Schema::new(vec![
-            Field::new("input_fields", artifact_input_fields_type(), false),
-            Field::new("blob_type", DataType::Utf8, false),
-            Field::new(
-                "body",
-                DataType::Binary,
-                schema
-                    .fields()
-                    .get(2)
-                    .is_some_and(|field| field.is_nullable()),
-            ),
-            Field::new("properties", artifact_properties_type(), false),
-        ]);
-        if schema.as_ref() != &expected_schema {
-            return Err(format!(
-                "statistics Root schema mismatch: expected {expected_schema:?}, received {schema:?}"
-            )
-            .into());
-        }
-        let input_fields = batch
-            .column(0)
-            .as_any()
-            .downcast_ref::<ListArray>()
-            .ok_or_else(|| "statistics Root input_fields is not List<Int32>".to_string())?;
-        let blob_types = batch
-            .column(1)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .ok_or_else(|| "statistics Root blob_type is not Utf8".to_string())?;
-        let bodies = batch
-            .column(2)
-            .as_any()
-            .downcast_ref::<BinaryArray>()
-            .ok_or_else(|| "statistics Root body is not Binary".to_string())?;
-        let properties = batch
-            .column(3)
-            .as_any()
-            .downcast_ref::<MapArray>()
-            .ok_or_else(|| "statistics Root properties is not Map<Utf8, Utf8>".to_string())?;
-        for row in 0..batch.num_rows() {
-            if input_fields.is_null(row)
-                || blob_types.is_null(row)
-                || bodies.is_null(row)
-                || properties.is_null(row)
-            {
-                return Err("statistics Root artifact row contains a null value".into());
-            }
-            let fields = input_fields.value(row);
-            let fields = fields
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .ok_or_else(|| "statistics Root input_fields item is not Int32".to_string())?;
-            if fields.null_count() != 0 {
-                return Err("statistics Root input_fields contains a null item".into());
-            }
-            let property_offsets = properties.value_offsets();
-            let property_count = usize::try_from(property_offsets[row + 1] - property_offsets[row])
-                .map_err(|_| "statistics Root properties offset is invalid".to_string())?;
-            if property_count != 0 {
-                return Err("ANALYZE statistics Root properties must be empty".into());
-            }
-            self.apply_artifact(
-                fields.values().iter().copied(),
-                blob_types.value(row),
-                bodies.value(row),
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Apply one complete StatisticsArtifactV1 record relayed from the
-    /// Backend, under the same identity, membership and body rules.
-    /// Validate complete local domain consumption before the coordinator
-    /// records End. This count is relation rows, not affected write rows.
+    /// Verify the number of complete records reported at End.
     pub(crate) fn check_relay_end(&self, output_rows: u64) -> Result<(), StatisticsDecodeFailure> {
         self.relay_assembly.finish()?;
         if output_rows != self.relayed_record_count {
@@ -635,28 +519,14 @@ impl StatisticsRootResultDecoder {
         let view =
             novarocks_rpc_codec::root_statistics_codec::StatisticsArtifactRecordView::parse(record)
                 .map_err(StatisticsDecodeFailure::Record)?;
-        self.apply_artifact(view.field_ids(), view.blob_type(), view.body())
+        self.apply_artifact(view.ordinal(), view.body())
     }
 
-    fn apply_artifact(
-        &mut self,
-        field_ids: impl ExactSizeIterator<Item = i32> + Clone,
-        blob_type: &str,
-        body: &[u8],
-    ) -> Result<(), StatisticsDecodeFailure> {
-        StatisticsArtifactIdentity::validate_borrowed(field_ids.clone(), blob_type)?;
-        let index = self
+    fn apply_artifact(&mut self, index: usize, body: &[u8]) -> Result<(), StatisticsDecodeFailure> {
+        let expected = self
             .expected
-            .binary_search_by(|expected| {
-                expected
-                    .input_fields()
-                    .iter()
-                    .copied()
-                    .cmp(field_ids.clone())
-                    .then_with(|| expected.blob_type().cmp(blob_type))
-            })
-            .map_err(|_| "statistics Root emitted unexpected artifact identity")?;
-        let expected = &self.expected[index];
+            .get(index)
+            .ok_or_else(|| format!("statistics Root emitted unknown artifact ordinal {index}"))?;
         if self.seen[index] {
             return Err(format!(
                 "statistics Root emitted duplicate artifact identity {expected:?}"
@@ -709,16 +579,8 @@ impl StatisticsRootResultDecoder {
         if !self.execution_succeeded {
             return Err("statistics execution did not reach all-success".into());
         }
-        if self.observed.len() != self.expected.len() {
-            let missing = self
-                .expected
-                .iter()
-                .zip(&self.seen)
-                .find(|(_, seen)| !**seen);
-            return Err(format!(
-                "statistics Root artifact membership is incomplete; first missing {missing:?}"
-            )
-            .into());
+        if let Some(index) = self.seen.iter().position(|seen| !seen) {
+            return Err(format!("statistics Root artifact membership is incomplete, first missing ordinal {index} ({:?})",self.expected[index]).into());
         }
         self.observed
             .artifacts
@@ -732,16 +594,12 @@ fn contract_violation(message: impl Into<String>) -> DistributedQueryError {
 }
 
 #[cfg(test)]
-pub(crate) fn statistics_record(fields: &[i32], blob: &str, body: &[u8]) -> Vec<u8> {
+pub(crate) fn statistics_record(ordinal: usize, body: &[u8]) -> Vec<u8> {
     use novarocks_rpc_codec::root_statistics_codec::StatisticsArtifactHeader;
-    let mut bytes = StatisticsArtifactHeader::try_new(fields.len(), blob.len(), body.len())
+    let mut bytes = StatisticsArtifactHeader::try_new(ordinal, body.len())
         .unwrap()
         .bytes()
         .to_vec();
-    for field in fields {
-        bytes.extend(field.to_le_bytes());
-    }
-    bytes.extend(blob.bytes());
     bytes.extend(body);
     bytes
 }
@@ -750,12 +608,9 @@ pub(crate) fn statistics_record(fields: &[i32], blob: &str, body: &[u8]) -> Vec<
 mod tests {
     use std::sync::Arc;
 
-    use arrow::array::{ArrayRef, BinaryArray, Int32Builder, ListBuilder, StringArray};
-    use arrow::datatypes::{DataType, Field, Schema};
-    use arrow::record_batch::RecordBatch;
+    use super::statistics_record;
+    use arrow::datatypes::{DataType, Field};
     use novarocks_connector_api::connector::StatisticsArtifactIdentity;
-    use novarocks_execution::exec::chunk::Chunk;
-    use novarocks_local_program::SlotId;
 
     use super::{StatisticsDecodeFailure, StatisticsRootResultDecoder};
 
@@ -892,96 +747,10 @@ mod tests {
         }
     }
 
-    type StatisticsArtifactTestRow<'a> = (&'a [i32], &'a str, &'a [u8], &'a [(&'a str, &'a str)]);
-
-    fn chunk(rows: &[StatisticsArtifactTestRow<'_>]) -> Chunk {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("input_fields", super::artifact_input_fields_type(), false),
-            Field::new("blob_type", DataType::Utf8, false),
-            Field::new("body", DataType::Binary, true),
-            Field::new("properties", super::artifact_properties_type(), false),
-        ]));
-        let mut fields = ListBuilder::new(Int32Builder::new()).with_field(Arc::new(Field::new(
-            "item",
-            DataType::Int32,
-            false,
-        )));
-        for (field_ids, _, _, _) in rows {
-            for field_id in *field_ids {
-                fields.values().append_value(*field_id);
-            }
-            fields.append(true);
-        }
-        let fields = Arc::new(fields.finish()) as ArrayRef;
-        let types = Arc::new(StringArray::from_iter_values(
-            rows.iter().map(|(_, blob_type, _, _)| *blob_type),
-        )) as ArrayRef;
-        let bodies = Arc::new(BinaryArray::from_iter_values(
-            rows.iter().map(|(_, _, body, _)| *body),
-        )) as ArrayRef;
-        let mut properties = arrow::array::MapBuilder::new(
-            Some(arrow::array::MapFieldNames {
-                entry: "entries".to_string(),
-                key: "key".to_string(),
-                value: "value".to_string(),
-            }),
-            arrow::array::StringBuilder::new(),
-            arrow::array::StringBuilder::new(),
-        )
-        .with_keys_field(Arc::new(Field::new("key", DataType::Utf8, false)))
-        .with_values_field(Arc::new(Field::new("value", DataType::Utf8, false)));
-        for (_, _, _, row_properties) in rows {
-            for (key, value) in *row_properties {
-                properties.keys().append_value(*key);
-                properties.values().append_value(*value);
-            }
-            properties.append(true).expect("empty properties row");
-        }
-        let properties = Arc::new(properties.finish()) as ArrayRef;
-        let slot_ids = [
-            SlotId::new(1),
-            SlotId::new(2),
-            SlotId::new(3),
-            SlotId::new(4),
-        ];
-        let chunk_schema =
-            novarocks_execution::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
-                schema.as_ref(),
-                &slot_ids,
-            )
-            .expect("chunk schema");
-        Chunk::try_new_with_chunk_schema(
-            RecordBatch::try_new(schema, vec![fields, types, bodies, properties]).expect("batch"),
-            chunk_schema,
-        )
-        .expect("chunk")
-    }
-
-    fn statistics_records(rows: &[StatisticsArtifactTestRow<'_>]) -> Vec<Vec<u8>> {
-        use crate::query_execution::root_record_assembly::{RootRecordAssembly, RootRecordDomain};
-        let mut stream = Vec::new();
-        for &(ids, blob, body, properties) in rows {
-            assert!(properties.is_empty());
-            stream.extend(super::statistics_record(ids, blob, body));
-        }
-        let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
-        let mut records = Vec::new();
-        for body in stream.chunks(4) {
-            assembly
-                .push(body, |record| {
-                    records.push(record.to_vec());
-                    Ok::<(), std::convert::Infallible>(())
-                })
-                .unwrap();
-        }
-        assembly.finish().unwrap();
-        records
-    }
-
     #[test]
     fn production_statistics_decoder_without_author_is_refused_even_in_tests() {
         let mut decoder = StatisticsRootResultDecoder::new([identity(1, "theta-v1")]);
-        let record = statistics_records(&[(&[1], "theta-v1", b"one", &[])]).remove(0);
+        let record = statistics_record(0, b"one");
         let error = decoder.apply_relay_body(&record).unwrap_err();
         let StatisticsDecodeFailure::Connector(error) = error else {
             panic!("missing original author must be a connector rejection");
@@ -1002,9 +771,9 @@ mod tests {
             [identity(1, "theta-v1")],
             &binding,
         );
-        for record in statistics_records(&[(&[1], "theta-v1", b"one", &[])]) {
-            decoder.apply_relay_body(&record).unwrap();
-        }
+        decoder
+            .apply_relay_body(&statistics_record(0, b"one"))
+            .unwrap();
         decoder.observe_root_eof().unwrap();
         decoder.observe_execution_success().unwrap();
         let artifacts = decoder.finish().unwrap();
@@ -1021,7 +790,7 @@ mod tests {
 
     #[test]
     fn relayed_body_end_refuses_partial_record_and_preserves_all_success_gate() {
-        let record = statistics_records(&[(&[1], "theta-v1", b"one", &[])]).remove(0);
+        let record = statistics_record(0, b"one");
         let expected = StatisticsArtifactIdentity::try_new(vec![1], "theta-v1").unwrap();
         let mut decoder = StatisticsRootResultDecoder::for_test_local([expected.clone()]);
         decoder.apply_relay_body(&record[..7]).unwrap();
@@ -1053,195 +822,72 @@ mod tests {
     }
 
     #[test]
-    fn relayed_statistics_records_match_the_arrow_relation() {
-        let rows: &[StatisticsArtifactTestRow] = &[
-            (&[1], "apache-datasketches-theta-v1", b"one", &[]),
-            (&[2, 3], "apache-datasketches-theta-v1", b"two", &[]),
+    fn statistics_root_uses_manifest_ordinals_and_delivers_drafts_in_identity_order() {
+        let manifest = [
+            identity(17, "theta"),
+            identity(3, "other"),
+            StatisticsArtifactIdentity::try_new(vec![8, 9], "composite").unwrap(),
         ];
-        let expected = || {
-            StatisticsRootResultDecoder::for_test_local([
-                StatisticsArtifactIdentity::try_new(vec![1], "apache-datasketches-theta-v1")
-                    .unwrap(),
-                StatisticsArtifactIdentity::try_new(vec![2, 3], "apache-datasketches-theta-v1")
-                    .unwrap(),
-            ])
-        };
-        let mut from_chunk = expected();
-        from_chunk.apply_chunk(&chunk(rows)).unwrap();
-        from_chunk.observe_root_eof().unwrap();
-        from_chunk.observe_execution_success().unwrap();
-        let mut from_records = expected();
-        for record in statistics_records(rows) {
-            for body in record.chunks(3) {
-                from_records.apply_relay_body(body).unwrap();
+        let mut decoder = StatisticsRootResultDecoder::for_test_local(manifest.clone());
+        for (index, body) in [(2, b"Sc"), (0, b"Sa"), (1, b"Sb")] {
+            for segment in statistics_record(index, body).chunks(3) {
+                decoder.apply_relay_body(segment).unwrap();
             }
         }
-        from_records.observe_root_eof().unwrap();
-        from_records.observe_execution_success().unwrap();
-        assert_eq!(
-            &*from_records.finish().unwrap(),
-            &*from_chunk.finish().unwrap()
-        );
-        // Duplicates and unexpected identities are refused on the record path too.
-        let mut duplicate = expected();
-        let records = statistics_records(rows);
-        duplicate.apply_record(&records[0]).unwrap();
-        assert!(duplicate.apply_record(&records[0]).is_err());
-        let mut unexpected = StatisticsRootResultDecoder::for_test_local([identity(9, "x")]);
-        assert!(unexpected.apply_record(&records[0]).is_err());
+        assert!(decoder.check_relay_end(2).is_err());
+        assert!(decoder.check_relay_end(4).is_err());
+        decoder.check_relay_end(3).unwrap();
+        decoder.observe_root_eof().unwrap();
+        decoder.observe_execution_success().unwrap();
+        let drafts = decoder.finish().unwrap();
+        assert_eq!(drafts.len(), 3);
+        for (draft, (index, body)) in drafts.iter().zip([(1, b"Sb"), (2, b"Sc"), (0, b"Sa")]) {
+            assert_eq!(draft.identity(), &manifest[index]);
+            assert_eq!(draft.body().as_ref(), body);
+            assert!(draft.properties().is_empty());
+        }
     }
 
     #[test]
-    fn statistics_root_decoder_requires_eof_success_and_exact_membership() {
-        let mut decoder = StatisticsRootResultDecoder::for_test_local([
-            identity(1, "apache-datasketches-theta-v1"),
-            identity(2, "apache-datasketches-theta-v1"),
-        ]);
-        decoder
-            .apply_chunk(&chunk(&[(
-                &[1],
-                "apache-datasketches-theta-v1",
-                b"one",
-                &[],
-            )]))
-            .expect("first batch");
-        decoder
-            .apply_chunk(&chunk(&[(
-                &[2],
-                "apache-datasketches-theta-v1",
-                b"two",
-                &[],
-            )]))
-            .expect("second batch");
+    fn statistics_root_requires_exact_membership_and_one_terminal_pair() {
+        let manifest = [
+            identity(17, "theta"),
+            identity(3, "theta"),
+            identity(8, "theta"),
+        ];
+        let mut decoder = StatisticsRootResultDecoder::for_test_local(manifest.clone());
+        decoder.observe_execution_success().unwrap();
+        assert!(decoder.observe_execution_success().is_err());
         assert!(decoder.finish().unwrap_err().to_string().contains("EOF"));
-
-        let mut decoder = StatisticsRootResultDecoder::for_test_local([
-            identity(1, "apache-datasketches-theta-v1"),
-            identity(2, "apache-datasketches-theta-v1"),
-        ]);
-        decoder
-            .apply_chunk(&chunk(&[
-                (&[1], "apache-datasketches-theta-v1", b"one", &[]),
-                (&[2], "apache-datasketches-theta-v1", b"two", &[]),
-            ]))
-            .expect("batch");
-        decoder.observe_root_eof().expect("EOF");
+        let mut decoder = StatisticsRootResultDecoder::for_test_local(manifest);
+        let record = statistics_record(1, b"Sb");
         assert!(
             decoder
-                .finish()
+                .apply_record(&statistics_record(3, b"bad"))
                 .unwrap_err()
                 .to_string()
-                .contains("all-success")
+                .contains("unknown")
         );
-
-        let mut decoder = StatisticsRootResultDecoder::for_test_local([
-            identity(1, "apache-datasketches-theta-v1"),
-            identity(2, "apache-datasketches-theta-v1"),
-        ]);
-        decoder
-            .apply_chunk(&chunk(&[
-                (&[1], "apache-datasketches-theta-v1", b"one", &[]),
-                (&[2], "apache-datasketches-theta-v1", b"two", &[]),
-            ]))
-            .expect("batch");
-        decoder.observe_root_eof().expect("EOF");
-        decoder.observe_execution_success().expect("all-success");
-        assert_eq!(decoder.finish().expect("complete").len(), 2);
-    }
-
-    #[test]
-    fn statistics_root_decoder_rejects_unknown_duplicate_missing_and_trailing() {
-        let expected = identity(1, "apache-datasketches-theta-v1");
-
-        let mut unknown = StatisticsRootResultDecoder::for_test_local([expected.clone()]);
+        decoder.apply_record(&record).unwrap();
         assert!(
-            unknown
-                .apply_chunk(&chunk(&[(
-                    &[2],
-                    "apache-datasketches-theta-v1",
-                    b"body",
-                    &[]
-                )]))
-                .unwrap_err()
-                .to_string()
-                .contains("unexpected")
-        );
-
-        let mut duplicate = StatisticsRootResultDecoder::for_test_local([expected.clone()]);
-        duplicate
-            .apply_chunk(&chunk(&[(
-                &[1],
-                "apache-datasketches-theta-v1",
-                b"body",
-                &[],
-            )]))
-            .expect("first");
-        assert!(
-            duplicate
-                .apply_chunk(&chunk(&[(
-                    &[1],
-                    "apache-datasketches-theta-v1",
-                    b"body",
-                    &[]
-                )]))
+            decoder
+                .apply_record(&record)
                 .unwrap_err()
                 .to_string()
                 .contains("duplicate")
         );
-
-        let mut missing = StatisticsRootResultDecoder::for_test_local([expected.clone()]);
-        missing.observe_root_eof().expect("EOF");
-        missing.observe_execution_success().expect("all-success");
+        assert_eq!(decoder.observed.len(), 1);
+        decoder.observe_root_eof().unwrap();
+        assert!(decoder.observe_root_eof().is_err());
+        assert!(decoder.apply_record(&record).is_err());
+        assert!(decoder.apply_relay_body(&record).is_err());
+        decoder.observe_execution_success().unwrap();
         assert!(
-            missing
+            decoder
                 .finish()
                 .unwrap_err()
                 .to_string()
-                .contains("incomplete")
-        );
-
-        let mut trailing = StatisticsRootResultDecoder::for_test_local([expected]);
-        trailing.observe_root_eof().expect("EOF");
-        assert!(
-            trailing
-                .apply_chunk(&chunk(&[]))
-                .unwrap_err()
-                .to_string()
-                .contains("trailing")
-        );
-    }
-
-    #[test]
-    fn statistics_root_decoder_preserves_composite_identity_and_rejects_properties() {
-        let composite = StatisticsArtifactIdentity::try_new(
-            vec![7, 9],
-            Arc::<str>::from("future-composite-v1"),
-        )
-        .expect("composite identity");
-        let mut decoder = StatisticsRootResultDecoder::for_test_local([composite]);
-        decoder
-            .apply_chunk(&chunk(&[(&[7, 9], "future-composite-v1", b"body", &[])]))
-            .expect("composite artifact");
-        decoder.observe_root_eof().expect("EOF");
-        decoder.observe_execution_success().expect("all-success");
-        let drafts = decoder.finish().expect("complete");
-        assert_eq!(drafts[0].identity().input_fields(), &[7, 9]);
-
-        let mut decoder = StatisticsRootResultDecoder::for_test_local([identity(
-            1,
-            "apache-datasketches-theta-v1",
-        )]);
-        assert!(
-            decoder
-                .apply_chunk(&chunk(&[(
-                    &[1],
-                    "apache-datasketches-theta-v1",
-                    b"body",
-                    &[("ndv", "1")],
-                )]))
-                .unwrap_err()
-                .to_string()
-                .contains("properties must be empty")
+                .contains("first missing ordinal 0")
         );
     }
 
@@ -1256,28 +902,11 @@ mod tests {
     }
 
     #[test]
-    fn arrow_identity_failure_retains_the_original_connector_source() {
-        use novarocks_connector_types::ConnectorError;
-        use novarocks_failure_types::{FailureClass, FailureProjection};
-        let expected = StatisticsArtifactIdentity::try_new(vec![-1], "theta-v1").unwrap_err();
-        let mut decoder = StatisticsRootResultDecoder::for_test_local([identity(1, "theta-v1")]);
-        let source = original_statistics_source(
-            decoder
-                .apply_chunk(&chunk(&[(&[-1], "theta-v1", b"body", &[])]))
-                .unwrap_err(),
-        );
-        assert_eq!(source.downcast_ref::<ConnectorError>(), Some(&expected));
-        assert_eq!(source.failure_fact(), expected.failure_fact());
-        assert_eq!(source.failure_fact().class(), FailureClass::Data);
-        assert!(decoder.observed.is_empty());
-    }
-
-    #[test]
     fn relayed_inconsistent_header_preserves_original_codec_source() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_rpc_codec::root_statistics_codec::StatisticsCodecError;
         let mut header = Vec::from(*b"STA1");
-        for word in [29u32, 1, 1, 24 * 1024 * 1024, 0] {
+        for word in [11u32, 0] {
             header.extend_from_slice(&word.to_le_bytes());
         }
         let mut decoder = StatisticsRootResultDecoder::for_test_local([identity(1, "x")]);
@@ -1300,22 +929,7 @@ mod tests {
         const BODY_BYTES: usize = 24 * 1024 * 1024;
         const SEGMENT_BYTES: usize = 1024 * 1024;
         let body: Vec<u8> = (0..BODY_BYTES).map(|i| (i % 251) as u8).collect();
-        let blob_type = b"theta-v1";
-        let record_len = 24 + 4 + blob_type.len() + body.len();
-        let mut record = Vec::with_capacity(record_len);
-        record.extend_from_slice(b"STA1");
-        for word in [
-            record_len as u32,
-            1,
-            blob_type.len() as u32,
-            BODY_BYTES as u32,
-            0,
-            1,
-        ] {
-            record.extend_from_slice(&word.to_le_bytes());
-        }
-        record.extend_from_slice(blob_type);
-        record.extend_from_slice(&body);
+        let record = statistics_record(0, &body);
         let (_control, root, binding, _) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
         let mut decoder = StatisticsRootResultDecoder::for_test_with_capacity(
@@ -1336,43 +950,13 @@ mod tests {
     }
 
     #[test]
-    fn relayed_record_sink_failure_retains_the_original_codec_data_source() {
-        use novarocks_failure_types::{FailureClass, FailureProjection};
-        use novarocks_rpc_codec::root_statistics_codec::StatisticsCodecError;
-        let mut record = Vec::from(*b"STA1");
-        for word in [29u32, 1, 1, 0, 0] {
-            record.extend_from_slice(&word.to_le_bytes());
-        }
-        record.extend_from_slice(&0i32.to_le_bytes());
-        record.push(b'x');
-        let mut decoder = StatisticsRootResultDecoder::for_test_local([identity(1, "x")]);
-        let source = original_statistics_source(decoder.apply_relay_body(&record).unwrap_err());
-        assert_eq!(
-            source.downcast_ref::<StatisticsCodecError>(),
-            Some(&StatisticsCodecError::FieldIds)
-        );
-        assert_eq!(
-            source.failure_fact(),
-            StatisticsCodecError::FieldIds.failure_fact()
-        );
-        assert_eq!(source.failure_fact().class(), FailureClass::Data);
-        assert_eq!(decoder.relayed_record_count, 0);
-        assert!(decoder.observed.is_empty());
-    }
-
-    #[test]
     fn statistics_root_receives_more_than_4096_expected_artifacts() {
         let count = 4097;
         let mut decoder = StatisticsRootResultDecoder::for_test_local(
             (1..=count).map(|field| identity(field, "x")),
         );
         for field in 1..=count {
-            let mut record = Vec::from(*b"STA1");
-            for word in [29u32, 1, 1, 0, 0] {
-                record.extend_from_slice(&word.to_le_bytes());
-            }
-            record.extend_from_slice(&field.to_le_bytes());
-            record.push(b'x');
+            let record = statistics_record((field - 1) as usize, b"");
             decoder.apply_relay_body(&record).unwrap();
         }
         assert_eq!(decoder.relayed_record_count, count as u64);
@@ -1398,7 +982,7 @@ mod tests {
         let held = window
             .track_payload_bytes(u64::MAX - initial - (required - 1))
             .unwrap();
-        let record = statistics_records(&[(&[1], "x", b"body", &[])]).remove(0);
+        let record = statistics_record(0, b"body");
         let error = original_statistics_source(decoder.apply_relay_body(&record).unwrap_err());
         assert_eq!(error.failure_fact().class(), FailureClass::Resource);
         assert_eq!(decoder.relayed_record_count, 0);
@@ -1417,46 +1001,6 @@ mod tests {
         assert_eq!(alias.as_ref(), b"body");
         drop(alias);
         assert_eq!(window.retained_payload_bytes(), 0);
-        root.owner.complete();
-        root.business.release();
-    }
-
-    #[test]
-    fn complete_records_beyond_previous_metadata_total_reuse_expected_blob_type() {
-        const COUNT: i32 = 256;
-        const NAME: usize = 64 * 1024;
-        let (_control, root, binding, _) =
-            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
-        let type_name: Arc<str> = Arc::from("x".repeat(NAME));
-        let mut decoder = StatisticsRootResultDecoder::for_test_with_capacity(
-            (1..=COUNT).map(|id| {
-                StatisticsArtifactIdentity::try_new(vec![id], Arc::clone(&type_name)).unwrap()
-            }),
-            &binding,
-        );
-
-        let mut record = Vec::from(*b"STA1");
-        for word in [(24 + 4 + NAME + 1) as u32, 1, NAME as u32, 1, 0] {
-            record.extend_from_slice(&word.to_le_bytes());
-        }
-        record.extend_from_slice(&0_i32.to_le_bytes());
-        record.extend_from_slice(type_name.as_bytes());
-        record.push(7);
-        for id in (1..=COUNT).rev() {
-            record[24..28].copy_from_slice(&id.to_le_bytes());
-            decoder.apply_relay_body(&record).unwrap();
-        }
-        assert_eq!(COUNT as usize * (record.len() - 1), (16 << 20) + 7_168);
-        decoder.check_relay_end(COUNT as u64).unwrap();
-        decoder.observe_root_eof().unwrap();
-        decoder.observe_execution_success().unwrap();
-        let drafts = decoder.finish().unwrap();
-        assert_eq!(drafts.len(), COUNT as usize);
-        for (index, draft) in drafts.iter().enumerate() {
-            assert_eq!(draft.identity().input_fields(), &[index as i32 + 1]);
-            assert_eq!(draft.identity().blob_type().as_ptr(), type_name.as_ptr());
-            assert_eq!(draft.body().as_ref(), &[7]);
-        }
         root.owner.complete();
         root.business.release();
     }
