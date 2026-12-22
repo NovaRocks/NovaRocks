@@ -133,6 +133,7 @@ impl FrozenSendRequests {
         )))
     }
 
+    #[cfg(test)]
     pub(in crate::task_execution) fn is_empty(&self) -> bool {
         self.split_payloads.is_empty() && self.creation_header.is_none()
     }

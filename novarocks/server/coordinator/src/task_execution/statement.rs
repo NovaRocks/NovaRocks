@@ -17,14 +17,6 @@
 
 //! Statement lifecycle and counter window observations.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The execution writer installs this module at cutover"
-    )
-)]
-
 use crate::query_execution::logical_binding::OriginalAttemptObservation;
 use novarocks_attempt::{
     failure::AttemptFailure,
@@ -111,7 +103,6 @@ impl ConvergenceObservation {
                 .collect();
             tracing::warn!(?activation, ?unconfirmed, "Worker closure deadline expired");
         }
-        let closure = self.closure.is_some();
         if let Some(writer) = writer {
             if let Some(closure) = self.closure
                 && let Err(error) = writer.close_attempt(execution, closure)
@@ -124,7 +115,7 @@ impl ConvergenceObservation {
                 tracing::error!(?activation, %error, "Original statement observation exit conflicts");
             }
         }
-        observation.convergence_committed(activation, self.local, closure, self.lifecycle);
+        observation.select_lifecycle(self.lifecycle);
     }
 }
 

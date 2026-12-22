@@ -16,7 +16,7 @@
 // under the License.
 
 //! Frozen task graphs, Backend intents, accepted protocol facts and original
-//! coordinator Sources hosted by the shared control runtime.
+//! coordinator jobs owned by the logical execution writer.
 //!
 //! Attempt Protocol owns Task and NodeExecution decisions. Logical Execution
 //! Protocol owns whole-execution decisions. Their final passive ports carry
@@ -51,5 +51,3 @@ pub(crate) mod subscription;
 
 #[cfg(test)]
 pub(crate) mod tests;
-
-pub(crate) mod host;

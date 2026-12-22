@@ -19,7 +19,7 @@
 //! Finite protocol peer; no Worker execution, Backend M5 or extra Root is claimed.
 //! The existing Statistics/CountOnly description exercises the common P1 owner;
 //! Read/Client/Scalar carrier and class assertions remain separate QA tests.
-use crate::control_runtime::installed_subscription_tests::drive_until;
+use crate::fixtures::drive_until;
 use crate::fixtures::recipe::{
     ActualLogicalCase, OriginalRecipeContext, OriginalRecipeOperands,
     PreparedOriginalRecipeProcess, ReadCloseGate, RecipeRoot, count_description,
@@ -216,7 +216,6 @@ async fn run(domain_error: bool, streamed: bool) {
         run.bootstrap = Some(prepare_original_recipe_process_with_budgets(
             &run.data,
             descriptor,
-            novarocks_control_runtime::history::HistoryCapture::new(65_536),
             None,
             Duration::from_secs(1),
             Duration::from_secs(10),
@@ -244,21 +243,13 @@ async fn run(domain_error: bool, streamed: bool) {
     let (offers, claims) = attempt_handoff_mailbox();
     c.claims = Some(claims);
     let (description, plan) = count_description();
-    let process = Arc::new(crate::coordination::install::Process {
-        coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(
-            tokio::runtime::Handle::current(),
-        ),
-        reaper: bootstrap.process.reclaimer.clone(),
-        clock: bootstrap.clock.clone(),
-        running: Default::default(),
-    });
+    let process = bootstrap.process.clone();
     let (logical, ()) = install_writer_recipe(
         OriginalRecipeContext {
             fixture: &mut bootstrap.fixture,
             process: &bootstrap.process,
             data,
             clock: &bootstrap.clock,
-            handle: bootstrap.handle.clone(),
             descriptor: bootstrap.descriptor.clone(),
             client: bootstrap.client.clone(),
         },
@@ -272,7 +263,6 @@ async fn run(domain_error: bool, streamed: bool) {
             offers,
             output: (),
         },
-        &process,
         None,
         false,
     );
@@ -303,17 +293,11 @@ async fn run(domain_error: bool, streamed: bool) {
     // wait it stays in the WholeRun guard; diagnostics do not cancel it.
     let ready_result = {
         let ready = c.logical.as_mut().unwrap().ready.as_mut().unwrap();
-        drive_until(
-            &bootstrap.process,
-            ready.as_mut(),
-            Instant::now() + Duration::from_secs(5),
-        )
-        .await
+        drive_until(ready.as_mut(), Instant::now() + Duration::from_secs(5)).await
     };
     if ready_result.is_none() {
-        let logical = c.logical.as_ref().unwrap();
         eprintln!(
-            "original Ready wait expired: consumer_plan={:?}, consumer_ready={:?}, consumer_accepted={}, consumer_frame_dropped={}, consumer_returned={:?}, peer_root_progress={:?}, peer_first_reply_waiting={}, read_close_entered={}, read_close_calls={}, actual_ap_exit={}, positions={:?}, original_failure={}",
+            "original Ready wait expired: consumer_plan={:?}, consumer_ready={:?}, consumer_accepted={}, consumer_frame_dropped={}, consumer_returned={:?}, peer_root_progress={:?}, peer_first_reply_waiting={}, read_close_entered={}, read_close_calls={}, actual_ap_exit={}, positions={:?}",
             *signals.plan.lock().unwrap(),
             *signals.ready.lock().unwrap(),
             signals.accepted.load(Ordering::SeqCst),
@@ -327,7 +311,6 @@ async fn run(domain_error: bool, streamed: bool) {
             scope
                 .result_capacity()
                 .map(|capacity| capacity.snapshot().held_positions),
-            logical.binding.original_failure_for_fixture(),
         );
     }
     c.receiving = Some(ready_result.unwrap().unwrap());
@@ -339,7 +322,6 @@ async fn run(domain_error: bool, streamed: bool) {
     // Baseline observes the SAME consumer's completed accept before proposing
     // the next Root domain stage; publication of Ready does not poll that F.
     let accepted_observed = drive_until(
-        &bootstrap.process,
         async {
             while !signals.accepted.load(Ordering::SeqCst) {
                 tokio::task::yield_now().await;
@@ -375,7 +357,6 @@ async fn run(domain_error: bool, streamed: bool) {
     let next_activity = next.begin_result_activity().unwrap();
     if streamed {
         drive_until(
-            &bootstrap.process,
             async {
                 while let Ok(lease) = tail.begin_result_activity() {
                     drop(lease);
@@ -390,7 +371,6 @@ async fn run(domain_error: bool, streamed: bool) {
     }
     signals.release.notify_one();
     drive_until(
-        &bootstrap.process,
         async {
             while !signals.frame_dropped.load(Ordering::SeqCst) {
                 tokio::task::yield_now().await;
@@ -406,7 +386,6 @@ async fn run(domain_error: bool, streamed: bool) {
         Some(original_error.clone().map_or(Ok(()), Err))
     );
     let entered = drive_until(
-        &bootstrap.process,
         async {
             while !gate.entered() {
                 tokio::task::yield_now().await;
@@ -457,7 +436,6 @@ async fn run(domain_error: bool, streamed: bool) {
     drop(c.receiving.take());
     let mut exit = c.logical.as_mut().unwrap().exit.take().unwrap();
     let actual = drive_until(
-        &bootstrap.process,
         std::future::poll_fn(|cx| exit.poll_exit(cx)),
         Instant::now() + Duration::from_secs(5),
     )
@@ -472,7 +450,6 @@ async fn run(domain_error: bool, streamed: bool) {
     assert!(process.running.remaining().is_empty());
     drop((c.logical.take(), c.claims.take(), c.binding.take()));
     let shutdown = drive_until(
-        &bootstrap.process,
         bootstrap
             .supervisor
             .shutdown_until(Instant::now() + Duration::from_secs(5)),
@@ -481,9 +458,6 @@ async fn run(domain_error: bool, streamed: bool) {
     .await
     .unwrap();
     assert!(shutdown.is_ok());
-    bootstrap
-        .process
-        .close_original_host_registration_for_fixture();
     bootstrap.fixture.finish().await;
     let cleanup_deadline = Instant::now() + Duration::from_secs(5);
     drop((next_activity, next));
@@ -492,7 +466,6 @@ async fn run(domain_error: bool, streamed: bool) {
     // Observe that exact reset while the original payload and Root stay held.
     let first_retired = c.custody.first_retired.as_ref().unwrap();
     drive_until(
-        &bootstrap.process,
         std::future::poll_fn(|_| {
             if first_retired.is_reclaimed().unwrap() {
                 Poll::Ready(())
@@ -514,7 +487,7 @@ async fn run(domain_error: bool, streamed: bool) {
     data.drain_original_apply_until(deadline).await.unwrap();
     data.drain_rpc_outgoing_until(deadline).await.unwrap();
     assert!(peer.as_mut().unwrap().settle().await);
-    assert!(bootstrap.process.original_registries_empty_for_fixture());
+    assert!(bootstrap.process.running.remaining().is_empty());
     drop(scope);
     let OriginalRun { bootstrap, .. } = *retained.0.take().unwrap();
     let PreparedOriginalRecipeProcess { workload, .. } = bootstrap.unwrap();

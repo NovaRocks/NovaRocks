@@ -24,8 +24,6 @@ use std::sync::Arc;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
 use super::graph::{TaskGraph, TaskNode};
-use crate::rpc::task_result_transport::TaskResultTransport;
-use crate::wake::StatusIntakeWake;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::{FinalTaskInfo, OperationOutcome, TaskIdentity};
@@ -192,7 +190,6 @@ pub(crate) struct TaskFinalInfoCollector {
     expected_node_executions: Arc<[novarocks_execution_types::NodeExecutionRef]>,
     root: TaskIdentity,
     publication: Option<ProfileDiagnosticPublication>,
-    enabled: bool,
 }
 /// Borrowed original frozen metadata. These private values grant no Ready,
 /// source access, publication authority, capacity or new selection policy.
@@ -287,30 +284,8 @@ fn expand_selected_diagnostic_rows(
 }
 
 impl TaskFinalInfoCollector {
-    pub(crate) fn from_graph(
-        transport: Arc<dyn TaskResultTransport>,
-        enabled: bool,
-        graph: &TaskGraph,
-        wake: Arc<dyn StatusIntakeWake>,
-    ) -> Self {
-        let _ = (transport, wake);
-        if enabled {
-            Self::for_profile(graph)
-        } else {
-            Self::from_frozen_graph(graph, false)
-        }
-    }
-
     pub(crate) fn for_profile(graph: &TaskGraph) -> Self {
-        Self::from_frozen_graph(graph, true)
-    }
-
-    fn from_frozen_graph(graph: &TaskGraph, enabled: bool) -> Self {
-        let expected: Arc<[TaskIdentity]> = if enabled {
-            graph.tasks().map(TaskNode::identity).collect()
-        } else {
-            Arc::from([])
-        };
+        let expected = graph.tasks().map(TaskNode::identity).collect();
         Self {
             collected: Vec::new(),
             expected,
@@ -321,14 +296,13 @@ impl TaskFinalInfoCollector {
             expected_node_executions: graph.node_executions().copied().collect(),
             root: graph.root_identity(),
             publication: None,
-            enabled,
         }
     }
 
     pub(crate) fn enable_profile_observation(
         &mut self,
     ) -> Result<ProfileDiagnosticObserver, super::error::TaskExecutionError> {
-        if !self.enabled || self.publication.is_some() {
+        if self.publication.is_some() {
             return Err(super::error::TaskExecutionError::Schedule(
                 "profile diagnostic observation is unavailable or already attached".to_owned(),
             ));
@@ -435,10 +409,6 @@ impl TaskFinalInfoCollector {
         Ok(true)
     }
 }
-
-#[cfg(test)]
-#[path = "profile_diagnostics/property_tests.rs"]
-mod property_tests;
 
 #[cfg(all(test, novarocks_dev_controls))]
 mod core_publication_tests;

@@ -231,9 +231,20 @@ impl Writer {
                     self.streams.resumed.push(key);
                 }
                 self.now = self.now.max(observation.received_at);
+                #[cfg(test)]
+                let applied = self
+                    .slot
+                    .probe
+                    .applied
+                    .get()
+                    .map(|tx| (tx.clone(), observation.event.clone()));
                 let batch =
                     ObservationBatch::new(vec![observation]).expect("one received observation");
                 self.fact(ExecutorFact::Observations(batch))?;
+                #[cfg(test)]
+                if let Some((tx, event)) = applied {
+                    let _ = tx.send(event);
+                }
             }
             FrameContent::ReaderFailed {
                 cause, original, ..

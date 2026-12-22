@@ -20,8 +20,8 @@
 
 use super::ExecutorStep;
 use crate::api::{
-    AttemptStartupOutcome, BackendRowsAttemptRuntime, BoundedRootReadPort, LogicalFuture,
-    QueryExecutionError, QueryExecutionErrorKind,
+    BackendRowsAttemptRuntime, BoundedRootReadPort, LogicalFuture, QueryExecutionError,
+    QueryExecutionErrorKind,
 };
 #[cfg(test)]
 use crate::coordination::schedule::build_attempt_schedule;
@@ -665,28 +665,16 @@ impl BackendExecutor {
         }
     }
     pub fn execute(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact> {
-        let (execution, kind, run) = match &effect {
-            BackendEffect::ActivateAttempt { activation, .. } => {
-                (activation.execution(), 10, false)
-            }
-            BackendEffect::RunAttempt { activation } => (activation.execution(), 11, true),
-            BackendEffect::SealRootRead { activation, .. } => (activation.execution(), 24, false),
-            BackendEffect::FinishResources { activation } => (activation.execution(), 17, false),
-            BackendEffect::AbandonResources { activation } => (activation.execution(), 18, false),
-            BackendEffect::RecordTerminalCut { activation, .. } => {
-                (activation.execution(), 20, false)
-            }
-            BackendEffect::RecordStreamingSuccess { activation } => {
-                (activation.execution(), 21, false)
-            }
-            BackendEffect::RetirePreparation => (self.registration.initial_execution(), 22, false),
-            BackendEffect::RecordComputationReady { cut } => {
-                (cut.activation.execution(), 23, false)
-            }
-        };
-        let run_activation = match &effect {
-            BackendEffect::RunAttempt { activation } => Some(*activation),
-            _ => None,
+        let (execution, kind) = match &effect {
+            BackendEffect::ActivateAttempt { activation, .. } => (activation.execution(), 10),
+            BackendEffect::RunAttempt { activation } => (activation.execution(), 11),
+            BackendEffect::SealRootRead { activation, .. } => (activation.execution(), 24),
+            BackendEffect::FinishResources { activation } => (activation.execution(), 17),
+            BackendEffect::AbandonResources { activation } => (activation.execution(), 18),
+            BackendEffect::RecordTerminalCut { activation, .. } => (activation.execution(), 20),
+            BackendEffect::RecordStreamingSuccess { activation } => (activation.execution(), 21),
+            BackendEffect::RetirePreparation => (self.registration.initial_execution(), 22),
+            BackendEffect::RecordComputationReady { cut } => (cut.activation.execution(), 23),
         };
         Box::pin(async move {
             let causes = self.causes(execution, kind);
@@ -695,27 +683,8 @@ impl BackendExecutor {
                 result = Some(fact)
             })
             .await;
-            if run && causes.failed() {
-                let activation =
-                    run_activation.expect("RunAttempt carries its original activation");
-                return match result {
-                    Some(BackendFact::Failed { failure, .. })
-                    | Some(BackendFact::RunFailed { failure, .. }) => BackendFact::RunFailed {
-                        activation,
-                        failure,
-                    },
-                    _ => BackendFact::RunFailed {
-                        activation,
-                        failure: report(panic_error("Attempt run panicked")),
-                    },
-                };
-            }
             match (outcome, result) {
                 (Ok(()), Some(fact)) => fact,
-                _ if run => BackendFact::RunFailed {
-                    activation: run_activation.expect("RunAttempt carries its original activation"),
-                    failure: report(panic_error("Attempt run panicked")),
-                },
                 _ => failed(execution, panic_error("Action panicked")),
             }
         })
@@ -724,7 +693,6 @@ impl BackendExecutor {
         Box::pin(async move {
             match effect {
                 BackendEffect::ActivateAttempt { activation } => self.activate(activation).await,
-                BackendEffect::RunAttempt { activation } => self.run(activation).await,
                 BackendEffect::SealRootRead { activation, sealed } => {
                     self.seal_root_read(activation, sealed).await
                 }
@@ -732,40 +700,9 @@ impl BackendExecutor {
                 | BackendEffect::AbandonResources { activation } => {
                     self.finish_resources(activation).await
                 }
-                BackendEffect::RecordComputationReady { cut } => {
-                    if let failure @ BackendFact::Failed { .. } =
-                        self.apply(BackendEffect::RecordComputationReady { cut })
-                    {
-                        return failure;
-                    }
-                    let token = crate::api::ComputationReadyToken::from_runtime_cut(cut);
-                    let causes = self.causes(cut.activation.execution(), 25);
-                    let installed = &self.installed;
-                    let future =
-                        match catch_unwind(AssertUnwindSafe(move || installed.record_ready(token)))
-                        {
-                            Ok(future) => future,
-                            Err(payload) => {
-                                causes.retain(payload, false);
-                                return failed(
-                                    cut.activation.execution(),
-                                    panic_error("backend computation-ready registration panicked"),
-                                );
-                            }
-                        };
-                    let mut returned = None;
-                    let outcome =
-                        poll_original(future, &causes, |result| returned = Some(result)).await;
-                    match returned {
-                        Some(Err(error)) => failed(cut.activation.execution(), error),
-                        Some(Ok(())) if outcome.is_ok() && !causes.failed() => BackendFact::Applied,
-                        _ => failed(
-                            cut.activation.execution(),
-                            panic_error("backend computation-ready registration remains unproven"),
-                        ),
-                    }
-                }
-                immediate @ (BackendEffect::RecordTerminalCut { .. }
+                immediate @ (BackendEffect::RunAttempt { .. }
+                | BackendEffect::RecordComputationReady { .. }
+                | BackendEffect::RecordTerminalCut { .. }
                 | BackendEffect::RecordStreamingSuccess { .. }) => self.apply(immediate),
                 BackendEffect::RetirePreparation => {
                     let mut body = self.body.lock().await;
@@ -973,45 +910,6 @@ impl BackendExecutor {
         } else {
             BackendFact::Applied
         }
-    }
-
-    async fn run(&self, activation: AttemptActivationIdentity) -> BackendFact {
-        match self.register_run(activation) {
-            BackendFact::Applied => {}
-            result => return result,
-        }
-        let causes = self.causes(activation.execution(), 1);
-        let installed = &self.installed;
-        let future = match catch_unwind(AssertUnwindSafe(move || installed.start(activation))) {
-            Ok(future) => future,
-            Err(payload) => {
-                causes.retain(payload, false);
-                return BackendFact::RunFailed {
-                    activation,
-                    failure: report(panic_error("Attempt run panicked")),
-                };
-            }
-        };
-        let mut result = None;
-        let outcome = poll_original(future, &causes, |value| result = Some(value)).await;
-        let supervision_failed = outcome.is_err() || causes.failed();
-        if supervision_failed && let Some(source) = self.original_exit.upgrade() {
-            for cleanup in [false, true] {
-                let mut payload = if cleanup {
-                    &causes.cleanup
-                } else {
-                    &causes.primary
-                }
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take();
-                source.retain_run_panic_silent(&mut payload, cleanup);
-                if let Some(payload) = payload {
-                    causes.retain(payload, cleanup);
-                }
-            }
-        }
-        project_start_result(activation, result, supervision_failed)
     }
 
     pub(crate) fn retained_read_root(
@@ -1333,34 +1231,6 @@ impl BackendExecutor {
     }
 }
 
-/// Startup is mechanical work; AP terminal facts arrive through its original port.
-/// Protocol closure settles this callback without authoring Ready, successful
-/// execution, resource exit or an independent Backend failure.
-fn project_start_result(
-    activation: AttemptActivationIdentity,
-    result: Option<Result<AttemptStartupOutcome, QueryExecutionError>>,
-    supervision_failed: bool,
-) -> BackendFact {
-    match result {
-        Some(Err(error)) => BackendFact::RunFailed {
-            activation,
-            failure: report(error),
-        },
-        Some(Ok(AttemptStartupOutcome::Ready | AttemptStartupOutcome::ClosedByProtocol))
-            if !supervision_failed =>
-        {
-            BackendFact::RunCompleted { activation }
-        }
-        _ => BackendFact::RunFailed {
-            activation,
-            failure: report(if supervision_failed {
-                panic_error("Attempt startup panicked")
-            } else {
-                protocol("Original startup returned without its result")
-            }),
-        },
-    }
-}
 fn start_activation<'a>(
     owner: &'a mut dyn crate::api::DormantAttemptOwner,
     activation_identity: AttemptActivationIdentity,
@@ -1902,23 +1772,11 @@ mod tests;
 mod cleanup_tests;
 
 /// Fixtures which do not install an AP must refuse every installed operation.
-/// They cannot produce a startup, Ready registration, or actual-exit receipt.
+/// They cannot produce an actual-exit receipt.
 #[cfg(test)]
 struct UnboundInstalledAttemptPort;
 #[cfg(test)]
 impl crate::api::BackendInstalledAttemptPort for UnboundInstalledAttemptPort {
-    fn start(
-        &self,
-        _: AttemptActivationIdentity,
-    ) -> LogicalFuture<'_, Result<AttemptStartupOutcome, QueryExecutionError>> {
-        Box::pin(async { Err(protocol("original test attempt sources are not installed")) })
-    }
-    fn record_ready(
-        &self,
-        _: crate::api::ComputationReadyToken,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        Box::pin(async { Err(protocol("original test attempt publisher is not installed")) })
-    }
     fn resources_exited(
         &self,
         _: AttemptActivationIdentity,

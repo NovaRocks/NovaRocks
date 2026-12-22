@@ -98,18 +98,6 @@ impl BoundedRootReadPort for Probe {
 }
 struct Installed(AtomicUsize);
 impl BackendInstalledAttemptPort for Installed {
-    fn start(
-        &self,
-        _: AttemptActivationIdentity,
-    ) -> LogicalFuture<'_, Result<AttemptStartupOutcome, QueryExecutionError>> {
-        Box::pin(async { panic!("read-close probe never starts an AP") })
-    }
-    fn record_ready(
-        &self,
-        _: crate::api::ComputationReadyToken,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        Box::pin(async { panic!("read-close probe never publishes Ready") })
-    }
     fn resources_exited(
         &self,
         _: AttemptActivationIdentity,

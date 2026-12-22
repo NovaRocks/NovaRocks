@@ -400,6 +400,43 @@ fn unknown_positive_replacement_precedes_expired_or_absent_horizon_while_unobser
     }
 }
 #[test]
+fn dependent_create_refusal_preserves_the_replayed_header_only_on_its_own_node() {
+    let rejected = |index| {
+        let task = crate::test_support::remote(index);
+        AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::OperationFailed {
+            task: Some(task.identity()),
+            create_rejected_without_custody: false,
+            node_execution: task.node_execution(),
+            operation_id: operation(10 + u128::from(index)),
+            kind: OperationKind::CreateTask,
+            rejection: OperationResult::Verdict {
+                outcome: OperationOutcome::NodeExecutionNotEstablished,
+                detail: None,
+                acknowledgement: None,
+            },
+        }))
+    };
+    let mut controller = TerminalController::new();
+    assert!(controller.record_original_failure(header_or_create_refusal(false, true)));
+    assert!(!controller.record_original_failure(rejected(1)));
+    assert_eq!(controller.observation(), Some(part().worker_process_id()));
+    assert!(controller.record_original_failure(rejected(2)));
+    assert_eq!(controller.observation(), None);
+    assert_eq!(
+        selected_failure(poll(
+            &mut controller,
+            10,
+            false,
+            None,
+            None,
+            TerminalWake::Round,
+            None,
+        )),
+        rejected(2)
+    );
+}
+
+#[test]
 fn replay_identity_refusal_requires_separate_replacement_evidence() {
     let original = header_or_create_refusal(false, true);
     let process = part().worker_process_id();

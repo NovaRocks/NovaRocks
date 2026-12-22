@@ -58,6 +58,8 @@ pub(crate) struct SendJob {
     env: SendEnv,
     gate: Arc<SendGate>,
     reports: Reporter,
+    #[cfg(all(test, novarocks_dev_controls))]
+    header: Option<Arc<HeaderPause>>,
 }
 
 struct ReadyAction {
@@ -120,6 +122,8 @@ impl SendJob {
                 env,
                 gate,
                 reports,
+                #[cfg(all(test, novarocks_dev_controls))]
+                header: None,
             },
         )
     }
@@ -134,7 +138,17 @@ impl SendJob {
         state.withdrawn(None, true)
     }
 
+    #[cfg(all(test, novarocks_dev_controls))]
+    pub(crate) fn with_pause(mut self, pause: Option<&Arc<HeaderPause>>) -> Self {
+        self.header = pause.filter(|p| Some(p.node) == self.batch.header).cloned();
+        self
+    }
     pub(crate) async fn run(mut self) {
+        #[cfg(all(test, novarocks_dev_controls))]
+        if let Some(pause) = self.header.take() {
+            assert!(pause.gate.set(self.gate.clone()).is_ok());
+            pause.resume.notified().await;
+        }
         self.reports.begin();
         let deadline = Instant::now()
             + self
@@ -334,5 +348,31 @@ pub(super) fn preparation_failed(
             acknowledgement,
             violation: false,
         });
+    }
+}
+
+#[cfg(all(test, novarocks_dev_controls))]
+pub(crate) struct HeaderPause {
+    node: novarocks_execution_types::NodeExecutionRef,
+    gate: std::sync::OnceLock<Arc<SendGate>>,
+    resume: tokio::sync::Notify,
+}
+#[cfg(all(test, novarocks_dev_controls))]
+impl HeaderPause {
+    pub(crate) fn new(node: novarocks_execution_types::NodeExecutionRef) -> Self {
+        Self {
+            node,
+            gate: Default::default(),
+            resume: Default::default(),
+        }
+    }
+    pub(crate) fn entered(&self) -> bool {
+        self.gate.get().is_some()
+    }
+    pub(crate) fn withdrawn(&self) -> bool {
+        self.gate.get().is_some_and(|gate| gate.withdrawn())
+    }
+    pub(crate) fn release(&self) {
+        self.resume.notify_one();
     }
 }

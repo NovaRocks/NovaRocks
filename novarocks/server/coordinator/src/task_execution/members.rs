@@ -17,14 +17,6 @@
 
 //! Membership observations for the original backend processes.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The logical execution writer will own the membership watch at cutover."
-    )
-)]
-
 use novarocks_attempt::input::{ExecutorFact, MembershipObservation, MembershipView};
 use novarocks_coordination_types::{AttemptRequestToken, MonotonicClock};
 use novarocks_execution_types::{NodeExecutionRef, RuntimeEndpoint};

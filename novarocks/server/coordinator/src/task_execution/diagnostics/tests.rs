@@ -445,12 +445,7 @@ fn lifecycle_rollup_is_detached_once_after_the_last_job() {
         complete: true,
         contributions: Vec::new(),
     });
-    observation.convergence_committed(
-        start.activation.identity,
-        true,
-        true,
-        Some(selection.clone()),
-    );
+    observation.select_lifecycle(Some(selection.clone()));
     reads.detach_lifecycle(&observation);
     assert!(
         reads

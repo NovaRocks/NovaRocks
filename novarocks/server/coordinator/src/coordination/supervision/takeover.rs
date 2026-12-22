@@ -309,7 +309,13 @@ impl Recovery {
             JobKey::Close(node) => {
                 let (request, mut reply) = self.closes.remove(&node).unwrap();
                 match (result, reply.try_recv()) {
-                    (Ok(()), Ok(NodeResult::Confirmed(_))) => {}
+                    (Ok(()), Ok(NodeResult::Confirmed(closure))) => {
+                        tracing::debug!(
+                            ?node,
+                            ?closure,
+                            "Worker closure confirmed during recovery"
+                        );
+                    }
                     (Ok(()), Ok(NodeResult::Unconfirmed(request))) => {
                         tracing::warn!(?request, "Last unconfirmed worker closure send");
                         self.unconfirmed.insert(node, request);

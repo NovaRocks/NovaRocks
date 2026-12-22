@@ -17,14 +17,6 @@
 
 //! Split supply and acknowledgement of task updates.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Split supply is exercised directly until the writer takes over."
-    )
-)]
-
 mod desk;
 pub(crate) mod pump;
 

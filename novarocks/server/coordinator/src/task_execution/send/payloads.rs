@@ -81,6 +81,16 @@ impl SendPayloads {
                 .collect(),
         }
     }
+    #[cfg(test)]
+    pub(crate) fn frozen_for_test(&self, payload: PayloadRef) -> &CreateTaskIntent {
+        self.creations[&payload]
+            .request
+            .get()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+    }
+
     pub(super) fn get(
         &self,
         task: TaskIdentity,

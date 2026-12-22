@@ -17,14 +17,6 @@
 
 //! Preparation and release of the original attempt materials.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The execution writer will take the activation slot at cutover."
-    )
-)]
-
 pub(crate) mod release;
 
 use super::{
@@ -33,7 +25,7 @@ use super::{
     filters::DynamicFilters,
     manifest_projection::{
         AttemptActivationInputs, AttemptManifestProjection, AttemptPlanPolicy,
-        BoundAttemptManifestProjection, PreparedManifestAttempt, price_task,
+        PreparedManifestAttempt, price_task,
     },
     members::Members,
     profile_diagnostics::TaskFinalInfoCollector,
@@ -83,6 +75,8 @@ pub(crate) struct ActivationRequest {
 /// The inbox carries a notification only. A failed writer cannot drop the
 /// one copy of a projection that the supervisor needs for release.
 pub(crate) struct ActivationSlot {
+    #[cfg(all(test, novarocks_dev_controls))]
+    pub(crate) header: OnceLock<Arc<super::send::job::HeaderPause>>,
     #[cfg(test)]
     pub(crate) probe: crate::coordination::supervision::probe::Probe,
     pub(crate) request: ActivationRequest,
@@ -95,6 +89,8 @@ pub(crate) struct ActivationSlot {
 impl ActivationSlot {
     pub(crate) fn new(request: ActivationRequest) -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(all(test, novarocks_dev_controls))]
+            header: OnceLock::new(),
             #[cfg(test)]
             probe: Default::default(),
             request,
@@ -224,7 +220,7 @@ impl Activation<'_> {
                 ),
             )
         })?;
-        let BoundAttemptManifestProjection {
+        let AttemptManifestProjection {
             start,
             members,
             backends,
@@ -232,7 +228,21 @@ impl Activation<'_> {
             creations,
             requests,
             ..
-        } = projected.bind_sources(input_roles());
+        } = projected;
+        #[cfg(test)]
+        let start = if let Some(nodes) = slot.probe.scans.get() {
+            let mut start = start;
+            start
+                .plan
+                .graph
+                .tasks
+                .get_mut(&start.plan.graph.root.task_id())
+                .unwrap()
+                .split_plan_nodes = nodes.clone();
+            start
+        } else {
+            start
+        };
         let by_process = backends
             .iter()
             .enumerate()
@@ -323,7 +333,7 @@ impl Activation<'_> {
 
 // The old core constructor still requires distinct role identifiers until
 // the host is retired. Ordered apply/drive never route by these values.
-fn input_roles() -> AttemptSources {
+pub(super) fn input_roles() -> AttemptSources {
     let role = |n| AttemptSourceId(NonZeroU64::new(n).unwrap());
     AttemptSources {
         actor: role(1),

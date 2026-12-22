@@ -202,7 +202,6 @@ fn original_verdicts(
 pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: PublicationOutcomeCase) {
     let gate = run.publication_cleanup_gate.as_ref().unwrap().clone();
     drive_until_with_original_clock(
-        &run.process,
         std::future::poll_fn(|_| {
             if gate.entered() {
                 Poll::Ready(())
@@ -216,15 +215,7 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
     .await
     .expect("original distributed read close entered");
     assert_eq!(gate.calls(), 1);
-    assert!(
-        !*run
-            .installed
-            .as_ref()
-            .unwrap()
-            .fixture_exit
-            .observe_actual_exit()
-            .borrow()
-    );
+    assert!(!run.installed.as_ref().unwrap().exit.confirmed());
 
     let observation = Arc::new(Observation::default());
     let (finish, finish_gate) = tokio::sync::oneshot::channel();
@@ -327,15 +318,7 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
     );
     assert_eq!(observation.closes.load(Ordering::Acquire), 1);
     assert!(!observation.disposed.load(Ordering::Acquire));
-    assert!(
-        !*run
-            .installed
-            .as_ref()
-            .unwrap()
-            .fixture_exit
-            .observe_actual_exit()
-            .borrow()
-    );
+    assert!(!run.installed.as_ref().unwrap().exit.confirmed());
     assert!(
         futures::poll!(std::future::poll_fn(|cx| {
             run.logical

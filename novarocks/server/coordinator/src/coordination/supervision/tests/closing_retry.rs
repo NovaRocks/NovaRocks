@@ -49,7 +49,8 @@ fn abort_retries_on_control_after_the_statement_wait_expires() {
         .enable_all()
         .build()
         .unwrap();
-    let executor = CoordinationExecutor::for_test(control.handle().clone());
+    let executor =
+        novarocks_coordination_runtime::CoordinationExecutor::for_test(control.handle().clone());
     let mut calls = CoordinatorDataRuntime::new_with_executors(
         data.handle().clone(),
         executor.transport(),

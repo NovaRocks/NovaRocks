@@ -17,7 +17,6 @@
 
 use super::{CoordinatorApplicationError, CoordinatorApplicationHost, CoordinatorExecutionConfig};
 use crate::topology::ClusterWorkerOpenConfig;
-use novarocks_query::reclaim::QueryReclaimer;
 use novarocks_query::view::{
     CreateExternalViewRequest, ResolvedExternalView, ViewEngine, ViewRequestContext, ViewService,
     ViewStatementResult, ViewTarget,
@@ -220,40 +219,6 @@ async fn fe_starts_and_stops_without_state_store() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn role_metrics_sample_the_installed_control_ledger_and_omit_it_after_exit() {
-    use crate::{
-        metrics::{CoordinatorMetricsRegistry, render_metrics},
-        task_execution::host::observations::{
-            backing::OBSERVATION_BACKING_BYTES, credits::OBSERVATION_WINDOW_BYTES,
-        },
-    };
-
-    let mut host = open_host().await.unwrap();
-    let registry = {
-        let runtime = host.attempt_runtime();
-        let capacity = runtime
-            .ledger()
-            .try_capacity_dimensions([OBSERVATION_WINDOW_BYTES, OBSERVATION_BACKING_BYTES])
-            .unwrap()
-            .unwrap();
-        assert_eq!(capacity.used, [0, 0]);
-        assert_eq!(capacity.limits, [None, None]);
-        CoordinatorMetricsRegistry::with_role_observations(None, Some(&runtime)).unwrap()
-    };
-    let running = render_metrics(&registry).unwrap();
-    host.shutdown().await.unwrap();
-    drop(host);
-    let exited = render_metrics(&registry).unwrap();
-    let availability = r#"novarocks_control_runtime_observation_available{source="waits"}"#;
-    assert!(running.contains(&format!("{availability} 1")));
-    assert!(
-        running.contains(r#"novarocks_control_runtime_capacity_waits{resource="logical_waits"} 0"#)
-    );
-    assert!(exited.contains(&format!("{availability} 0")));
-    assert!(!exited.contains("novarocks_control_runtime_capacity_waits{"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unproven_logical_exit_preserves_host_readiness_and_service() {
     #[derive(Debug)]
     struct OriginalCause;
@@ -269,15 +234,9 @@ async fn unproven_logical_exit_preserves_host_readiness_and_service() {
     let healthy = !host.workload_progress_has_failed();
     let cause = Arc::new(OriginalCause);
     let original = Arc::downgrade(&cause);
-    host.attempt_runtime().reclaimer.retain(
-        novarocks_query::reclaim::DetachedQuery {
-            query_id: Arc::from("original-query"),
-            kind: novarocks_query::reclaim::QueryWorkKind::LogicalCleanup,
-            waited: Duration::ZERO,
-            effects: Default::default(),
-        },
-        Box::new(cause),
-    );
+    host.execution_process()
+        .finish_unproven(Box::new(cause))
+        .await;
     let still_running = !host.execution_runtime_owner.supervisor.service_has_exited();
     // These are the real readiness and running Server-loop predicates.
     let failed = host.workload_progress_has_failed();
@@ -347,22 +306,15 @@ async fn shutdown_waits_for_the_original_outgoing_public_exit() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn host_shares_transport_budget_and_closes_control_runtime() {
+async fn host_shares_transport_budget_with_the_execution_backend() {
     let mut host = open_host().await.expect("test host must open");
-    let control = host.control_runtime.as_ref().expect("role control runtime");
-    let running = control.shutdown_snapshot();
-    assert!(!running.pollers_joined && !running.membership_joined);
-    let attempts = control.attempts();
     assert_eq!(
-        attempts.transport_budget(),
+        host.backend_runtime().transport_budget(),
         host.data_runtime.transport_budget()
     );
-
     host.shutdown()
         .await
         .expect("coordinator host shutdown must succeed");
-    assert!(host.control_runtime.is_none());
-    assert!(attempts.actor_runtime().is_empty() && attempts.ledger().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

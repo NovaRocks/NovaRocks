@@ -97,6 +97,10 @@ impl Running {
         self.0.lock().tasks.keys().copied().collect()
     }
 
+    pub(crate) fn close_registration(&self) {
+        self.0.lock().closed = true;
+    }
+
     pub(crate) fn close(&self) {
         let handles = {
             let mut table = self.0.lock();
@@ -123,6 +127,39 @@ impl Running {
             .collect::<Vec<_>>();
         let _ = tokio::time::timeout_at(until.into(), join_all(jobs)).await;
         self.remaining()
+    }
+}
+
+#[cfg(test)]
+impl super::install::Process {
+    /// Complete a registered execution with an unresolved original, using
+    /// the same process table and cleanup owner as normal supervision.
+    pub(crate) async fn finish_unproven(&self, original: Box<dyn Send>) {
+        use novarocks_query::reclaim::{DetachedQuery, QueryReclaimer, QueryWorkKind};
+        let activation = crate::task_execution::tests::start().activation.identity;
+        let inbox = super::message::Inbox::default();
+        let (handle, _commands) = Handle::new(activation, &inbox.sender);
+        let reaper = self.reaper.clone();
+        let id = activation.execution();
+        self.running
+            .install(&self.coordination, id, &handle, async move {
+                reaper.retain(
+                    DetachedQuery {
+                        query_id: Arc::from(id.query_id().to_string()),
+                        kind: QueryWorkKind::LogicalCleanup,
+                        waited: std::time::Duration::ZERO,
+                        effects: Default::default(),
+                    },
+                    original,
+                );
+                LogicalExit::OwnerFailed(writer::infrastructure("test original remains unproven"))
+            })
+            .unwrap();
+        assert!(matches!(
+            std::future::poll_fn(|cx| handle.poll_exit(cx)).await,
+            LogicalExit::OwnerFailed(_)
+        ));
+        assert!(self.running.remaining().is_empty());
     }
 }
 

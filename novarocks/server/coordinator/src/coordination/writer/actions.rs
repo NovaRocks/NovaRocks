@@ -96,6 +96,8 @@ impl Writer {
                 slot.probe.stop_at(Fault::SendAfterReport);
             }
         });
+        #[cfg(all(test, novarocks_dev_controls))]
+        let job = job.with_pause(self.slot.header.get());
         self.jobs.sends.insert(id, state);
         self.request(
             id,
@@ -155,7 +157,10 @@ impl Writer {
             Effect::OpenSubscription(request) => {
                 let reader = self.reception.prepare(id, &request);
                 let key = reader.key();
-                if self.stopped || self.observations_closed {
+                // A failure can share a turn with the first confirmed header.
+                // Its reader still owes counters for the original statement,
+                // including any reconnect the core requests during cleanup.
+                if self.observations_closed {
                     reader.skip();
                     self.streams.exiting.insert(key);
                     self.finish_reads()?;
@@ -165,7 +170,7 @@ impl Writer {
                         AttemptJob::Reader(key),
                         Work::Reader(reader),
                         true,
-                        false,
+                        self.stopped,
                     );
                 }
             }

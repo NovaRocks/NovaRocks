@@ -17,11 +17,6 @@
 
 //! Single-writer coordination of a logical execution.
 
-#![expect(
-    dead_code,
-    reason = "The writer is being assembled before the installation switch."
-)]
-
 pub(crate) mod handle;
 pub(crate) mod install;
 pub(crate) mod jobs;

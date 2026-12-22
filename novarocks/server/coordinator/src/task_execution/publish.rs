@@ -17,14 +17,6 @@
 
 //! Publication of protocol facts to the original statement.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The execution writer installs this module at cutover"
-    )
-)]
-
 use super::{
     diagnostics::{DiagnosticReads, ProfileJob},
     error::TaskExecutionError,
@@ -198,7 +190,7 @@ impl Publications {
             return Err(PublicationError::ForeignOriginalComputationCut);
         }
         self.observation
-            .commit_registered_cut(ready, &mut || Ok(()))
+            .commit_registered_cut(ready)
             .map_err(|_| PublicationError::ForeignOriginalComputationCut)?;
         self.ready = Some(ready);
         self.observation.notify_cut_registered();

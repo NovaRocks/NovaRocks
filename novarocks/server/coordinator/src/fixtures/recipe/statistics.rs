@@ -18,9 +18,9 @@
 //! Canonical statistics DATA through the actual QA/LP/AP installation path.
 //! The finite peer authors no statistics query, M5 proof or Worker execution.
 
-#[path = "statistics_recipe/publication.rs"]
+#[path = "statistics/publication.rs"]
 mod publication;
-#[path = "statistics_recipe/publication_outcomes.rs"]
+#[path = "statistics/publication_outcomes.rs"]
 mod publication_outcomes;
 
 use super::drive_until_with_original_clock;
@@ -172,7 +172,7 @@ impl Drop for RetainedStatisticsRun {
 struct ActualStatisticsRun {
     fixture: Option<crate::fixtures::CoordinatorFixture>,
     logical: Option<ActualLogicalCase>,
-    process: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
+    process: Arc<crate::coordination::install::Process>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     typed: Option<TypedStatisticsCustody>,
     workload: Option<WorkloadControl>,
@@ -191,11 +191,10 @@ struct ActualStatisticsRun {
         Option<crate::statistics::attempt_executor::publication_fixture::PublicationFuture>,
     publication_cleanup_gate: Option<Arc<crate::fixtures::recipe::ReadCloseGate>>,
     session_publication_close_future: Option<crate::statistics::attempt_executor::publication_fixture::session_close::SessionPublicationCloseFuture>,
-    installed: Option<Arc<crate::task_execution::host::install::InstalledAttemptHost>>,
+    installed: Option<Arc<crate::task_execution::activation::ActivationSlot>>,
     cpu_owner: InternalResultCpuOwner,
     data: CoordinatorDataRuntime,
     peer: Option<Loopback>,
-    history: novarocks_control_runtime::history::HistoryCapture,
     plan: novarocks_query::api::PlanSeal,
 }
 impl ActualStatisticsRun {
@@ -231,7 +230,7 @@ impl ActualStatisticsRun {
             self.fixture
                 .as_mut()
                 .unwrap()
-                .activate_attempt(self.logical.as_ref().unwrap(), (), false)
+                .activate_attempt(self.logical.as_ref().unwrap())
                 .await,
         );
         let logical = self.logical.as_ref().unwrap();
@@ -281,7 +280,6 @@ impl ActualStatisticsRun {
         let output = self.output.as_ref().unwrap();
         let end_until = Instant::now() + wait;
         let checked_end = drive_until_with_original_clock(
-            &process,
             async {
                 while output.decoded_end_for_fixture() != Some(end) {
                     tokio::task::yield_now().await;
@@ -292,8 +290,6 @@ impl ActualStatisticsRun {
         )
         .await;
         if checked_end.is_none() {
-            let lp = logical.binding.bound().unwrap().registration.actor();
-            let ap = self.installed.as_ref().unwrap().fixture_sources.0;
             let protocol = logical
                 .probe
                 .protocol
@@ -306,7 +302,7 @@ impl ActualStatisticsRun {
                         .map(|value| value.map(|value| value.tasks))
                 });
             eprintln!(
-                "original statistics End pending: plan={:?}, activation={:?}, root={:?}, end={:?}, checked={:?}, stream_failure={:?}, protocol={:?}, peer_progress={:?}, cpu_health_retained={}, capacity={:?}, lp={:?}, ap={:?}, lp_pending={:?}, ap_pending={:?}, native={}",
+                "original statistics End pending: plan={:?}, activation={:?}, root={:?}, end={:?}, checked={:?}, stream_failure={:?}, protocol={:?}, peer_progress={:?}, cpu_health_retained={}, capacity={:?}",
                 self.plan,
                 activation,
                 root_task,
@@ -317,11 +313,6 @@ impl ActualStatisticsRun {
                 peer.single_root_result_progress(),
                 self.custody.as_ref().unwrap().health_failure().is_some(),
                 self.capacity.snapshot().held_positions,
-                process.runtime.snapshot(lp),
-                process.runtime.snapshot(ap),
-                process.runtime.pending_batches(lp, None, 16),
-                process.runtime.pending_batches(ap, None, 16),
-                logical.binding.original_failure_for_fixture(),
             );
         }
         assert!(
@@ -358,7 +349,6 @@ impl ActualStatisticsRun {
             // can stop a pending subscription before it reaches the peer.
             // Observe the required request while the terminal is still held.
             drive_until_with_original_clock(
-                &process,
                 async {
                     while peer.subscription_requests().is_empty() {
                         tokio::task::yield_now().await;
@@ -391,10 +381,9 @@ impl ActualStatisticsRun {
                 .as_ref()
                 .unwrap()
                 .binding
-                .bound()
+                .writer_binding()
                 .unwrap()
-                .original_consumer_for_fixture(activation)
-                .unwrap()
+                .consumer
                 .upgrade()
                 .expect("same live bound Internal consumer");
             // Component injection into the actual consumer only. This is NOT
@@ -442,7 +431,6 @@ impl ActualStatisticsRun {
             .publish_single_root_terminal(case.is_task_failure().then(original_failure))
             .unwrap();
         let result = drive_until_with_original_clock(
-            &process,
             self.logical
                 .as_mut()
                 .unwrap()
@@ -540,7 +528,6 @@ impl ActualStatisticsRun {
         // Business result, original CPU close and both actual source exits are
         // independent. A typed domain/Task error is not process-health failure.
         drive_until_with_original_clock(
-            &process,
             self.custody.as_ref().unwrap().join_closed(),
             Instant::now() + wait,
             None,
@@ -560,20 +547,12 @@ impl ActualStatisticsRun {
         // the original AP's real control/RPC work actually starts.
         let exit_until = Instant::now() + wait;
         if !case.is_success() {
-            let ap = self.installed.as_ref().unwrap().fixture_sources.0;
-            let ap_exit = &self.installed.as_ref().unwrap().fixture_exit;
+            let ap_exit = &self.installed.as_ref().unwrap().exit;
             let peer = self.peer.as_ref().unwrap();
             let stopped_or_exited = drive_until_with_original_clock(
-                &process,
                 async {
                     loop {
-                        if *ap_exit.observe_actual_exit().borrow()
-                            || (peer.single_root_abort_observed()
-                                && process
-                                    .runtime
-                                    .snapshot(ap)
-                                    .is_ok_and(|original| !original.failed))
-                        {
+                        if ap_exit.confirmed() || peer.single_root_abort_observed() {
                             break;
                         }
                         tokio::task::yield_now().await;
@@ -585,70 +564,29 @@ impl ActualStatisticsRun {
             .await;
             assert!(
                 stopped_or_exited.is_some(),
-                "original statistics cleanup did not issue Abort through its healthy actual AP before clock advancement: abort={}, ap={:?}, next={:?}, native={}",
-                peer.single_root_abort_observed(),
-                process.runtime.snapshot(ap),
-                process.runtime.next_deadline(),
-                self.logical
-                    .as_ref()
-                    .unwrap()
-                    .binding
-                    .original_failure_for_fixture()
+                "original statistics cleanup did not send Abort or release the original attempt"
             );
         }
         let exit = self.logical.as_mut().unwrap().exit.as_mut().unwrap();
         let receipt = drive_until_with_original_clock(
-            &process,
-
             std::future::poll_fn(|cx| exit.poll_exit(cx)),
             exit_until,
-            if case.is_success() { None } else { Some(self.clock.as_ref()) },
+            if case.is_success() {
+                None
+            } else {
+                Some(self.clock.as_ref())
+            },
         )
         .await
-        .unwrap_or_else(|| {
-            let lp = self.logical.as_ref().unwrap().binding.bound().unwrap().registration.actor();
-            let ap = self.installed.as_ref().unwrap().fixture_sources.0;
-            let inputs = process.runtime.input_inventory(ap, None, 32).unwrap();
-            let standings = process.runtime.standing_input_inventory(ap, None, 512).unwrap();
-            eprintln!(
-                "original statistics exit custody: ap_inputs={inputs:?}, ap_batches={:?}, lp_inputs={:?}, unresolved_work={:?}",
-                process.runtime.committed_batches(ap, None, 32),
-                process.runtime.input_inventory(lp, None, 32),
-                process.ledger.unresolved_work(),
-            );
-            for input in inputs {
-                eprintln!(
-                    "original statistics input retirement: input={:?}, role={:?}, preflight={:?}, header_authors={:?}, effects={:?}",
-                    input,
-                    standings.iter().find(|row| Some(row.standing_input_id) == input.standing_input_id),
-                    process.runtime.input_retirement_status(ap, input.input),
-                    process.runtime.input_header_authors(ap, input.input, 32),
-                    process.runtime.effect_inventory(ap, input.input, None, 32),
-                );
-            }
-            panic!(
-                "actual statistics QA exit did not arrive: now={:?}, next={:?}, lp={:?}, ap={:?}, abort={}, ap_exit={}, native={}",
-                process.clock.now(), process.runtime.next_deadline(),
-                process.runtime.snapshot(lp), process.runtime.snapshot(ap),
-                self.peer.as_ref().unwrap().single_root_abort_observed(),
-                *self.installed.as_ref().unwrap().fixture_exit.observe_actual_exit().borrow(),
-                self.logical.as_ref().unwrap().binding.original_failure_for_fixture(),
-            );
-        })
+        .expect("original statistics exit")
         .unwrap();
         assert!(matches!(
             receipt.view().runtime_actor_result(),
             Some(novarocks_query::api::logical_runtime::LogicalExit::Completed)
         ));
         assert!(
-            *self
-                .installed
-                .as_ref()
-                .unwrap()
-                .fixture_exit
-                .observe_actual_exit()
-                .borrow(),
-            "the original business result does not replace AP HostExit"
+            self.installed.as_ref().unwrap().exit.confirmed(),
+            "the original business result does not replace resource exit"
         );
         assert!(self.peer.as_ref().unwrap().single_root_result_progress().0);
         if case.is_success() {
@@ -685,7 +623,6 @@ impl ActualStatisticsRun {
         let typed = self.typed.as_mut().unwrap();
         let retired = &typed.retired;
         drive_until_with_original_clock(
-            &process,
             async {
                 while !retired.is_reclaimed().unwrap() {
                     tokio::task::yield_now().await;
@@ -731,7 +668,6 @@ impl ActualStatisticsRun {
             .await
             .unwrap();
         drive_until_with_original_clock(
-            &process,
             self.supervisor
                 .as_mut()
                 .unwrap()
@@ -743,7 +679,6 @@ impl ActualStatisticsRun {
         .expect("actual statistics Supervisor did not close")
         .unwrap();
         drop(self.supervisor.take());
-        process.host.close_registration();
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
         let TypedStatisticsCustody { root, .. } = self.typed.take().unwrap();
@@ -769,15 +704,7 @@ impl ActualStatisticsRun {
             .await
             .unwrap();
         assert!(self.peer.take().unwrap().settle().await);
-        assert!(
-            process.host.is_empty()
-                && process.runtime.is_empty()
-                && process.ledger.is_empty()
-                && process.members.is_empty()
-        );
-        crate::fixtures::history::CapturedHistory::drain(&self.history, 65_536)
-            .check_completed_runtime(&process.runtime, &process.ledger)
-            .unwrap();
+        assert!(process.running.remaining().is_empty());
     }
 }
 
@@ -786,7 +713,6 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = Loopback::start().await;
     let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
-    let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let PreparedOriginalRecipeProcess {
         mut fixture,
         process,
@@ -795,9 +721,8 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
         supervisor,
         client,
         capacity,
-        handle,
         descriptor,
-    } = prepare_original_recipe_process(&data, descriptor, history.clone(), Some(&mut cpu_owner));
+    } = prepare_original_recipe_process(&data, descriptor, Some(&mut cpu_owner));
     let (root, stage, retired) = crate::fixtures::recipe::admit_statistics_originals(&workload);
     let typed = crate::fixtures::recipe::TypedStatisticsCustody { root, retired };
     let binding =
@@ -834,7 +759,6 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
             process: &process,
             data: &data,
             clock: &clock,
-            handle,
             descriptor,
             client,
         },
@@ -872,7 +796,6 @@ pub(crate) async fn run_actual_statistics_case(case: StatisticsRecipeCase) {
         cpu_owner,
         data,
         peer: Some(peer),
-        history,
         plan,
     })));
     original.0.as_mut().unwrap().complete(case).await;

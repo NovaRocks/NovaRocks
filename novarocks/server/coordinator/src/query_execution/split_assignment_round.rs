@@ -1414,7 +1414,7 @@ impl Drop for SplitAssignmentSourceGuard {
 }
 
 #[cfg(test)]
-pub(crate) use tests::{failure_observation_plan, failure_observation_plan_with_close};
+pub(crate) use tests::failure_observation_plan_with_close;
 
 #[cfg(test)]
 mod tests;

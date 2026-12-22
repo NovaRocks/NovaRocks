@@ -17,14 +17,6 @@
 
 //! Dynamic filter reads and feedback.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Feedback jobs are exercised directly until the writer takes over."
-    )
-)]
-
 use crate::{
     rpc::task_result_transport::{
         DynamicFilterRead as HostRead, DynamicFilterReadError, RpcTaskResultTransport,

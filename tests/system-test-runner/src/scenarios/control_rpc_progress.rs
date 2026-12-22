@@ -182,7 +182,11 @@ impl Scenario for Progress {
         );
         context.action("The original FE served the successor query with sum 500500".to_string());
         context.recheck_live_process_launch_identities()?;
-        lifecycle::await_resource_convergence(context, &baseline)
+        lifecycle::await_resource_convergence(context, &baseline)?;
+        if self.case == Case::AttemptPanic {
+            attempt_panic::check_shutdown(context)?;
+        }
+        Ok(())
     }
 }
 fn combine<T>(primary: Result<T>, cleanup: Result<()>) -> Result<T> {

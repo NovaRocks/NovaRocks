@@ -17,14 +17,6 @@
 
 //! Binding and dispatch of backend operations.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The execution writer will install these jobs at the production switch."
-    )
-)]
-
 mod gate;
 mod header;
 pub(crate) mod job;

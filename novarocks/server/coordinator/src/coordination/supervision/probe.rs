@@ -45,6 +45,10 @@ pub(crate) enum Fault {
 
 #[derive(Default)]
 pub(crate) struct Probe {
+    pub(crate) scans: std::sync::OnceLock<Box<[novarocks_execution_types::PlanNodeId]>>,
+    pub(crate) applied: std::sync::OnceLock<
+        tokio::sync::mpsc::UnboundedSender<novarocks_attempt::input::ObservationEvent>,
+    >,
     pub(crate) statement_until: std::sync::OnceLock<std::time::Instant>,
     pub(crate) detached: tokio::sync::Notify,
     pub(crate) ack_joined: std::sync::OnceLock<()>,

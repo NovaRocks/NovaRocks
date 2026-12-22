@@ -150,7 +150,6 @@ pub(super) fn hold_cleanup(
 pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun) {
     let gate = run.publication_cleanup_gate.as_ref().unwrap().clone();
     drive_until_with_original_clock(
-        &run.process,
         std::future::poll_fn(|_| {
             if gate.entered() {
                 Poll::Ready(())
@@ -164,15 +163,7 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
     .await
     .expect("original distributed read close reached its actual callback");
     assert_eq!(gate.calls(), 1);
-    assert!(
-        !*run
-            .installed
-            .as_ref()
-            .unwrap()
-            .fixture_exit
-            .observe_actual_exit()
-            .borrow()
-    );
+    assert!(!run.installed.as_ref().unwrap().exit.confirmed());
     assert!(
         futures::poll!(std::future::poll_fn(|cx| {
             run.logical
@@ -252,15 +243,7 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
     ));
     assert_eq!(observation.commits.load(Ordering::Acquire), 1);
     assert_eq!(observation.closes.load(Ordering::Acquire), 0);
-    assert!(
-        !*run
-            .installed
-            .as_ref()
-            .unwrap()
-            .fixture_exit
-            .observe_actual_exit()
-            .borrow()
-    );
+    assert!(!run.installed.as_ref().unwrap().exit.confirmed());
     assert!(
         futures::poll!(std::future::poll_fn(|cx| {
             run.logical

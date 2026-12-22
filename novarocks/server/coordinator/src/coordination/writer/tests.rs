@@ -19,8 +19,14 @@
 
 use super::*;
 mod activation;
+#[path = "../../fixtures/attempt.rs"]
+mod attempt;
 mod closure_cutoff;
-mod fixtures;
+#[path = "../../fixtures/scripts.rs"]
+mod scripts;
+mod fixtures {
+    pub(super) use super::{attempt::*, scripts::*};
+}
 mod job_exit;
 mod large_frames;
 mod normal_exit;

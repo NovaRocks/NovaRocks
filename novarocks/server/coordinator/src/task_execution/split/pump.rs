@@ -81,6 +81,7 @@ impl SplitPump {
         }))
     }
 
+    #[cfg(test)]
     pub(crate) const fn reference(&self) -> PayloadRef {
         self.pump
     }

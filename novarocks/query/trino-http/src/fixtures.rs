@@ -769,7 +769,7 @@ impl QuerySession for Session {
         self.lease.lock().unwrap().take();
     }
 }
-fn originating_error(reason: QueryFailureReason) -> QueryServiceError {
+pub(crate) fn originating_error(reason: QueryFailureReason) -> QueryServiceError {
     let error = QueryServiceError::from_execution_failure(ExecutionFailureInput::new(
         reason.failure_fact(),
         SafeDetail::truncating("original selected write outcome"),

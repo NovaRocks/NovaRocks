@@ -21,19 +21,16 @@ use super::{
     creation::PricedTaskCreation,
     error::TaskExecutionError,
     graph::{TaskGraph, TaskPlanSource, build_task_graph_from_manifest},
-    host::transport::{
-        AttemptCreationHeaderMaterial, CreationHeaderMaterialPreparation, FrozenSendRequests,
-    },
+    members::FrozenMember,
     protocol_facts::{AttemptProtocolFactsPublisher, AttemptProtocolFactsReceiver},
+    send::{CreationHeaderMaterialPreparation, FrozenSendRequests},
 };
-use crate::{
-    control_runtime::membership::FrozenMember, query_execution::artifact::TaskManifestBinding,
-};
+use crate::query_execution::artifact::TaskManifestBinding;
 use novarocks_attempt::{
     config::{CoordinationBudgets, FrozenTransportLimits, TaskUpdateRetryPolicy},
     effect::PumpKind,
     ids::IdSeed,
-    start::{AttemptSources, AttemptStart, FrozenAttemptPlan, PayloadRef},
+    start::{AttemptStart, FrozenAttemptPlan, PayloadRef},
 };
 use novarocks_coordination_types::{
     AttemptActivation, AttemptActivationIdentity, AttemptLifecyclePolicy, MonotonicInstant,
@@ -210,10 +207,6 @@ pub(crate) struct PreparedManifestAttempt {
 }
 
 impl PreparedManifestAttempt {
-    pub(crate) fn node_execution_count(&self) -> usize {
-        self.inputs.members.len()
-    }
-
     pub(crate) fn graph(&self) -> &TaskGraph {
         &self.inputs.graph
     }
@@ -297,85 +290,16 @@ pub(crate) struct AttemptActivationInputs {
     pub(crate) observe_lifecycle_diagnostics: bool,
 }
 
-/// The original values are fully projected before an AP Scope opens.
-/// Binding real paid sources below performs only concrete metadata moves.
 pub(crate) struct AttemptManifestProjection {
-    start: FrozenManifestStart,
-    members: Arc<[FrozenMember]>,
-    backends: Arc<[WorkerProcessDescriptor]>,
-    publications: ManifestPublications,
-    creations: BTreeMap<PayloadRef, PricedTaskCreation>,
-    requests: FrozenSendRequests,
-    creation_header: Arc<AttemptCreationHeaderMaterial>,
-}
-
-struct FrozenManifestStart {
-    activation: AttemptActivation,
-    plan: FrozenAttemptPlan,
-    ids: IdSeed,
-    initial_now: MonotonicInstant,
-    observe_dev_root: bool,
-    observe_lifecycle_diagnostics: bool,
-}
-
-pub(crate) struct BoundAttemptManifestProjection {
     pub(crate) start: AttemptStart,
     pub(crate) members: Arc<[FrozenMember]>,
     pub(crate) backends: Arc<[WorkerProcessDescriptor]>,
     pub(crate) publications: ManifestPublications,
     pub(crate) creations: BTreeMap<PayloadRef, PricedTaskCreation>,
     pub(crate) requests: FrozenSendRequests,
-    pub(crate) creation_header: Arc<AttemptCreationHeaderMaterial>,
 }
 
 impl AttemptManifestProjection {
-    pub(crate) fn diagnostic_node_executions(&self) -> usize {
-        let lifecycle = self.start.observe_lifecycle_diagnostics;
-        let profile = self.start.activation.policy.retain_diagnostics;
-        if lifecycle || profile {
-            self.start
-                .plan
-                .headers
-                .values()
-                .filter(|header| header.has_runtime_filter)
-                .count()
-        } else {
-            0
-        }
-    }
-    pub(crate) fn pumps(&self) -> &[(PayloadRef, PumpKind)] {
-        &self.start.plan.pumps
-    }
-
-    pub(crate) fn bind_sources(self, sources: AttemptSources) -> BoundAttemptManifestProjection {
-        let Self {
-            start,
-            members,
-            backends,
-            publications,
-            creations,
-            requests,
-            creation_header,
-        } = self;
-        BoundAttemptManifestProjection {
-            start: AttemptStart {
-                activation: start.activation,
-                plan: start.plan,
-                ids: start.ids,
-                initial_now: start.initial_now,
-                sources,
-                observe_dev_root: start.observe_dev_root,
-                observe_lifecycle_diagnostics: start.observe_lifecycle_diagnostics,
-            },
-            members,
-            backends,
-            publications,
-            creations,
-            requests,
-            creation_header,
-        }
-    }
-
     /// Move the already bound graph's creation seeds and retain the creation header
     /// backing with one payload identity sequence. Core receives only the
     /// frozen protocol projection.
@@ -420,7 +344,8 @@ impl AttemptManifestProjection {
                 crate::rpc::transport::apply_response_limit(message_limits, method),
             )
         };
-        let start = FrozenManifestStart {
+        let start = AttemptStart {
+            sources: super::activation::input_roles(),
             activation: AttemptActivation {
                 identity,
                 policy: activation.lifecycle,
@@ -458,8 +383,7 @@ impl AttemptManifestProjection {
             backends,
             publications: prepared.publications,
             creations,
-            requests: FrozenSendRequests::with_creation_header(creation_header.clone()),
-            creation_header,
+            requests: FrozenSendRequests::with_creation_header(creation_header),
         })
     }
 }

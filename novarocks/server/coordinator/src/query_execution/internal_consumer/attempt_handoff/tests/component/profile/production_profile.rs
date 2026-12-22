@@ -194,8 +194,7 @@ struct OriginalProfileRun {
     output: Option<crate::query_execution::internal_consumer::profile::ProfileComputationOutput>,
     receiving: Option<novarocks_query::api::ExecutionOutputObligation>,
     ready: Option<ReadyProfileComputation>,
-    held_establish: Option<Arc<crate::task_execution::host::transport::OriginalSendHandoff>>,
-    captured_history: Option<crate::fixtures::history::CapturedHistory>,
+    held_establish: Option<Arc<crate::task_execution::send::job::HeaderPause>>,
 }
 struct RetainOriginalProfile(Option<Box<OriginalProfileRun>>);
 impl Drop for RetainOriginalProfile {
@@ -222,34 +221,23 @@ async fn drive<F: Future>(
     originals: Option<(&OriginalComputationStart, &[Loopback])>,
     original: &mut PreparedOriginalRecipeProcess,
     metadata: &Arc<MetadataIoAdmission>,
-    advance_indexed_clock: bool,
+    advance_clock: bool,
     future: F,
 ) -> F::Output {
+    let mut last = std::time::Instant::now();
     let mut future = Box::pin(future);
     let result = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
             metadata
                 .poll_actual_progress_continuing(&mut Context::from_waker(Waker::noop()))
                 .unwrap();
-            if let Poll::Ready(value) = futures::poll!(future.as_mut()) {
+            if let std::task::Poll::Ready(value) = futures::poll!(future.as_mut()) {
                 return value;
             }
-            let actual = original
-                .fixture
-                .progress(
-                    crate::fixtures::ProgressSelection::All,
-                    crate::fixtures::ProgressBudget::default(),
-                )
-                .await;
-            if advance_indexed_clock
-                && actual.actors == 0
-                && actual.hosts == 0
-                && let Some(next) = original.fixture.runtime().next_deadline()
-                && std::time::Duration::from_nanos(next.0) > original.clock.now().since_origin()
-            {
-                original.clock.advance(Duration::from_nanos(
-                    next.0 - u64::try_from(original.clock.now().since_origin().as_nanos()).unwrap(),
-                ));
+            if advance_clock {
+                let now = std::time::Instant::now();
+                original.clock.advance(now.duration_since(last));
+                last = now;
             }
             tokio::task::yield_now().await;
         }
@@ -257,22 +245,10 @@ async fn drive<F: Future>(
     .await;
     if result.is_err() {
         eprintln!(
-            "original production Profile recovery wait expired: phase={phase}, clock={:?}, indexed_deadline={:?}, advance_indexed_clock={}, unresolved_work={:?}, ledger_empty={}",
+            "Profile recovery timed out in {phase}, clock={:?}, executions={:?}, workload={:?}",
             original.clock.now(),
-            original.fixture.runtime().next_deadline(),
-            advance_indexed_clock,
-            original.fixture.ledger().unresolved_work(),
-            original.fixture.ledger().is_empty(),
-        );
-        eprintln!(
-            "original production Profile preparation owners: phase={phase}, metadata_failure={:?}, metadata_cleanup={:?}, metadata_health_failed={}, supervisor_exited={}, process_registries_empty={}, actual_workload={:?}, runtime_observation={:?}",
-            metadata.failure(),
-            metadata.cleanup_failure(),
-            metadata.health_failure().is_some(),
-            original.supervisor.service_has_exited(),
-            original.process.original_registries_empty_for_fixture(),
-            original.workload.snapshot(),
-            original.fixture.runtime().observation_snapshot(),
+            original.process.running.remaining(),
+            original.workload.snapshot()
         );
         if let Some((start, peers)) = originals {
             // Borrow the original exit view only. Do not poll/take/drop Ready,
@@ -323,38 +299,6 @@ async fn drive<F: Future>(
                         row.actual_exit_observed(),
                         row.read_observation.failure(),
                     );
-                    // This identity comes from the SAME successful AP install,
-                    // never from actor numbering or the requested activation.
-                    if let Some(actor) = row.actual_actor() {
-                        let runtime = original.fixture.runtime();
-                        eprintln!(
-                            "original production Profile actual AP: ordinal={ordinal}, actor={actor:?}, snapshot={:?}",
-                            runtime.snapshot(actor),
-                        );
-                        if let Ok(inputs) = runtime.input_inventory(actor, None, 8) {
-                            let standing = runtime.standing_input_inventory(actor, None, 32);
-                            for input in inputs {
-                                eprintln!(
-                                    "original production Profile actual AP input: actor={actor:?}, input={input:?}, preflight={:?}, header_authors={:?}, matching_standing={:?}",
-                                    runtime.input_retirement_status(actor, input.input),
-                                    runtime.input_header_authors(actor, input.input, 8),
-                                    standing.as_ref().ok().and_then(|rows| rows.iter().find(
-                                        |row| {
-                                            Some(row.standing_input_id) == input.standing_input_id
-                                        }
-                                    )),
-                                );
-                            }
-                        }
-                        if let Ok(batches) = runtime.committed_batches(actor, None, 8) {
-                            for (ordinal, input) in batches {
-                                eprintln!(
-                                    "original production Profile actual AP effects: actor={actor:?}, batch={ordinal:?}, input={input:?}, effects={:?}",
-                                    runtime.committed_effects(actor, input),
-                                );
-                            }
-                        }
-                    }
                 } else {
                     eprintln!(
                         "original production Profile installed row: ordinal={ordinal}, not_captured=true"
@@ -421,13 +365,10 @@ async fn run_original(scenario: Scenario) {
     let bootstrap = prepare_original_recipe_process_with_policy(
         &data,
         descriptors[0].clone(),
-        novarocks_control_runtime::history::HistoryCapture::new(65_536),
         None,
         OriginalRecipeProcessPolicy {
             supervisor: config,
             namespace: QueryProcessNamespace::new(712),
-            observation_budget: None,
-            process_observation: topology.clone(),
         },
     );
     let mut retained = RetainOriginalProfile(Some(Box::new(OriginalProfileRun {
@@ -444,7 +385,6 @@ async fn run_original(scenario: Scenario) {
         receiving: None,
         ready: None,
         held_establish: None,
-        captured_history: None,
     })));
     let original = retained.0.as_mut().unwrap();
     original.root = Some(
@@ -626,15 +566,7 @@ async fn run_original(scenario: Scenario) {
     assert_eq!(first.node_executions, first_candidate.node_executions);
     if distributed {
         distributed::complete(original, &probe, &metadata, &first, &descriptors).await;
-        finish_original_run(
-            retained,
-            &probe,
-            metadata,
-            launcher,
-            first.actual_actor().unwrap(),
-            false,
-        )
-        .await;
+        finish_original_run(retained, &probe, metadata, launcher, false).await;
         return;
     }
     configure_original_peer(&original.peers[0], first.root, &first.tasks);
@@ -655,15 +587,7 @@ async fn run_original(scenario: Scenario) {
     first.release();
     if cancel_after_handoff {
         header_dispatch::cancel_original_header_handoff(original, &probe, &metadata, &first).await;
-        finish_original_run(
-            retained,
-            &probe,
-            metadata,
-            launcher,
-            first.actual_actor().unwrap(),
-            true,
-        )
-        .await;
+        finish_original_run(retained, &probe, metadata, launcher, true).await;
         return;
     }
     let peer = &original.peers[0];
@@ -815,15 +739,7 @@ async fn run_original(scenario: Scenario) {
         Some(novarocks_query::api::logical_runtime::LogicalExit::Completed)
     ));
     drop((receipt, exit));
-    finish_original_run(
-        retained,
-        &probe,
-        metadata,
-        launcher,
-        first.actual_actor().unwrap(),
-        false,
-    )
-    .await;
+    finish_original_run(retained, &probe, metadata, launcher, false).await;
 }
 
 async fn finish_original_run(
@@ -831,7 +747,6 @@ async fn finish_original_run(
     probe: &Arc<OriginalInstallProbe>,
     metadata: Arc<MetadataIoAdmission>,
     launcher: CoordinatorBackendLogicalExecutionLauncher,
-    actual: novarocks_control_runtime_core::identity::ActorId,
     cancelled: bool,
 ) {
     let original = retained.0.as_mut().unwrap();
@@ -855,64 +770,17 @@ async fn finish_original_run(
     drop(original.metadata.take());
     drop(metadata);
     let PreparedOriginalRecipeProcess {
-        fixture,
-        supervisor,
-        clock,
-        ..
+        supervisor, clock, ..
     } = &mut original.bootstrap;
     drive_original_profile_source(
-        fixture,
         clock.as_ref(),
         true,
         supervisor.shutdown_until(std::time::Instant::now() + Duration::from_secs(5)),
     )
     .await
     .unwrap();
-    original
-        .bootstrap
-        .process
-        .close_original_host_registration_for_fixture();
     original.bootstrap.fixture.finish().await;
-    let capture = original.bootstrap.fixture.history();
-    let history = match original.captured_history.take() {
-        Some(mut history) => {
-            history.append_from(&capture, usize::MAX);
-            history
-        }
-        None => crate::fixtures::history::CapturedHistory::drain(&capture, usize::MAX),
-    };
-    history
-        .check_completed_runtime(
-            original.bootstrap.fixture.runtime(),
-            original.bootstrap.fixture.ledger(),
-        )
-        .unwrap();
-    {
-        use novarocks_control_runtime_core::history::HistoryFact;
-        let child = history
-            .entries()
-            .iter()
-            .find_map(|entry| match entry.fact {
-                HistoryFact::InputConsumed { target, .. } if target.actor == actual => {
-                    Some(target.scope_origin)
-                }
-                _ => None,
-            })
-            .expect("SAME actual AP actor consumed its original input");
-        let parent = history
-            .entries()
-            .iter()
-            .find_map(|entry| match entry.fact {
-                HistoryFact::ScopeOpened {
-                    scope,
-                    parent: Some(parent),
-                    ..
-                } if scope == child => Some(parent.scope),
-                _ => None,
-            })
-            .expect("SAME activation child retains its original parent link");
-        history.check_child_scope_removed(child, parent).unwrap();
-    }
+    assert!(probe.row(0).unwrap().actual_exit_observed());
     let root = original.root.take().unwrap();
     let scope = root.owner.scope();
     if cancelled {
@@ -939,12 +807,7 @@ async fn finish_original_run(
     for peer in &mut original.peers {
         assert!(peer.settle().await);
     }
-    assert!(
-        original
-            .bootstrap
-            .process
-            .original_registries_empty_for_fixture()
-    );
+    assert!(original.bootstrap.process.running.remaining().is_empty());
     // All actual RPC/peer cleanup completed before consuming the SAME WC
     // owner and disarming the assertion-unwind custody guard.
     drop(scope);

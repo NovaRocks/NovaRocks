@@ -17,14 +17,6 @@
 
 //! Final information reads and profile assembly.
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The execution writer installs this module at cutover"
-    )
-)]
-
 mod sources;
 
 #[cfg(all(test, novarocks_dev_controls))]

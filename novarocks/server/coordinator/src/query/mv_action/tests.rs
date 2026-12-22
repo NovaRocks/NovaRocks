@@ -281,7 +281,6 @@ async fn run(case: Shortage) {
     let mut process = crate::fixtures::recipe::prepare_original_recipe_process_with_budgets(
         &runtime.1,
         peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),
-        novarocks_control_runtime::history::HistoryCapture::new(65_536),
         Some(&mut cpu),
         Duration::from_secs(1),
         Duration::from_secs(5),
@@ -375,13 +374,6 @@ async fn run(case: Shortage) {
                 break;
             }
         }
-        process
-            .fixture
-            .progress(
-                crate::fixtures::ProgressSelection::All,
-                crate::fixtures::ProgressBudget::default(),
-            )
-            .await;
         tokio::task::yield_now().await;
     }
     let issued = usize::from(case != Shortage::ConnectorUnavailable);
@@ -409,13 +401,6 @@ async fn run(case: Shortage) {
                 result.unwrap();
                 break;
             }
-            process
-                .fixture
-                .progress(
-                    crate::fixtures::ProgressSelection::All,
-                    crate::fixtures::ProgressBudget::default(),
-                )
-                .await;
             tokio::task::yield_now().await;
         }
         assert!(launcher.gate.replied.load(Ordering::SeqCst));
@@ -484,9 +469,6 @@ async fn run(case: Shortage) {
         .shutdown_until(shutdown_deadline())
         .await
         .unwrap();
-    process
-        .process
-        .close_original_host_registration_for_fixture();
     process.fixture.finish().await;
     drop(cancellation);
     slot.take().unwrap().complete();
@@ -504,7 +486,7 @@ async fn run(case: Shortage) {
         .unwrap();
     runtime.1.drain_rpc_outgoing_until(shutdown).await.unwrap();
     assert!(peer.settle().await);
-    assert!(process.process.original_registries_empty_for_fixture());
+    assert!(process.process.running.remaining().is_empty());
     runtime.0.shutdown_until(shutdown).await.unwrap();
     cpu.shutdown_until(shutdown).await.unwrap();
     process

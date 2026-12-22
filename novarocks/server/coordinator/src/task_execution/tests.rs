@@ -1068,8 +1068,7 @@ fn a_union_node_counts_every_producer_of_every_edge_that_feeds_it() {
 }
 
 #[test]
-fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
-    use super::host::{geometry::AttemptHostGeometry, publication::PublicationRecord};
+fn original_manifest_and_passive_activation_form_one_attempt_projection() {
     use super::manifest_projection::{
         AttemptActivationInputs, AttemptManifestProjection, AttemptPlanPolicy,
         ManifestAttemptInputs,
@@ -1078,12 +1077,9 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
     use novarocks_attempt::{
         AttemptCore, Core,
         config::CoordinationBudgets,
-        effect::Publication,
         ids::IdSeed,
-        input::PublicationApplied,
         publication::{ProtocolMembership, ProtocolPublication},
     };
-    use novarocks_control_runtime_core::identity::ScopeId;
     use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicInstant};
     use novarocks_execution::task_execution::{
         CredentialDomainId, CredentialEpoch, CredentialUpdate, NodeExecutionRef,
@@ -1174,18 +1170,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
     let mut protocol_facts = prepared.publications.protocol_facts.take().unwrap();
     drop(manifest);
 
-    let geometry = AttemptHostGeometry::derive(
-        ScopeId::new(1).unwrap(),
-        NonZeroUsize::new(roster.len()).unwrap(),
-        task_count,
-        CoordinationBudgets::DEFAULT.control_permits,
-        &[],
-        true,
-        0,
-    )
-    .unwrap();
-    let mut creation_header_preparation =
-        super::host::transport::CreationHeaderMaterialPreparation::new();
+    let mut creation_header_preparation = super::send::CreationHeaderMaterialPreparation::new();
     creation_header_preparation
         .freeze(
             &FakeCreationHeader,
@@ -1220,12 +1205,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         Box::new([]),
         &mut next,
     )
-    .unwrap()
-    .bind_sources(geometry.sources);
-    assert_eq!(
-        geometry.actor_config(&projected.start).unwrap().mailbox,
-        geometry.sources.mailbox,
-    );
+    .unwrap();
     let plan = &projected.start.plan;
     assert_eq!(projected.start.activation.identity, activation);
     assert_eq!(plan.wait_caps, wait_caps);
@@ -1280,13 +1260,11 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         selected_failure: None,
         root_success_sealed: false,
     };
-    let mut publication =
-        PublicationRecord::new(activation, projected.publications.protocol, None, None);
-    assert_eq!(
+    let mut publication = projected.publications.protocol;
+    assert!(
         publication
-            .publish(&Publication::ProtocolBatch(initial), None)
-            .unwrap(),
-        PublicationApplied::ProtocolBatch { published: true },
+            .publish_core_batch(activation, &initial)
+            .unwrap()
     );
     assert!(
         protocol_facts

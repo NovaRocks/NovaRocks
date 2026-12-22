@@ -234,40 +234,11 @@ pub trait LogicalRuntimeInstall: Send + Sync {
     ) -> Result<Arc<dyn InstalledLogicalExecution>, LogicalInstallRefusal>;
 }
 
-/// The original startup observer finished without an independent Backend
-/// failure. Neither outcome proves attempt terminal state, computation Ready,
-/// resource exit or a successful query; those retain their original authors.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttemptStartupOutcome {
-    Ready,
-    /// The attempt protocol closed its startup before readiness. Its terminal
-    /// facts still arrive through the original two-core port, in either order.
-    ClosedByProtocol,
-}
-
-/// Per-request mechanical access to the SAME installed attempt sources. This
-/// port owns no active attempt, rich preparation or Scope. Protocol terminal
-/// and remote closure facts still arrive exclusively through the two-core port.
+/// Actual resource exit for the installed attempt. The execution writer
+/// drives startup, readiness and terminal events directly.
 pub trait BackendInstalledAttemptPort: Send + Sync {
-    /// Release the original initialized startup and observe that startup work.
-    /// Protocol closure is an explicit normal observation, not an independent
-    /// Backend error or invented readiness. A missing observer, failed actor or
-    /// broken binding remains an error. Returning never certifies attempt
-    /// resources, Actor or Scope exit.
-    fn start(
-        &self,
-        activation: AttemptActivationIdentity,
-    ) -> LogicalFuture<'_, Result<AttemptStartupOutcome, QueryExecutionError>>;
-
-    /// Bind the full SAME cut to the existing original publisher.
-    fn record_ready(
-        &self,
-        original: crate::api::ComputationReadyToken,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>>;
-
-    /// Wait for the original AP's committed retirement-ready fence before
-    /// requesting mechanical host closure, then require actual HostExit.
-    /// Source disappearance, a close request or a deadline is never success.
+    /// Wait for the original release job. A close request or a deadline
+    /// is not evidence that the resources have exited.
     fn resources_exited(
         &self,
         activation: AttemptActivationIdentity,

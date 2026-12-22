@@ -2,146 +2,48 @@
 
 //! Four simultaneous full status snapshots on the same coordination runtime as control traffic.
 
-use super::{
-    ExecutorFact, Inbox, Message as Input, Reception,
-    fixtures::{Logical, Script},
-};
 use crate::{
+    coordination::supervision::tests::{Case, Rig},
     rpc::{
         data_runtime::{CoordinatorDataRuntime, HeartbeatChannelGeneration},
         task_transport::{tests::Loopback, wire},
         transport::{Client, heartbeat},
     },
-    task_execution::{
-        clock::ProcessMonotonicClock,
-        intent::{AckPayload, OperationIntent},
-        subscription::read_record::{FrameContent, SubscriptionEvent},
-        tests::start,
-    },
+    task_execution::intent::{AckPayload, OperationIntent},
 };
-use novarocks_attempt::{
-    effect::EffectBody,
-    input::{ObservationEvent, ObservationFact},
-    observation::SubscriptionRequest,
-};
+use novarocks_attempt::input::{ObservationEvent, ObservationFact};
 use novarocks_coordination_runtime::CoordinationExecutor;
-use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicClock};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, MAX_SPLIT_PROGRESS_NODES, NodeExecutionRef,
     NodeExecutionState, OperationOutcome, PlanNodeId, QueryExecutionId, QueryId, SplitProgress,
-    TaskIdentity, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
 };
-use novarocks_proto::novarocks as proto;
 use novarocks_query::api::HeartbeatOutcome;
-use novarocks_rpc_codec::{
-    TransportBudget,
-    operation::{
-        CoveredCatchUpComplete, CoveredObservationBookmark, CoveredStatusStreamEvent,
-        CoveredStatusStreamFact, encode_revision_status_event,
-    },
-};
+use novarocks_result_types::RootOutputKind;
+use novarocks_rpc_codec::TransportBudget;
 use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::{runtime::Builder, time::timeout};
-
+use tokio::{runtime::Builder, sync::mpsc, time::timeout};
 const WATCHDOG: Duration = Duration::from_secs(15);
 struct Role {
     calls: CoordinatorDataRuntime,
     peer: Loopback,
 }
+
 struct Live {
-    script: Script,
-    request: Arc<SubscriptionRequest>,
-    root: TaskIdentity,
-    scans: Box<[PlanNodeId]>,
-    inbox: Inbox,
-    reception: Arc<Reception>,
-    clock: Arc<ProcessMonotonicClock>,
-    job: tokio::task::JoinHandle<()>,
-}
-fn event(
-    fact: CoveredStatusStreamFact,
-    source_revision: Option<u64>,
-) -> proto::TaskStatusStreamEvent {
-    encode_revision_status_event(&CoveredStatusStreamEvent {
-        fact,
-        source_revision,
-    })
-    .unwrap()
+    execution: Case,
+    peer: Loopback,
+    progress: Arc<[SplitProgress]>,
+    events: mpsc::UnboundedReceiver<ObservationEvent>,
 }
 
 impl Live {
-    async fn open(role: &Role, index: usize, nodes: usize) -> Self {
-        let mut start = start();
-        let q = QueryExecutionId::new(
-            QueryId::new(29, (index + 1) as i64),
-            AttemptId::new(1).unwrap(),
-        )
-        .unwrap();
-        let graph = &mut start.plan.graph;
-        let previous = graph.root;
-        let root = TaskIdentity::new(
-            q,
-            previous.stage_id(),
-            previous.task_id(),
-            previous.worker_process_id(),
-        );
-        let task = graph.tasks.get_mut(&root.task_id()).unwrap();
-        let old = task.node_execution;
-        let node = NodeExecutionRef::new(q, old.coordinator_process_id(), old.worker_process_id());
-        let header = start.plan.headers.remove(&old).unwrap();
-        start.plan.headers.insert(node, header);
-        start.activation.identity = AttemptActivationIdentity::from_parts(1, q, 1);
-        graph.root = root;
-        graph.stages.insert(root.stage_id(), Box::new([root]));
-        task.identity = root;
-        task.node_execution = node;
-        task.split_plan_nodes = (1..=nodes)
+    async fn open(rig: &mut Rig, peer: Loopback) -> Self {
+        let scans: Box<[_]> = (1..=MAX_SPLIT_PROGRESS_NODES)
             .map(|n| PlanNodeId::new(n as i32).unwrap())
             .collect();
-        let scans = task.split_plan_nodes.clone();
-        let script = Script::new(start);
-        let (id, request) = script
-            .effects
-            .iter()
-            .find_map(|effect| match &effect.body {
-                EffectBody::OpenSubscription(r) => Some((effect.id, r.clone())),
-                _ => None,
-            })
-            .unwrap();
-        let inbox = Inbox::default();
-        let sender = inbox.sender.clone();
-        let clock = Arc::new(ProcessMonotonicClock::new());
-        let reception = Reception::new(clock.clone(), move |e| sender.emit(Input::Subscription(e)));
-        let client = Client::for_backend(
-            role.peer.descriptor(node.worker_process_id()),
-            role.calls.clone(),
-        );
-        role.peer.expect_covered_frames_then_hold(Vec::new());
-        let reader = reception.prepare(id, &request);
-        let job = role
-            .calls
-            .control_executor()
-            .spawn_owned(reader.run(client));
-        while role.peer.open_covered_subscriptions() <= index {
-            tokio::task::yield_now().await;
-        }
-        Self {
-            script,
-            request,
-            root,
-            scans,
-            inbox,
-            reception,
-            clock,
-            job,
-        }
-    }
-    fn status(&self, revision: u64) -> TaskStatus {
-        let progress: Arc<[_]> = self
-            .scans
+        let progress: Arc<[_]> = scans
             .iter()
             .map(|&plan_node_id| SplitProgress {
                 plan_node_id,
@@ -153,104 +55,58 @@ impl Live {
                 closed: false,
             })
             .collect();
-        TaskStatus::try_new(
-            self.root,
-            TaskStatusVersion::new(revision + 1).unwrap(),
-            TaskState::Running,
-            None,
-            TaskOutputFacts::default(),
-        )
-        .unwrap()
-        .with_split_progress(progress)
-    }
-
-    fn batch(&self, revision: u64) -> Vec<proto::TaskStatusStreamEvent> {
-        let generation = self.request.generation.get();
-        let status = self.status(revision);
-        let mut frames = vec![event(
-            CoveredStatusStreamFact::Status(status),
-            (revision > 1).then_some(revision),
-        )];
-        if revision == 1 {
-            frames.push(event(
-                CoveredStatusStreamFact::CatchUpComplete(CoveredCatchUpComplete {
-                    generation,
-                    initial_cut: revision,
-                }),
-                None,
-            ));
+        let execution = rig.status_query(&peer, scans).await;
+        let (tx, events) = mpsc::unbounded_channel();
+        execution.slot().slot.probe.applied.set(tx).unwrap();
+        peer.enable_single_root_lifecycle(execution.root(), RootOutputKind::CountOnly);
+        peer.defer_single_root_terminal().unwrap();
+        peer.hold_initial_scan_snapshot(progress.clone());
+        execution.launch();
+        while !peer.initial_snapshot_ready() {
+            tokio::task::yield_now().await;
         }
-        frames.push(event(
-            CoveredStatusStreamFact::Bookmark(CoveredObservationBookmark {
-                generation,
-                sequence: revision,
-                covered_prefix: revision,
-                source_cut: revision,
-            }),
-            None,
-        ));
-        frames
+        Self {
+            execution,
+            peer,
+            progress,
+            events,
+        }
     }
 
-    async fn receive(&mut self, revision: u64) {
-        let mut frames = 0;
-        let key = self.script.stream(self.root);
-        while frames < 3 {
-            self.inbox.ready().await;
-            self.inbox.mark_batch();
-            while let Some(Input::Subscription(event)) = self.inbox.next_in_batch() {
-                self.script.now = self.clock.now();
-                match event {
-                    SubscriptionEvent::Progress(phase) => {
-                        self.script.fact(ExecutorFact::SubscriptionProgress(phase))
-                    }
-                    SubscriptionEvent::Position(key) => self.inbox.position(key),
-                    SubscriptionEvent::Content(frame) => self.inbox.fill(frame),
-                    SubscriptionEvent::RootControl(_) => unreachable!(),
+    async fn catch_up(&mut self) {
+        // The writer emits each observation only after its application to
+        // the original attempt. A wire read alone cannot satisfy this test.
+        for ordinal in 0..3 {
+            let event = self.events.recv().await.unwrap();
+            let ObservationEvent::Fact { fact, .. } = event else {
+                panic!("lost original stream")
+            };
+            match (ordinal, fact) {
+                (0, ObservationFact::Status(status)) => {
+                    assert_eq!(status.identity(), self.execution.root());
+                    assert_eq!(status.split_progress(), &self.progress);
                 }
-                while let Some(received) = self.inbox.next_received() {
-                    let super::super::super::message::Received::Frame(frame) = received else {
-                        unreachable!()
-                    };
-                    let FrameContent::Observation {
-                        observation,
-                        permit: Some(permit),
+                (1, ObservationFact::CatchUpComplete { initial_cut: 1, .. }) => {}
+                (
+                    2,
+                    ObservationFact::Bookmark {
+                        covered_prefix: 1,
+                        source_cut: 1,
                         ..
-                    } = *frame
-                    else {
-                        panic!("lost reader")
-                    };
-                    match &observation.event {
-                        ObservationEvent::Fact {
-                            fact: ObservationFact::Status(_),
-                            ..
-                        } => assert_eq!(frames, 0),
-                        ObservationEvent::Fact {
-                            fact: ObservationFact::CatchUpComplete { initial_cut, .. },
-                            ..
-                        } => assert_eq!((*initial_cut, frames), (revision, 1)),
-                        ObservationEvent::Fact {
-                            fact: ObservationFact::Bookmark { covered_prefix, .. },
-                            ..
-                        } => assert_eq!((*covered_prefix, frames), (revision, 2)),
-                        other => panic!("unexpected subscription event: {other:?}"),
-                    }
-                    self.script.frame(observation);
-                    self.script.drive();
-                    assert!(self.script.terminal().is_none(), "{:?}", self.script.ports);
-                    self.script.now = self.clock.now();
-                    self.script
-                        .fact(ExecutorFact::ReadProgress(self.reception.resume(key)));
-                    self.script.drive();
-                    permit.release();
-                    frames += 1;
-                }
+                    },
+                ) => {}
+                (ordinal, _) => panic!("unexpected catch-up event at {ordinal}"),
             }
         }
+        assert_eq!(self.peer.subscription_requests().len(), 1);
+        assert_eq!(self.peer.open_covered_subscriptions(), 1);
     }
-    async fn finish(self) {
-        self.reception.close_all();
-        self.job.await.unwrap();
+    async fn finish(mut self, rig: &mut Rig) {
+        self.peer.publish_single_root_terminal(None).unwrap();
+        self.execution.response().await.unwrap();
+        rig.finish(self.execution, false).await;
+        assert!(self.peer.single_root_release_observed());
+        assert!(self.peer.settle().await);
     }
 }
 async fn control_probes(role: &Role, target: NodeExecutionRef) {
@@ -343,68 +199,83 @@ fn simultaneous_full_scan_snapshots_preserve_bookmarks_heartbeat_abort_and_sibli
     let control = runtime();
     let peer = runtime();
     let executor = CoordinationExecutor::for_test(control.handle().clone()).transport();
-    peer.block_on(async {
-        let mut role = Role {
-            calls: CoordinatorDataRuntime::new_with_executors(
-                data.handle().clone(),
-                executor,
-                TransportBudget::DEFAULT,
-            ),
+
+    let (original, mut role) = peer.block_on(async {
+        let original = CoordinatorDataRuntime::new_with_executors(
+            data.handle().clone(),
+            executor,
+            TransportBudget::DEFAULT,
+        );
+        let role = Role {
+            calls: original.clone(),
             peer: Loopback::start().await,
         };
-        timeout(WATCHDOG, async {
-            let role = &role;
-            let mut streams = Vec::new();
-            for index in 0..4 {
-                streams.push(Live::open(role, index, MAX_SPLIT_PROGRESS_NODES).await);
-            }
-            // Distinct query on this worker. Its Abort must not invalidate one
-            // of the very subscriptions that must still catch up.
-            let first = streams[0].request.node_execution;
-            let target = NodeExecutionRef::new(
-                QueryExecutionId::new(QueryId::new(29, 100), AttemptId::new(1).unwrap()).unwrap(),
-                first.coordinator_process_id(),
-                first.worker_process_id(),
-            );
-            let frames: Vec<_> = streams.iter().map(|stream| stream.batch(1)).collect();
-            for (index, batch) in frames.iter().enumerate() {
-                let bytes: Vec<_> = batch.iter().map(prost::Message::encoded_len).collect();
-                eprintln!("stream={index} scans={MAX_SPLIT_PROGRESS_NODES} frame_bytes={bytes:?}");
-            }
-            let start = Instant::now();
-            let mut reads = Vec::new();
-            for (index, (mut stream, batch)) in streams.into_iter().zip(frames).enumerate() {
-                role.peer.publish_covered_batch(index, batch);
-                reads.push(role.calls.control_executor().spawn_owned(async move {
-                    stream.receive(1).await;
-                    stream
-                }));
-            }
-            let sibling = role.calls.control_executor().spawn_owned(async move {
-                let mut logical = Logical::new(false);
-                logical.cancel();
-                assert!(logical.core.facts().failure().is_some());
-                Instant::now()
-            });
-            let (_, cancelled, done) = tokio::join!(
-                control_probes(role, target),
-                sibling,
-                futures::future::join_all(reads)
-            );
-            assert!(cancelled.unwrap() <= start + Duration::from_secs(1));
-            assert_eq!(role.peer.subscription_requests().len(), 4);
-            assert_eq!(role.peer.open_covered_subscriptions(), 4);
-            for stream in done {
-                stream.unwrap().finish().await;
-            }
-            role.peer.close_held_subscriptions();
-        })
-        .await
-        .unwrap();
-        let until = Instant::now() + WATCHDOG;
-        role.calls.drain_original_apply_until(until).await.unwrap();
-        role.calls.drain_original_rpc_until(until).await.unwrap();
-        role.calls.shutdown_connector_io_until(until).await.unwrap();
+        (original, role)
+    });
+    let peers = peer.block_on(async {
+        let mut peers = Vec::new();
+        for _ in 0..5 {
+            peers.push(Loopback::start().await);
+        }
+        peers
+    });
+    control.block_on(async {
+        timeout(WATCHDOG, catch_up_and_cancel(original, &role, peers))
+            .await
+            .unwrap();
         assert!(role.peer.settle().await);
     });
+}
+
+async fn catch_up_and_cancel(
+    original: CoordinatorDataRuntime,
+    role: &Role,
+    mut peers: Vec<Loopback>,
+) {
+    use novarocks_coordination_types::QueryExecutionErrorKind;
+    let mut rig = Rig::from_parts(original, peers.pop().unwrap());
+    let mut streams = Vec::new();
+    for peer in peers {
+        streams.push(Live::open(&mut rig, peer).await);
+    }
+    assert_eq!(streams.len(), 4);
+    let mut sibling = rig.start(None).await;
+    rig.worker(&sibling);
+    rig.peer.defer_single_root_first_reply().unwrap();
+    rig.peer.close_original_stopped_roster_on_abort().unwrap();
+    sibling.launch();
+    while !rig.peer.single_root_first_reply_waiting() {
+        tokio::task::yield_now().await;
+    }
+    let target = NodeExecutionRef::new(
+        QueryExecutionId::new(QueryId::new(29, 100), AttemptId::new(1).unwrap()).unwrap(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let begin = Instant::now();
+    for stream in &streams {
+        stream.peer.release_single_root_first_subscription();
+    }
+    let cancel = async {
+        sibling.cancel();
+        let error = sibling.response().await.unwrap_err();
+        assert_eq!(error.kind(), QueryExecutionErrorKind::Cancelled);
+        Instant::now()
+    };
+    let (_, at, _) = tokio::join!(
+        control_probes(role, target),
+        cancel,
+        futures::future::join_all(streams.iter_mut().map(Live::catch_up))
+    );
+    eprintln!(
+        "scans_per_writer={MAX_SPLIT_PROGRESS_NODES} sibling_cancel={:?}",
+        at.duration_since(begin)
+    );
+    assert!(at <= begin + Duration::from_secs(1));
+    rig.finish(sibling, false).await;
+    assert!(rig.peer.single_root_abort_observed());
+    for stream in streams {
+        stream.finish(&mut rig).await;
+    }
+    rig.drain(false).await;
 }

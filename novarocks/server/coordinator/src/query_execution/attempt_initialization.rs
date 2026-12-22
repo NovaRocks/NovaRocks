@@ -1444,18 +1444,6 @@ impl AttemptReady {
         &mut self.split_assignment_plan
     }
 
-    /// The original nonempty plan must already belong to the split Source;
-    /// an empty plan must have finished its original close job. This only
-    /// checks ownership geometry and never certifies actual Source exit.
-    pub(crate) fn can_transfer_remainder(&self) -> bool {
-        self.artifacts.is_none()
-            && self.schedule.is_none()
-            && self.credential_leases.is_none()
-            && self.split_assignment_plan.is_none()
-            && self.close_job.is_none()
-            && self.close_outcome.is_none()
-    }
-
     /// Close the SAME empty/no-source plan while this object still lives in
     /// the original pending projection. A pending or failed job remains here.
     /// Successful close moves only its closed metadata to the original final
