@@ -304,7 +304,13 @@ impl CatalogCompletionState {
                 let Some(subject) = incoming.for_view(view, &catalog)? else {
                     continue;
                 };
-                if !seen.insert((&view.identity, subject.clone())) {
+                // One statement resolves each owner once. The statement snapshot
+                // remains distinct even when its user also owns a view.
+                let owner = match &subject {
+                    super::CheckSubject::Statement => None,
+                    super::CheckSubject::Owner(identity) => Some(identity.user().clone()),
+                };
+                if !seen.insert((&view.identity, owner)) {
                     continue;
                 }
                 if let Some(children) = self.view_references.get(&view.identity) {

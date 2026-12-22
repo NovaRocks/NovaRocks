@@ -865,8 +865,7 @@ fn show_create_reports_missing_local_and_external_views_as_user_errors() {
             command,
             context(Some(catalog), "db"),
         )
-        .err()
-        .expect("missing view");
+        .expect_err("missing view");
         assert_eq!(
             err.user_error().unwrap().code().as_str(),
             "sql.analyze.unknown_table"

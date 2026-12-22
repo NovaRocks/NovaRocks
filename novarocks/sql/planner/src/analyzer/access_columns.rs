@@ -29,7 +29,7 @@ use crate::column_id::ColumnId;
 use crate::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 
 /// Equal usernames can represent different group snapshots.
-#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum CheckSubject {
     #[default]
     Statement,
