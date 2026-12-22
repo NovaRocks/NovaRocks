@@ -908,6 +908,15 @@ fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_co
 fn membership_requires_the_original_group_domain_and_operator() {
     let positive = membership([integer(2)]);
     assert!(extract(&positive).exact);
+    let nullable_member = TypedExpr {
+        value_type: FunctionValueType::new(DataType::Int32, true),
+        ..integer(3)
+    };
+    check_shape(
+        &extract(&membership([integer(2), nullable_member])),
+        only_d(vec![point(2), point(3)]),
+        true,
+    );
     let smallint = |value| TypedExpr {
         value_type: FunctionValueType::new(DataType::Int16, false),
         ..integer(value)

@@ -30,7 +30,7 @@ use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
 
 fn probe(predicate: &str) -> DeleteAbsorption {
-    let installation = installation![Numeric, Value];
+    let installation = installation![Numeric, Value, Conversion, Text];
 
     let control = SqlCompileControl::unbounded();
     let request = SqlDmlCatalogPreparation::try_new(
@@ -60,6 +60,12 @@ fn probe(predicate: &str) -> DeleteAbsorption {
             ColumnDef::from_value_type(
                 "dt".into(),
                 novarocks_scalar_types::FunctionValueType::new(DataType::Date32, true),
+                None,
+            )
+            .unwrap(),
+            ColumnDef::from_value_type(
+                "s".into(),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Utf8View, true),
                 None,
             )
             .unwrap(),
@@ -141,4 +147,41 @@ fn filter_offer_keeps_each_original_date_bound_and_refuses_a_residual() {
         probe("id = 1 AND id % 2 = 0"),
         DeleteAbsorption::RowLevel
     ));
+}
+
+// Observe SQL's exact filter probe before the provider decides absorption.
+#[test]
+fn delete_probes_accept_actual_values_from_nullable_constants() {
+    use novarocks_connector_types::{ConnectorValue, Domain};
+    for (predicate, name, value) in [
+        (
+            "id = TRY_CAST('7' AS INTEGER)",
+            "id",
+            ConnectorValue::Integer(7),
+        ),
+        (
+            "s = rpad('abc', 3, 'x')",
+            "s",
+            ConnectorValue::Varchar("abc".into()),
+        ),
+        (
+            "dt = TRY_CAST('1995-01-01' AS DATE)",
+            "dt",
+            ConnectorValue::Date(9131),
+        ),
+    ] {
+        let DeleteAbsorption::Filter(need) = probe(predicate) else {
+            panic!("expected exact DELETE probe for {predicate}");
+        };
+        let [offer] = need.predicates() else {
+            panic!("expected one offer for {predicate}")
+        };
+        assert!(offer.exact_eligible(), "{predicate}");
+        let column = need.columns().iter().find(|c| c.name() == name).unwrap();
+        assert_eq!(
+            need.filter().summary().domain_for(&column.ordinal()),
+            Some(&Domain::single_value(value).unwrap()),
+            "{predicate}"
+        );
+    }
 }

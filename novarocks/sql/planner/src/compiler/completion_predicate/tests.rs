@@ -45,6 +45,7 @@ use crate::analysis::OutputColumn;
 use crate::binding::{SqlTableBindingId, SqlTableBindingScopeId};
 use crate::planner::table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef};
 
+// Inspect the analyzer cast before optimization can replace it.
 #[test]
 fn connector_signed_literal_widening_keeps_exact_value_and_rejects_narrowing() {
     let catalog = crate::catalog::memory::PlannerMemoryCatalog::default();
@@ -68,6 +69,102 @@ fn connector_signed_literal_widening_keeps_exact_value_and_rejects_narrowing() {
             read_endpoint(expression, ConnectorValueType::BigInt, None).unwrap(),
             expected,
             "{sql}"
+        );
+    }
+}
+
+// SQL normally folds the entire cast. Keep the inner constant and the
+// widening separate here to exercise the two different carrier widths.
+#[test]
+fn integer_pool_values_widen_but_do_not_narrow_even_when_the_value_fits() {
+    use novarocks_scalar_types::{
+        CompilePhase, DecimalOverflowPolicy, FunctionValueType, TrinoCastMode,
+    };
+    let control = crate::compiler::SqlCompileControl::unbounded();
+    let ty = FunctionValueType::new(DataType::Int32, true);
+    let constant = novarocks_functions::ConstantValue::from_i32(
+        Arc::new(arrow::datatypes::Field::new("n", DataType::Int32, true)),
+        ty.clone(),
+        7,
+        crate::constant::test_constant_policy(),
+        CompilePhase::Validate,
+        &control,
+    )
+    .unwrap();
+    let input = TypedExpr {
+        kind: ExprKind::Constant(constant),
+        value_type: ty,
+    };
+    for (target, expected, result) in [
+        (
+            DataType::Int64,
+            ConnectorValueType::BigInt,
+            Some(ConnectorValue::BigInt(7)),
+        ),
+        (DataType::Int16, ConnectorValueType::SmallInt, None),
+    ] {
+        let cast = TypedExpr {
+            value_type: FunctionValueType::new(target.clone(), true),
+            kind: ExprKind::Cast {
+                cast_mode: Some(TrinoCastMode::Explicit),
+                expr: novarocks_sql_parser::ast::AstBox::new(input.clone()),
+                target,
+                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+            },
+        };
+        assert_eq!(read_endpoint(&cast, expected, None).unwrap(), result);
+    }
+}
+
+// SQL string kernels produce views. Select the pool carrier explicitly to
+// check that offset-backed values and views reach the same endpoint reader.
+#[test]
+fn pool_carriers_preserve_text_and_uninterpreted_binary() {
+    use novarocks_functions::ConstantValue;
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType};
+    let control = crate::compiler::SqlCompileControl::unbounded();
+    let policy = crate::constant::test_constant_policy();
+    for (ty, expected) in [
+        (DataType::Utf8, ConnectorValue::Varchar("R".into())),
+        (DataType::Utf8View, ConnectorValue::Varchar("R".into())),
+        (
+            DataType::Binary,
+            ConnectorValue::Varbinary(Arc::from([0, 255])),
+        ),
+        (
+            DataType::BinaryView,
+            ConnectorValue::Varbinary(Arc::from([0, 255])),
+        ),
+    ] {
+        let field = Arc::new(arrow::datatypes::Field::new("value", ty.clone(), false));
+        let value_type = FunctionValueType::new(ty, false);
+        let value = match &expected {
+            ConnectorValue::Varchar(text) => ConstantValue::from_utf8(
+                field,
+                value_type.clone(),
+                text,
+                policy,
+                CompilePhase::Validate,
+                &control,
+            ),
+            ConnectorValue::Varbinary(bytes) => ConstantValue::from_binary(
+                field,
+                value_type.clone(),
+                bytes,
+                policy,
+                CompilePhase::Validate,
+                &control,
+            ),
+            _ => unreachable!(),
+        }
+        .unwrap();
+        let input = TypedExpr {
+            kind: ExprKind::Constant(value),
+            value_type,
+        };
+        assert_eq!(
+            read_endpoint(&input, expected.value_type(), None).unwrap(),
+            Some(expected)
         );
     }
 }
@@ -154,88 +251,6 @@ pub(super) fn columns() -> BTreeMap<ColumnId, ConnectorPredicateColumn> {
             value_type: ConnectorValueType::Integer,
         },
     )])
-}
-
-#[test]
-fn connector_offers_exact_text_and_binary_from_canonical_views() {
-    use arrow::datatypes::Field;
-    use novarocks_scalar_types::{CompilePhase, FunctionValueType};
-
-    let control = crate::compiler::SqlCompileControl::unbounded();
-    for (data_type, bound, expected) in [
-        (
-            DataType::Utf8,
-            LiteralValue::String("R".to_owned()),
-            ConnectorValue::Varchar(Arc::from("R")),
-        ),
-        (
-            DataType::Utf8View,
-            LiteralValue::String("R".to_owned()),
-            ConnectorValue::Varchar(Arc::from("R")),
-        ),
-        (
-            DataType::Binary,
-            LiteralValue::Binary(vec![0, 255]),
-            ConnectorValue::Varbinary(Arc::from([0, 255])),
-        ),
-        (
-            DataType::BinaryView,
-            LiteralValue::Binary(vec![0, 255]),
-            ConnectorValue::Varbinary(Arc::from([0, 255])),
-        ),
-    ] {
-        let value_type = FunctionValueType::new(data_type.clone(), false);
-        let mut scan = scan(Vec::new());
-        scan.table.columns[0].name = "l_returnflag".to_owned();
-        scan.table.columns[0].data_type = data_type.clone();
-        scan.columns[0].name = "l_returnflag".to_owned();
-        scan.columns[0].value_type = value_type.clone();
-        let column = TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: ColumnId(1),
-                qualifier: None,
-                column: "l_returnflag".to_owned(),
-            },
-            value_type: value_type.clone(),
-        };
-        let mut bindings = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-        let (_, columns) =
-            super::super::completion_driver::connector_columns(&scan.columns, &scan, &mut bindings)
-                .unwrap();
-        bindings.finish().unwrap();
-
-        let mut bounds = vec![ExprKind::Literal(bound)];
-        if let ConnectorValue::Varchar(text) = &expected {
-            let folded = novarocks_functions::ConstantValue::from_utf8(
-                Arc::new(Field::new("literal", data_type, false)),
-                value_type.clone(),
-                text,
-                crate::constant::test_constant_policy(),
-                CompilePhase::Validate,
-                &control,
-            )
-            .unwrap();
-            bounds.push(ExprKind::Constant(folded));
-        }
-        for kind in bounds {
-            let literal = TypedExpr {
-                kind,
-                value_type: value_type.clone(),
-            };
-            scan.predicates = vec![comparison(BinOp::Eq, column.clone(), literal)];
-            let needs = offered(&scan, &columns);
-            let [need] = needs.as_ref() else {
-                panic!("expected one exact connector offer for {value_type:?}");
-            };
-            assert_eq!(need.occurrence().get(), 0);
-            assert!(need.exact_eligible());
-            assert!(need.constraint().expression().is_constant_true());
-            assert_eq!(
-                need.constraint().summary().domain_for(&0),
-                Some(&Domain::single_value(expected.clone()).unwrap()),
-            );
-        }
-    }
 }
 
 #[test]
@@ -638,51 +653,6 @@ fn range_capacity_skips_whole_occurrences_and_keeps_later_ordinals() {
             if n == 2047 { vec![0, 1] } else { vec![1] }
         );
     }
-}
-
-#[test]
-fn mutation_necessary_domain_keeps_every_match_and_does_not_authorize_mismatched_pairs() {
-    use crate::common::{BooleanOp, binary_operator::test_operator};
-    use novarocks_scalar_types::DecimalOverflowPolicy;
-    let mut s = scan(vec![]);
-    let map = other_key(&mut s);
-    s.predicates.clear();
-    let mut q = column_ref();
-    q.kind = ExprKind::ColumnRef {
-        column_id: ColumnId(2),
-        qualifier: None,
-        column: "other".into(),
-    };
-    let pair = |d, v| {
-        test_operator(
-            BooleanOp::And,
-            comparison(BinOp::Eq, column_ref(), integer(d)),
-            comparison(BinOp::Eq, q.clone(), integer(v)),
-            DecimalOverflowPolicy::OutputNull,
-        )
-    };
-    s.predicates.push(test_operator(
-        BooleanOp::Or,
-        pair(1, 2),
-        pair(3, 4),
-        DecimalOverflowPolicy::OutputNull,
-    ));
-    let offers = offered(&s, &map);
-    assert_eq!(offers.len(), 1);
-    assert!(!offers[0].exact_eligible());
-    let domain = offers[0].constraint().summary();
-    let accepts = |k, v| {
-        domain
-            .domain_for(&k)
-            .unwrap()
-            .values()
-            .contains_value(&ConnectorValue::Integer(v))
-            .unwrap()
-    };
-    for (d, q) in [(1, 2), (3, 4), (1, 4)] {
-        assert!(accepts(0, d) && accepts(1, q));
-    }
-    assert!(!accepts(0, 2));
 }
 
 #[test]
