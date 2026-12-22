@@ -825,8 +825,8 @@ mod tests {
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
     use crate::exec::pipeline::driver::{Driver, DriverState};
     use crate::runtime::task::io::{
-        ResultWriteCredit, RootFailureObservation, RootInputAuthority, RootResultWriteSpec,
-        TaskIoError, TaskIoErrorKind, TaskIoOperation,
+        RootFailureObservation, RootInputAuthority, RootResultWriteSpec, TaskIoError,
+        TaskIoErrorKind, TaskIoOperation,
     };
     use arrow::array::Int32Array;
     use novarocks_execution_types::TaskIdentity;
@@ -847,7 +847,6 @@ mod tests {
         exit_waker: Mutex<Option<Waker>>,
         finishes: AtomicUsize,
         acquisitions: AtomicUsize,
-        held_bytes: Arc<AtomicUsize>,
         input_backing: Arc<Mutex<Option<std::sync::Weak<Int32Array>>>>,
         released_live_backing: Arc<AtomicBool>,
         panic_in_state: AtomicBool,
@@ -885,7 +884,6 @@ mod tests {
                 exit_waker: Mutex::new(None),
                 finishes: AtomicUsize::new(0),
                 acquisitions: AtomicUsize::new(0),
-                held_bytes: Arc::new(AtomicUsize::new(0)),
                 input_backing: Arc::new(Mutex::new(None)),
                 released_live_backing: Arc::new(AtomicBool::new(false)),
                 panic_in_state: AtomicBool::new(false),
@@ -894,6 +892,31 @@ mod tests {
                 error_after_take: Mutex::new(None),
                 stop_race: AtomicUsize::new(0),
             })
+        }
+        fn observe_backing(session: &Arc<Self>) {
+            let weak = Arc::downgrade(session);
+            session
+                .authority
+                .observable()
+                .try_add_observer(Arc::new(move || {
+                    if let Some(session) = weak.upgrade()
+                        && session.authority.is_available()
+                        && session
+                            .input_backing
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .and_then(std::sync::Weak::upgrade)
+                            .is_some()
+                    {
+                        session.released_live_backing.store(true, Ordering::SeqCst);
+                    }
+                }))
+                .unwrap();
+        }
+        fn position_held(&self) -> bool {
+            self.authority.input_exit_progress()
+                != crate::runtime::task::io::RootWorkExitProgress::Exited
         }
         fn complete_input(&self) {
             let input = self.input.lock().unwrap().take();
@@ -957,32 +980,7 @@ mod tests {
         fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError> {
             self.acquisitions.fetch_add(1, Ordering::AcqRel);
             self.stop_at(1)?;
-            let crate::runtime::task::io::RootInputReservationAdmission::Granted(mut reservation) =
-                self.authority.try_reserve()?
-            else {
-                return Ok(RootInputAdmission::Blocked);
-            };
-            let bytes = reservation.required_bytes();
-            self.held_bytes.fetch_add(bytes, Ordering::SeqCst);
-            let held = Arc::clone(&self.held_bytes);
-            let backing = Arc::clone(&self.input_backing);
-            let released_live = Arc::clone(&self.released_live_backing);
-            let mut credit = Some(ResultWriteCredit::new(bytes, move |released| {
-                if backing
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|weak| weak.upgrade().is_some())
-                {
-                    released_live.store(true, Ordering::SeqCst);
-                }
-                held.fetch_sub(released, Ordering::SeqCst);
-            }));
-            let admission = reservation.try_bind(&mut credit);
-            if !matches!(admission, Ok(RootInputAdmission::Granted(_))) {
-                reservation.retire_credit(&mut credit);
-            }
-            admission
+            self.authority.try_acquire()
         }
         fn writable_observable(&self) -> Arc<Observable> {
             self.authority.observable()
@@ -1147,10 +1145,7 @@ mod tests {
             reserve(&mut second).unwrap(),
             UpstreamPull::Wait(_)
         ));
-        assert_eq!(
-            session.held_bytes.load(Ordering::SeqCst),
-            session.authority.required_bytes()
-        );
+        assert!(session.position_held());
         drop(first_grant);
         let second_grant = grant(&mut second);
         submit(&mut second, Chunk::default(), second_grant).unwrap();
@@ -1174,7 +1169,7 @@ mod tests {
         assert!(pending_exit(&mut first));
         session.actual_exit();
         assert!(!pending_exit(&mut first));
-        assert_eq!(session.held_bytes.load(Ordering::SeqCst), 0);
+        assert!(!session.position_held());
     }
     #[test]
     fn root_push_cannot_acquire_a_grant_after_materialization() {
@@ -1189,7 +1184,7 @@ mod tests {
         })
         .unwrap();
         assert!(matches!(result, InputResult::Rejected { .. }));
-        assert_eq!(session.held_bytes.load(Ordering::SeqCst), 0);
+        assert!(!session.position_held());
     }
     #[test]
     fn actual_sixty_four_drivers_finish_once_without_input_multiplication() {
@@ -1216,7 +1211,7 @@ mod tests {
             );
             sink.begin_exit().unwrap();
         }
-        assert_eq!(session.held_bytes.load(Ordering::SeqCst), 0);
+        assert!(!session.position_held());
         session.actual_exit();
         assert!(sinks.iter_mut().all(|sink| !pending_exit(sink)));
     }
@@ -1338,7 +1333,7 @@ mod tests {
         });
         session.complete_input();
         assert_eq!(pulls.load(Ordering::Acquire), 64);
-        assert_eq!(session.held_bytes.load(Ordering::Acquire), 0);
+        assert!(!session.position_held());
         assert!(completion.stopped_fact().is_none());
         *session.state.lock().unwrap() = RootProducerState::NodeExecutionHeld;
         event.notify_observers();
@@ -1374,12 +1369,12 @@ mod tests {
         sink.cancel();
         assert!(pending_exit(&mut sink));
         assert!(
-            session.held_bytes.load(Ordering::SeqCst) > 0,
+            session.position_held(),
             "logical failure did not drop the host input"
         );
         session.actual_exit();
         assert!(!pending_exit(&mut sink));
-        assert_eq!(session.held_bytes.load(Ordering::SeqCst), 0);
+        assert!(!session.position_held());
     }
 
     fn delayed_root_fixture() -> (
@@ -1525,7 +1520,7 @@ mod tests {
                             input.original_for_test().record_batch().column(0),
                             &array
                         ));
-                        assert!(session.held_bytes.load(Ordering::SeqCst) > 0);
+                        assert!(session.position_held());
                         retained = Some(input);
                         owner_wait(NextStep::Wait(wait), &state)
                     }
@@ -1566,7 +1561,7 @@ mod tests {
                 sink.cancel();
                 session.actual_exit();
                 assert!(!pending_exit(&mut sink));
-                assert_eq!(session.held_bytes.load(Ordering::SeqCst), 0);
+                assert!(!session.position_held());
             }
         }
     }
@@ -1605,7 +1600,7 @@ mod tests {
             assert!(state.error_state().error().is_none());
             assert_eq!(session.input.lock().unwrap().is_some(), point == 3);
             if matches!(point, 2 | 3) {
-                assert!(session.held_bytes.load(Ordering::SeqCst) > 0);
+                assert!(session.position_held());
             }
             for _ in 0..3 {
                 let step = input_exit_context(&state, |ctx| sink.drive(ctx)).unwrap();
@@ -1633,7 +1628,7 @@ mod tests {
             sink.cancel();
             session.actual_exit();
             assert!(!pending_exit(&mut sink));
-            assert_eq!(session.held_bytes.load(Ordering::SeqCst), 0);
+            assert!(!session.position_held());
         }
     }
     #[test]
@@ -1647,14 +1642,14 @@ mod tests {
         assert!(pending_exit(&mut sink));
         session.unresolved.store(true, Ordering::Release);
         assert!(pending_exit(&mut sink));
-        assert!(session.held_bytes.load(Ordering::Acquire) > 0);
+        assert!(session.position_held());
         assert!(session.input.lock().unwrap().is_some());
         // Test teardown owns the fake input; this is not a physical-exit fact.
         session.complete_input();
     }
 
     #[test]
-    fn all_root_drivers_share_one_exit_wake_independent_of_writable_credit() {
+    fn all_root_drivers_share_one_exit_wake_independent_of_writable_position() {
         let session = Session::new();
         let factory = factory(&session, 2);
         let mut first = factory.create(2, 0);
@@ -1747,9 +1742,8 @@ mod tests {
     impl crate::exec::pipeline::shape::SourceKernel for Source {
         fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
             assert!(!self.produced, "last pull is delivered only once");
-            assert_eq!(
-                self.session.held_bytes.load(Ordering::SeqCst),
-                self.session.authority.required_bytes(),
+            assert!(
+                self.session.position_held(),
                 "coverage must exist before this owner can allocate its final output"
             );
             self.pulls.fetch_add(1, Ordering::SeqCst);
@@ -1814,14 +1808,7 @@ mod tests {
                 DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::OutputFull)
             );
             assert_eq!(pulls.load(Ordering::SeqCst), 1);
-            assert_eq!(
-                session.held_bytes.load(Ordering::SeqCst),
-                if empty {
-                    0
-                } else {
-                    session.authority.required_bytes()
-                }
-            );
+            assert_eq!(session.position_held(), !empty);
             session.actual_exit();
             assert_eq!(
                 driver.process(Duration::from_millis(100)),
@@ -1830,8 +1817,9 @@ mod tests {
         }
     }
     #[test]
-    fn failed_last_pull_drops_real_edge_backing_before_returning_credit() {
+    fn failed_last_pull_drops_real_edge_backing_before_returning_position() {
         let session = Session::new();
+        Session::observe_backing(&session);
         let factory = factory(&session, 1);
         let mut driver = Driver::new(
             1,
@@ -1856,7 +1844,7 @@ mod tests {
         );
         assert!(
             !session.released_live_backing.load(Ordering::SeqCst),
-            "input credit returned before the real Arrow edge owner exited"
+            "input position returned before the real Arrow edge owner exited"
         );
         assert!(
             session
@@ -1868,7 +1856,7 @@ mod tests {
                 .upgrade()
                 .is_none()
         );
-        assert_eq!(session.held_bytes.load(Ordering::SeqCst), 0);
+        assert!(!session.position_held());
         session.actual_exit();
         assert!(matches!(
             driver.process(Duration::from_millis(100)),
@@ -1964,14 +1952,7 @@ mod tests {
             (|| -> ExecutionResult<crate::exec::pipeline::step::RootStep> {
                 use crate::exec::pipeline::step::{NextStep, RootPending, RootStep, StepResult};
                 assert_eq!(input.task(), self.session.spec.task);
-                assert_eq!(
-                    input.retained_bytes(),
-                    self.session.authority.required_bytes()
-                );
-                assert_eq!(
-                    self.session.held_bytes.load(Ordering::SeqCst),
-                    input.retained_bytes()
-                );
+                assert!(self.session.authority.owns_original(input));
                 let turn = self.pulls.fetch_add(1, Ordering::SeqCst);
                 if turn == 0 {
                     self.generation.store(input.generation(), Ordering::SeqCst);
@@ -2037,10 +2018,7 @@ mod tests {
         }
         fn release_root_workspace(&mut self) {
             if self.workspace.is_some() {
-                assert_eq!(
-                    self.session.held_bytes.load(Ordering::SeqCst),
-                    self.session.authority.required_bytes()
-                );
+                assert!(self.session.position_held());
                 drop(self.workspace.take());
             }
         }
@@ -2064,6 +2042,7 @@ mod tests {
         pause: Option<Arc<Observable>>,
         state: Arc<RuntimeState>,
     ) -> (Driver, Arc<AtomicUsize>, Arc<AtomicU64>) {
+        Session::observe_backing(session);
         let factory = factory(session, 1);
         let pulls = Arc::new(AtomicUsize::new(0));
         let generation = Arc::new(AtomicU64::new(0));
@@ -2088,7 +2067,7 @@ mod tests {
         );
         (driver, pulls, generation)
     }
-    fn assert_workspace_exited_before_credit(session: &Session) {
+    fn assert_workspace_exited_before_position(session: &Session) {
         assert!(
             session
                 .input_backing
@@ -2102,9 +2081,9 @@ mod tests {
         );
         assert!(
             !session.released_live_backing.load(Ordering::SeqCst),
-            "returning the original credit cannot precede actual backing exit"
+            "returning the original position cannot precede actual backing exit"
         );
-        assert_eq!(session.held_bytes.load(Ordering::SeqCst), 0);
+        assert!(!session.position_held());
     }
     #[test]
     fn runnable_root_pull_keeps_the_same_original_grant_until_host_input_exit() {
@@ -2113,10 +2092,7 @@ mod tests {
         for turn in 1..=2 {
             assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
             assert_eq!(pulls.load(Ordering::SeqCst), turn);
-            assert_eq!(
-                session.held_bytes.load(Ordering::SeqCst),
-                session.authority.required_bytes()
-            );
+            assert!(session.position_held());
             assert!(
                 session
                     .input_backing
@@ -2149,7 +2125,7 @@ mod tests {
             generation.load(Ordering::SeqCst)
         );
         session.complete_input();
-        assert_workspace_exited_before_credit(&session);
+        assert_workspace_exited_before_position(&session);
         session.actual_exit();
         assert_eq!(
             driver.process(Duration::from_millis(100)),
@@ -2176,10 +2152,7 @@ mod tests {
                 2,
                 "same-generation wait must not reenter producer work"
             );
-            assert_eq!(
-                session.held_bytes.load(Ordering::SeqCst),
-                session.authority.required_bytes()
-            );
+            assert!(session.position_held());
             assert!(session.input.lock().unwrap().is_none());
         }
         let (endpoint, observed, _) = driver.blocked_observable_snapshot().unwrap();
@@ -2206,7 +2179,7 @@ mod tests {
             original_generation
         );
         session.complete_input();
-        assert_workspace_exited_before_credit(&session);
+        assert_workspace_exited_before_position(&session);
         session.actual_exit();
         assert_eq!(
             driver.process(Duration::from_millis(100)),
@@ -2236,7 +2209,7 @@ mod tests {
                 _ => unreachable!(),
             }
             assert_eq!(pulls.load(Ordering::SeqCst), 3);
-            assert_workspace_exited_before_credit(&session);
+            assert_workspace_exited_before_position(&session);
             session.actual_exit();
             let state = driver.process(Duration::from_millis(100));
             match exit {
@@ -2255,7 +2228,7 @@ mod tests {
             assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
             if cancel {
                 assert_eq!(driver.cancel_for_task_abort(), DriverState::PendingFinish);
-                assert_workspace_exited_before_credit(&session);
+                assert_workspace_exited_before_position(&session);
                 session.actual_exit();
                 assert_eq!(
                     driver.process(Duration::from_millis(100)),
@@ -2263,7 +2236,7 @@ mod tests {
                 );
             } else {
                 drop(driver);
-                assert_workspace_exited_before_credit(&session);
+                assert_workspace_exited_before_position(&session);
             }
         }
     }
@@ -2310,13 +2283,10 @@ mod tests {
                         .upgrade()
                         .is_some()
                 );
-                assert_eq!(
-                    session.held_bytes.load(Ordering::SeqCst),
-                    session.authority.required_bytes()
-                );
+                assert!(session.position_held());
             }
             sink.cancel();
-            assert_workspace_exited_before_credit(&session);
+            assert_workspace_exited_before_position(&session);
             assert!(pending_exit(&mut sink));
             session.actual_exit();
             assert!(!pending_exit(&mut sink));
@@ -2336,10 +2306,7 @@ mod tests {
             driver.process(Duration::ZERO)
         }));
         let payload = result.expect_err("the actual upstream materializer panicked");
-        assert_eq!(
-            session.held_bytes.load(Ordering::SeqCst),
-            session.authority.required_bytes()
-        );
+        assert!(session.position_held());
         assert!(
             session
                 .input_backing
@@ -2360,7 +2327,7 @@ mod tests {
         );
         let failure = published.expect("the actual executor handoff publishes its original cause");
         assert!(failures.error().unwrap().same_occurrence(&failure));
-        assert_workspace_exited_before_credit(&session);
+        assert_workspace_exited_before_position(&session);
         session.actual_exit();
         match driver.process(Duration::from_millis(100)) {
             DriverState::Failed(actual) => assert!(actual.same_occurrence(&failure)),
@@ -2590,17 +2557,14 @@ mod tests {
         accept_exit_input(&mut sink, &state, chunk);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
         assert!(session.input.lock().unwrap().is_none());
-        assert_eq!(
-            session.held_bytes.load(Ordering::SeqCst),
-            session.authority.required_bytes()
-        );
+        assert!(session.position_held());
         port.submit(TaskConclusionProposal::Canceled(
             CancelReason::UpstreamNoLongerNeeded,
         ));
         let accepted = port.accepted().unwrap();
         sink.cancel();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_workspace_exited_before_credit(&session);
+        assert_workspace_exited_before_position(&session);
         assert!(pending_exit(&mut sink));
         assert!(Arc::ptr_eq(&port.accepted().unwrap(), &accepted));
         assert!(port.health.is_healthy());
@@ -2682,10 +2646,7 @@ mod tests {
                 "the original Sink slot still owns the rejected input"
             );
             assert!(session.input.lock().unwrap().is_none());
-            assert_eq!(
-                session.held_bytes.load(Ordering::SeqCst),
-                session.authority.required_bytes()
-            );
+            assert!(session.position_held());
             sink.cancel();
             assert!(
                 !session.authority.is_available(),
@@ -2693,10 +2654,7 @@ mod tests {
             );
             assert_eq!(drops.load(Ordering::SeqCst), 1);
             assert_eq!(payload_drops.load(Ordering::SeqCst), 0);
-            assert_eq!(
-                session.held_bytes.load(Ordering::SeqCst),
-                session.authority.required_bytes()
-            );
+            assert!(session.position_held());
             let expected = FailureFact::new(
                 FailureClass::Unexpected,
                 FailureReason::new(domain::EXECUTION, std::num::NonZeroU16::new(587).unwrap()),
@@ -2737,20 +2695,14 @@ mod tests {
                 *port.cleanup.lock().unwrap(),
                 [Some(expected), None, None, None]
             );
-            assert_eq!(
-                session.held_bytes.load(Ordering::SeqCst),
-                session.authority.required_bytes()
-            );
+            assert!(session.position_held());
             drop(sink);
             assert_eq!(
                 payload_drops.load(Ordering::SeqCst),
                 0,
                 "unknown payload is not silently destructed during fixture retirement"
             );
-            assert_eq!(
-                session.held_bytes.load(Ordering::SeqCst),
-                session.authority.required_bytes()
-            );
+            assert!(session.position_held());
         }
     }
 
@@ -2789,14 +2741,11 @@ mod tests {
             "slot removal acknowledges transfer, never physical exit"
         );
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            session.held_bytes.load(Ordering::SeqCst),
-            session.authority.required_bytes()
-        );
+        assert!(session.position_held());
         assert!(port.health.is_healthy());
         session.actual_exit();
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_workspace_exited_before_credit(&session);
+        assert_workspace_exited_before_position(&session);
         assert!(!pending_exit(&mut sink));
         assert!(Arc::ptr_eq(&port.accepted().unwrap(), &accepted));
         assert!(state.error_state().error().unwrap().same_occurrence(&error));

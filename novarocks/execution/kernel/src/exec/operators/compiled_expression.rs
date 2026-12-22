@@ -825,7 +825,6 @@ impl OperatorFactory for ProjectOperatorFactory {
             control: RuntimeKernelControl::new(Arc::clone(&self.error))
                 .at_expression_node(self.layout_node),
             instances: None,
-            root_rows: None,
         }))
     }
 }
@@ -845,7 +844,6 @@ struct ProjectOperator {
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     control: RuntimeKernelControl,
     instances: Option<Vec<CompiledExpressionInstance>>,
-    root_rows: Option<(Chunk, usize)>,
 }
 #[cfg(test)]
 pub(crate) fn project_chunk_with_source_observer(
@@ -869,7 +867,6 @@ pub(crate) fn project_chunk_with_source_observer(
         construction: None,
         control: RuntimeKernelControl::new(factory.error),
         instances: None,
-        root_rows: None,
     };
     let tracker =
         crate::runtime::layout_probe::LayoutProbe::new("slot source fixture construction");
@@ -911,18 +908,18 @@ pub(crate) fn project_chunk_with_source_observer(
 }
 impl OperatorLifecycle for ProjectOperator {
     fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.discard_retained_rows();
+        self.discard_instances();
         Ok(())
     }
     fn close(&mut self) -> ExecutionResult<()> {
-        self.discard_retained_rows();
+        self.discard_instances();
         Ok(())
     }
     fn cancel(&mut self) {
-        self.discard_retained_rows();
+        self.discard_instances();
     }
     fn on_driver_failure(&mut self) {
-        self.discard_retained_rows();
+        self.discard_instances();
     }
     #[cfg(any(test, novarocks_dev_controls))]
     fn prepared_schema_for_test(&self) -> Option<ChunkSchemaRef> {
@@ -980,155 +977,8 @@ impl OperatorLifecycle for ProjectOperator {
     }
 }
 impl ProjectOperator {
-    fn discard_retained_rows(&mut self) {
-        self.root_rows = None;
+    fn discard_instances(&mut self) {
         self.instances = None;
-    }
-
-    fn root_output_prefix(
-        &self,
-        original: &Chunk,
-        start: usize,
-    ) -> ExecutionResult<(Chunk, usize)> {
-        use super::retained_views::contains_retained_bytes;
-        use crate::exec::chunk::{
-            RootArrayStorageError, RootArrayStorageLimits, borrowed_root_chunk_storage,
-        };
-        use novarocks_result_types::RootProfileV1;
-
-        // Use the original Root input geometry at the producer. The sink
-        // subsequently admits the actual publication under its own grant.
-        let limits = RootArrayStorageLimits {
-            bytes: novarocks_execution_types::root_result::ROOT_INPUT_BYTES as usize,
-            nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
-            depth: RootProfileV1::MAX_DEPTH,
-        };
-        if start == 0 {
-            if !original
-                .columns()
-                .iter()
-                .any(|column| contains_retained_bytes(column.data_type()))
-            {
-                return Ok((original.clone(), original.len()));
-            }
-            match borrowed_root_chunk_storage(original, limits) {
-                Ok(_) => return Ok((original.clone(), original.len())),
-                Err(RootArrayStorageError::CapacityExceeded) => {}
-                Err(cause) => return Err(ExecutionFailure::from_domain(cause)),
-            }
-        }
-        let mut length = original.len() - start;
-        loop {
-            self.control.checkpoint_execution()?;
-            if let Some(window) = self
-                .compact_root_window(original, start, length, limits.bytes)
-                .map_err(|cause| self.control.project_required_failure(cause))?
-            {
-                match borrowed_root_chunk_storage(&window, limits) {
-                    Ok(_) => return Ok((window, start + length)),
-                    Err(RootArrayStorageError::CapacityExceeded) => {}
-                    Err(cause) => return Err(ExecutionFailure::from_domain(cause)),
-                }
-            }
-            if length <= 1 {
-                return Err(ExecutionFailure::from_domain(
-                    RootArrayStorageError::CapacityExceeded,
-                ));
-            }
-            length = length.div_ceil(2);
-        }
-    }
-
-    fn compact_root_window(
-        &self,
-        original: &Chunk,
-        start: usize,
-        length: usize,
-        maximum_bytes: usize,
-    ) -> ExecutionResult<Option<Chunk>> {
-        use super::retained_views::{
-            BoundedCompaction, compact_selected_views_bounded, contains_retained_bytes,
-        };
-        use crate::exec::{
-            chunk::selected_window::SelectedWindow, pipeline::operator::ConstructionFailure,
-        };
-        use novarocks_value_arrays::storage::OwnerFacts;
-
-        let schema = original.chunk_schema();
-        let owner = self.control.construction_owner(schema)?;
-        let scratch = self.control.construction_owner(schema)?;
-        let window = if start == 0 && length == original.len() {
-            original.clone()
-        } else {
-            original.slice_typed_observed::<ConstructionFailure, _>(
-                start,
-                length,
-                scratch.storage_lifetime(),
-                |step| scratch.observe(0, &[], step),
-            )?
-        };
-        let mut columns =
-            super::project_processor::project_reserve(schema.slots().len(), owner.as_ref())?;
-        columns.extend(window.columns().iter().cloned());
-        if let BoundedCompaction::TooLarge = compact_selected_views_bounded(
-            &mut columns,
-            maximum_bytes,
-            |_| OwnerFacts::default(),
-            owner.as_ref(),
-            scratch.as_ref(),
-            &self.control,
-        )? {
-            return Ok(None);
-        }
-        for (column, source) in window.columns().iter().enumerate() {
-            if !contains_retained_bytes(source.data_type()) {
-                columns[column] = SelectedWindow {
-                    retained: owner.as_ref(),
-                    scratch: scratch.as_ref(),
-                    control: &self.control,
-                    column,
-                    copy_view_backing: false,
-                }
-                .copy_column(source)?;
-            }
-        }
-        let storage = if window.columns().iter().any(|column| {
-            use arrow::datatypes::DataType;
-            let ty = column.data_type();
-            contains_retained_bytes(ty)
-                && !matches!(ty, DataType::Utf8View | DataType::BinaryView)
-                && !checked_string_dictionary_carrier(ty)
-        }) {
-            window.source_storage_lifetime_observed(owner.storage_lifetime(), |layout| {
-                owner.request(layout)
-            })?
-        } else {
-            owner.storage_lifetime()
-        };
-        Chunk::try_new_typed_with_columns_owned_observed(
-            original.chunk_schema_ref(),
-            columns,
-            length,
-            storage,
-            |step| owner.observe(0, &[], step).map_err(ExecutionFailure::from),
-        )
-        .map(Some)
-    }
-
-    fn publish_root_prefix(
-        &mut self,
-        original: Chunk,
-        start: usize,
-        input_rows: u64,
-    ) -> ExecutionResult<StepResult> {
-        let (prefix, next_row) = self.root_output_prefix(&original, start)?;
-        let next = if next_row == original.len() {
-            NextStep::NeedInput
-        } else {
-            self.root_rows = Some((original, next_row));
-            NextStep::Runnable
-        };
-        Ok(StepResult::new(Some(prefix), next, input_rows))
     }
 }
 impl InputEncodingPolicy for ProjectOperator {
@@ -1150,23 +1000,8 @@ impl TransformKernel for ProjectOperator {
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
     ) -> ExecutionResult<crate::exec::pipeline::shape::TransformInputEnd> {
-        debug_assert!(self.root_rows.is_none());
         self.instances = None;
         Ok(crate::exec::pipeline::shape::TransformInputEnd::Finished)
-    }
-
-    fn drive(
-        &mut self,
-        _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
-    ) -> ExecutionResult<StepResult> {
-        let (original, start) = self.root_rows.take().ok_or_else(|| {
-            novarocks_functions::KernelFailure::Internal(
-                novarocks_functions::KernelDiagnostic::new(
-                    "missing original Root prefix continuation",
-                ),
-            )
-        })?;
-        self.publish_root_prefix(original, start, 0)
     }
 
     fn apply(
@@ -1230,7 +1065,13 @@ impl TransformKernel for ProjectOperator {
                 self.preparation_site,
                 crate::runtime::preparation_metadata::CompiledSchemaSite::FinalResult
             ) {
-                return self.publish_root_prefix(projected, 0, rows);
+                let compacted = super::retained_views::compact_growing_chunk(
+                    projected,
+                    self.construction.as_deref(),
+                    &self.control,
+                )
+                .map_err(|cause| self.control.project_required_failure(cause))?;
+                return Ok(StepResult::new(Some(compacted), NextStep::NeedInput, rows));
             }
             return Ok(StepResult::new(Some(projected), NextStep::NeedInput, rows));
         }

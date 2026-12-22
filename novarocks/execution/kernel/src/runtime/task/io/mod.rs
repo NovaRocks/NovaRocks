@@ -27,6 +27,6 @@ pub use exchange_receiver::{
 pub use result::{
     ResultAbort, ResultWriteAdmission, ResultWriteCredit, RootFailureObservation,
     RootInputAdmission, RootInputAuthority, RootInputPermit, RootInputReadinessNotifier,
-    RootInputReservation, RootInputReservationAdmission, RootProducerState, RootResultInput,
-    RootResultSession, RootResultWriteSpec, RootResultWriter, RootWorkExitProgress,
+    RootProducerState, RootResultInput, RootResultSession, RootResultWriteSpec, RootResultWriter,
+    RootWorkExitProgress,
 };

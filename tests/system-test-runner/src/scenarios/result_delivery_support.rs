@@ -130,7 +130,6 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
             "root_payload_bytes",
             "root_segments",
             "root_deliveries",
-            "root_retained_reservations",
             "root_metadata_holders",
             "node_execution_records",
             "root_channels",

@@ -21,9 +21,7 @@ use super::*;
 use crate::exec::pipeline::driver_step::{DriverTurn, WorkPages};
 use crate::exec::pipeline::input::derived_raw_input;
 use crate::runtime::runtime_state::RuntimeState;
-use crate::runtime::task::io::{
-    ResultWriteCredit, RootInputAdmission, RootInputAuthority, RootResultWriteSpec,
-};
+use crate::runtime::task::io::{RootInputAdmission, RootInputAuthority, RootResultWriteSpec};
 use novarocks_execution_types::{
     AttemptId, QueryExecutionId, QueryId, StageId, TaskId, TaskIdentity,
 };
@@ -87,13 +85,7 @@ pub(super) fn permit() -> RootInputPermit {
         &spec,
         Arc::new(crate::runtime::execution_health::ExecutionHealth::new()),
     );
-    let crate::runtime::task::io::RootInputReservationAdmission::Granted(mut reservation) =
-        authority.try_reserve().unwrap()
-    else {
-        panic!("one original reservation");
-    };
-    let mut credit = Some(ResultWriteCredit::new(reservation.required_bytes(), |_| {}));
-    let RootInputAdmission::Granted(permit) = reservation.try_bind(&mut credit).unwrap() else {
+    let RootInputAdmission::Granted(permit) = authority.try_acquire().unwrap() else {
         panic!("one original grant");
     };
     permit

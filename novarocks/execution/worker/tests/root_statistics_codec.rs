@@ -478,7 +478,6 @@ fn empty_input_empty_output_completion_and_cancel_keep_exact_state() {
             status: StatisticsCodecStatus::InputComplete
         }
     );
-    assert!(StatisticsArtifactEncoder::inline_capacity_bytes() >= 2048 * 8);
 
     let input = one(&[7], "x", Some(b"abc"));
     let weak = Arc::downgrade(input.column(2));

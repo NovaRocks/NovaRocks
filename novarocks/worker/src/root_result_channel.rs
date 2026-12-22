@@ -43,7 +43,6 @@ use novarocks_execution_types::ordered_retained_stream::{
 /// backing independently of transport completion or acknowledgement.
 pub const ROOT_PROCESS_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const ROOT_RETAINED_BYTES: u64 = 256 * 1024 * 1024;
-pub const ROOT_SCRATCH_BYTES: u64 = 2 * 1024 * 1024;
 pub const ROOT_FIXED_BYTES: u64 = 1024 * 1024;
 pub const ROOT_LIVE_SEND_HOLDERS: u64 = 2;
 pub const ROOT_SEGMENT_BACKING_BYTES: u64 =
@@ -77,7 +76,6 @@ pub struct RootOwnershipSnapshot {
     pub payload_bytes: usize,
     pub segments: usize,
     pub deliveries: usize,
-    pub retained_reservations: usize,
     pub metadata_holders: usize,
     pub metadata_bytes: usize,
 }
@@ -136,9 +134,6 @@ impl RootOwnershipSnapshot {
         self.payload_bytes = self.payload_bytes.checked_add(other.payload_bytes)?;
         self.segments = self.segments.checked_add(other.segments)?;
         self.deliveries = self.deliveries.checked_add(other.deliveries)?;
-        self.retained_reservations = self
-            .retained_reservations
-            .checked_add(other.retained_reservations)?;
         self.metadata_holders = self.metadata_holders.checked_add(other.metadata_holders)?;
         self.metadata_bytes = self.metadata_bytes.checked_add(other.metadata_bytes)?;
         Some(())
@@ -576,41 +571,6 @@ impl Drop for RootNotificationRun {
     }
 }
 
-/// The closed bit and the original physical count share one modification
-/// order. Either seal follows the last release and supplies its wake, or that
-/// release observes sealed in its own RMW and supplies the final wake itself.
-struct RootReservationPositions(AtomicUsize);
-impl RootReservationPositions {
-    const CLOSED: usize = 1usize << (usize::BITS - 1);
-
-    fn new() -> Self {
-        Self(AtomicUsize::new(0))
-    }
-    fn try_admit(&self, limit: usize) -> bool {
-        assert!(limit < Self::CLOSED, "root position bound fits its count");
-        self.0
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                if state & Self::CLOSED == 0 && state < limit {
-                    Some(state + 1)
-                } else {
-                    None
-                }
-            })
-            .is_ok()
-    }
-    fn close(&self) {
-        self.0.fetch_or(Self::CLOSED, Ordering::AcqRel);
-    }
-    fn release_is_last_closed(&self) -> bool {
-        let previous = self.0.fetch_sub(1, Ordering::AcqRel);
-        debug_assert!(previous & !Self::CLOSED > 0, "release owns a root position");
-        previous == (Self::CLOSED | 1)
-    }
-    fn count(&self) -> usize {
-        self.0.load(Ordering::Acquire) & !Self::CLOSED
-    }
-}
-
 struct PhysicalOwners {
     task: novarocks_execution_types::TaskIdentity,
     health: Arc<ExecutionHealth>,
@@ -627,7 +587,6 @@ struct PhysicalOwners {
     seal_in_progress: AtomicBool,
     segments: AtomicUsize,
     deliveries: AtomicUsize,
-    retained_reservations: RootReservationPositions,
     fixed_metadata_bytes: AtomicUsize,
     fixed_metadata_holders: AtomicUsize,
     changed: Notify,
@@ -859,58 +818,6 @@ impl PhysicalOwners {
     }
 }
 struct PhysicalSegmentPosition(Arc<PhysicalOwners>);
-struct PhysicalReservationPosition(Arc<PhysicalOwners>, bool);
-impl Drop for PhysicalReservationPosition {
-    fn drop(&mut self) {
-        // A successful borrower publishes its notification owner before its
-        // physical position vanishes. A failed tentative admission remains
-        // quiet while open, avoiding a blocked-credit retry loop.
-        let drive = {
-            let mut slot = self
-                .0
-                .notification
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            let notify = self.1 || self.0.closed.load(Ordering::Acquire);
-            let drive = if notify {
-                self.0.arm_notification_locked(&mut slot)
-            } else {
-                false
-            };
-            let last_closed = self.0.retained_reservations.release_is_last_closed();
-            // If seal raced the tentative exit, its seal work already guards
-            // the zero-owner observation. Keep the final wake at the same
-            // notification gate before that seal can finish.
-            if last_closed && !notify {
-                self.0.arm_notification_locked(&mut slot)
-            } else {
-                drive
-            }
-        };
-        #[cfg(test)]
-        self.0
-            .checkpoint(RootNotificationTestPoint::OwnerExitCommitted);
-        if drive {
-            self.0.drain_notifications();
-        }
-    }
-}
-struct RetainedReservationOwner {
-    credit: Mutex<ResultWriteCredit>,
-    _position: PhysicalReservationPosition,
-}
-impl RetainedReservationOwner {
-    fn release(&self, released: usize) {
-        let mut credit = self.credit.lock().unwrap();
-        let retained = credit
-            .bytes()
-            .checked_sub(released)
-            .expect("root credit releases its own bytes");
-        credit
-            .shrink_to(retained)
-            .expect("root credit only shrinks");
-    }
-}
 impl Drop for PhysicalSegmentPosition {
     fn drop(&mut self) {
         self.0.exit_and_wake(|| {
@@ -1041,7 +948,6 @@ impl RootPhysicalExitObservation {
                 || self.original.producer_exited.load(Ordering::Acquire))
             && self.original.segments.load(Ordering::Acquire) == 0
             && self.original.deliveries.load(Ordering::Acquire) == 0
-            && self.original.retained_reservations.count() == 0
             && self.original.fixed_metadata_holders.load(Ordering::Acquire) == 0
             && !self
                 .original
@@ -1095,22 +1001,12 @@ impl RootResultChannel {
     // readiness lives in the separate RootInputAuthority registry.
     const WRITABLE_CALLBACK_CAPACITY: usize = ROOT_WRITABLE_ENTRIES;
 
-    fn retained_reservation_positions() -> usize {
-        // One original input and one encoder scratch reservation.
-        2
-    }
-
     fn credit_control_backing_bytes(task: novarocks_execution_types::TaskIdentity) -> usize {
-        let positions = Self::retained_reservation_positions();
         let segments = (crate::root_result_channel::ROOT_ACTIVE_SEGMENTS
             + novarocks_result_types::RootProfileV1::DATA_POSITIONS as u64
             + crate::root_result_channel::ROOT_RETIRED_SEGMENTS) as usize;
-        // One budget closure for the fixed root grant, each segment and each
-        // finite reservation. Reservation's second Box captures this exact
-        // owner (the release closure calls its method without field splitting).
-        (1 + segments + positions)
+        (1 + segments)
             * ResultRetainedBudget::stream_credit_control_backing_bytes(ResultBufferKey::Task(task))
-            + positions * std::mem::size_of::<RetainedReservationOwner>()
     }
     fn bytes_owner_metadata_bytes() -> usize {
         let segments = (crate::root_result_channel::ROOT_ACTIVE_SEGMENTS
@@ -1309,7 +1205,6 @@ impl RootResultChannel {
                 seal_in_progress: AtomicBool::new(false),
                 segments: AtomicUsize::new(0),
                 deliveries: AtomicUsize::new(0),
-                retained_reservations: RootReservationPositions::new(),
                 fixed_metadata_bytes: AtomicUsize::new(metadata_bytes),
                 fixed_metadata_holders: AtomicUsize::new(0),
                 changed: Notify::new(),
@@ -1435,59 +1330,6 @@ impl RootResultChannel {
     }
     pub fn writable_observable(&self) -> Arc<Observable> {
         Arc::clone(&self.physical.writable)
-    }
-    /// Both scratch and original-input permits consume retained window
-    /// positions. Existing Chunk storage keeps its allocation owner.
-    pub fn try_reserve(&self, bytes: usize) -> Result<ResultWriteAdmission, RootChannelError> {
-        self.run_owned(|| {
-            self.try_reserve_funding(bytes, || {
-                self.budget
-                    .try_reserve(
-                        ResultBufferKey::Task(self.spec.task),
-                        self.limits.per_root().get(),
-                        bytes,
-                    )
-                    .map_err(RootChannelError::Funding)
-            })
-        })?
-    }
-    fn try_reserve_funding(
-        &self,
-        bytes: usize,
-        fund: impl FnOnce() -> Result<ResultWriteAdmission, RootChannelError>,
-    ) -> Result<ResultWriteAdmission, RootChannelError> {
-        // A borrower owns its physical position before leaving the same fence
-        // that closes admission. Funding and its foreign destructors remain
-        // outside this lock. A seal cannot observe idle between these steps.
-        let mut position = {
-            let state = self.state.lock().unwrap();
-            if !state.lifetime.allows_read() {
-                return Err(RootChannelError::Closed);
-            }
-            // Scratch and input are the only retained reservation authors.
-            // Small reservations cannot grow an unbounded list of credit objects.
-            let positions = Self::retained_reservation_positions();
-            if !self.physical.retained_reservations.try_admit(positions) {
-                return Ok(ResultWriteAdmission::Blocked);
-            }
-            PhysicalReservationPosition(Arc::clone(&self.physical), false)
-        };
-        let granted = fund()?;
-        let ResultWriteAdmission::Granted(credit) = granted else {
-            return Ok(ResultWriteAdmission::Blocked);
-        };
-        if !self.state.lock().unwrap().lifetime.allows_read() {
-            return Err(RootChannelError::Closed);
-        }
-        position.1 = true;
-        let owner = RetainedReservationOwner {
-            credit: Mutex::new(credit),
-            _position: position,
-        };
-        Ok(ResultWriteAdmission::Granted(ResultWriteCredit::new(
-            bytes,
-            move |released| owner.release(released),
-        )))
     }
     /// Called by the creation transaction after the exact context takes this
     /// channel. A provisional preparation channel is never a readable route.
@@ -1787,7 +1629,6 @@ impl RootResultChannel {
             payload_bytes: stream.payload_bytes,
             segments: self.physical.segments.load(Ordering::Acquire),
             deliveries: self.physical.deliveries.load(Ordering::Acquire),
-            retained_reservations: self.physical.retained_reservations.count(),
             metadata_holders: self.physical.fixed_metadata_holders.load(Ordering::Acquire)
                 + usize::from(
                     self.physical
@@ -1825,7 +1666,6 @@ impl RootResultChannel {
                 || self.physical.producer_exited.load(Ordering::Acquire))
             && self.physical.segments.load(Ordering::Acquire) == 0
             && self.physical.deliveries.load(Ordering::Acquire) == 0
-            && self.physical.retained_reservations.count() == 0
             && self.physical.fixed_metadata_holders.load(Ordering::Acquire) == 0
             && !self
                 .physical
@@ -1877,7 +1717,6 @@ impl RootResultChannel {
                 && !self.physical.producer_exited.load(Ordering::Acquire))
             || self.physical.segments.load(Ordering::Acquire) != 0
             || self.physical.deliveries.load(Ordering::Acquire) != 0
-            || self.physical.retained_reservations.count() != 0
             || self.physical.fixed_metadata_holders.load(Ordering::Acquire) != 0
             || notification.running
             || notification.pending
@@ -1908,7 +1747,6 @@ impl RootResultChannel {
                 .seal_in_progress
                 .store(true, Ordering::Release);
             self.physical.closed.store(true, Ordering::Release);
-            self.physical.retained_reservations.close();
             state.stream.seal();
             state.retiring_payloads = Some(std::mem::take(&mut state.payloads));
         }
@@ -2537,62 +2375,6 @@ mod tests {
     }
 
     #[test]
-    fn sealed_channel_notifies_the_last_tentative_funding_exit() {
-        // Blocked, refused, unwound and granted-after-seal calls all retain
-        // the same physical position until their real funding stack exits.
-        for outcome in 0..4 {
-            let (channel, _) = channel(FrozenRootOutput::CountOnly);
-            let (entered, funding_entered) = std::sync::mpsc::sync_channel(0);
-            let (release, funding_release) = std::sync::mpsc::sync_channel(0);
-            let funded_channel = Arc::clone(&channel);
-            let worker = std::thread::spawn(move || {
-                funded_channel.try_reserve_funding(1, || {
-                    assert!(funded_channel.state.try_lock().is_ok());
-                    entered.send(()).unwrap();
-                    funding_release.recv().unwrap();
-                    match outcome {
-                        0 => Ok(ResultWriteAdmission::Blocked),
-                        1 => Err(RootChannelError::Closed),
-                        2 => panic!("original funding call did not return normally"),
-                        3 => {
-                            let on_release = Arc::clone(&funded_channel);
-                            Ok(ResultWriteAdmission::Granted(ResultWriteCredit::new(
-                                1,
-                                move |_| assert!(on_release.state.try_lock().is_ok()),
-                            )))
-                        }
-                        _ => unreachable!(),
-                    }
-                })
-            });
-            funding_entered.recv().unwrap();
-            channel.close(RootRetentionClose::NodeExecutionAborted);
-            assert_eq!(channel.physical.retained_reservations.count(), 1);
-            let (notified, notification) = std::sync::mpsc::sync_channel(1);
-            let subscription = channel.writable_observable().subscribe(Arc::new(move || {
-                // One coalesced notification is enough for the original
-                // custodian to recheck the actual physical owners.
-                let _ = notified.try_send(());
-            }));
-            let observed = channel.writable_observable().generation();
-            assert!(!channel.physical_idle());
-            release.send(()).unwrap();
-            match (outcome, worker.join()) {
-                (0, Ok(Ok(ResultWriteAdmission::Blocked))) | (2, Err(_)) => {}
-                (1 | 3, Ok(Err(RootChannelError::Closed))) => {}
-                _ => panic!("unexpected funding result"),
-            }
-            assert!(channel.physical_idle());
-            assert!(
-                channel.writable_observable().generation() > observed,
-                "the last sealed borrower must wake its registered custodian"
-            );
-            assert!(notification.try_recv().is_ok());
-            drop(subscription);
-        }
-    }
-
-    #[test]
     fn closed_channel_is_a_stop_observation_not_an_originating_task_failure() {
         use novarocks_execution_types::failure::{
             FailureClass, FailureEvidence, FailureProjection,
@@ -2835,24 +2617,22 @@ mod tests {
     }
 
     #[test]
-    fn credit_metadata_counts_the_release_callbacks_and_owned_reservation_records() {
+    fn credit_metadata_counts_the_segment_release_callbacks() {
         let (channel, _) = channel(FrozenRootOutput::CountOnly);
         let notice = channel.notification_exit_notice();
         let _ = notice.version();
         assert!(channel.state.try_lock().is_ok());
         assert!(channel.physical.notification.try_lock().is_ok());
-        let reservations = RootResultChannel::retained_reservation_positions();
         let segments = (crate::root_result_channel::ROOT_ACTIVE_SEGMENTS
             + novarocks_result_types::RootProfileV1::DATA_POSITIONS as u64
             + crate::root_result_channel::ROOT_RETIRED_SEGMENTS) as usize;
-        let funded_controls = (1 + segments + reservations)
+        let funded_controls = (1 + segments)
             * ResultRetainedBudget::stream_credit_control_backing_bytes(ResultBufferKey::Task(
                 channel.spec.task,
             ));
-        let reservation_owners = reservations * std::mem::size_of::<RetainedReservationOwner>();
         assert_eq!(
             RootResultChannel::credit_control_backing_bytes(channel.spec.task),
-            funded_controls + reservation_owners
+            funded_controls
         );
         assert_eq!(
             RootDeliveryOwner::backing_metadata_bytes(),
@@ -3379,36 +3159,6 @@ mod tests {
                 .expect("physical exit returns metadata position"),
         );
     }
-    #[test]
-    fn blocked_raw_admission_does_not_emit_a_false_capacity_transition() {
-        let (channel, _) = channel(facts());
-        let ResultWriteAdmission::Granted(credit) = channel
-            .try_reserve(256 * 1024 * 1024 - 1024 * 1024)
-            .unwrap()
-        else {
-            panic!("complete remaining retained capacity");
-        };
-        let observable = channel.writable_observable();
-        let generation = observable.generation();
-        for _ in 0..128 {
-            assert!(matches!(
-                channel.try_reserve(1).unwrap(),
-                ResultWriteAdmission::Blocked
-            ));
-        }
-        assert_eq!(
-            observable.generation(),
-            generation,
-            "failed tentative positions cannot cause a retry spin"
-        );
-        assert_eq!(channel.physical.retained_reservations.count(), 1);
-        drop(credit);
-        assert_ne!(
-            observable.generation(),
-            generation,
-            "actual capacity return still wakes waiters"
-        );
-    }
     #[tokio::test]
     async fn immutable_replay_atomic_end_and_finish_ignore_consumer_ack() {
         let (channel, budget) = channel(facts());
@@ -3492,10 +3242,7 @@ mod tests {
         publish(&channel, b"a", false);
         drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
         let admitted = channel.begin_read(&read(&channel, Some(2), 1)).unwrap();
-        assert!(matches!(
-            channel.try_reserve(1).unwrap(),
-            ResultWriteAdmission::Blocked
-        ));
+        assert!(channel.try_segment().unwrap().is_none());
         assert_eq!(channel.snapshot().consumed_through, 0);
         assert_eq!(admitted.apply_consumed().unwrap(), 1);
         assert_eq!(
@@ -3563,10 +3310,7 @@ mod tests {
         assert_eq!(admitted.apply_consumed().unwrap(), 1);
         assert_eq!(channel.snapshot().data_positions, 0);
         assert_eq!(budget.retained_bytes_for_test(), retained);
-        assert!(matches!(
-            channel.try_reserve(1).unwrap(),
-            ResultWriteAdmission::Blocked
-        ));
+        assert!(channel.try_segment().unwrap().is_none());
         drop(alias);
         assert_eq!(budget.retained_bytes_for_test(), 1024 * 1024);
         assert_eq!(admitted.accepted_consumed(), 1);
@@ -3817,16 +3561,6 @@ mod tests {
             "segment envelope is part of retained capacity"
         );
         assert_eq!(budget.retained_bytes_for_test(), 1024 * 1024);
-        let ResultWriteAdmission::Granted(credit) = channel.try_reserve(1024 * 1024).unwrap()
-        else {
-            panic!("remaining shared capacity");
-        };
-        assert_eq!(budget.retained_bytes_for_test(), 2 * 1024 * 1024);
-        assert!(matches!(
-            channel.try_reserve(1).unwrap(),
-            ResultWriteAdmission::Blocked
-        ));
-        drop(credit);
         drop(channel);
         assert_eq!(budget.retained_bytes_for_test(), 0);
     }
@@ -3856,25 +3590,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn raw_retained_credit_and_its_control_position_follow_actual_drop() {
-        let (channel, budget) = channel(facts());
-        let ResultWriteAdmission::Granted(mut credit) = channel.try_reserve(4096).unwrap() else {
-            panic!("admitted credit");
-        };
-        channel.close(RootRetentionClose::NodeExecutionReleased);
-        assert!(!channel.physical_idle());
-        assert_eq!(channel.physical.retained_reservations.count(), 1);
-        credit.shrink_to(0).unwrap();
-        assert!(
-            !channel.physical_idle(),
-            "credit control owner is still live even after shrinking its bytes"
-        );
-        drop(credit);
-        assert!(channel.physical_idle());
-        assert_eq!(budget.retained_bytes_for_test(), 1024 * 1024);
-    }
-
     #[tokio::test]
     async fn channel_metadata_and_wallet_follow_last_response_body_alias() {
         let (channel, budget) = channel(facts());
@@ -3899,24 +3614,6 @@ mod tests {
         assert!(weak_budget.upgrade().is_none());
     }
 
-    #[test]
-    fn even_tiny_credits_have_finite_physical_object_positions() {
-        let (channel, _) = channel(facts());
-        let mut credits = Vec::new();
-        for _ in 0..2 {
-            let ResultWriteAdmission::Granted(credit) = channel.try_reserve(1).unwrap() else {
-                panic!("finite credit position");
-            };
-            credits.push(credit);
-        }
-        assert!(matches!(
-            channel.try_reserve(1).unwrap(),
-            ResultWriteAdmission::Blocked
-        ));
-        assert!(!channel.physical_idle());
-        drop(credits);
-        assert!(channel.physical_idle());
-    }
     #[test]
     fn producer_failure_retains_exact_count_cause_across_the_actual_exit() {
         use novarocks_execution_types::failure::{

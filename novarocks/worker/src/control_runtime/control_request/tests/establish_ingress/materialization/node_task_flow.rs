@@ -252,9 +252,9 @@ use crate::root_result_channel::{RootProducerExit, RootResultChannel};
 use novarocks_execution::runtime::{
     observable::Observable,
     task::io::{
-        ResultAbort, ResultWriteAdmission, RootInputAdmission, RootInputAuthority,
-        RootInputReservationAdmission, RootProducerState, RootResultInput, RootResultSession,
-        RootResultWriteSpec, RootWorkExitProgress, TaskIoErrorKind, TaskIoOperation,
+        ResultAbort, RootInputAdmission, RootInputAuthority, RootProducerState, RootResultInput,
+        RootResultSession, RootResultWriteSpec, RootWorkExitProgress, TaskIoErrorKind,
+        TaskIoOperation,
     },
 };
 use std::task::Waker;
@@ -304,27 +304,7 @@ impl RootResultSession for CountSession {
         self.channel.spec()
     }
     fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError> {
-        let RootInputReservationAdmission::Granted(mut reservation) =
-            self.authority.try_reserve()?
-        else {
-            return Ok(RootInputAdmission::Blocked);
-        };
-        let credit = self
-            .channel
-            .try_reserve(reservation.required_bytes())
-            .map_err(root_io)?;
-        let ResultWriteAdmission::Granted(credit) = credit else {
-            let _actual_reservation_exit = reservation.release_unfunded();
-            return Ok(RootInputAdmission::Blocked);
-        };
-        let mut credit = Some(credit);
-        match reservation.try_bind(&mut credit) {
-            Ok(admission) => Ok(admission),
-            Err(error) => {
-                reservation.retire_credit(&mut credit);
-                Err(error)
-            }
-        }
+        self.authority.try_acquire()
     }
     fn writable_observable(&self) -> Arc<Observable> {
         self.authority.observable()
@@ -1206,11 +1186,7 @@ fn start_task_pools(
         .build()
         .unwrap();
     let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone());
-    let result_bytes = usize::try_from(
-        crate::root_result_channel::ROOT_FIXED_BYTES
-            + novarocks_execution_types::root_result::ROOT_INPUT_BYTES,
-    )
-    .unwrap();
+    let result_bytes = usize::try_from(crate::root_result_channel::ROOT_FIXED_BYTES).unwrap();
     let result_limits =
         crate::WorkerResultRetainedLimits::try_new(result_bytes, result_bytes).unwrap();
     let result_budget =

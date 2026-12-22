@@ -1452,7 +1452,6 @@ async fn root_metadata_and_delivery_stay_until_actual_owner_drop() {
 
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     assert_eq!(held.deliveries, 1);
-    assert_eq!(held.retained_reservations, 0);
     assert_eq!(held.metadata_holders, 1);
     assert_eq!(
         held.metadata_bytes,
@@ -1470,7 +1469,7 @@ async fn root_metadata_and_delivery_stay_until_actual_owner_drop() {
 }
 
 #[tokio::test]
-async fn published_data_is_readable_with_a_full_process_or_root_wallet() {
+async fn published_data_is_readable_with_a_full_process_wallet() {
     let fixture = Fixture::new(false);
     fixture.finish();
     let request = fixture.request(Some(1), 0, 1);
@@ -1483,29 +1482,9 @@ async fn published_data_is_readable_with_a_full_process_or_root_wallet() {
         ResultWriteAdmission::Blocked
     ));
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (held.segments, held.retained_reservations, held.deliveries),
-        (1, 0, 1)
-    );
+    assert_eq!((held.segments, held.deliveries), (1, 1));
     drop(reply);
     drop(process);
-
-    let root = granted(fixture.root.try_reserve(ROOT - FIXED - SEGMENT).unwrap());
-    assert!(matches!(
-        fixture.root.try_reserve(1).unwrap(),
-        ResultWriteAdmission::Blocked
-    ));
-    let spare = fixture.fill_process(PROCESS - ROOT);
-    let reply = owned(fixture.reader.read(&request).await);
-    assert!(matches!(reply.reply().outcome, RootReadOutcome::Data(_)));
-    let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (held.segments, held.retained_reservations, held.deliveries),
-        (1, 1, 1)
-    );
-    drop(reply);
-    drop(spare);
-    drop(root);
 }
 
 #[tokio::test]
@@ -1597,14 +1576,7 @@ async fn two_ack_only_sends_share_one_fixed_reservation_each() {
     let first = owned(fixture.reader.read(&request).await);
     let second = owned(fixture.reader.read(&request).await);
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (
-            held.deliveries,
-            held.metadata_holders,
-            held.retained_reservations
-        ),
-        (2, 2, 0)
-    );
+    assert_eq!((held.deliveries, held.metadata_holders), (2, 2));
     assert_eq!(
         held.metadata_bytes,
         baseline + 2 * rpc_root_send_metadata_bytes()
@@ -2226,10 +2198,7 @@ async fn unary_unpolled_body_holds_exact_encoding_buffer_without_copy_credit() {
     let response = root_result_unary(&fixture.reader, request).await;
     capture.stop();
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (held.segments, held.deliveries, held.retained_reservations),
-        (1, 1, 0)
-    );
+    assert_eq!((held.segments, held.deliveries), (1, 1));
     assert_eq!(held.metadata_holders, 1);
     let before = send_snapshot();
     assert!(!before.invalid, "{before:?}");
@@ -2336,10 +2305,7 @@ async fn unary_ack_only_encodes_with_no_extra_root_credit_when_process_data_pool
     );
     let returned_segment = fixture.fill_process(SEGMENT);
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (held.segments, held.retained_reservations, held.deliveries),
-        (0, 0, 1)
-    );
+    assert_eq!((held.segments, held.deliveries), (0, 1));
     assert_eq!(held.metadata_holders, 1);
     drop(body);
     assert!(!fixture.root.physical_idle());
@@ -2436,12 +2402,15 @@ async fn unary_cancellation_of_admitted_long_poll_exits_all_original_grants() {
 async fn unary_closed_route_preserves_actual_ack_without_new_root_holder() {
     let fixture = UnaryFixture::new(false);
     fixture.finish();
-    drop(owned(
-        fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
-    ));
-    // Keep the existing node execution in Releasing rather than its already retired
-    // horizon, where lookup correctly becomes UnknownRoot.
-    let old_credit = granted(fixture.root.try_reserve(1).unwrap());
+    // Keep the original delivery alive after the queue drops its segment.
+    let read = fixture.request(Some(1), 0, 1);
+    let mut original = root_result_unary(&fixture.reader, unary_request(&read))
+        .await
+        .into_body();
+    let data = unary_data(&mut original).await;
+    let last = data.slice(5..6);
+    drop(data);
+    drop(original);
     fixture.seal();
     assert!(
         fixture.root.is_closed(),
@@ -2454,25 +2423,38 @@ async fn unary_closed_route_preserves_actual_ack_without_new_root_holder() {
             .root
             .try_ownership_snapshot()
             .unwrap()
-            .is_some_and(|s| s.segments == 0 && s.deliveries == 0 && s.retained_reservations == 1)
+            .is_some_and(|s| {
+                s.segments == 0
+                    && s.data_positions == 0
+                    && s.payload_bytes == 0
+                    && s.deliveries == 1
+                    && s.producers_exited == 1
+            })
     });
-    let filler = fixture.fill_process(PROCESS - FIXED - 1 - fixture.header_bytes());
-    let mut body = root_result_unary(&fixture.reader, unary_request(&fixture.request(None, 1, 1)))
-        .await
-        .into_body();
-    let message = unary_receipt(unary_message(&unary_data(&mut body).await));
-    assert_eq!(message.accepted_consumed_sequence, 0);
-    assert_eq!(
-        message.outcome,
-        Some(wire::root_read_receipt::Outcome::AwaitTerminalControl(true))
-    );
-    drop(old_credit);
+    for _ in 0..2 {
+        let mut body =
+            root_result_unary(&fixture.reader, unary_request(&fixture.request(None, 1, 1)))
+                .await
+                .into_body();
+        let message = unary_receipt(unary_message(&unary_data(&mut body).await));
+        assert_eq!(message.accepted_consumed_sequence, 0);
+        assert_eq!(
+            message.outcome,
+            Some(wire::root_read_receipt::Outcome::AwaitTerminalControl(true))
+        );
+        drop(body);
+        let sealed = fixture.root.try_ownership_snapshot().unwrap().unwrap();
+        assert_eq!(
+            (sealed.segments, sealed.deliveries, sealed.ends_acknowledged),
+            (0, 1, 0)
+        );
+        assert_eq!(sealed.payload_bytes, 0);
+    }
+    drop(last);
     assert!(
         fixture.root.physical_idle(),
         "closed route never reopens root resources"
     );
-    drop(body);
-    drop(filler);
 }
 
 #[tokio::test]
@@ -2668,7 +2650,6 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     capture.stop();
     let open = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     assert_eq!((open.segments, open.deliveries), (1, 1));
-    assert_eq!(open.retained_reservations, 0);
     assert!(open.metadata_holders > 0 && open.metadata_bytes > 0);
     let before = send_snapshot();
     assert!(!before.invalid, "{before:?}");
@@ -2717,7 +2698,6 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     });
     let sealed = sealed.expect("observed actual retired segment exit");
     assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
-    assert_eq!(sealed.retained_reservations, 0);
     assert!(sealed.metadata_holders > 0 && sealed.metadata_bytes > 0);
     let filler = fixture.fill_process(PROCESS - FIXED - fixture.header_bytes());
     for alias in [clone, short] {
@@ -2728,7 +2708,6 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
         assert!(!fixture.root.physical_idle());
         let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
         assert_eq!((held.segments, held.deliveries), (0, 1));
-        assert_eq!(held.retained_reservations, 0);
         assert!(held.metadata_holders > 0 && held.metadata_bytes > 0);
         assert!(matches!(
             fixture.budget.try_reserve_process(1).unwrap(),
@@ -2744,13 +2723,8 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     assert!(fixture.root.physical_idle());
     let exited = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     assert_eq!(
-        (
-            exited.segments,
-            exited.deliveries,
-            exited.retained_reservations,
-            exited.metadata_holders
-        ),
-        (0, 0, 0, 0)
+        (exited.segments, exited.deliveries, exited.metadata_holders),
+        (0, 0, 0)
     );
     drop(filler);
 }
@@ -2793,14 +2767,7 @@ async fn unary_ack_exact_frame_backing_follows_last_data_alias() {
     assert!(!middle.records[send_id].dealloc_returned);
     assert!(!fixture.root.physical_idle());
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (
-            held.deliveries,
-            held.metadata_holders,
-            held.retained_reservations
-        ),
-        (1, 1, 0)
-    );
+    assert_eq!((held.deliveries, held.metadata_holders), (1, 1));
     let returned_segment = fixture.fill_process(SEGMENT);
     drop(last);
     let after = send_snapshot();

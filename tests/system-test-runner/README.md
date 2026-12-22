@@ -178,7 +178,7 @@ producer guard 已退出且 task 已为退休记录、最终 End 尚未 ACK。�
 不可用并省略 ownership family。它不包含移出 context 的固定 backing 或其它
 Arc 尾部，归零不证明 allocator dealloc。显式 `result-delivery/held-response-late-ack`
 单独保护原 tonic 编码响应。seal 后原 Worker segment 归零，受原 H2 actor 流控的响应
-继续持有交付与动态元数据。生产者退出后的 `retained_reservations` 始终为零。场景分别
+仍持有交付。场景核对生产者已退出、原段和排队字节归零，并分别
 核对原响应、FE proxy 副本与实际 Join 后的资源收束。
 
 `tools/ci/local-full-ci.sh` runs this registry as its own stable stage,

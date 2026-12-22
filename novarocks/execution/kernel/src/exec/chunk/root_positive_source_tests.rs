@@ -19,17 +19,9 @@ use super::*;
 use arrow::array::new_empty_array;
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_scalar_types::owned_resources::metadata_materialization::{
-    MaterializedMetadataMap, MetadataMaterializationError, SchemaMetadataMaterializations,
+    MaterializedMetadataMap, SchemaMetadataMaterializations,
 };
 use std::sync::Arc;
-
-fn limits() -> RootArrayStorageLimits {
-    RootArrayStorageLimits {
-        bytes: 96 << 20,
-        nodes: 8192,
-        depth: 64,
-    }
-}
 
 struct MaterializedLayoutControl;
 impl novarocks_scalar_types::PureCompileControl for MaterializedLayoutControl {
@@ -59,7 +51,7 @@ fn root_positive_source_structural_local_compiler_unknown_owner_and_materialized
     // The immutable typed author has no retained annotation table. Its actual
     // zero-capacity representation is a distinct bounded source; it claims no
     // connector/M07 construction receipt or capacity grant.
-    assert!(borrowed_root_chunk_schema_storage(&canonical, limits()).is_ok());
+    assert!(sources(&canonical).is_ok());
     // An explicitly legacy field import does not elect that typed source just
     // because its visible Arrow representation is equal and empty.
     let legacy_slots = structural
@@ -79,7 +71,7 @@ fn root_positive_source_structural_local_compiler_unknown_owner_and_materialized
     let unknown = ChunkSchema::try_new(legacy_slots).unwrap();
     assert!(!unknown.is_typed());
     assert_eq!(
-        borrowed_root_chunk_schema_storage(&unknown, limits()),
+        sources(&unknown).map(|_| ()),
         Err(RootArrayStorageError::UnknownMetadataOwner)
     );
 
@@ -122,8 +114,8 @@ fn root_positive_source_structural_local_compiler_unknown_owner_and_materialized
         .map(|field| new_empty_array(field.data_type()))
         .collect();
     let chunk = Chunk::try_new_with_columns(schema, columns).unwrap();
-    assert!(borrowed_root_chunk_storage(&chunk, limits()).is_ok());
-    assert!(borrowed_root_chunk_schema_storage(chunk.chunk_schema(), limits()).is_ok());
+    assert!(validate_root_chunk(&chunk).is_ok());
+
     // Structural equality never substitutes for the actual published SchemaArc.
     let foreign = Arc::new(chunk.record_batch().schema().as_ref().clone());
     let batch =
@@ -131,13 +123,13 @@ fn root_positive_source_structural_local_compiler_unknown_owner_and_materialized
             .unwrap();
     let foreign = Chunk::try_new_with_chunk_schema(batch, chunk.chunk_schema_ref()).unwrap();
     assert_eq!(
-        borrowed_root_chunk_storage(&foreign, limits()),
+        validate_root_chunk(&foreign),
         Err(RootArrayStorageError::UnknownMetadataOwner)
     );
 }
 
 #[test]
-fn root_positive_source_live_capacity_expired_weak_and_foreign_field() {
+fn root_positive_source_live_and_expired_weak_and_foreign_field() {
     use super::super::root_schema_backing::{RootFieldSource, RootSchemaSource};
     let mut name = String::with_capacity(8192);
     name.push('x');
@@ -151,28 +143,19 @@ fn root_positive_source_live_capacity_expired_weak_and_foreign_field() {
         .into_field(Field::new(name, DataType::Utf8, true))
         .into_shared();
     let loan = live.loan();
-    let mut work = || Ok::<(), MetadataMaterializationError>(());
-    let backing = loan
-        .original_backing_observed(live.field(), &mut work)
-        .unwrap()
-        .unwrap();
-    assert!(backing >= 4096 + 2048);
+    assert!(loan.lends(live.field()));
     let foreign = Arc::new(live.field().as_ref().clone());
-    assert!(
-        loan.original_backing_observed(&foreign, &mut work)
-            .is_none()
-    );
+    assert!(!loan.lends(&foreign));
     let root = MaterializedMetadataMap::new_for_original_reserve()
         .into_schema(Vec::<Arc<Field>>::new())
         .into_shared();
     let source = SchemaMetadataMaterializations::from_materialized_owners(root, Arc::from([loan]));
     let index = source.checked_field_index().unwrap();
-    let mut before = RootSchemaInspection::new(96 << 20, 8192, 64);
+    let mut before = RootSchemaInspection::new(8192, 64);
     before.inspect_original_index(index, None).unwrap();
-    let before = before.bytes();
     drop(live);
     assert!(index[0].borrow_original_field().is_none());
-    let mut after = RootSchemaInspection::new(96 << 20, 8192, 64);
+    let mut after = RootSchemaInspection::new(8192, 64);
     after.inspect_original_index(index, None).unwrap();
     after
         .inspect_schema_source(
@@ -184,8 +167,6 @@ fn root_positive_source_live_capacity_expired_weak_and_foreign_field() {
             },
         )
         .unwrap();
-    assert!(before > after.bytes() + 8192);
-    assert!(after.bytes() > 0); // The weak Arc block is still retained.
 }
 
 #[test]
@@ -236,7 +217,7 @@ fn root_positive_source_statistics_nested_types_keep_actual_field_loans() {
         .into_shared();
     let source = SchemaMetadataMaterializations::from_materialized_owners(root, loans.into());
     let index = source.checked_field_index().unwrap();
-    let mut inspection = RootSchemaInspection::new(96 << 20, 8192, 64);
+    let mut inspection = RootSchemaInspection::new(8192, 64);
     inspection.inspect_original_index(index, None).unwrap();
     inspection
         .inspect_schema_source(
@@ -248,7 +229,6 @@ fn root_positive_source_statistics_nested_types_keep_actual_field_loans() {
             },
         )
         .unwrap();
-    assert!(inspection.bytes() > 0);
     let foreign = Arc::new(Schema::new(source.schema_owner().schema().fields().clone()));
     assert!(
         inspection

@@ -472,7 +472,6 @@ struct Fixture {
     pool: Arc<RootProducerPool>,
     blocker: Option<(Arc<GatedTurn>, RootProducerRegistration)>,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
-    budget: Arc<ResultRetainedBudget>,
     original_nodes: Mutex<Vec<Arc<OriginalRootNode>>>,
 }
 impl Fixture {
@@ -533,7 +532,6 @@ impl Fixture {
             pool,
             blocker,
             health,
-            budget,
             original_nodes: Mutex::new(Vec::new()),
         }
     }
@@ -1670,7 +1668,6 @@ fn input_resource_fixture(
             pool,
             blocker: Some((blocker, registration)),
             health,
-            budget: budget.clone(),
             original_nodes: Mutex::new(vec![node]),
         },
         budget,
@@ -1710,34 +1707,6 @@ fn accepted_safe_sibling(
     node.retain_root_for_teardown(session.channel().clone());
     fixture.original_nodes.lock().unwrap().push(node);
     session
-}
-// Every observation below is an actual funded grant and real release against
-// the original ResultRetainedBudget, not a private counter or new ledger. The
-// worker is gated before the baseline and actually joined before the after
-// sample, so the only intervening retained credit is the bad input's protection.
-fn reserve_all_actual_spare(budget: &Arc<ResultRetainedBudget>, cap: usize) -> ResultWriteCredit {
-    let (mut lower, mut upper) = (0, cap);
-    while lower < upper {
-        let requested = lower + (upper - lower).div_ceil(2);
-        match budget.try_reserve_process(requested).unwrap() {
-            ResultWriteAdmission::Granted(credit) => {
-                drop(credit);
-                lower = requested;
-            }
-            ResultWriteAdmission::Blocked => upper = requested - 1,
-        }
-    }
-    let ResultWriteAdmission::Granted(credit) = budget.try_reserve_process(lower).unwrap() else {
-        panic!("exact observed spare must still fund");
-    };
-    assert!(
-        matches!(
-            budget.try_reserve_process(1).unwrap(),
-            ResultWriteAdmission::Blocked
-        ),
-        "the original budget is actually full while this grant lives"
-    );
-    credit
 }
 fn wait_input_resource_fact(mut observed: impl FnMut() -> bool) {
     let deadline = Instant::now() + WAIT;
@@ -1821,7 +1790,7 @@ async fn rpc_client_root_preserves_the_explicit_frozen_trino_presentation() {
 }
 
 #[test]
-fn rpc_chunk_unknown_exit_keeps_funding_and_allows_accepted_sibling_exit() {
+fn rpc_chunk_unknown_exit_keeps_the_position_and_allows_accepted_sibling_exit() {
     if !crate::root_unknown_test::enter() {
         return;
     }
@@ -1864,16 +1833,11 @@ fn rpc_chunk_unknown_exit_keeps_funding_and_allows_accepted_sibling_exit() {
         // Strong sibling work is committed before the failure and receives its
         // normal finish request while the one real CPU worker is still gated.
         let safe = accepted_safe_sibling(&fixture, &budget, limits);
-        let baseline = reserve_all_actual_spare(&budget, limits.per_process().get());
-        let available_before = baseline.bytes();
-        drop(baseline);
         let (chunk, allocation) = actual_foreign_input();
         let RootInputAdmission::Granted(permit) = fixture.session.try_acquire_input().unwrap()
         else {
-            panic!("actual original input must fund before arming foreign Drop");
+            panic!("actual original input must be admitted before arming foreign Drop");
         };
-        let input_bytes = permit.retained_bytes();
-        assert_eq!(input_bytes, if client { 192 << 20 } else { 96 << 20 });
         let mut submitted =
             Some(novarocks_execution::runtime::task::io::RootResultInput::new(chunk, permit));
         fixture.session.submit_input(&mut submitted).unwrap();
@@ -1939,25 +1903,17 @@ fn rpc_chunk_unknown_exit_keeps_funding_and_allows_accepted_sibling_exit() {
             .expect("the original physical input allocation remains held by the unknown payload");
         assert_eq!(data.values.as_ref(), &[42]);
         drop(data);
-        let after = reserve_all_actual_spare(&budget, limits.per_process().get());
-        let actual_protection = available_before.checked_sub(after.bytes()).unwrap();
+        assert!(!fixture.session.shared.authority.is_available());
         assert_eq!(
-            actual_protection,
-            input_bytes + if client { 2 << 20 } else { 0 },
-            "real input and scratch grants cannot refund ahead of unknown Chunk data"
+            fixture.session.shared.authority.input_exit_progress(),
+            RootWorkExitProgress::Pending
         );
-        // With all other funded spare held, neither one byte nor the original
-        // actual permit extent can be re-reserved from that same process.
-        assert!(matches!(
-            budget.try_reserve_process(input_bytes).unwrap(),
-            ResultWriteAdmission::Blocked
-        ));
+        assert!(fixture.session.state().input.is_some());
         assert_eq!(
             fixture.session.producer_exit_progress(),
             RootWorkExitProgress::Unresolved
         );
         assert_eq!(allocation.data.upgrade().unwrap().values.as_ref(), &[42]);
-        drop(after);
         unknown_owners.push((fixture, safe));
     }
     crate::root_unknown_test::complete_and_abort();
@@ -2043,7 +1999,7 @@ fn rpc_retiring_input_reentry_blocks_until_slot_reopens_and_second_wake_grants()
         match observation {
             Reentry::Blocked(true) => {}
             Reentry::Blocked(false) => {
-                panic!("credit notification preceded actual original data exit")
+                panic!("position notification preceded actual original data exit")
             }
             Reentry::Granted(_) => panic!("the first input was granted more than once"),
             Reentry::Refused(fact) => {
@@ -2065,70 +2021,6 @@ fn rpc_retiring_input_reentry_blocks_until_slot_reopens_and_second_wake_grants()
     fixture.session.finish_input().unwrap();
     fixture.wait_terminal("finished");
     fixture.pool.shutdown().unwrap();
-    assert_eq!(
-        fixture.session.producer_exit_progress(),
-        RootWorkExitProgress::Exited
-    );
-    assert!(fixture.health.is_healthy());
-}
-
-#[test]
-fn actual_root_budget_blocked_refund_waits_for_real_funding_wake_without_self_excitation() {
-    let (fixture, _budget, _limits) = input_resource_fixture(FrozenRootOutput::CountOnly);
-    let channel = fixture.session.channel();
-    let bytes = fixture.session.shared.authority.required_bytes();
-    // A single credit fills enough of the byte wallet to refuse one more
-    // input. Its sibling reservation position is still available.
-    let ResultWriteAdmission::Granted(credit) = channel.try_reserve(2 * bytes).unwrap() else {
-        panic!("real retained byte pressure using one position")
-    };
-    assert!(
-        matches!(
-            channel.try_reserve(bytes).unwrap(),
-            ResultWriteAdmission::Blocked
-        ),
-        "the original per-root budget actually refuses another complete input"
-    );
-    let observable = fixture.session.writable_observable();
-    let notifications = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::clone(&notifications);
-    let subscription = observable
-        .try_subscribe(Arc::new(move || {
-            observed.fetch_add(1, Ordering::SeqCst);
-        }))
-        .unwrap();
-    let before = observable.generation();
-    let blocked = (0..3)
-        .map(|_| fixture.session.try_acquire_input())
-        .collect::<Vec<_>>();
-    let after_blocked = observable.generation();
-    let self_notifications = notifications.load(Ordering::SeqCst);
-    // This is the real channel credit's budget release and original
-    // budget->channel->WakeBridge path, not a fabricated notification.
-    drop(credit);
-    let after_funding = observable.generation();
-    let funding_notifications = notifications.load(Ordering::SeqCst);
-    let admitted = fixture.session.try_acquire_input();
-    let RootInputAdmission::Granted(mut permit) = admitted.unwrap() else {
-        panic!("released original funding must admit the exact input")
-    };
-    let grant_exit = permit.retire();
-    drop(permit);
-    drop(subscription);
-    fixture.session.finish_input().unwrap();
-    fixture.release();
-    let joined = fixture.pool.shutdown();
-    assert!(joined.is_ok(), "actual finite worker cleanup and join");
-    assert!(
-        blocked
-            .into_iter()
-            .all(|result| matches!(result.unwrap(), RootInputAdmission::Blocked))
-    );
-    assert_eq!(before, after_blocked);
-    assert_eq!(self_notifications, 0);
-    assert!(after_funding > after_blocked);
-    assert!(funding_notifications > 0);
-    assert_eq!(grant_exit, RootWorkExitProgress::Exited);
     assert_eq!(
         fixture.session.producer_exit_progress(),
         RootWorkExitProgress::Exited
@@ -2180,7 +2072,7 @@ fn issuer_notification_after_actual_pool_exit_wakes_original_runtime_observer_ag
             }
         }))
         .unwrap();
-    let credit_exit = std::thread::spawn(move || permit.retire());
+    let position_exit = std::thread::spawn(move || permit.retire());
     entered.recv().unwrap();
     let wake = Arc::new(IssuerExitWake(AtomicUsize::new(0)));
     let waker = std::task::Waker::from(Arc::clone(&wake));
@@ -2196,7 +2088,7 @@ fn issuer_notification_after_actual_pool_exit_wakes_original_runtime_observer_ag
         let _ = send.send(());
     }
     drop(gate);
-    let original_grant_exit = credit_exit.join();
+    let original_grant_exit = position_exit.join();
     let wakes_after_notification_exit = wake.0.load(Ordering::SeqCst);
     let whole_exit = fixture.session.poll_producer_exit(&waker);
     drop(subscription);
@@ -2221,24 +2113,24 @@ fn issuer_notification_after_actual_pool_exit_wakes_original_runtime_observer_ag
     assert!(fixture.health.is_healthy());
 }
 
-struct CreditOpaqueSecondary {
+struct ChannelOpaqueSecondary {
     _original: std::mem::ManuallyDrop<Arc<Vec<u8>>>,
 }
-struct CreditOpaquePrimary {
+struct ChannelOpaquePrimary {
     original: std::mem::ManuallyDrop<Arc<Vec<u8>>>,
     drops: Arc<AtomicUsize>,
 }
-impl Drop for CreditOpaquePrimary {
+impl Drop for ChannelOpaquePrimary {
     fn drop(&mut self) {
         self.drops.fetch_add(1, Ordering::SeqCst);
         let original = unsafe { std::mem::ManuallyDrop::take(&mut self.original) };
-        std::panic::panic_any(CreditOpaqueSecondary {
+        std::panic::panic_any(ChannelOpaqueSecondary {
             _original: std::mem::ManuallyDrop::new(original),
         });
     }
 }
 #[test]
-fn channel_credit_notification_unknown_keeps_opaque_custody_after_input_exit_and_preserves_peer() {
+fn channel_notification_unknown_keeps_opaque_custody_after_input_exit_and_preserves_peer() {
     if !crate::root_unknown_test::enter() {
         return;
     }
@@ -2246,9 +2138,6 @@ fn channel_credit_notification_unknown_keeps_opaque_custody_after_input_exit_and
     use novarocks_execution_types::AbortCause;
     let (fixture, task, _) = actual_task_fixture_with_gate(true);
     let health = fixture.health.clone();
-    let baseline = reserve_all_actual_spare(&fixture.budget, 1024 << 20);
-    let available_before_input = baseline.bytes();
-    drop(baseline);
     let metadata_before_fault = fixture
         .session
         .channel()
@@ -2262,16 +2151,14 @@ fn channel_credit_notification_unknown_keeps_opaque_custody_after_input_exit_and
     let should_panic = Arc::clone(&armed);
     let payload_drops = Arc::new(AtomicUsize::new(0));
     let dropped = Arc::clone(&payload_drops);
-    // RPC already owns the other bounded channel callback. This one
-    // faults the channel notification nested in real credit retirement.
-    // Its opaque custody is independent of the original input grant.
+    // The channel notification failure is independent of the original input exit.
     let subscription = fixture
         .session
         .channel()
         .writable_observable()
         .try_subscribe(Arc::new(move || {
             if should_panic.swap(false, Ordering::SeqCst) {
-                std::panic::panic_any(CreditOpaquePrimary {
+                std::panic::panic_any(ChannelOpaquePrimary {
                     original: std::mem::ManuallyDrop::new(Arc::clone(&original)),
                     drops: Arc::clone(&dropped),
                 });
@@ -2282,7 +2169,6 @@ fn channel_credit_notification_unknown_keeps_opaque_custody_after_input_exit_and
     let RootInputAdmission::Granted(permit) = fixture.session.try_acquire_input().unwrap() else {
         panic!("funded actual original")
     };
-    assert_eq!(permit.retained_bytes(), 96 << 20);
     let mut offered =
         Some(novarocks_execution::runtime::task::io::RootResultInput::new(chunk, permit));
     fixture.session.submit_input(&mut offered).unwrap();
@@ -2290,6 +2176,10 @@ fn channel_credit_notification_unknown_keeps_opaque_custody_after_input_exit_and
     task.abort(AbortCause::PeerTaskFailed);
     let peer = task.status().accepted().unwrap();
     armed.store(true, Ordering::SeqCst);
+    fixture
+        .session
+        .channel()
+        .close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
     fixture.release();
     wait_input_resource_fact(|| {
         actual_data.data_dropped.load(Ordering::SeqCst) == 1
@@ -2324,14 +2214,6 @@ fn channel_credit_notification_unknown_keeps_opaque_custody_after_input_exit_and
     drop(state);
     assert!(actual_data.data.upgrade().is_none());
     assert_eq!(actual_data.data_dropped.load(Ordering::SeqCst), 1);
-    let ResultWriteAdmission::Granted(returned) = fixture
-        .budget
-        .try_reserve_process(available_before_input)
-        .unwrap()
-    else {
-        panic!("the real 96 MiB input grant was not returned to its original budget");
-    };
-    drop(returned);
     let snapshot = fixture
         .session
         .channel()

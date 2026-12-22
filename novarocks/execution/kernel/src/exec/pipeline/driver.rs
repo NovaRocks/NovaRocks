@@ -5212,8 +5212,7 @@ mod root_quantum_retirement_tests {
     use crate::runtime::exchange::{ExchangeHandoffObligation, ExchangeReceiverPin};
     use crate::runtime::execution_health::ExecutionHealth;
     use crate::runtime::task::io::{
-        ResultWriteCredit, RootInputAdmission, RootInputAuthority, RootInputReservationAdmission,
-        RootResultWriteSpec, RootWorkExitProgress,
+        RootInputAdmission, RootInputAuthority, RootResultWriteSpec, RootWorkExitProgress,
     };
     use std::mem::ManuallyDrop;
     use std::sync::atomic::AtomicUsize;
@@ -5272,15 +5271,14 @@ mod root_quantum_retirement_tests {
     struct Counters {
         pulls: AtomicUsize,
         workspace: AtomicUsize,
-        credits: AtomicUsize,
         accepted: AtomicUsize,
-        held: AtomicUsize,
         source_drop: AtomicUsize,
         sink_drop: AtomicUsize,
         begins: AtomicUsize,
         closes: AtomicUsize,
     }
     struct RootSource {
+        authority: RootInputAuthority,
         counts: Arc<Counters>,
         storage_drops: Arc<AtomicUsize>,
         storage: Arc<Mutex<Vec<Weak<Storage>>>>,
@@ -5344,10 +5342,7 @@ mod root_quantum_retirement_tests {
                 quantum < 2,
                 "unknown quantum must not resume normal production"
             );
-            assert_eq!(
-                self.counts.held.load(Ordering::SeqCst),
-                permit.retained_bytes()
-            );
+            assert!(self.authority.owns_original(permit));
             let storage = Arc::new(Storage {
                 bytes: vec![157; 64 * 1024],
                 drops: self.storage_drops.clone(),
@@ -5403,11 +5398,7 @@ mod root_quantum_retirement_tests {
         counts: Arc<Counters>,
         finishing: bool,
         generations: Arc<Mutex<Vec<u64>>>,
-        credit_fault: bool,
         direct_root: bool,
-        credit_data: Arc<Mutex<Vec<Weak<Storage>>>>,
-        credit_opaque: Arc<[AtomicUsize; 2]>,
-        storage_drops: Arc<AtomicUsize>,
     }
     impl Drop for RootReceiver {
         fn drop(&mut self) {
@@ -5427,38 +5418,8 @@ mod root_quantum_retirement_tests {
             if !self.direct_root {
                 return Ok(UpstreamPull::Uncovered);
             }
-            let RootInputReservationAdmission::Granted(mut reservation) =
-                self.authority.try_reserve().unwrap()
-            else {
+            let RootInputAdmission::Granted(permit) = self.authority.try_acquire().unwrap() else {
                 return Ok(UpstreamPull::Busy);
-            };
-            let bytes = self.authority.required_bytes();
-            self.counts.held.fetch_add(bytes, Ordering::SeqCst);
-            let counts = self.counts.clone();
-            let fault = self.credit_fault;
-            let data = fault.then(|| {
-                let data = Arc::new(Storage {
-                    bytes: vec![157; 64 * 1024],
-                    drops: self.storage_drops.clone(),
-                });
-                self.credit_data.lock().unwrap().push(Arc::downgrade(&data));
-                data
-            });
-            let data = Mutex::new(data);
-            let opaque = self.credit_opaque.clone();
-            let mut credit = Some(ResultWriteCredit::new(bytes, move |bytes| {
-                counts.credits.fetch_add(1, Ordering::SeqCst);
-                if fault {
-                    std::panic::panic_any(Primary {
-                        data: ManuallyDrop::new(data.lock().unwrap().take().unwrap()),
-                        drops: opaque.clone(),
-                    });
-                }
-                counts.held.fetch_sub(bytes, Ordering::SeqCst);
-            }));
-            let RootInputAdmission::Granted(permit) = reservation.try_bind(&mut credit).unwrap()
-            else {
-                panic!("reserved exact Root position must bind");
             };
             self.generations.lock().unwrap().push(permit.generation());
             Ok(UpstreamPull::Root(permit))
@@ -5467,10 +5428,6 @@ mod root_quantum_retirement_tests {
             assert!(
                 self.authority.owns_original(input.permit().unwrap()),
                 "output must retain its original unretired grant"
-            );
-            assert_eq!(
-                self.counts.held.load(Ordering::SeqCst),
-                self.authority.required_bytes()
             );
             let (chunk, mut permit) = input.into_edge_parts();
             drop(chunk);
@@ -5511,18 +5468,15 @@ mod root_quantum_retirement_tests {
         storage_drops: Arc<AtomicUsize>,
         storage: Arc<Mutex<Vec<Weak<Storage>>>>,
         arrays: Arc<Mutex<Vec<Weak<arrow::array::Int32Array>>>>,
-        credit_data: Arc<Mutex<Vec<Weak<Storage>>>>,
         health: Arc<ExecutionHealth>,
         generations: Arc<Mutex<Vec<u64>>>,
         workspace_opaque: Arc<[AtomicUsize; 2]>,
-        credit_opaque: Arc<[AtomicUsize; 2]>,
         authority: RootInputAuthority,
     }
-    fn fixture(output: bool, workspace_fault: bool, credit_fault: bool) -> Fixture {
+    fn fixture(output: bool, workspace_fault: bool) -> Fixture {
         fixture_with_handoff(
             output,
             workspace_fault,
-            credit_fault,
             None,
             true,
             Arc::new(RuntimeState::default()),
@@ -5532,7 +5486,6 @@ mod root_quantum_retirement_tests {
     fn fixture_with_handoff(
         output: bool,
         workspace_fault: bool,
-        credit_fault: bool,
         exchange_handoff: Option<ExchangeHandoffObligation>,
         direct_root: bool,
         state: Arc<RuntimeState>,
@@ -5559,14 +5512,13 @@ mod root_quantum_retirement_tests {
         let storage_drops = Arc::new(AtomicUsize::new(0));
         let storage = Arc::new(Mutex::new(Vec::new()));
         let arrays = Arc::new(Mutex::new(Vec::new()));
-        let credit_data = Arc::new(Mutex::new(Vec::new()));
         let generations = Arc::new(Mutex::new(Vec::new()));
         let workspace_opaque = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
-        let credit_opaque = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
         let driver = Driver::new(
             101,
             vec![
                 Box::new(RootSource {
+                    authority: authority.clone(),
                     counts: counts.clone(),
                     storage_drops: storage_drops.clone(),
                     storage: storage.clone(),
@@ -5582,11 +5534,7 @@ mod root_quantum_retirement_tests {
                     counts: counts.clone(),
                     finishing: false,
                     generations: generations.clone(),
-                    credit_fault,
                     direct_root,
-                    credit_data: credit_data.clone(),
-                    credit_opaque: credit_opaque.clone(),
-                    storage_drops: storage_drops.clone(),
                 }),
             ],
             None,
@@ -5600,11 +5548,9 @@ mod root_quantum_retirement_tests {
             storage_drops,
             storage,
             arrays,
-            credit_data,
             health,
             generations,
             workspace_opaque,
-            credit_opaque,
             authority,
         }
     }
@@ -5759,7 +5705,6 @@ mod root_quantum_retirement_tests {
                 let mut f = fixture_with_handoff(
                     output,
                     workspace_fault,
-                    false,
                     Some(handoff),
                     true,
                     state.clone(),
@@ -5798,14 +5743,8 @@ mod root_quantum_retirement_tests {
         const LIMIT: u64 = 16 * 1024 * 1024;
         for direct_root in [false, true] {
             let (pin, handoff, state, _pump) = claimed_exchange_unit(3, NonZeroU64::new(LIMIT));
-            let mut f = fixture_with_handoff(
-                true,
-                false,
-                false,
-                Some(handoff),
-                direct_root,
-                state.clone(),
-            );
+            let mut f =
+                fixture_with_handoff(true, false, Some(handoff), direct_root, state.clone());
             let scope = state.query_memory().unwrap().memory_context();
             let sibling = scope
                 .open_peer(novarocks_memory::MemoryConsumer::Stage(1))
@@ -5842,7 +5781,7 @@ mod root_quantum_retirement_tests {
     #[test]
     fn two_healthy_root_quanta_release_each_workspace_and_only_retire_unused_or_delivered_grants() {
         for output in [false, true] {
-            let mut f = fixture(output, false, false);
+            let mut f = fixture(output, false);
             let mut state = DriverState::Ready;
             for _ in 0..8 {
                 state = f.driver.process(Duration::from_secs(1));
@@ -5853,7 +5792,6 @@ mod root_quantum_retirement_tests {
             assert_eq!(state, DriverState::Finished);
             assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 2);
             assert_eq!(f.counts.workspace.load(Ordering::SeqCst), 2);
-            assert_eq!(f.counts.credits.load(Ordering::SeqCst), 2);
             assert_eq!(
                 f.counts.accepted.load(Ordering::SeqCst),
                 if output { 2 } else { 0 }
@@ -5874,7 +5812,7 @@ mod root_quantum_retirement_tests {
                     .iter()
                     .all(|data| data.upgrade().is_none())
             );
-            assert_eq!(f.counts.held.load(Ordering::SeqCst), 0);
+            assert!(f.authority.is_available());
             assert!(f.driver.runtime_state.error().is_none());
             assert!(
                 f.driver
@@ -5892,7 +5830,7 @@ mod root_quantum_retirement_tests {
     #[test]
     fn unknown_root_workspace_keeps_unsubmitted_chunk_grant_box_and_bounded_opaque_while_sibling_exits()
      {
-        let mut f = fixture(true, true, false);
+        let mut f = fixture(true, true);
         let control = f.driver.runtime_state.error_state();
         assert_eq!(
             f.driver.process(Duration::from_secs(1)),
@@ -5903,11 +5841,7 @@ mod root_quantum_retirement_tests {
         assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
         assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
         assert_eq!(f.counts.workspace.load(Ordering::SeqCst), 1);
-        assert_eq!(f.counts.credits.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            f.counts.held.load(Ordering::SeqCst),
-            f.authority.required_bytes()
-        );
+        assert!(!f.authority.is_available());
         assert_eq!(f.counts.source_drop.load(Ordering::SeqCst), 0);
         assert_eq!(f.counts.sink_drop.load(Ordering::SeqCst), 1);
         assert_eq!(f.counts.begins.load(Ordering::SeqCst), 1);
@@ -5925,43 +5859,6 @@ mod root_quantum_retirement_tests {
         );
         assert!(f.storage.lock().unwrap()[0].upgrade().is_some());
         assert_eq!(f.storage_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            f.counts.held.load(Ordering::SeqCst),
-            f.authority.required_bytes()
-        );
-        assert!(control.error().is_none());
-    }
-    #[test]
-    fn unknown_unused_root_permit_stops_data_without_task_failure_or_releasing_original_credit() {
-        let mut f = fixture(false, false, true);
-        let control = f.driver.runtime_state.error_state();
-        assert_eq!(
-            f.driver.process(Duration::from_secs(1)),
-            DriverState::PendingFinish
-        );
-        assert!(control.error().is_none());
-        assert!(f.health.failure().is_some());
-        assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
-        assert_eq!(f.counts.workspace.load(Ordering::SeqCst), 1);
-        assert_eq!(f.counts.credits.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            f.storage_drops.load(Ordering::SeqCst),
-            1,
-            "healthy workspace data really exited before exact permit retirement"
-        );
-        assert_eq!(f.counts.source_drop.load(Ordering::SeqCst), 1);
-        assert_eq!(f.counts.sink_drop.load(Ordering::SeqCst), 1);
-        for _ in 0..2 {
-            assert_eq!(f.driver.process(Duration::ZERO), DriverState::PendingFinish);
-        }
-        assert_eq!(f.credit_opaque[0].load(Ordering::SeqCst), 1);
-        assert_eq!(f.credit_opaque[1].load(Ordering::SeqCst), 0);
-        drop(f.driver);
-        assert_eq!(
-            f.counts.held.load(Ordering::SeqCst),
-            f.authority.required_bytes()
-        );
-        assert!(f.credit_data.lock().unwrap()[0].upgrade().is_some());
         assert!(!f.authority.is_available());
         assert!(control.error().is_none());
     }

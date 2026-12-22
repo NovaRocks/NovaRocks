@@ -653,7 +653,6 @@ fn await_saturated_root(
             && occupied[0]["payload_bytes"]
                 <= (RootProfileV1::DATA_POSITIONS * RootProfileV1::SEGMENT_BYTES) as u64
             && occupied[0]["segments"] >= RootProfileV1::DATA_POSITIONS as u64
-            && occupied[0]["retained_reservations"] >= RootProfileV1::DATA_POSITIONS as u64
             && occupied[0]["producers_running"] == 1
             && occupied[0]["producers_exited"] == 0
             && occupied[0]["ends_published"] == 0

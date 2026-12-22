@@ -2066,20 +2066,8 @@ fn root_positive_source_structural_compiled_statistics_canonical_owner() {
             assert!(chunk.chunk_schema().metadata_materializations().is_none());
             assert!(chunk.chunk_schema().field_metadata_origins().is_none());
             assert!(chunk.chunk_schema().schema_metadata_origin().is_none());
-            let limits = crate::exec::chunk::RootArrayStorageLimits {
-                bytes: 96 << 20,
-                nodes: 8192,
-                depth: 64,
-            };
-            let schema_bytes = crate::exec::chunk::borrowed_root_chunk_schema_storage(
-                chunk.chunk_schema(),
-                limits,
-            )
-            .expect("actual canonical schema creator");
-            let input_bytes = crate::exec::chunk::borrowed_root_chunk_storage(&chunk, limits)
-                .expect("canonical schema and actual batch backing");
-            assert!(schema_bytes > 0);
-            assert!(input_bytes > 0);
+            crate::exec::chunk::validate_root_chunk(&chunk)
+                .expect("canonical schema and actual batch carriers");
         }
     }
 }

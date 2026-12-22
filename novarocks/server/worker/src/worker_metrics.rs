@@ -1665,7 +1665,7 @@ fn control_plane_values(
 /// Pure scalar projection; the original owner supplied every field.
 fn execution_quiescence_values(
     sample: novarocks_worker::WorkerExecutionQuiescenceSnapshot,
-) -> [(&'static str, u64); 15] {
+) -> [(&'static str, u64); 14] {
     [
         ("active_tasks", sample.active_tasks),
         ("preparing_tasks", sample.preparing_tasks),
@@ -1680,10 +1680,6 @@ fn execution_quiescence_values(
         ("root_payload_bytes", sample.root_payload_bytes),
         ("root_segments", sample.root_segments),
         ("root_deliveries", sample.root_deliveries),
-        (
-            "root_retained_reservations",
-            sample.root_retained_reservations,
-        ),
         ("root_metadata_holders", sample.root_metadata_holders),
         ("node_execution_records", sample.node_execution_records),
         ("root_channels", sample.root_channels),
@@ -1694,7 +1690,7 @@ fn execution_quiescence_values(
 /// Fixed scalar projection only; no Root/Task source, alias or callback escapes.
 fn root_ownership_values(
     snapshot: novarocks_worker::root_result_channel::RootOwnershipSnapshot,
-) -> [(&'static str, usize); 14] {
+) -> [(&'static str, usize); 13] {
     [
         ("channels", snapshot.channels),
         ("terminal_task_records", snapshot.terminal_task_records),
@@ -1707,7 +1703,6 @@ fn root_ownership_values(
         ("payload_bytes", snapshot.payload_bytes),
         ("segments", snapshot.segments),
         ("deliveries", snapshot.deliveries),
-        ("retained_reservations", snapshot.retained_reservations),
         ("metadata_holders", snapshot.metadata_holders),
         ("metadata_bytes", snapshot.metadata_bytes),
     ]

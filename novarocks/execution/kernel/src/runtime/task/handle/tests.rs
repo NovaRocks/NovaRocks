@@ -401,23 +401,7 @@ impl crate::runtime::task::io::RootResultSession for BoundedRootSession {
     fn try_acquire_input(
         &self,
     ) -> Result<crate::runtime::task::io::RootInputAdmission, TaskIoError> {
-        let crate::runtime::task::io::RootInputReservationAdmission::Granted(mut reservation) =
-            self.authority.try_reserve()?
-        else {
-            return Ok(crate::runtime::task::io::RootInputAdmission::Blocked);
-        };
-        let mut credit = Some(crate::runtime::task::io::ResultWriteCredit::new(
-            reservation.required_bytes(),
-            |_| {},
-        ));
-        let admission = reservation.try_bind(&mut credit);
-        if !matches!(
-            admission,
-            Ok(crate::runtime::task::io::RootInputAdmission::Granted(_))
-        ) {
-            reservation.retire_credit(&mut credit);
-        }
-        admission
+        self.authority.try_acquire()
     }
     fn writable_observable(&self) -> Arc<crate::runtime::observable::Observable> {
         self.authority.observable()

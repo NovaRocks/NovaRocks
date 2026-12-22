@@ -336,7 +336,7 @@ impl Scenario for RootReadRefusal {
 }
 
 const WORKERS: usize = 3;
-const ROOT_RESOURCES: [&str; 14] = [
+const ROOT_RESOURCES: [&str; 13] = [
     "channels",
     "terminal_task_records",
     "producers_running",
@@ -348,7 +348,6 @@ const ROOT_RESOURCES: [&str; 14] = [
     "payload_bytes",
     "segments",
     "deliveries",
-    "retained_reservations",
     "metadata_holders",
     "metadata_bytes",
 ];

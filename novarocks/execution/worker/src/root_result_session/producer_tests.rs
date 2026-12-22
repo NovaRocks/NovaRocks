@@ -36,9 +36,8 @@ use arrow_buffer::i256;
 use novarocks_execution::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime::task::io::{
-    ResultAbort, ResultWriteAdmission, RootInputAdmission, RootInputAuthority, RootInputPermit,
-    RootInputReservationAdmission, RootProducerState, RootResultInput, RootResultSession,
-    RootResultWriteSpec, RootWorkExitProgress,
+    ResultAbort, RootInputAdmission, RootInputAuthority, RootInputPermit, RootProducerState,
+    RootResultInput, RootResultSession, RootResultWriteSpec, RootWorkExitProgress,
 };
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
 use novarocks_execution_types::TaskIdentity;
@@ -106,7 +105,6 @@ fn client(columns: usize) -> FrozenRootOutput {
 
 struct Fixture {
     pool: Arc<RootProducerPool>,
-    budget: Arc<ResultRetainedBudget>,
     channel: Arc<RootResultChannel>,
     session: Arc<RpcRootResultSession>,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
@@ -153,7 +151,6 @@ impl Fixture {
         let channel = session.channel().clone();
         Self {
             pool,
-            budget,
             channel,
             session,
             health,
@@ -622,8 +619,6 @@ async fn count_only_accepts_a_view_without_rendering_cells() {
 
 #[tokio::test]
 async fn one_original_input_position_and_same_task_foreign_issuer_are_distinct() {
-    // Two CountOnly grants fit the same 256 MiB root budget. ClientRows would
-    // require two 192 MiB grants and correctly block at the budget first.
     let fixture = Fixture::new(FrozenRootOutput::CountOnly);
     let permit = input(&fixture.session).await;
     let generation = permit.generation();
@@ -632,20 +627,7 @@ async fn one_original_input_position_and_same_task_foreign_issuer_are_distinct()
         RootInputAdmission::Blocked
     ));
     let foreign = RootInputAuthority::new(fixture.session.spec(), Arc::clone(&fixture.health));
-    let RootInputReservationAdmission::Granted(mut reservation) = foreign.try_reserve().unwrap()
-    else {
-        panic!("foreign issuer reservation")
-    };
-    let ResultWriteAdmission::Granted(credit) = fixture
-        .channel
-        .try_reserve(foreign.required_bytes())
-        .unwrap()
-    else {
-        panic!("foreign issuer uses the same existing retained budget");
-    };
-    let mut credit = Some(credit);
-    let RootInputAdmission::Granted(foreign_permit) = reservation.try_bind(&mut credit).unwrap()
-    else {
+    let RootInputAdmission::Granted(foreign_permit) = foreign.try_acquire().unwrap() else {
         panic!("foreign issuer has a free position");
     };
     let error = {
@@ -866,9 +848,8 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
     use novarocks_execution_types::failure::ResourceScope;
 
     let fixed = novarocks_worker::root_result_channel::ROOT_FIXED_BYTES;
-    let scratch = novarocks_worker::root_result_channel::ROOT_SCRATCH_BYTES;
     let segment = novarocks_worker::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
-    for cap in [segment, scratch, fixed + scratch + segment] {
+    for cap in [segment, 2 * segment, fixed + 2 * segment] {
         let execution = task().query_execution_id();
         let id = execution.query_id();
         let manager = novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 0, cap).unwrap();
@@ -940,8 +921,6 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
                 fixture.session.producer_state(),
                 RootProducerState::NodeExecutionHeld
             );
-            // Even the 2 MiB scratch-window case can publish a 1 MiB segment:
-            // idle capacity does not occupy query memory.
             assert!(root.accounted_bytes() >= segment as i64);
             assert!(scope.check_limit().is_ok());
             let data = read(&fixture.channel, Some(1), 0).await;
@@ -988,13 +967,10 @@ async fn root_after_the_last_input_completes_or_reports_the_original_query_refus
 }
 
 #[tokio::test]
-async fn ordinary_upstream_output_beyond_the_input_allowance_fails_after_pull() {
+async fn ordinary_upstream_output_keeps_its_actual_large_backing() {
     use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
     let fixture = Fixture::new(client(1));
-    // The upstream owner materialized this batch under its own scope. Its
-    // standard allocation reserves more than one root input allowance even
-    // though only one byte is visible; the root never extends its permit.
-    let mut bytes = Vec::<u8>::with_capacity(97 << 20);
+    let mut bytes = Vec::<u8>::with_capacity(128 << 20);
     bytes.push(b'x');
     let array = StringArray::try_new(
         OffsetBuffer::new(ScalarBuffer::from(vec![0_i32, 1])),
@@ -1002,51 +978,40 @@ async fn ordinary_upstream_output_beyond_the_input_allowance_fails_after_pull() 
         None,
     )
     .unwrap();
-    let error = {
-        let mut submitted = Some(
-            novarocks_execution::runtime::task::io::RootResultInput::new(
-                owned_chunk(Arc::new(array)),
-                input(&fixture.session).await,
-            ),
-        );
-        let original_array =
-            Arc::as_ptr(submitted.as_ref().unwrap().chunk().record_batch().column(0));
-        let generation = submitted.as_ref().unwrap().permit().generation();
-        let error = fixture.session.submit_input(&mut submitted).unwrap_err();
-        let returned = submitted
-            .as_ref()
-            .expect("preaccept refusal returns the original caller slot");
-        assert!(std::ptr::eq(
-            original_array,
-            Arc::as_ptr(returned.chunk().record_batch().column(0))
-        ));
-        assert_eq!(returned.permit().generation(), generation);
-        let (chunk, permit) = submitted.take().unwrap().into_cleanup_parts();
-        drop(chunk);
-        drop(permit);
-        error
-    };
-    assert_original_root_storage_cause(
-        &error,
-        novarocks_execution::exec::chunk::RootArrayStorageError::CapacityExceeded,
+    let alias: ArrayRef = Arc::new(array);
+    let weak = Arc::downgrade(&alias);
+    let mut submitted = Some(
+        novarocks_execution::runtime::task::io::RootResultInput::new(
+            owned_chunk(alias.clone()),
+            input(&fixture.session).await,
+        ),
     );
-    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-    // The refused input exits with its position; nothing was published.
-    drop(input(&fixture.session).await);
-    assert_eq!(fixture.channel.snapshot().produced_through, 0);
-    assert_eq!(fixture.channel.snapshot().data_positions, 0);
+    assert!(Arc::ptr_eq(
+        submitted.as_ref().unwrap().chunk().record_batch().column(0),
+        &alias
+    ));
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
+    assert_eq!(
+        body(&read(&fixture.channel, Some(1), 0).await),
+        b"\x05\0\0\0[\"x\"]"
+    );
+    assert_eq!(weak.strong_count(), 1);
+    drop(alias);
+    assert!(weak.upgrade().is_none());
     shutdown(&fixture.pool).await;
 }
 
 #[tokio::test]
-async fn sliced_view_with_oversized_unreferenced_backing_stays_in_the_original_input_slot() {
+async fn sliced_view_keeps_the_actual_alias_until_handoff_and_renders_only_visible_rows() {
     use arrow::array::make_view;
     use arrow::buffer::{Buffer, ScalarBuffer};
 
     let fixture = Fixture::new(client(1));
     let payload = b"one short non-inline value";
-    let mut oversized = Vec::<u8>::with_capacity(97 << 20);
+    let mut oversized = Vec::<u8>::with_capacity(128 << 20);
     oversized.extend_from_slice(payload);
     let array = StringViewArray::try_new(
         ScalarBuffer::from(vec![make_view(payload, 0, 0), make_view(b"x", 0, 0)]),
@@ -1063,35 +1028,26 @@ async fn sliced_view_with_oversized_unreferenced_backing_stays_in_the_original_i
             input(&fixture.session).await,
         ),
     );
-    let generation = submitted.as_ref().unwrap().permit().generation();
-    let error = fixture.session.submit_input(&mut submitted).unwrap_err();
-    assert_original_root_storage_cause(
-        &error,
-        novarocks_execution::exec::chunk::RootArrayStorageError::CapacityExceeded,
-    );
-    let returned = submitted.take().expect("refusal leaves the original input");
-    assert_eq!(returned.permit().generation(), generation);
     assert!(Arc::ptr_eq(
-        returned.chunk().record_batch().column(0),
+        submitted.as_ref().unwrap().chunk().record_batch().column(0),
         &alias
     ));
+    fixture.session.submit_input(&mut submitted).unwrap();
+    assert!(submitted.is_none());
+    fixture.session.finish_input().unwrap();
+    await_whole_exit(&fixture.session).await;
     assert_eq!(
-        fixture.session.producer_state(),
-        RootProducerState::Accepting
+        body(&read(&fixture.channel, Some(1), 0).await),
+        b"\x05\0\0\0[\"x\"]"
     );
-    assert_eq!(fixture.channel.snapshot().produced_through, 0);
-    let (chunk, permit) = returned.into_cleanup_parts();
-    drop(chunk);
-    drop(permit);
-    drop(input(&fixture.session).await);
-    assert!(origin.upgrade().is_some());
+    assert_eq!(origin.strong_count(), 1);
     drop(alias);
     assert!(origin.upgrade().is_none());
     shutdown(&fixture.pool).await;
 }
 
 #[tokio::test]
-async fn unknown_actual_schema_refuses_before_producer_and_drops_chunk_before_credit_wake() {
+async fn unknown_actual_schema_refuses_before_producer_and_drops_chunk_before_position_wake() {
     let fixture = Fixture::new(client(1));
     let array: ArrayRef = Arc::new(StringArray::from(vec!["unproven"]));
     let weak = Arc::downgrade(&array);
@@ -1143,7 +1099,7 @@ async fn unknown_actual_schema_refuses_before_producer_and_drops_chunk_before_cr
         assert_eq!(
             callbacks.load(Ordering::SeqCst),
             0,
-            "refusal retains the caller input and credit"
+            "refusal retains the caller input and position"
         );
         let (chunk, permit) = submitted.take().unwrap().into_cleanup_parts();
         drop(chunk);
@@ -1343,13 +1299,6 @@ async fn repeated_cancel_issuer_observer_panics_keep_notification_unknown_after_
         RootProducerState::Failed(_)
     ));
     drop(subscription);
-    let available = (512 << 20) - (1 << 20);
-    let ResultWriteAdmission::Granted(credit) =
-        fixture.budget.try_reserve_process(available).unwrap()
-    else {
-        panic!("original input grant remained retained after its physical exit");
-    };
-    drop(credit);
     crate::root_unknown_test::complete_and_abort();
 }
 
@@ -1396,15 +1345,6 @@ async fn count_only_panicking_issuer_observer_keeps_unknown_after_cpu_and_grant_
         RootProducerState::Failed(_)
     ));
     assert!(fixture.session.try_acquire_input().is_err());
-    // Reserving the process budget minus the channel allowance checks
-    // that the original 96 MiB grant has returned.
-    let available = (512 << 20) - (1 << 20);
-    let ResultWriteAdmission::Granted(credit) =
-        fixture.budget.try_reserve_process(available).unwrap()
-    else {
-        panic!("original input grant remained retained after its physical exit");
-    };
-    drop(credit);
     crate::root_unknown_test::complete_and_abort();
 }
 
@@ -1830,8 +1770,6 @@ async fn statistics_original_permit_admits_one_36_mib_batch_and_delivers_all_rec
     ];
     let (chunk, weak) = statistics_batch(&rows);
     let permit = input(&fixture.session).await;
-    assert!(permit.original_backing_bytes() >= 36 << 20);
-    assert!(permit.retained_bytes() > permit.original_backing_bytes());
     let mut submitted = Some(RootResultInput::new(chunk, permit));
     fixture.session.submit_input(&mut submitted).unwrap();
     assert!(submitted.is_none());
@@ -2272,4 +2210,44 @@ fn assert_original_root_storage_cause(
         source = cause.source();
     }
     assert_eq!(original, Some(expected));
+}
+
+#[tokio::test]
+async fn client_logical_type_and_internal_domain_mismatches_fail_before_end() {
+    use novarocks_result_types::InternalResultDomain;
+    for (output, chunk) in [
+        (
+            client(2),
+            owned_chunk(Arc::new(arrow::array::Int64Array::from(vec![17]))),
+        ),
+        (
+            FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1),
+            write_chunk(&[(0, b"a")], Some(1)),
+        ),
+        (
+            FrozenRootOutput::InternalFacts(InternalResultDomain::PreparedWriteCommitV1),
+            statistics_chunk(&[1], "theta", b"body").0,
+        ),
+        (
+            FrozenRootOutput::InternalFacts(InternalResultDomain::DeleteVerificationV1),
+            strings(vec![Some("1")]),
+        ),
+    ] {
+        let fixture = Fixture::new(output);
+        let mut submitted = Some(
+            novarocks_execution::runtime::task::io::RootResultInput::new(
+                chunk,
+                input(&fixture.session).await,
+            ),
+        );
+        fixture.session.submit_input(&mut submitted).unwrap();
+        assert!(submitted.is_none());
+        await_whole_exit(&fixture.session).await;
+        assert!(matches!(
+            fixture.session.producer_state(),
+            RootProducerState::Failed(_)
+        ));
+        assert_eq!(fixture.session.channel().snapshot().end_sequence, None);
+        shutdown(&fixture.pool).await;
+    }
 }

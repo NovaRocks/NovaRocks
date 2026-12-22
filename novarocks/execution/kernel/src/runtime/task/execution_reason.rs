@@ -381,7 +381,7 @@ pub(crate) enum ExecutionReason {
     AggregateViewType = 346,
     RootStorageCarrier = 351,
     RootStorageOwner = 352,
-    RootStorageByteBound = 353,
+    // 353 retired with the root storage quote.
     RootStorageWorkBound = 354,
     // 355..=357 retired with the old Exchange send queue; never reuse.
     ExchangeStreamContract = 358,
@@ -581,7 +581,7 @@ pub(crate) enum ExecutionReason {
     AnalyticRowIndexExtent = 511,
     ExecutorDrainDeadline = 513,
     StatisticsContract = 536,
-    StatisticsResultLimit = 537,
+    // 537 retired with the statistics result credit.
     StatisticsArtifactExtent = 538,
     StatisticsArrowContract = 540,
     StatisticsArrowAllocation = 541,

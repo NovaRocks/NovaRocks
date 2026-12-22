@@ -22,7 +22,7 @@ use novarocks_execution::runtime::termination::Termination;
 use novarocks_worker::{ManualClock, WorkerLocalActivity};
 use prometheus::{Encoder, Registry, TextEncoder};
 
-const PLAN: RootCleanupPlan = RootCleanupPlan::new(&[6, 7]);
+const PLAN: RootCleanupPlan = RootCleanupPlan::new(&[2, 3, 4]);
 const TIMEOUT: Duration = Duration::from_millis(20);
 
 struct Receipt(RootCleanupCompletion);
@@ -36,7 +36,7 @@ impl Drop for Receipt {
 struct PendingJob {
     early: bool,
     return_to: mpsc::Sender<Receipt>,
-    calls: [AtomicUsize; 2],
+    calls: [AtomicUsize; 3],
     cancels: AtomicUsize,
 }
 impl RootProducerJob for PendingJob {
@@ -54,12 +54,16 @@ impl RootProducerJob for PendingJob {
     ) -> RootCleanupProgress {
         assert!(predecessors.all_exited());
         assert_eq!(
-            self.calls[usize::from(phase - 6)].fetch_add(1, Ordering::SeqCst),
+            self.calls[usize::from(phase - 2)].fetch_add(1, Ordering::SeqCst),
             0
         );
-        if phase == 7 {
+        if phase != 2 {
             return RootCleanupProgress::Exited;
         }
+        let mut other_phase = completion.clone();
+        other_phase.ordinal += 1;
+        assert!(!other_phase.complete(RootCleanupProgress::Exited));
+        assert!(!completion.complete(RootCleanupProgress::Pending));
         if self.early {
             assert!(completion.complete(RootCleanupProgress::Exited));
             assert!(!completion.complete(RootCleanupProgress::Unresolved));
@@ -186,7 +190,7 @@ fn one_pool_thread_accepts_early_and_parked_receipts_once_across_slot_reuse() {
         assert_eq!(exit.status(), RootProducerExitStatus::Exited);
         assert_eq!(
             job.calls.each_ref().map(|n| n.load(Ordering::SeqCst)),
-            [1, 1]
+            [1, 1, 1]
         );
         assert_eq!(job.cancels.load(Ordering::SeqCst), usize::from(!early));
         assert_counts(&registry, 0, u32::from(!early));

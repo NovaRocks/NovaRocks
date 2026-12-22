@@ -742,7 +742,7 @@ fn m07_shared_field_projection_retains_original_uea_namespace_without_cloning_fi
 
 #[test]
 fn project_original_metadata_materialization_survives_actual_output_and_nullable_rebuild() {
-    use crate::exec::chunk::{RootArrayStorageLimits, borrowed_root_chunk_storage};
+    use crate::exec::chunk::validate_root_chunk;
     use crate::exec::operators::materialize_project_output;
     use arrow::buffer::NullBuffer;
 
@@ -755,11 +755,7 @@ fn project_original_metadata_materialization_survives_actual_output_and_nullable
         Arc::from(original.fields()),
     );
     let declared = ChunkSchema::from_compiled_layout(&layout(source, &Control::default())).unwrap();
-    let limits = RootArrayStorageLimits {
-        bytes: 96 << 20,
-        nodes: 8192,
-        depth: 64,
-    };
+
     for nulls in [None, Some(NullBuffer::from(vec![true, false]))] {
         let values: ArrayRef = Arc::new(Int64Array::from(vec![7, 8]));
         let column: ArrayRef = Arc::new(StructArray::new(
@@ -790,15 +786,13 @@ fn project_original_metadata_materialization_survives_actual_output_and_nullable
             schema.field(0).unwrap().is_nullable(),
             output.record_batch().column(0).null_count() > 0
         );
-        assert!(borrowed_root_chunk_storage(&output, limits).is_ok());
+        assert!(validate_root_chunk(&output).is_ok());
     }
 }
 
 #[test]
 fn project_foreign_metadata_is_not_promoted_by_equal_original_field_values() {
-    use crate::exec::chunk::{
-        RootArrayStorageError, RootArrayStorageLimits, borrowed_root_chunk_storage,
-    };
+    use crate::exec::chunk::{RootArrayStorageError, validate_root_chunk};
     use crate::exec::operators::materialize_project_output;
 
     let (source, child) = source();
@@ -816,14 +810,7 @@ fn project_foreign_metadata_is_not_promoted_by_equal_original_field_values() {
     let output = materialize_project_output(vec![column], &foreign, false).unwrap();
     assert!(output.chunk_schema().metadata_materializations().is_none());
     assert_eq!(
-        borrowed_root_chunk_storage(
-            &output,
-            RootArrayStorageLimits {
-                bytes: 96 << 20,
-                nodes: 8192,
-                depth: 64
-            }
-        ),
+        validate_root_chunk(&output),
         Err(RootArrayStorageError::UnknownMetadataOwner),
     );
 }
