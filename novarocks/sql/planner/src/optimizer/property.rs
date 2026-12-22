@@ -208,6 +208,7 @@ impl PhysicalPropertySet {
 pub(crate) enum HashSource {
     ShuffleAgg,
     ShuffleJoin,
+    ShuffleSet,
     MapGrouping,
     MapSet,
     VariantJoin,
@@ -217,7 +218,10 @@ pub(crate) enum HashSource {
 impl HashSource {
     fn hash_compatible(self, required: Self) -> bool {
         match (self, required) {
-            (Self::ShuffleAgg | Self::ShuffleJoin, Self::ShuffleAgg | Self::ShuffleJoin)
+            (
+                Self::ShuffleAgg | Self::ShuffleJoin | Self::ShuffleSet,
+                Self::ShuffleAgg | Self::ShuffleJoin | Self::ShuffleSet,
+            )
             | (Self::MapGrouping | Self::MapSet, Self::MapGrouping | Self::MapSet) => true,
             _ => self == required,
         }

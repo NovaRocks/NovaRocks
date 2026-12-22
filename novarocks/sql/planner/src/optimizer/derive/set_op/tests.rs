@@ -49,14 +49,14 @@ fn except_requires_each_child_shuffle_by_its_position_aligned_set_keys() {
         reqs[0].distribution,
         DistributionSpec::HashPartitioned {
             cols: vec![ColumnId(10)],
-            source: HashSource::ShuffleJoin,
+            source: HashSource::ShuffleSet,
         }
     );
     assert_eq!(
         reqs[1].distribution,
         DistributionSpec::HashPartitioned {
             cols: vec![ColumnId(20)],
-            source: HashSource::ShuffleJoin,
+            source: HashSource::ShuffleSet,
         }
     );
 }
@@ -75,7 +75,7 @@ fn intersect_outputs_shuffle_by_declared_set_keys() {
         props.distribution,
         DistributionSpec::HashPartitioned {
             cols: vec![ColumnId(30)],
-            source: HashSource::ShuffleJoin,
+            source: HashSource::ShuffleSet,
         }
     );
 }

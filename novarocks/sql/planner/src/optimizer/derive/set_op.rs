@@ -37,7 +37,7 @@ fn set_hash_source(comparison_columns: &[OutputColumn]) -> HashSource {
             .map(|column| column.value_type.data_type()),
     ) {
         PartitionHashAlgorithm::ExchangeV2 => HashSource::MapSet,
-        _ => HashSource::ShuffleJoin,
+        _ => HashSource::ShuffleSet,
     }
 }
 
