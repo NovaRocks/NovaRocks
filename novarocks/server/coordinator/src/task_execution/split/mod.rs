@@ -16,3 +16,39 @@
 // under the License.
 
 //! Split supply and acknowledgement of task updates.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Split supply is exercised directly until the writer takes over."
+    )
+)]
+
+mod desk;
+pub(crate) mod pump;
+
+use crate::task_execution::{error::TaskExecutionError, pump_health::PumpCloseUnresolved};
+use novarocks_attempt::{failure::HostFailureRef, input::ExecutorFact, start::PayloadRef};
+use std::sync::Arc;
+
+use desk::SplitUpdate;
+
+/// Events from the data runtime in production order. Only PumpFinished is a
+/// final protocol result. Physical exit still requires the runner's join.
+pub(crate) enum SplitEvent {
+    Update(SplitUpdate),
+    Retire(PayloadRef),
+    Fact(Box<SplitFact>),
+    Unresolved(PumpCloseUnresolved),
+}
+
+pub(crate) struct SplitFact {
+    pub(crate) fact: ExecutorFact,
+    pub(crate) cause: Option<(HostFailureRef, TaskExecutionError)>,
+}
+
+type Emit = Arc<dyn Fn(SplitEvent) + Send + Sync>;
+
+#[cfg(test)]
+mod tests;

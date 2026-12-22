@@ -30,10 +30,7 @@ pub(crate) use dynamic_filters::{DynamicFilterRecords, DynamicReadRegistration};
 pub(crate) use job::{BoundPumpWork, PumpOutcome};
 pub(crate) use source::AttemptPumpSource;
 
-use crate::task_execution::{error::TaskExecutionError, intent::attempt_receipt::failure_site};
-use novarocks_attempt::failure::{
-    AttemptFailure, HostFailureKind, HostFailureRef, HostProjectedFailure,
-};
+use crate::task_execution::error::project_task_error;
 use novarocks_control_runtime::exit_custody::{ExitCustody, ExitCustodyPhase};
 #[cfg(test)]
 use novarocks_control_runtime_core::identity::InputId;
@@ -100,16 +97,4 @@ impl OriginalJobRecord {
     fn retired(&self) -> bool {
         self.custody.phase() == ExitCustodyPhase::Retired && self.result_resolved
     }
-}
-
-/// The original TaskExecutionError remains in its canonical host record.
-/// Projection uses its existing typed author, preserving the original site.
-fn project_task_error(original: HostFailureRef, error: &TaskExecutionError) -> AttemptFailure {
-    let input = error.preparation_input();
-    AttemptFailure::Host(HostProjectedFailure {
-        original,
-        kind: HostFailureKind::Execution,
-        class: input.attempt_class(),
-        site: failure_site(input.site()),
-    })
 }

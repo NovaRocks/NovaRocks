@@ -16,3 +16,238 @@
 // under the License.
 
 //! Dynamic filter reads and feedback.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "Feedback jobs are exercised directly until the writer takes over."
+    )
+)]
+
+use crate::{
+    rpc::task_result_transport::{
+        DynamicFilterRead as HostRead, DynamicFilterReadError, RpcTaskResultTransport,
+    },
+    runtime_filter::feedback::{RuntimeFilterFeedbackAdmission, RuntimeFilterFeedbackState},
+    task_execution::error::{TaskExecutionError, project_task_error},
+};
+use novarocks_attempt::{
+    failure::HostFailureRef,
+    input::{DynamicFilterRead, ExecutorFact},
+    start::PayloadRef,
+};
+use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
+use novarocks_execution_types::{DomainVersion, TaskIdentity, TaskOperationId};
+use std::{
+    num::NonZeroU64,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+/// The writer registers the cause before submitting the corresponding fact.
+pub(crate) struct FilterResult {
+    pub(crate) fact: ExecutorFact,
+    pub(crate) cause: Option<(HostFailureRef, TaskExecutionError)>,
+}
+
+struct Ready {
+    request: AttemptRequestToken,
+    task: TaskIdentity,
+    payload: PayloadRef,
+    read: HostRead,
+}
+
+/// The attempt core selects one read at a time. Only an explicit admission
+/// consumes its payload. The core owns advertisement checks and the cursor.
+pub(crate) struct DynamicFilters {
+    pump: PayloadRef,
+    transport: Arc<RpcTaskResultTransport>,
+    feedback: Arc<RuntimeFilterFeedbackState>,
+    #[cfg(novarocks_dev_controls)]
+    observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
+    closed: AtomicBool,
+    ready: Mutex<Option<Ready>>,
+}
+
+impl DynamicFilters {
+    pub(crate) fn new(
+        pump: PayloadRef,
+        transport: Arc<RpcTaskResultTransport>,
+        feedback: Arc<RuntimeFilterFeedbackState>,
+        #[cfg(novarocks_dev_controls)] observation: Option<
+            crate::preparation_diagnostics::StatementObservationHandle,
+        >,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            pump,
+            transport,
+            feedback,
+            #[cfg(novarocks_dev_controls)]
+            observation,
+            closed: AtomicBool::new(false),
+            ready: Mutex::new(None),
+        })
+    }
+
+    pub(crate) const fn reference(&self) -> PayloadRef {
+        self.pump
+    }
+
+    /// Stop split assignment before closing the feedback required by its
+    /// deferred sources. A previously issued read still owes its own result.
+    pub(crate) fn close(&self) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            self.feedback.close();
+        }
+    }
+
+    pub(crate) async fn read(
+        &self,
+        action: AttemptActionId,
+        request: AttemptRequestToken,
+        task: TaskIdentity,
+        operation: TaskOperationId,
+        acknowledged: Option<DomainVersion>,
+        payload: PayloadRef,
+    ) -> FilterResult {
+        let result = if self.closed.load(Ordering::Acquire) {
+            Err(DynamicFilterReadError::Unavailable(
+                "dynamic filter feedback stopped before the original read started".into(),
+            ))
+        } else {
+            self.transport
+                .dynamic_filters_async(operation, task, acknowledged)
+                .await
+        };
+        self.read_result(action, request, task, payload, result)
+    }
+
+    fn read_result(
+        &self,
+        action: AttemptActionId,
+        request: AttemptRequestToken,
+        task: TaskIdentity,
+        payload: PayloadRef,
+        result: Result<HostRead, DynamicFilterReadError>,
+    ) -> FilterResult {
+        let failure = HostFailureRef(NonZeroU64::new(action.get()).expect("filter read action"));
+        let mut cause = None;
+        let result = match result {
+            Ok(read) => match read.version() {
+                Some(version) => {
+                    let mut ready = self.ready.lock().expect("dynamic filter payload");
+                    *ready = Some(Ready {
+                        request,
+                        task,
+                        payload,
+                        read,
+                    });
+                    DynamicFilterRead::Available {
+                        version,
+                        feedback: payload,
+                    }
+                }
+                None => DynamicFilterRead::Empty,
+            },
+            Err(DynamicFilterReadError::Unavailable(_)) => DynamicFilterRead::Unavailable(failure),
+            Err(DynamicFilterReadError::Refused(detail)) => {
+                let error = TaskExecutionError::Schedule(format!(
+                    "dynamic filter read for task {task} was refused: {detail}"
+                ));
+                let refused = project_task_error(failure, &error);
+                cause = Some((failure, error));
+                DynamicFilterRead::Refused(refused)
+            }
+        };
+        FilterResult {
+            fact: ExecutorFact::DynamicFiltersRead {
+                request,
+                task,
+                result,
+            },
+            cause,
+        }
+    }
+
+    /// Blocking job. The feedback owner decodes domains and applies them in
+    /// order. Earlier accepted channels survive a later rejection.
+    pub(crate) fn admit(
+        &self,
+        action: AttemptActionId,
+        request: AttemptRequestToken,
+        task: TaskIdentity,
+        version: DomainVersion,
+        payload: PayloadRef,
+    ) -> FilterResult {
+        let ready = self
+            .ready
+            .lock()
+            .expect("dynamic filter payload")
+            .take_if(|held| {
+                held.request == request
+                    && held.task == task
+                    && held.payload == payload
+                    && held.read.version() == Some(version)
+            });
+        let admitted = match ready {
+            Some(ready) => self.admit_read(task, ready.read),
+            None => Err(TaskExecutionError::Schedule(format!(
+                "no matching dynamic filter payload for task {task} at version {}",
+                version.get()
+            ))),
+        };
+        let failure =
+            HostFailureRef(NonZeroU64::new(action.get()).expect("filter admission action"));
+        let result = admitted
+            .as_ref()
+            .map(|_| ())
+            .map_err(|error| project_task_error(failure, error));
+        FilterResult {
+            fact: ExecutorFact::DynamicFilterFeedbackAdmitted {
+                request,
+                task,
+                result,
+            },
+            cause: admitted.err().map(|error| (failure, error)),
+        }
+    }
+
+    fn admit_read(&self, task: TaskIdentity, read: HostRead) -> Result<(), TaskExecutionError> {
+        for value in read.feedback() {
+            let admitted = self.feedback.admit_task_feedback_from(value, task);
+            #[cfg(novarocks_dev_controls)]
+            if let (Err(error), Some(observer)) = (&admitted, &self.observation) {
+                use crate::runtime_filter::feedback::FeedbackAdmissionError;
+                use novarocks_dev_controls::target_binding::FeedbackRejection;
+                match error {
+                    FeedbackAdmissionError::ForeignAttempt => {
+                        observer.observe_feedback_rejection(task, FeedbackRejection::ForeignAttempt)
+                    }
+                    FeedbackAdmissionError::ContractDigest => {
+                        observer.observe_feedback_rejection(task, FeedbackRejection::ContractDigest)
+                    }
+                    FeedbackAdmissionError::Other(_) => {}
+                }
+            }
+            let detail = match admitted {
+                Ok(RuntimeFilterFeedbackAdmission::Applied) => continue,
+                Ok(disposition) => format!(
+                    "dynamic filter feedback from task {task} channel {} was fenced as {disposition:?}",
+                    value.channel_id()
+                ),
+                Err(detail) => format!(
+                    "dynamic filter feedback from task {task} channel {} is not admissible: {detail}",
+                    value.channel_id()
+                ),
+            };
+            return Err(TaskExecutionError::Schedule(detail));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;
