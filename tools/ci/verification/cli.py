@@ -81,6 +81,21 @@ def declarations(repo, inputs):
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             results[request['key']] = {'error': str(error)}
     value = validate_declarations(native['metadata'], listing, bindings, results)
+    if not any(not case['ignored'] for suite in listing['rust-suites'].values()
+               for case in suite['testcases'].values()):
+        value['errors'].append('empty regular Rust test inventory')
+        value['ok'] = False
+    if value['ok']:
+        packages = {item['id']: item for item in native['metadata']['packages']}
+        for row in value['coverage']:
+            if row['mode'] == 'loom':
+                unit = run.UnitKey.parse(row['unit'])
+                row['expression'] = run._rust_expression(Scope(str(unit), (unit,)), bindings['binaries'],
+                                                          packages, listing)
+    value.update(stages=native['stages']['stages'], prepared=str(inputs),
+                 preparation_id=run_store.verified_preparation(repo, inputs)['preparation_id'])
+    if run.identity_snapshot.source_snapshot(repo) != run_store.verified_preparation(repo, inputs)['source_start']:
+        raise ValueError('source state changed while checking declarations')
     print(json.dumps(value, indent=2))
     return 0 if value['ok'] else 1
 
@@ -107,8 +122,7 @@ def outcome(value, path, target, attempt=None):
                       'setup_error': value.get('setup_error'),
                       'delivery': value.get('delivery'),
                       'source_errors': value.get('source_errors'),
-                      'execution_errors': value.get('execution_errors', []),
-                      'independent_obligations': [item['key'] for item in value.get('independent_obligations', [])]},
+                      'execution_errors': value.get('execution_errors', [])},
                      indent=2))
     return 0 if value['layer_ok'] else 1
 
@@ -128,12 +142,6 @@ def main(argv=None):
             command.add_argument('--declaration', type=Path, required=True)
         if name in ('resume', 'compose'):
             command.add_argument('--run-id')
-        if name == 'compose':
-            command.add_argument('--layer', choices=('dev', 'admission'), default='dev')
-            command.add_argument('--independent-result', type=Path, action='append', default=[])
-    mode = sub.add_parser('run-mode', help='Run one declared independent validation stage')
-    mode.add_argument('stage')
-    mode.add_argument('--root', type=Path)
     confirm = sub.add_parser('confirm-cleanup')
     confirm.add_argument('attempt', type=Path)
     confirm.add_argument('--observation', type=Path)
@@ -144,10 +152,6 @@ def main(argv=None):
         print(json.dumps({'record': str(path), 'confirmations': value['confirmations']}, indent=2))
         return 0 if value['confirmations'] and all(row['complete'] for row in value['confirmations']) else 1
     root = (options.root or run.default_root(repo)).expanduser().resolve()
-    if options.action == 'run-mode':
-        status, path = run.execute_independent(repo, root, options.stage)
-        print(json.dumps({'status': status, 'result': str(path)}, indent=2))
-        return 0 if status == 'pass' else 1
     if options.action in ('plan', 'check-declarations'):
         if options.action == 'check-declarations':
             return declarations(repo, preparation(repo, root, options))
@@ -186,7 +190,7 @@ def main(argv=None):
     if target.get('setup_error') or not (directory / 'selection.json').is_file():
         if 'setup_error' not in target:
             target['setup_error'] = {'phase': 'initialization', 'error': 'no completed selection'}
-        value, path = run.compose_root(directory, [], target, getattr(options, 'layer', 'dev'))
+        value, path = run.compose_root(directory, [], target)
         return outcome(value, path, target)
     if resume:
         receipt = run_store.verified_preparation(repo, Path(target['inputs']))
@@ -195,7 +199,7 @@ def main(argv=None):
         source = source_snapshot(repo)
         entry = run_store.exclusive(directory / 'resumes', 'resume')
         write_record(entry / 'source-start.json', source)
-    saved = read_json(directory / 'selection.json', run.READABLE_FROZEN_SELECTION_SCHEMAS)
+    saved = read_json(directory / 'selection.json', run.FROZEN_SELECTION_SCHEMA)
     if saved.get('run_id') != target['run_id'] or saved['native']['inputs'] != target['inputs']:
         raise ValueError('saved selection belongs to another run or preparation')
     if functional.read_declaration(directory / 'declaration.json') != saved['selection']['declaration']:
@@ -203,10 +207,7 @@ def main(argv=None):
     require_same_options(repo, options, saved, target)
     scopes = [Scope.parse(scope) for scope in saved['scopes']]
     if not resume:
-        if options.layer == 'admission':
-            scopes = [Scope.parse(scope) for scope in saved['formal_scopes']]
-        value, path = run.compose_root(directory, scopes, target, options.layer,
-                                       independent_results=options.independent_result)
+        value, path = run.compose_root(directory, scopes, target)
         return outcome(value, path, target)
     prior = run.compose_root(directory, scopes, target)
     if prior[0].get('source_errors'):

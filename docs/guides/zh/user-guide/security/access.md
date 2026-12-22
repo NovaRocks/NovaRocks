@@ -130,7 +130,40 @@ security.refresh-period=1m
 }
 ```
 
-### 分支和物化视图限制
+## 普通视图的受托权限
+
+先核对读者能否读取视图的输出列，再看 [CREATE VIEW](../sql-statements/create-view.md) 指定的模式。直接查询 `SECURITY INVOKER` 时，读者自己还要能读源对象。省略 `SECURITY` 即为 `DEFINER`，由所有者（owner）提供数据。创建时只检查创建者自身能否使用源对象。**所有者能查到数据，其他读者仍可能被拒绝。**
+
+例如 `etl` 创建视图，只返回 `orders` 中 `tenant = CURRENT_USER` 的订单号。`alice` 查询时，过滤条件取 `alice`。她需要视图输出列的 `SELECT`，而 `etl` 需要能把订单号和过滤用的 `tenant` 列提供给别人。这就是受托读取。缺少受托权限会返回 `PERMISSION_DENIED`，不会改用读者的基表权限重试。
+
+下表适用于文件规则下的普通表、视图和 Catalog 函数。第二列是系统文件 `catalogs` 段对源 Catalog 的最低要求。源对象还要通过系统和实例各层的权限及列限制。
+
+| 操作 | Catalog 级别 | 对象权限 |
+|---|---|---|
+| 自己读表或视图 | `read-only` | `SELECT` 或 `GRANT_SELECT` |
+| 受托读表或视图 | `all` | `GRANT_SELECT` |
+| 自己调用函数 | `read-only` | `EXECUTE` 或 `GRANT_EXECUTE` |
+| 受托调用函数 | `read-only` | `GRANT_EXECUTE` |
+
+`table_changes` 同时涉及函数和目标表。若由所有者向其他读者提供数据，要同时具备函数的 `GRANT_EXECUTE` 和表的 `GRANT_SELECT`，包括完整返回列。视图分析成功后，NovaRocks 先检查视图，再检查函数与目标表。受托检查被拒时，错误消息中的 `View owner does not have sufficient privileges` 会伴随所有者和被拒对象。Trino 484 可能先在分析视图时返回 `INVALID_VIEW`。
+
+### 嵌套视图和组刷新
+
+- 从读者开始，每层先按进入前的身份检查视图本身。进入 INVOKER 保留该身份。进入 DEFINER 改用该视图的所有者，若用户名不同（区分大小写）就需要受托权限。外层已经要求受托权限时，后续同名所有者和 INVOKER 都会保留这一要求。
+- 读者的组在提交语句时固定。进入 DEFINER 时从登录使用的组来源取所有者当前的组，每条语句对同一所有者只取一次。即使读者就是所有者，组也按此规则获取。若排队期间组文件已刷新，直接读表可能成功，通过自己的 DEFINER 视图却被拒。组来源读取失败会报错。
+- 普通表达式中的 `CURRENT_USER`、`current_groups()` 和清单的行可见性仍取决于读者。**分析时求值的表函数参数**使用当前层检查的用户和组，Catalog 和 Schema 取视图保存的值。切换当前 Schema 不会改变视图中这些参数指定的源表。升级后如结果行数变化，先核对这些参数。
+
+### 共享 Iceberg REST 视图
+
+**只让受信任的客户端改写 Catalog 中的视图元数据。** 有权直接写元数据的客户端可以指定任意所有者。NovaRocks 和 Trino 共享视图时须使用同一套用户名，含大小写。属性 `trino.run-as-owner` 存在时按其值作为 DEFINER 所有者，值为空白时 NovaRocks 拒绝读取。缺少该属性的已有视图按 INVOKER 读取。
+
+1. 在两个引擎中先核对 [SHOW CREATE VIEW](../sql-statements/show-create-view.md) 的模式。输出不含用户名，核对所有者要查看 Catalog 元数据。使用文件规则时，尤其要检查 Trino 缺省创建的视图是否具备受托权限。
+2. 将 DEFINER 切换到 INVOKER 时，使用 NovaRocks 执行 `CREATE OR REPLACE VIEW … SECURITY INVOKER`。Trino 484 替换时会保留原有的所有者属性，两个引擎仍会按 DEFINER 读取。也可以在确认依赖和停用窗口后删除再新建。
+3. **串行执行同一视图的替换和[所有者转让](../sql-statements/alter-view.md)。** REST 提交条件只检查视图 UUID。若转让方读到 DEFINER 并准备好请求，另一方先提交 INVOKER 替换，随后转让提交仍可能成功。新定义就会以新所有者的权限运行，读者即使没有基表权限也可能读到数据。完成后重新核对模式、所有者和读者查询结果。
+
+转让时，文件规则除目标视图的 `OWNERSHIP` 外，还要求 `authorization` 允许此次转让。检查各层规则中的 `original_user` 或 `original_group` 是否匹配执行者，`new_user` 是否匹配目标用户。转让不改变文件中的任何授权。已经读到旧定义的语句继续使用当时的所有者。
+
+## 分支和物化视图限制
 
 系统 file 暂不支持分支管理。仅在实例层使用 FILE 时，已支持的分支创建和删除检查表 OWNERSHIP，分支数据读写分别检查相应表操作。
 

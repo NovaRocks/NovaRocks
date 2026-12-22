@@ -339,6 +339,9 @@ pub(crate) struct PublicationMemory<'a> {
 }
 
 impl<'a> PublicationMemory<'a> {
+    pub(crate) fn for_stage(context: Option<&'a novarocks_memory::MemoryTrackingContext>) -> Self {
+        Self { context }
+    }
     #[cfg(test)]
     pub(crate) fn for_task(context: &'a novarocks_memory::MemoryTrackingContext) -> Self {
         Self {
@@ -362,6 +365,78 @@ impl<'a> PublicationMemory<'a> {
             })?,
             None => run(),
         }
+    }
+}
+
+type CheckGrowth<'a> =
+    dyn FnMut(&mut PendingGrowth) -> ExecutionResult<Option<super::step::WaitFact>> + 'a;
+
+/// Short reborrow shared by the cursors in one build step. Synchronous
+/// consumers still post growth but have no driver at which to suspend.
+#[derive(Default)]
+pub(crate) struct GrowthGate<'a> {
+    pub(crate) context: Option<&'a novarocks_memory::MemoryTrackingContext>,
+    check: Option<&'a mut CheckGrowth<'a>>,
+    wait: Option<super::step::WaitFact>,
+}
+
+impl<'a> GrowthGate<'a> {
+    pub(crate) fn synchronous(publication: PublicationMemory<'a>) -> Self {
+        Self {
+            context: publication.context,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn check(&mut self, growth: &mut PendingGrowth) -> ExecutionResult<bool> {
+        if let Some(check) = &mut self.check {
+            self.wait = check(growth)?;
+        }
+        Ok(self.waiting())
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.wait.is_some()
+    }
+}
+
+/// Held alongside the caller's business cursor. Neither the driver nor the
+/// thread binding is retained while the original balance is parked.
+pub(crate) struct PendingGrowth {
+    wait: Option<GrowthWait>,
+    pub(crate) balance: novarocks_memory::MemoryGrowth,
+}
+
+impl PendingGrowth {
+    pub(crate) fn post(
+        context: &novarocks_memory::MemoryTrackingContext,
+        target: u64,
+    ) -> ExecutionResult<Self> {
+        let mut balance = context.growth();
+        balance
+            .set_bytes(target)
+            .map_err(|cause| ExecutionFailure::growth_refusal(context, cause))?;
+        Ok(Self {
+            wait: None,
+            balance,
+        })
+    }
+
+    pub(crate) fn poll(
+        &mut self,
+        step: &mut DriverStep<'_>,
+    ) -> ExecutionResult<Option<super::step::WaitFact>> {
+        step.wait_for_growth(&mut self.wait, &self.balance)
+    }
+
+    /// Global allocator requests consume this balance only during construction.
+    pub(crate) fn finish<T>(
+        mut self,
+        build: impl FnOnce() -> ExecutionResult<T>,
+    ) -> ExecutionResult<T> {
+        self.balance.run(build).map_err(|cause| {
+            ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+        })?
     }
 }
 
@@ -475,6 +550,27 @@ impl<'a> DriverStep<'a> {
     /// new intake operation while the driver drains.
     pub fn drains_source(&self) -> bool {
         self.draining_source
+    }
+
+    /// Temporarily split the shared visit counter from the growth check.
+    /// The check only uses control, memory and wakeup state, never the page.
+    pub(crate) fn with_growth<T>(
+        &mut self,
+        owner: Option<&novarocks_memory::MemoryTrackingContext>,
+        advance: impl FnOnce(&mut StepWork, &mut GrowthGate<'_>) -> ExecutionResult<T>,
+    ) -> ExecutionResult<(T, Option<super::step::WaitFact>)> {
+        let context = owner.or(self.memory_context);
+        let mut step = std::mem::take(&mut self.work.step_work);
+        let mut check = |growth: &mut PendingGrowth| growth.poll(self);
+        let mut gate = GrowthGate {
+            context,
+            check: Some(&mut check),
+            wait: None,
+        };
+        let result = advance(&mut step, &mut gate);
+        let wait = gate.wait;
+        self.work.step_work = step;
+        Ok((result?, wait))
     }
 
     pub(crate) fn publication_memory(&self) -> PublicationMemory<'a> {

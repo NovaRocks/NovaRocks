@@ -17,6 +17,7 @@
 
 """Check selected guide queries and role configurations without running Markdown as shell."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -24,7 +25,6 @@ import re
 import secrets
 import signal
 import subprocess
-import sys
 import tempfile
 import time
 from urllib.error import URLError
@@ -85,37 +85,6 @@ def add_budget(run):
                 with (run / role / filename).open("a", encoding="utf-8") as output:
                     output.write(text + "\n")
     return locations
-
-
-def needs_build(base):
-    # PR checkout fetches the merge commit and its first parent.
-    def git(*args):
-        return subprocess.check_output(["git", *args], cwd=ROOT).decode()
-
-    paths = git("diff", "--no-renames", "--name-only", "-z", base, "HEAD").split("\0")
-    generated = {USER_GUIDE / path for path in (
-        "configuration/config-support.md", "configuration/keys.md", "configuration/session.md",
-        "functions/index.md", "connectors/iceberg/table-property-index.md",
-    )}
-    inputs = {p.relative_to(ROOT).as_posix(): p
-              for p in (GUIDE, DEPLOYMENT, SIZING, MIGRATION, REPORT)}
-
-    def blocks(text):
-        return re.findall(r"^<!-- example:.*?^```$|^[ \t]*cat > .*?^EOF$", text, re.M | re.S)
-
-    for path in filter(None, paths):
-        page = inputs.get(path)
-        if page is None:
-            if path.endswith(".md") and ROOT / path not in generated:
-                continue
-            return True
-        if not page.exists():
-            return True
-        if git("diff", "--diff-filter=A", "--name-only", base, "HEAD", "--", path):
-            return True
-        if blocks(git("show", f"{base}:{path}")) != blocks(page.read_text(encoding="utf-8")):
-            return True
-    return False
 
 
 def block(text, owner, filename):
@@ -277,10 +246,9 @@ def exercise(binary, run, sql, *, combined):
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "--changed-since":
-        print("build=" + str(needs_build(sys.argv[2])).lower())
-        sys.exit(0)
-    binary = Path(sys.argv[1]).resolve(strict=True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path, help="Path to the local NovaRocks server binary")
+    binary = parser.parse_args().binary.resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory:
         run = Path(directory)
         sql = prepare(run)

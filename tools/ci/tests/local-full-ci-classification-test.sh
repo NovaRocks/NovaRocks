@@ -136,9 +136,29 @@ printf 'fail=99\n    [s] a FAIL 1s\n' >"$test_root/reclassify/sql/s.log"
 DISPOSITIONS_FILE="$test_root/empty.json"
 CI_FROM_RUN_DIR="$test_root/reclassify"
 raw_before="$(shasum -a 256 "$test_root/reclassify/sql/s.results.jsonl")"
-reclassify_existing_run >"$test_root/reclassify.log"
-grep -F '| s | PASS |' "$test_root/reclassify/summary.md" >/dev/null
-test "$raw_before" = "$(shasum -a 256 "$test_root/reclassify/sql/s.results.jsonl")"
+printf 'Rust failed; cleanup unresolved\n' > "$CI_FROM_RUN_DIR/summary.md"
+for n in 1 2; do
+  reclassify_existing_run >"$test_root/reclassify-$n.log"
+  grep -F '| s | PASS |' "$CI_SUMMARY" >/dev/null
+  grep -F 'Original commit: unknown' "$CI_SUMMARY" >/dev/null
+  grep -Fx 'Rust failed; cleanup unresolved' "$CI_FROM_RUN_DIR/summary.md" >/dev/null
+  test "$raw_before" = "$(shasum -a 256 "$test_root/reclassify/sql/s.results.jsonl")"
+done
+! cmp -s "$test_root/reclassify-1.log" "$test_root/reclassify-2.log"
+CI_FROM_RUN_DIR=""
+CI_RUN_DIR="$test_root"
+
+(
+  mkdir -p "$test_root/no-results/sql"
+  CI_FROM_RUN_DIR="$test_root/no-results"
+  if (reclassify_existing_run) >"$test_root/empty-report"; then exit 1; fi
+  cp "$test_root/fail.results.jsonl" "$CI_FROM_RUN_DIR/sql/s.results.jsonl"
+  if (reclassify_existing_run) >"$test_root/failed-report"; then exit 1; fi
+  cp "$test_root/pass.results.jsonl" "$CI_FROM_RUN_DIR/sql/s.results.jsonl"
+  ci_render_summary() { return 17; }
+  if (reclassify_existing_run) >"$test_root/broken-report"; then exit 1; fi
+  true
+)
 
 # Native discovery distinguishes the requested group from full-suite eligibility.
 cat >"$test_root/sql-runner" <<'RUNNER'
@@ -170,8 +190,6 @@ for name in decimal materialized-view mv-rewrite runtime-filter sql-reject subqu
   grep -Fx "$name" <<<"$defaults" >/dev/null
 done
 
-# Collection uses the ordinary dev classification view; quarantine is not a
-# dev/full PASS and a direct unregistered refusal remains a raw failure.
 python3 - "$test_root" <<'QUARANTINE'
 import json,sys
 from pathlib import Path
@@ -179,14 +197,18 @@ root=Path(sys.argv[1]); value=json.loads((root/'empty.json').read_text())
 value['quarantine']=[{'unit':'sql-case:s/a','reason':'fixture capability','owner':'fixture owner','exit_condition':'restore capability','review_by':'9999-12-31'}]
 (root/'quarantine.json').write_text(json.dumps(value))
 QUARANTINE
-CI_COLLECT_ALL=true
-check fail quarantine FAIL 1
-python3 - "$test_root/fail.classification.json" <<'NO_EXCLUSION'
-import json,sys
-value=json.load(open(sys.argv[1]));assert value['membership']=={'layer':'dev','excluded':{}}
-assert value['rows'][0]['status']=='NEW_FAILURE'
-NO_EXCLUSION
-CI_COLLECT_ALL=false
+for CI_COLLECT_ALL in true false; do
+  CI_SCOPE=full
+  check fail quarantine FAIL 1
+  check fail known FAIL 1
+  CI_SCOPE=default
+  check fail quarantine PASS 0
+  check fail known KNOWN_FAIL 0
+  check fail expired FAIL 1
+  check secondary known FAIL 1
+  check secondary quarantine FAIL 1
+  check cleanup empty FAIL 1
+done
 
 # Native batch fixtures exercise the shell continuation decision without Cargo.
 python3 - "$SCRIPT_DIR" "$test_root/batch" <<'RUST_FIXTURE'
@@ -195,6 +217,10 @@ from pathlib import Path
 spec=importlib.util.spec_from_file_location('collection_fixture',Path(sys.argv[1])/'tests/verification-collection-test.py')
 module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
 case=module.Collection();fixture=case.rust(True)
+import json
+index = json.loads((fixture.root/'execution-index.json').read_text())
+index.update(batch_id='rust', run_id='batch', attempt_id='batch')
+fixture.put('execution-index.json', index)
 shutil.copytree(fixture.root,Path(sys.argv[2])/'rust')
 case.doCleanups()
 RUST_FIXTURE
@@ -202,6 +228,7 @@ CI_RUN_DIR="$test_root/batch"; CI_SUMMARY="$CI_RUN_DIR/summary.md"
 ci_init_summary_state
 ci_invocation_start() { printf '%s\n' "$CI_RUN_DIR/raw.started.json"; }
 ci_invocation_finish() { return 0; }
+ci_check_declarations() { [ "$1" = "$CI_RUN_DIR/rust/inputs" ]; }
 python3() {
   if [ "${1:-}" = tools/ci/test-run.py ] && [ "${2:-}" = batch ]; then return 1; fi
   command python3 "$@"
@@ -218,7 +245,7 @@ grep -q '^wrapper_exit=1$' "$CI_RUN_DIR/rust-batch.log"
 rm "$CI_RUN_DIR/rust/doctest-run/cleanup-summary.json"
 code=0; run_rust_batch_stage >/dev/null || code=$?
 [ "$code" = 1 ]
-unset -f python3
+unset -f python3 ci_check_declarations
 
 # Collection refuses partial-membership and skip modes before execution.
 for option in '--skip-cargo-test' '--skip-system-scenarios' '--suite s' '--tier smoke' '--cargo-only'; do
@@ -226,6 +253,59 @@ for option in '--skip-cargo-test' '--skip-system-scenarios' '--suite s' '--tier 
   (parse_args --collect-all $option) >/dev/null 2>&1 || code=$?
   [ "$code" = 2 ]
 done
+# Exercise each whole-run spelling with harmless dispatchers. Keep the
+# real argument parser and final scope decision.
+for selection in '' '--scope default' '--scope full'; do
+  for policy in '' '--collect-all'; do
+    code=0
+    (
+      CI_SCOPE=default; CI_SCOPE_EXPLICIT=false; CI_COLLECT_ALL=false; CI_COLLECTION_RESULT=0
+      CI_FROM_RUN_DIR=""; CI_FAILURE_TAIL=""; CI_RUN_DIR="$test_root/whole"
+      CARGO_ONLY=false; CI_TIER=full; SQL_CLUSTER_MODE=cross-process; SQL_CLUSTER_SIZE=3; SYSTEM_SCENARIO_CLUSTER_SIZE=3
+      mkdir -p "$CI_RUN_DIR"
+      init_run_dir() { ci_init_summary_state; CI_SUMMARY="$CI_RUN_DIR/summary.md"; }
+      cleanup() { :; }
+      prepare_runtime() { echo runtime; }
+      validate_explicit_suites_early() { :; }
+      run_cargo_gates() { echo rust; }
+      python3() {
+        if [ "${3:-}" = verification.models ]; then echo models; return 0; fi
+        command python3 "$@"
+      }
+      run_system_scenario_selection_stage() { :; }
+      run_system_scenarios_stage() { echo system; }
+      run_sql_suites() { echo sql; }
+      ci_render_summary() { :; }
+      main $selection $policy
+    ) >"$test_root/dispatch" || code=$?
+    if [ "$selection" = '--scope full' ]; then
+      test "$code" = 1
+      test "$(grep -cx models "$test_root/whole/models.log")" = 1
+    else
+      test "$code" = 0
+      test ! -f "$test_root/whole/models.log"
+    fi
+    test "$(grep -Ex 'runtime|rust|system|sql' "$test_root/dispatch")" = "$(printf 'runtime\nrust\nsystem\nsql\n')"
+  done
+done
+for option in '--scope' '--scope other' '--scope default --scope full' '--scope full --cargo-only' \
+  '--scope full --tier smoke' '--scope default --suite s' '--scope full --skip-cargo-test' \
+  '--scope full --from x' '--scope default --cluster-size 2' '--scope full --cluster-mode all-in-one' \
+  '--scope full --cluster-launch-profile performance' '--collect-all --cluster-size 2'; do
+  code=0
+  (CI_COLLECT_ALL=false; parse_args $option) >/dev/null 2>&1 || code=$?
+  test "$code" = 2
+done
+for assignment in SQL_CLUSTER_MODE=all-in-one SQL_CLUSTER_SIZE=2 NOVA_CI_SYSTEM_CLUSTER_SIZE=4; do
+  code=0
+  env "$assignment" bash -c 'source "$1" --source-only; parse_args --scope default' test "$SCRIPT_DIR/local-full-ci.sh"  >/dev/null 2>&1 || code=$?
+  test "$code" = 2
+done
+(
+  CI_COLLECT_ALL=false; SQL_CLUSTER_SIZE=4
+  parse_args --scope default --cluster-mode cross-process --cluster-size 3
+  test "$CI_SCOPE" = default
+)
 # All original stages pass, but only actual EXIT finalization may publish PASS.
 # Each failure uses the real cleanup function with bounded local owner fakes.
 cleanup_root="$test_root/cleanup-runtime"
@@ -454,6 +534,10 @@ done
     shift 4
     printf '%s\n' "$@" >> "$CI_RUN_DIR/native.argv"
   }
+  python3() {
+    if [ "${3:-}" = verification.collection ]; then return 0; fi
+    command python3 "$@"
+  }
   ci_classify_sql_results() {
     CI_SQL_RESULT_STATUS=PASS
     CI_SQL_RECORDED_EXIT_CODE=0
@@ -508,27 +592,6 @@ done
   [ "$(arg_value "$CI_RUN_DIR/smoke.argv" --suite)" = sort ]
   [ "$(arg_value "$CI_RUN_DIR/targeted.argv" --suite)" = optimizer ]
 
-  NOVA_CI_NATIVE_CROSS_PROCESS_CORE=1
-  NOVA_CI_NATIVE_CROSS_PROCESS_FULL=0
-  SQL_QUERY_TIMEOUT_SECONDS=42
-  run_cross_process_sql_suites
-  [ "$(arg_value "$DISCOVERY_ARGV" --suite)" = all ]
-  [ "$(arg_value "$DISCOVERY_ARGV" --selection-group)" = cross-process-core ]
-  [ "$(arg_value "$CI_RUN_DIR/native.argv" --selection-group)" = cross-process-core ]
-  [ "$(arg_value "$CI_RUN_DIR/native.argv" --suite)" = runtime-filter ]
-  [ "$(arg_value "$CI_RUN_DIR/native.argv" --cluster-mode)" = cross-process ]
-  [ "$(arg_value "$CI_RUN_DIR/native.argv" --cluster-size)" = 3 ]
-  [ "$(arg_value "$CI_RUN_DIR/native.argv" --mode)" = verify ]
-  [ "$(arg_value "$CI_RUN_DIR/native.argv" --query-timeout)" = 42 ]
-  if grep -Fqx -- -j "$CI_RUN_DIR/native.argv"; then exit 1; fi
-  if grep -Fqx -- --include-explicit "$CI_RUN_DIR/native.argv"; then exit 1; fi
-  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/core.argv"
-
-  NOVA_CI_NATIVE_CROSS_PROCESS_FULL=1
-  run_cross_process_sql_suites
-  if grep -Eq '^--(selection-group|include-explicit)$' "$DISCOVERY_ARGV" "$CI_RUN_DIR/native.argv"; then exit 1; fi
-  mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/cross-process-full.argv"
-
   export DECLARATION_ARGV="$CI_RUN_DIR/declaration.argv" MOCK_SQL_DECLARATIONS
   docker() { printf '%s\n' "$*" >> "$CI_RUN_DIR/compose.argv"; }
   rm -f "$CI_RUN_DIR/native.argv"
@@ -543,7 +606,6 @@ done
   RESET_EXCLUSIVE_FIXTURE=true
   MOCK_SQL_DECLARATIONS='{"schema":1,"suites":[{"cases":[{"conditions":{}}]}]}'
   run_sql_suites
-  run_cross_process_sql_suites
   [ ! -e "$CI_RUN_DIR/compose.argv" ]
 
   MOCK_SQL_DECLARATIONS='{"schema":1,"suites":[{"cases":[{"conditions":{"rest_isolation":"mv"}},{"conditions":{"rest_isolation":"mv"}}]}]}'
@@ -551,12 +613,6 @@ done
   [ "$(wc -l < "$CI_RUN_DIR/compose.argv")" -eq 2 ]
   grep -Fqx -- --include-explicit "$DECLARATION_ARGV"
   [ "$(arg_value "$DECLARATION_ARGV" --suite)" = optimizer ]
-  NOVA_CI_NATIVE_CROSS_PROCESS_FULL=0
-  run_cross_process_sql_suites
-  [ "$(wc -l < "$CI_RUN_DIR/compose.argv")" -eq 4 ]
-  [ "$(arg_value "$DECLARATION_ARGV" --selection-group)" = cross-process-core ]
-  [ "$(grep -c -- ' -p nr-fixture-exclusive .* down -v$' "$CI_RUN_DIR/compose.argv")" -eq 2 ]
-  [ "$(grep -c -- ' -p nr-fixture-exclusive .* up -d --wait$' "$CI_RUN_DIR/compose.argv")" -eq 2 ]
   RESET_EXCLUSIVE_FIXTURE=false
 
   ci_start_external_sql_fixture() {

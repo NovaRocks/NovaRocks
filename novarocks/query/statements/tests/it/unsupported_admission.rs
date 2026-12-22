@@ -175,7 +175,7 @@ fn assert_refusal(line: usize, source: &str, owner: Owner, subject: &str) {
             table::validate_trino_ctas(source, &node, &control)
         }
         (Owner::View, Ok(Prepare(Prep::CreateView(node)))) => {
-            ViewCommand::trino_create(source, &node).map(drop)
+            ViewCommand::trino_create(source, &node, "alice".into()).map(drop)
         }
         (Owner::Alter, Ok(Prepare(Prep::RenameTable(node)))) => {
             trino_table_command::lower_trino_rename_table(source, &node).map(drop)
@@ -285,7 +285,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 211,
+        exercised, 206,
         "reconcile the statement gate with the grammar ledger"
     );
 }

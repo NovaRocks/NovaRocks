@@ -22,6 +22,19 @@ use novarocks_sql::compiler::{
     CatalogRelationFact, SqlCapturedCatalogPreparation, SqlCompileControl, SqlCompileError,
 };
 
+fn local_view_fact(
+    need: &novarocks_sql::compiler::CatalogRelationNeed,
+    view: &std::sync::Arc<novarocks_sql::planning::catalog::SqlViewDefinition>,
+) -> Result<CatalogRelationFact, novarocks_sql::compiler::CompletionProtocolError> {
+    let mut fact = CatalogRelationFact::view(need, view.clone())?;
+    if let novarocks_connector_types::ViewExecutionMode::Definer { owner } = &view.execution_mode {
+        fact.set_view_owner(
+            novarocks_access_control::AccessSubject::new(owner.clone(), vec![]).unwrap(),
+        );
+    }
+    Ok(fact)
+}
+
 // The fixture supplies only immutable local relation facts. SQL remains the
 // sole dependency collector, declaration validator, and type author.
 pub(super) fn analyze_local_definition(
@@ -43,7 +56,7 @@ pub(super) fn analyze_local_definition(
             .needs()
             .iter()
             .map(|need| match request.local_views.get(need.relation()) {
-                Some(view) => CatalogRelationFact::view(need, view.clone()),
+                Some(view) => local_view_fact(need, view),
                 None => CatalogRelationFact::missing(need, "absent local fixture relation"),
             })
             .collect::<Result<Vec<_>, _>>()
@@ -274,7 +287,7 @@ fn capture_snapshot_query(
             .map(|need| {
                 lookups.push(need.relation().clone());
                 match snapshot.get(need.relation()) {
-                    Some(view) => CatalogRelationFact::view(need, view.clone()),
+                    Some(view) => local_view_fact(need, view),
                     None => CatalogRelationFact::missing(need, "absent local fixture relation"),
                 }
             })

@@ -53,7 +53,7 @@ tools/ci/docs-reference.sh check
 1. 从两本手册中选对读者和入口。用户需要可以操作的步骤，开发者需要实现位置和验证方法。新专题从同册首页或主题页链接过去，并提供返回入口。
 2. 核对实际版本和依赖。在仓库根按[文档检查说明](../../../../AGENTS.md#提交前检查)安装 Node.js 22 和锁定的工具依赖。运行下面的检查，修正大小写、失效锚点和从首页到不了的页面。
 3. 预览标题、表格和代码块。复制正文中的命令，在干净的独占目录执行。检查预期成功、拒绝条件和清理。涉及目录或表名时使用独占的测试对象。
-4. 只改函数解释时，用实际语句核对示例。修改公开声明时，另外重建生成页。改到下表的输入或预期时，另做[执行检查](#复核执行示例)。
+4. 只改函数解释时，用实际语句核对示例。修改公开声明时，另外重建生成页。改到下表的输入或预期时，可用[本地示例脚本](#复核执行示例)复核。
 
 ```bash
 npm --prefix tools/ci/docs-links test
@@ -75,7 +75,7 @@ git diff --check
 
 先确认 [四个进程的端口](../../user-guide/deployment/README.md)空闲，按[文档检查说明](../../../../AGENTS.md#提交前检查)构建并运行。失败时根据文件、行号或角色定位。比如将月报中的 `100.0` 临时改成 `90.0`，Asia 的完成率会从 80 变成 72。查看 `report-totals` 的差异后撤销这一处并重跑。改预期要给出独立演算或同版用例，避免直接抄回实际输出。正常返回和断言失败都会停止子进程并删除临时目录。若外部强制中断，先核实进程命令和目录归属，再按[停止流程](../../user-guide/deployment/README.md)清理。
 
-[链接检查](../../../../../.github/workflows/docs-links.yml)检查结构和已提交的参考资料。[示例工作流](../../../../../.github/workflows/docs-examples.yml)按 PR 路径筛选，再比较上述页面中的已选代码块和配置写入片段。只改说明文字可跳过编译。改选中片段、脚本内预期、生成工具、生成页或工作流列出的产品来源，会构建服务、运行示例并[核对参考资料](references.md#核对工作流会不会选中这次改动)。手动触发也执行这些步骤。新加输入或声明来源时同时复核路径筛选与脚本判断。
+PR 的[文档链接检查](../../../../../.github/workflows/docs-links.yml)核对结构和已提交的参考资料，不运行示例或重新生成页面。示例脚本供作者在本地按需运行。修改产品声明或生成逻辑时，先[核对声明来源](references.md#核对声明来源)，再按[维护生成资料](#维护生成资料)重建。
 
 需要外部服务的步骤由改动该场景的作者单独验证。按[湖上读写](../../user-guide/connectors/iceberg/README.md)、[成员恢复](../../user-guide/administration/replace-worker.md)或[性能案例](../../user-guide/performance/README.md)说明准备独占资源，记录版本、原始结果和清理情况。凭据、写入、故障注入和基准测试不放入上述示例检查。
 
@@ -93,7 +93,7 @@ git diff --cached --check
 git diff --cached
 ```
 
-确认暂存区只有预期内容再提交，例如 `git commit -m "Clarify array indexing in the scalar function guide"`。按 [PR 模板](../../../../../.github/PULL_REQUEST_TEMPLATE.md)说明变更、命令、结果、未运行项及 ADR 影响。推送后核对 PR 的实际提交和检查结果，区分[本地验证、PR 检查和合并队列](../testing/test-governance.md#pr-准入链路)。
+确认暂存区只有预期内容再提交，例如 `git commit -m "Clarify array indexing in the scalar function guide"`。按 [PR 模板](../../../../../.github/PULL_REQUEST_TEMPLATE.md)说明变更、命令、结果、未运行项及 ADR 影响。推送后核对 PR 的实际提交和检查结果，区分[开发验证、PR 检查和手动回归](../testing/README.md)。
 
 ## 审查一项跨章改动
 

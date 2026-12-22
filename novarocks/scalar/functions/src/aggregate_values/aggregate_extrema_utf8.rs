@@ -325,3 +325,6 @@ pub fn observed<T>(
     work.finish()?;
     result
 }
+
+#[cfg(test)]
+mod tests;

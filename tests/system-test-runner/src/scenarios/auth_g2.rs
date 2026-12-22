@@ -49,7 +49,7 @@ use std::{
 use tempfile::TempDir;
 
 const SRC: &str = "tests/system-test-runner/src/scenarios";
-const CASES: [(&str, &str, &[&str]); 6] = [
+const CASES: [(&str, &str, &[&str]); 9] = [
     (
         "auth-g2/rule-lifecycle",
         "role.configuration",
@@ -72,9 +72,24 @@ const CASES: [(&str, &str, &[&str]); 6] = [
         "mv.admission",
         &["mv-seed", "other-file", "other-read-only", "mv-system"],
     ),
+    (
+        "auth-g3/view-access",
+        "catalog.view",
+        &["view-system", "view-catalog"],
+    ),
+    (
+        "auth-g3/view-functions",
+        "table-function",
+        &["view-changes"],
+    ),
+    (
+        "auth-g3/view-commands",
+        "catalog.view",
+        &["view-ddl", "view-restart"],
+    ),
 ];
 
-struct G2 {
+struct AuthorizationScenario {
     name: &'static str,
     feature: &'static str,
     stages: &'static [&'static str],
@@ -85,7 +100,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     CASES
         .into_iter()
         .map(|(name, feature, stages)| {
-            Box::new(G2 {
+            Box::new(AuthorizationScenario {
                 name,
                 feature,
                 stages,
@@ -103,13 +118,13 @@ struct Fixture {
     server: Option<ManagedProcess>,
 }
 
-impl G2 {
+impl AuthorizationScenario {
     fn case(&self) -> &str {
         self.name.split_once('/').unwrap().1
     }
 }
 
-impl Scenario for G2 {
+impl Scenario for AuthorizationScenario {
     fn name(&self) -> &'static str {
         self.name
     }
@@ -129,7 +144,10 @@ impl Scenario for G2 {
                 "query-visibility" => &["query.admission", "trino.client", "trino.protocol"],
                 "change-window" => &["iceberg.read", "trino.interop"],
                 "mv-transition" => &["mv.rewrite", "mv.refresh"],
-                _ => unreachable!("unknown G2 scenario"),
+                "view-access" => &["trino.interop", "iceberg.dml", "catalog.listing"],
+                "view-functions" => &["catalog.view", "trino.interop"],
+                "view-commands" => &["iceberg.rest", "sql.syntax"],
+                _ => unreachable!("unknown authorization scenario"),
             },
         }
     }
@@ -142,7 +160,10 @@ impl Scenario for G2 {
             .with_heavy(EXPLICIT_DISTRIBUTED)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_fixture(
-                if matches!(self.case(), "actions" | "metadata" | "change-window") {
+                if matches!(
+                    self.case(),
+                    "actions" | "metadata" | "change-window" | "view-functions"
+                ) {
                     ScenarioFixture::PrivateRestWithSpark
                 } else {
                     ScenarioFixture::PrivateRest
@@ -177,7 +198,7 @@ impl Scenario for G2 {
                 .map(shared),
             );
         }
-        if self.case() == "change-window" {
+        if matches!(self.case(), "change-window" | "view-functions") {
             for path in [
                 "iceberg-table-changes/prepare.sh",
                 "iceberg-table-changes/generate.scala",
@@ -199,7 +220,7 @@ impl Scenario for G2 {
             root: root.canonicalize()?,
             registration: register(
                 root,
-                "auth-g2",
+                self.name.split_once('/').unwrap().0,
                 self.case(),
                 "Private rule sources, role inputs, JDBC, stock containers and lake objects",
             )?,
@@ -432,6 +453,8 @@ impl Fixture {
                         | "metadata"
                         | "catalog-only"
                         | "changes"
+                        | "view-catalog"
+                        | "view-changes"
                 )
             };
             if file {
@@ -490,6 +513,14 @@ impl Fixture {
                 "file.group-file",
                 path("groups"),
             );
+            if stage.starts_with("view-") {
+                overlay.set(
+                    target,
+                    RoleFile::GroupProvider,
+                    "file.refresh-period",
+                    "100ms",
+                );
+            }
             if auth {
                 for (key, value) in [
                     ("http-server.authentication.type", "PASSWORD,JWT".to_owned()),
@@ -519,8 +550,8 @@ impl Fixture {
             }
             let source = match stage {
                 "read-only" => Some(path("readonly.properties")),
-                "connector" | "catalog-only" | "default" | "seed" | "mv-seed" | "other-file"
-                | "other-read-only" => None,
+                "connector" | "catalog-only" | "view-catalog" | "default" | "seed" | "mv-seed"
+                | "other-file" | "other-read-only" => None,
                 "sources" => Some(format!(
                     "{},{}",
                     path("http.properties"),
@@ -561,7 +592,7 @@ impl Fixture {
 #[test]
 fn authorization_stages_use_distinct_roles_and_require_all_three_workers() {
     let cases = scenarios();
-    assert_eq!(cases.len(), 6);
+    assert_eq!(cases.len(), 9);
     for case in cases {
         let d = case.declaration();
         assert!(d.check_fixed_inputs(1).is_err());

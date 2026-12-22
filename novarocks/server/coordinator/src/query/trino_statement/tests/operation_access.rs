@@ -288,3 +288,180 @@ async fn like_checks_every_observed_source_column_before_target_creation() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn view_observation_precedes_transfer_and_existence_skips_analysis() {
+    let (policy, _) = policy();
+    let host = control(policy.clone());
+    crate::server::with_statement_service_and_control(
+        Default::default(),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        host.clone(),
+        async |service, workload, _| {
+            let run = async |sql: &str| {
+                let session = service.open_coordinator_statement_session(request(&service, &host)).unwrap();
+                let result = execute(&session, sql).await;
+                session.close();
+                workload.wait_until_no_root_responsibilities().await;
+                result
+            };
+            run("CREATE VIEW src AS SELECT 1 AS x").await.unwrap();
+            run("CREATE VIEW v AS SELECT x FROM src").await.unwrap();
+            run("CREATE VIEW inv SECURITY INVOKER AS SELECT x FROM src").await.unwrap();
+            policy.decide(|_, call| match call {
+                Call::Catalog(_, Action::SetViewAuthorization { .. }) => Err(AccessError::Denied("transfer".into())),
+                _ => Ok(()),
+            });
+            let transfers = || policy.calls().into_iter().filter(|(_, c)| matches!(c, Call::Catalog(_, Action::SetViewAuthorization {..}))).count();
+            for sql in [
+                "ALTER VIEW absent SET AUTHORIZATION ROLE r",
+                "ALTER VIEW v SET AUTHORIZATION ROLE r",
+                "ALTER VIEW v SET AUTHORIZATION USER \" \"",
+            ] {
+                assert!(run(sql).await.is_err(), "{sql}");
+                assert_eq!(transfers(), 0);
+            }
+            for target in ["v", "inv"] {
+                let err = run(&format!("ALTER VIEW {target} SET AUTHORIZATION USER Bob")).await.unwrap_err();
+                assert!(err.user_error().unwrap().message().contains("transfer"), "{err:?}");
+            }
+            assert_eq!(transfers(), 2);
+            run("CREATE VIEW IF NOT EXISTS v AS SELECT x FROM absent").await.unwrap();
+            run("CREATE VIEW verified AS SELECT x FROM v").await.unwrap();
+            // A denied transfer must have left v owned by alice, including
+            // for the subsequent analysis of the original body.
+            assert!(policy.calls().iter().any(|(subject, call)| {
+                subject.user().as_ref() == "alice" && matches!(call, Call::Catalog(_, Action::SelectFromColumns { table, .. }) if table.table == "src")
+            }));
+            assert!(!policy.calls().iter().any(|(subject, _)| subject.user().as_ref() == "Bob"));
+            policy.decide(|_, call| match call {
+                Call::Catalog(_, Action::CreateView(_)) => Err(AccessError::Denied("create".into())),
+                _ => Ok(()),
+            });
+            assert!(run("CREATE VIEW IF NOT EXISTS v AS SELECT 1 AS x").await.is_err());
+        },
+    ).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn describe_explain_and_create_use_the_transferred_view_owner() {
+    use novarocks_query::session_value::{PreparedStatementDefinition, PreparedStatementSnapshot};
+    let (policy, _) = policy();
+    let host = control(policy.clone());
+    crate::server::with_statement_service_and_control(
+        Default::default(),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        host.clone(),
+        async |mut service, workload, _| {
+            service.topology = crate::query::tests::ready_statement_topology();
+            let run = async |sql: &str| {
+                let (id, identity, value) = request(&service, &host).into_parts();
+                let prepared = PreparedStatementSnapshot::new(vec![(
+                    "p".into(),
+                    PreparedStatementDefinition::new("SELECT x FROM v".into()),
+                )])
+                .unwrap();
+                let session = service
+                    .open_coordinator_statement_session(StatementSessionRequest::new(
+                        id,
+                        identity,
+                        value.with_prepared_statements(prepared),
+                        host.access_control(),
+                    ))
+                    .unwrap();
+                let result = execute(&session, sql).await;
+                session.close();
+                workload.wait_until_no_root_responsibilities().await;
+                result
+            };
+            run("CREATE VIEW src SECURITY INVOKER AS SELECT 1 AS x")
+                .await
+                .unwrap();
+            run("CREATE VIEW v AS SELECT x FROM src").await.unwrap();
+            run("ALTER VIEW v SET AUTHORIZATION USER Bob")
+                .await
+                .unwrap();
+            policy.decide(|subject, call| match call {
+                Call::Catalog(_, Action::CreateViewWithSelectFromColumns { table, .. })
+                    if table.table == "src" && subject.user().as_ref() == "Bob" =>
+                {
+                    Err(AccessError::Denied("Bob denied src".into()))
+                }
+                _ => Ok(()),
+            });
+            for sql in [
+                "DESCRIBE INPUT p",
+                "DESCRIBE OUTPUT p",
+                "EXPLAIN (TYPE LOGICAL) SELECT x FROM v",
+                "CREATE VIEW derived AS SELECT x FROM v",
+            ] {
+                let error = run(sql).await.unwrap_err();
+                let user = error
+                    .user_error()
+                    .unwrap_or_else(|| panic!("{sql}: {error:?}"));
+                assert_eq!(
+                    user.code().as_str(),
+                    "sql.analyze.permission_denied",
+                    "{sql}: {user:?}"
+                );
+                assert!(
+                    user.message()
+                        .contains("View owner does not have sufficient privileges: Bob denied src"),
+                    "{sql}: {user:?}"
+                );
+            }
+        },
+    )
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_view_on_the_command_thread_can_cancel_an_owner_lookup() {
+    let policy = Arc::new(TestPolicy::default());
+    let groups = Arc::new(novarocks_access_control_testkit::TestUserGroups::default());
+    let host = Arc::new(
+        novarocks_catalog::ConnectorControlHost::new()
+            .with_user_groups(groups.clone())
+            .with_system_policies(vec![policy], false)
+            .unwrap(),
+    );
+    crate::server::with_statement_service_and_control(
+        Default::default(),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        host.clone(),
+        async |service, workload, _| {
+            let session = || {
+                service
+                    .open_coordinator_statement_session(request(&service, &host))
+                    .unwrap()
+            };
+            let create = session();
+            execute(&create, "CREATE VIEW src AS SELECT 1 AS x")
+                .await
+                .unwrap();
+            create.close();
+            workload.wait_until_no_root_responsibilities().await;
+            let (started, entered) = tokio::sync::oneshot::channel();
+            *groups.pending.lock().unwrap() = Some(started);
+            let pending = session();
+            let work = execute(&pending, "CREATE VIEW dst AS SELECT x FROM src");
+            tokio::pin!(work);
+            tokio::select! {
+                entry = entered => entry.unwrap(),
+                result = &mut work => panic!("escaped group lookup: {result:?}"),
+            }
+            pending.cancel_current(QueryCancellationReason::ClientCancelRequested);
+            assert!(work.await.is_err());
+            pending.close();
+            workload.wait_until_no_root_responsibilities().await;
+            let retry = session();
+            execute(&retry, "CREATE VIEW dst AS SELECT x FROM src")
+                .await
+                .unwrap();
+            retry.close();
+            workload.wait_until_no_root_responsibilities().await;
+            assert_eq!(*groups.calls.lock().unwrap(), ["alice", "alice"]);
+        },
+    )
+    .await;
+}

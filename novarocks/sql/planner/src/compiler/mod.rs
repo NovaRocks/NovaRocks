@@ -29,7 +29,9 @@ use std::time::Instant;
 
 use crate::analyze_error::AnalyzeError;
 use crate::analyzer::QueryAnalysisPurpose;
-pub use crate::analyzer::access_columns::RelationAccess;
+pub use crate::analyzer::access_columns::{
+    AccessRecord, AccessTarget, CheckContext, CheckSubject, RelationRead,
+};
 pub use crate::explain::ExplainLevel;
 pub use crate::optimizer::options::SessionOptimizerSettings;
 mod prepared_description;
@@ -2318,7 +2320,7 @@ enum BoundBody {
 }
 
 impl SqlBoundQuery {
-    pub fn take_relation_access(&mut self) -> Vec<RelationAccess> {
+    pub fn take_relation_access(&mut self) -> Vec<AccessRecord> {
         self.factory.access.take()
     }
 

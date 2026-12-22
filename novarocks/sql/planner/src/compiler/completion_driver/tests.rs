@@ -2671,8 +2671,11 @@ fn access_to_an_unused_field_precedes_mv_discovery_and_statistics() {
     };
     assert_eq!(relations.len(), 1);
     let read = &relations[0];
-    assert_eq!(read.relation.table, "orders");
-    assert_eq!(read.columns, ["order_key".to_owned()].into());
+    assert_eq!(read.relation().unwrap().relation.table, "orders");
+    assert_eq!(
+        read.relation().unwrap().columns,
+        ["order_key".to_owned()].into()
+    );
     let denied = SqlCompileError::access(
         novarocks_access_control::AccessError::Denied("Cannot select order_key".into()),
         read.span,
@@ -2730,8 +2733,14 @@ fn same_value_view_fields_survive_access_and_physical_completion() {
         panic!("invoker reads")
     };
     assert_eq!(relations.len(), 2);
-    assert_eq!(relations[0].columns, ["a", "b"].map(String::from).into());
-    assert_eq!(relations[1].columns, ["order_key".to_owned()].into());
+    assert_eq!(
+        relations[0].relation().unwrap().columns,
+        ["a", "b"].map(String::from).into()
+    );
+    assert_eq!(
+        relations[1].relation().unwrap().columns,
+        ["order_key".to_owned()].into()
+    );
     let allowed = SqlFactBatch::RelationAccess(*id);
     let stats = incomplete(SqlCompiler::finish(access, allowed, &control).unwrap());
     let reads = incomplete(answer_statistics(stats));

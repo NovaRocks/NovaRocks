@@ -49,15 +49,13 @@ def json_command(argv, repo):
     return json.loads(subprocess.check_output([str(value) for value in argv], cwd=repo, text=True))
 
 
-def prepare(repo, root, *, inputs=None, source_path=None, profile=None, formal=False):
+def prepare(repo, root, *, inputs=None, source_path=None, profile=None):
     inputs = inputs or exclusive(Path(root) / 'preparations', 'prep') / 'inputs'
     argv = [sys.executable, str(Path(repo) / 'tools/ci/test-run.py'), 'prepare', '--output', str(inputs)]
     if source_path is not None:
         argv += ['--source-start', str(source_path)]
     if profile is not None:
         argv += ['--profile', profile]
-    if formal:
-        argv.append('--formal')
     with (inputs.parent / 'prepare.log').open('xb') as log:
         subprocess.run(argv, cwd=repo, stdout=log, stderr=subprocess.STDOUT, check=True)
     return inputs
@@ -121,8 +119,7 @@ def selection(repo, base, native, declaration):
     return chosen
 
 
-FROZEN_SELECTION_SCHEMA = 7
-READABLE_FROZEN_SELECTION_SCHEMAS = (5, 6, FROZEN_SELECTION_SCHEMA)
+FROZEN_SELECTION_SCHEMA = 8
 DEFAULT_SYSTEM_ROLE_TEMPLATE_DIR = 'tools/ci/fixtures/system-scenarios-base'
 
 
@@ -131,8 +128,6 @@ def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system
     native = inventory(repo, inputs)
     chosen = selection(repo, base, native, declaration)
     scope_values = scopes(repo, native, chosen)
-    formal_scopes = ([scope for scope in scope_values if not scope.key.startswith('functional:')]
-                     + sql_scopes(native['sql'], set()) + system_scopes(native['system'], set()))
     prepared = read_json(inputs / 'prepared.json', 2)
     if profile is not None and profile != prepared['profile']:
         raise ValueError('explicit nextest profile differs from preparation profile')
@@ -156,7 +151,6 @@ def freeze_selection(repo, inputs, base, declaration, *, sql_config=None, system
     }
     return {
         'schema': FROZEN_SELECTION_SCHEMA, 'selection': chosen, 'scopes': [scope_dict(scope) for scope in scope_values],
-        'formal_scopes': [scope_dict(scope) for scope in formal_scopes],
         'native': {key: native[key] for key in ('receipt', 'settings', 'metadata', 'stage_specs',
                                                'regular_inventory', 'ignored_units', 'repo', 'inputs')},
     }
@@ -226,6 +220,10 @@ def rust_scopes(native, chosen):
     for binary, suite in listing['rust-suites'].items():
         for name, case in suite['testcases'].items():
             classification = ignored.get('rust-test:' + binary + '::' + name)
+            if classification and classification.get('mode') == 'loom':
+                unit = UnitKey('rust-test', binary + '::' + name, 'loom')
+                result.append(Scope(str(unit), (unit,), selected=False, tier='heavy'))
+                continue
             if case.get('ignored') and (not classification or classification['class'] != 'heavy'):
                 continue
             key = binary + '::' + name
@@ -236,35 +234,9 @@ def rust_scopes(native, chosen):
             result.append(Scope(str(unit), (unit,), initial_state='isolated', selected=wanted,
                                 tier='heavy' if case.get('ignored') else 'regular'))
     chosen['resolved_heavy_ignored'] = [dict(ignored[str(scope.units[0])], unit=str(scope.units[0]), selected=scope.selected)
-                                      for scope in result if scope.tier == 'heavy']
+                                      for scope in result if scope.tier == 'heavy' and scope.units[0].mode == 'default']
     result.append(Scope('rust-doctest:workspace', (UnitKey('rust-doctest','workspace'),),
                         initial_state='isolated', selected=chosen['doctest']))
-    return result
-
-
-def sql_scopes(declarations, selected):
-    result = []
-    for suite in declarations['suites']:
-        groups = {'regular': [], 'heavy': []}
-        for case in suite['cases']:
-            tier = 'heavy' if case['explicit_only'] else 'regular'
-            groups[tier].append(UnitKey.parse(case['id']))
-        key = 'sql-suite:' + suite['name']
-        for tier, units in groups.items():
-            if units:
-                suffix = ':explicit' if tier == 'heavy' and groups['regular'] else ''
-                result.append(Scope(key + suffix, tuple(units), selected=suite['name'] in selected,
-                                    tier=tier, suspended=bool(suite.get('disabled_reason'))))
-    return result
-
-
-def system_scopes(declarations, selected):
-    result = []
-    for item in declarations['scenarios']:
-        unit=UnitKey('system-scenario',item['name'])
-        result.append(Scope(str(unit), (unit,),
-            selected=item['name'] in selected, tier='regular' if item.get('default') else 'heavy',
-            suspended=bool(item.get('paused'))))
     return result
 
 
@@ -275,9 +247,8 @@ def stage_scopes(declarations, selected):
         unit=UnitKey('stage',item['name'],mode)
         deferred = dict(RUST_AGGREGATE_DEFERRED) if item['name'] == RUST_AGGREGATE else None
         result.append(Scope(str(unit), (unit,), initial_state='immutable',
-            selected=item['name'] in selected and deferred is None,
-            tier='heavy' if item['tier']=='full' else 'regular', deferred=deferred,
-            executor='independent' if mode != 'default' else 'prepared'))
+            selected=mode == 'default' and item['name'] in selected and deferred is None,
+            tier='heavy' if item['tier']=='full' else 'regular', deferred=deferred))
     return result
 
 
@@ -318,7 +289,6 @@ def functional_argv(native, chosen, side, *, output=None):
         argv += ['--config', config]
     argv += settings[side + '_arguments']
     selected = chosen['functional_verification'][side]
-    # Schema 5 saved its only argv in arguments. Resume keeps those bytes.
     dispatch_arguments = selected.get('execution_arguments', selected['arguments'])
     argv += dispatch_arguments
     if output is None:
@@ -366,6 +336,11 @@ def functional_preflight(repo, attempt, native, chosen, selected, environment):
 
 
 def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
+    code, _ = recorded_invocation(root, repo, kind, name, units, argv, spec, materials, environment)
+    return code
+
+
+def recorded_invocation(root, repo, kind, name, units, argv, spec, materials, environment=None):
     environment = dict(os.environ if environment is None else environment)
     argv = [str(value) for value in argv]
     native_argv = argv
@@ -404,9 +379,9 @@ def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
             code = None
             spawn_error = {'type': 'UnknownNativeExit',
                            'message': 'System process owner exit record is missing or incomplete'}
-    invocation_record.finish(started, code, str(log), materials, spawn_error=spawn_error,
+    record_path = invocation_record.finish(started, code, str(log), materials, spawn_error=spawn_error,
                              wrapper_code=wrapper_code if kind == 'functional-system' else None)
-    return wrapper_code if wrapper_code is not None else 127
+    return (wrapper_code if wrapper_code is not None else 127), record_path
 
 
 def confirmations(attempt):
@@ -475,7 +450,7 @@ def owned_attempt(root, declarations=(), current=False, *, run_id=None, preparat
     return result
 
 
-def compose_root(root, scope_values, target, layer='dev', current=None, independent_results=()):
+def compose_root(root, scope_values, target, current=None):
     root = Path(root).resolve()
     attempts, confirmed = [], []
     run_id = target['run_id']
@@ -510,8 +485,7 @@ def compose_root(root, scope_values, target, layer='dev', current=None, independ
         target = dict(target, source_valid=False)
     disposition = Dispositions.read(Path(__file__).resolve().parents[1]/'baselines/dispositions.json')
     target = dict(target, current_attempt=current or (attempts[-1].id if attempts else None))
-    value = compose(target, layer, attempts, scope_values, disposition, confirmed,
-                    admission_current=layer == 'admission')
+    value = compose(target, 'dev', attempts, scope_values, disposition, confirmed)
     if source_errors:
         value['source_errors'] = {'reason': 'source state changed during verification run',
                                   'observations': source_errors}
@@ -522,35 +496,19 @@ def compose_root(root, scope_values, target, layer='dev', current=None, independ
     if target.get('setup_error'):
         value['setup_error'] = target['setup_error']
         value['layer_ok'] = False
-    value['evidence_class']='local-rehearsal' if layer=='admission' else 'local-development'
-    if layer=='admission':
-        rehearsal_scopes=copy.deepcopy(required_scopes('admission',scope_values))
-        for scope in rehearsal_scopes:
-            scope.selected=True
-            scope.deferred=None
-            scope.executor="prepared"
-        rehearsal=compose(target,'dev',attempts,rehearsal_scopes,disposition,confirmed)
-        value['local_rehearsal']={
-            'membership':'all regular units before admission quarantine exclusions',
-            'qualifies_for_admission':False,
-            'layer_ok_semantics':'development composition of all regular units, including quarantined units',
-            'admission_membership_exclusions':{str(unit):entry
-                for scope in rehearsal_scopes for unit in scope.units
-                for entry in [disposition.excluded(unit)] if entry},
-            'layer_ok':rehearsal['layer_ok'],'scopes':rehearsal['scopes']}
+    value['evidence_class'] = 'local-development'
     audit_failed = False
-    if layer == 'dev':
-        # Read deferred-stage observations through the same evidence rules. They
-        # do not create a second execution obligation or a synthetic stage PASS.
-        deferred = [copy.deepcopy(scope) for scope in scope_values if scope.deferred and not scope.selected]
-        for scope in deferred:
-            scope.selected = True
-        audit = compose(target, 'dev', attempts, deferred, disposition, confirmed)
-        value['deferred_scopes'] = audit['scopes']
-        audit_failed = any(item['verdict'] in {'failed', 'inconsistent'} or item['cleanup_obligations']
-                           for item in audit['scopes'])
-        if audit_failed:
-            value['layer_ok'] = False
+    # Read deferred-stage observations through the same evidence rules. They
+    # do not create a second execution obligation or a synthetic stage PASS.
+    deferred = [copy.deepcopy(scope) for scope in scope_values if scope.deferred and not scope.selected]
+    for scope in deferred:
+        scope.selected = True
+    audit = compose(target, 'dev', attempts, deferred, disposition, confirmed)
+    value['deferred_scopes'] = audit['scopes']
+    audit_failed = any(item['verdict'] in {'failed', 'inconsistent'} or item['cleanup_obligations']
+                       for item in audit['scopes'])
+    if audit_failed:
+        value['layer_ok'] = False
     value['resume_exceptions'] = []
     for child in candidates:
         selection_file = child/'selection.json'
@@ -560,137 +518,48 @@ def compose_root(root, scope_values, target, layer='dev', current=None, independ
                 value['resume_exceptions'].append({'attempt':child.name,
                     'selection':str(selection_file), 'exception':exception})
     value['unselected_obligations']=unselected_obligations(scope_values)
-    value['independent_obligations'] = [scope_dict(scope) for scope in scope_values
-                                        if scope.selected and not scope.suspended
-                                        and scope.executor == 'independent']
-    value['delivery'] = independent_delivery(value, target, independent_results)
-    if layer == 'dev':
-        saved_path = root / 'selection.json'
-        saved = read_json(saved_path, READABLE_FROZEN_SELECTION_SCHEMAS)['selection'] if saved_path.is_file() else {}
-        side_reports = saved.get('functional_verification', {})
-        active = {row['key']: row for row in value['scopes']}
-        preflights = {side: [] for side in side_reports}
-        for child in candidates:
-            path = child / 'functional-preflight.json'
-            if not path.is_file():
-                continue
-            for side, check in read_json(path)['checks'].items():
-                if side in preflights:
-                    preflights[side].append({'attempt': child.name, 'ref': str(path), **check})
-        value['functional_verification'] = {
-            side: dict(report, result=active.get('functional:' + side),
-                       preflights=preflights[side],
-                       status=active.get('functional:' + side, {}).get('verdict', 'no_obligations'))
-            for side, report in side_reports.items()
-        }
-        workspace = [item for key, item in active.items() if not key.startswith('functional:')]
-        workspace_ok = (not audit_failed and not source_errors and all(
-            row['verdict'] in {'satisfied', 'known_failure', 'excluded'}
-            and not row['cleanup_obligations'] for row in workspace))
-        workspace_ok &= all(row['status'] == 'pass' for row in value['delivery']['independent'])
-        value['workspace_verification'] = {
-            'status': ('FAIL' if not workspace_ok else
-                       'PASS' if workspace or value['independent_obligations'] else 'NO_OBLIGATIONS'),
-            'scopes': [row['key'] for row in workspace],
-        }
-        value['joint_full_regression'] = {
-            'status': 'NOT_RUN', 'reason': 'normal development verification does not run the joint full suite'}
-        no_obligations = not value['scopes'] and not value['independent_obligations']
-        if (no_obligations and not audit_failed and not target.get('setup_error')
-                and target.get('source_valid', True)):
-            value['layer_ok'] = True
-            value['delivery']['status'] = 'pass'
-            value['status'] = 'NO_OBLIGATIONS'
-        else:
-            value['layer_ok'] = value['delivery']['status'] == 'pass'
-            value['status'] = 'PASS' if value['layer_ok'] else 'FAIL'
+    value['delivery'] = {'status': 'pass' if value['layer_ok'] else 'fail'}
+    saved_path = root / 'selection.json'
+    saved = read_json(saved_path, FROZEN_SELECTION_SCHEMA)['selection'] if saved_path.is_file() else {}
+    side_reports = saved.get('functional_verification', {})
+    active = {row['key']: row for row in value['scopes']}
+    preflights = {side: [] for side in side_reports}
+    for child in candidates:
+        path = child / 'functional-preflight.json'
+        if not path.is_file():
+            continue
+        for side, check in read_json(path)['checks'].items():
+            if side in preflights:
+                preflights[side].append({'attempt': child.name, 'ref': str(path), **check})
+    value['functional_verification'] = {
+        side: dict(report, result=active.get('functional:' + side),
+                   preflights=preflights[side],
+                   status=active.get('functional:' + side, {}).get('verdict', 'no_obligations'))
+        for side, report in side_reports.items()
+    }
+    workspace = [item for key, item in active.items() if not key.startswith('functional:')]
+    workspace_ok = (not audit_failed and not source_errors and all(
+        row['verdict'] in {'satisfied', 'known_failure', 'excluded'}
+        and not row['cleanup_obligations'] for row in workspace))
+    value['workspace_verification'] = {
+        'status': ('FAIL' if not workspace_ok else
+                   'PASS' if workspace else 'NO_OBLIGATIONS'),
+        'scopes': [row['key'] for row in workspace],
+    }
+    value['joint_full_regression'] = {
+        'status': 'NOT_RUN', 'reason': 'normal development verification does not run the joint full suite'}
+    no_obligations = not value['scopes']
+    if (no_obligations and not audit_failed and not target.get('setup_error')
+            and target.get('source_valid', True)):
+        value['layer_ok'] = True
+        value['delivery']['status'] = 'pass'
+        value['status'] = 'NO_OBLIGATIONS'
+    else:
+        value['layer_ok'] = value['delivery']['status'] == 'pass'
+        value['status'] = 'PASS' if value['layer_ok'] else 'FAIL'
     output=exclusive(root/'compositions','composition')/'composition.json'
     write_record(output,value)
     return value,output
-
-
-def independent_delivery(composition, target, result_paths):
-    by_scope = {}
-    for path in result_paths:
-        record = read_json(path)
-        scope = record['scope']
-        if scope in by_scope:
-            raise ValueError('multiple independent results cited for ' + scope)
-        by_scope[scope] = (Path(path).resolve(), record)
-    rows = []
-    for scope in composition['independent_obligations']:
-        key = scope['key']
-        if key not in by_scope:
-            rows.append({'scope': key, 'status': 'not_run'})
-            continue
-        path, record = by_scope.pop(key)
-        if (record['source_start'] != target['source_start']
-                or record['source_end'] != target['source_start']
-                or record['run_id'] == target['run_id']):
-            raise ValueError('independent result does not bind the target source: ' + str(path))
-        status = record['status']
-        if status not in {'pass', 'fail', 'not_run'}:
-            raise ValueError('unsupported independent result status: ' + str(path))
-        native = Path(record['native_invocation']).resolve()
-        if path.parent not in native.parents or record['run_id'] != path.parent.name:
-            raise ValueError('independent native result is outside its owning run: ' + str(path))
-        invocation = read_json(native, 2)
-        if (invocation['run_id'] != record['run_id'] or invocation['attempt_id'] != record['run_id']
-                or invocation['units'] != [key] or invocation['exit'] != record['exit']
-                or invocation['cleanup']['summary'] != record['cleanup']):
-            raise ValueError('independent result conflicts with its native invocation: ' + str(path))
-        if status == 'pass' and (record['exit']['code'] != 0 or record['cleanup'] != 'ok'):
-            raise ValueError('independent result lacks a successful native exit and cleanup')
-        rows.append({'scope': key, 'status': status, 'run_id': record['run_id'], 'ref': str(path)})
-    if by_scope:
-        raise ValueError('independent result is outside the saved selection: ' + ', '.join(by_scope))
-    result = 'pass'
-    if not composition['layer_ok'] or any(row['status'] == 'fail' for row in rows):
-        result = 'fail'
-    elif any(row['status'] != 'pass' for row in rows):
-        result = 'incomplete'
-    return {'status': result, 'independent': rows}
-
-
-def execute_independent(repo, root, name):
-    native = {'inputs': str(root / 'unused')}
-    stages = json_command(['bash', str(repo / 'tools/ci/local-full-ci.sh'), '--list-stages'], repo)
-    item = next((item for item in stages['stages'] if item['name'] == name), None)
-    if item is None or native_stage_mode(item) == 'default':
-        raise ValueError('not a declared independent verification stage: ' + name)
-    mode = native_stage_mode(item)
-    unit = UnitKey('stage', name, mode)
-    attempt = exclusive(root / 'independent', mode)
-    source = identity_snapshot.source_snapshot(repo)
-    write_record(attempt / 'source-start.json', source)
-    env = dict(os.environ, NOVA_VERIFY_RUN_ID=attempt.name, NOVA_VERIFY_ATTEMPT_ID=attempt.name)
-    env.pop('NOVA_VERIFY_PREPARED', None)
-    spec = stage_spec(repo, native, item, attempt / 'stage-runtime', adopted=False)
-    if mode == 'miri':
-        toolchain = env.get('MIRI_TOOLCHAIN', 'nightly')
-        tools_argv = ['rustup', 'run', toolchain, 'rustc', '-vV']
-    else:
-        tools_argv = ['rustc', '-vV']
-    compiler = subprocess.run(tools_argv, cwd=repo, env=env, text=True,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    write_record(attempt / 'toolchain.json', {'argv': tools_argv, 'exit': compiler.returncode,
-                                             'output': compiler.stdout})
-    code = invoke(attempt, repo, 'stage', name, [unit], stage_argv(repo, native, item, attempt / 'stage-runtime'),
-                  spec, {}, env)
-    end = identity_snapshot.source_snapshot(repo)
-    write_record(attempt / 'source-end.json', end)
-    evidence = owned_attempt(attempt, [Scope(str(unit), (unit,))], current=True)
-    observation = evidence.observations[0]
-    status = ('pass' if code == 0 and compiler.returncode == 0 and source == end
-              and observation.terminated and observation.cleanup == 'ok' else
-              'fail' if observation.terminated else 'not_run')
-    path = write_record(attempt / 'result.json', {
-        'schema': 1, 'run_id': attempt.name, 'scope': str(unit), 'mode': mode,
-        'source_start': source, 'source_end': end, 'status': status,
-        'exit': observation.detail['invocation']['exit'], 'cleanup': observation.cleanup,
-        'native_invocation': observation.ref, 'toolchain': str(attempt / 'toolchain.json'),
-    })
-    return status, path
 
 
 def _resource_checks(path, run_command):
@@ -912,8 +781,8 @@ def pending_scopes(composition):
 
 
 def unselected_obligations(scope_values):
-    return [{'key':scope.key,'reason':(scope.deferred or {}).get('reason','outside this development impact selection'),
-             'backstop':(scope.deferred or {}).get('backstop','full verification' if scope.tier=='heavy' else 'admission verification'),
+    return [{'key':scope.key,'reason':(scope.deferred or {}).get('reason', 'model execution belongs to the full regression' if scope.units[0].mode != 'default' else 'outside this development impact selection'),
+             'backstop':(scope.deferred or {}).get('backstop','full verification' if scope.tier=='heavy' else 'manual CI'),
              'suspended':scope.suspended} for scope in scope_values if not scope.selected]
 
 

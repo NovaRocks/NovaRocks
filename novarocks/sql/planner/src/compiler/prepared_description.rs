@@ -35,7 +35,7 @@ use crate::column_id::ColumnId;
 
 #[derive(Debug)]
 pub struct SqlPreparedDescription {
-    pub relation_access: Vec<super::RelationAccess>,
+    pub relation_access: Vec<super::AccessRecord>,
     /// Parameters are ordered by their original zero-based source ordinal.
     pub parameters: Vec<FunctionValueType>,
     /// The original visible fields, in output occurrence order.
@@ -249,7 +249,7 @@ impl DescriptionAnalysis {
     pub(crate) fn into_description(
         self,
         fields: Vec<crate::analysis::AnalyzedOutputField>,
-        relation_access: Vec<super::RelationAccess>,
+        relation_access: Vec<super::AccessRecord>,
     ) -> SqlPreparedDescription {
         let columns = fields
             .into_iter()

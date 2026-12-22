@@ -25,12 +25,11 @@ mod content_tests;
 mod bulk_tests;
 #[path = "captured_tests.rs"]
 mod captured_tests;
-#[path = "compact_tests.rs"]
-mod compact_tests;
 #[path = "export_tests.rs"]
 mod export_tests;
-#[path = "hash_layout_index_tests.rs"]
-mod hash_layout_index_tests;
+mod hash_layout_index;
+mod representatives;
+mod sealed_values;
 #[path = "selected_tests.rs"]
 mod selected_tests;
 #[path = "sizing_tests.rs"]
@@ -2860,6 +2859,15 @@ fn read_only_metadata_refusals_preserve_published_keys_and_presence_never_expose
     index
         .intern_batch(&prepared, &hashes, owner.as_ref(), &CopyControl)
         .unwrap();
+    // The first read seals the partial tail. Measure the repeatable metadata
+    // work separately so the injected deadline lands in that same path.
+    assert_eq!(
+        index
+            .read_keys(&[KeyId(0)], owner.as_ref(), &CopyControl)
+            .unwrap()
+            .len(),
+        1
+    );
     let count = Count {
         calls: AtomicUsize::new(0),
         stop_at: None,

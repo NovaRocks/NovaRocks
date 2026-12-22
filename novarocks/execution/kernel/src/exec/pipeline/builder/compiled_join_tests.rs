@@ -2294,7 +2294,8 @@ pub(crate) fn with_hash_probe(
         ChunkSchema::from_compiled_layout(source.output_layout()).unwrap(),
     );
     let tracker = crate::runtime::layout_probe::LayoutProbe::new("duplicate hash match cursor");
-    let runtime = RuntimeState::new(None, None, None, None, None, Arc::clone(&error));
+    let runtime = RuntimeState::new(None, None, None, None, None, Arc::clone(&error))
+        .with_test_query_memory();
     let factory =
         super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error.clone());
     for operator in [&mut probe, &mut build, &mut finalize] {
@@ -2347,6 +2348,9 @@ pub(crate) fn with_hash_probe(
         assert!(applied.output.is_none());
         assert!(matches!(applied.next, NextStep::Runnable));
     }
+    build.begin_exit().unwrap();
+    finalize.begin_exit().unwrap();
+    drop((build, finalize));
     let output = inspect(
         step,
         &runtime,
@@ -2354,8 +2358,7 @@ pub(crate) fn with_hash_probe(
         sorted(oracle(spec, probe_rows, build_rows)),
     );
     drop(probe);
-    drop(build);
-    drop(finalize);
+
     drop(program);
     if !output.is_empty() {
         assert!(tracker.current() > 0);

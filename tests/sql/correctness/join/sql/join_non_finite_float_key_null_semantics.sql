@@ -110,6 +110,11 @@ INSERT INTO ${case_db}.trc6a_decimal_build VALUES ROW(2, 1.0, 0.0), ROW(3, 2.0, 
 
 -- query 16
 -- Reference: relation_decimal_key_empty_side
+-- No pair needs the division. Pin pairwise evaluation here because an ordinary
+-- hash key may run on the build input before the empty probe is known (ADR-0327).
+-- @explain_contains=NEST LOOP JOIN
+-- @explain_not_contains=HASH JOIN
+WITH SESSION novarocks_disable_optimizer_rules = 'JoinToHashJoin'
 SELECT l.id AS left_id, r.id AS right_id
 FROM (SELECT id, k FROM ${case_db}.trc6a_decimal_probe WHERE id = 0) l
 JOIN ${case_db}.trc6a_decimal_build r ON l.k = r.n / r.d;
@@ -131,14 +136,21 @@ SELECT l.id AS left_id, r.id AS right_id
 FROM ${case_db}.trc6a_decimal_probe l JOIN ${case_db}.trc6a_decimal_build r ON l.k = r.n / r.d;
 
 -- query 19
--- @skip_result_check=true
-DROP TABLE ${case_db}.trc6a_decimal_probe;
+-- The error step cannot run a post-success plan assertion.
+-- @result_contains=HASH JOIN
+-- @result_contains=r.n / r.d
+EXPLAIN SELECT l.id AS left_id, r.id AS right_id
+FROM ${case_db}.trc6a_decimal_probe l JOIN ${case_db}.trc6a_decimal_build r ON l.k = r.n / r.d;
 
 -- query 20
 -- @skip_result_check=true
-DROP TABLE ${case_db}.trc6a_decimal_build;
+DROP TABLE ${case_db}.trc6a_decimal_probe;
 
 -- query 21
+-- @skip_result_check=true
+DROP TABLE ${case_db}.trc6a_decimal_build;
+
+-- query 22
 -- NovaRocks baseline: uncorrelated_in_filter
 -- @explain_contains=LEFT SEMI
 WITH l(id,g,x) AS (
@@ -150,7 +162,7 @@ WITH l(id,g,x) AS (
 )
 SELECT id FROM l WHERE x IN (SELECT y FROM r) ORDER BY id;
 
--- query 22
+-- query 23
 -- NovaRocks baseline: correlated_in_filter
 -- @explain_contains=LEFT SEMI
 WITH l(id,g,x) AS (
@@ -162,7 +174,7 @@ WITH l(id,g,x) AS (
 )
 SELECT id FROM l WHERE x IN (SELECT y FROM r WHERE r.g = l.g) ORDER BY id;
 
--- query 23
+-- query 24
 -- NovaRocks baseline: uncorrelated_not_in_nonnull_filter
 -- @explain_contains=NULL AWARE LEFT ANTI
 WITH l(id,g,x) AS (
@@ -174,7 +186,7 @@ WITH l(id,g,x) AS (
 )
 SELECT id FROM l WHERE x NOT IN (SELECT y FROM r WHERE y IS NOT NULL) ORDER BY id;
 
--- query 24
+-- query 25
 -- NovaRocks baseline: uncorrelated_not_in_with_null_filter
 -- @explain_contains=NULL AWARE LEFT ANTI
 WITH l(id,g,x) AS (
@@ -186,7 +198,7 @@ WITH l(id,g,x) AS (
 )
 SELECT id FROM l WHERE x NOT IN (SELECT y FROM r) ORDER BY id;
 
--- query 25
+-- query 26
 -- NovaRocks baseline: correlated_not_in_filter
 -- @explain_contains=NULL AWARE LEFT ANTI
 WITH l(id,g,x) AS (
@@ -198,7 +210,7 @@ WITH l(id,g,x) AS (
 )
 SELECT id FROM l WHERE x NOT IN (SELECT y FROM r WHERE r.g = l.g) ORDER BY id;
 
--- query 26
+-- query 27
 -- NovaRocks baseline: correlated_membership_value
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 WITH l(id,g,x) AS (

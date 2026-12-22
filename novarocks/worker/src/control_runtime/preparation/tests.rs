@@ -274,6 +274,7 @@ impl Drop for ReentrantDrop {
     }
 }
 #[test]
+#[ignore = "Loom model runs in full verification"]
 fn loom_dequeue_and_withdraw_transfer_one_original_and_preserve_the_successor() {
     use loom::sync::{Arc as ModelArc, Mutex as ModelMutex};
 

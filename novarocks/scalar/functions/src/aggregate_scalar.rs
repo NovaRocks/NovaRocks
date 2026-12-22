@@ -34,9 +34,34 @@ use std::sync::Arc;
 mod source_failure;
 use source_failure::{Construction, ContractKind, OffsetLayout, OutputTally};
 
+mod rows;
+pub use rows::ScalarSlice;
+pub use rows::StateRows;
+
+/// Map hashes choose a chain, then typed equality disambiguates collisions.
+/// A chain position is relative to its own group's immutable rows.
+pub type GroupHeads<A> =
+    hashbrown::HashMap<(usize, u64), usize, hashbrown::hash_map::DefaultHashBuilder, A>;
+
+#[derive(Debug)]
+pub struct GroupIndex<A: ScalarStateAllocator> {
+    pub(crate) group: usize,
+    pub(crate) table: Arc<std::sync::Mutex<GroupHeads<A>>>,
+}
+impl<A: ScalarStateAllocator> GroupIndex<A> {
+    pub fn with_heads<T>(&self, access: impl FnOnce(usize, &mut GroupHeads<A>) -> T) -> T {
+        let mut table = self.table.lock().unwrap_or_else(|e| e.into_inner());
+        access(self.group, &mut table)
+    }
+}
+
 pub trait ScalarStateAllocator:
     Allocator + Clone + std::fmt::Debug + Send + Sync + 'static
 {
+    fn group_index(&self) -> Option<GroupIndex<Self>> {
+        None
+    }
+
     fn scalar_allocation_error<E: crate::allocation_failure::AllocationRefusalSource>(
         &self,
         operation: &str,
@@ -123,24 +148,23 @@ pub type TrackedAggScalarMapEntry<A: ScalarStateAllocator> = (
 );
 
 /// Aggregate-state-owned scalar whose complete recursive heap graph uses the
-/// query's exact aggregate allocator. Arrow output materialization converts
-/// this value back to `AggScalarValue`; the tracked form never escapes the
-/// aggregate state.
+/// query's aggregate allocator. Leaves and child ranges are immutable
+/// positions in that allocator, read directly when building output.
 #[derive(Debug)]
 pub enum TrackedAggScalarValue<A: ScalarStateAllocator> {
     Bool(bool),
     Int64(i64),
     Float64(f64),
-    Utf8(ScalarVec<u8, A>),
+    Utf8(ScalarSlice<u8, A>),
     Date32(i32),
     Timestamp(i64),
     Temporal(TemporalType, TemporalValue),
     Decimal128(i128),
     Decimal256(i256),
-    Binary(ScalarVec<u8, A>),
-    Struct(ScalarVec<Option<TrackedAggScalarValue<A>>, A>),
-    Map(ScalarVec<TrackedAggScalarMapEntry<A>, A>),
-    List(ScalarVec<Option<TrackedAggScalarValue<A>>, A>),
+    Binary(ScalarSlice<u8, A>),
+    Struct(ScalarSlice<Option<TrackedAggScalarValue<A>>, A>),
+    Map(ScalarSlice<TrackedAggScalarMapEntry<A>, A>),
+    List(ScalarSlice<Option<TrackedAggScalarValue<A>>, A>),
 }
 
 pub fn aggregate_vec_with_capacity<T, A: ScalarStateAllocator>(
@@ -281,7 +305,11 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     )
                 })?
                 .value(row);
-            TrackedAggScalarValue::Utf8(scalar_bytes(allocator.clone(), value.as_bytes(), work)?)
+            TrackedAggScalarValue::Utf8(ScalarSlice::from_exact(scalar_bytes(
+                allocator.clone(),
+                value.as_bytes(),
+                work,
+            )?))
         }
         DataType::Utf8View => {
             let value = array
@@ -294,7 +322,11 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     )
                 })?
                 .value(row);
-            TrackedAggScalarValue::Utf8(scalar_bytes(allocator.clone(), value.as_bytes(), work)?)
+            TrackedAggScalarValue::Utf8(ScalarSlice::from_exact(scalar_bytes(
+                allocator.clone(),
+                value.as_bytes(),
+                work,
+            )?))
         }
         DataType::Binary => {
             let value = array
@@ -307,7 +339,11 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     )
                 })?
                 .value(row);
-            TrackedAggScalarValue::Binary(scalar_bytes(allocator.clone(), value, work)?)
+            TrackedAggScalarValue::Binary(ScalarSlice::from_exact(scalar_bytes(
+                allocator.clone(),
+                value,
+                work,
+            )?))
         }
         DataType::BinaryView => {
             let value = array
@@ -320,7 +356,11 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     )
                 })?
                 .value(row);
-            TrackedAggScalarValue::Binary(scalar_bytes(allocator.clone(), value, work)?)
+            TrackedAggScalarValue::Binary(ScalarSlice::from_exact(scalar_bytes(
+                allocator.clone(),
+                value,
+                work,
+            )?))
         }
         DataType::LargeBinary => {
             let value = array
@@ -333,7 +373,11 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     )
                 })?
                 .value(row);
-            TrackedAggScalarValue::Binary(scalar_bytes(allocator.clone(), value, work)?)
+            TrackedAggScalarValue::Binary(ScalarSlice::from_exact(scalar_bytes(
+                allocator.clone(),
+                value,
+                work,
+            )?))
         }
         DataType::Date32 => TrackedAggScalarValue::Date32(
             array
@@ -451,7 +495,7 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     work,
                 )?);
             }
-            TrackedAggScalarValue::List(values)
+            TrackedAggScalarValue::List(ScalarSlice::from_exact(values))
         }
         DataType::Struct(fields) => {
             let array = array
@@ -479,7 +523,7 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     work,
                 )?);
             }
-            TrackedAggScalarValue::Struct(values)
+            TrackedAggScalarValue::Struct(ScalarSlice::from_exact(values))
         }
         DataType::Map(_, _) => {
             let array = array.as_any().downcast_ref::<MapArray>().ok_or_else(|| {
@@ -513,7 +557,7 @@ pub fn tracked_scalar_from_typed_array<A: ScalarStateAllocator>(
                     )?,
                 ));
             }
-            TrackedAggScalarValue::Map(entries)
+            TrackedAggScalarValue::Map(ScalarSlice::from_exact(entries))
         }
         other => {
             return Err(source_failure::contract(
@@ -634,7 +678,13 @@ pub fn build_scalar_array(
     values: Vec<Option<AggScalarValue>>,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<ArrayRef, KernelFailure> {
-    build_scalar_array_impl(output_type, values, work, false, None)
+    build_scalar_array_impl(
+        output_type,
+        values.iter().map(Option::as_ref),
+        work,
+        false,
+        None,
+    )
 }
 
 pub fn build_typed_scalar_array(
@@ -643,7 +693,13 @@ pub fn build_typed_scalar_array(
     values: Vec<Option<AggScalarValue>>,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<ArrayRef, KernelFailure> {
-    build_scalar_array_impl(output_type, values, work, false, declaration)
+    build_scalar_array_impl(
+        output_type,
+        values.iter().map(Option::as_ref),
+        work,
+        false,
+        declaration,
+    )
 }
 
 /// Explicit selected callers observe the original nested LARGEINT builder.
@@ -658,12 +714,88 @@ pub fn build_scalar_array_with_largeint_observation(
             "observed LARGEINT scalar builder requires evaluation control",
         ));
     }
-    build_scalar_array_impl(output_type, values, work, true, None)
+    build_scalar_array_impl(
+        output_type,
+        values.iter().map(Option::as_ref),
+        work,
+        true,
+        None,
+    )
 }
 
-fn build_scalar_array_impl(
+/// Borrow selected positions directly from state, including nested children.
+/// Output construction never needs a second owned copy of the group.
+pub fn build_tracked_scalar_array<A: ScalarStateAllocator>(
     output_type: &DataType,
-    values: Vec<Option<AggScalarValue>>,
+    declaration: Option<&ValueTypeRef>,
+    values: Vec<Option<&TrackedAggScalarValue<A>>>,
+    work: &mut ScalarWork<'_, '_>,
+) -> Result<ArrayRef, KernelFailure> {
+    build_scalar_array_impl(output_type, values.into_iter(), work, false, declaration)
+}
+
+enum ScalarRef<'a, T> {
+    Bool(bool),
+    Int64(i64),
+    Float64(f64),
+    Utf8(&'a str),
+    Binary(&'a [u8]),
+    Date32(i32),
+    Timestamp(i64),
+    Temporal(TemporalType, TemporalValue),
+    Decimal128(i128),
+    Decimal256(i256),
+    Struct(&'a [Option<T>]),
+    List(&'a [Option<T>]),
+    Map(&'a [(Option<T>, Option<T>)]),
+}
+
+trait ScalarView: Sized {
+    fn view(&self) -> Result<ScalarRef<'_, Self>, KernelFailure>;
+}
+impl ScalarView for AggScalarValue {
+    fn view(&self) -> Result<ScalarRef<'_, Self>, KernelFailure> {
+        Ok(match self {
+            Self::Bool(v) => ScalarRef::Bool(*v),
+            Self::Int64(v) => ScalarRef::Int64(*v),
+            Self::Float64(v) => ScalarRef::Float64(*v),
+            Self::Date32(v) => ScalarRef::Date32(*v),
+            Self::Timestamp(v) => ScalarRef::Timestamp(*v),
+            Self::Decimal128(v) => ScalarRef::Decimal128(*v),
+            Self::Decimal256(v) => ScalarRef::Decimal256(*v),
+            Self::Utf8(v) => ScalarRef::Utf8(v),
+            Self::Binary(v) => ScalarRef::Binary(v),
+            Self::Struct(v) => ScalarRef::Struct(v),
+            Self::List(v) => ScalarRef::List(v),
+            Self::Map(v) => ScalarRef::Map(v),
+            Self::Temporal(ty, v) => ScalarRef::Temporal(*ty, *v),
+        })
+    }
+}
+impl<A: ScalarStateAllocator> ScalarView for TrackedAggScalarValue<A> {
+    fn view(&self) -> Result<ScalarRef<'_, Self>, KernelFailure> {
+        Ok(match self {
+            Self::Bool(v) => ScalarRef::Bool(*v),
+            Self::Int64(v) => ScalarRef::Int64(*v),
+            Self::Float64(v) => ScalarRef::Float64(*v),
+            Self::Date32(v) => ScalarRef::Date32(*v),
+            Self::Timestamp(v) => ScalarRef::Timestamp(*v),
+            Self::Decimal128(v) => ScalarRef::Decimal128(*v),
+            Self::Decimal256(v) => ScalarRef::Decimal256(*v),
+            Self::Utf8(v) => {
+                ScalarRef::Utf8(std::str::from_utf8(v).map_err(source_failure::utf8_slice)?)
+            }
+            Self::Binary(v) => ScalarRef::Binary(v),
+            Self::Struct(v) => ScalarRef::Struct(v),
+            Self::List(v) => ScalarRef::List(v),
+            Self::Map(v) => ScalarRef::Map(v),
+            Self::Temporal(ty, v) => ScalarRef::Temporal(*ty, *v),
+        })
+    }
+}
+fn build_scalar_array_impl<'a, T: ScalarView + 'a>(
+    output_type: &DataType,
+    values: impl ExactSizeIterator<Item = Option<&'a T>>,
     work: &mut ScalarWork<'_, '_>,
     observe_largeint: bool,
     declaration: Option<&ValueTypeRef>,
@@ -680,8 +812,8 @@ fn build_scalar_array_impl(
         )?;
         for value in values {
             work.step()?;
-            match value {
-                Some(AggScalarValue::Temporal(ty, value)) if ty == temporal => {
+            match value.map(ScalarView::view).transpose()? {
+                Some(ScalarRef::Temporal(ty, value)) if ty == temporal => {
                     output.temporal(ty, value)?
                 }
                 None => output.null(),
@@ -697,8 +829,8 @@ fn build_scalar_array_impl(
             let mut builder = BooleanBuilder::new();
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Bool(v)) => builder.append_value(v),
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Bool(v)) => builder.append_value(v),
                     None => builder.append_null(),
                     _ => {
                         return Err(source_failure::contract(
@@ -714,8 +846,8 @@ fn build_scalar_array_impl(
             let mut builder = Int8Builder::new();
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Int64(v)) => {
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Int64(v)) => {
                         let v = i8::try_from(v)
                             .map_err(|source| source_failure::whole_narrow("int8", source))?;
                         builder.append_value(v);
@@ -735,8 +867,8 @@ fn build_scalar_array_impl(
             let mut builder = Int16Builder::new();
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Int64(v)) => {
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Int64(v)) => {
                         let v = i16::try_from(v)
                             .map_err(|source| source_failure::whole_narrow("int16", source))?;
                         builder.append_value(v);
@@ -756,8 +888,8 @@ fn build_scalar_array_impl(
             let mut builder = Int32Builder::new();
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Int64(v)) => {
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Int64(v)) => {
                         let v = i32::try_from(v)
                             .map_err(|source| source_failure::whole_narrow("int32", source))?;
                         builder.append_value(v);
@@ -777,8 +909,8 @@ fn build_scalar_array_impl(
             let mut builder = Int64Builder::new();
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Int64(v)) => builder.append_value(v),
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Int64(v)) => builder.append_value(v),
                     None => builder.append_null(),
                     _ => {
                         return Err(source_failure::contract(
@@ -794,8 +926,8 @@ fn build_scalar_array_impl(
             let mut builder = Float32Builder::new();
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Float64(v)) => builder.append_value(v as f32),
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Float64(v)) => builder.append_value(v as f32),
                     None => builder.append_null(),
                     _ => {
                         return Err(source_failure::contract(
@@ -811,8 +943,8 @@ fn build_scalar_array_impl(
             let mut builder = Float64Builder::new();
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Float64(v)) => builder.append_value(v),
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Float64(v)) => builder.append_value(v),
                     None => builder.append_null(),
                     _ => {
                         return Err(source_failure::contract(
@@ -829,8 +961,8 @@ fn build_scalar_array_impl(
             let mut extent = OutputTally::new(OffsetLayout::Utf8);
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Utf8(v)) => {
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Utf8(v)) => {
                         extent.append(v.len())?;
                         builder.append_value(v);
                     }
@@ -850,8 +982,8 @@ fn build_scalar_array_impl(
             let mut extent = OutputTally::new(OffsetLayout::Binary);
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Binary(v)) => {
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Binary(v)) => {
                         extent.append(v.len())?;
                         builder.append_value(v);
                     }
@@ -886,13 +1018,13 @@ fn build_scalar_array_impl(
                     }
                     Ok(())
                 };
-                match value {
+                match value.map(ScalarView::view).transpose()? {
                     None => output.append_null(&mut grow, &mut check),
-                    Some(AggScalarValue::Utf8(value)) if layout.is_utf8() => {
-                        output.append_str(&value, &mut grow, &mut check)
+                    Some(ScalarRef::Utf8(value)) if layout.is_utf8() => {
+                        output.append_str(value, &mut grow, &mut check)
                     }
-                    Some(AggScalarValue::Binary(value)) if !layout.is_utf8() => {
-                        output.append_bytes(&value, &mut grow, &mut check)
+                    Some(ScalarRef::Binary(value)) if !layout.is_utf8() => {
+                        output.append_bytes(value, &mut grow, &mut check)
                     }
                     _ => {
                         return Err(source_failure::contract(
@@ -919,8 +1051,8 @@ fn build_scalar_array_impl(
             let mut extent = OutputTally::new(OffsetLayout::LargeBinary);
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Binary(v)) => {
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Binary(v)) => {
                         extent.append(v.len())?;
                         builder.append_value(v);
                     }
@@ -939,8 +1071,8 @@ fn build_scalar_array_impl(
             let mut out = Vec::with_capacity(values.len());
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Date32(v)) => out.push(Some(v)),
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Date32(v)) => out.push(Some(v)),
                     None => out.push(None),
                     _ => {
                         return Err(source_failure::contract(
@@ -956,8 +1088,8 @@ fn build_scalar_array_impl(
             let mut out = Vec::with_capacity(values.len());
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Timestamp(v)) => out.push(Some(v)),
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Timestamp(v)) => out.push(Some(v)),
                     None => out.push(None),
                     _ => {
                         return Err(source_failure::contract(
@@ -1008,8 +1140,8 @@ fn build_scalar_array_impl(
             let mut out = Vec::with_capacity(values.len());
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Decimal128(v)) => out.push(Some(v)),
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Decimal128(v)) => out.push(Some(v)),
                     None => out.push(None),
                     _ => {
                         return Err(source_failure::contract(
@@ -1028,8 +1160,8 @@ fn build_scalar_array_impl(
             let mut out = Vec::with_capacity(values.len());
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Decimal256(v)) => out.push(Some(v)),
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Decimal256(v)) => out.push(Some(v)),
                     None => out.push(None),
                     _ => {
                         return Err(source_failure::contract(
@@ -1048,8 +1180,8 @@ fn build_scalar_array_impl(
             let mut out = Vec::with_capacity(values.len());
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Decimal128(v)) => out.push(Some(v)),
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Decimal128(v)) => out.push(Some(v)),
                     None => out.push(None),
                     _ => {
                         return Err(source_failure::contract(
@@ -1075,16 +1207,16 @@ fn build_scalar_array_impl(
             let mut nulls = NullBufferBuilder::new(values.len());
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::List(items)) => {
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::List(items)) => {
                         extent.append(items.len())?;
                         // Count the owned inputs before the original Vec
                         // extension; its allocation/copy remains one library call.
-                        for _ in &items {
+                        for _ in items {
                             work.step()?;
                         }
                         work.flush()?;
-                        flat_values.extend(items);
+                        flat_values.extend(items.iter().map(Option::as_ref));
                         work.flush()?;
                         offsets.push(extent.total() as i32);
                         nulls.append_non_null();
@@ -1103,7 +1235,7 @@ fn build_scalar_array_impl(
             }
             let child = build_scalar_array_impl(
                 item.data_type(),
-                flat_values,
+                flat_values.into_iter(),
                 work,
                 observe_largeint,
                 declaration.and_then(|value| value.child_type_at(0)),
@@ -1119,13 +1251,13 @@ fn build_scalar_array_impl(
         }
         DataType::Struct(fields) => {
             let output_rows = values.len();
-            let mut field_values: Vec<Vec<Option<AggScalarValue>>> =
+            let mut field_values: Vec<Vec<Option<&T>>> =
                 vec![Vec::with_capacity(values.len()); fields.len()];
             let mut nulls = NullBufferBuilder::new(values.len());
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Struct(items)) => {
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Struct(items)) => {
                         if items.len() != fields.len() {
                             return Err(source_failure::contract(
                                 ContractKind::StructWidth,
@@ -1137,9 +1269,9 @@ fn build_scalar_array_impl(
                             ));
                         }
                         nulls.append_non_null();
-                        for (idx, item) in items.into_iter().enumerate() {
+                        for (idx, item) in items.iter().enumerate() {
                             work.step()?;
-                            field_values[idx].push(item);
+                            field_values[idx].push(item.as_ref());
                         }
                     }
                     None => {
@@ -1162,7 +1294,7 @@ fn build_scalar_array_impl(
                 work.step()?;
                 columns.push(build_scalar_array_impl(
                     field.data_type(),
-                    values,
+                    values.into_iter(),
                     work,
                     observe_largeint,
                     declaration.and_then(|value| value.child_type_at(ordinal)),
@@ -1191,8 +1323,8 @@ fn build_scalar_array_impl(
                     "scalar output MAP entries must have 2 fields",
                 ));
             }
-            let mut key_values = Vec::<Option<AggScalarValue>>::new();
-            let mut value_values = Vec::<Option<AggScalarValue>>::new();
+            let mut key_values = Vec::<Option<&T>>::new();
+            let mut value_values = Vec::<Option<&T>>::new();
             let mut offsets = Vec::with_capacity(values.len() + 1);
             offsets.push(0_i32);
             let mut extent = OutputTally::new(OffsetLayout::Map);
@@ -1200,14 +1332,14 @@ fn build_scalar_array_impl(
 
             for value in values {
                 work.step()?;
-                match value {
-                    Some(AggScalarValue::Map(items)) => {
+                match value.map(ScalarView::view).transpose()? {
+                    Some(ScalarRef::Map(items)) => {
                         extent.append(items.len())?;
                         nulls.append_non_null();
                         for (k, v) in items {
                             work.step()?;
-                            key_values.push(k);
-                            value_values.push(v);
+                            key_values.push(k.as_ref());
+                            value_values.push(v.as_ref());
                         }
                         offsets.push(extent.total() as i32);
                     }
@@ -1226,14 +1358,14 @@ fn build_scalar_array_impl(
 
             let keys = build_scalar_array_impl(
                 entry_fields[0].data_type(),
-                key_values,
+                key_values.into_iter(),
                 work,
                 observe_largeint,
                 declaration.and_then(|value| value.child_type_at(0)),
             )?;
             let values = build_scalar_array_impl(
                 entry_fields[1].data_type(),
-                value_values,
+                value_values.into_iter(),
                 work,
                 observe_largeint,
                 declaration.and_then(|value| value.child_type_at(1)),
@@ -1448,15 +1580,13 @@ pub fn tracked_scalar_heap_capacity<A: ScalarStateAllocator>(
 ) -> Result<usize, KernelFailure> {
     work.step()?;
     let mut bytes = match value {
-        TrackedAggScalarValue::Utf8(values) | TrackedAggScalarValue::Binary(values) => {
-            values.capacity()
-        }
+        TrackedAggScalarValue::Utf8(values) | TrackedAggScalarValue::Binary(values) => values.len(),
         TrackedAggScalarValue::Struct(values) | TrackedAggScalarValue::List(values) => values
-            .capacity()
+            .len()
             .checked_mul(std::mem::size_of::<Option<TrackedAggScalarValue<A>>>())
             .ok_or(crate::KernelFailure::ResourceExhausted)?,
         TrackedAggScalarValue::Map(values) => values
-            .capacity()
+            .len()
             .checked_mul(std::mem::size_of::<(
                 Option<TrackedAggScalarValue<A>>,
                 Option<TrackedAggScalarValue<A>>,

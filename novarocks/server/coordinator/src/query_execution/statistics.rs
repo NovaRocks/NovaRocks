@@ -22,7 +22,7 @@
 //! result operators. This module retains the frozen expectations and
 //! validates the Root result stream before the connector session may finish.
 //!
-//! Design: ADR-0367 (docs/adr/ADR-0367-deliver-statistics-in-manifest-order.md)
+//! Design: ADR-0370 (docs/adr/ADR-0370-deliver-statistics-in-manifest-order.md)
 
 pub(crate) mod completion;
 pub(crate) mod preparation;

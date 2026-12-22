@@ -31,7 +31,7 @@ const KEY_STEP: usize = 16 * 1024;
 #[derive(Debug)]
 struct Key<A: ScalarStateAllocator> {
     hash: u64,
-    bytes: StateVec<u8, A>,
+    bytes: aggregate_scalar::ScalarSlice<u8, A>,
 }
 
 #[derive(Debug)]
@@ -82,8 +82,21 @@ impl<A: ScalarStateAllocator> VariantDistinctState<A> {
         let hash = self.hash(&bytes, work)?;
         if !self.contains(hash, &bytes, work)? {
             self.reserve_key(work)?;
-            self.keys
-                .insert_unique(hash, Key { hash, bytes }, |key| key.hash);
+            // Variant writers can leave spare capacity on their scratch.
+            // Freeze only the original key bytes, with fallible allocation.
+            let bytes = if bytes.capacity() == bytes.len() {
+                bytes
+            } else {
+                aggregate_scalar::scalar_bytes(self.allocator.clone(), &bytes, work)?
+            };
+            self.keys.insert_unique(
+                hash,
+                Key {
+                    hash,
+                    bytes: aggregate_scalar::ScalarSlice::from_exact(bytes),
+                },
+                |key| key.hash,
+            );
         }
         Ok(())
     }
@@ -97,8 +110,14 @@ impl<A: ScalarStateAllocator> VariantDistinctState<A> {
         if !self.contains(hash, bytes, work)? {
             self.reserve_key(work)?;
             let bytes = aggregate_scalar::scalar_bytes(self.allocator.clone(), bytes, work)?;
-            self.keys
-                .insert_unique(hash, Key { hash, bytes }, |key| key.hash);
+            self.keys.insert_unique(
+                hash,
+                Key {
+                    hash,
+                    bytes: aggregate_scalar::ScalarSlice::from_exact(bytes),
+                },
+                |key| key.hash,
+            );
         }
         Ok(())
     }

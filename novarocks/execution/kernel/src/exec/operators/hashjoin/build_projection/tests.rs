@@ -287,3 +287,91 @@ fn withdrawing_retained_k_work_preserves_control_and_any_earlier_failure() {
         }
     }
 }
+
+// The two CSR domains contain 3 * distinct keys and one row per input.
+// A competing worker observes a graph dependency throughout each reservation.
+#[test]
+fn csr_growth_holds_each_transition_until_its_original_worker_resumes() {
+    let pressure = crate::exec::pipeline::PressureTask::new(64 << 20);
+    let stage = pressure.task.open_child("HashBuilderOperator").unwrap();
+    let pool = pressure.task.query().pool();
+    let original_capacity = pool.capacity_bytes();
+    let mut background = pressure.task.growth();
+    background
+        .set_bytes(novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES as u64)
+        .unwrap();
+    let (owner, tracker) = fixture();
+    let work = work(owner.as_ref(), &tracker, &Control);
+    let (graph, rows) = captured_graph(&[(0..1024).map(Some).collect()], false, &work);
+    let build = ProjectionBuild::from_graph(
+        graph,
+        rows,
+        ProjectionKind::Ordinary,
+        NonZeroUsize::new(2).unwrap(),
+        Arc::new(Observable::new()),
+        &work,
+    )
+    .unwrap();
+    let mut worker = ProjectionWorker::new(&work);
+    let mut peer = ProjectionWorker::new(&work);
+    let advance = |worker: &mut ProjectionWorker| {
+        pressure.growth_step(|ctx| {
+            let publication = ctx.publication_memory();
+            ctx.with_growth(Some(&stage), |step, gate| {
+                worker.step_with_growth(
+                    &build,
+                    test_turn(128).pages(),
+                    step,
+                    &work,
+                    publication,
+                    gate,
+                )
+            })
+            .unwrap()
+        })
+    };
+    let mut posted = vec![];
+    for _ in 0..100_000 {
+        pool.publish_capacity_bytes(1);
+        let (step, wait) = advance(&mut worker);
+        if wait.is_some() {
+            assert!(worker.growth.is_some());
+            let bytes = pool.outstanding_growth_bytes() - background.remaining_bytes();
+            posted.push(bytes);
+            let (other, wait) = advance(&mut peer);
+            assert_eq!(other, ProjectionStep::Blocked);
+            assert!(wait.is_none());
+            assert!(advance(&mut worker).1.is_some());
+            assert_eq!(
+                (pool.outstanding_growth_bytes() - background.remaining_bytes()),
+                bytes
+            );
+            pool.publish_capacity_bytes(original_capacity);
+            pressure.pump.dispatch();
+            assert!(advance(&mut worker).1.is_none());
+            assert!(worker.growth.is_none());
+            assert_eq!(
+                (pool.outstanding_growth_bytes() - background.remaining_bytes()),
+                0
+            );
+        }
+        if step == ProjectionStep::Finished {
+            break;
+        }
+    }
+    let tails = 2 * novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES as u64;
+    let bytes = (1024 * size_of::<usize>()) as u64;
+    assert_eq!(posted, [3 * bytes + tails, bytes + tails]);
+    assert_eq!(
+        build
+            .take_ready()
+            .unwrap()
+            .unwrap()
+            .groups
+            .unwrap()
+            .row_count(),
+        1024
+    );
+    drop(background);
+    pressure.runtime.shutdown_driver_execution().unwrap();
+}

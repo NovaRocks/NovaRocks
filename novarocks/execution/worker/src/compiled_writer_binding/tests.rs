@@ -654,3 +654,107 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
         .encode_to_vec();
     (bytes, exchange.get())
 }
+
+/// Observe the actual Worker resource factory with two independent physical
+/// writers. Explicit small blocks and tagged storage must both return to
+/// their original child. Scan storage belongs directly to the Task.
+#[test]
+fn admitted_writers_bind_independent_views_and_leave_scans_on_the_task() {
+    use novarocks_connector_api::connector::ConnectorExecutionResources;
+    use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
+    use novarocks_memory::{
+        AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, MemoryConsumerBytes,
+        attribution::AttributingAllocator,
+    };
+    use novarocks_worker::ConnectorResourceBindingError;
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    let execution = execution_id();
+    let runtime =
+        test_write_scan_runtime(execution, FINST, Arc::new(RecordingWriteExecution::new()));
+    assert!(matches!(
+        runtime.admitted_writer_resource_factory(execution),
+        Err(ConnectorResourceBindingError::BeforeAdmission)
+    ));
+    let manager = LocalMemoryManager::for_worker(8192, 0, 4096).unwrap();
+    let query = manager.open_query(ExternalRef::new(5, 6), None).unwrap();
+    let task = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let binding =
+        QueryMemoryBinding::for_worker_context(execution, &manager, task.clone()).unwrap();
+    runtime
+        .install_connector_resource_binding(&binding)
+        .unwrap();
+    let scan = runtime
+        .admitted_connector_resources_for_bound_task(execution)
+        .unwrap();
+    let create = runtime.admitted_writer_resource_factory(execution).unwrap();
+    let first = create();
+    let second = create();
+    let resources = ConnectorExecutionResources::from_admitted_ledger(first.clone());
+    assert!(
+        resources
+            .checkpoint()
+            .unwrap_err()
+            .to_string()
+            .contains("before fragment admission")
+    );
+    let first_child = task.open_child("TableWriterOperator").unwrap();
+    let second_child = task.open_child("TableWriterOperator").unwrap();
+    first.bind_memory(&first_child).unwrap();
+    assert!(second.checkpoint().is_err());
+    second.bind_memory(&second_child).unwrap();
+    assert!(first.bind_memory(&second_child).is_err());
+
+    let allocator = AttributingAllocator::new(System);
+    let tagged = Layout::new::<[u8; 768]>();
+    let allocate = |view: &ConnectorExecutionResources| {
+        let mut ptr = std::ptr::null_mut();
+        view.run_allocation(tagged, &mut || {
+            ptr = unsafe { allocator.alloc(tagged) };
+            !ptr.is_null()
+        })
+        .unwrap();
+        assert!(!ptr.is_null());
+        ptr
+    };
+    let scan_block = allocate(&scan);
+    let first_block = allocate(&resources);
+    let small = Layout::new::<[u8; 80]>();
+    let mut second_block = std::ptr::null_mut();
+    second
+        .allocate_required(small, &mut || {
+            second_block = unsafe { allocator.alloc(small) };
+            !second_block.is_null()
+        })
+        .unwrap();
+    assert_eq!(query.outstanding_growth_bytes(), 0);
+    assert_eq!(first_child.accounted_bytes(), 776);
+    assert_eq!(second_child.accounted_bytes(), 80);
+    assert_eq!(
+        query.top_consumers(),
+        vec![
+            MemoryConsumerBytes {
+                consumer: MemoryConsumer::Named("TableWriterOperator"),
+                bytes: 856
+            },
+            MemoryConsumerBytes {
+                consumer: MemoryConsumer::Stage(1),
+                bytes: 776
+            },
+        ]
+    );
+    // SAFETY: return the single required allocation through its own view
+    // and each tagged allocation through its originating allocator.
+    unsafe {
+        second.release_required(small, &mut || allocator.dealloc(second_block, small));
+        allocator.dealloc(first_block, tagged);
+        allocator.dealloc(scan_block, tagged);
+    }
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(query.pool().accounted_bytes(), 0);
+}

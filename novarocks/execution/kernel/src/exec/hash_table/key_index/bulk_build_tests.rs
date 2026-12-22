@@ -850,3 +850,6 @@ fn lazy_input_ranges_observe_original_control_while_skipping_empty_runs() {
 
 #[path = "bulk_build_hash_tests.rs"]
 mod hash_tests;
+
+#[path = "bulk_build/tests/seal.rs"]
+mod seal;

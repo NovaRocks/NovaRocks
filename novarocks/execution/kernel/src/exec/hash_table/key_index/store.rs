@@ -18,32 +18,29 @@
 //! Immutable key backing. Byte representatives are copied through the public
 //! value builder. New payload and its actual creator survive every Arrow alias.
 
-use super::{KeySpec, NullPolicy, PreparedKeyBatch, checkpoint_at, invariant, original, vector};
+use super::{KeySpec, NullPolicy, PreparedKeyBatch, invariant, original};
+#[cfg(test)]
+use crate::exec::pipeline::operator::InputConstructionOwner;
 use crate::{
-    exec::{
-        chunk::ChunkConstructionFailure,
-        pipeline::operator::{ConstructionFailure, InputConstructionOwner},
-    },
+    exec::chunk::ChunkConstructionFailure,
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
-use arrow::array::{Array, ArrayRef};
+#[cfg(test)]
+use arrow::array::Array;
+use arrow::array::ArrayRef;
 use novarocks_functions::{
     AggregateStateAllocator, EvaluationCheckpoints, KernelEvaluationControl, SourceBackingOwner,
     opaque_memory::OpaqueRetainedCharge, retain_source_backing, source_custody_prefix_facts,
 };
-use novarocks_scalar_types::{FunctionValueType, ValueLayout, ValueTypeStorageLifetime};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::{
     ByteLayout, ValueViolation,
-    batch::{OwnedBytesPage, compare::compare_owned_pairs_into, selected::visit_selected},
-    build::{BuiltArray, ValueBuilder, WriteFailure},
+    batch::{OwnedBytesPage, compare::compare_owned_pairs_into},
+    build::BuiltArray,
     hash_eq::NullEquality,
-    reachability::{ReachableRows, SelectionSet},
+    reachability::ReachableRows,
 };
 use std::sync::Arc;
-
-// A materialization target, not an input limit. A larger individual value is
-// accepted in its own page; further values continue in subsequent pages.
-const BYTE_PAGE_TARGET: usize = 64 * 1024;
 
 pub(super) struct OwnedByteColumn {
     array: ArrayRef,
@@ -71,10 +68,10 @@ struct KeyColumnCreator {
     _storage: ValueTypeStorageLifetime,
 }
 impl OwnedByteColumn {
-    pub(super) fn from_compacted(
+    pub(super) fn from_page(
         mut built: BuiltArray,
         binding: FunctionValueType,
-        construction: &super::compact::Construction<'_>,
+        construction: &super::tail::Construction<'_>,
     ) -> ExecutionResult<Self> {
         let owner = construction.owner;
         let checkpoint = || {
@@ -84,7 +81,7 @@ impl OwnedByteColumn {
                 .map_err(ExecutionFailure::from)
         };
         checkpoint()?;
-        super::owned_batch::validate_compacted_binding(
+        super::owned_batch::validate_binding(
             construction.spec,
             construction.column,
             &binding,
@@ -103,7 +100,7 @@ impl OwnedByteColumn {
         if !binding.nullable() && built.array.null_count() != 0 {
             return Err(invariant(ValueViolation::RequiredNull));
         }
-        let storage = owner.storage_lifetime();
+        let storage = construction.storage.clone();
         built.array = retain_created_array(
             built.array,
             &binding,
@@ -137,10 +134,9 @@ impl OwnedByteColumn {
     }
     #[cfg(test)]
     pub(super) fn page_target_for_test() -> usize {
-        BYTE_PAGE_TARGET
+        super::tail::PAGE_TARGET
     }
-    /// Prepare the selected source once, then publish as many owned pages as
-    /// needed in occurrence order. Pagination never rescans a remaining suffix.
+    #[cfg(test)]
     pub(super) fn copy_pages(
         input: &PreparedKeyBatch<'_>,
         column: usize,
@@ -149,103 +145,44 @@ impl OwnedByteColumn {
         host: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<Vec<Self>> {
-        let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
-        checkpoint()?;
         let source = input
             .bytes(column)?
             .ok_or_else(|| invariant(ValueViolation::Carrier))?;
-        let mut sorted = vector(owner, rows.len())?;
-        for (i, &row) in rows.iter().enumerate() {
-            checkpoint_at(i, &checkpoint)?;
-            if !input.input.selected().contains(row) {
-                return Err(invariant(ValueViolation::UndefinedRow));
-            }
-            sorted.push(row);
-        }
-        super::prepared::sort_rows(&mut sorted, owner, &checkpoint)?;
-        let mut distinct = 0;
-        for i in 0..sorted.len() {
-            checkpoint_at(i, &checkpoint)?;
-            if distinct == 0 || sorted[i] != sorted[distinct - 1] {
-                sorted[distinct] = sorted[i];
-                distinct += 1;
-            }
-        }
-        sorted.truncate(distinct);
-        let mut selected = SelectionSet::try_new_with_control_observed(
-            input.input.selected().len(),
-            &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-            &mut |_| checkpoint(),
-        )
-        .map_err(original)?;
-        for (i, &row) in sorted.iter().enumerate() {
-            checkpoint_at(i, &checkpoint)?;
-            selected
-                .insert(row)
-                .map_err(ExecutionFailure::from_domain)?;
-        }
-        let subset = input.byte_subset(column, &selected, &checkpoint)?;
-        let mut positions = vector(owner, rows.len())?;
-        for (i, row) in rows.iter().enumerate() {
-            checkpoint_at(i, &checkpoint)?;
-            positions.push(
-                sorted
-                    .binary_search(row)
-                    .map_err(|_| invariant(ValueViolation::UndefinedRow))?,
-            );
-        }
-        if source.is_utf8() {
-            // The original decoded STRING author supplies valid str loans.
-            // No ad-hoc UTF8 validation, unchecked cast or new codec lives here.
-            let mut strings = vector(owner, distinct)?;
-            visit_selected(
-                &subset,
-                &mut |_, row, _| {
-                    strings.push(
-                        input
-                            .tuples()
-                            .string_component(column, row)?
-                            .ok_or_else(|| invariant(ValueViolation::Carrier))?,
-                    );
-                    Ok(())
-                },
-                &mut |_| checkpoint(),
-            )
-            .map_err(original)?;
-            emit_pages(
-                input,
-                column,
-                &positions,
-                &strings,
-                ByteLayout::Utf8View,
-                owner,
-                host,
-                control,
-                |builder, value, growth, work| builder.append_str(value, growth, work),
-            )
+        let layout = if source.is_utf8() {
+            ByteLayout::Utf8View
         } else {
-            let mut values = vector(owner, distinct)?;
-            visit_selected(
-                &subset,
-                &mut |_, _, value| {
-                    values.push(value);
-                    Ok(())
-                },
-                &mut |_| checkpoint(),
-            )
-            .map_err(original)?;
-            emit_pages(
-                input,
-                column,
-                &positions,
-                &values,
-                ByteLayout::BinaryView,
+            ByteLayout::BinaryView
+        };
+        let construction = super::tail::Construction {
+            spec: &input.spec,
+            column,
+            owner,
+            host,
+            control,
+            storage: &owner.storage_lifetime(),
+        };
+        let pages = super::tail::copy_test_pages(
+            &construction,
+            input,
+            rows,
+            layout,
+            false,
+            super::tail::PAGE_TARGET,
+        )?;
+        let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
+        let mut result = super::vector(owner, pages.len())?;
+        for page in pages {
+            let binding = super::tail::view_binding(
+                input
+                    .component_binding(column)?
+                    .clone_observed(checkpoint)?,
+                layout,
                 owner,
-                host,
-                control,
-                |builder, value, growth, work| builder.append_bytes(value, growth, work),
-            )
+                &checkpoint,
+            )?;
+            result.push(Self::from_page(page, binding, &construction)?);
         }
+        Ok(result)
     }
     pub(super) fn len(&self) -> usize {
         self.page.len()
@@ -298,146 +235,6 @@ impl OwnedByteColumn {
         )
         .map_err(original)
     }
-}
-
-trait ByteLoan: Copy {
-    fn len(self) -> usize;
-}
-impl ByteLoan for &str {
-    fn len(self) -> usize {
-        str::len(self)
-    }
-}
-impl ByteLoan for &[u8] {
-    fn len(self) -> usize {
-        <[u8]>::len(self)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn emit_pages<T: ByteLoan>(
-    input: &PreparedKeyBatch<'_>,
-    column: usize,
-    positions: &[usize],
-    values: &[Option<T>],
-    layout: ByteLayout,
-    owner: &dyn InputConstructionOwner,
-    host: Arc<dyn AggregateStateAllocator>,
-    control: &dyn KernelEvaluationControl,
-    mut append: impl FnMut(
-        &mut ValueBuilder,
-        T,
-        &mut novarocks_value_arrays::control::Growth<'_, ExecutionFailure>,
-        &mut novarocks_value_arrays::control::Work<'_, ExecutionFailure>,
-    ) -> Result<(), WriteFailure<ExecutionFailure>>,
-) -> ExecutionResult<Vec<OwnedByteColumn>> {
-    let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
-    let mut pages = Vec::new();
-    let mut position = 0;
-    loop {
-        checkpoint()?;
-        // The original construction owner funds actual global builder buffers.
-        // The separate host funds only its added custody/envelope metadata.
-        let mut builder = ValueBuilder::new(layout);
-        let mut copied = 0usize;
-        while let Some(&ordinal) = positions.get(position) {
-            checkpoint_at(position, &checkpoint)?;
-            if !builder.is_empty() && copied >= BYTE_PAGE_TARGET {
-                break;
-            }
-            let value = values[ordinal];
-            let mut growth = |layout| owner.request(layout).map_err(ExecutionFailure::from);
-            let mut work = |_| checkpoint();
-            let written = match value {
-                Some(value) => append(&mut builder, value, &mut growth, &mut work),
-                None => builder.append_null(&mut growth, &mut work),
-            };
-            match written {
-                Ok(()) => {
-                    position += 1;
-                    copied = copied
-                        .saturating_add(16)
-                        .saturating_add(value.map_or(0, ByteLoan::len));
-                }
-                Err(WriteFailure::Full) if !builder.is_empty() => break,
-                Err(WriteFailure::Full) => return Err(invariant(ValueViolation::RowTransaction)),
-                Err(WriteFailure::Failure(cause)) => return Err(original(cause)),
-            }
-        }
-        let mut built = builder
-            .finish_structured_observed(
-                &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-                &mut |_| checkpoint(),
-                &mut |event| {
-                    owner
-                        .observe(
-                            0,
-                            &[],
-                            crate::exec::chunk::ArrayNormalizationStep::ValueStructure {
-                                path: &[],
-                                event,
-                            },
-                        )
-                        .map_err(ExecutionFailure::from)
-                },
-            )
-            .map_err(original)?;
-        let storage = owner.storage_lifetime();
-        let declared = &input.input.bindings()[column];
-        let binding = if is_nominal_byte(declared) {
-            // The view is private raw byte storage. Keep the original legal
-            // nominal carrier and actual root NULL declaration separately;
-            // never create a fictitious Json+Utf8View or Hll+BinaryView type.
-            declared.clone_observed(&checkpoint)?
-        } else {
-            owner.request(
-                ValueLayout::storage_allocation_layout().map_err(ConstructionFailure::from)?,
-            )?;
-            let physical = ValueLayout::try_from_normalized_arrow_observed::<BindingFailure>(
-                layout.data_type(),
-                storage.clone(),
-                |_| checkpoint().map_err(BindingFailure::Caller),
-            )
-            .map_err(ExecutionFailure::from)?;
-            // Root NULL declarations describe the actual admitted input; the
-            // index equality domain intentionally ignores root nullability.
-            FunctionValueType::try_from_value(declared.value_type().clone(), physical).map_err(
-                |cause| ExecutionFailure::from(novarocks_functions::KernelFailure::from(cause)),
-            )?
-        };
-        // Attach this real finite creator to every exported Buffer alias, not
-        // just to the page struct. The envelope never holds an input array.
-        built.array =
-            retain_created_array(built.array, &binding, &storage, Arc::clone(&host), control)?;
-        let array = Arc::clone(&built.array);
-        let defined = ReachableRows::all(array.len())
-            .materialize_observed(
-                &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-                &mut |_| checkpoint(),
-            )
-            .map_err(original)?;
-        let page = OwnedBytesPage::new(
-            built,
-            defined,
-            &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-            &mut |_| checkpoint(),
-        )
-        .map_err(original)?;
-        super::reserve_push(&mut pages, owner, &checkpoint)?;
-        pages.push(OwnedByteColumn {
-            array,
-            binding,
-            spec: input.spec.clone(),
-            column,
-            page,
-            storage,
-        });
-        if position == positions.len() {
-            break;
-        }
-    }
-    checkpoint()?;
-    Ok(pages)
 }
 
 /// Attach only this newly constructed column and its real finite creator.

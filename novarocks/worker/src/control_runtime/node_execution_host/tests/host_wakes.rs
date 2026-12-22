@@ -115,6 +115,7 @@ fn original_notice_wakes_and_coalesces_without_retiring_work_and_ends_only_after
 }
 
 #[test]
+#[ignore = "Loom model runs in full verification"]
 fn loom_old_stream_exit_cannot_remove_a_replacement_while_its_last_frame_is_held() {
     use loom::sync::{Arc as Shared, Mutex};
     use novarocks_worker_decisions::observation::{

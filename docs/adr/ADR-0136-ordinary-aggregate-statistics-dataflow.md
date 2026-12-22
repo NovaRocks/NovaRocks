@@ -6,7 +6,7 @@ status: active
 supersedes: [ADR-0022, ADR-0082]
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0367
+  - id: ADR-0370
     scope: "Only the expansion of aggregate results into self-describing artifact rows and the Root transport of artifact identities."
 date: 2026-09-04
 provenance:

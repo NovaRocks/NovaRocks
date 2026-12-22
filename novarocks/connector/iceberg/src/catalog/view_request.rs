@@ -53,6 +53,7 @@ use crate::rest_protocol::view_metadata::{
 
 /// The only dialect NovaRocks writes.
 pub(crate) const VIEW_DIALECT_TRINO: &str = "trino";
+pub(crate) const RUN_AS_OWNER: &str = "trino.run-as-owner";
 /// The summary key that prevents Iceberg from folding a distinct write into
 /// a retained equivalent version. MV availability ignores this key.
 pub(crate) const OPERATION_ID_SUMMARY_KEY: &str = "novarocks.operation-id";
@@ -205,6 +206,11 @@ impl ValidatedViewReplace {
         {
             merged.remove("comment");
             vec!["comment".to_owned()]
+        } else if !materialized && !properties.contains_key(RUN_AS_OWNER) {
+            // Another writer can set an owner after our read without changing
+            // the UUID. Every INVOKER replacement must remove it atomically.
+            merged.remove(RUN_AS_OWNER);
+            vec![RUN_AS_OWNER.to_owned()]
         } else {
             Vec::new()
         };

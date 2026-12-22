@@ -1226,10 +1226,10 @@ impl WorkerTaskExecutionHost {
             )
             .map_err(internal_failure)?;
         if writers.has_writers() {
-            let resources = scan_runtime
-                .admitted_connector_resources_for_bound_task(execution)
+            let factory = scan_runtime
+                .admitted_writer_resource_factory(execution)
                 .map_err(internal_failure)?;
-            writers.install_resources(resources);
+            writers.install_resource_factory(factory);
         }
         let submission = CompiledTaskSubmission::try_new_with_writers(
             Arc::clone(compiled.program()),

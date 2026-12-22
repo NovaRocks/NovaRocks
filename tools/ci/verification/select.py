@@ -19,13 +19,13 @@ import fnmatch
 from pathlib import Path
 import subprocess
 
-from .declarations import native_selector_requests
+from .declarations import native_selector_requests, native_stage_mode
 
 
 RUST_AGGREGATE = "workspace nextest and doctests"
 RUST_AGGREGATE_DEFERRED = {
     "reason": "development Rust obligations use individual native scopes; workspace aggregation is deferred",
-    "backstop": "admission",
+    "backstop": "manual CI",
 }
 
 
@@ -82,7 +82,7 @@ def ignored_scope_declarations(metadata):
             raise ValueError('unknown ignored classification')
         result.append(dict(entry, package=package['name'], package_id=package['id'],
             native_request_key=request['key'], filterset=request['filterset'],
-            kind='rust-test', mode='default', tier='heavy' if entry['class']=='heavy' else None,
+            kind='rust-test', mode=entry.get('mode', 'default'), tier='heavy' if entry['class']=='heavy' else None,
             validation_unit=entry['class']=='heavy'))
     return result
 
@@ -150,6 +150,11 @@ def select(paths, metadata, stages, rules, repo, *, native_inputs=()):
     aggregate = selected_stages.pop(RUST_AGGREGATE, None)
     deferred_stages = ([dict(aggregate, deferred=dict(RUST_AGGREGATE_DEFERRED))]
                        if aggregate else [])
+    for name, stage in list(selected_stages.items()):
+        if native_stage_mode(stage) != 'default':
+            deferred_stages.append(dict(selected_stages.pop(name), deferred={
+                'reason': 'model execution belongs to the full regression',
+                'backstop': 'full verification'}))
     heavy = [dict(entry, author_obligation=True, selection_basis='direct-owner')
              for entry in ignored_scope_declarations(metadata)
              if entry['validation_unit'] and entry['package'] in selected_packages]

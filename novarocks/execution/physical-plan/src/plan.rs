@@ -1632,7 +1632,7 @@ pub struct FragmentCuts {
 }
 
 /// Only endpoints and equality definitions owned by this fragment cross the package boundary.
-// Design: ADR-0368 (docs/adr/ADR-0368-bind-runtime-filters-on-fragment-endpoints.md)
+// Design: ADR-0371 (docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md)
 #[derive(Clone, Debug, PartialEq)]
 pub struct FragmentRuntimeFilter {
     pub id: RuntimeFilterId,

@@ -267,6 +267,13 @@ SQL client
   关系取得别名后，该别名是该关系在当前查询层的唯一限定名。
   SQL 分析器以类型化错误报告未支持的查询构造。
 
+- `novarocks/sql/planner/src/analyzer/access_columns.rs::AccessColumns::enter_view`
+  在进入普通视图前记录输出列访问，进入定义时更新 `CheckContext` 的身份和受托要求。
+  `novarocks/server/coordinator/src/query_execution/completion_facts.rs::complete_view_owners`
+  经 `novarocks/query/statements/src/admitted_query_context.rs::ViewOwners::resolve` 按语句取得所有者当前组，
+  同名读者也沿此路径。表函数参数与 `check_access_record` 共用检查身份，普通表达式沿用读者。
+  见 [ADR-0369](docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)。
+
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
   rules, `cost.rs` and `estimate/**` for cost and statistics, `options.rs` for
@@ -314,7 +321,7 @@ SQL client
   publication 与 residual 继续保管同原 Session，空表无统计产物时不发布 Puffin。
   ANALYZE 按要求清单的原序号交付。写入共用聚合通道时，每个目标按本目标的有序列表选取最终列，
   Root 记录携带目标和目标内序号。FE 从原清单恢复产物身份，见
-  [ADR-0367](docs/adr/ADR-0367-deliver-statistics-in-manifest-order.md)。
+  [ADR-0370](docs/adr/ADR-0370-deliver-statistics-in-manifest-order.md)。
   scoped CPU 作者在 `query_execution/internal_result_cpu/scoped_statistics.rs`，准备访问保管在
   `query_execution/statistics/preparation.rs`。普通业务拒绝、actual quiescence 与 raw health 分别保留，
   不能用其中一项代替另一项；这些源码入口不证明整族或分布式验收完成。
@@ -431,7 +438,7 @@ SQL client
   再绑定本 Task 的 scan、writer、exchange、sink 与 RF endpoints，准备 compiled pipeline。
   FE 在完整计划上核对 RF 覆盖条件，按 `RuntimeFilterBindingIndex` 统一编号。
   片段包只带本地端点、编号和本地见证。Worker 核对原 Task 的实际部署，见
-  [ADR-0368](docs/adr/ADR-0368-bind-runtime-filters-on-fragment-endpoints.md)。
+  [ADR-0371](docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md)。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
   分别承接这些角色本地投影；`type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
 
@@ -1337,23 +1344,10 @@ cargo run -p novarocks-system-test-cli --bin novarocks-system-tests -- \
 wire、持久格式或公共契约按已知领域扩大，真正无法界定的 Workspace 影响才广选。SQL/System 验证计划声明的功能与真实测试输入义务。
 声明范围外的回归发现由联合全量承担。已获批计划的明确必跑项仍须执行。
 
-Development, PR admission and post-merge full verification have different
-collections and evidence rules. Admission uses the enabled subset of the fixed regular collection on
-the merge-group commit, from the current formal attempt; it does not read the
-impact graph. `tools/ci/baselines/admission-scope.json` declares activation and
-reports pending/enumeration gaps. The Admission workflow supplies the required
-`admission` check once the merge-queue ruleset is separately authorized and enabled;
-local rehearsals do not establish activation. PRs also run the independent,
-non-required `pr-validation` check on their test merge SHA, reusing the complete
-cargo-only execution steps and material upload. Its evidence remains diagnostic;
-preserve real failure/cancellation status and keep it out of required checks.
-The independent `precheck` remains fast feedback. PR-number concurrency cancels
-only each PR check's superseded runs. See
-[ADR-0188](docs/adr/ADR-0188-optional-pr-validation-and-formal-admission.md).
-Full verification runs every maintained unit and
-required mode in the current attempt and registers failures. G17 owns the formal
-platform, merge gate and scheduling. Local runs, including an admission rehearsal,
-do not establish formal admission. See [layer rules](docs/guides/zh/developer-guide/testing/test-governance.md#三层验证与证据组合).
+按[测试流程与结果判读](docs/guides/zh/developer-guide/testing/workflow.md)区分开发、PR 工程检查、手动默认和手动全量。
+PR 仅运行工程和静态文档检查。开发与默认不执行 Loom/Miri。模型在全量使用本轮身份独立执行。
+手动 `tools/ci/local-full-ci.sh --scope default` 或 `--scope full` 可加 `--collect-all`，遇到准备、身份或清理问题仍须停止。
+显式 SQL 和 System 尚未接齐，全量非零退出。不要拼接其它运行的通过结果。见 [ADR-0368](docs/adr/ADR-0368-separate-pr-checks-and-manual-regression.md)。
 
 用 `tools/ci/dev-verify.sh plan --base origin/main --declaration "$decl"` 离线预览成员、入选理由、Workspace 缺口及运行前提。
 `run` 冻结声明和选集，并在启动集群或 fixture 前完成所有选中侧的原生只读预检。每个有活动成员的 SQL/System 侧调用一次 runner，

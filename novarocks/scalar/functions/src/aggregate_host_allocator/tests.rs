@@ -300,3 +300,150 @@ fn container_overflow_never_consumes_an_earlier_host_refusal() {
         assert_eq!(host.ledger.lock().unwrap().bytes, 0);
     }
 }
+
+#[test]
+fn grouped_pages_share_aligned_positions_and_charge_the_directory_once() {
+    let host = Arc::new(Host::default());
+    let storage = HostAggregateAllocator::grouped(host.clone()).unwrap();
+    let other_group = storage.clone();
+    let start = storage.column_bytes();
+    assert_eq!(storage.metadata_bytes(), 0);
+    assert_eq!(host.ledger.lock().unwrap().bytes, start);
+    let layout = Layout::from_size_align(23, 16).unwrap();
+    let mut positions = Vec::new();
+    for index in 0..8192u32 {
+        let group = if index % 2 == 0 {
+            &storage
+        } else {
+            &other_group
+        };
+        let position = group.allocate(layout).unwrap().cast::<u8>();
+        assert_eq!(position.as_ptr().addr() % 16, 0);
+        // SAFETY: this slot is exclusive and aligned for u32.
+        unsafe { position.cast::<u32>().as_ptr().write(index) };
+        positions.push(position);
+    }
+    {
+        let ledger = host.ledger.lock().unwrap();
+        assert_eq!(ledger.bytes, storage.column_bytes());
+        assert!(ledger.attempts < positions.len() / 100);
+    }
+    drop(storage);
+    for (index, position) in positions.into_iter().enumerate() {
+        // SAFETY: each original slot is live until this exact release.
+        unsafe {
+            assert_eq!(position.cast::<u32>().as_ptr().read(), index as u32);
+            other_group.deallocate(position, layout);
+        }
+    }
+    let before = other_group.column_bytes();
+    let oversized = Layout::from_size_align(70_001, 8).unwrap();
+    let block = other_group.allocate(oversized).unwrap().cast::<u8>();
+    assert_eq!(other_group.column_bytes(), before + oversized.size());
+    // SAFETY: the large slot belongs to this allocator and layout.
+    unsafe { other_group.deallocate(block, oversized) };
+    assert_eq!(host.ledger.lock().unwrap().bytes, before);
+    drop(other_group);
+    assert!(host.ledger.lock().unwrap().live.is_empty());
+}
+
+#[test]
+fn grouped_replacement_reuses_retired_slots_without_invalidating_a_live_neighbor() {
+    use crate::aggregate_scalar::{ScalarWork, scalar_bytes};
+    let host = Arc::new(Host::default());
+    let storage = HostAggregateAllocator::grouped(host.clone()).unwrap();
+    let mut work = ScalarWork::new(None);
+    let keep = scalar_bytes(storage.clone(), &[1; 1024], &mut work).unwrap();
+    let mut winner = scalar_bytes(storage.clone(), &[2; 1024], &mut work).unwrap();
+    let mut bytes_with_replacement = 0;
+    for index in 0..1024u32 {
+        let candidate = scalar_bytes(storage.clone(), &[index as u8; 1024], &mut work).unwrap();
+        if index == 0 {
+            bytes_with_replacement = storage.column_bytes();
+        }
+        assert_eq!(storage.column_bytes(), bytes_with_replacement);
+        assert_ne!(candidate.as_ptr(), winner.as_ptr());
+        winner = candidate;
+    }
+    assert_eq!(winner.as_slice(), &[255; 1024]);
+    assert_eq!(keep.as_slice(), &[1; 1024]);
+    drop((winner, keep, storage));
+    assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+}
+
+#[test]
+fn grouped_allocation_failure_is_local_to_one_call_and_does_not_publish_a_page() {
+    for cause in causes() {
+        let host = Arc::new(Host::default());
+        let left = HostAggregateAllocator::grouped(host.clone()).unwrap();
+        let right = HostAggregateAllocator::grouped(host.clone()).unwrap();
+        let before = left.column_bytes();
+        let layout = Layout::new::<u64>();
+        arm_refusal(&host, cause.clone());
+        assert!(left.allocate(layout).is_err());
+        assert_eq!(left.column_bytes(), before);
+        let valid = right.allocate(layout).unwrap().cast::<u8>();
+        assert!(right.take_recorded_failure().is_none());
+        assert_eq!(left.take_recorded_failure(), Some(cause));
+        // SAFETY: right retains the original slot and layout.
+        unsafe { right.deallocate(valid, layout) };
+        drop((left, right));
+        assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+    }
+}
+
+// The public result does not reveal whether two groups share one directory.
+// Inspect that directory and the real host's last release directly.
+#[test]
+fn column_index_isolates_equal_hashes_and_releases_after_the_last_group() {
+    use crate::aggregate_scalar::ScalarStateAllocator;
+    let host = Arc::new(Host::default());
+    let storage = HostAggregateAllocator::grouped(host.clone()).unwrap();
+    let first = storage.group_index().unwrap();
+    let second = storage.group_index().unwrap();
+    assert!(Arc::ptr_eq(&first.table, &second.table));
+    for (index, position) in [(&first, 9), (&second, 17)] {
+        index.with_heads(|group, heads| {
+            assert!(heads.insert((group, 42), position).is_none());
+        });
+    }
+    drop((first, storage));
+    second.with_heads(|group, heads| assert_eq!(heads.get(&(group, 42)), Some(&17)));
+    drop(second);
+    assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+}
+
+// The page header must never change the size class of the remaining slots.
+// Exercise every class with interleaved live payloads, including a full page.
+#[test]
+fn directory_links_do_not_change_the_alignment_or_width_of_sibling_slots() {
+    let host = Arc::new(Host::default());
+    let storage = HostAggregateAllocator::grouped(host.clone()).unwrap();
+    let mut held = Vec::new();
+    for pass in 1..=5u8 {
+        for exponent in 3..=15 {
+            let size = 1usize << exponent;
+            let layout = Layout::from_size_align(size, size).unwrap();
+            let slot = storage.allocate(layout).unwrap().cast::<u8>();
+            assert_eq!(slot.as_ptr().addr() % size, 0);
+            // SAFETY: the returned block is exclusive and has the requested size.
+            unsafe {
+                slot.as_ptr().write_bytes(pass, size);
+            }
+            held.push((slot, layout, pass));
+        }
+    }
+    for (slot, layout, pass) in held {
+        // SAFETY: the original allocation has not been released or resized.
+        unsafe {
+            assert!(
+                std::slice::from_raw_parts(slot.as_ptr(), layout.size())
+                    .iter()
+                    .all(|&value| value == pass)
+            );
+            storage.deallocate(slot, layout);
+        }
+    }
+    drop(storage);
+    assert!(host.ledger.lock().unwrap().live.is_empty());
+}

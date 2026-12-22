@@ -502,6 +502,9 @@ impl OperatorFactory for ProfiledCompiledFactory {
     fn name(&self) -> &str {
         self.inner.name()
     }
+    fn memory_role(&self) -> &'static str {
+        self.inner.memory_role()
+    }
     fn compiled_operator_profile(
         &self,
     ) -> Option<&Arc<crate::runtime::profile::CompiledOperatorProfile>> {

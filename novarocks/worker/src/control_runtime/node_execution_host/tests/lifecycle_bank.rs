@@ -73,6 +73,7 @@ fn original_process_callback_is_unique_and_withdraws_without_inventing_execution
 }
 
 #[test]
+#[ignore = "Loom model runs in full verification"]
 fn loom_header_and_abort_share_one_directory_and_only_the_elected_host_can_receive_a_close() {
     use loom::sync::{Arc as Shared, Mutex};
     use novarocks_execution_types::{AbortCause, OperationOutcome};

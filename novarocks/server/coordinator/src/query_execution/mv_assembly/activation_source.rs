@@ -265,6 +265,7 @@ impl MvWritePreparationCustody {
         );
         self.retire_transferred()?;
         let scope = StatementFactScope::governed_read_io(
+            self.execution.view_owners(),
             self.bindings.as_ref().unwrap().clone(),
             self.context.clone(),
             None,

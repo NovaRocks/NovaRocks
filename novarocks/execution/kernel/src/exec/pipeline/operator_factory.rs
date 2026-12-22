@@ -33,6 +33,11 @@ use super::operator::Operator;
 pub trait OperatorFactory: Send + Sync {
     fn name(&self) -> &str;
 
+    /// Stable across instances even when profiling is disabled.
+    fn memory_role(&self) -> &'static str {
+        "Operator"
+    }
+
     fn compiled_operator_profile(
         &self,
     ) -> Option<&std::sync::Arc<crate::runtime::profile::CompiledOperatorProfile>> {

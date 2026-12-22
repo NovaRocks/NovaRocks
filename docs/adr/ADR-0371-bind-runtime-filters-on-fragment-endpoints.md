@@ -1,5 +1,5 @@
 ---
-id: ADR-0368
+id: ADR-0371
 title: "Bind runtime filters on fragment endpoints"
 domain: [sql-compiler]
 status: active

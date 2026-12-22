@@ -100,12 +100,57 @@ impl novarocks_failure_types::FailureProjection for AggregateRequestExtent {
 #[cfg(test)]
 impl novarocks_failure_types::OuterFailureProjection for AggregateRequestExtent {}
 
+// allocator_api2 callbacks have no per-reserve argument. Move the balance
+// into the current reserve only, never into the shared allocator. A nested
+// independent reserve masks it even when using exactly the same host.
+struct PostedReserve {
+    host: AllocationOperationOwner,
+    balance: novarocks_memory::MemoryGrowth,
+}
+
+thread_local! {
+    static POSTED: std::cell::Cell<Option<PostedReserve>> = const { std::cell::Cell::new(None) };
+}
+
+struct RestoreReserve(Option<PostedReserve>);
+impl Drop for RestoreReserve {
+    fn drop(&mut self) {
+        POSTED.set(self.0.take());
+    }
+}
+
 impl AggregateAllocator {
     #[cfg(test)]
     pub(crate) fn new(probe: Arc<crate::runtime::layout_probe::LayoutProbe>) -> Self {
         Self(crate::runtime::tracked_state_allocator::expression_allocation_host(probe))
     }
     pub(crate) fn reserve_operation<T, E: AllocationRefusalSource>(
+        &self,
+        operation: &str,
+        reserve: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, KernelFailure> {
+        let _restore = RestoreReserve(POSTED.take());
+        self.reserve_with_failure(operation, reserve)
+    }
+
+    // Design: ADR-0367 (docs/adr/ADR-0367-resume-operator-growth-and-retain-shared-build-memory.md)
+    /// One synchronous reserve against the original balance. Pass any
+    /// remainder to the next container in this same directory replacement.
+    pub(crate) fn reserve_posted<E: AllocationRefusalSource>(
+        &self,
+        operation: &str,
+        balance: novarocks_memory::MemoryGrowth,
+        reserve: impl FnOnce() -> Result<(), E>,
+    ) -> Result<novarocks_memory::MemoryGrowth, KernelFailure> {
+        let _restore = RestoreReserve(POSTED.replace(Some(PostedReserve {
+            host: AllocationOperationOwner::of(self.0.as_ref()),
+            balance,
+        })));
+        self.reserve_with_failure(operation, reserve)?;
+        Ok(POSTED.take().expect("original directory reserve").balance)
+    }
+
+    fn reserve_with_failure<T, E: AllocationRefusalSource>(
         &self,
         operation: &str,
         reserve: impl FnOnce() -> Result<T, E>,
@@ -124,7 +169,15 @@ impl AggregateAllocator {
         if layout.size() == 0 {
             return Global.allocate(layout);
         }
-        match host.allocate(layout) {
+        let mut posted = POSTED.take();
+        let result = match &mut posted {
+            Some(request) if request.host == AllocationOperationOwner::of(host) => {
+                host.allocate_posted(layout, &mut request.balance)
+            }
+            _ => host.allocate(layout),
+        };
+        POSTED.set(posted);
+        match result {
             Ok(pointer) => Ok(NonNull::slice_from_raw_parts(pointer, layout.size())),
             Err(cause) => {
                 let _ = record_reserve_refusal(AllocationOperationOwner::of(host), cause);

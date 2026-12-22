@@ -979,6 +979,7 @@ pub(crate) fn project_view(
         .clone()
         .unwrap_or_else(|| expected.catalog_name.as_str().into());
     let definition = Arc::new(SqlViewDefinition {
+        execution_mode: value.execution_mode,
         identity: novarocks_catalog_types::naming::TableIdentity::new(
             expected.catalog_name.as_str(),
             expected.namespace.as_ref(),

@@ -75,6 +75,7 @@ pub struct QueryMemoryBinding {
 /// only passive observations, so a final snapshot cannot extend its lifetime.
 pub struct OperatorMemoryContext {
     task: MemoryTrackingContext,
+    role: &'static str,
     context: OnceLock<Result<MemoryTrackingContext, CoverageError>>,
     measurement: Option<Arc<OperatorMeasurement>>,
 }
@@ -82,6 +83,7 @@ pub struct OperatorMemoryContext {
 impl OperatorMemoryContext {
     pub(crate) fn new(
         task: MemoryTrackingContext,
+        role: &'static str,
         measurement: Option<Arc<OperatorMeasurement>>,
     ) -> Arc<Self> {
         if let Some(row) = &measurement {
@@ -89,6 +91,7 @@ impl OperatorMemoryContext {
         }
         Arc::new(Self {
             task,
+            role,
             context: OnceLock::new(),
             measurement,
         })
@@ -97,7 +100,7 @@ impl OperatorMemoryContext {
     pub fn context(&self) -> Result<&MemoryTrackingContext, CoverageError> {
         self.context
             .get_or_init(|| {
-                let context = self.task.open_child("Operator")?;
+                let context = self.task.open_child(self.role)?;
                 if let Some(row) = &self.measurement {
                     row.observe_instance(context.observe());
                 }
@@ -117,9 +120,23 @@ impl OperatorMemoryContext {
 }
 
 impl QueryMemoryBinding {
-    pub(crate) fn for_operator(mut self, measurement: Option<Arc<OperatorMeasurement>>) -> Self {
+    pub(crate) fn open_stage_context(
+        &self,
+        role: &'static str,
+    ) -> ExecutionResult<MemoryTrackingContext> {
+        self.context.open_child(role).map_err(|cause| {
+            ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
+        })
+    }
+
+    pub(crate) fn for_operator(
+        mut self,
+        role: &'static str,
+        measurement: Option<Arc<OperatorMeasurement>>,
+    ) -> Self {
         self.operator = Some(OperatorMemoryContext::new(
             self.context.clone(),
+            role,
             measurement,
         ));
         self
@@ -277,7 +294,6 @@ pub(crate) fn test_task_memory_context(limit: u64) -> MemoryTrackingContext {
 }
 
 #[cfg(test)]
-#[path = "query_memory_tests.rs"]
 mod tests;
 
 impl novarocks_failure_types::FailureProjection for QueryMemoryBindingError {

@@ -109,7 +109,7 @@ fn runtime_scalar_memory_retention_charges_actual_backing_through_the_last_arrow
         QueryExecutionId::new(QueryId::new(37, 302), AttemptId::new(1).unwrap()).unwrap();
     let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope)
         .unwrap()
-        .for_operator(None);
+        .for_operator("Operator", None);
     let memory = binding.operator_memory_context().unwrap();
     let control = control(Some(&binding), Arc::default());
     let allocator = RuntimeScalarMemoryScope::new(&control)

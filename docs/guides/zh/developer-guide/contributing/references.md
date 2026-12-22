@@ -117,13 +117,13 @@ JS
 - **状态转换。** 例如模拟把普通表 `sorted_by` 由受限改为公开，旧受限条目与缺失的公开说明会同时报出。真实库中它仍受限。若 `task_concurrency` 将来产生执行效果，需要新增对应系统会话说明。这些都是模拟变化，当前状态以产品声明和消费路径为准。
 - **隐藏与撤销。** 在独立副本中临时把 `target_max_file_size` 的隐藏位从 false 改为 true，重建时旧段落被报为未知目标。只从索引删一行会被再次生成。练习完成后恢复声明和手写说明，重新 `check`，核对工作树没有多出的索引或练习名。
 
-## 核对工作流会不会选中这次改动
+## 核对声明来源
 
-[文档链接工作流](../../../../../.github/workflows/docs-links.yml)在 PR 和合并队列检查已提交的资料。[示例与重建工作流](../../../../../.github/workflows/docs-examples.yml)另按 PR 路径选择。检查声明的来源时，沿用仓库根相对路径核对 `paths`，尤其要检查登记文件以外的来源。
+[文档链接工作流](../../../../../.github/workflows/docs-links.yml)静态检查已提交的资料。核对源码与索引是否一致时，注意注册表以外的默认值和类型来源。
 
 - `SessionExecutionSettings::default` 在 [session.rs](../../../../../novarocks/query/statements/src/sql/session.rs)。语义和优化器默认值分别看 [sql_mode.rs](../../../../../novarocks/sql/planner/src/sql_mode.rs)、[options.rs](../../../../../novarocks/sql/planner/src/optimizer/options.rs) 与 [ReorderOptions](../../../../../novarocks/sql/planner/src/optimizer/cascades_rules/multi_join_reorder/pass.rs)。例如 `novarocks_cbo_max_reorder_node_use_exhaustive` 的 4 是这条路径提供的默认值。
 - [部署登记](../../../../../novarocks-server/library/src/deployment_config/declarations.rs)除自身清单外还组合 Iceberg 与 [Paimon 的声明](../../../../../novarocks/connector/paimon/src/role_binding.rs)。配置有条目不足以证明 Connector 当前能读数据。
-- 普通表除 [table_properties.rs](../../../../../novarocks/connector/iceberg/src/table_properties.rs) 和子目录外，还要查[版本默认值](../../../../../novarocks/connector/iceberg/src/catalog_control/catalog_mutation.rs)与[属性类型](../../../../../novarocks/connector/types/src/property.rs)。改生成器、标记解析器、依赖锁或五个生成页时同样要检查其路径。只改讲解用链接检查和受影响步骤，改行为但没改声明仍要验证实际行为。
+- 普通表除 [table_properties.rs](../../../../../novarocks/connector/iceberg/src/table_properties.rs) 和子目录外，还要查[版本默认值](../../../../../novarocks/connector/iceberg/src/catalog_control/catalog_mutation.rs)与[属性类型](../../../../../novarocks/connector/types/src/property.rs)。
 
 ## 验证一次修改
 
@@ -139,7 +139,7 @@ npm --prefix tools/ci/docs-links run check
 
 `gaps` 从当前索引列出缺少解释的对象。`reference` 用现有声明行更新跳转，保留部署矩阵的字节内容，单独生成[按键查阅页](../../user-guide/configuration/keys.md)。移动标题时要同时更新普通入链。重复声明、指向不存在的对象和过时的链接都需要修正。代码块里的示例不会成为条目。
 
-修改产品声明、生成逻辑或输出时再执行[完整重建](README.md#维护生成资料)。它从同版产品取得四份原始结果，再与正文合成导航。检查函数、部署、会话和普通表属性的实际声明位置是否被[工作流](../../../../../.github/workflows/docs-examples.yml)覆盖。例如 Iceberg 的[会话属性](../../../../../novarocks-server/library/src/connector_manifest.rs)变化也要重建。链接检查只能发现结构问题，语义、适用范围和示例结果仍要用同版运行或已有测试核对。
+修改产品声明、生成逻辑或输出时，在本地执行[完整重建](README.md#维护生成资料)。它从同版产品取得四份原始结果，再与正文合成导航。例如 Iceberg 的[会话属性](../../../../../novarocks-server/library/src/connector_manifest.rs)变化也要重建。链接检查只能发现结构问题，语义、适用范围和示例结果仍要用同版运行或已有测试核对。
 
 ## 用检查器演示缺一个重载
 

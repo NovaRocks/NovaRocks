@@ -573,6 +573,7 @@ async fn run_description(
         catalog,
         job.compiler.completion_fact_owners(),
         StatementFactScope::governed_read_io(
+            execution.view_owners(),
             Arc::clone(&bindings),
             connector.clone(),
             sql_session.current_catalog.as_deref(),
@@ -688,13 +689,8 @@ struct DescriptionWrite {
     result_field: ResultField,
 }
 
-pub(crate) type DescriptionCpuResult = Result<
-    (
-        OwnedLocalResult,
-        Vec<novarocks_sql::compiler::RelationAccess>,
-    ),
-    QueryServiceError,
->;
+pub(crate) type DescriptionCpuResult =
+    Result<(OwnedLocalResult, Vec<novarocks_sql::compiler::AccessRecord>), QueryServiceError>;
 
 impl DescriptionCpuInput {
     pub(crate) fn run(self) -> DescriptionCpuResult {

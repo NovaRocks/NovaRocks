@@ -39,5 +39,8 @@ tokio-stream.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [package.metadata.novarocks.test]
+ignored = [
+    { filter = "test(=data_runtime::tests::loom_publication_races_last_waiter_and_replacement_without_pinning_the_channel)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+]
 runtime-inputs = []
 env-inputs = []

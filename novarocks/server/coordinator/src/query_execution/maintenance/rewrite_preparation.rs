@@ -450,6 +450,7 @@ pub(crate) async fn prepare_original_cohort_in(
     drop(original);
     // A real governed source executes the actual read factory, not BindingOnly.
     let scope = StatementFactScope::governed_read_io(
+        engine.execution.view_owners(),
         recipe.bindings.clone(),
         engine.connector_context.clone(),
         None,

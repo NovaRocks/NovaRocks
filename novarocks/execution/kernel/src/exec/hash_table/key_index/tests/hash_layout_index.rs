@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Forced routing hashes and saved class IDs require the private hash layout.
 use super::super::hash_layout::HashLayout;
 use super::*;
 
@@ -80,7 +81,7 @@ fn closed_bulk_hash_index_routes_out_of_table_hash_and_rehashes_only_cached_valu
         }
     }
     assert_eq!(index.len(), 1025);
-    index.compact(owner.as_ref(), &CopyControl).unwrap();
+    index.seal(owner.as_ref(), &CopyControl).unwrap();
     let rows = [1024, 0, 512, 1024];
     let keys = input(&[values], std::slice::from_ref(&ty), &rows, owner.as_ref());
     let cached: Vec<_> = rows.iter().map(|&row| route_basis | (row as u64)).collect();

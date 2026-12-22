@@ -661,9 +661,9 @@ async fn check_suffix_reads(gate: &Arc<MvRefreshPreparationIo>, context: &Connec
             .unwrap();
         assert_eq!(description.relation_access.len(), expected.len());
         for (read, columns) in description.relation_access.iter().zip(expected) {
-            assert_eq!(read.relation.table, "orders$files");
+            assert_eq!(read.relation().unwrap().relation.table, "orders$files");
             assert_eq!(
-                read.columns,
+                read.relation().unwrap().columns,
                 columns.into_iter().map(str::to_owned).collect()
             );
             for user in ["metadata-reader", "base-reader"] {
@@ -671,7 +671,7 @@ async fn check_suffix_reads(gate: &Arc<MvRefreshPreparationIo>, context: &Connec
                     subject: AccessSubject::new(user, vec![]).unwrap(),
                     policy: policy.clone(),
                 };
-                let result = crate::query_execution::completion_facts::check_select(
+                let result = crate::query_execution::completion_facts::check_access_record(
                     context.stop(),
                     &access,
                     read,
@@ -693,7 +693,7 @@ async fn check_suffix_reads(gate: &Arc<MvRefreshPreparationIo>, context: &Connec
                             CatalogAction::SelectFromColumns {
                                 table: TableName::new("db", "orders$files"),
                                 branch: None,
-                                columns: read.columns.clone(),
+                                columns: read.relation().unwrap().columns.clone(),
                             }
                         )
                     ))

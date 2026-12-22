@@ -47,6 +47,7 @@ use crate::catalog::admission::{
 };
 #[cfg(test)]
 use crate::catalog::error::CatalogOutcome;
+use crate::catalog::view_request::RUN_AS_OWNER;
 use crate::catalog::{CatalogCreateIntent, CatalogNamespaceName, CatalogTableName};
 use crate::commit::lower_ref_action;
 use crate::commit::validation::{
@@ -78,6 +79,8 @@ pub(in crate::catalog_control) mod create_cpu;
 mod keyed;
 #[path = "catalog_mutation/materialized_views.rs"]
 pub(super) mod materialized_views;
+#[path = "catalog_mutation/view_authorization.rs"]
+mod view_authorization;
 
 pub(crate) const INITIAL_PARTITION_FIELD_ID: i32 = 1000;
 
@@ -197,6 +200,7 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         if matches!(
             &request.operation,
             ConnectorCatalogMutationOperation::CreateView { .. }
+                | ConnectorCatalogMutationOperation::SetViewOwner { .. }
                 | ConnectorCatalogMutationOperation::DropView { .. }
         ) {
             return execute_view_publication(self, &request);
@@ -330,6 +334,13 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
                 }
                 CreateOrReplacePolicy::ReplaceIfExists => CatalogOperation::ReplaceView,
             },
+            CatalogAdmissionTarget::Table(CatalogTableName::new(
+                view.namespace.clone(),
+                view.view.clone(),
+            )),
+        ),
+        Mutation::SetViewOwner { view, .. } => (
+            CatalogOperation::ReplaceView,
             CatalogAdmissionTarget::Table(CatalogTableName::new(
                 view.namespace.clone(),
                 view.view.clone(),
@@ -698,7 +709,8 @@ fn view_properties(
     let mut validated = BTreeMap::new();
     for (key, value) in properties {
         crate::document_storage::keyed::write::reject_reserved_property(key)?;
-        if key.as_ref() == "engine-name" || reserved_property(key).is_some() {
+        if matches!(key.as_ref(), "engine-name" | RUN_AS_OWNER) || reserved_property(key).is_some()
+        {
             return Err(invalid(format!(
                 "Iceberg view property `{key}` is reserved for connector or engine provenance"
             )));
@@ -2784,7 +2796,8 @@ fn execute_view_publication(
             || -> PreparationResult<_> {
                 let (view, create) = match &request.operation {
                     ConnectorCatalogMutationOperation::CreateView { view, .. } => (view, true),
-                    ConnectorCatalogMutationOperation::DropView { view, .. } => (view, false),
+                    ConnectorCatalogMutationOperation::DropView { view, .. }
+                    | ConnectorCatalogMutationOperation::SetViewOwner { view, .. } => (view, false),
                     _ => return Err(internal("View publication requires a view mutation").into()),
                 };
                 ensure_owner(connector, &view.catalog_name)?;
@@ -2821,6 +2834,12 @@ fn execute_view_publication(
                     .map(|document| document.classify(&request.context))
                     .transpose()?
                 {
+                    if matches!(
+                        request.operation,
+                        ConnectorCatalogMutationOperation::SetViewOwner { .. }
+                    ) {
+                        return Err(view_authorization::missing());
+                    }
                     let failure = if create {
                         materialized_view_already_exists(&storage_table)
                     } else {
@@ -2834,7 +2853,25 @@ fn execute_view_publication(
                 }
                 let seed = receipt(connector, request.operation_id, request.operation.kind())?;
                 let publication = match &request.operation {
+                    ConnectorCatalogMutationOperation::SetViewOwner {
+                        expected_uuid,
+                        owner,
+                        ..
+                    } => {
+                        let current = document
+                            .ok_or_else(view_authorization::missing)?
+                            .decode(&request.context)?;
+                        let ident =
+                            TableIdent::new(NamespaceIdent::new(namespace.clone()), name.clone());
+                        let Some(commit) =
+                            view_authorization::prepare(ident, &current, *expected_uuid, owner)?
+                        else {
+                            return Ok(PreparedView::NoOp(Box::new(seed)));
+                        };
+                        CatalogPublicationRequest::SetViewOwner(commit)
+                    }
                     ConnectorCatalogMutationOperation::CreateView {
+                        execution_mode,
                         definition,
                         comment,
                         properties,
@@ -2858,12 +2895,17 @@ fn execute_view_publication(
                                 CreateOrReplacePolicy::ReplaceIfExists => (),
                             }
                         }
-                        let (definition, properties) = super::views::prepare_definition(
+                        let (definition, mut properties) = super::views::prepare_definition(
                             definition,
                             comment.as_deref(),
                             &view_properties(properties)?,
                             &request.context,
                         )?;
+                        if let novarocks_connector_types::ViewExecutionMode::Definer { owner } =
+                            execution_mode
+                        {
+                            properties.insert(RUN_AS_OWNER.to_owned(), owner.to_string());
+                        }
                         if let Some(document) = document {
                             let current = document.decode(&request.context)?;
                             let ident = TableIdent::new(
@@ -2918,7 +2960,10 @@ fn execute_view_publication(
                     _ => IcebergMutationEvidenceTarget::View {
                         namespace,
                         view: name,
-                        should_exist: create,
+                        should_exist: !matches!(
+                            request.operation,
+                            ConnectorCatalogMutationOperation::DropView { .. }
+                        ),
                     },
                 };
                 let evidence = evidence(
@@ -3184,14 +3229,15 @@ fn mutation_evidence(
                 before_uuid,
             }
         }
-        ConnectorCatalogMutationOperation::CreateView { view, .. }
+        ConnectorCatalogMutationOperation::SetViewOwner { view, .. }
+        | ConnectorCatalogMutationOperation::CreateView { view, .. }
         | ConnectorCatalogMutationOperation::DropView { view, .. } => {
             IcebergMutationEvidenceTarget::View {
                 namespace: view.namespace.to_string(),
                 view: view.view.to_string(),
-                should_exist: matches!(
+                should_exist: !matches!(
                     operation,
-                    ConnectorCatalogMutationOperation::CreateView { .. }
+                    ConnectorCatalogMutationOperation::DropView { .. }
                 ),
             }
         }
@@ -3762,7 +3808,7 @@ mod tests {
         }
     }
 
-    fn context() -> ConnectorRequestContext {
+    pub(super) fn context() -> ConnectorRequestContext {
         context_with_identity(novarocks_connector_types::testkit::statement_operation_identity())
     }
 
@@ -3988,6 +4034,14 @@ mod tests {
                 CatalogOperation::DropView,
             ),
             (
+                ConnectorCatalogMutationOperation::SetViewOwner {
+                    view: view.clone(),
+                    expected_uuid: uuid::Uuid::from_u128(1).into_bytes(),
+                    owner: "Dana".into(),
+                },
+                CatalogOperation::ReplaceView,
+            ),
+            (
                 ConnectorCatalogMutationOperation::AlterSchema {
                     table: table.clone(),
                     changes: Vec::new(),
@@ -4019,6 +4073,7 @@ mod tests {
         ] {
             operations.push((
                 ConnectorCatalogMutationOperation::CreateView {
+                    execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
                     view: view.clone(),
                     definition: ConnectorViewDefinition {
                         dialect: ConnectorViewDialect::Trino,
@@ -4735,7 +4790,10 @@ mod tests {
         }
     }
 
-    fn view_request(connector: &IcebergMetadata, mode: &str) -> ConnectorCatalogMutationRequest {
+    pub(super) fn view_request(
+        connector: &IcebergMetadata,
+        mode: &str,
+    ) -> ConnectorCatalogMutationRequest {
         let view = novarocks_connector_types::ConnectorViewIdentity {
             catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: "db".into(),
@@ -4754,6 +4812,7 @@ mod tests {
                 }
             } else {
                 ConnectorCatalogMutationOperation::CreateView {
+                    execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
                     view,
                     definition: novarocks_connector_types::ConnectorViewDefinition {
                         dialect: novarocks_connector_types::ConnectorViewDialect::Trino,
@@ -4782,7 +4841,7 @@ mod tests {
         }
     }
 
-    fn complete_view_response() -> serde_json::Value {
+    pub(super) fn complete_view_response() -> serde_json::Value {
         serde_json::json!({"metadata-location":"s3://warehouse/db/v/metadata/1.json", "metadata": {
             "view-uuid":"00000000-0000-0000-0000-000000000001", "format-version":1,
             "location":"s3://warehouse/db/v", "current-version-id":1,
@@ -4791,6 +4850,110 @@ mod tests {
             "version-log":[{"version-id":1, "timestamp-ms":1600000000000_i64}],
             "schemas":[{"type":"struct", "schema-id":0, "fields":[{"id":1, "name":"a", "required":false, "type":"int"}]}], "properties":{}
         }})
+    }
+
+    #[test]
+    fn ordinary_view_definition_and_execution_mode_are_published_together() {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        use novarocks_connector_types::ViewExecutionMode;
+        use serde_json::{Value, json};
+        const VIEW: &str = "/v1/namespaces/db/views/v";
+        for (operation, previous, owner) in [
+            ("create", None, None),
+            ("create", None, Some("Alice")),
+            ("replace", None, None),
+            ("replace", Some("Bob"), None),
+            ("replace", Some("Bob"), Some("Alice")),
+        ] {
+            let mut current = complete_view_response();
+            current["metadata"]["properties"]["other"] = "keep".into();
+            if let Some(previous) = previous {
+                current["metadata"]["properties"]["trino.run-as-owner"] = previous.into();
+            }
+            let create = operation == "create";
+            let path = if create {
+                "/v1/namespaces/db/views"
+            } else {
+                VIEW
+            };
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on(
+                        "GET",
+                        "/v1/namespaces/db/tables",
+                        Reply::json(200, &json!({"identifiers":[]})),
+                    )
+                    .on(
+                        "GET",
+                        VIEW,
+                        if create {
+                            Reply::status(404)
+                        } else {
+                            Reply::json(200, &current)
+                        },
+                    )
+                    .on("POST", path, Reply::json(200, &complete_view_response())),
+            );
+            let (_executor, connector) = variant_definition_connector(&server.url());
+            let mut request = view_request(&connector, operation);
+            let ConnectorCatalogMutationOperation::CreateView {
+                execution_mode,
+                definition,
+                ..
+            } = &mut request.operation
+            else {
+                unreachable!()
+            };
+            definition.raw_sql = "select 2 as a".into();
+            if let Some(owner) = owner {
+                *execution_mode = ViewExecutionMode::Definer {
+                    owner: owner.into(),
+                };
+            }
+            let result = connector.execute(request).unwrap();
+            assert!(
+                matches!(
+                    result,
+                    ExternalMutationOutcome::KnownCommitted {
+                        effect: ExternalMutationEffect::Applied,
+                        ..
+                    }
+                ),
+                "{result:?}"
+            );
+            let posts = server.requests_to("POST", path);
+            assert_eq!(posts.len(), 1);
+            let body: Value = serde_json::from_slice(&posts[0].body).unwrap();
+            let version = if create {
+                let properties =
+                    owner.map_or_else(|| json!({}), |owner| json!({"trino.run-as-owner":owner}));
+                assert_eq!(body["properties"], properties);
+                assert_eq!(body["schema"]["fields"][0]["name"], "a");
+                &body["view-version"]
+            } else {
+                let updates = body["updates"].as_array().unwrap();
+                assert_eq!(
+                    updates[0],
+                    match owner {
+                        Some(owner) =>
+                            json!({"action":"set-properties","updates":{"trino.run-as-owner":owner}}),
+                        None =>
+                            json!({"action":"remove-properties","removals":["trino.run-as-owner"]}),
+                    }
+                );
+                assert_eq!(
+                    updates.last().unwrap(),
+                    &json!({"action":"set-current-view-version","view-version-id":-1})
+                );
+                assert!(updates[1..].iter().all(|update| matches!(
+                    update["action"].as_str(),
+                    Some("add-schema" | "add-view-version" | "set-current-view-version")
+                )));
+                &updates[updates.len() - 2]["view-version"]
+            };
+            assert_eq!(version["representations"][0]["sql"], "select 2 as a");
+        }
     }
 
     #[test]
@@ -5084,6 +5247,9 @@ mod tests {
                                 } => builder.set_current_version_id(view_version_id).unwrap(),
                                 crate::iceberg::ViewUpdate::SetProperties { updates } => {
                                     builder.set_properties(updates).unwrap()
+                                }
+                                crate::iceberg::ViewUpdate::RemoveProperties { removals } => {
+                                    builder.remove_properties(&removals)
                                 }
                                 other => panic!("Unexpected replacement update: {other:?}"),
                             };
@@ -7729,9 +7895,11 @@ mod tests {
 
     #[test]
     fn view_properties_reject_engine_provenance_and_duplicates() {
-        let reserved = view_properties(&[(Arc::from("engine-name"), Arc::from("spoofed"))])
-            .expect_err("user properties cannot impersonate view provenance");
-        assert_eq!(reserved.kind(), ConnectorErrorKind::InvalidRequest);
+        for key in ["engine-name", "trino.run-as-owner"] {
+            let reserved = view_properties(&[(Arc::from(key), Arc::from("spoofed"))])
+                .expect_err("user properties cannot impersonate view provenance or ownership");
+            assert_eq!(reserved.kind(), ConnectorErrorKind::InvalidRequest);
+        }
 
         let duplicate = view_properties(&[
             (Arc::from("comment"), Arc::from("one")),
@@ -8829,7 +8997,9 @@ mod tests {
     }
     /// The REST spy detects catalog requests; the existing refusing FileIO
     /// owner makes either synchronous or spawned object access fail the test.
-    fn variant_definition_connector(endpoint: &str) -> (tokio::runtime::Runtime, IcebergMetadata) {
+    pub(super) fn variant_definition_connector(
+        endpoint: &str,
+    ) -> (tokio::runtime::Runtime, IcebergMetadata) {
         variant_definition_connector_observed(endpoint, None)
     }
     fn variant_definition_connector_observed(

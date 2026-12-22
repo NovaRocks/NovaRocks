@@ -38,7 +38,7 @@ SHOW CREATE VIEW lake.demo_shop.sales_by_region;
 SELECT * FROM lake.demo_shop.sales_by_region ORDER BY region;
 ```
 
-先确认定义指向本次的表。查询结果为 Asia 100、Europe 200。给聚合结果明确命名，以便下游查询引用。普通视图不接受 `SECURITY INVOKER`、`SECURITY DEFINER` 或 `WITH` 视图属性，也没有普通 `REFRESH VIEW` 操作。
+先确认定义指向本次的表。查询结果为 Asia 100、Europe 200。给聚合结果明确命名，以便下游查询引用。上例省略了 `SECURITY`，查看定义时会看到 `SECURITY DEFINER`。如果要让直接查询的每个读者都按自己的权限访问 sales，请在 `AS` 前写 `SECURITY INVOKER`。普通视图没有 `REFRESH VIEW` 操作，语法和表函数参数的取值见 [CREATE VIEW](create-view.md)。
 
 ## 保留结果并改变输入
 
@@ -62,7 +62,7 @@ FROM lake.demo_shop.sales WHERE amount >= 200 GROUP BY region;
 SELECT * FROM lake.demo_shop.sales_by_region ORDER BY region;
 ```
 
-替换后只统计单笔不少于 200 的交易，结果为 Asia 300、Europe 200。替换共享视图之前保存原定义，核实下游使用的列名和类型。普通视图不支持 `ALTER VIEW RENAME`。涉及时间列时另见[历史视图核查](../connectors/iceberg/temporal-view-upgrade.md)。
+替换后只统计单笔不少于 200 的交易，结果为 Asia 300、Europe 200。这次替换仍省略了 `SECURITY`，替换者成为所有者。替换共享视图之前先用 [SHOW CREATE VIEW](show-create-view.md) 核对模式和定义，核实下游使用的列名和类型。仅需更换所有者时用 [ALTER VIEW](alter-view.md)。普通视图不支持 `ALTER VIEW RENAME`。涉及时间列时另见[历史视图核查](../connectors/iceberg/temporal-view-upgrade.md)。
 
 按依赖顺序删除本次示例对象。确认没有其他对象后按[语句索引](README.md#清理示例)删除本次新建的空 Schema。
 

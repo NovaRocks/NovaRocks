@@ -359,6 +359,7 @@ pub struct ViewExecutionKernel {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
+    user_groups: Arc<dyn novarocks_access_control::UserGroups>,
     view_service: Arc<dyn ViewService>,
     system_relations: Arc<SystemTableRegistry>,
 }
@@ -372,6 +373,7 @@ impl ViewExecutionKernel {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
+        user_groups: Arc<dyn novarocks_access_control::UserGroups>,
         view_service: Arc<dyn ViewService>,
         constant_policy: novarocks_functions::ConstantValidation,
         system_relations: Arc<SystemTableRegistry>,
@@ -384,6 +386,7 @@ impl ViewExecutionKernel {
             catalog_service,
             catalog_application,
             connector_control,
+            user_groups,
             view_service,
             system_relations,
         }
@@ -407,6 +410,10 @@ impl ViewExecutionKernel {
 
     pub(crate) fn connector_control(&self) -> &Arc<dyn ConnectorControlRegistry> {
         &self.connector_control
+    }
+
+    pub(crate) fn user_groups(&self) -> &dyn novarocks_access_control::UserGroups {
+        self.user_groups.as_ref()
     }
 
     pub fn view_service(&self) -> &Arc<dyn ViewService> {

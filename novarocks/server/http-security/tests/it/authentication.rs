@@ -683,3 +683,127 @@ async fn management_writes_require_both_verified_credentials_and_system_permissi
     );
     role.shutdown().await;
 }
+
+#[tokio::test]
+async fn owner_groups_are_available_only_while_the_role_runs() {
+    use novarocks_access_control::{AccessError, UserGroups};
+    let source = PreparedAuthentication::prepare(config()).unwrap();
+    assert!(matches!(
+        source.subject("Owner").await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+    let role = source.clone().start(0).unwrap();
+    let owner = source.subject("Owner").await.unwrap();
+    assert_eq!(owner.user().as_ref(), "Owner");
+    assert!(owner.groups().is_empty());
+    role.shutdown().await;
+    assert!(matches!(
+        source.subject("Owner").await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+}
+
+#[tokio::test]
+async fn owner_refresh_uses_the_login_snapshot_from_a_regular_thread() {
+    use novarocks_access_control::{AccessError, UserGroups};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("groups");
+    let refresh = Duration::from_millis(100);
+    let mut cfg = config();
+    cfg.groups = Some(GroupFile {
+        path: path.clone(),
+        refresh,
+        case: GroupCase::Lower,
+    });
+    write(&path, "Staff:Owner").unwrap();
+    let source = PreparedAuthentication::prepare(cfg).unwrap();
+    let role = source.start(0).unwrap();
+    let headers = basic(b"Owner:");
+    let identity = role.authenticate(&headers, false, Statement).await.unwrap();
+    assert_eq!(identity.groups, ["staff"]);
+    assert_eq!(
+        source.subject("Owner").await.unwrap().groups(),
+        identity.groups
+    );
+    write(&path, "Loaders:Owner").unwrap();
+    tokio::time::sleep(refresh).await;
+    let owner = std::thread::scope(|threads| {
+        threads
+            .spawn(|| {
+                assert!(tokio::runtime::Handle::try_current().is_err());
+                futures::executor::block_on(source.subject("Owner"))
+            })
+            .join()
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(owner.groups(), ["loaders"]);
+    assert_eq!(identity.groups, ["staff"]);
+    let (login, other) = tokio::join!(
+        role.authenticate(&headers, false, Statement),
+        source.subject("Owner")
+    );
+    assert_eq!(login.unwrap().groups, owner.groups());
+    assert_eq!(other.unwrap(), owner);
+    std::fs::remove_file(&path).unwrap();
+    tokio::time::sleep(refresh).await;
+    let (login, other) = tokio::join!(
+        role.authenticate(&headers, false, Statement),
+        source.subject("Owner")
+    );
+    assert_eq!(login, Err(Error::Unavailable));
+    assert!(matches!(other, Err(AccessError::SourceUnavailable(_))));
+    write(&path, "Recovered:Owner").unwrap();
+    assert_eq!(
+        source.subject("Owner").await.unwrap().groups(),
+        ["recovered"]
+    );
+    role.shutdown().await;
+    assert!(matches!(
+        source.subject("Owner").await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+}
+
+#[test]
+fn concurrent_login_and_owner_lookup_share_one_expired_group_read() {
+    use novarocks_access_control::UserGroups;
+    // Queue a file change between the two calls on the only file worker.
+    // A second read would see "later" even though both waiters started together.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("groups");
+        let mut cfg = config();
+        cfg.groups = Some(GroupFile {
+            path: path.clone(),
+            refresh: Duration::ZERO,
+            case: GroupCase::Lower,
+        });
+        write(&path, "initial:etl").unwrap();
+        let source = PreparedAuthentication::prepare(cfg).unwrap();
+        let role = source.start(0).unwrap();
+        let files = role.files();
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut blocked = Box::pin(files.run(move || wait.recv().unwrap()));
+        assert!(futures::poll!(&mut blocked).is_pending());
+        write(&path, "now:etl").unwrap();
+        let headers = basic(b"etl:");
+        let mut login = Box::pin(role.authenticate(&headers, false, Statement));
+        assert!(futures::poll!(&mut login).is_pending());
+        let mut change = Box::pin(files.run(move || write(path, "later:etl").unwrap()));
+        assert!(futures::poll!(&mut change).is_pending());
+        let mut lookup = Box::pin(source.subject("etl"));
+        assert!(futures::poll!(&mut lookup).is_pending());
+        release.send(()).unwrap();
+        blocked.await.unwrap();
+        change.await.unwrap();
+        assert_eq!(login.await.unwrap().groups, ["now"]);
+        assert_eq!(lookup.await.unwrap().groups(), ["now"]);
+        assert_eq!(source.subject("etl").await.unwrap().groups(), ["later"]);
+        role.shutdown().await;
+    });
+}

@@ -135,6 +135,7 @@ impl Fixture {
         );
         let capacity = QueryResultCapacityBinding::try_new(&scope, window.retain_alias()).unwrap();
         let scope = StatementFactScope::binding_only(
+            &Default::default(),
             Arc::new(QueryTableBindingStore::try_new().unwrap()),
             context.clone(),
             Some(&catalog),

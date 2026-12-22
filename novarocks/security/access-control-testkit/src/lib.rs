@@ -213,3 +213,30 @@ impl ConnectorAccessControl for TestPolicy {
         Ok(columns)
     }
 }
+
+#[derive(Default)]
+pub struct TestUserGroups {
+    pub calls: Mutex<Vec<String>>,
+    pub groups: Mutex<BTreeMap<String, AccessResult<Vec<String>>>>,
+    pub pending: Mutex<Option<oneshot::Sender<()>>>,
+}
+
+#[async_trait]
+impl UserGroups for TestUserGroups {
+    async fn subject(&self, user: &str) -> AccessResult<AccessSubject> {
+        self.calls.lock().unwrap().push(user.into());
+        let pending = self.pending.lock().unwrap().take();
+        if let Some(started) = pending {
+            let _ = started.send(());
+            std::future::pending::<()>().await;
+        }
+        let groups = self
+            .groups
+            .lock()
+            .unwrap()
+            .get(user)
+            .cloned()
+            .unwrap_or_else(|| Ok(vec![]))?;
+        Ok(AccessSubject::new(user, groups).unwrap())
+    }
+}

@@ -32,9 +32,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use novarocks_sql::compiler::{
-    CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact, ConnectorReadNeed,
-    MaterializedViewFact, MaterializedViewNeed, RelationAccess, SqlCompileError, SqlFactBatch,
-    SqlNeedBatch, StatisticsFact, StatisticsNeed, SystemTableSnapshotFact, SystemTableSnapshotNeed,
+    AccessRecord, CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact, ConnectorReadNeed,
+    MaterializedViewFact, MaterializedViewNeed, SqlCompileError, SqlFactBatch, SqlNeedBatch,
+    StatisticsFact, StatisticsNeed, SystemTableSnapshotFact, SystemTableSnapshotNeed,
     TableSequenceArgumentFact, TableSequenceArgumentNeed,
 };
 
@@ -45,7 +45,7 @@ use super::{final_plan::SqlCompletionFactSource, runtime_access::ReadAccessSink}
 pub trait CatalogFactPort: Send + Sync {
     async fn check_relation_access(
         &self,
-        relations: &[RelationAccess],
+        relations: &[AccessRecord],
     ) -> Result<(), SqlCompileError>;
 
     async fn resolve_relations(
@@ -159,7 +159,7 @@ impl<A> QueryCompletionFactSource<A> {
 
     pub async fn check_relation_access(
         &self,
-        relations: &[RelationAccess],
+        relations: &[AccessRecord],
     ) -> Result<(), SqlCompileError> {
         self.catalog.check_relation_access(relations).await
     }
@@ -296,7 +296,7 @@ mod tests {
 
     #[async_trait]
     impl CatalogFactPort for RefusingCatalog {
-        async fn check_relation_access(&self, _: &[RelationAccess]) -> Result<(), SqlCompileError> {
+        async fn check_relation_access(&self, _: &[AccessRecord]) -> Result<(), SqlCompileError> {
             Err(self.0.clone())
         }
 
@@ -344,7 +344,7 @@ mod tests {
 
     #[async_trait]
     impl CatalogFactPort for Silent {
-        async fn check_relation_access(&self, _: &[RelationAccess]) -> Result<(), SqlCompileError> {
+        async fn check_relation_access(&self, _: &[AccessRecord]) -> Result<(), SqlCompileError> {
             Ok(())
         }
 

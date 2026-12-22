@@ -29,9 +29,7 @@ from .model import UnitKey
 
 def native_stage_mode(stage):
     """The native declaration owns extra cfg/tool modes, not stage-name parsing."""
-    # Preserve existing memory stage identities for older native declarations.
-    legacy = {"memory-model:loom": "loom", "memory-model:miri": "miri"}
-    mode = stage.get("mode", legacy.get(stage["name"], "default"))
+    mode = stage.get("mode", "default")
     if not isinstance(mode, str) or not mode:
         raise ValueError("native stage mode must be a nonempty string")
     return mode
@@ -139,6 +137,8 @@ def validate_declarations(metadata, native_list, test_bindings, selector_results
                     or not isinstance(entry.get("reason"), str) or not entry["reason"].strip()):
                 errors.append(key + ": ignored declaration needs filter, class and reason")
                 continue
+            if "mode" in entry and (entry["mode"] != "loom" or entry["class"] != "manual"):
+                errors.append(key + ": only manual ignored tests can declare Loom mode")
             if entry["class"] == "heavy" and (not isinstance(entry.get("requires"), list)
                     or not entry["requires"] or any(not isinstance(value, str) or not value for value in entry["requires"])):
                 errors.append(key + ": heavy ignored test needs external requirements")
@@ -167,6 +167,8 @@ def validate_declarations(metadata, native_list, test_bindings, selector_results
         except (ValueError, TypeError, KeyError) as error:
             errors.append(key + ": invalid native selector output: " + str(error))
             continue
+        if entries[key].get("mode") == "loom" and len(matched) != 1:
+            errors.append(key + ": Loom selector must identify exactly one native ignored test")
         if entries[key]["class"] == "heavy" and len(matched) != 1:
             errors.append(key + ": heavy selector must identify exactly one native ignored test")
         if not matched:
@@ -193,6 +195,7 @@ def validate_declarations(metadata, native_list, test_bindings, selector_results
             errors.append("native ignored test has ambiguous declarations: " + unit)
         coverage.append({"unit": unit, "package": package["name"] if package else None,
                          "declarations": owners,
+                         "mode": entries[owners[0]].get("mode", "default") if len(owners) == 1 else None,
                          "class": entries[owners[0]]["class"] if len(owners) == 1 else None})
     return {"schema": 1, "ok": not errors and not pending, "errors": errors,
             "native_requests": requests, "pending_native_selectors": pending,

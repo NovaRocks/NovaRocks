@@ -593,6 +593,7 @@ mod tests {
 
     fn stored_view() -> SqlViewDefinition {
         SqlViewDefinition {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             identity: novarocks_catalog_types::naming::TableIdentity::new(
                 "ice",
                 "sales",
@@ -674,7 +675,10 @@ mod tests {
             persistence::test_support::{KeyedProjectionFixture, observed_current_keyed},
             product::MvTarget,
         };
-        let stored = stored_view();
+        let mut stored = stored_view();
+        stored.execution_mode = novarocks_connector_types::ViewExecutionMode::Definer {
+            owner: "etl".into(),
+        };
         let fixture =
             KeyedProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11));
         let projection = fixture.build().unwrap();
@@ -708,6 +712,18 @@ mod tests {
         let mut absent = published.clone();
         absent.dependencies.clear();
         assert!(!mv_read_binding_matches(&published, &absent));
+
+        let transferred = SqlViewDefinition {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
+                owner: "dana".into(),
+            },
+            ..stored.clone()
+        };
+        let mut observed = published.clone();
+        observed.dependencies = vec![view_binding_dependency(
+            &SqlMvViewDependency::try_from_definition(&transferred, 1).unwrap(),
+        )];
+        assert!(mv_read_binding_matches(&published, &observed));
 
         let changed_declaration = SqlViewDefinition {
             version: "exact-replacement-declaration".into(),

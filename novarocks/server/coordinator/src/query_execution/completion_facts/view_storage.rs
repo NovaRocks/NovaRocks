@@ -520,6 +520,7 @@ impl CoordinatorCatalogFacts {
                 }
                 return Ok(None);
             }
+            self.complete_view_owners(&mut facts).await?;
             preparation = preparation
                 .continue_catalog(facts.into_boxed_slice())
                 .map_err(in_definition)?;

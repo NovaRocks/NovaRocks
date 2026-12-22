@@ -210,3 +210,28 @@ fn pair_growth_admits_old_and_new_storage_without_charging_previous_backings() {
     drop(page);
     assert_eq!(tracker.current(), base);
 }
+
+// The E and F operators have exited before this callback. Sparse keys force
+// Hash storage and both physical duplicate matches must remain available.
+#[test]
+fn probe_keeps_charged_hash_build_after_both_build_operators_exit() {
+    with_hash_probe(
+        &[(Some(1), Some(7))],
+        &[
+            (Some(1), Some(2)),
+            (Some(1), Some(3)),
+            (Some(i64::MAX), Some(4)),
+        ],
+        |probe, runtime, _, expected| {
+            let query = runtime.query_memory().unwrap().memory_context().query();
+            assert!(query.top_consumers().into_iter().any(|entry| entry.consumer
+                == novarocks_memory::MemoryConsumer::Named("HashBuilderOperator")
+                && entry.bytes > 0));
+            let output = drain_after_eos(probe, runtime, WorkPages::new(ENGINE_OUTPUT_POLICY));
+            let mut rows = int64_rows(&output);
+            rows.sort();
+            assert_eq!(rows, expected);
+            output
+        },
+    );
+}

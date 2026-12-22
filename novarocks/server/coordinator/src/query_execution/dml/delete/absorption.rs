@@ -130,6 +130,7 @@ async fn prove_delete_path(
     let overlay = original_target_overlay(target, original)?;
     let control = crate::query_execution::planning::sql_compile_control_from_execution(execution);
     let scope = StatementFactScope::binding_only(
+        execution.view_owners(),
         Arc::clone(&bindings),
         connector.clone(),
         context.session().current_catalog(),

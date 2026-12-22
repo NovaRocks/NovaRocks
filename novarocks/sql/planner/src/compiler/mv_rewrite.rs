@@ -4128,6 +4128,10 @@ struct DefinitionResolutionCatalog<'a> {
 }
 
 impl PlannerTableProvider for DefinitionResolutionCatalog<'_> {
+    fn view_owner(&self, owner: &str) -> Option<&novarocks_access_control::AccessSubject> {
+        self.inner.view_owner(owner)
+    }
+
     fn resolve_table_version_for_analysis(
         &self,
         catalog: Option<&str>,
@@ -4553,6 +4557,88 @@ mod tests {
                 Self::table(table, binding),
             ))
         }
+    }
+
+    #[test]
+    fn rewrite_definition_resolves_a_definer_through_the_candidate_catalog() {
+        use crate::catalog::{SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin};
+        struct Catalog {
+            view: SqlViewDefinition,
+            owner: novarocks_access_control::AccessSubject,
+            base: CandidateCatalog,
+        }
+        impl PlannerTableProvider for Catalog {
+            fn view_owner(&self, user: &str) -> Option<&novarocks_access_control::AccessSubject> {
+                (user == "etl").then_some(&self.owner)
+            }
+            fn resolve_view_for_analysis(
+                &self,
+                catalog: Option<&str>,
+                db: &str,
+                name: &str,
+            ) -> Result<Option<&SqlViewDefinition>, crate::analyze_error::AnalyzeError>
+            {
+                Ok((catalog == Some("iceberg") && db == "db" && name == "v").then_some(&self.view))
+            }
+            fn resolve_table_for_analysis(
+                &self,
+                catalog: Option<&str>,
+                db: &str,
+                name: &str,
+            ) -> Result<crate::catalog::ResolvedAnalyzerTable, String> {
+                self.base.resolve_table_for_analysis(catalog, db, name)
+            }
+        }
+        let inner = Catalog {
+            owner: novarocks_access_control::AccessSubject::new("etl", vec!["writers".into()])
+                .unwrap(),
+            base: CandidateCatalog::new(),
+            view: SqlViewDefinition {
+                execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
+                    owner: "etl".into(),
+                },
+                identity: novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "v"),
+                origin: SqlViewOrigin::Iceberg {
+                    uuid: [8; 16],
+                    version_id: 1,
+                },
+                dialect: SqlViewDialect::Trino,
+                version: "1".into(),
+                raw_sql: "SELECT k FROM base".into(),
+                default_catalog: "iceberg".into(),
+                default_database: "db".into(),
+                columns: [SqlViewColumn {
+                    name: "k".into(),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
+                        arrow::datatypes::DataType::Int64,
+                        false,
+                    ),
+                }]
+                .into(),
+            },
+        };
+        let catalog = DefinitionResolutionCatalog {
+            inner: &inner,
+            default_catalog: "iceberg",
+        };
+        let (_, _, mut factory, _) = crate::analyzer::analyze_mv_definition_with_factory(
+            &test_query("SELECT k FROM v"),
+            &catalog,
+            "db",
+            ColumnRefFactory::new(),
+            sql_catalog![Value],
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+        .unwrap()
+        .into_parts();
+        let reads = factory.access.take();
+        assert_eq!(reads.len(), 2);
+        assert_eq!(
+            reads[1].context.subject,
+            crate::compiler::CheckSubject::Owner(inner.owner)
+        );
+        assert!(reads[1].context.delegated);
     }
 
     fn candidate_index() -> MvRewriteDefinitionIndex {

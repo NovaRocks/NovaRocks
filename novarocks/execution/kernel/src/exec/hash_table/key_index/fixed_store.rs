@@ -18,17 +18,17 @@
 //! Selected fixed columns share the existing construction-aware Arrow copy
 //! author. This owns key values, not join rows or aggregate state.
 
-use super::{KeySpec, PreparedKeyBatch, checkpoint_at, invariant, vector};
+use super::{KeySpec, PreparedKeyBatch, checkpoint_at, invariant};
 use crate::{
-    exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner},
+    exec::pipeline::operator::InputConstructionOwner,
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
-use arrow::array::{Array, ArrayRef};
-use novarocks_functions::{
-    AggregateStateAllocator, KernelEvaluationControl,
-    selected_copy::{CopyConstructionError, copy_nested_values_construction},
-};
-use novarocks_scalar_types::{FunctionValueType, ValueSchemaCreation, ValueTypeStorageLifetime};
+#[cfg(test)]
+use arrow::array::Array;
+use arrow::array::ArrayRef;
+#[cfg(test)]
+use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
+use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use novarocks_value_arrays::ValueViolation;
 use std::sync::Arc;
 
@@ -47,10 +47,10 @@ pub(super) struct OwnedFixedColumn {
     storage: ValueTypeStorageLifetime,
 }
 impl OwnedFixedColumn {
-    pub(super) fn from_compacted(
+    pub(super) fn from_page(
         array: ArrayRef,
         binding: FunctionValueType,
-        construction: &super::compact::Construction<'_>,
+        construction: &super::tail::Construction<'_>,
     ) -> ExecutionResult<Self> {
         let checkpoint = || {
             construction
@@ -59,7 +59,7 @@ impl OwnedFixedColumn {
                 .map_err(ExecutionFailure::from)
         };
         checkpoint()?;
-        super::owned_batch::validate_compacted_binding(
+        super::owned_batch::validate_binding(
             construction.spec,
             construction.column,
             &binding,
@@ -73,7 +73,7 @@ impl OwnedFixedColumn {
         if !binding.nullable() && array.logical_null_count() != 0 {
             return Err(invariant(ValueViolation::RequiredNull));
         }
-        let storage = construction.owner.storage_lifetime();
+        let storage = construction.storage.clone();
         let array = super::store::retain_created_array(
             array,
             &binding,
@@ -90,6 +90,7 @@ impl OwnedFixedColumn {
             storage,
         })
     }
+    #[cfg(test)]
     pub(super) fn copy_selected(
         input: &PreparedKeyBatch<'_>,
         column: usize,
@@ -98,52 +99,22 @@ impl OwnedFixedColumn {
         host: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<Self> {
+        let construction = super::tail::Construction {
+            spec: &input.spec,
+            column,
+            owner,
+            host,
+            control,
+            storage: &owner.storage_lifetime(),
+        };
         let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
         checkpoint()?;
-        let signed = input
-            .spec
-            .types()
-            .get(column)
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        if !super::prepared::is_fixed(signed.data_type()) {
-            return Err(invariant(ValueViolation::Carrier));
-        }
-        let (source, mapping) = input.tuples().physical_component(column)?;
-        let mut choices = vector(owner, rows.len())?;
-        for (i, &row) in rows.iter().enumerate() {
-            checkpoint_at(i, &checkpoint)?;
-            if !input.input.selected().contains(row) {
-                return Err(invariant(ValueViolation::UndefinedRow));
-            }
-            choices.push((0, super::pairs::physical_row(mapping, row)?));
-        }
-        let mut sources = vector(owner, 1)?;
-        sources.push(Arc::clone(source));
-        let storage = owner.storage_lifetime();
-        let mut request = |layout| owner.request(layout);
-        let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-        let mut creation = ValueSchemaCreation::new(storage.clone(), &mut request, &mut opaque);
-        // The original public author handles top-level FixedSizeBinary with
-        // controlled byte blocks; other original Arrow/container operations
-        // retain their documented indivisible implementation boundaries.
-        let array = copy_nested_values_construction(&sources, &choices, &mut creation, control)
-            .map_err(|cause| match cause {
-                CopyConstructionError::Creator(cause) => ExecutionFailure::from(cause),
-                CopyConstructionError::Resource(cause) => {
-                    ConstructionFailure::Resource(cause).into()
-                }
-                CopyConstructionError::Copy(cause) => cause.into_kernel().into(),
-            })?;
-        let binding = input.input.bindings()[column].clone_observed(checkpoint)?;
-        let array = super::store::retain_created_array(array, &binding, &storage, host, control)?;
-        checkpoint()?;
-        Ok(Self {
+        let array = append_fixed(None, input, column, rows, owner, &mut false, &checkpoint)?;
+        Self::from_page(
             array,
-            binding,
-            spec: input.spec.clone(),
-            column,
-            storage,
-        })
+            input.component_binding(column)?.clone(),
+            &construction,
+        )
     }
     pub(super) fn len(&self) -> usize {
         self.array.len()
@@ -206,5 +177,152 @@ impl OwnedFixedColumn {
             checkpoint,
         )?;
         checkpoint()
+    }
+}
+
+/// Extend an unpublished fixed Arrow page. Only the writer can own these
+/// buffers. Before any read can lend them out the page becomes immutable.
+pub(super) fn append_fixed(
+    previous: Option<ArrayRef>,
+    input: &PreparedKeyBatch<'_>,
+    column: usize,
+    rows: &[usize],
+    owner: &dyn InputConstructionOwner,
+    grew: &mut bool,
+    checkpoint: &dyn Fn() -> ExecutionResult<()>,
+) -> ExecutionResult<ArrayRef> {
+    use crate::exec::shared_stage::arithmetic;
+    use arrow::{
+        array::{ArrayData, NullArray, make_array},
+        datatypes::DataType,
+    };
+    use arrow_buffer::{BooleanBuffer, Buffer, MutableBuffer, NullBuffer, bit_util};
+    let (source, mapping) = input.tuples().physical_component(column)?;
+    let old = previous.as_ref().map_or(0, |array| array.len());
+    let len = old.checked_add(rows.len()).ok_or_else(arithmetic)?;
+    if source.data_type() == &DataType::Null {
+        return Ok(Arc::new(NullArray::new(len)));
+    }
+    let reclaim = |buffer: Buffer| {
+        buffer
+            .into_mutable()
+            .map_err(|_| invariant(ValueViolation::RowTransaction))
+    };
+    let (mut values, mut validity) = if let Some(array) = previous {
+        let (_, _, nulls, _, mut buffers, _) = array.to_data().into_parts();
+        drop(array);
+        let values = buffers
+            .pop()
+            .ok_or_else(|| invariant(ValueViolation::Carrier))?;
+        (
+            reclaim(values)?,
+            nulls
+                .map(|nulls| reclaim(nulls.into_inner().into_inner()))
+                .transpose()?,
+        )
+    } else {
+        (MutableBuffer::new(0), None)
+    };
+    let mut ensure = |data: &mut MutableBuffer, needed: usize| -> ExecutionResult<()> {
+        if needed > data.capacity() {
+            // MutableBuffer grows to the greater of double capacity and
+            // the required byte length rounded up to a multiple of 64.
+            let target = needed
+                .checked_next_multiple_of(64)
+                .ok_or_else(arithmetic)?
+                .max(data.capacity().saturating_mul(2));
+            owner.request(
+                std::alloc::Layout::from_size_align(target, arrow_buffer::alloc::ALIGNMENT)
+                    .map_err(|_| arithmetic())?,
+            )?;
+            *grew = true;
+            data.try_reserve(needed - data.len()).map_err(|error| {
+                ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Arrow(
+                    arrow::error::ArrowError::MemoryError(error.to_string()),
+                ))
+            })?;
+        }
+        Ok(())
+    };
+    let width = fixed_width(source.data_type())?;
+    let bits = source.data_type() == &DataType::Boolean;
+    let bytes = if bits {
+        len.div_ceil(8)
+    } else {
+        len.checked_mul(width).ok_or_else(arithmetic)?
+    };
+    ensure(&mut values, bytes)?;
+    if bits {
+        values.resize(bytes, 0);
+    }
+    if validity.is_some() || source.null_count() != 0 {
+        let bitmap = validity.get_or_insert_with(|| MutableBuffer::new(0));
+        ensure(bitmap, len.div_ceil(8))?;
+        bitmap.resize(len.div_ceil(8), 0xff);
+    }
+    let data = source.to_data();
+    let buffer = data
+        .buffers()
+        .first()
+        .ok_or_else(|| invariant(ValueViolation::Carrier))?;
+    for (i, &row) in rows.iter().enumerate() {
+        checkpoint_at(i, checkpoint)?;
+        let from = super::pairs::physical_row(mapping, row)?;
+        if from >= source.len() {
+            return Err(invariant(ValueViolation::Bounds));
+        }
+        let target = old + i;
+        let pos = data.offset().checked_add(from).ok_or_else(arithmetic)?;
+        if let Some(bitmap) = &mut validity {
+            if source.is_null(from) {
+                bit_util::unset_bit(bitmap.as_slice_mut(), target);
+            } else {
+                bit_util::set_bit(bitmap.as_slice_mut(), target);
+            }
+        }
+        if bits {
+            if bit_util::get_bit(buffer.as_slice(), pos) {
+                bit_util::set_bit(values.as_slice_mut(), target);
+            }
+        } else {
+            let start = pos.checked_mul(width).ok_or_else(arithmetic)?;
+            let end = start.checked_add(width).ok_or_else(arithmetic)?;
+            let value = buffer
+                .as_slice()
+                .get(start..end)
+                .ok_or_else(|| invariant(ValueViolation::Bounds))?;
+            if width <= super::tail::PAGE_TARGET {
+                values.extend_from_slice(value);
+            } else {
+                for part in value.chunks(super::tail::PAGE_TARGET) {
+                    checkpoint()?;
+                    values.extend_from_slice(part);
+                }
+            }
+        }
+    }
+    let nulls = validity.map(|bitmap| NullBuffer::new(BooleanBuffer::new(bitmap.into(), 0, len)));
+    let data = ArrayData::builder(source.data_type().clone())
+        .len(len)
+        .add_buffer(values.into())
+        .nulls(nulls)
+        .build()
+        .map_err(|error| {
+            ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Arrow(error))
+        })?;
+    checkpoint()?;
+    Ok(make_array(data))
+}
+
+pub(super) fn fixed_width(ty: &arrow::datatypes::DataType) -> ExecutionResult<usize> {
+    use arrow::datatypes::DataType;
+    match ty {
+        DataType::Boolean | DataType::Null => Ok(1),
+        DataType::FixedSizeBinary(len) => {
+            usize::try_from(*len).map_err(|_| invariant(ValueViolation::Layout))
+        }
+        _ => ty
+            .primitive_width()
+            .ok_or_else(|| invariant(ValueViolation::Carrier)),
     }
 }

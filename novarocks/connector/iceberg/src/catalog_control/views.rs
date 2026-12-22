@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
-use novarocks_connector_types::{ConnectorViewColumn, ConnectorViewDefinition};
+use novarocks_connector_types::{ConnectorViewColumn, ConnectorViewDefinition, ViewExecutionMode};
 
 #[cfg(test)]
 use crate::catalog::CatalogNamespaceName;
@@ -512,6 +512,7 @@ pub(crate) fn materialize_view_metadata(
     let columns = declaration_projection::columns(schema, creation)?;
     let version_identity = version_identity::observed(metadata, version, schema, creation)?;
     ConnectorViewMetadataValue::try_new(
+        execution_mode(metadata),
         request.view,
         ConnectorViewDefinition {
             dialect: ConnectorViewDialect::Trino,
@@ -556,6 +557,20 @@ use novarocks_connector_types::{
 use novarocks_connector_types::{
     ConnectorObjectKind, ConnectorViewDialect, ConnectorViewIdentity, ConnectorViewMetadataValue,
 };
+
+pub(super) fn execution_mode(metadata: &ViewMetadata) -> ViewExecutionMode {
+    if metadata.current_version().storage_table().is_none()
+        && let Some(owner) = metadata
+            .properties()
+            .get(crate::catalog::view_request::RUN_AS_OWNER)
+    {
+        ViewExecutionMode::Definer {
+            owner: owner.as_str().into(),
+        }
+    } else {
+        ViewExecutionMode::Invoker
+    }
+}
 
 fn connector_object_kind(kind: ViewObjectKind) -> ConnectorObjectKind {
     match kind {
@@ -699,6 +714,25 @@ impl ConnectorViewMetadata for IcebergMetadata {
             document
                 .classify(&request.context)
                 .map(connector_object_kind)
+        })
+        .transpose()
+    }
+
+    fn identify_view(
+        &self,
+        request: ConnectorViewRequest,
+    ) -> Result<Option<(ConnectorObjectKind, [u8; 16])>, ConnectorError> {
+        ensure_request(self, &request.view.catalog_name, &request.context)?;
+        load_view_document_for_request(
+            self.runtime(),
+            &request.view.namespace,
+            &request.view.view,
+            &request.context,
+        )?
+        .map(|document| {
+            let identity = document.identify()?;
+            request.context.check_active()?;
+            Ok((connector_object_kind(identity.kind), identity.version.uuid))
         })
         .transpose()
     }
@@ -2049,6 +2083,35 @@ mod declaration_tests {
             materialize_view_metadata(request, metadata, creation)
                 .map_err(crate::metadata::metadata_creation_error)
         })
+    }
+
+    #[test]
+    fn ordinary_view_owner_is_literal_and_does_not_change_the_definition_version() {
+        let mut document =
+            metadata_json(prepared(FunctionValueType::new(DataType::Int32, true)), 1);
+        let original = load(&decode_test_metadata(document.clone())).unwrap();
+        assert_eq!(original.execution_mode, ViewExecutionMode::Invoker);
+        for owner in ["", "  ", " MixedCase "] {
+            document["properties"]["trino.run-as-owner"] = owner.into();
+            let observed = load(&decode_test_metadata(document.clone())).unwrap();
+            assert_eq!(
+                observed.execution_mode,
+                ViewExecutionMode::Definer {
+                    owner: owner.into()
+                }
+            );
+            assert_eq!(observed.iceberg_version, original.iceberg_version);
+            assert_eq!(observed.version, original.version);
+            assert_eq!(observed.definition, original.definition);
+        }
+        document["versions"][0]["storage-table"] =
+            serde_json::json!({"namespace":["db"],"name":"storage"});
+        assert_eq!(
+            load(&decode_test_metadata(document))
+                .unwrap()
+                .execution_mode,
+            ViewExecutionMode::Invoker
+        );
     }
 
     #[test]

@@ -126,6 +126,7 @@ impl CoordinatorQueryCompiler {
             let catalog: Result<_, CoordinatorQueryCompilerError> = async {
                 let scope =
                     crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
+                        execution.view_owners(),
                         bindings,
                         connector_context.clone(),
                         current_catalog,
@@ -297,6 +298,7 @@ impl CoordinatorQueryCompiler {
                 connector_source,
                 self.completion_fact_owners(),
                 crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
+                    execution.view_owners(),
                     Arc::clone(&bindings),
                     connector_context.clone(),
                     current_catalog,
@@ -411,6 +413,7 @@ impl CoordinatorQueryCompiler {
                 connector_source,
                 self.completion_fact_owners(),
                 crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
+                    execution.view_owners(),
                     Arc::clone(&bindings),
                     connector_planning_context.request().clone(),
                     current_catalog,

@@ -282,7 +282,10 @@ def run(probe):
     for _, _, view, selected_id, _ in VIEW_DIRECTIONS:
         path, loaded, _ = owned_view(rest, saved, view, f"{probe.scope}/{saved}")
         require(loaded is not None, f"{path} is absent after the confirmed CREATE VIEW")
-        reads[view]["current_view"] = current_view(loaded, catalog, saved, selected_id)
+        current = current_view(loaded, catalog, saved, selected_id)
+        owner = loaded["metadata"]["properties"].get("trino.run-as-owner")
+        require(owner == probe.args.user, f"{view}: default view did not retain its author")
+        reads[view]["current_view"] = {**current, "owner": owner}
     runtime.atomic_json(probe.root / "view-roundtrip.json", {
         "status": "PASS", "catalog": catalog, "saved_schema": saved, "caller_schema": caller,
         "base_controls": controls, "views": reads,
@@ -326,10 +329,12 @@ def cleanup_catalog(probe, rest, saved, caller):
     return [path for path, _ in present], list(namespace_paths.values()), view_roots
 
 
-def cleanup_storage(probe, scope, label):
+def cleanup_storage(probe, scope, label, *additional_scopes):
     # Issue only the exact prefix from the original test namespace or saved
     # view, and verify on the selected fixture that its objects are absent.
-    scope = canonical_s3(scope) + "/"
+    # Validate every prefix before deleting anything. One Spark startup shares
+    # the native teardown deadline across the original three locations.
+    scopes = [canonical_s3(value) + "/" for value in (scope, *additional_scopes)]
     probe.shell("""try {
   import org.apache.iceberg.aws.s3.S3FileIO
   import scala.collection.JavaConverters._
@@ -337,10 +342,12 @@ def cleanup_storage(probe, scope, label):
   val prefix = "spark.sql.catalog.ice_rest."
   val properties = spark.conf.getAll.filter { case (key, _) => key.startsWith(prefix) }.map { case (key, value) => (key.substring(prefix.length), value) }.asJava
   io.initialize(properties)
-  val owned = """ + json.dumps(scope) + """
+  val prefixes = Seq(""" + ", ".join(map(json.dumps, scopes)) + """)
   try {
-    io.deletePrefix(owned)
-    require(!io.listPrefix(owned).iterator().hasNext(), "owned objects remain")
+    prefixes.foreach { owned =>
+      io.deletePrefix(owned)
+      require(!io.listPrefix(owned).iterator().hasNext(), "owned objects remain")
+    }
   } finally { io.close() }
   println("TRC1_OWNED_PREFIX_CLEANUP_OK")
   System.exit(0)
@@ -359,8 +366,7 @@ def cleanup(probe):
     rest = Rest(probe, directory, probe.timeout(cleanup=True))
     objects, schemas, view_roots = cleanup_catalog(probe, rest, saved, caller)
     prefixes = [probe.scope, *view_roots]
-    for index, prefix in enumerate(prefixes):
-        cleanup_storage(probe, prefix, f"view-owned-prefix-{index}")
+    cleanup_storage(probe, probe.scope, "view-owned-prefixes", *view_roots)
     runtime.atomic_json(directory / "cleanup.json", {
         "complete": True, "catalog_objects_removed": objects, "schemas_removed": schemas,
         "storage_prefixes_absent": prefixes,

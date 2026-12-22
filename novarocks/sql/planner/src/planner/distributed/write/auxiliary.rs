@@ -23,7 +23,7 @@
 //! contract nor Execution receives a Connector session or artifact descriptor.
 //!
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
-//! Design: ADR-0367 (docs/adr/ADR-0367-deliver-statistics-in-manifest-order.md)
+//! Design: ADR-0370 (docs/adr/ADR-0370-deliver-statistics-in-manifest-order.md)
 
 use crate::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, BTreeSet, HashMap};

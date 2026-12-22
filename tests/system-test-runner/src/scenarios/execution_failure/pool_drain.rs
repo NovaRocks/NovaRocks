@@ -14,7 +14,7 @@ pub(super) fn declaration() -> ScenarioDeclaration {
     );
     d
 }
-pub(super) const LAYOUT: Layout = Layout(400, 297, 60);
+pub(super) const LAYOUT: Layout = Layout(400, 300, 60);
 // Observed idle usage on the second Worker spans 55-69 MiB. A real
 // incomplete request keeps a separate 32 MiB outside the query pool.
 // Leave space for idle variation on both sides of the transition.
@@ -159,18 +159,20 @@ pub(super) fn loads() -> Vec<Load> {
                     pause: true,
                     offset_ms: 0,
                 },
-                // Two 512 KiB values share a buffer. Keep six of the 48 rows
-                // narrow so the aggregate reaches a larger resize before it
-                // parks and the first reader refunds do not end that wait.
+                // Hold 24 MiB across the directory resize. With six narrow
+                // rows the directory can grow before the pool fills.
                 Query {
                     sql: format!(
-                        "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad('x',IF(row_no <= 42,width / 2,1),'x'),IF(sleep(delay_s),'x','y'))) FROM memory_a.ns.input WHERE row_no <= {ROWS}"
+                        "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad('x',width / 2,'x'),IF(sleep(delay_s),'x','y'))) FROM memory_a.ns.input WHERE row_no <= {ROWS}"
                     ),
                     expected: vec![ROWS],
                     pause: false,
                     offset_ms: 0,
                 },
-                Query::groups(145000, 0, 0),
+                // Cross the 114688-entry hash directory boundary but stop
+                // before the class vector doubles at 131072. A second 8 MiB
+                // reservation can keep the pool full until FE arbitration.
+                Query::groups(122_880, 0, 0),
             ],
         },
         Load {

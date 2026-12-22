@@ -320,9 +320,13 @@ fn decode_tracked_scalar_value<A: ScalarStateAllocator>(
                 }
                 work.flush()?;
                 std::str::from_utf8(&value).map_err(source_failure::utf8)?;
-                Ok(TrackedAggScalarValue::Utf8(value))
+                Ok(TrackedAggScalarValue::Utf8(
+                    scalar::ScalarSlice::from_exact(value),
+                ))
             } else {
-                Ok(TrackedAggScalarValue::Binary(value))
+                Ok(TrackedAggScalarValue::Binary(
+                    scalar::ScalarSlice::from_exact(value),
+                ))
             }
         }
         5 => {
@@ -358,9 +362,13 @@ fn decode_tracked_scalar_value<A: ScalarStateAllocator>(
                 values.push(decode_tracked_scalar(input, allocator, work, depth + 1)?);
             }
             if tag == 8 {
-                Ok(TrackedAggScalarValue::Struct(values))
+                Ok(TrackedAggScalarValue::Struct(
+                    scalar::ScalarSlice::from_exact(values),
+                ))
             } else {
-                Ok(TrackedAggScalarValue::List(values))
+                Ok(TrackedAggScalarValue::List(
+                    scalar::ScalarSlice::from_exact(values),
+                ))
             }
         }
         9 => {
@@ -382,7 +390,9 @@ fn decode_tracked_scalar_value<A: ScalarStateAllocator>(
                     decode_tracked_scalar(input, allocator, work, depth + 1)?,
                 ));
             }
-            Ok(TrackedAggScalarValue::Map(entries))
+            Ok(TrackedAggScalarValue::Map(scalar::ScalarSlice::from_exact(
+                entries,
+            )))
         }
         11 => {
             let len = read_u32(input, "tracked decimal256")? as usize;

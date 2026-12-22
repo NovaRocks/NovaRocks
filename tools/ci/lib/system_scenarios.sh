@@ -60,6 +60,23 @@ ci_run_recorded_logged() {
   return "$code"
 }
 
+ci_check_system_result() {
+  (cd "$CI_INVOCATION_LIBRARY_DIR/.." && python3 -B -m verification.collection invocation "$1" "$2" \
+    --run-id "${CI_RUN_DIR##*/}" --scope "${CI_SCOPE:-partial}" \
+    --dispositions "${DISPOSITIONS_FILE:-$CI_INVOCATION_LIBRARY_DIR/../baselines/dispositions.json}")
+}
+
+ci_quarantined_failures() {
+  python3 - "$1" <<'QUARANTINE'
+import json, sys
+facts = json.load(open(sys.argv[1]))
+if not facts["all_failures_quarantined"]:
+    sys.exit(1)
+print("raw FAIL, quarantined " + ", ".join(
+    unit + " (" + entry["reason"].replace("|", "/") + ")" for unit, entry in facts["quarantine"].items()))
+QUARANTINE
+}
+
 # 1FE+NBE System Scenario stage.
 #
 # This file selects, invokes and reports. It deliberately owns no cluster
@@ -187,13 +204,17 @@ INPUTS
     ci_invocation_finish "$record" "$code" "$log_path" "$scenario_materials" || return $?
     duration=$(($(ci_epoch) - start))
     local collection_safe=true
-    if [ "$collect" = true ]; then
-      mkdir -p "$CI_RUN_DIR/collection/system"
-      if ! (cd "$CI_INVOCATION_LIBRARY_DIR/.." && python3 -m verification.collection invocation "${record%.started.json}.json" "$code") >"$CI_RUN_DIR/collection/system/$slug.json"; then
-        collection_safe=false
-      fi
+    mkdir -p "$CI_RUN_DIR/collection/system" || return 1
+    if ! ci_check_system_result "${record%.started.json}.json" "$code" >"$CI_RUN_DIR/collection/system/$slug.json"; then
+      collection_safe=false
     fi
 
+    local allowance
+    if [ "$code" -ne 0 ] && [ "$collection_safe" = true ] &&
+       allowance="$(ci_quarantined_failures "$CI_RUN_DIR/collection/system/$slug.json")"; then
+      ci_record_system_scenario "$scenario" "$allowance" "$duration" "$log_path" "$artifact_dir"
+      continue
+    fi
     if [ "$code" -ne 0 ]; then
       ci_record_system_scenario "$scenario" "FAIL" "$duration" "$log_path" "$artifact_dir"
       # The runner already printed the action history, process diagnostics and

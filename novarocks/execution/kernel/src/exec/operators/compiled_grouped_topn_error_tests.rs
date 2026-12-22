@@ -22,11 +22,11 @@
 //! resource behavior, with no timing, performance gate or product controller.
 
 use super::*;
-use crate::exec::pipeline::{shape::StepOperator, test_driver::TestDriver};
+use crate::exec::pipeline::test_driver::TestDriver;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 
-fn populated(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
+pub(super) fn populated(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
     let factory = GroupedTopNOperatorFactory::try_new(
         f.program.clone(),
         f.grouped,
@@ -420,127 +420,4 @@ fn compiled_grouped_topn_second_call_merge_data_survives_state_drop_and_keeps_fi
         0,
         "the last error owner releases its actual finite backing"
     );
-}
-
-#[test]
-fn compiled_grouped_topn_actual_storage_refuses_replacement_coexistence_and_new_state() {
-    // Existing generic growth coverage rejects even the final enlarged block.
-    // These actual consumer containers instead get enough room for replacement
-    // AFTER old-block release, but cannot admit both blocks simultaneously.
-    // This is a storage-component gate through existing private owners/APIs,
-    // not an injected allocation trace of a complete push or private Arrow peak.
-    for storage in ["candidates", "key", "inline-state"] {
-        let f = fixture(2, true, true);
-        let tracker = LayoutProbe::new("grouped-owned-storage-refusal");
-        let mut operator = populated(&f, tracker.clone());
-        let before = tracker.current();
-        let kernel = operator.kernel_for_test_mut();
-        let set = kernel.candidates.as_mut().unwrap();
-        let original_keys = set
-            .entries
-            .iter()
-            .map(|entry| entry.key.to_vec())
-            .collect::<Vec<_>>();
-        let failure = match storage {
-            "candidates" => {
-                let capacity = set.entries.capacity();
-                let len = set.entries.len();
-                let old = std::alloc::Layout::array::<Candidate>(capacity)
-                    .unwrap()
-                    .size();
-                let replacement = std::alloc::Layout::array::<Candidate>(len + capacity)
-                    .unwrap()
-                    .size();
-                let limit =
-                    before - i64::try_from(old).unwrap() + i64::try_from(replacement).unwrap();
-                tracker.reject_above(limit);
-                let refusal = set
-                    .entries
-                    .try_reserve_exact(capacity)
-                    .expect_err("replacement must coexist with the old block");
-                assert_eq!(set.entries.capacity(), capacity);
-                assert_eq!(set.entries.len(), len);
-                KernelFailure::from_domain(
-                    novarocks_functions::allocation_failure::AllocationRefusal::new(
-                        "grouped test original container replacement",
-                        refusal,
-                    ),
-                )
-            }
-            "key" => {
-                let key = &mut set.entries[0].key;
-                let capacity = key.capacity();
-                let len = key.len();
-                let limit = before - i64::try_from(capacity).unwrap()
-                    + i64::try_from(len + capacity).unwrap();
-                tracker.reject_above(limit);
-                let refusal = key
-                    .try_reserve_exact(capacity)
-                    .expect_err("replacement must coexist with the old key");
-                assert_eq!(key.capacity(), capacity);
-                assert_eq!(key.len(), len);
-                KernelFailure::from_domain(
-                    novarocks_functions::allocation_failure::AllocationRefusal::new(
-                        "grouped test original container replacement",
-                        refusal,
-                    ),
-                )
-            }
-            "inline-state" => {
-                let handle = kernel.plan.calls[0].handle.clone();
-                let layout = handle.state_layout().pad_to_align();
-                assert!(layout.size() > 0);
-                tracker.reject_above(before + i64::try_from(layout.size()).unwrap() - 1);
-                OwnedAggregateState::try_new(handle, set.host.clone(), &kernel.control).unwrap_err()
-            }
-            _ => unreachable!(),
-        };
-        let fact = novarocks_failure_types::FailureProjection::failure_fact(&failure);
-        assert_eq!(
-            fact.class(),
-            novarocks_failure_types::FailureClass::Resource
-        );
-        let resource = fact
-            .resource()
-            .expect("the actual refusal retains available fields");
-        assert!(resource.requested.unwrap() > 0);
-        if storage == "inline-state" {
-            assert_eq!(
-                resource.limit,
-                Some(tracker.refusal_threshold().unwrap() as u64)
-            );
-        } else {
-            assert_eq!(
-                resource.limit, None,
-                "the erased allocator refusal has no quota identity"
-            );
-        }
-        assert_eq!(
-            tracker.current(),
-            before,
-            "refused request preserves existing stock"
-        );
-        assert_eq!(
-            set.entries
-                .iter()
-                .map(|entry| entry.key.to_vec())
-                .collect::<Vec<_>>(),
-            original_keys
-        );
-        let first = kernel.latch::<()>(Err(failure.into())).unwrap_err();
-        assert!(operator.drive_for_test(&RuntimeState::default()).is_err());
-        assert_eq!(
-            tracker.current(),
-            0,
-            "real storage and typed states destroyed"
-        );
-        assert_eq!(
-            operator
-                .drive_for_test(&RuntimeState::default())
-                .map(|step| step.output)
-                .unwrap_err(),
-            first
-        );
-        operator.close().unwrap();
-    }
 }

@@ -28,7 +28,7 @@
 //! complete or it does not exist. On abort the buffered fragments are released
 //! immediately rather than held until the driver is dropped.
 //!
-//! Design: ADR-0367 (docs/adr/ADR-0367-deliver-statistics-in-manifest-order.md)
+//! Design: ADR-0370 (docs/adr/ADR-0370-deliver-statistics-in-manifest-order.md)
 
 pub(crate) mod logical_input;
 
@@ -38,6 +38,7 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use super::table_finish_failure::{
     FinishArrowOperation, FinishContractSite, finish_arrow, finish_contract,
 };
+use super::table_writer::WriteMemory;
 fn finish_connector(source: novarocks_connector_types::ConnectorError) -> ExecutionFailure {
     crate::runtime::task::connector_failure::ConnectorCallFailure::new(
         crate::runtime::task::connector_failure::ConnectorOperation::ValidateWriteRelation,
@@ -319,6 +320,7 @@ impl TableFinishOperatorFactory {
             ))
         });
         TableFinishOperator {
+            memory: WriteMemory::default(),
             name: self.name.clone(),
             expected_targets: Arc::clone(&self.expected_targets),
             fragment_validator: Arc::clone(&self.fragment_validator),
@@ -353,6 +355,10 @@ impl TableFinishOperatorFactory {
 }
 
 impl OperatorFactory for TableFinishOperatorFactory {
+    fn memory_role(&self) -> &'static str {
+        "TableFinishOperator"
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
@@ -539,6 +545,7 @@ impl PrefixOutputCursor {
 type TableFinishStep = Transform<TableFinishOperator, HydrateInput>;
 
 struct TableFinishOperator {
+    memory: WriteMemory,
     name: String,
     expected_targets: Arc<Vec<WriteTargetOrdinal>>,
     fragment_validator: Arc<dyn ConnectorCommitFragmentCarrierValidator>,
@@ -985,6 +992,12 @@ impl OperatorLifecycle for TableFinishOperator {
     }
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
+        self.memory = WriteMemory::bind(state, || {
+            finish_contract(
+                FinishContractSite::Binding,
+                "table finish requires an operator memory binding",
+            )
+        })?;
         self.runtime_error = Some(state.error_state());
         let mut control = RuntimeKernelControl::new(state.error_state());
         control.bind_runtime_memory(state);
@@ -1289,7 +1302,7 @@ impl TableFinishOperator {
         }
         if let Some(chunk) = self.input.take() {
             let result = ctx.perform(crate::runtime::task::PipelineOperation::Push, |_| {
-                self.consume_relation(&chunk)
+                self.memory.clone().run(|| self.consume_relation(&chunk))
             });
             if let Err(error) = result {
                 ctx.report_failure(error.clone());
@@ -1329,7 +1342,7 @@ impl TableFinishOperator {
             return Ok(self.result(None, NextStep::Finished));
         }
         if let Some(prefix) = self.prefix_output.as_mut() {
-            let output = prefix.pull()?;
+            let output = self.memory.run(|| prefix.pull())?;
             if prefix.is_finished() {
                 self.prefix_output = None;
             }

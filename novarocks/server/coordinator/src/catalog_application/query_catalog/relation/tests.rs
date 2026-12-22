@@ -319,6 +319,7 @@ impl ObservedView {
         version: Arc<str>,
     ) -> Result<ConnectorViewMetadataValue, ConnectorError> {
         ConnectorViewMetadataValue::try_new(
+            novarocks_connector_types::ViewExecutionMode::Invoker,
             request.view,
             ConnectorViewDefinition {
                 dialect: ConnectorViewDialect::Trino,

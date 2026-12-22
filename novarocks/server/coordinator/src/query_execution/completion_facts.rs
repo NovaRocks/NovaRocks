@@ -203,6 +203,7 @@ pub(crate) enum SystemTableSourcePolicy {
 /// against whatever the catalog holds at the moment the question is asked.
 #[derive(Clone)]
 pub(crate) struct StatementFactScope {
+    view_owners: novarocks_query::admitted_query_context::ViewOwners,
     system_table_sources: SystemTableSourcePolicy,
     creator_mode: ConnectorCreatorMode,
     ordinary_query_reads: bool,
@@ -246,6 +247,7 @@ impl StatementFactScope {
     }
 
     pub(crate) fn binding_only(
+        view_owners: &novarocks_query::admitted_query_context::ViewOwners,
         bindings: Arc<QueryTableBindingStore>,
         connector_context: ConnectorRequestContext,
         current_catalog: Option<&str>,
@@ -256,6 +258,7 @@ impl StatementFactScope {
             return Err(novarocks_workload_control::WorkError::Conflict);
         }
         Ok(Self {
+            view_owners: view_owners.clone(),
             creator_mode: ConnectorCreatorMode::BindingOnly,
             ordinary_query_reads: false,
             statement_start: None,
@@ -280,6 +283,7 @@ impl StatementFactScope {
         self
     }
     pub(crate) fn governed_read_io(
+        view_owners: &novarocks_query::admitted_query_context::ViewOwners,
         bindings: Arc<QueryTableBindingStore>,
         connector_context: ConnectorRequestContext,
         current_catalog: Option<&str>,
@@ -294,6 +298,7 @@ impl StatementFactScope {
             return Err(novarocks_workload_control::WorkError::NotReady);
         }
         let mut scope = Self::binding_only(
+            view_owners,
             bindings,
             connector_context,
             current_catalog,
@@ -374,6 +379,19 @@ impl CoordinatorCatalogFacts {
         }
     }
 
+    async fn complete_view_owners(
+        &self,
+        facts: &mut [CatalogRelationFact],
+    ) -> Result<(), SqlCompileError> {
+        complete_view_owners(
+            facts,
+            &self.scope.view_owners,
+            self.owners.connector_control.user_groups().as_ref(),
+            self.scope.connector_context.stop(),
+        )
+        .await
+    }
+
     pub(crate) fn restrict_mv_data(&self) -> bool {
         self.owners.connector_control.restrict_materialized_views()
     }
@@ -434,11 +452,11 @@ fn statement_access(
     })
 }
 
-async fn wait_for_access(
+pub(crate) async fn wait_for_access<T>(
     stop: &novarocks_resource_api::stop::StopToken,
     span: novarocks_sql_parser::Span,
-    check: impl Future<Output = novarocks_access_control::AccessResult>,
-) -> Result<(), SqlCompileError> {
+    check: impl Future<Output = novarocks_access_control::AccessResult<T>>,
+) -> Result<T, SqlCompileError> {
     tokio::select! {
         biased;
         () = stop.stopped() => Err(SqlCompileError::Cancelled),
@@ -446,22 +464,97 @@ async fn wait_for_access(
     }
 }
 
-pub(crate) async fn check_select(
+// Design: ADR-0369 (docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)
+/// Resolve identities after collecting the whole batch, including local views.
+/// Blank owners are rejected by the analyzer at the original view reference.
+pub(crate) async fn complete_view_owners(
+    facts: &mut [CatalogRelationFact],
+    owners: &novarocks_query::admitted_query_context::ViewOwners,
+    groups: &dyn novarocks_access_control::UserGroups,
+    stop: &novarocks_resource_api::stop::StopToken,
+) -> Result<(), SqlCompileError> {
+    use novarocks_connector_types::ViewExecutionMode;
+    use novarocks_sql::compiler::CatalogRelationOutcome;
+    for fact in facts {
+        if let CatalogRelationOutcome::View(view) = fact.outcome()
+            && let ViewExecutionMode::Definer { owner } = &view.execution_mode
+            && !owner.trim().is_empty()
+        {
+            let subject = wait_for_access(
+                stop,
+                novarocks_sql_parser::SYNTHETIC,
+                owners.resolve(groups, owner),
+            )
+            .await?;
+            fact.set_view_owner(subject);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn check_access_record(
     stop: &novarocks_resource_api::stop::StopToken,
     access: &novarocks_access_control::StatementAccess,
-    read: &novarocks_sql::compiler::RelationAccess,
+    read: &novarocks_sql::compiler::AccessRecord,
 ) -> Result<(), SqlCompileError> {
-    use novarocks_access_control::TableName;
-    wait_for_access(
-        stop,
-        read.span,
-        access.check_select_from_columns(
-            &read.relation.catalog,
-            TableName::new(&read.relation.namespace, &read.relation.table),
-            read.branch.clone(),
-            read.columns.clone(),
-        ),
-    )
+    use novarocks_access_control::{AccessError, CatalogAction, TableName};
+    use novarocks_sql::compiler::{AccessTarget, CheckSubject};
+    let subject = match &read.context.subject {
+        CheckSubject::Statement => &access.subject,
+        CheckSubject::Owner(owner) => owner,
+    };
+    let delegated = read.context.delegated;
+    let (catalog, action) = match &read.target {
+        AccessTarget::Relation(target) => {
+            let table = TableName::new(&target.relation.namespace, &target.relation.table);
+            let branch = target.branch.clone();
+            let columns = target.columns.clone();
+            (
+                &target.relation.catalog,
+                if delegated {
+                    CatalogAction::CreateViewWithSelectFromColumns {
+                        table,
+                        branch,
+                        columns,
+                    }
+                } else {
+                    CatalogAction::SelectFromColumns {
+                        table,
+                        branch,
+                        columns,
+                    }
+                },
+            )
+        }
+        AccessTarget::Function {
+            catalog,
+            schema,
+            function,
+        } => {
+            let schema = schema.clone();
+            let function = function.clone();
+            (
+                catalog,
+                if delegated {
+                    CatalogAction::CreateViewWithExecuteFunction { schema, function }
+                } else {
+                    CatalogAction::ExecuteFunction { schema, function }
+                },
+            )
+        }
+    };
+    wait_for_access(stop, read.span, async {
+        access
+            .policy
+            .check_catalog(subject, catalog, &action)
+            .await
+            .map_err(|error| match error {
+                AccessError::Denied(message) if delegated => AccessError::Denied(format!(
+                    "View owner does not have sufficient privileges: {message}"
+                )),
+                other => other,
+            })
+    })
     .await
 }
 
@@ -469,7 +562,7 @@ pub(crate) async fn check_select(
 impl CatalogFactPort for CoordinatorCatalogFacts {
     async fn check_relation_access(
         &self,
-        relations: &[novarocks_sql::compiler::RelationAccess],
+        relations: &[novarocks_sql::compiler::AccessRecord],
     ) -> Result<(), SqlCompileError> {
         if relations.is_empty() {
             return Ok(());
@@ -481,7 +574,7 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
                 .query_local_overlays
                 .iter()
                 .find_map(|overlay| overlay.mutation_access(read));
-            check_select(
+            check_access_record(
                 self.scope.connector_context.stop(),
                 &access,
                 target.as_ref().unwrap_or(read),
@@ -490,9 +583,12 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
         }
         if self.restrict_mv_data() {
             for read in relations {
+                let Some(target) = read.relation() else {
+                    continue;
+                };
                 if crate::catalog_application::query_catalog::relation::is_mv_data_read(
                     &self.scope.bindings,
-                    &read.relation,
+                    &target.relation,
                 )
                 .await?
                 {
@@ -557,6 +653,7 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
                 .await?,
             );
         }
+        self.complete_view_owners(&mut facts).await?;
         Ok(facts)
     }
 }
@@ -823,6 +920,41 @@ mod tests {
             },
         )
         .expect("catalog relation need")
+    }
+
+    #[tokio::test]
+    async fn owner_source_failure_and_cancellation_are_not_permission_denials() {
+        use novarocks_access_control::AccessError;
+        use novarocks_access_control_testkit::TestUserGroups;
+        use novarocks_query::admitted_query_context::ViewOwners;
+
+        let source = TestUserGroups::default();
+        let owner: Arc<str> = "etl".into();
+        let owners = ViewOwners::default();
+        let stop = novarocks_resource_api::stop::StopSource::new();
+        source.groups.lock().unwrap().insert(
+            "etl".into(),
+            Err(AccessError::SourceUnavailable("groups offline".into())),
+        );
+        let token = stop.view();
+        let check = || {
+            wait_for_access(
+                &token,
+                novarocks_sql_parser::SYNTHETIC,
+                owners.resolve(&source, &owner),
+            )
+        };
+        assert!(
+            matches!(check().await, Err(SqlCompileError::Compilation(reason)) if reason == "groups offline")
+        );
+        let (start, entered) = tokio::sync::oneshot::channel();
+        *source.pending.lock().unwrap() = Some(start);
+        let (result, _) = tokio::join!(check(), async {
+            entered.await.unwrap();
+            stop.request_stop();
+        });
+        assert!(matches!(result, Err(SqlCompileError::Cancelled)));
+        assert_eq!(*source.calls.lock().unwrap(), ["etl", "etl"]);
     }
 
     /// A relation that is not there is a fact about the query. The compiler

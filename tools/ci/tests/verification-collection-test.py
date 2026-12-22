@@ -24,6 +24,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification.collection import check
+from verification.classification import classify
 
 # Reuse native producer-format fixtures without collecting the owner's tests.
 spec = importlib.util.spec_from_file_location("materials_fixture_owner", Path(__file__).with_name("verification-materials-test.py"))
@@ -62,6 +63,19 @@ class Collection(unittest.TestCase):
             self.assertEqual(result["observed_results"], {"pass": 1, "fail": 1} if failed else {"pass": 2})
             self.assertEqual(before, {str(path): path.read_bytes() for path in value.root.rglob("*") if path.is_file()})
 
+    def test_quarantine_changes_only_a_safe_default_verdict(self):
+        from verification.dispositions import Dispositions
+        value = self.rust(True)
+        entry = dict(unit="rust-test:pkg::integration::test_a", owner="owner", reason="assertion",
+                     exit_condition="fixed", review_by="9999-01-01")
+        policy = Dispositions(dict(schema=1, quarantine=[entry]))
+        for scope in ("default", "full"):
+            result = check("rust", value.root, 1, scope=scope, dispositions=policy)
+            self.assertEqual(result["all_failures_quarantined"], scope == "default")
+            self.assertEqual(result["raw_exit_code"], 1)
+        (value.root / "rust-run/cleanup-summary.json").unlink()
+        self.assertFalse(check("rust", value.root, 1, dispositions=policy)["all_failures_quarantined"])
+
     def test_complete_doctest_failure_remains_a_failure(self):
         value = self.rust()
         index = json.loads((value.root / "execution-index.json").read_text())
@@ -87,6 +101,64 @@ class Collection(unittest.TestCase):
                 if fault == "binding": index["batch_id"] = "another-batch"
                 value.put("execution-index.json", index)
                 self.assertFalse(check("rust", value.root, 0)["safe_to_continue"])
+
+    def test_adopted_preparation_and_explicit_doctest_omission(self):
+        value = self.rust()
+        inputs = str(value.root / "inputs")
+        index = json.loads((value.root / "execution-index.json").read_text())
+        index["preparation"] = dict(inputs=inputs, id="original", adopted=True)
+        index["stages"]["prepare"] = dict(adopted=True, started=False, returncode=0, preparation_id="original")
+        value.put("inputs/preparation.json", dict(schema=1, preparation_id="original", inputs=inputs, exit_code=0))
+        index["stages"]["doctest"] = dict(skipped=True, started=False, returncode=None)
+        value.put("execution-index.json", index)
+        expected = dict(members=["rust-test:pkg::integration::test_a"], prepared=inputs, preparation_id="original")
+        self.assertFalse(check("rust", value.root, 0)["safe_to_continue"])
+        facts = check("rust", value.root, 0, embedded=expected)
+        self.assertTrue(facts["safe_to_continue"], facts)
+        for change in (dict(members=[]), dict(members=expected["members"] + ["rust-test:other"]),
+                       dict(preparation_id="other")):
+            self.assertFalse(check("rust", value.root, 0, embedded={**expected, **change})["safe_to_continue"])
+        index["stages"]["prepare"]["preparation_id"] = "other"
+        value.put("execution-index.json", index)
+        self.assertFalse(check("rust", value.root, 0, embedded=expected)["safe_to_continue"])
+
+    def test_each_launch_needs_its_own_execution_and_cleanup_after_a_known_failure(self):
+        value = self.fixture()
+        plans = [dict(index=i, members=["sql-case:s/" + case]) for i, case in enumerate("ab", 1)]
+        known = dict(schema=1, known_failures=[dict(unit="sql-case:s/a", reason="fixture", owner="test",
+                     expires="9999-01-01", failure=dict(code="E", **{"class": "error_code"}))], quarantine=[])
+        def launch(i, failure=False):
+            _, selected, a, b, suite, server, fixture, _ = value.sql()
+            case = (a, b)[i - 1]
+            if failure:
+                case.update(status="fail", failure={"class": "error_code", "error_code": "E"})
+            selected["suites"][0]["cases"] = [selected["suites"][0]["cases"][i - 1]]
+            suite.update(executed_cases=[case["case"]], lifecycle_id=str(i))
+            case["lifecycle_id"] = str(i)
+            return [dict(row, batch=i) for row in (dict(kind="batch_start", planned=plans[i - 1]),
+                    selected, case, suite, server, fixture, dict(kind="batch_end", index=i, exit_code=int(failure)))]
+        run = value.sql(selection=dict(batches=plans))[0]
+        for fault in ("none", "setup", "unstarted", "missing", "cleanup", "unexplained", "error"):
+            with self.subTest(fault=fault):
+                second = launch(2)
+                if fault == "setup": second = [second[0], dict(second[-1], exit_code=1, error="setup")]
+                if fault == "missing": second = []
+                if fault == "unstarted": second = [dict(kind="batch_unstarted", batch=2, planned=plans[1])]
+                if fault == "cleanup": second[4]["cleanup"]["status"] = "failed"
+                if fault == "unexplained": second[-1]["exit_code"] = 1
+                if fault == "error": second[-1]["error"] = "fixture"
+                for first_failed in (True, False):
+                    code = int(first_failed or fault != "none")
+                    end = dict(kind="end", completed=True, exit_code=code, scratch_cleanup=dict(status="ok"))
+                    path = value.sql_file([run, *launch(1, first_failed), *second, end])
+                    facts = check("sql", path, code)
+                    self.assertEqual(facts["safe_to_continue"], fault == "none", facts)
+                    policy = known if first_failed else None
+                    result = classify(path, policy)
+                    expected = "FAIL" if fault != "none" else ("KNOWN_FAIL" if first_failed else "PASS")
+                    self.assertEqual(result["status"], expected, result["errors"])
+                    self.assertEqual(classify(path, policy, "full")["status"], "FAIL" if code else "PASS")
+                    self.assertEqual(result["rows"][0]["native_failure"], first_failed)
 
     def test_system_native_fail_and_pass_both_need_complete_cleanup(self):
         for failed in (False, True):

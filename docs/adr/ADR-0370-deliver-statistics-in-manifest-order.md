@@ -1,5 +1,5 @@
 ---
-id: ADR-0367
+id: ADR-0370
 title: "Deliver aggregate statistics in requirement order and resolve identities at the coordinator"
 domain: [provider-spi]
 status: active

@@ -300,6 +300,67 @@ fn session_for(program: &LocalProgram, producer: ProgramNodeId) -> Arc<Session> 
         recorder: Arc::new(Recorder::default()),
     })
 }
+// Share the checked Scan/Partial producer with the aggregate's private
+// directory test. Descending arrivals replace both ascending winners.
+pub(in crate::exec::operators) fn ordered_pressure_input(
+    state: &RuntimeState,
+) -> (
+    AggregationOperatorFactory,
+    Chunk,
+    impl Fn() -> (usize, usize) + use<>,
+) {
+    let rows = ["z", "y", "x", "w", "v", "v"]
+        .into_iter()
+        .map(|value| {
+            vec![
+                crate::exec::operators::family_fixture::constant_sources::utf8(value.into()),
+                crate::exec::operators::family_fixture::constant_sources::i64(1),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let mut fixture = fixture_with_source_parameters(
+        &[FunctionValueType::new(DataType::Utf8, true)],
+        &rows,
+        &[(0, true, true)],
+        2,
+        false,
+        false,
+        true,
+        None,
+        novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
+    );
+    let tracker = LayoutProbe::new("parked ordered partial");
+    fixture.input.attach_test_source(&tracker);
+    let session = session(&fixture);
+    let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
+    let mut control = RuntimeKernelControl::new(state.error_state());
+    control.observe_allocations(tracker);
+    let factory = AggregationOperatorFactory::try_new_ordered(
+        fixture.program,
+        fixture.partial,
+        state.error_state(),
+        session.clone(),
+        1,
+        &host,
+        &control,
+    )
+    .unwrap();
+    (factory, fixture.input, move || {
+        let events = session.recorder.events.lock().unwrap();
+        assert!(!events.iter().any(|event| matches!(event, Event::Fail(_))));
+        (
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::Submit(..)))
+                .count(),
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::Close(..)))
+                .count(),
+        )
+    })
+}
+
 fn state(tracker: Arc<LayoutProbe>) -> RuntimeState {
     let mut state = RuntimeState::for_local_execution(
         None,
@@ -329,7 +390,11 @@ fn initialize(
 ) {
     operator.set_construction_factory(creation.clone());
     operator.prepare().unwrap();
-    let binding = state.query_memory().unwrap().clone().for_operator(None);
+    let binding = state
+        .query_memory()
+        .unwrap()
+        .clone()
+        .for_operator("Operator", None);
     let instance = state.clone().with_query_memory(Some(binding));
     operator.bind_runtime_state(&instance).unwrap();
 }
