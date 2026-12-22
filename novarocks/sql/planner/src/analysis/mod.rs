@@ -448,6 +448,22 @@ pub(crate) fn function_argument(
     work.finish_result(result, novarocks_functions::FunctionBindingError::from)
 }
 
+/// Inputs read from the current grouping scope, including a call's original
+/// ordering until it is pruned. Fixed frame bounds contain no expressions.
+pub(crate) fn window_group_inputs<'a>(
+    args: &'a [TypedExpr],
+    function_order_by: &'a [SortItem],
+    partition_by: &'a [TypedExpr],
+    order_by: &'a [SortItem],
+) -> impl Iterator<Item = &'a TypedExpr> {
+    args.iter().chain(partition_by).chain(
+        function_order_by
+            .iter()
+            .chain(order_by)
+            .map(|sort| &sort.expr),
+    )
+}
+
 fn converse_window_bound(bound: &WindowBound) -> WindowBound {
     match bound {
         WindowBound::UnboundedPreceding => WindowBound::UnboundedFollowing,
@@ -458,40 +474,34 @@ fn converse_window_bound(bound: &WindowBound) -> WindowBound {
     }
 }
 
-/// Freezes the execution shape before window function binding. This keeps a
-/// FIRST_VALUE/LAST_VALUE swap and its exact function identity atomic.
+/// Only the selected first/last pair has a proven converse. The caller
+/// binds the returned operation together with the reversed frame.
 pub(crate) fn normalize_window_for_execution(
-    name: &str,
-    order_by: Vec<SortItem>,
-    window_frame: Option<WindowFrame>,
-) -> (String, Vec<SortItem>, Option<WindowFrame>) {
-    let Some(frame) = window_frame else {
-        return (name.to_string(), order_by, None);
-    };
-    let needs_reverse = matches!(frame.end, WindowBound::UnboundedFollowing)
-        && !matches!(frame.start, WindowBound::UnboundedPreceding);
-    if !needs_reverse {
-        return (name.to_string(), order_by, Some(frame));
+    binding: &crate::binding::SqlFunctionBinding,
+    order_by: &mut [SortItem],
+    window_frame: &mut Option<WindowFrame>,
+) -> Option<&'static str> {
+    let frame = window_frame.as_mut()?;
+    if order_by.is_empty()
+        || !matches!(frame.end, WindowBound::UnboundedFollowing)
+        || matches!(frame.start, WindowBound::UnboundedPreceding)
+    {
+        return None;
     }
-    let order_by = order_by
-        .into_iter()
-        .map(|item| SortItem {
-            expr: item.expr,
-            asc: !item.asc,
-            nulls_first: !item.nulls_first,
-        })
-        .collect();
-    let window_frame = Some(WindowFrame {
-        frame_type: frame.frame_type,
-        start: converse_window_bound(&frame.end),
-        end: converse_window_bound(&frame.start),
-    });
-    let name = match name.to_ascii_lowercase().as_str() {
-        "first_value" => "last_value".to_string(),
-        "last_value" => "first_value".to_string(),
-        _ => name.to_string(),
+    let converse = match binding.function_id.as_str() {
+        "builtin.window/first_value/v1" => "last_value",
+        "builtin.window/last_value/v1" => "first_value",
+        _ => return None,
     };
-    (name, order_by, window_frame)
+    for item in order_by {
+        item.asc = !item.asc;
+        item.nulls_first = !item.nulls_first;
+    }
+    (frame.start, frame.end) = (
+        converse_window_bound(&frame.end),
+        converse_window_bound(&frame.start),
+    );
+    Some(converse)
 }
 
 pub(crate) fn select_scalar_function(

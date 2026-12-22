@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Complete typed keys for callers with an installed Variant leaf contract.
+//! Complete typed keys for callers with installed JSON and Variant leaf operations.
 
 use super::*;
 use std::cmp::Ordering;
@@ -23,6 +23,9 @@ use std::cmp::Ordering;
 pub type KeyWriter<'a, E> = dyn FnMut(&[u8]) -> Result<(), ValueFailure<E>> + 'a;
 pub type VariantLeafWriter<'a, E> = dyn FnMut(VariantRef<'_>, &mut Work<'_, E>, &mut KeyWriter<'_, E>) -> Result<bool, ValueFailure<E>>
     + 'a;
+
+type JsonLeafWriter<'a, E> =
+    dyn FnMut(JsonKeyInput<'_>, &mut KeyWriter<'_, E>) -> Result<(), ValueFailure<E>> + 'a;
 
 impl PreparedKeyOperations {
     /// Write a grouping key in its complete declared domain. SQL NULL children
@@ -40,8 +43,39 @@ impl PreparedKeyOperations {
         {
             return Err(invalid(ValueViolation::Layout).into());
         }
+        self.write_key_with_json_and_variant(
+            (values, row),
+            allocator,
+            work,
+            &mut |_, _| Err(invalid(ValueViolation::Layout).into()),
+            write_variant,
+            emit,
+        )
+    }
+
+    /// Supply a canonical JSON key exactly once per leaf. This encoder owns
+    /// the surrounding tag and length, including inside unordered MAPs.
+    pub fn write_key_with_json_and_variant<A: Allocator + Clone, E>(
+        &self,
+        (values, row): (&BoundKeyArray<'_>, usize),
+        allocator: &A,
+        work: &mut Work<'_, E>,
+        write_json: &mut JsonLeafWriter<'_, E>,
+        write_variant: &mut VariantLeafWriter<'_, E>,
+        emit: &mut KeyWriter<'_, E>,
+    ) -> Result<bool, ValueFailure<E>> {
+        if self.relation != KeyRelation::Identical || !self.variant_leaves {
+            return Err(invalid(ValueViolation::Layout).into());
+        }
         self.check_input(values, work)?;
-        write_key(values.position(row)?, allocator, work, write_variant, emit)
+        write_key(
+            values.position(row)?,
+            allocator,
+            work,
+            write_json,
+            write_variant,
+            emit,
+        )
     }
 }
 
@@ -51,6 +85,7 @@ fn write_key<A: Allocator + Clone, E>(
     position: Position<'_>,
     allocator: &A,
     work: &mut Work<'_, E>,
+    write_json: &mut JsonLeafWriter<'_, E>,
     write_variant: &mut VariantLeafWriter<'_, E>,
     emit: &mut KeyWriter<'_, E>,
 ) -> Result<bool, ValueFailure<E>> {
@@ -82,11 +117,21 @@ fn write_key<A: Allocator + Clone, E>(
             emit(&[5])?;
             matchable = write_variant(value, work, emit)?;
         }
-        Value::Json(_) => return Err(invalid(ValueViolation::Layout).into()),
+        Value::Json(input) => write_json(input, &mut |bytes| {
+            emit_header(emit, 9, bytes.len())?;
+            emit_bytes(emit, bytes, work)
+        })?,
         Value::Sequence(sequence) => {
             emit_header(emit, 6, sequence.len())?;
             for index in 0..sequence.len() {
-                matchable &= write_key(sequence.at(index), allocator, work, write_variant, emit)?;
+                matchable &= write_key(
+                    sequence.at(index),
+                    allocator,
+                    work,
+                    write_json,
+                    write_variant,
+                    emit,
+                )?;
             }
         }
         Value::Map(map) => {
@@ -101,10 +146,22 @@ fn write_key<A: Allocator + Clone, E>(
                         entry.extend_from_slice(bytes);
                         Ok(())
                     };
-                    matchable &=
-                        write_key(map.key(row), allocator, work, write_variant, &mut append)?;
-                    matchable &=
-                        write_key(map.value(row), allocator, work, write_variant, &mut append)?;
+                    matchable &= write_key(
+                        map.key(row),
+                        allocator,
+                        work,
+                        write_json,
+                        write_variant,
+                        &mut append,
+                    )?;
+                    matchable &= write_key(
+                        map.value(row),
+                        allocator,
+                        work,
+                        write_json,
+                        write_variant,
+                        &mut append,
+                    )?;
                     entries.push(entry);
                 }
                 sort_entries(&mut entries, work)?;

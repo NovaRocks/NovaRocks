@@ -105,6 +105,21 @@ const EXPRESSION_NOT_IN_DISTINCT: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const NESTED_WINDOW: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.nested_window"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const NULL_TREATMENT_NOT_ALLOWED: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.null_treatment_not_allowed"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const EXPRESSION_NOT_AGGREGATE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.expression_not_aggregate"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const MISSING_ORDER_BY: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.missing_order_by"),
     phase: ErrorPhase::Analyze,
@@ -270,6 +285,9 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     FUNCTION_NOT_AGGREGATE,
     EXPRESSION_NOT_SCALAR,
     EXPRESSION_NOT_IN_DISTINCT,
+    NESTED_WINDOW,
+    NULL_TREATMENT_NOT_ALLOWED,
+    EXPRESSION_NOT_AGGREGATE,
     MISSING_ORDER_BY,
     INVALID_WINDOW_FRAME,
     INVALID_GRACE_PERIOD,
@@ -315,6 +333,9 @@ pub enum AnalyzeErrorKind {
     FunctionNotAggregate,
     ExpressionNotScalar,
     ExpressionNotInDistinct,
+    NestedWindow,
+    NullTreatmentNotAllowed,
+    ExpressionNotAggregate,
     MissingOrderBy,
     InvalidWindowFrame,
     InvalidGracePeriod,
@@ -368,6 +389,9 @@ impl AnalyzeErrorKind {
             Self::FunctionNotAggregate => FUNCTION_NOT_AGGREGATE,
             Self::ExpressionNotScalar => EXPRESSION_NOT_SCALAR,
             Self::ExpressionNotInDistinct => EXPRESSION_NOT_IN_DISTINCT,
+            Self::NestedWindow => NESTED_WINDOW,
+            Self::NullTreatmentNotAllowed => NULL_TREATMENT_NOT_ALLOWED,
+            Self::ExpressionNotAggregate => EXPRESSION_NOT_AGGREGATE,
             Self::MissingOrderBy => MISSING_ORDER_BY,
             Self::InvalidWindowFrame => INVALID_WINDOW_FRAME,
             Self::InvalidGracePeriod => INVALID_GRACE_PERIOD,

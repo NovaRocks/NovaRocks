@@ -15,6 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Trino type operators shared by checksum and approximate distinct.
+//! Only the sketch embeds the recipe in its transport. Checksum carries
+//! the additive contribution and never needs to hash an intermediate.
+use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::ScalarWork;
 use crate::json_value::Node as JsonNode;
 use crate::kernel_control::invalid;
@@ -64,6 +68,8 @@ enum HashKind {
     Temporal(TemporalType),
     Uuid,
     Json,
+    Number,
+    Variant,
     List(Box<HashRecipe>),
     Row(Box<[HashRecipe]>),
     Map {
@@ -97,8 +103,11 @@ impl HashProfile {
         value: &FunctionValueType,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<bool, CompileControlError> {
-        map_hash_type_result(HashNode::new(value.value_type(), value.data_type()).admit(work))
-            .map(|shape| shape.is_some())
+        map_hash_type_result(
+            HashNode::new(value.value_type(), value.data_type())
+                .admit(HashDomain::ApproxDistinct, work),
+        )
+        .map(|shape| shape.is_some())
     }
 
     pub(super) fn prepare_observed(
@@ -109,7 +118,7 @@ impl HashProfile {
         let recipe = map_hash_type_result(HashRecipe::prepare(
             HashNode::new(value.value_type(), value.data_type()),
             HashOperation::XxHash64,
-            &mut transport,
+            &mut RecipeOutput::Sketch(&mut transport),
             work,
         ))?;
         Ok(recipe.map(|recipe| {
@@ -142,7 +151,81 @@ impl HashProfile {
         row: usize,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<Option<u64>, KernelFailure> {
-        self.0.recipe.hash(array, row, work)
+        self.0.recipe.hash(array, row, work, None)
+    }
+}
+
+/// Prepared Trino XX_HASH_64 operator for a single checksum argument.
+#[derive(Clone, Debug)]
+pub struct ChecksumHash {
+    recipe: Arc<HashRecipe>,
+    requires_scratch: bool,
+}
+
+impl ChecksumHash {
+    pub fn admits(
+        value: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<bool, CompileControlError> {
+        let root = HashNode::new(value.value_type(), value.data_type());
+        map_hash_type_result(root.admit(HashDomain::Checksum, work)).map(|shape| shape.is_some())
+    }
+
+    pub fn prepare_observed(
+        value: &FunctionValueType,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<Self>, CompileControlError> {
+        let mut requires_scratch = false;
+        let recipe = map_hash_type_result(HashRecipe::prepare(
+            HashNode::new(value.value_type(), value.data_type()),
+            HashOperation::XxHash64,
+            &mut RecipeOutput::Checksum(&mut requires_scratch),
+            work,
+        ))?;
+        Ok(recipe.map(|recipe| Self {
+            recipe: Arc::new(recipe),
+            requires_scratch,
+        }))
+    }
+
+    /// Only VARIANT leaves can need host-backed traversal frames.
+    pub fn requires_scratch(&self) -> bool {
+        self.requires_scratch
+    }
+
+    pub fn hash(
+        &self,
+        array: &dyn Array,
+        row: usize,
+        work: &mut ScalarWork<'_, '_>,
+        allocator: Option<&HostAggregateAllocator>,
+    ) -> Result<Option<u64>, KernelFailure> {
+        self.recipe.hash(array, row, work, allocator)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum HashDomain {
+    ApproxDistinct,
+    Checksum,
+}
+
+enum RecipeOutput<'a> {
+    Sketch(&'a mut Vec<u8>),
+    Checksum(&'a mut bool),
+}
+
+impl RecipeOutput<'_> {
+    fn domain(&self) -> HashDomain {
+        match self {
+            Self::Sketch(_) => HashDomain::ApproxDistinct,
+            Self::Checksum(_) => HashDomain::Checksum,
+        }
+    }
+    fn record(&mut self, bytes: &[u8]) {
+        if let Self::Sketch(transport) = self {
+            transport.extend_from_slice(bytes);
+        }
     }
 }
 
@@ -155,11 +238,12 @@ struct HashNode<'a> {
 enum HashShape<'a> {
     Leaf(u8, HashKind),
     Temporal(TemporalType),
+    Number,
+    Variant,
     List(HashNode<'a>),
     Row {
         fields: &'a [ValueField],
         layouts: &'a Fields,
-        columns: u16,
     },
     Map(HashNode<'a>, HashNode<'a>),
 }
@@ -200,7 +284,11 @@ impl<'a> HashNode<'a> {
         Self { value, layout }
     }
 
-    fn shape(self, work: &mut CompileCheckpoints<'_>) -> Result<HashShape<'a>, HashTypeError> {
+    fn shape(
+        self,
+        domain: HashDomain,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<HashShape<'a>, HashTypeError> {
         work.step()?;
         use HashKind as Kind;
         let node = match (self.value.kind(), self.layout) {
@@ -249,20 +337,29 @@ impl<'a> HashNode<'a> {
             (ValueKind::Nominal(ValueLogicalType::Json), DataType::LargeBinary) => {
                 HashShape::Leaf(16, Kind::Json)
             }
+            (ValueKind::Nominal(ValueLogicalType::Number), DataType::LargeBinary)
+                if matches!(domain, HashDomain::Checksum) =>
+            {
+                HashShape::Number
+            }
+            (ValueKind::Nominal(ValueLogicalType::Variant), DataType::LargeBinary)
+                if matches!(domain, HashDomain::Checksum) =>
+            {
+                HashShape::Variant
+            }
             (ValueKind::List(item), DataType::List(field) | DataType::LargeList(field)) => {
                 HashShape::List(Self::new(item, field.data_type()))
             }
             (ValueKind::Struct(fields), DataType::Struct(layouts))
                 if fields.len() == layouts.len() =>
             {
-                // The transport records ROW arity in two bytes.
-                let columns =
-                    u16::try_from(fields.len()).map_err(|_| HashTypeError::Unsupported)?;
-                HashShape::Row {
-                    fields,
-                    layouts,
-                    columns,
+                // Only the sketch transport records ROW arity in two bytes.
+                if matches!(domain, HashDomain::ApproxDistinct)
+                    && u16::try_from(fields.len()).is_err()
+                {
+                    return Err(HashTypeError::Unsupported);
                 }
+                HashShape::Row { fields, layouts }
             }
             (ValueKind::Map { key, value }, DataType::Map(layout_entries, _)) => {
                 let DataType::Struct(fields) = layout_entries.data_type() else {
@@ -276,26 +373,31 @@ impl<'a> HashNode<'a> {
                     Self::new(value, value_field.data_type()),
                 )
             }
-            // VARIANT needs both its reference operator and a recipe over
-            // admitted values before it can enter this hash domain.
             _ => return Err(HashTypeError::Unsupported),
         };
         Ok(node)
     }
 
-    fn admit(self, work: &mut CompileCheckpoints<'_>) -> Result<(), HashTypeError> {
+    fn admit(
+        self,
+        domain: HashDomain,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), HashTypeError> {
         // Each borrowed edge follows a child of the validated ValueTypeRef.
         // Recursion uses its existing MAX_VALUE_TYPE_DEPTH bound regardless
         // of the Arrow layout wrappers or the number of fields in a ROW.
-        match self.shape(work)? {
-            HashShape::Leaf(..) | HashShape::Temporal(_) => Ok(()),
-            HashShape::List(item) => item.admit(work),
-            HashShape::Row {
-                fields, layouts, ..
-            } => row_nodes(fields, layouts).try_for_each(|child| child.admit(work)),
+        match self.shape(domain, work)? {
+            HashShape::Leaf(..)
+            | HashShape::Temporal(_)
+            | HashShape::Number
+            | HashShape::Variant => Ok(()),
+            HashShape::List(item) => item.admit(domain, work),
+            HashShape::Row { fields, layouts } => {
+                row_nodes(fields, layouts).try_for_each(|child| child.admit(domain, work))
+            }
             HashShape::Map(key, value) => {
-                key.admit(work)?;
-                value.admit(work)
+                key.admit(domain, work)?;
+                value.admit(domain, work)
             }
         }
     }
@@ -305,19 +407,19 @@ impl HashRecipe {
     fn prepare(
         node: HashNode<'_>,
         operation: HashOperation,
-        transport: &mut Vec<u8>,
+        output: &mut RecipeOutput<'_>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, HashTypeError> {
         // Each record starts with its requested operator and domain. Containers
         // have fixed arity except for ROW, whose field count precedes its children.
-        let shape = node.shape(work)?;
-        transport.push(match operation {
+        let shape = node.shape(output.domain(), work)?;
+        output.record(&[match operation {
             HashOperation::XxHash64 => 0,
             HashOperation::HashCode => 1,
-        });
+        }]);
         let kind = match shape {
             HashShape::Leaf(tag, kind) => {
-                transport.push(tag);
+                output.record(&[tag]);
                 kind
             }
             HashShape::Temporal(temporal) => {
@@ -330,30 +432,39 @@ impl HashRecipe {
                     TemporalType::Interval(q) if q.is_year_month() => 4,
                     TemporalType::Interval(_) => 5,
                 };
-                transport.extend_from_slice(&[14, domain, precision]);
+                output.record(&[14, domain, precision]);
                 HashKind::Temporal(temporal)
             }
-            HashShape::List(item) => {
-                transport.push(17);
-                HashKind::List(Box::new(Self::prepare(item, operation, transport, work)?))
+            HashShape::Number => HashKind::Number,
+            HashShape::Variant => {
+                if let RecipeOutput::Checksum(requires_scratch) = output {
+                    **requires_scratch = true;
+                }
+                HashKind::Variant
             }
-            HashShape::Row {
-                fields,
-                layouts,
-                columns,
-            } => {
-                transport.push(18);
-                transport.extend_from_slice(&columns.to_le_bytes());
+            HashShape::List(item) => {
+                output.record(&[17]);
+                HashKind::List(Box::new(Self::prepare(item, operation, output, work)?))
+            }
+            HashShape::Row { fields, layouts } => {
+                if let RecipeOutput::Sketch(transport) = output {
+                    transport.push(18);
+                    let columns =
+                        u16::try_from(fields.len()).map_err(|_| HashTypeError::Unsupported)?;
+                    transport.extend_from_slice(&columns.to_le_bytes());
+                }
+                // RowType in Trino 484 always binds HASH_CODE for fields,
+                // including when the row itself is asked for XX_HASH_64.
                 let children = row_nodes(fields, layouts)
-                    .map(|child| Self::prepare(child, HashOperation::HashCode, transport, work))
+                    .map(|child| Self::prepare(child, HashOperation::HashCode, output, work))
                     .collect::<Result<Box<[_]>, _>>()?;
                 HashKind::Row(children)
             }
             HashShape::Map(key, value) => {
-                transport.push(19);
+                output.record(&[19]);
                 HashKind::Map {
-                    key: Box::new(Self::prepare(key, operation, transport, work)?),
-                    value: Box::new(Self::prepare(value, operation, transport, work)?),
+                    key: Box::new(Self::prepare(key, operation, output, work)?),
+                    value: Box::new(Self::prepare(value, operation, output, work)?),
                 }
             }
         };
@@ -365,13 +476,12 @@ impl HashRecipe {
         array: &dyn Array,
         row: usize,
         work: &mut ScalarWork<'_, '_>,
+        allocator: Option<&HostAggregateAllocator>,
     ) -> Result<Option<u64>, KernelFailure> {
         use HashKind as Kind;
         work.step()?;
         if row >= array.len() {
-            return Err(invalid(
-                "approx_distinct address exceeds its selected array",
-            ));
+            return Err(invalid("aggregate hash address exceeds its selected array"));
         }
         // Arrow's NullArray has no validity bitmap even though every logical
         // cell is NULL.
@@ -387,7 +497,7 @@ impl HashRecipe {
             };
         }
         let hash = match &self.kind {
-            Kind::Null => return Err(invalid("approx_distinct encountered a non-NULL UNKNOWN")),
+            Kind::Null => return Err(invalid("aggregate hash encountered a non-NULL UNKNOWN")),
             Kind::Boolean => hash_long(i64::from(value!(BooleanArray))),
             Kind::Int8 => self.operation.long(i64::from(value!(Int8Array))),
             Kind::Int16 => self.operation.long(i64::from(value!(Int16Array))),
@@ -423,12 +533,14 @@ impl HashRecipe {
                     DataType::Utf8View => value!(StringViewArray),
                     _ => return Err(wrong_carrier()),
                 };
-                let text = if *trim_padding {
-                    text.trim_end_matches(' ')
-                } else {
-                    text
-                };
-                hash_bytes(text.as_bytes(), &mut |_| work.step())?
+                let mut bytes = text.as_bytes();
+                if *trim_padding {
+                    while bytes.last() == Some(&b' ') {
+                        work.step()?;
+                        bytes = &bytes[..bytes.len() - 1];
+                    }
+                }
+                hash_bytes(bytes, &mut |_| work.step())?
             }
             Kind::Binary => {
                 let bytes = match array.data_type() {
@@ -441,7 +553,7 @@ impl HashRecipe {
             }
             Kind::Decimal { short: true } => {
                 let value = i64::try_from(value!(Decimal128Array)).map_err(|_| {
-                    invalid("approx_distinct short decimal value exceeds its declared carrier")
+                    invalid("aggregate hash short decimal value exceeds its declared carrier")
                 })?;
                 self.operation.long(value)
             }
@@ -462,6 +574,12 @@ impl HashRecipe {
                     JsonNode::from_root(value!(LargeBinaryArray)).map_err(|_| malformed_json())?;
                 json_hash(node, &mut |_| work.step())?
             }
+            Kind::Number => {
+                let number = novarocks_scalar_types::NumberRef::decode(value!(LargeBinaryArray))
+                    .map_err(|error| crate::kernel_control::internal(&error.to_string()))?;
+                crate::number_xxhash64(number)
+            }
+            Kind::Variant => variant_hash(value!(LargeBinaryArray), work, allocator)?,
             Kind::List(item) => match array.data_type() {
                 DataType::List(_) => {
                     let list = carrier::<ListArray>(array)?;
@@ -470,6 +588,7 @@ impl HashRecipe {
                         list.values().as_ref(),
                         offsets[row] as usize..offsets[row + 1] as usize,
                         work,
+                        allocator,
                     )?
                 }
                 DataType::LargeList(_) => {
@@ -479,6 +598,7 @@ impl HashRecipe {
                         list.values().as_ref(),
                         offsets[row] as usize..offsets[row + 1] as usize,
                         work,
+                        allocator,
                     )?
                 }
                 _ => return Err(wrong_carrier()),
@@ -490,7 +610,12 @@ impl HashRecipe {
                 }
                 let mut hash = 1_u64;
                 for (field, column) in fields.iter().zip(row_array.columns()) {
-                    hash = fold_ordered(hash, field.hash(column.as_ref(), row, work)?.unwrap_or(0));
+                    hash = fold_ordered(
+                        hash,
+                        field
+                            .hash(column.as_ref(), row, work, allocator)?
+                            .unwrap_or(0),
+                    );
                 }
                 hash
             }
@@ -499,8 +624,12 @@ impl HashRecipe {
                 let offsets = map.value_offsets();
                 let mut hash = 0_u64;
                 for entry in offsets[row] as usize..offsets[row + 1] as usize {
-                    let key_hash = key.hash(map.keys().as_ref(), entry, work)?.unwrap_or(0);
-                    let value_hash = value.hash(map.values().as_ref(), entry, work)?.unwrap_or(0);
+                    let key_hash = key
+                        .hash(map.keys().as_ref(), entry, work, allocator)?
+                        .unwrap_or(0);
+                    let value_hash = value
+                        .hash(map.values().as_ref(), entry, work, allocator)?
+                        .unwrap_or(0);
                     hash = hash.wrapping_add(key_hash ^ value_hash);
                 }
                 hash
@@ -514,13 +643,36 @@ impl HashRecipe {
         values: &dyn Array,
         rows: std::ops::Range<usize>,
         work: &mut ScalarWork<'_, '_>,
+        allocator: Option<&HostAggregateAllocator>,
     ) -> Result<u64, KernelFailure> {
         let mut hash = 0;
         for row in rows {
-            hash = fold_ordered(hash, self.hash(values, row, work)?.unwrap_or(0));
+            hash = fold_ordered(hash, self.hash(values, row, work, allocator)?.unwrap_or(0));
         }
         Ok(hash)
     }
+}
+
+fn variant_hash(
+    bytes: &[u8],
+    work: &mut ScalarWork<'_, '_>,
+    allocator: Option<&HostAggregateAllocator>,
+) -> Result<u64, KernelFailure> {
+    use novarocks_value_arrays::{ValueFailure, variant::VariantRef};
+    let allocator =
+        allocator.ok_or_else(|| invalid("checksum VARIANT requires a host allocator"))?;
+    let value = VariantRef::from_serialized(bytes).map_err(KernelFailure::from_domain)?;
+    let result = crate::variant_value::relation::probe_hash(value, allocator, &mut |_| work.step());
+    result.map_err(|error| {
+        allocator
+            .take_recorded_failure()
+            .unwrap_or_else(|| match error {
+                ValueFailure::Caller(error) => error,
+                ValueFailure::Value(error) => KernelFailure::from(
+                    crate::array_projection::ArrayProjectionFailure::Value(error),
+                ),
+            })
+    })
 }
 
 fn carrier<T: Array + 'static>(array: &dyn Array) -> Result<&T, KernelFailure> {
@@ -528,9 +680,13 @@ fn carrier<T: Array + 'static>(array: &dyn Array) -> Result<&T, KernelFailure> {
 }
 
 fn wrong_carrier() -> KernelFailure {
-    invalid("approx_distinct value differs from its prepared hash carrier")
+    invalid("aggregate hash value differs from its prepared hash carrier")
 }
 
 #[cfg(test)]
 #[path = "approx_distinct_hash_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "checksum_hash_tests.rs"]
+mod checksum_hash_tests;

@@ -1060,6 +1060,22 @@ pub enum AggregateSemantics {
     DistinctSum,
     DistinctAverage,
     VariantDistinctCount,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+    Checksum,
+}
+
+// Design: ADR-0364 (docs/adr/ADR-0364-preserve-grouping-before-pruning-aggregate-order.md)
+impl AggregateSemantics {
+    /// Whether the planner can discard validated argument ordering. This
+    /// does not change window ordering, frame direction or DISTINCT keys.
+    pub fn ignores_input_order(self) -> bool {
+        matches!(
+            self,
+            Self::BitwiseAnd | Self::BitwiseOr | Self::BitwiseXor | Self::Checksum
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]

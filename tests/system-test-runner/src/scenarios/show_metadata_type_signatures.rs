@@ -236,6 +236,23 @@ fn check_scalar_forms(rows: &[Value]) -> Result<()> {
 
 fn check_public_forms(rows: &[Value]) -> Result<()> {
     check_scalar_forms(rows)?;
+    for (name, argument, result) in [
+        ("bitwise_and_agg", "bigint", "bigint"),
+        ("bitwise_or_agg", "bigint", "bigint"),
+        ("bitwise_xor_agg", "bigint", "bigint"),
+        ("checksum", "T", "varbinary"),
+    ] {
+        let mut matches = rows.iter().filter(|row| row[0] == name);
+        let row = matches.next().with_context(|| format!("Missing {name}"))?;
+        ensure!(
+            matches.next().is_none()
+                && row[1] == result
+                && row[2] == argument
+                && row[3] == "aggregate"
+                && row[4] == true,
+            "Expected one deterministic aggregate {name}({argument}) returning {result}, got {row}"
+        );
+    }
     for (name, args, result) in [
         ("count", "", "bigint"),
         (

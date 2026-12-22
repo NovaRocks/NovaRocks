@@ -600,6 +600,13 @@ fn aggregate_type_recipes_core<'a>(
     Ok(match name {
         name if is_state_combinator_aggregate_function(name) => (binary(), binary()),
         "count" | "count_if" => (scalar(DataType::Int64), scalar(DataType::Int64)),
+        "bitwise_and_agg" | "bitwise_or_agg" | "bitwise_xor_agg" => {
+            if first != &DataType::Int64 {
+                return Err(format!("{name} requires a BIGINT argument"));
+            }
+            (scalar(DataType::Int64), scalar(DataType::Int64))
+        }
+        "checksum" => (binary(), scalar(DataType::Int64)),
         "sum" => match first {
             DataType::Boolean
             | DataType::Int8
