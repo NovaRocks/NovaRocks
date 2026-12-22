@@ -287,7 +287,7 @@ fn channel(output: FrozenRootOutput) -> Arc<RootResultChannel> {
     with_watermark(output, 32 << 20)
 }
 fn with_watermark(output: FrozenRootOutput, watermark: usize) -> Arc<RootResultChannel> {
-    let channel = RootResultChannel::try_open(
+    RootResultChannel::try_open(
         RootResultWriteSpec {
             task: task(),
             contract: Arc::new(RootOutputContract::new(RootProfileId::V1, output)),
@@ -295,8 +295,7 @@ fn with_watermark(output: FrozenRootOutput, watermark: usize) -> Arc<RootResultC
         watermark,
         Arc::new(ExecutionHealth::default()),
     )
-    .unwrap();
-    channel
+    .unwrap()
 }
 #[test]
 fn notification_exit_wakes_after_an_early_physical_idle_check() {
@@ -834,7 +833,11 @@ async fn root_queue_observes_data_and_actual_removal_once_on_both_ack_routes() {
         assert_eq!(admitted.apply_consumed().unwrap(), 1);
         drop(admitted.read().await.unwrap());
         drop(channel.read(&ack).await.unwrap());
-        let log = observer.0.lock().unwrap();
+        let events = observer.0.lock().unwrap();
+        let log = events
+            .iter()
+            .filter(|line| line.starts_with(novarocks_observation_markers::ROOT_QUEUE_PROGRESS))
+            .collect::<Vec<_>>();
         assert_eq!(log.len(), 2);
         assert!(log[0].contains("event=published sequence=1 accepted_consumed=0"));
         let route = if wanted.is_some() {

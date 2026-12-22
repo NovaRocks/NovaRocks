@@ -1205,7 +1205,7 @@
 | `scheduler.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `shutdown.grace-period` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `sink.max-broadcast-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `sink.max-buffer-size` | `config.properties` | worker | supported |  | novarocks-server-application | Exchange send buffer soft threshold in bytes per output |
+| `sink.max-buffer-size` | `config.properties` | worker | supported |  | novarocks-server-application | Soft threshold in bytes for each Exchange output group and Root queue |
 | `sink.new-implementation` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `source-pages-validation-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `spatial-joins-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |

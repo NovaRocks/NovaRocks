@@ -120,7 +120,7 @@ code-anchors:
 - ADR-0043 — Runtime Filter row/scan evaluator 为何统一由 Execution 拥有、Backend 只提供 artifact query（active）
 - ADR-0044 — Runtime Filter participant 物理生命周期为何由 Backend 拥有、Execution 保留语义值与 evaluator（active）
 - ADR-0128 — Lifecycle canonical engine is private behind typed digest APIs（active）
-- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）
+- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0362）
 - [ADR-0320](ADR-0320-cancel-scan-reads-without-waiting-for-file-io.md) — split 关闭时取消文件读，后台读的槽位和缓冲沿实际 future 释放（active，部分替代 ADR-0159／0218）。
 
 #### 历史
@@ -156,9 +156,11 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0362](ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md) — 本地交换、远端输出和 Root 如何按留存字节暂停新输入，确认和池恢复各自唤醒什么工作（active）
+
 - [ADR-0361](ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md) — 如何装配单父深树、按实际布局取列，并将整批 driver 交给共享执行器（active）
 - [ADR-0359](ADR-0359-keep-legacy-json-paths-typed-and-numeric-spellings-separate.md) — 传统 JSON 如何按需读取原文、保留路径类型，并分开数字拼写与计算值（active）
-- [ADR-0337](ADR-0337-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）
+- [ADR-0337](ADR-0337-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）（缓冲容量规则见 ADR-0362）
 - [ADR-0333](ADR-0333-bind-nested-operations-and-call-protocols-per-overload.md) — 同名标量和高阶重载如何确定调用协议、嵌套操作与分配宿主（active，细化 ADR-0322）
 - [ADR-0356](ADR-0356-freeze-temporal-template-language-and-year-window.md) — 日期模板如何按语句冻结语言和两位年份，按原值取地区名称，并约束跨会话复用（active，细化 ADR-0332）
 - [ADR-0332](ADR-0332-bind-hidden-scalars-by-purpose-and-freeze-their-environment.md) — 如何在同一登记中区分普通重载与精确用途，冻结语句环境并处理 DATE 越界（active，细化 ADR-0322，部分替代 ADR-0256）
@@ -200,7 +202,7 @@ code-anchors:
 - [ADR-0193](ADR-0193-task-conclusion-proposals-and-settled-points.md) — Task 结论为何只交接提议、以结算屏障支撑定局，并由唯一 owner 推进终止（active；仅部分替代 ADR-0187 规则 5 的隐含同步收据；同步 Worker/就地结算通知与无角色凭证登记由 ADR-0211 部分替代，提议全序、裁决、最新退役读取与原来源保留）
 - [ADR-0187](ADR-0187-receiver-owned-steps-and-single-task-conclusion.md) — 接收方为何接受后准备、领域失败为何贯穿唯一 Task 结论，并由原 owner 继续观察真实退出（active；仅部分替代 ADR-0095 对已知非 Analyze 执行事实的不透明化，Analyze code/span 与历史 MV 边界保留；规则 5 的隐含同步收据由 ADR-0193 部分替代，单一接受事务、细化及其余规则保留，Driver 调度协作见 [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)）
 - [ADR-0185](ADR-0185-compiled-packages-are-the-sole-static-plan-path.md) — 静态计划为何只走 compiled package，能力缺口为何以准确拒绝与完整失败账交接，最终为何仍须全量清账（active；部署兼容材料由 ADR-0295 部分替代，compiled package 路径与自报保留）
-- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）
+- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0362）
 
 ### low-cardinality
 
@@ -253,7 +255,7 @@ code-anchors:
 - [ADR-0232](ADR-0232-statement-owned-maintenance-statistics-and-state-surfaces.md) — 维护与统计为何归原语句执行，取消为何保留原 Source 至真实退出，状态为何分别由统计、MV 系统关系与管理 API 提供（active；部分替代 ADR-0169/0111/0226，GC Accelerator 由 [ADR-0243](ADR-0243-statement-authorized-iceberg-metadata-maintenance.md) 部分替代，Catalog 准入与三态 publication 保留）
 - [ADR-0233](ADR-0233-iceberg-mor-only-and-provider-owned-write-validation.md) — Iceberg UPDATE/MERGE 为何统一 MOR、表属性为何不选算法、完整 V/W/T、可达字节与赋值 NULL 为何由原写入作者验证（active；替代 ADR-0063，部分替代 ADR-0049/0055/0191/0221 的 COW 接缝，其余 Provider、折叠与共享 codec 规则保留）
 - [ADR-0228](ADR-0228-iceberg-position-delete-materialization.md) — Iceberg v3 位置贡献如何按文件归并、由 BE 物化唯一效果，以及实际上传退出如何取证（active，条件创建与标记规则由 ADR-0301 部分替代）
-- [ADR-0227](ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md) — 元数据列举与任务传输为何使用真实容量边界，组批为何只作目标，回复布局如何独立于组批（active，组批目标和排队报价由 ADR-0350 部分替代，保留真实方法边界和解码保护；部分替代 Task创建版0158、0170、0196、HMS版0216与0224的准确固定额度条款，其余规则保留，FE 控制回复的预报价由 ADR-0328 部分替代，普通布局保留）（ADR-0335 部分替代，保留完整列举与方法尺寸）（assignment 字节门由 ADR-0347 取消，方法上限保留）
+- [ADR-0227](ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md) — 元数据列举与任务传输为何使用真实容量边界，组批为何只作目标，回复布局如何独立于组批（active，组批目标和排队报价由 ADR-0350 部分替代，保留真实方法边界和解码保护；部分替代 Task创建版0158、0170、0196、HMS版0216与0224的准确固定额度条款，其余规则保留，FE 控制回复的预报价由 ADR-0328 部分替代，普通布局保留）（ADR-0335 部分替代，保留完整列举与方法尺寸）（assignment 字节门由 ADR-0347 取消，方法上限保留）（缓冲容量规则见 ADR-0362）
 - [ADR-0225](ADR-0225-iceberg-manifest-source-binding-and-incremental-commits.md) — Iceberg 提交为何在观察时绑定来源、按源过滤并执行标准合并，以及历史输出编码与真实 list 的职责（active）
 - [ADR-0224](ADR-0224-mv-document-capacity-comes-from-real-boundaries.md) — MV 文档为何不自设容量额度、读方为何覆盖写方、REST 为何按期望值核验并把 413 归为确定拒绝（active；部分替代 ADR-0180 的额度与首条重评条件，以及 REST 会话版 ADR-0175 的属性保留量与拒绝集；原存放、身份、生命周期、认证与路由保留；薄清单条目/名字/token固定界由 ADR-0227 部分替代，其余文档边界保留，旧 P 的 u16 来源数例证由 ADR-0326 替代）
 - [ADR-0219](ADR-0219-iceberg-v3-lineage-and-planned-duplicate-match-errors.md) — Iceberg lineage 为何只认格式版本、MV为何观察所选快照范围、重复匹配为何按物理行与子句判重并由规划声明Trino错误（active；部分替代ADR-0055的属性准入历史，Provider策略与SQL谓词所有权保留）
@@ -309,7 +311,7 @@ code-anchors:
 - [ADR-0169](ADR-0169-read-only-hms-and-single-writer-admission.md) — catalog owner 为何在零副作用点统一准入、HMS 永久只读，并保留 publication 分离（active；作业来源、按 catalog 分离完成与 job 取消条款由 ADR-0232 部分替代；Hadoop 单写者条款由 ADR-0303 退役）
 - ADR-0140 — Provider 契约与测试机制的隔离原则（active，StateStore 专属 API 与 testkit 由 ADR-0343 退役，守卫由 ADR-0190 部分替代）
 - ADR-0158 — Parquet 扫描为何由共享 Range 服务派发，并由单一 B/N 后继窗口维持顺序与责任（active；其「同步 reader 占用扫描线程」的妥协已由 ADR-0159 兑现，Range 服务与 B/N 规则不变）
-- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）
+- [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0362）
 - [ADR-0180](ADR-0180-inline-keyed-documents-and-snapshot-records.md) — 应用文档为何按完整语义内联寻址、槽变更推进 main，且快照记录与生命周期回收分工（active；部分替代 ADR-0154、ADR-0171；裁决 1 的额度与首条重评条件由 ADR-0224 部分替代，MV 槽变更的确定竞争重试由 ADR-0268 部分替代第 4 条，第 6 条及其余内联规则保留）
 
 #### 历史
@@ -365,7 +367,7 @@ code-anchors:
 - [ADR-0325](ADR-0325-select-root-formats-by-consumer.md) — 根结果按消费用途选择格式，物理端口逐列核对逻辑类型与结果域（active，部分替代 ADR-0217、ADR-0273）
 - [ADR-0308](ADR-0308-statement-execution-statistics-follow-original-task-work.md) — 语句统计如何消费实际 Task 运行与收敛，原结算如何决定成功与错误终页的交付时序（active，部分替代 ADR-0203、ADR-0217）（ADR-0335 部分替代，保留原执行统计和终页呈现）
 - [ADR-0237](ADR-0237-pure-logical-execution-and-original-host-custody.md) — 逻辑执行与 attempt 为何分别由纯核心决定、QA 为何只监督执行器并保管原注册/退出、FA 为何只承接原载体，以及共享运行时来源/失败交接和宿主一次性清理切点（active，替换轮次的决定和宿主职责由 ADR-0329 部分替代；部分替代 ADR-0198 的异步逻辑 actor 妥协及 ADR-0230 的桥，其余业务、协议与原传输规则保留）（ADR-0335 部分替代，保留纯决定与原宿主职责）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，允许移交 FE 本地清理，保留纯决定与原工作凭证）
-- [ADR-0227](ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md) — 元数据列举与任务传输为何使用真实容量边界，组批为何只作目标，回复布局如何独立于组批（active，组批目标和排队报价由 ADR-0350 部分替代，保留真实方法边界和解码保护；部分替代 Task创建版0158、0170、0196、HMS版0216与0224的准确固定额度条款，其余规则保留，FE 控制回复的预报价由 ADR-0328 部分替代，普通布局保留）（ADR-0335 部分替代，保留完整列举与方法尺寸）（assignment 字节门由 ADR-0347 取消，方法上限保留）
+- [ADR-0227](ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md) — 元数据列举与任务传输为何使用真实容量边界，组批为何只作目标，回复布局如何独立于组批（active，组批目标和排队报价由 ADR-0350 部分替代，保留真实方法边界和解码保护；部分替代 Task创建版0158、0170、0196、HMS版0216与0224的准确固定额度条款，其余规则保留，FE 控制回复的预报价由 ADR-0328 部分替代，普通布局保留）（ADR-0335 部分替代，保留完整列举与方法尺寸）（assignment 字节门由 ADR-0347 取消，方法上限保留）（缓冲容量规则见 ADR-0362）
 - [ADR-0222](ADR-0222-typed-task-summaries-and-per-kind-completion.md) — summary 为何按封闭种类声明准确作者、先冻结贡献单位、逐种类公平归并并独立核对 Root 与 Task 完成（active；补充 ADR-0206/0208，原发布、严格消费与真实退出保留；生产节点作者一项由 ADR-0278 部分替代）
 - [ADR-0218](ADR-0218-work-credentials-and-credentialed-entries.md) — 查询工作为何把原义务留在 join owner，由身份 owner 签发窄入口，并分开捕获析构、报告退休与真实收敛（active；补充 ADR-0211/0216/0194，第三方内部作业与监督覆盖边界另列）（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，规则 6 的等待责任可移交，保留真实退出要求）
 - [ADR-0217](ADR-0217-sole-trino-entry-and-application-owned-completion.md) — 客户端为何只保留 Trino，命令形状、领域计数与协议投影为何各有原作者，计数数据页为何仍须终页确认（active；部分替代 ADR-0102/0172/0095/0203，原授权、查询期限、typed 事实与实际退出保留，Scalar 输出由 ADR-0325 退役）（ADR-0335 部分替代，保留命令计数和效果）。ADR-0334 部分替代，唯一 Trino 协议和完成投影保留（[ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) 部分替代，规则 6 的语句等待有界，保留完成投影与页重放）
@@ -595,7 +597,7 @@ system default 或 role-local source 偷偷扩张。
 Worker 负责接管、重放与退出。RPC 负责监听、收发与传输事实。执行宿主通过端口调用对等发送。
 角色组合层连接这些能力。生产依赖图约束调用方向。
 
-- [ADR-0353](ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md) — WorkerService 如何按端点接收调用，谁决定重放并承担执行与退出（active，部分替代 ADR-0091、ADR-0297）
+- [ADR-0353](ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md) — WorkerService 如何按端点接收调用，谁决定重放并承担执行与退出（active，部分替代 ADR-0091、ADR-0297）（缓冲容量规则见 ADR-0362）
 - [ADR-0211](ADR-0211-deterministic-control-runtime-and-task-ownership.md) — 控制面为何共用确定性运行时、同步资源准入与真实工作保管，Context为何热执行退出后仍由原核心保留（active，角色协调与回收监督由 ADR-0355 部分替代，历史和保留期由 ADR-0350 部分替代，保留原来源结算和真实工作保管；部分替代 ADR-0193 的同步实现与无角色结算登记、ADR-0161 的注册表与保留容量承载，既有身份、裁决与真实退出语义保留）
 - ADR-0091 — Backend 模块为何按领域 owner 归位，并保留窄 RPC 基础设施（active，适配器与宿主的目录分工见 ADR-0353）
 
@@ -771,12 +773,14 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### memory-governance
 
+- [ADR-0362](ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md) — 本地交换、远端输出和 Root 如何按留存字节暂停新输入，确认和池恢复各自唤醒什么工作（active）
+
 - [ADR-0347](ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md) — Iceberg 等值索引为何按扫描共享，FE 怎样依据 BE 节点进展交付大型 split（active，部分替代 ADR-0156、0164、0227、0315）
 - [ADR-0345](ADR-0345-park-growing-tasks-and-protect-the-worker-process.md) — Worker 如何暂停仍在增长的 Task、按活跃页校正容量并在回收后保护进程（active，部分替代 ADR-0163 的 Linux 符号前缀与 Worker 采样方式）
 
 - [ADR-0350](ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md) — 如何随首次创建建立参与，按订阅判断失联，分别确认封闭、实际停止和诊断信息（active，部分替代 ADR-0161、0211、0227、0315、0328 的控制发送规则和 0335）
 - [ADR-0339](ADR-0339-name-memory-contexts-by-lifetime.md) — 如何从类型名区分长期记账、线程绑定、被动观测、算子实例和单次增长（active，补充 ADR-0297）
-- [ADR-0337](ADR-0337-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）
+- [ADR-0337](ADR-0337-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）（缓冲容量规则见 ADR-0362）
 - [ADR-0335](ADR-0335-admit-statements-once-and-release-on-consumption.md) — 语句如何只排队一次、何时取尽并归还许可，以及实际资源如何独立退出（active，普通分派许可与队列由 ADR-0350 部分替代，保留语句许可结算和资源背压，取代 ADR-0230）
 - [ADR-0328](ADR-0328-isolate-frontend-control-sends-and-observation-connections.md) — FE 收尾和观察发送为何退出逐次联合准入，如何隔离订阅与短读，并按参与历史处理本地拒绝（active，长连接数量和票据路径由 ADR-0350 部分替代，保留控制与短观察隔离，部分替代 ADR-0227 规则 6 和 ADR-0230 的 FE 控制预付条款）（ADR-0335 部分替代，保留控制推进和长短连接隔离）
 - [ADR-0318](ADR-0318-account-worker-memory-by-trino-query-hierarchy.md) — Worker 按节点池、QueryId 和 Task 汇总内存，首因沿本次尝试登记，晚释沿原输出或节点残留退款。原分配格式、物理观测、driver 时间片和执行词汇的其余约定保留。（预付与首因发布让出由 ADR-0337 替代，保留查询层级及残留）
@@ -791,14 +795,14 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - [ADR-0307](ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md) — 原 Work 的内存等待如何退出作用域、定向唤醒和保留源头排空（active，部分替代 ADR-0239 的 Execution 标量出资；按步检查和结清页见 [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)）
 - [ADR-0282](ADR-0282-be-query-memory-is-decided-by-the-original-work.md) — 同 BE 的一个查询尝试如何统一检查原资金承诺与普通发布，保管首因并在末次释放结清（active）
 - [ADR-0278](ADR-0278-query-memory-follows-original-execution-ownership.md) — 查询归属沿原工作入口传播，真实执行退出后交接残留与退休账户（active）
-- [ADR-0277](ADR-0277-third-party-encoding-buffers-use-transport-headroom.md) — 随查询数据变化的第三方编码缓冲归传输服务和 H，Root 的结构请求字节由原位置与尺寸推导（active，承接 ADR-0170 与 ADR-0148）
+- [ADR-0277](ADR-0277-third-party-encoding-buffers-use-transport-headroom.md) — 随查询数据变化的第三方编码缓冲归传输服务和 H，Root 的结构请求字节由原位置与尺寸推导（active，承接 ADR-0170 与 ADR-0148）（缓冲容量规则见 ADR-0362）
 - [ADR-0276](ADR-0276-plan-freezing-uses-frontend-planning-memory.md) — FE 静态片段冻结的规划侧内存归属、可失败整段编码分配和最后字节别名观测（active）
-- [ADR-0227](ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md) — 元数据列举与任务传输为何使用真实容量边界，组批为何只作目标，回复布局如何独立于组批（active，组批目标和排队报价由 ADR-0350 部分替代，保留真实方法边界和解码保护；部分替代 Task创建版0158、0170、0196、HMS版0216与0224的准确固定额度条款，其余规则保留，FE 控制回复的预报价由 ADR-0328 部分替代，普通布局保留）（ADR-0335 部分替代，保留完整列举与方法尺寸）（assignment 字节门由 ADR-0347 取消，方法上限保留）
+- [ADR-0227](ADR-0227-metadata-listing-and-task-transport-use-real-capacity-boundaries.md) — 元数据列举与任务传输为何使用真实容量边界，组批为何只作目标，回复布局如何独立于组批（active，组批目标和排队报价由 ADR-0350 部分替代，保留真实方法边界和解码保护；部分替代 Task创建版0158、0170、0196、HMS版0216与0224的准确固定额度条款，其余规则保留，FE 控制回复的预报价由 ADR-0328 部分替代，普通布局保留）（ADR-0335 部分替代，保留完整列举与方法尺寸）（assignment 字节门由 ADR-0347 取消，方法上限保留）（缓冲容量规则见 ADR-0362）
 - [ADR-0216](ADR-0216-execution-vocabulary-participation-task-and-handles.md) — 执行词汇为何把协议记录叫 Participation、协议实例叫 Task，并且只把会到期的授予叫 Lease（active，协议记录改称 NodeExecution，见 ADR-0352，保留 Task 与句柄规则及 ADR-0318 的内存裁决）
 - ADR-0148 — 为何采用唯一的非等待进程容量权威（active；旧余额、Arrow charge 与仲裁框架由 ADR-0166 替换，观察责任保留；全局 allocator 归属由 ADR-0167 部分替换）
 - ADR-0167 — 尺寸分段归属为何用尾部身份与计数/槽 pin 保活，并分开来源、当前责任与资金授权（active；观测 owner 由 ADR-0197 部分替代；普通交付与混合 resize 的尾部由 ADR-0282 扩展）
 - [ADR-0197](ADR-0197-observation-owner-shards-and-coverage-shadow.md) — 观测 owner 为何整组发布分片、在覆盖不可用时遮蔽外层，并隔离资金记录容量（active；部分替代 ADR-0167 规则 1、3、5、10；已治理 Work 的发布拒绝和覆盖前置条件见 ADR-0282）（查询区命名与配比依据由 ADR-0337 更新，保留观测隔离和遮蔽）
-- ADR-0162 — 查询中间计算状态为何保持内存内，并完整退出外溢能力（active；收敛 ADR-0148 的回收动作范围，不改变容量与谱系规则）
+- [ADR-0162](ADR-0162-in-memory-query-execution-boundary.md) — 查询中间计算状态为何保持内存内，保留内存执行与回收边界（active，交换容量规则见 ADR-0362）
 - ADR-0156 — Connector FE 操作控制为何不授予容量，以及 BE 为何只接受准入后的真实资源（active；不改变 ADR-0148 的 BE 容量权威）（读取载荷尺寸由 ADR-0347 更新，操作控制和准入后绑定保留）
 - ADR-0163 — 进程为何由构建期选定的 jemalloc 分配，并从本进程的 cgroup 路径得知内存上限与用量（active；物理 allocator/cgroup 合同保留，外层归属由 ADR-0167 部分替换，Linux 前缀和 Worker 采样方式由 ADR-0345 更新，保留 cgroup 边界及物理诊断）
 - ADR-0170 — 为何只用公开配置、库外准入与测量约束第三方库内部，而不为资源计量 vendor/fork 第三方 crate（active；patch allowlist 与 Iceberg vendor 基线/锚点由 ADR-0174 部分替代，Paimon 暂停期间的 allowlist 由 ADR-0204 部分替代，其余规则保留；列表页/名字/token固定界与OpenDAL列表16MiB拒绝由 ADR-0227 部分替代，公开API与真实退出规则保留）（ADR-0335 部分替代，保留第三方库公开配置边界）
@@ -827,7 +831,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - [ADR-0204](ADR-0204-upstream-iceberg-backports-and-provider-suspension.md) — Iceberg 为何仅允许有界的原样上游依赖移植，实验性 Provider 为何保留注册并明确暂停能力（active；部分替代 ADR-0138/0139/0170/0174，授权读取、唯一 manifest、禁止计量 fork 与同源基线责任保留）
 - [ADR-0190](ADR-0190-dependency-direction-by-structure-and-review.md) — 依赖方向为何由 crate 结构与 review 维持、CI 为何保留通用检查，第三方资源预留为何按准入估计理解（active；部分替代 ADR-0140/0150/0168/0179 的具名检查与验收门规则；全局 Clippy 策略由 ADR-0194 替代，资源模型的精确编译器检查由 ADR-0342 替代，依赖治理、库来源检查和准入估计仍有效）
 - [ADR-0194](ADR-0194-strict-clippy-ci-baseline.md) — Clippy 为何只在 CI 阶段严格阻止警告、哪些放宽项与局部例外构成最小基线（active；仅替代 ADR-0190 的全局 Clippy warning-only 现状）
-- [ADR-0342](ADR-0342-base-resource-limits-on-public-inputs.md) — 资源限额为何使用公开条目与载荷，实际分配怎样归属原作用域（active，仅替代 ADR-0190 中保留精确编译器检查的决定）
+- [ADR-0342](ADR-0342-base-resource-limits-on-public-inputs.md) — 资源限额为何使用公开条目与载荷，实际分配怎样归属原作用域（active，仅替代 ADR-0190 中保留精确编译器检查的决定）（缓冲容量规则见 ADR-0362）
 
 - [ADR-0179](ADR-0179-iceberg-publication-lifecycle-and-evidence.md) — Iceberg 发布为何由冻结请求、唯一 journal 与独立证据期限拥有，正面核查为何只追加准确归属与收尾事实（active；部分替代 ADR-0118/0171 的 Transaction 与 late carrier、ADR-0175 的会话/生命周期、ADR-0174 的 P2/U4 退出路由；保留认证/路由及 IRU-6b/6c 边界；永久依赖图守卫由 ADR-0190 部分替代，本地表级协调由 ADR-0321 退役，其余发布生命周期裁决保留）
 - ADR-0058 — 架构隔离为何由 crate 边界强制，而不用硬编码的 source-shape guard（active）

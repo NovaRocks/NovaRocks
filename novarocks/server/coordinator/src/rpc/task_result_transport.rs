@@ -387,6 +387,17 @@ impl RpcBoundedRootReadPort {
 }
 
 impl novarocks_query::api::BoundedRootReadPort for RpcBoundedRootReadPort {
+    #[cfg(novarocks_dev_controls)]
+    fn observe_delivery_receipt(
+        &self,
+        root: novarocks_execution_types::TaskIdentity,
+        sequence: u64,
+    ) {
+        if let Some(observer) = &self.root_observer {
+            observer.observe_root_delivery(root, sequence);
+        }
+    }
+
     fn read(
         &self,
         request: novarocks_execution_types::root_result::RootResultRead,

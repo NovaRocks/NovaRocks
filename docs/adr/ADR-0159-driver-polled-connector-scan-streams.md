@@ -5,8 +5,9 @@ domain: [pipeline-execution, provider-spi, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0313, ADR-0320]
+partially-superseded-by: [ADR-0313, ADR-0320, ADR-0362]
 partially-superseded-by-scope:
+  ADR-0362: "Scan handoff queue capacity. Preserve consumer closure and split ownership."
   ADR-0313: "Host scheduling allowance, split and reader cooperation, and the distinction between cooperation and actual I/O pending."
   ADR-0320: "Connector background file I/O cancellation, failure delivery and exit."
 date: 2026-09-25
@@ -18,7 +19,7 @@ code-anchors:
   - "novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs (StreamScanSourceFactory)"
   - "novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs (StreamScanSourceOperator)"
   - "novarocks/execution/kernel/src/exec/pipeline/builder.rs (hand_off_to_dop)"
-  - "novarocks/execution/kernel/src/exec/operators/local_exchanger.rs (LocalExchanger::new_handoff, close_consumer)"
+  - "novarocks/execution/kernel/src/exec/operators/local_exchange.rs (LocalExchange::new_handoff, close_consumer)"
   - "novarocks/execution/kernel/src/exec/pipeline/operator.rs (Operator::pending_finish, FinishWatch)"
   - "novarocks/execution/kernel/src/exec/pipeline/schedule/event_scheduler.rs (add_pending_finish)"
   - "novarocks/execution/kernel/src/exec/operators/runtime_filter/mod.rs (poll_gate)"

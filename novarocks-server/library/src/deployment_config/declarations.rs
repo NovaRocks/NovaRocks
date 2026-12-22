@@ -619,7 +619,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "exchange.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
         "Outstanding wire payload bytes per exchange receive instance";
     Server, "sink.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
-        "Exchange send buffer soft threshold in bytes per output";
+        "Soft threshold in bytes for each Exchange output group and Root queue";
     Server, "driver.max-page-partitioning-buffer-size", Be, Supported(DataSize), Trino("32MB"),
         "Partitioned output buffer budget used to derive the byte target per destination";
     Server, "log.enable-console", Both, Supported(Boolean), Fixed("true"),

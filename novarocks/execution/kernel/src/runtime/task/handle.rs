@@ -981,6 +981,20 @@ pub use compiled_prepare::{
 };
 
 #[cfg(test)]
+fn compiled_root_result_context_fixture() -> LocalTaskPrepareContext {
+    let mut context = tests::BoundedRootSession::new().context();
+    context.root_sink_dop = Some(1);
+    context
+}
+
+#[cfg(test)]
+pub(crate) fn scan_root_session_for_test(
+    task: novarocks_execution_types::TaskIdentity,
+) -> Arc<dyn crate::runtime::task::io::RootResultSession> {
+    tests::BoundedRootSession::for_task(task, true, None)
+}
+
+#[cfg(test)]
 mod typed_failure_tests {
     use super::*;
     use novarocks_functions::{KernelDiagnostic, KernelFailure};
@@ -1084,18 +1098,4 @@ mod typed_failure_tests {
             LocalTaskOutcome::Succeeded
         );
     }
-}
-
-#[cfg(test)]
-fn compiled_root_result_context_fixture() -> LocalTaskPrepareContext {
-    let mut context = tests::BoundedRootSession::new().context();
-    context.root_sink_dop = Some(1);
-    context
-}
-
-#[cfg(test)]
-pub(crate) fn scan_root_session_for_test(
-    task: novarocks_execution_types::TaskIdentity,
-) -> Arc<dyn crate::runtime::task::io::RootResultSession> {
-    tests::BoundedRootSession::for_task(task, true, None)
 }

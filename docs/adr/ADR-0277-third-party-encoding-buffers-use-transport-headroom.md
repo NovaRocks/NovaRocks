@@ -5,11 +5,13 @@ domain: [memory-governance, native-transport]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - {id: ADR-0362, link: "ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Per-Root wallet, fixed metadata and derived wallet-size arithmetic in rules 2 and 4. Preserve ownership of encoded responses."}
 date: 2026-11-27
 provenance:
   - "discussion: 2026-11-27, Root reply encoding ownership and transport envelope"
 code-anchors:
-  - "novarocks/native-adapter/src/root_result_unary.rs (RootCodec and RootEncoder)"
+  - "novarocks/rpc/worker/src/root_result_unary.rs (RootCodec and RootEncoder)"
   - "novarocks/native-adapter/src/native_transport_geometry.rs (backend_root_encoding_report)"
 ---
 

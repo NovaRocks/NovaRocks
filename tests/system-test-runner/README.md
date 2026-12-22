@@ -149,6 +149,12 @@ continuation 过期，以及同一执行中查询持续取页超过短时限、�
 进程身份核对远端 Task 参与，时序和脱敏的 continuation 证据写入
 `abandonment-clock.json`。生产默认 300 秒由 Trino HTTP 的配置测试单独核对。
 
+`result-delivery/small-window-ack-progress` 独立启动 1 FE 和 3 BE，只把各 BE 的
+`sink.max-buffer-size` 设为 32768B。按同一个 Root 对齐 FE 交付回执、BE 读取请求、
+接纳的累计确认、队列容量与实际退队。首次交付时尚无 End，继续读取至成功终页并核对
+全部内容和退出。保留 `small-window.json`。提前返回未就绪必须有该次请求到达水位的证据。
+慢读和不读场景沿用各自的正文读取量，按未确认段的实际容量验证生产暂停与取消清理。
+
 两个按需期限场景为 `result-delivery/producer-wait-query-deadline-separation`
 与 `result-delivery/original-query-deadline-cancels-producer-wait`。分别用正常
 Trino 语句会话的 `query_timeout=120` 和 `2` 执行 `SLEEP(35)`，验证独立预期
@@ -165,17 +171,17 @@ query owner 计数与双零 FE/BE barrier 分别证明实际排空；typed 错�
 固定宽度整数与长度前缀字符串的值摘要在 `result_delivery_trino_rows.rs` 声明；逐页检查
 原查询 ID、续页、值及摘要，计数命令不能冒充结果集。旧 U24 packet 输入保留为历史材料。
 每项还要求真实 BE Task 创建，并保留前后两次连续零值的 FE window/governance
-和 BE reservation/ingress 快照。这里只证明结果正确性与公开资源收敛；精确 alias 退出、
+和 BE Root/ingress 快照。这里只证明结果正确性与公开资源收敛；精确 alias 退出、
 全部 W=2 容量矩阵和 transport 测量仍是独立验收。
 
 `result-delivery/producer-exit-node-execution-retention` 在真实 Trino 查询下按独立 Installed
-身份持有原根结果 RPC 响应。一个合法 1 MiB 字符串形成 S+8 行字节，要求
+身份持有原根结果 RPC 响应。一个合法 1 MiB 字符串形成 1 MiB 加 8 字节的行，要求
 连续两次观测同一个仍由 context 持有的 root：两个 Data position、End 已发布、
 producer guard 已退出且 task 已为退休记录、最终 End 尚未 ACK。准确释放后核对
 原 Trino 列声明、独立字符串长度/内容与根结果 ACK，并等待原 actor/proxy 实际 Join
 及公开 owner 收敛。输入由 `result_delivery_inputs.rs` 声明。BE ownership 指标只在
 1024 个 context/root 扫描位置内作非阻塞 census；锁忙或覆盖不完整时明确
-不可用并省略 ownership family。它不包含移出 context 的固定 backing 或其它
+不可用并省略 ownership family。它不包含移出 context 的原段存储 或其它
 Arc 尾部，归零不证明 allocator dealloc。显式 `result-delivery/held-response-late-ack`
 单独保护原 tonic 编码响应。seal 后原 Worker segment 归零，受原 H2 actor 流控的响应
 仍持有交付。场景核对生产者已退出、原段和排队字节归零，并分别
@@ -284,6 +290,7 @@ has a new process identity and can serve future placements.
 | 性质 | 原生selector | 输入/实际退出 |
 |---|---|---|
 | 慢读与完全不读客户端 | `result-delivery/slow-client-progress`、`result-delivery/unread-client-progress` | 真实 Trino body 慢读/不读与暂停 GET 分开，独立行/字节预期，进展/取消与 owner 收敛分开 |
+| 小窗口确认与预取 | `result-delivery/small-window-ack-progress` | 真实交付、捎带确认、成功终页和物理退出 |
 | 独立并发结果 | `result-delivery/concurrent-results-drain` | 有限actors，失败取消其他live peers、实际join，保留primary及cleanup错误 |
 | range/短查询 | `iceberg/multi-file-range-reads`、`iceberg/short-range-concurrent` | 私有 REST/MinIO/Spark 在运行内生成 24 文件和 4096 行单文件；核对准确行序、算术、LIMIT、并发、持有 GET 与退出 |
 | 同connector排队进展 | `catalog/connector-read-queued-progress` | held真实Parquet读、同connector waiting，释放后两个查询正确并退出 |

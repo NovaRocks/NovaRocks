@@ -18,12 +18,12 @@
 //! One context-owned root stream. Task retirement does not close this owner.
 //! ACKs retire queue capacity. Actual aliases retain their allocation and Task attribution.
 
+// Design: ADR-0362 (docs/adr/ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md)
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
 
-use bytes::Bytes;
 use novarocks_control_runtime::notify::Notify as RuntimeNotify;
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution::runtime::observable::{BoundedNotification, Observable};
@@ -1592,6 +1592,30 @@ impl RootResultChannel {
             Err(error) => Err(error),
         }
     }
+    #[cfg(novarocks_dev_controls)]
+    fn record_decision(&self, read: &RootResultRead, reply: &RootResultReply, queued: usize) {
+        let Some((observer, _)) = self.progress.get() else {
+            return;
+        };
+        if !observer.is_active() {
+            return;
+        }
+        let (outcome, end) = match &reply.outcome {
+            RootReadOutcome::Data(data) => ("data", data.end_after_data()),
+            RootReadOutcome::End(end) => ("end", Some(*end)),
+            RootReadOutcome::NotReady if !self.pressure.writable(queued) => ("watermark", None),
+            RootReadOutcome::NotReady => ("timeout", None),
+            RootReadOutcome::AckOnly => ("ack_only", None),
+            RootReadOutcome::Retired => ("retired", None),
+            RootReadOutcome::AwaitTerminalControl => ("terminal", None),
+        };
+        let task = self.spec.task;
+        let execution = task.query_execution_id();
+        let q = execution.query_id();
+        observer.observe(&format!("{} execution_id={}:{}:{} backend={} stage={} task={} wanted={} consumed={} accepted_consumed={} outcome={outcome} end_sequence={} queued_bytes={queued} watermark_bytes={}",
+            novarocks_observation_markers::ROOT_READ_DECISION,q.high(),q.low(),execution.attempt_id().get(),task.worker_process_id(),task.stage_id().get(),task.task_id().get(),
+            read.wanted().map_or(0,NonZeroU64::get),read.consumed(),reply.accepted_consumed,end.map_or(0,|value|value.sequence.get()), self.watermark()));
+    }
     async fn read_admitted(
         &self,
         read: &RootResultRead,
@@ -1602,23 +1626,24 @@ impl RootResultChannel {
             let notified = self.physical.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let (reply, blocked) = self.read_once(read, &guard)?;
-            if blocked
-                || !matches!(reply.outcome, RootReadOutcome::NotReady)
-                || tokio::time::Instant::now() >= deadline
+            let (reply, queued) = self.read_once(read, &guard)?;
+            if matches!(reply.outcome, RootReadOutcome::NotReady)
+                && self.pressure.writable(queued)
+                && tokio::time::Instant::now() < deadline
+                && tokio::time::timeout_at(deadline, notified).await.is_ok()
             {
-                return Ok(RootResultDelivery { reply, guard });
+                continue;
             }
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                return Ok(RootResultDelivery { reply, guard });
-            }
+            #[cfg(novarocks_dev_controls)]
+            self.record_decision(read, &reply, queued);
+            return Ok(RootResultDelivery { reply, guard });
         }
     }
     fn read_once(
         &self,
         read: &RootResultRead,
         guard: &RootDeliveryOwner,
-    ) -> Result<(RootResultReply, bool), RootChannelError> {
+    ) -> Result<(RootResultReply, usize), RootChannelError> {
         let (reply, acknowledged_end, retired) = {
             let mut state = self.state.lock().unwrap();
             if !state.node_execution_owned {
@@ -1630,7 +1655,7 @@ impl RootResultChannel {
                         state.stream.snapshot().consumed_through,
                         RootReadOutcome::AwaitTerminalControl,
                     ),
-                    false,
+                    state.queued_bytes,
                 ));
             }
             let retired = state.acknowledge_and_retire(read.consumed())?;
@@ -1686,12 +1711,7 @@ impl RootResultChannel {
                 })
             })();
             (
-                outcome.map(|outcome| {
-                    (
-                        self.reply(accepted, outcome),
-                        !self.pressure.writable(state.queued_bytes),
-                    )
-                }),
+                outcome.map(|outcome| (self.reply(accepted, outcome), state.queued_bytes)),
                 acknowledged_end,
                 retired,
             )

@@ -36,6 +36,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod small_window;
+const PROGRESS_INPUT: &str = file!();
 const WORKERS: usize = 3;
 const ROWS: u64 = 8192;
 const BASE_CELL_BYTES: usize = 1024;
@@ -53,6 +55,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(ClientProgress(Mode::Slow)),
         Box::new(ClientProgress(Mode::Unread)),
+        Box::new(small_window::SmallWindow::default()),
     ]
 }
 impl Scenario for ClientProgress {

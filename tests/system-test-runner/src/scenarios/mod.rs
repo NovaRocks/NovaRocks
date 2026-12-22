@@ -39,6 +39,7 @@ mod mv_recovery;
 mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
+mod observation_records;
 mod paimon;
 mod preparation_capacity;
 mod query_concurrency;

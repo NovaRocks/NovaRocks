@@ -186,6 +186,8 @@ marker_registry! {
     MV_INDEX_EVENT => ("NOVAROCKS_MV_INDEX_EVENT", MaterializedView, FaultInjection, ["event", "session", "launch", "process", "token", "round", "detail"]),
     MV_RECOVERY_PHASE => ("NOVAROCKS_MV_RECOVERY_PHASE", MaterializedView, FaultInjection, ["phase", "token"]),
     PREPARED_FAILURE_EXIT_RELEASED => ("NOVAROCKS_PREPARED_FAILURE_EXIT_RELEASED", Task, FaultInjection, ["backend", "execution_id", "reason", "stage", "task", "token"]),
+    ROOT_READ_DECISION => ("NOVAROCKS_ROOT_READ_DECISION", Task, Observation(RootAcknowledgement), ["accepted_consumed","backend","consumed","end_sequence","execution_id","outcome","queued_bytes","stage","task","wanted","watermark_bytes"]),
+    COORDINATOR_ROOT_DELIVERED => ("NOVAROCKS_COORDINATOR_ROOT_DELIVERED", Coordinator, Unconditional, ["backend","client_query_id","execution_id","sequence","stage","task"]),
     ROOT_QUEUE_PROGRESS => ("NOVAROCKS_ROOT_QUEUE_PROGRESS", Task, Observation(RootAcknowledgement), ["execution_id","backend","stage","task","event","sequence","accepted_consumed","at_ns","queued_bytes","watermark_bytes"]),
     ROOT_ACK_ACCEPTED => ("NOVAROCKS_ROOT_ACK_ACCEPTED", Task, Observation(RootAcknowledgement), ["accepted_consumed", "attempt", "requested", "root"]),
     ROOT_STAGE_ASSIGNED => ("NOVAROCKS_ROOT_STAGE_ASSIGNED", Task, Observation(TaskProtocol), ["backend", "execution_id", "generation", "slot", "stage", "task", "threads"]),

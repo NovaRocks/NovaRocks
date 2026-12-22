@@ -889,6 +889,24 @@ impl StatementObservationHandle {
         Some((query.clone(), run.statement?, fact))
     }
 
+    pub(crate) fn observe_root_delivery(&self, root: TaskIdentity, sequence: u64) {
+        if let Some((query, _, fact)) = self.exact_installed_root()
+            && fact.root == root
+        {
+            let execution = root.query_execution_id();
+            eprintln!(
+                "{} client_query_id={query} execution_id={}:{}:{} backend={} stage={} task={} sequence={sequence}",
+                novarocks_observation_markers::COORDINATOR_ROOT_DELIVERED,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                root.worker_process_id(),
+                root.stage_id().get(),
+                root.task_id().get()
+            );
+        }
+    }
+
     pub(crate) fn observe_write_root_segment(
         &self,
         execution: QueryExecutionId,

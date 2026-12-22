@@ -549,6 +549,8 @@ impl RelayExecutor {
                     frontier.receipt(sequence).map_err(|_| {
                         report(protocol("original delivery receipt is out of order"))
                     })?;
+                    #[cfg(novarocks_dev_controls)]
+                    port.observe_delivery_receipt(root, sequence.get());
                     summary.delivered_through = Some(sequence.get() - 1);
                 }
                 Event::Read(result) => {

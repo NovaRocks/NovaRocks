@@ -660,6 +660,13 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 ### 4.6 Exchange and Runtime
 
+- `novarocks/execution/kernel/src/runtime/task/io/buffer_pressure.rs` 负责字节水位和原 Task 的输入等待。
+  本地交换与汇聚按队列共享水位，远端发送按输出组累计留存，每个 Root 单独计算未确认容量。
+  `novarocks/execution/worker/src/root_result_session.rs` 只在接手新输入时检查池限制。
+  `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队。
+  `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认。
+  见 [ADR-0362](docs/adr/ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md)。
+
 - `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
   接收实例保存准确 roster 和累计信用，窗口独立推进。每个 Unit 具有独立对齐 backing，
   消费领取归还线路窗口，最后一个 Arrow 别名退出才归还真实分配。无序输入逐项核对领取与实际移交；

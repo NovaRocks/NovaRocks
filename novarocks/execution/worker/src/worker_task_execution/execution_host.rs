@@ -735,11 +735,6 @@ const TASK_LOCK: &str = "task execution host lock";
 const DORMANT_LOCK: &str = "dormant fragment handle lock";
 
 impl WorkerTaskExecutionHost {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Every execution port this host drives is injected explicitly; \
-                  a bundle struct would only move the same list one level away."
-    )]
     pub fn new(
         compiler: Arc<dyn CompiledPackageCompiler>,
         queries: QueryResources,

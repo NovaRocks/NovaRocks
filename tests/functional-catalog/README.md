@@ -1578,6 +1578,7 @@ Query result layout, delivery, replay, and retention
 - `system-scenario:result-delivery/root-reply-profile-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
 - `system-scenario:result-delivery/root-reply-valid-row-prefix-suffix-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
 - `system-scenario:result-delivery/slow-client-progress` · [definition](../system-test-runner/src/scenarios/result_delivery_progress.rs)
+- `system-scenario:result-delivery/small-window-ack-progress` · [definition](../system-test-runner/src/scenarios/result_delivery_progress.rs)
 - `system-scenario:result-delivery/unread-client-progress` · [definition](../system-test-runner/src/scenarios/result_delivery_progress.rs)
 
 ### `query.timeout`
