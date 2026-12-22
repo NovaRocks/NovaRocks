@@ -139,7 +139,7 @@ FE 从湖上核对物化视图改写候选的周期。候选发现后仍要对�
 
 <!-- doc:config novarocks.properties -->
 
-控制本角色的协调线程数。FE 用这些线程维护成员、拉取心跳和清单、管理控制连接并监督查询回收。BE 用它们向发现地址发送公告。两端分别设置，可以使用不同的值。BE 的 [Control 监听线程数](#novarocksruntimeinternal-communication-ingresscontrol-worker-threads) 另行配置。
+控制本角色的协调线程数。FE 用这些线程维护成员、拉取心跳和清单、管理控制连接并监督查询回收。这些线程也负责协调查询中的每段分布式执行。BE 用它们向发现地址发送公告。两端分别设置，可以使用不同的值。BE 的 [Control 监听线程数](#novarocksruntimeinternal-communication-ingresscontrol-worker-threads) 另行配置。
 
 `novarocks.properties` · FE、BE · 非负整数。省略或填 `0` 时采用本进程可用的 CPU 并行度，无法取得时使用 1。预检报告显示解析后的线程数。要固定为两个线程，填写 `novarocks.runtime.coordination-runtime-worker-threads=2`。
 

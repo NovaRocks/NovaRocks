@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frozen task graphs, Backend intents, accepted protocol facts and original
-//! coordinator jobs owned by the logical execution writer.
+//! Frozen Task graphs, Backend intents and jobs for one logical execution.
 //!
-//! Attempt Protocol owns Task and NodeExecution decisions. Logical Execution
-//! Protocol owns whole-execution decisions. Their final passive ports carry
-//! complete facts, while these application owners retain the original RPC
-//! I/O, payloads, Work, reports, joins and actual exit obligations.
+//! The writer in `crate::coordination` drives both protocol cores and orders
+//! their effects. Jobs here perform I/O and return facts to that writer.
+//! The enclosing supervisor retains the original joins and node cleanup
+//! requests so it can finish outstanding work if the writer fails.
 //!
+// Design: ADR-0368 (docs/adr/ADR-0368-run-each-logical-execution-with-one-writer.md)
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)
 
 pub(crate) mod activation;

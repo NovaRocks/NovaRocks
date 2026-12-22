@@ -105,16 +105,18 @@ worker management HTTP 的 `/metrics` 或 `/metrics?type=json` 提供当前 RPC 
 Worker 不再有全局任务注册表锁观察指标。
 `novarocks_control_plane_pollers{worker,resource}` 从原 poller 读取阶段、
 单调时间、Core/host 推进和 timer 观察；阶段 5 只表示循环退出，不证明已 join。
+
+只有 worker（BE）导出 `novarocks_control_runtime_*`。coordinator（FE）上缺少这组指标是预期行为。
 `novarocks_control_runtime_inputs{class,resource}` 观察各输入类别的实际步数、
-工作量、panic 与时间采样；`handoff_to_step` 包含入锁前交接等待，`step_elapsed`
-使用原单调时钟，不是 CPU 时间。没有时间来源时不输出时长。
+工作量、panic 与时间采样。`handoff_to_step` 包含入锁前交接等待，`step_elapsed`
+使用单调时钟记录经过的时间。没有时间来源时不输出时长。
 `novarocks_control_runtime_ledger{resource}` 与
 `novarocks_control_runtime_capacity_refusals{reason}` 分别保留账本锁竞争、
-Scope 失效和按类型分类的容量事务结果；`exhausted` 仍是普通背压，不产生新的失败政策。
+Scope 失效和按类型分类的容量事务结果。`exhausted` 仍是普通背压，不产生新的失败政策。
 `novarocks_control_runtime_inventory{resource}` 直接遍历原账本，每次 scrape 最多
-访问 256 条记录，只有本轮完整遍历才输出新观测区间；其起止时间、访问数与
+访问 256 条记录，只有本轮完整遍历才输出新观测区间。其起止时间、访问数与
 `novarocks_control_runtime_observation_available{source}` 一起判断。
-跨页结果不是同一瞬间的库存，未完成或 busy 不使用旧缓存或默认零。
+跨页结果覆盖整个观测区间。遍历未完成或返回 busy 时，指标缺失，不用缓存或零填补。
 库存诊断失败由 `novarocks_control_runtime_observation_errors{source,reason}`
 保留准确类别，该区间不输出，其它原指标仍可采集。
 Work 的 queued/started/body-exited 阶段与原 Report/owned-position 库存分别列出；

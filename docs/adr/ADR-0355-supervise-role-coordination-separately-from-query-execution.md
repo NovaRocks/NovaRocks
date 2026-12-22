@@ -16,11 +16,14 @@ partially-supersedes:
 date: 2026-12-19
 provenance:
   - "discussion: 2026-12-19 role-local scheduling, single-writer membership and original job custody"
+related:
+  - "ADR-0368-run-each-logical-execution-with-one-writer.md"
 code-anchors:
   - "novarocks/resource/api/src/stop.rs (StopSource)"
   - "novarocks/coordination/runtime/src/scope.rs (JobScope)"
   - "novarocks/rpc/coordinator/src/transport/dial.rs (start)"
   - "novarocks/server/coordinator/src/topology/membership.rs (Membership)"
+  - "novarocks/server/coordinator/src/coordination/running.rs (Running::install, Running::shutdown_until)"
   - "novarocks/server/coordinator/src/query_reaper.rs (QueryReaper)"
   - "novarocks/server/worker/src/worker_announce.rs (WorkerAnnounceSupervisor)"
   - "novarocks-server/library/src/supervisor/final_stop.rs (ProcessOwner)"
