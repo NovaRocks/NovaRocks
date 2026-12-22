@@ -1583,16 +1583,22 @@ impl Driver {
     }
 
     fn refresh_source_drain(&mut self, made_progress: &mut bool) -> ExecutionResult<()> {
-        if self.memory_drain.is_none() {
-            return Ok(());
-        }
-        if !self.task_restricted() {
+        if self.memory_drain.is_some() && !self.task_restricted() {
             self.memory_drain = None;
-            self.source_drains.clear();
-            return Ok(());
         }
-        self.source_drains.resize(self.operators.len(), None);
+        self.source_drains.clear();
         for index in self.retired_prefix_len..self.operators.len() {
+            // Output pressure only constrains its immediate producer. The
+            // receiver's continuation and other edges remain independent.
+            if self.memory_drain.is_none()
+                && !self
+                    .operators
+                    .get(index + 1)
+                    .is_some_and(OperatorInstance::blocks_intake)
+            {
+                continue;
+            }
+            self.source_drains.resize(self.operators.len(), None);
             let disposition = self.operators[index].source_drain()?;
             if matches!(disposition, Some(SourceDrain::Finished)) {
                 self.retire_prefix_through(index)?;
@@ -1678,6 +1684,25 @@ impl Driver {
         let count = self.operators.len();
         let mut output_wait = false;
         for index in self.retired_prefix_len..count {
+            let output_free = self.edge_chunks.get(index).is_none_or(Option::is_none);
+            let downstream = self.operators.get(index + 1);
+            // Capture the receiver's original generation before handling a
+            // source wait. Either side can invalidate this frontier.
+            let admission = downstream
+                .filter(|next| output_free && next.need_input())
+                .and_then(OperatorInstance::waiting_admission);
+            if let Some(wait) = admission {
+                output_wait = true;
+                self.frontier_waits.push(wait.clone());
+            } else if self.memory_drain.is_none()
+                && self.source_drains.get(index).is_some_and(Option::is_some)
+                && downstream.is_some_and(OperatorInstance::can_offer_buffered_input)
+                && output_free
+            {
+                // Admission recovered after the intake-free observation.
+                // Re-evaluate normal source work before parking.
+                return (BlockedReason::OutputFull, WorkerBlockDecision::Retry);
+            }
             if let Some(SourceDrain::Wait {
                 fact,
                 retained_work: false,
@@ -1688,7 +1713,6 @@ impl Driver {
                 self.frontier_waits.push(fact.clone());
                 continue;
             }
-            let output_free = self.edge_chunks.get(index).is_none_or(Option::is_none);
             if !output_free {
                 continue;
             }
@@ -1721,15 +1745,7 @@ impl Driver {
                 }
                 Some(SourceDrain::Ready) | None => {}
             }
-            let downstream = self.operators.get(index + 1);
-            if downstream.is_some_and(|next| !next.need_input() || next.is_finished()) {
-                continue;
-            }
-            // Root credit can be a prerequisite for an otherwise ready producer.
-            // The exact returned wait belongs to the receiver, not the source.
-            if let Some(wait) = downstream.and_then(OperatorInstance::waiting_admission) {
-                output_wait = true;
-                self.frontier_waits.push(wait.clone());
+            if admission.is_some() || downstream.is_some_and(|next| !next.need_input()) {
                 continue;
             }
             let action = if downstream.is_some() {
@@ -2719,6 +2735,9 @@ impl Driver {
             self.source_output_refused = has_output && !admitted;
         }
         if !admitted {
+            // A newly recorded wait changes what the source may do. Give it
+            // one intake-free observation before freezing the frontier.
+            *made_progress |= matches!(admission, UpstreamPull::Wait(_));
             return Ok(false);
         }
         if let UpstreamPull::Root(input) = admission {

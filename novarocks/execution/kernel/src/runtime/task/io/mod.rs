@@ -1,5 +1,6 @@
 //! Host capability ports used by a prepared fragment.
 
+pub mod buffer_pressure;
 pub mod error;
 pub mod events;
 pub mod exchange;

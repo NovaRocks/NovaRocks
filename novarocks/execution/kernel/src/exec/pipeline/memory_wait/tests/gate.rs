@@ -72,6 +72,7 @@ impl Drop for RetainedBlock {
 }
 
 struct SinkCredit {
+    intake_deadline: Option<crate::exec::pipeline::operator::DriverBlockDeadline>,
     writable: AtomicBool,
     event: Arc<Observable>,
 }
@@ -91,6 +92,27 @@ impl OperatorLifecycle for RetainingSink {
 impl StepOperator for RetainingSink {
     fn initial_step(&self) -> NextStep {
         NextStep::NeedInput
+    }
+
+    fn reserve_upstream(
+        &mut self,
+        _: &mut DriverStep<'_>,
+    ) -> ExecutionResult<crate::exec::pipeline::step::UpstreamPull> {
+        use crate::exec::pipeline::step::UpstreamPull;
+        if let Some(credit) = &self.credit
+            && let Some(deadline) = credit.intake_deadline
+        {
+            let generation = credit.event.generation();
+            if !credit.writable.load(Ordering::Acquire) {
+                return Ok(UpstreamPull::Wait(WaitFact {
+                    observable: credit.event.clone(),
+                    observed_generation: generation,
+                    reason: WaitReason::Output,
+                    deadline: Some(deadline),
+                }));
+            }
+        }
+        Ok(UpstreamPull::Uncovered)
     }
 
     fn try_push(&mut self, _ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
@@ -286,6 +308,7 @@ fn local_exchange_observes_empty_eof_without_dequeuing_while_gated() {
 #[test]
 fn sink_credit_alone_drains_the_original_edge_while_source_intake_is_closed() {
     let credit = Arc::new(SinkCredit {
+        intake_deadline: None,
         writable: AtomicBool::new(false),
         event: Arc::new(Observable::new()),
     });
@@ -383,4 +406,61 @@ fn union_does_not_take_the_next_batch_under_pressure() {
     assert_eq!(fixture.driver.process(TURN), DriverState::Finished);
     assert_eq!(fixture.rows.load(Ordering::Relaxed), 2);
     fixture.runtime.shutdown_driver_execution().unwrap();
+}
+
+/// Inspect both sides of the driver's private frontier. Only the receiver
+/// refuses intake. No driver allocation, pool change or new page can wake it.
+#[test]
+fn adjacent_output_wait_keeps_both_eof_and_recovery_without_an_extra_pull() {
+    use crate::exec::pipeline::operator::DriverBlockDeadline;
+    use std::time::{Duration, Instant};
+    for (queued, release_output) in [(false, false), (false, true), (true, true)] {
+        let deadline = DriverBlockDeadline::new(Instant::now() + Duration::from_secs(60), 1);
+        let credit = Arc::new(SinkCredit {
+            event: Arc::new(Observable::new()),
+            writable: AtomicBool::new(false),
+            intake_deadline: Some(deadline),
+        });
+        let ExchangeFixture {
+            runtime,
+            exchange,
+            rows,
+            mut driver,
+            ..
+        } = attributed_exchange_driver(QueryId::new(17, 21), Some(credit.clone()));
+        if !queued {
+            assert!(exchange.pop_chunk(0).is_some());
+        }
+        let before = exchange.stats_snapshot().partitions[0].popped_chunks;
+        assert_eq!(
+            driver.process(TURN),
+            DriverState::Blocked(BlockedReason::OutputFull)
+        );
+        assert_eq!(
+            exchange.stats_snapshot().partitions[0].popped_chunks,
+            before
+        );
+        let (endpoint, generation, retry) = driver.blocked_observable_snapshot().unwrap();
+        assert_eq!(retry, Some(deadline));
+        if release_output {
+            credit.writable.store(true, Ordering::Release);
+            credit.event.notify_observers();
+            assert_ne!(endpoint.generation(), generation);
+            assert_eq!(
+                driver.process(TURN),
+                DriverState::Blocked(BlockedReason::InputEmpty)
+            );
+            assert_eq!(rows.load(Ordering::Relaxed), usize::from(queued));
+        }
+        let (endpoint, generation, _) = driver.blocked_observable_snapshot().unwrap();
+        assert!(exchange.finish_producer());
+        assert_ne!(endpoint.generation(), generation);
+        assert_eq!(driver.process(TURN), DriverState::Finished);
+        assert_eq!(rows.load(Ordering::Relaxed), usize::from(queued));
+        assert_eq!(
+            exchange.stats_snapshot().partitions[0].popped_chunks,
+            before + u64::from(queued)
+        );
+        runtime.shutdown_driver_execution().unwrap();
+    }
 }

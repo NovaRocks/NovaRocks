@@ -16,3 +16,4 @@
 // under the License.
 
 mod operations;
+mod ordered_retained_stream;
