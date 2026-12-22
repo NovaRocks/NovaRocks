@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0364
+  - id: ADR-0365
     scope: "Only rule 8 on pinning private sizes for Arrow, bytes and codec operations covered here."
   - id: ADR-0335
     scope: "Replace per-object FE prepayment for results and metadata. Keep public library configuration and real representation limits."

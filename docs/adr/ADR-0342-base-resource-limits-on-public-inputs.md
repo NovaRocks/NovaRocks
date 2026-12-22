@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0364
+  - id: ADR-0365
     scope: "Only the build-time dependency source assertions for resource estimates."
 partially-supersedes:
   - id: ADR-0190
