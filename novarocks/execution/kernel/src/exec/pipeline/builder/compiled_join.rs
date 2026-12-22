@@ -183,6 +183,7 @@ pub(super) fn build_hash_join(
         owner,
         probe_build,
         build_build,
+        prompt,
         ctx,
         error,
         Some(plan),
@@ -209,6 +210,7 @@ pub(super) fn build_nested_loop_join(
         owner,
         probe_build,
         build_build,
+        prompt,
         ctx,
         error,
         None,
@@ -238,6 +240,7 @@ fn assemble(
     owner: FactoryOwner<'_>,
     mut probe: PipelineBuildResult,
     mut input: PipelineBuildResult,
+    prompt: bool,
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
     hash: Option<Arc<CompiledHashJoinPlan>>,
@@ -287,10 +290,9 @@ fn assemble(
     input.pipeline.needs_sink = false;
     owner.push(
         &mut probe.pipeline,
-        Box::new(JoinProbeOperatorFactory::new(
-            declaration.clone(),
-            error.clone(),
-        )),
+        Box::new(
+            JoinProbeOperatorFactory::new(declaration.clone(), error.clone()).with_prompt(prompt),
+        ),
     );
     let mut finalize = owner.source(
         ctx,
