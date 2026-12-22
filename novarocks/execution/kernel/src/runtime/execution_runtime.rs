@@ -208,7 +208,6 @@ impl ExecutionRuntime {
             .run(|| {
                 ExchangeUnitSendScheduler::try_new(
                     peer_calls,
-                    exchange_flow_limits.max_unit_payload_bytes(),
                     Some(exchange_scheduler_observation.clone()),
                 )
             })
@@ -527,10 +526,6 @@ mod tests {
         )
         .expect("explicit exchange limits construct a runtime");
         assert_eq!(runtime.exchange_flow_limits(), limits);
-        assert_eq!(
-            runtime.exchange_unit_scheduler().max_unit_bytes(),
-            limits.max_unit_payload_bytes()
-        );
     }
 
     #[test]

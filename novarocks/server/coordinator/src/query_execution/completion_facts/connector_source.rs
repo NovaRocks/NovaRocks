@@ -176,7 +176,7 @@ impl CoordinatorCompletionCustody {
         use novarocks_sql::compiler::{
             SqlCompileError, SqlDmlAnalysisProgress, SqlFactBatch, SqlNeedBatch,
         };
-        match preparation.begin_analysis(functions, sealed_functions, policy)? {
+        let mut analyzed = match preparation.begin_analysis(functions, sealed_functions, policy)? {
             SqlDmlAnalysisProgress::Ready(analyzed) => Ok(*analyzed),
             SqlDmlAnalysisProgress::TableSequence(pending) => {
                 let batch = SqlNeedBatch::TableSequenceArguments(pending.needs());
@@ -187,7 +187,19 @@ impl CoordinatorCompletionCustody {
                     )),
                 }
             }
-        }
+        }?;
+        self.check_relation_access(&analyzed.take_relation_access())
+            .await?;
+        analyzed.plan()
+    }
+
+    pub(crate) async fn check_relation_access(
+        &self,
+        relations: &[novarocks_sql::compiler::RelationAccess],
+    ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
+        self.analysis_facts()?
+            .check_relation_access(relations)
+            .await
     }
 
     async fn resolve_analysis_facts(
@@ -196,19 +208,23 @@ impl CoordinatorCompletionCustody {
     ) -> Result<novarocks_sql::compiler::SqlFactBatch, novarocks_sql::compiler::SqlCompileError>
     {
         use novarocks_query::preparation::{ReadAccessSink, SqlCompletionFactSource};
+        self.analysis_facts()?
+            .resolve(&batch, &ReadAccessSink::new())
+            .await
+    }
+
+    fn analysis_facts(&self) -> Result<Arc<Facts>, novarocks_sql::compiler::SqlCompileError> {
         use novarocks_sql::compiler::SqlCompileError;
-        let facts = {
-            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if state.joined || state.health.is_some() {
-                return Err(SqlCompileError::Compilation(
-                    "completion fact source is closed or unhealthy".into(),
-                ));
-            }
-            state.facts.clone().ok_or_else(|| {
-                SqlCompileError::Compilation("completion fact source is not installed".into())
-            })?
-        };
-        facts.resolve(&batch, &ReadAccessSink::new()).await
+
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.joined || state.health.is_some() {
+            return Err(SqlCompileError::Compilation(
+                "completion fact source is closed or unhealthy".into(),
+            ));
+        }
+        state.facts.clone().ok_or_else(|| {
+            SqlCompileError::Compilation("completion fact source is not installed".into())
+        })
     }
 
     /// The original statement retains this Connector across the borrowed wait.

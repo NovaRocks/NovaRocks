@@ -32,6 +32,8 @@ reader-test-fixture = []
 rest-test-catalog = ["dep:tempfile"]
 
 [dependencies]
+novarocks-access-control.workspace = true
+novarocks-access-control-rules.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true

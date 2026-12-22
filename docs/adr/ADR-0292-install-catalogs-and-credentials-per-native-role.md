@@ -29,9 +29,9 @@ date: 2026-12-01
 provenance:
   - "discussion: 2026-11-30, catalog installation and private authority per native role"
 code-anchors:
-  - "novarocks-server/library/src/deployment_config/catalog_batch.rs (CatalogDeploymentConfig::prepare_with_env)"
+  - "novarocks-server/library/src/deployment_config/catalog_batch.rs (prepare_role_catalogs)"
   - "novarocks-server/library/src/deployment_config/catalog_declaration.rs (PreparedIcebergDeclaration)"
-  - "novarocks/frontend-application/src/topology/catalog_manifest.rs"
+  - "novarocks/server/coordinator/src/topology/catalog_manifest.rs"
   - "novarocks/worker/src/catalog_manager.rs"
   - "novarocks/connector/iceberg/src/execution_authority.rs"
 ---
@@ -55,7 +55,7 @@ FE 负责目录物化和查询计划，BE 负责执行 fragment 和访问对象�
 1. 静态生产部署在每个正常角色进程中预检一批 Trino 属性文件和同名 NovaRocks 扩展。Provider 验证当下角色真正消费的属性和材料，校验整批后才进入启动副作用。FE 可独立承受某个已预检 catalog 的运行期不可用，试探性失败仍沿原物化状态。
 2. 公开 `CatalogHandle` 按准确名称与角色筛选前的规范声明派生。摘要包含公共字面、引用形状、经过校验的范围集合和可信 origin。秘密字面留存在本角色的输入，摘要记录其存在及形状。原 generation pin 和退役控制保留实际租户、版本和运行事实。
 3. BE 宣告不可变清单承诺，FE 只对完成认证和精确心跳的同岛进程分页读取。原 BE、游标、负载上限和根的全量校验共同发布新放置投影。读取在串行心跳之外等待。就绪和完整清单各自取证，迟到结果仍要求原进程身份。
-4. FE 从实际编译 scan、writer 与布局阶段冻结每个 fragment 的 catalog 需求，并与活拓扑交集求放置。Task 带自己的确切子集，由 BE 以本机安装的定义在 Provider I/O 前复核。无候选报告 `NO_NODES_AVAILABLE`。已派发的引用缺失或版本不符报告 `CATALOG_NOT_AVAILABLE`。替换 attempt 使用同查询的冻结目录与新的合法拓扑。
+4. FE 从实际编译 scan、writer 与布局阶段冻结每个 fragment 的 catalog 需求，并与活拓扑交集求放置。BE 在准备 Task 时从实际编译的扫描、写入和写入布局取得目录子集，逐项核对原 NodeExecution 授权与本机安装的定义，再进入 Provider I/O。无候选报告 `NO_NODES_AVAILABLE`。已派发的引用缺失或版本不符报告 `CATALOG_NOT_AVAILABLE`。替换 attempt 使用同查询的冻结目录与新的合法拓扑。
 5. REST 的 FE 与 BE 各自持有本角色认证和签名材料。FE 沿实际表观察冻结准确的 endpoint 或 load-table 路由、表 UUID 和 scope。BE 使用这条冻结路由取得、续期并签署自身 S3 请求。部署 URI 的 origin 是本角色默认的信任根，额外 origin 由角色文件列出。FE 派发前审查公开来源，BE 发送认证前复核本机接收范围，重试保留原路由。OAuth 获取和刷新由各角色的 REST owner 分别结算。已派发变更继续按原派发证据、真实退出和独立 publication budget 判定。
 6. 开发构建可选择无认证内存动态模式。FE 显式使用 `store = "memory"` 并持有临时定义，BE 使用同一模式省略 store。每次重建分配新版本，已 pin 的旧版本由原作用域退役。发布构建使用静态角色文件。MV 引用检查和其他 StateStore 家族保留各自的所有权。
 

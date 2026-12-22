@@ -45,6 +45,112 @@ pub struct ConnectorQueryViewMaterialization {
     pub(crate) planning_pin: ConnectorControlPlanningPin,
 }
 
+impl ConnectorQueryViewMaterialization {
+    pub(crate) fn is_materialized(&self) -> bool {
+        self.current
+            .as_ref()
+            .is_some_and(|view| matches!(view.kind, ConnectorObjectKind::MaterializedView { .. }))
+    }
+
+    /// Bind the public declaration for column resolution only. No storage
+    /// pointer, stored SQL or base table participates in this decision.
+    pub(crate) fn bind_mv_declaration(
+        &self,
+        bindings: &super::super::query_bindings::QueryTableBindingStore,
+    ) -> Result<novarocks_sql::binding::SqlTableBindingId, String> {
+        use super::super::query_bindings::{
+            QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
+        };
+        use novarocks_sql::column_value_type::ColumnValueType;
+        use novarocks_sql::planning::catalog::{
+            ConnectorReadTableFacts, materialize_connector_read_table,
+        };
+        let name = &self.definition.identity;
+        let key = QueryTableBindingKey::strict_base(&name.catalog, &name.namespace, &name.table);
+        bindings.resolve_or_insert_with_id(key, |binding| {
+            let columns = self
+                .definition
+                .columns
+                .iter()
+                .map(|column| {
+                    novarocks_catalog_types::schema::ColumnDef::from_value_type(
+                        column.name.to_string(),
+                        column.value_type.clone(),
+                        None,
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            let fields = columns
+                .iter()
+                .map(|column| {
+                    arrow::datatypes::Field::new(
+                        &column.name,
+                        column.data_type.clone(),
+                        column.nullable,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let resolved = materialize_connector_read_table(ConnectorReadTableFacts {
+                catalog: name.catalog.clone(),
+                namespace: name.namespace.clone(),
+                table: name.table.clone(),
+                columns,
+                iceberg_row_lineage_metadata_columns: Vec::new(),
+                binding,
+                selector: ConnectorReadSelector::Current,
+                schema: Arc::new(arrow::datatypes::Schema::new(fields)),
+                planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
+            })?
+            .into_resolved_table();
+            Ok(QueryTableBinding {
+                resolved,
+                admission: QueryTableBindingAdmission::Exact(self.planning_pin.clone()),
+                statistics_pin: None,
+                source_metadata: None,
+                scan_materialization: None,
+                mv_target_read: None,
+                write_target_admission: None,
+                frozen_cohort_read: None,
+                frozen_snapshot_materializations: Default::default(),
+                prepared_source_reads: Default::default(),
+            })
+        })
+    }
+}
+
+/// Called after all SELECT checks. Clone the observation before inspecting
+/// its documents so no policy, Connector or I/O runs under the memo lock.
+pub(crate) async fn is_mv_data_read(
+    bindings: &super::super::query_bindings::QueryTableBindingStore,
+    relation: &novarocks_catalog_types::naming::TableIdentity,
+) -> Result<bool, novarocks_sql::compiler::SqlCompileError> {
+    let key = super::super::query_bindings::QueryTableBindingKey::strict_base(
+        &relation.catalog,
+        &relation.namespace,
+        &relation.table,
+    );
+    let observed = bindings
+        .observed_relations
+        .lock()
+        .await
+        .names
+        .get(&key)
+        .and_then(|result| result.as_ref().ok())
+        .cloned();
+    match observed {
+        Some(StatementRelationObservation::View(view)) => Ok(view.is_materialized()),
+        Some(StatementRelationObservation::Table(table)) => {
+            crate::mv::domain::iceberg_guard::is_managed_storage(
+                &table.planning_pin,
+                &table.original,
+                table.context.clone(),
+            )
+        }
+        None => Ok(false),
+    }
+}
+
 pub enum ConnectorQueryRelationMaterialization {
     Table {
         materialization: Box<ConnectorQueryTableMaterialization>,

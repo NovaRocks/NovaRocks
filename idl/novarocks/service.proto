@@ -366,35 +366,17 @@ message QueryTerminalProfileContributionTelemetry {
 // Exact source-to-input identity; a reused endpoint never replaces Task identity.
 message ExchangeStreamIdentity {
   TaskIdentity source_task = 1;
-  int64 source_task_key_hi = 2;
-  int64 source_task_key_lo = 3;
+  reserved 2, 3, 6, 7;
+  reserved "source_task_key_hi", "source_task_key_lo",
+           "destination_task_key_hi", "destination_task_key_lo";
   uint32 sender_ordinal = 4;
   TaskIdentity destination_task = 5;
-  int64 destination_task_key_hi = 6;
-  int64 destination_task_key_lo = 7;
   int32 destination_node_id = 8;
 }
 
 // Cumulative consumption through the exact stream's final EOS sequence.
 message ExchangeConsumed { uint64 final_sequence = 1; }
 message ExchangeWithdrawn {}
-
-// Exact receiver-side normal closure for one frozen inbound occurrence and
-// sender. It is not an acknowledgement that the frame payload was delivered.
-message ExchangeNormalClosed {
-  TaskIdentity destination_task = 1;
-  int64 destination_task_key_hi = 2;
-  int64 destination_task_key_lo = 3;
-  int32 destination_node_id = 4;
-  int64 source_task_key_hi = 5;
-  int64 source_task_key_lo = 6;
-  uint32 sender_ordinal = 7;
-  uint32 sender_count = 8;
-  oneof disposition {
-    ExchangeConsumed consumed = 9;
-    ExchangeWithdrawn withdrawn = 10;
-  }
-}
 
 // The ordered unit domain starts at 1. End occupies its own sequence and no
 // data slot; custody and actual input consumption are independent facts.
@@ -445,15 +427,9 @@ message ExchangeUnitObservation {
 message DeliverExchangeUnitRequest {
   reserved 6, 7, 8, 20 to 22;
   reserved "eos", "sequence", "payload", "unit", "end", "next_demand";
-  // Redundant frozen envelope fields are all cross-checked against stream.
-  int64 task_key_hi = 1;
-  int64 task_key_lo = 2;
-  int32 node_id = 3;
-  int32 sender_id = 4;
-  int32 be_number = 5;
-  int64 source_task_key_hi = 9;
-  int64 source_task_key_lo = 10;
-  uint32 sender_ordinal = 11;
+  reserved 1 to 5, 9 to 11;
+  reserved "task_key_hi", "task_key_lo", "node_id", "sender_id", "be_number",
+           "source_task_key_hi", "source_task_key_lo", "sender_ordinal";
   uint32 sender_count = 12;
   ExchangeStreamIdentity stream = 13;
   repeated ExchangeUnitData units = 23;
@@ -491,7 +467,10 @@ message ExchangeDemandResult {
     FailureFact refused = 3;
   }
 }
-message RegisterExchangeDemandResponse { repeated ExchangeDemandResult results = 1; }
+message RegisterExchangeDemandResponse {
+  repeated ExchangeDemandResult results = 1;
+  uint32 target_bytes = 2; // Receiver packing target for this process pair.
+}
 message SubscribeExchangeGrantsRequest {
   WorkerProcessId sender = 1;
   WorkerProcessId receiver = 2;
@@ -502,82 +481,6 @@ message ExchangeGrantBatch {
   bool snapshot = 2;
   bool snapshot_complete = 3;
   repeated ExchangeStreamState states = 4; // publication may page a larger snapshot
-}
-
-message ScanRangeParams {
-  ScanRange range = 1;
-  optional int32 volume_id = 2;
-  optional bool empty = 3;
-  optional bool has_more = 4;
-}
-
-message ScanRange {
-  oneof kind {
-    FileScanRange file = 1;
-  }
-  reserved 2;
-  reserved "starrocks_tablet";
-}
-
-message FileScanRange {
-  string file_format = 1;  // PARQUET|ORC
-  optional string full_path = 2;
-  optional string relative_path = 3;
-  optional int64 table_id = 4;
-  int64 offset = 5;
-  int64 length = 6;
-  int64 file_length = 7;
-  repeated IcebergDeleteFile delete_files = 8;
-  optional DeletionVectorDescriptor deletion_vector_descriptor = 9;
-  optional int64 first_row_id = 10;
-  optional int64 data_sequence_number = 11;
-  optional int64 modification_time = 12;
-  optional DatacacheOptions datacache_options = 13;
-  repeated int64 included_positions = 14;
-  optional string serialized_split = 15;
-  bool use_iceberg_jni_metadata_reader = 16;
-  optional int32 change_op = 17; // internal IVM change-op value for virtual __change_op.
-  map<int32, FilePruningMinMaxValue> file_pruning_min_max_values = 18; // column ordinal -> stats.
-}
-
-enum FilePruningValueKind {
-  FILE_PRUNING_VALUE_KIND_UNSPECIFIED = 0;
-  FILE_PRUNING_BOOL = 1;
-  FILE_PRUNING_INT = 2;
-  FILE_PRUNING_FLOAT = 3;
-}
-
-message FilePruningMinMaxValue {
-  FilePruningValueKind value_kind = 1;
-  bool has_null = 2;
-  bool all_null = 3;
-  optional int64 min_int_value = 4;
-  optional int64 max_int_value = 5;
-  optional double min_float_value = 6;
-  optional double max_float_value = 7;
-}
-
-// Delete-file metadata attached to a NovaRocks file scan.
-message IcebergDeleteFile {
-  optional string full_path = 1;
-  string file_format = 2;   // PARQUET for current consumed path.
-  string file_content = 3;  // POSITION_DELETES|EQUALITY_DELETES
-  optional int64 length = 4;
-}
-
-// Iceberg deletion-vector metadata attached to a NovaRocks file scan.
-message DeletionVectorDescriptor {
-  optional string storage_type = 1;
-  optional string path_or_inline_dv = 2;
-  optional int64 offset = 3;
-  optional int64 size_in_bytes = 4;
-  optional int64 cardinality = 5;
-}
-
-// Data cache behavior requested for a NovaRocks file scan.
-message DatacacheOptions {
-  optional bool enable_populate_datacache = 1;
-  optional int32 priority = 2;
 }
 
 // Query options consumed by the NovaRocks runtime.
@@ -694,16 +597,10 @@ enum ExchangePartitioning {
 }
 
 // One frozen destination of one push exchange edge.
-//
-// It carries both addresses on purpose. The task identity is the protocol
-// fence: it is what lets an inbound frame be checked against an exact process.
-// The fragment instance id is the execution kernel's key, and it is what an
-// actual exchange frame carries on the wire. Freezing the one-to-one mapping
-// here is what makes the two provably the same target instead of two
-// independently derived guesses.
 message TaskExchangeDestination {
   TaskIdentity task = 1;
-  novarocks.common.UniqueId task_key = 2;
+  reserved 2;
+  reserved "task_key";
   QueryControlEndpoint endpoint = 3;
   int32 destination_node_id = 4;  // nonnegative
   // Every destination of one edge counts this producer at the same position,
@@ -712,11 +609,11 @@ message TaskExchangeDestination {
   reserved "sender_ordinal", "sender_count";
 }
 
-// One frozen source of one inbound exchange node, with the same dual
-// addressing as a destination.
+// One source in the destination node roster.
 message TaskExchangeSource {
   TaskIdentity task = 1;
-  novarocks.common.UniqueId task_key = 2;
+  reserved 2;
+  reserved "task_key";
   uint32 sender_ordinal = 3;  // exact ordinal frozen for this source
 }
 
@@ -767,82 +664,17 @@ message TaskExchangeTopology {
   repeated TaskExchangeInbound inbound = 2;
 }
 
-// The placement-independent half of one task creation. The FE encodes this
-// content once per fragment and plan version and sends the same bytes to every
-// task of the fragment; a task's endpoint and instance facts never belong here.
-message FrozenFragment {
-  reserved 1, 2, 3, 4, 5, 6;
-  reserved "plan_version", "plan_contract_revision", "fragment_contract_version",
-      "pipeline_dop_domain", "plan", "required_providers";
-  // Opaque package bytes keep generated resource preflight before DTO decode.
-  bytes package = 7;
-}
-
-
-
-// The task-local half of one creation. Each fact has exactly one owner: the
-// descriptor owns identity, kernel key, parallelism, split plan nodes and
-// topology, the established query context owns query-wide options, and the
-// assignment owns only what neither of them can know.
-message CreationMetadata {
-  NodeExecutionRef node_execution = 1;
-  TaskDescriptor descriptor = 2;
-  // A complete per-instance parameter copy used to repeat the descriptor's
-  // facts and the context's options. Its task-local remainder is the
-  // assignment below.
-  reserved 3;
-  reserved "instance_params";
-  repeated TaskDomainUpdate initial_domains = 4;
-  TaskAssignment assignment = 5;
-}
-
-// The task-local facts a static fragment cannot know and no other creation
-// field already owns.
-message TaskAssignment {
-  // This task's position among its fragment's instances, which the execution
-  // This is the fragment instance ordinal.
-  uint32 instance_ordinal = 1;
-  // Scan ranges frozen into this task at creation, one entry per scan plan
-  // node, in strictly ascending plan node order. Runtime split delivery is a
-  // separate domain and never stands in for these.
-  repeated TaskScanRanges initial_scan_ranges = 2;
-  // In static sink/route order, each entry names the outbound topology edge
-  // whose destination set serves that sink or route.
-  repeated uint32 sink_edge_ids = 3;
-}
-
-// The initial scan ranges of one scan plan node.
-message TaskScanRanges {
-  int32 plan_node_id = 1;  // nonnegative
-  repeated ScanRangeParams ranges = 2;
-}
-
 // The immutable creation contract of one task. A create replay is recognised
 // by the exact task identity under its exact query context and answered from
 // the lifecycle of the task that identity already names; a repeated body is
 // never applied and never compared.
 message TaskDescriptor {
   TaskIdentity identity = 1;
-  // The execution kernel's local key, derived one-to-one from identity. It is
-  // never a second wire admission identity: nothing selects a worker,
-  // retries, or reaches a terminal state through it.
-  novarocks.common.UniqueId task_key = 2;
-  uint32 pipeline_dop = 3;               // nonzero
-  repeated int32 split_plan_nodes = 4;   // nonnegative, no duplicates
+  reserved 2, 4, 6, 7;
+  reserved "task_key", "split_plan_nodes", "fragment", "catalog_handles";
+  uint32 pipeline_dop = 3; // nonzero
   TaskExchangeTopology topology = 5;
-  reserved 6;
-  reserved "fragment";
-  // Exact catalog generations consumed by this task. Presence is required in
-  // catalog-managed deployments, including for a task with no bindings.
-  novarocks.catalog.CatalogHandles catalog_handles = 7;
-}
-
-// One contiguous split assignment batch for one plan node. The watermark
-// contract is exactly ADR-0123's: sequences are consecutive per plan node, an
-// exact replay is idempotent, a gap fails closed, and nothing may follow
-// no_more_splits.
-message TaskSplitAssignmentDomain {
-  novarocks.connector_read.SplitAssignment assignment = 1;
+  CoordinatorProcessId coordinator_process_id = 8;
 }
 
 // A task-scoped dynamic filter domain. The status snapshot advertises only the
@@ -856,27 +688,19 @@ message TaskDynamicFilterDomain {
 // Grants send permission on edges the descriptor already froze. The only legal
 // move is closed to open; normal destination closure is a separate domain.
 message OpenExchangeEdgesDomain {
-  uint32 version = 1;             // nonzero, strictly monotonic; values may skip
-  repeated uint32 edge_ids = 2;   // 1..=256, all frozen by the descriptor
+  reserved 1;
+  reserved "version";
+  repeated uint32 edge_ids = 2;   // nonempty, all frozen by the descriptor
 }
 
 // Withdraws one exact frozen destination of one producer edge. The producer
 // Task is the UpdateTask target; the destination identity includes its BE
 // process incarnation. No destination or topology can be added here.
 message CloseExchangeDestinationDomain {
-  uint64 version = 1;             // nonzero, strictly monotonic
+  reserved 1;
+  reserved "version";
   uint32 edge_id = 2;             // frozen by the producer descriptor
   TaskIdentity destination_task = 3;
-}
-
-// A closed task-scoped domain change.
-message TaskDomainUpdate {
-  oneof domain {
-    TaskSplitAssignmentDomain split_assignment = 1;
-    TaskDynamicFilterDomain dynamic_filter = 2;
-    OpenExchangeEdgesDomain open_exchange_edges = 3;
-    CloseExchangeDestinationDomain close_exchange_destination = 4;
-  }
 }
 
 // A shared catalog binding of one query context.
@@ -919,15 +743,13 @@ message NodeExecutionDomainUpdate {
   }
 }
 
-// Create one task from a static fragment and task-local metadata. Both byte
-// fields are required by the task codec. The first creation of an identity
-// validates and applies them; a later request for an identity that already
-// exists is answered from that task's lifecycle and its body is not applied.
+// Every Task of the fragment shares the package. Each deployment is an
+// encoded TaskDescriptor that independently addresses the NodeExecution.
 message CreateTaskRequest {
-  reserved 1, 2, 3;
-  reserved "query_context", "descriptor", "initial_domains";
-  bytes frozen_fragment = 4;
-  bytes creation_metadata = 5;
+  reserved 1 to 5;
+  reserved "query_context", "descriptor", "initial_domains", "frozen_fragment", "creation_metadata";
+  bytes fragment_package = 6;
+  bytes deployment = 7;
 }
 
 // Advance one task's own domains. This message has no descriptor field:
@@ -935,7 +757,13 @@ message CreateTaskRequest {
 // of one request.
 message UpdateTaskRequest {
   TaskIdentity identity = 1;
-  repeated TaskDomainUpdate domains = 2;  // 1..=256
+  reserved 2;
+  reserved "domains";
+  oneof update {
+    novarocks.connector_read.SplitAssignment split_assignment = 3;
+    OpenExchangeEdgesDomain open_exchange_edges = 4;
+    TaskDynamicFilterDomain dynamic_filter = 5;
+  }
 }
 
 // A statement carries the effective user and a canonical set of groups.
@@ -1087,11 +915,10 @@ message ApplyTaskOperationsRequest {
 
 // Only bounded control mutations may use the small RPC method.
 // Each item keeps its own operation identity and relative wait budget.
-// Narrow projection of the original UpdateTask operation. The operation
-// envelope and task update sequencing remain unchanged.
+// The control method carries only destination withdrawals for UpdateTask.
 message CloseExchangeDestinationsRequest {
   TaskIdentity identity = 1;
-  repeated CloseExchangeDestinationDomain destinations = 2; // 1..=256
+  repeated CloseExchangeDestinationDomain destinations = 2; // nonempty
 }
 message TaskControlOperation {
   TaskOperationEnvelope envelope = 1;
@@ -1099,8 +926,10 @@ message TaskControlOperation {
     CancelTaskRequest cancel_task = 3;
     AbortNodeExecutionRequest abort_node_execution = 4;
     ReleaseNodeExecutionRequest release_node_execution = 5;
-    CloseExchangeDestinationsRequest close_exchange_destinations = 7;
+    CloseExchangeDestinationsRequest withdraw_exchange_destinations = 8;
   }
+  reserved 7;
+  reserved "close_exchange_destinations";
   reserved 2, 6;
   reserved "renew_lease", "quiesce_participation";
 }
@@ -1158,23 +987,20 @@ message TaskSplitPlanNodeReceipt {
   int32 plan_node_id = 1;
   uint64 accepted_through_sequence = 2;
   bool no_more_splits = 3;
-  optional uint64 queued_splits = 4;  // absent means not reported, never zero
+  reserved 4;
+  reserved "queued_splits";
+  bool no_demand = 5;
 }
 
-message TaskSplitAssignmentReceipt {
-  repeated TaskSplitPlanNodeReceipt nodes = 1;
-}
-
-// The receipt of any scalar-versioned domain: task dynamic filter, catalog
-// binding, or shared dynamic filter. A version may skip values; only strict
-// monotonicity matters.
+// A versioned shared domain reports the retained version.
 message ScalarDomainReceipt {
   uint64 accepted_version = 1;  // 0 means nothing accepted yet
 }
 
 message OpenExchangeEdgesReceipt {
-  repeated uint32 opened_edge_ids = 1;  // <= 256
-  uint32 accepted_version = 2;  // non-zero retained EdgeOpenVersion
+  repeated uint32 opened_edge_ids = 1;
+  reserved 2;
+  reserved "accepted_version";
 }
 
 // How one accepted domain progressed.
@@ -1192,15 +1018,13 @@ enum AcceptedDomainProgression {
   ACCEPTED_DOMAIN_PROGRESSION_OLDER = 3;
 }
 
-// The receipt of one task-scoped domain.
-message TaskDomainReceipt {
-  oneof receipt {
-    TaskSplitAssignmentReceipt split_assignment = 1;
-    ScalarDomainReceipt dynamic_filter = 2;
-    OpenExchangeEdgesReceipt open_exchange_edges = 3;
-    ScalarDomainReceipt close_exchange_destination = 5;
-  }
-  AcceptedDomainProgression progression = 4;
+message TaskDynamicFilterReceipt {
+  uint64 accepted_version = 1;
+  AcceptedDomainProgression progression = 2;
+}
+
+message CloseExchangeDestinationsReceipt {
+  repeated CloseExchangeDestinationDomain destinations = 1;
 }
 
 // The receipt of one query-context domain. Only the accepted credential epoch
@@ -1223,13 +1047,21 @@ message NodeExecutionCredentialReceipt {
 // Accepted transfers ownership of preparation. Installation is a separate fact.
 message CreateTaskAck {
   TaskIdentity identity = 1;
-  repeated TaskDomainReceipt accepted_domains = 2;  // <= 256
+  reserved 2;
+  reserved "accepted_domains";
   TaskStatus current_status = 3;
 }
 
 message UpdateTaskAck {
   TaskIdentity identity = 1;
-  repeated TaskDomainReceipt accepted_domains = 2;  // <= 256
+  reserved 2;
+  reserved "accepted_domains";
+  oneof receipt {
+    TaskSplitPlanNodeReceipt split_assignment = 3;
+    OpenExchangeEdgesReceipt open_exchange_edges = 4;
+    TaskDynamicFilterReceipt dynamic_filter = 5;
+    CloseExchangeDestinationsReceipt close_exchange_destination = 6;
+  }
 }
 
 // Lifecycle state of one query context. There is no state and no event meaning
@@ -1252,26 +1084,10 @@ message NodeExecutionAck {
   reserved 3;
   reserved "lease";
   repeated NodeExecutionDomainReceipt accepted_domains = 4;  // <= 16
-  // Present once the context is terminal. It reports the shared-resource
-  // lifecycle cause only; it is never a second authority over a task terminal.
+  // Both close methods report the original decision. Only an Abort
+  // has a cause, including after retention or expiry. No close carries
+  // domain receipts or changes a Task's original conclusion.
   optional NodeExecutionAbortCause termination_cause = 5;
-}
-
-enum ReleaseNodeExecutionOutcome {
-  RELEASE_NODE_EXECUTION_OUTCOME_UNSPECIFIED = 0;
-  RELEASE_NODE_EXECUTION_OUTCOME_RELEASED = 1;
-  reserved 2;
-  reserved "RELEASE_PARTICIPATION_OUTCOME_NOT_READY";
-  RELEASE_NODE_EXECUTION_OUTCOME_ALREADY_TERMINAL = 3;
-}
-
-message ReleaseNodeExecutionAck {
-  NodeExecutionRef node_execution = 1;
-  ReleaseNodeExecutionOutcome outcome = 2;
-  NodeExecutionState state = 3;
-  optional NodeExecutionAbortCause termination_cause = 4;
-  reserved 5;
-  reserved "runtime_filter";
 }
 
 // A producer-authored operation failure, not a Task conclusion.
@@ -1292,11 +1108,10 @@ message TaskOperationVerdict {
     CreateTaskAck create_task = 5;
     UpdateTaskAck update_task = 6;
     NodeExecutionAck node_execution = 7;
-    ReleaseNodeExecutionAck release_node_execution = 8;
     TaskStatus cancel_task = 9;
   }
-  reserved 10, 11;
-  reserved "participation_admission_ticket", "quiesce_participation";
+  reserved 8, 10, 11;
+  reserved "release_node_execution", "participation_admission_ticket", "quiesce_participation";
 }
 // Exactly one mandatory result per request. No Task acceptance is inferred from failure.
 message TaskOperationReceipt {

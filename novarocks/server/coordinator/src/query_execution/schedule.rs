@@ -26,7 +26,6 @@ use crate::query_execution::artifact::FragmentId;
 use novarocks_cluster_types::UniqueId;
 #[cfg(test)]
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-use novarocks_rpc_codec::lifecycle::ScanRangeParams;
 
 /// Placement information for one fragment instance.
 #[derive(Clone, Debug)]
@@ -37,7 +36,8 @@ pub struct TaskPlacement {
     pub worker_index: usize,
     #[cfg(test)]
     pub endpoint: RuntimeEndpoint,
-    pub scan_ranges: BTreeMap<i32, Vec<ScanRangeParams>>,
+    #[cfg(test)]
+    pub scan_nodes: Vec<i32>,
 }
 
 /// A sealed, role-neutral scheduling result.

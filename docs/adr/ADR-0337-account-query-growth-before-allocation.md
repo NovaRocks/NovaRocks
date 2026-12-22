@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - {id: ADR-0362, link: "ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Root metadata reservation in rule 4. Preserve query accounting, delivery positions and ACK order."}
+  - {id: ADR-0365, link: "ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Root metadata reservation in rule 4. Preserve query accounting, delivery positions and ACK order."}
 partially-supersedes:
   - {id: ADR-0318-account-worker-memory-by-trino-query-hierarchy.md, scope: "Prepayment and yielding during first-failure publication"}
   - {id: ADR-0197-observation-owner-shards-and-coverage-shadow.md, scope: "Funding region naming and sizing rationale"}

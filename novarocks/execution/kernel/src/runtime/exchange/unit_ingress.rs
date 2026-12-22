@@ -128,9 +128,9 @@ fn emit_unit(
             execution.query_id().low(),
             execution.attempt_id().get(),
             sequence.get(),
-            stream.source().task_key(),
+            stream.source().task().task_key(),
             stream.source().sender_ordinal(),
-            stream.destination_task_key(),
+            stream.destination().task_key(),
             destination.stage_id().get(),
             destination.task_id().get(),
             stream.destination_node().get(),
@@ -286,10 +286,7 @@ impl ExecutionExchangeRegistry {
             .ok_or_else(|| {
                 exchange_contract("exchange Unit binding requires its registered queue")
             })?;
-        let task = streams
-            .first()
-            .ok_or_else(|| exchange_contract("exchange Unit roster is empty"))?
-            .destination();
+        let task = key.task;
         if control
             .task_identity()
             .is_some_and(|identity| identity != task)
@@ -325,7 +322,6 @@ impl ExecutionExchangeRegistry {
             self.unit_slots.register(
                 ExchangeSlotRegistration {
                     task,
-                    task_key: UniqueId::new(key.task_key_hi, key.task_key_lo),
                     node: FragmentNodeId::new(key.node_id),
                     streams: streams.clone(),
                     grantable_unit_bytes,
@@ -571,10 +567,6 @@ pub(crate) struct ExchangeInputUnit {
     pub(crate) chunk: Chunk,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The consumer takes the decoded Unit and its storage by value without a heap allocation per Unit."
-)]
 pub(crate) enum ExchangeUnitPoll {
     Unit(ExchangeInputUnit),
     Finished(ExchangeRecvStats),

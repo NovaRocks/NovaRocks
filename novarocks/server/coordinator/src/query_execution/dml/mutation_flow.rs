@@ -484,6 +484,7 @@ pub(crate) struct PreparedMutationAssignment {
 #[derive(Clone, Debug)]
 pub(crate) enum PreparedMutationSource {
     Table {
+        span: novarocks_sql_parser::Span,
         name: ObjectName,
         alias: Option<novarocks_sql_parser::ast::Ident>,
     },
@@ -821,13 +822,15 @@ fn mutation_source_relation(
     target: &crate::catalog_application::resolver::ResolvedTableTarget,
 ) -> Result<ast::Relation, String> {
     match source {
-        PreparedMutationSource::Table { name, alias } => {
+        PreparedMutationSource::Table { name, span, alias } => {
             let resolved = novarocks_catalog_types::naming::resolve_catalog_table_name(
                 &name.parts,
                 current_catalog,
                 &target.namespace,
             )?;
-            let relation = build::table(mutation_source_table_name(&resolved, target)?, None, None);
+            let mut name = mutation_source_table_name(&resolved, target)?;
+            name.span = *span;
+            let relation = build::table(name, None, None);
             Ok(match alias {
                 Some(alias) => build::alias(
                     relation,
@@ -900,8 +903,10 @@ fn build_update_match_query(
         )
     })
     .collect::<Vec<_>>();
-    projection
-        .push(build::qualified_wildcard(vec![target_alias]).map_err(|error| error.to_string())?);
+    projection.push(
+        build::qualified_wildcard(vec![build::ident(target_alias.value, target_alias.quoted)])
+            .map_err(|error| error.to_string())?,
+    );
     projection.extend(assignments.into_iter().map(|(column, expr)| {
         build::item(
             expr,

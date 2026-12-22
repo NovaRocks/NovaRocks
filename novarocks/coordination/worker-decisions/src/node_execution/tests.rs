@@ -70,7 +70,6 @@ impl Model {
                     payload: PayloadId(1),
                     elected_at: at(0),
                     semantics: HeaderFacts {
-                        requires_task_catalogs: false,
                         catalog: novarocks_execution_types::ContentFingerprint::from_bytes([1; 16]),
                         shared_filter: novarocks_execution_types::ContentFingerprint::from_bytes(
                             [2; 16],
@@ -159,13 +158,10 @@ impl Model {
         self.command(NodeExecutionCommand::UpdateTask {
             task: id,
             payload: PayloadId(3),
-            updates: vec![
-                TaskDomainInput::Filter {
-                    version: DomainVersion::FIRST,
-                    fingerprint: novarocks_execution_types::ContentFingerprint::from_bytes([7; 16]),
-                };
-                3
-            ],
+            update: TaskDomainInput::Filter {
+                version: DomainVersion::FIRST,
+                fingerprint: novarocks_execution_types::ContentFingerprint::from_bytes([7; 16]),
+            },
         })
     }
 }
@@ -200,6 +196,7 @@ fn original_terminal_wins_a_pending_domain_application() {
     let mut m = Model::new();
     let id = task(1);
     m.accepted(id);
+    m.fact(NodeExecutionInput::Installed { task: id });
     let (request, _) = m.update(id);
     m.command(NodeExecutionCommand::Abort {
         cause: AbortCause::QueryFailed,
@@ -237,10 +234,11 @@ fn original_terminal_wins_a_pending_domain_application() {
 fn domain_authors_park_at_the_host_boundary_and_resume_only_from_the_original_result() {
     let mut m = Model::new();
     m.accepted(task(1));
+    m.fact(NodeExecutionInput::Installed { task: task(1) });
     let (request, step) = m.update(task(1));
     assert!(step.effects.iter().any(|effect| {
         matches!(effect,
-            NodeExecutionEffect::ApplyTaskDomains { request: token, task: id, .. }
+            NodeExecutionEffect::ApplyTaskDomain { request: token, task: id, .. }
                 if *token == request && *id == task(1))
     }));
     let (_, node_execution_update) = m.command(NodeExecutionCommand::UpdateNodeExecution {
@@ -260,7 +258,7 @@ fn domain_authors_park_at_the_host_boundary_and_resume_only_from_the_original_re
     let completed = m.fact(NodeExecutionInput::TaskUpdateApplied {
         request,
         task: task(1),
-        result: Ok(vec![None; 3]),
+        result: Ok(TaskDomainApplication::Applied),
     });
     assert!(
         completed
@@ -295,10 +293,11 @@ fn independent_domains_and_create_waiters_advance_on_their_own_facts() {
     );
     assert_eq!(m.load(task(1)).requests[0].request.token, slow);
     for n in [1, 2] {
+        m.fact(NodeExecutionInput::Installed { task: task(n) });
         let (token, apply) = m.update(task(n));
         assert!(apply.effects.iter().any(|effect| matches!(
             effect,
-            NodeExecutionEffect::ApplyTaskDomains { request, .. }
+            NodeExecutionEffect::ApplyTaskDomain { request, .. }
                 if *request == token
         )));
     }
@@ -427,10 +426,7 @@ fn rollback_terminal_pending_close_keeps_the_original_generation_and_release_ver
         let (_, release) = m.command(NodeExecutionCommand::Release);
         assert!(matches!(
             release.requests[0].body.as_ref(),
-            NodeExecutionReplyBody::Release {
-                release: novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                ..
-            }
+            NodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt)
         ));
         assert!(
             !release
@@ -694,4 +690,223 @@ fn abort_during_release_does_not_issue_a_second_root_seal() {
     });
     model.fact(NodeExecutionInput::HostReleased);
     assert_eq!(model.core.state, NodeExecutionState::TerminalRetained);
+}
+
+#[test]
+fn exchange_updates_validate_the_whole_set_then_apply_only_new_members_in_order() {
+    use novarocks_execution_types::TaskDomainReceipt;
+    let mut m = Model::new();
+    let id = task(1);
+    let [a, b, strict] = [1, 2, 3].map(|n| ExchangeEdgeId::new(n).unwrap());
+    let x = (b, task(2));
+    let y = (b, task(3));
+    m.create(id);
+    m.fact(NodeExecutionInput::BindTaskShape {
+        task: id,
+        shape: TaskShape {
+            edges: [a, b, strict].into(),
+            destinations: [x, y, (strict, task(3))].into(),
+        },
+    });
+    m.load(id);
+    m.fact(NodeExecutionInput::InstalledTask {
+        task: id,
+        split_progress: Default::default(),
+        withdrawable_edges: [a, b].into(),
+    });
+    let open = |edges| TaskDomainInput::Open { edges };
+    let close = |destinations| TaskDomainInput::Close { destinations };
+    let send = |update| NodeExecutionCommand::UpdateTask {
+        task: id,
+        payload: PayloadId(3),
+        update,
+    };
+    let finish = |request| NodeExecutionInput::TaskUpdateApplied {
+        request,
+        task: id,
+        result: Ok(TaskDomainApplication::Applied),
+    };
+    for bad in [
+        open(vec![a, ExchangeEdgeId::new(9).unwrap()]),
+        close(vec![x, (strict, task(3))]),
+        close(vec![x, (b, task(4))]),
+    ] {
+        let (_, step) = m.command(send(bad));
+        assert!(matches!(
+            step.requests[0].body.as_ref(),
+            NodeExecutionReplyBody::Domain(DomainRefusal {
+                outcome: DomainFailureOutcome::DomainConflict,
+                ..
+            })
+        ));
+        assert!(
+            !step
+                .effects
+                .iter()
+                .any(|e| matches!(e, NodeExecutionEffect::ApplyTaskDomain { .. }))
+        );
+    }
+    let check = |step: &NodeExecutionStep, expected: TaskDomainInput| {
+        assert!(step.effects.iter().any(
+            |e| matches!(e,NodeExecutionEffect::ApplyTaskDomain{change,..} if **change==expected)
+        ));
+    };
+    let (first, step) = m.command(send(open(vec![a])));
+    check(&step, open(vec![a]));
+    let (second, waiting) = m.command(send(close(vec![x])));
+    assert!(
+        waiting
+            .effects
+            .iter()
+            .any(|e| matches!(e, NodeExecutionEffect::WaitTaskDomain { .. }))
+    );
+    check(&m.fact(finish(first)), close(vec![x]));
+    m.fact(finish(second));
+    for (request, delta, expected) in [
+        (
+            open(vec![a, b]),
+            open(vec![b]),
+            TaskDomainReceipt::OpenExchangeEdges { opened: vec![a, b] },
+        ),
+        (
+            close(vec![x, y]),
+            close(vec![y]),
+            TaskDomainReceipt::CloseExchangeDestination {
+                destinations: vec![x, y],
+            },
+        ),
+    ] {
+        let (token, step) = m.command(send(request.clone()));
+        check(&step, delta);
+        for (answer, outcome) in [
+            (m.fact(finish(token)), OperationOutcome::Accepted),
+            (m.command(send(request)).1, OperationOutcome::Idempotent),
+        ] {
+            assert!(
+                matches!(answer.requests[0].body.as_ref(),NodeExecutionReplyBody::TaskDomain{outcome:result,receipt} if *result==outcome&&**receipt==expected)
+            );
+            assert!(
+                !answer
+                    .effects
+                    .iter()
+                    .any(|e| matches!(e, NodeExecutionEffect::ApplyTaskDomain { .. }))
+            );
+        }
+    }
+}
+
+#[test]
+fn filter_replay_conflict_and_older_receipts_retain_the_last_applied_content() {
+    let mut m = Model::new();
+    let id = task(1);
+    m.accepted(id);
+    m.fact(NodeExecutionInput::Installed { task: id });
+    let send = |version, byte| NodeExecutionCommand::UpdateTask {
+        task: id,
+        payload: PayloadId(3),
+        update: TaskDomainInput::Filter {
+            version: DomainVersion::new(version).unwrap(),
+            fingerprint: novarocks_execution_types::ContentFingerprint::from_bytes([byte; 16]),
+        },
+    };
+    let (token, _) = m.command(send(7, 4));
+    m.fact(NodeExecutionInput::TaskUpdateApplied {
+        task: id,
+        request: token,
+        result: Ok(TaskDomainApplication::Applied),
+    });
+    for (version, want) in [
+        (7, DomainProgression::Idempotent),
+        (5, DomainProgression::Older),
+    ] {
+        let (_, step) = m.command(send(version, 4));
+        assert!(
+            matches!(step.requests[0].body.as_ref(),NodeExecutionReplyBody::TaskDomain{receipt,..}
+            if matches!(receipt.as_ref(),novarocks_execution_types::TaskDomainReceipt::TaskDynamicFilter{accepted_version,progression}
+            if accepted_version.get()==7&&*progression==want))
+        );
+        assert!(
+            !step
+                .effects
+                .iter()
+                .any(|e| matches!(e, NodeExecutionEffect::ApplyTaskDomain { .. }))
+        );
+    }
+    assert!(matches!(
+        m.command(send(7, 5)).1.requests[0].body.as_ref(),
+        NodeExecutionReplyBody::Domain(_)
+    ));
+}
+
+#[test]
+fn closure_acknowledges_the_first_decision_at_its_actual_state_through_expiry() {
+    use NodeExecutionState::{Aborting, Gone, Releasing};
+    use OperationOutcome::{Accepted, NodeExecutionTerminalReceipt};
+    for abort_first in [false, true] {
+        let mut model = Model::new();
+        let release = || NodeExecutionCommand::Release;
+        let abort = |cause| NodeExecutionCommand::Abort { cause };
+        let cause = abort_first.then_some(AbortCause::PeerTaskFailed);
+        let state = if abort_first { Aborting } else { Releasing };
+        let mut horizon = None;
+        for (now, command, expected, status) in [
+            (
+                1,
+                if abort_first {
+                    abort(AbortCause::PeerTaskFailed)
+                } else {
+                    release()
+                },
+                Accepted,
+                state,
+            ),
+            (2, release(), NodeExecutionTerminalReceipt, state),
+            (
+                3,
+                abort(AbortCause::QueryFailed),
+                NodeExecutionTerminalReceipt,
+                state,
+            ),
+            (121, release(), OperationOutcome::Gone, Gone),
+            (
+                122,
+                abort(AbortCause::QueryFailed),
+                OperationOutcome::Gone,
+                Gone,
+            ),
+        ] {
+            model.now = now;
+            model.token += 1;
+            let request = RequestReplyTag {
+                token: NonZeroU64::new(model.token).unwrap(),
+                operation: TaskOperationId::try_from_bytes(bytes(30 + model.token as u8)).unwrap(),
+                deadline: at(200),
+            };
+            let step = model
+                .core
+                .handle_request(at(now), request, command, &mut model.port)
+                .unwrap();
+            assert_eq!(step.requests.len(), 1);
+            let reply = &step.requests[0];
+            assert_eq!(reply.request, request);
+            assert_eq!(reply.result, RequestResult::Outcome(expected));
+            let NodeExecutionReplyBody::NodeExecution(ack) = reply.body.as_ref() else {
+                panic!("missing original decision")
+            };
+            assert_eq!(ack.receipt.node_execution(), identity());
+            assert_eq!(ack.receipt.state(), status);
+            assert_eq!(ack.receipt.termination_cause(), cause);
+            assert!(ack.receipt.domains().is_empty());
+            assert_eq!(
+                step.effects
+                    .iter()
+                    .filter(|e| matches!(e, NodeExecutionEffect::CloseExternalAdmission { .. }))
+                    .count(),
+                usize::from(now == 1)
+            );
+            let origin = model.core.retention_origin().expect("original horizon");
+            assert_eq!(*horizon.get_or_insert(origin), origin);
+            assert_eq!(origin.expires_at(), at(121));
+        }
+    }
 }

@@ -849,19 +849,10 @@ mod receiver_construction_tests {
             )
             .unwrap();
             let existing_schema = typed_schema(existing_factory.as_ref());
-            let instance = UniqueId::new(85_100, i64::from(has_prefix));
-            let prefix = ExchangeReceiverKey {
-                task_key: instance,
-                node_id: 1,
-            };
-            let conflict = ExchangeReceiverKey {
-                task_key: instance,
-                node_id: 2,
-            };
-            let sibling = ExchangeReceiverKey {
-                task_key: instance,
-                node_id: 3,
-            };
+            let task = crate::runtime::exchange::test_task();
+            let prefix = ExchangeReceiverKey { task, node_id: 1 };
+            let conflict = ExchangeReceiverKey { task, node_id: 2 };
+            let sibling = ExchangeReceiverKey { task, node_id: 3 };
             port.register(entry(conflict, &existing_schema, &existing_factory))
                 .unwrap();
             port.register(entry(sibling, &existing_schema, &existing_factory))
@@ -910,8 +901,8 @@ mod receiver_construction_tests {
             assert_eq!(
                 error.detail(),
                 format!(
-                    "exchange receiver already registered: task_key={} node_id=2",
-                    instance.to_uuid_string(),
+                    "exchange receiver already registered: task={} node_id=2",
+                    task,
                 )
             );
             if has_prefix {
@@ -985,10 +976,8 @@ mod receiver_construction_tests {
             .unwrap();
             let schema = typed_schema(factory.as_ref());
             let instance = UniqueId::new(85_101, i64::from(failed));
-            let key = ExchangeReceiverKey {
-                task_key: instance,
-                node_id: 1,
-            };
+            let task = crate::runtime::exchange::test_task();
+            let key = ExchangeReceiverKey { task, node_id: 1 };
             let registration = ExchangeRegistration::acquire_registrations(
                 port.clone(),
                 vec![entry(key, &schema, &factory)],
@@ -1105,7 +1094,7 @@ mod receiver_construction_tests {
         .unwrap();
         let schema = typed_schema(factory.as_ref());
         let key = ExchangeReceiverKey {
-            task_key: UniqueId::new(85_102, 1),
+            task: crate::runtime::exchange::test_task(),
             node_id: 1,
         };
         let registration = ExchangeRegistration::acquire_registrations(
@@ -1128,7 +1117,7 @@ mod receiver_construction_tests {
         let early_alias = original.clone();
         retirement.record_terminal(&LocalTaskTerminalFact::new(
             QueryId::new(85_102, 1),
-            key.task_key,
+            UniqueId::new(85_102, 1),
             LocalTaskOutcome::Failed(LocalTaskExecutionError::from_failure(
                 LocalTaskExecutionErrorKind::Pipeline,
                 original.clone(),
@@ -1180,7 +1169,7 @@ mod receiver_construction_tests {
         .unwrap();
         let schema = typed_schema(factory.as_ref());
         let key = ExchangeReceiverKey {
-            task_key: UniqueId::new(85_102, 2),
+            task: crate::runtime::exchange::test_task(),
             node_id: 1,
         };
         let registration = ExchangeRegistration::acquire_registrations(
@@ -1197,7 +1186,7 @@ mod receiver_construction_tests {
         };
         retirement.record_terminal(&LocalTaskTerminalFact::new(
             QueryId::new(85_102, 2),
-            key.task_key,
+            UniqueId::new(85_102, 2),
             LocalTaskOutcome::Succeeded,
             None,
         ));

@@ -196,7 +196,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     };
     use novarocks_execution::connector::{SplitQueueKey, SplitQueueRegistry};
     use novarocks_execution::exec::chunk::ChunkSlotSchema;
-    use novarocks_execution::exec::node::scan::{BoundScanRanges, ScanExitProof, ScanSource};
+    use novarocks_execution::exec::node::scan::{ScanExitProof, ScanSource};
     use novarocks_execution::exec::pipeline::driver_step::ConnectorTurnControl;
     use novarocks_execution::runtime_filter::{
         RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
@@ -447,9 +447,11 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
                 UniqueId::new(3, 4),
             ),
             Default::default(),
+            [NODE],
         );
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(
                 NODE,
                 [1, 2]
@@ -537,7 +539,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
         )
         .with_reader_measurement(measurements.scan_reader_measurement(NODE));
         assert_readers(0, 0);
-        let op = source.bind(BoundScanRanges::None).unwrap();
+        let op = source.bind().unwrap();
         let (mut host, turn) = ConnectorTurnControl::new();
         let tracker = LayoutProbe::new("first provider scan chunk");
         let reports = Arc::new(RuntimeErrorState::default());

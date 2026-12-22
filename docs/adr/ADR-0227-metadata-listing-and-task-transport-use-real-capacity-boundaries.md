@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - {id: ADR-0362, link: "ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Whole-Root and process result grants in rule 10. Preserve listing completeness and wire limits."}
+  - {id: ADR-0365, link: "ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Whole-Root and process result grants in rule 10. Preserve listing completeness and wire limits."}
   - id: ADR-0347
     scope: "Retire fixed assignment byte refusal. Keep operation batching targets, response layout and effective method limits."
     link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"

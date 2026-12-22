@@ -5,9 +5,9 @@ domain: [pipeline-execution, provider-spi, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0313, ADR-0320, ADR-0362]
+partially-superseded-by: [ADR-0313, ADR-0320, ADR-0365]
 partially-superseded-by-scope:
-  ADR-0362: "Scan handoff queue capacity. Preserve consumer closure and split ownership."
+  ADR-0365: "Scan handoff queue capacity. Preserve consumer closure and split ownership."
   ADR-0313: "Host scheduling allowance, split and reader cooperation, and the distinction between cooperation and actual I/O pending."
   ADR-0320: "Connector background file I/O cancellation, failure delivery and exit."
 date: 2026-09-25

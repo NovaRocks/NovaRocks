@@ -17,7 +17,7 @@
 
 //! Task preparation payload weights. Input getters execute only on host work;
 //! the Core receives neutral costs and performs all admission decisions.
-use novarocks_execution_types::{CatalogHandle, CreateTask, TaskCreationInput};
+use novarocks_execution_types::{CreateTask, TaskCreationInput};
 use novarocks_worker_decisions::creation::CreationCost;
 
 pub(crate) fn measure(
@@ -33,25 +33,7 @@ pub(crate) fn measure(
 }
 
 pub(crate) fn structural_bytes(request: &CreateTask) -> usize {
-    let mut bytes = std::mem::size_of::<CreateTask>()
-        .saturating_add(std::mem::size_of_val(
-            request.descriptor().split_plan_nodes(),
-        ))
-        .saturating_add(std::mem::size_of_val(request.initial_domains()));
-    if let Some(handles) = request.descriptor().catalog_handles() {
-        // Keep the preparation quota in its existing descriptor units:
-        // one slice reference plus the items and one text reference plus
-        // word-aligned content per catalog. These are admission weights.
-        bytes = bytes
-            .saturating_add(std::mem::size_of::<&[CatalogHandle]>())
-            .saturating_add(std::mem::size_of_val(handles));
-        for handle in handles {
-            let name_bytes = handle.catalog_name().as_str().len();
-            bytes = bytes
-                .saturating_add(std::mem::size_of::<&str>())
-                .saturating_add(name_bytes.next_multiple_of(std::mem::align_of::<usize>()));
-        }
-    }
+    let mut bytes = std::mem::size_of::<CreateTask>();
     let topology = request.descriptor().topology();
     bytes = bytes
         .saturating_add(std::mem::size_of_val(topology.outbound()))
@@ -61,24 +43,6 @@ pub(crate) fn structural_bytes(request: &CreateTask) -> usize {
     }
     for inbound in topology.inbound() {
         bytes = bytes.saturating_add(std::mem::size_of_val(inbound.sources()));
-    }
-    for domain in request.initial_domains() {
-        let extra = match domain {
-            novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent) => {
-                intent.payload().encoded_len()
-            }
-            novarocks_execution_types::TaskDomainUpdate::TaskDynamicFilter { payload, .. } => {
-                payload.encoded_len()
-            }
-            novarocks_execution_types::TaskDomainUpdate::OpenExchangeEdges { edges, .. } => {
-                std::mem::size_of_val(edges.as_slice())
-            }
-            novarocks_execution_types::TaskDomainUpdate::CloseExchangeDestination { .. } => {
-                std::mem::size_of::<novarocks_execution_types::TaskIdentity>()
-                    + std::mem::size_of::<novarocks_execution_types::ExchangeEdgeId>()
-            }
-        };
-        bytes = bytes.saturating_add(extra);
     }
     bytes
 }

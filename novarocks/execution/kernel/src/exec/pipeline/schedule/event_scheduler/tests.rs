@@ -125,7 +125,10 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
             true
         }
         fn observe(&self, event: &str) {
-            self.0.lock().unwrap().push(event.to_owned());
+            // Writer diagnostics use the same event names on this observer.
+            if event.starts_with(novarocks_observation_markers::EXCHANGE_SNAPSHOT) {
+                self.0.lock().unwrap().push(event.to_owned());
+            }
         }
     }
     struct ExchangeSource(Arc<Observable>);
@@ -151,9 +154,23 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
     let events = Arc::new(Events::default());
     let observable = Arc::new(Observable::new());
     observable.notify_observers();
-    let runtime =
-        Arc::new(RuntimeState::default().with_exchange_test_observer(Some(events.clone())));
-    let task_key = Some((67_900, 65_590));
+    let owner = crate::runtime::task_control::test_support::Owner::new();
+    let control = Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution));
+    let identity = control.identity();
+    let key = identity.task_key();
+    let task_key = Some((key.high(), key.low()));
+    let state = crate::runtime::runtime_state::RuntimeErrorState::for_task(control);
+    let runtime = Arc::new(
+        RuntimeState::new(
+            None,
+            None,
+            Some(identity.query_execution_id().query_id()),
+            Some(key),
+            None,
+            Arc::new(state),
+        )
+        .with_exchange_test_observer(Some(events.clone())),
+    );
     let mut driver = Driver::new(
         9,
         vec![
@@ -196,7 +213,7 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
     let task = DriverRunner::new(
         driver,
         DriverGroupCompletion::new(1, runtime.error_state()),
-        Arc::new(TaskContext::new(None, runtime, task_key, None, None, None)),
+        Arc::new(TaskContext::new(None, runtime, task_key, None, None)),
         Duration::from_millis(10),
     );
     assert!(
@@ -209,6 +226,10 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
     let parked = events.0.lock().unwrap().clone();
     assert_eq!(parked.len(), 1);
     assert!(parked[0].contains("event=driver_park"));
+    assert!(parked[0].contains(&format!(
+        "task={identity} attempt={} ",
+        identity.query_execution_id().attempt_id().get()
+    )));
     assert!(parked[0].contains(&format!("frozen_generation={generation}")));
     assert!(parked[0].contains(&format!("block_epoch={epoch}")));
     observable.notify_observers();
@@ -227,6 +248,10 @@ fn exchange_park_and_wake_observe_the_same_actual_nonzero_generation_epoch() {
     let completed = events.0.lock().unwrap();
     assert_eq!(completed.len(), 2);
     assert!(completed[1].contains("event=driver_wake"));
+    assert!(completed[1].contains(&format!(
+        "task={identity} attempt={} ",
+        identity.query_execution_id().attempt_id().get()
+    )));
     assert!(completed[1].contains(&format!("blocked_generation={generation}")));
     assert!(completed[1].contains(&format!("current_generation={}", driver_event.generation())));
     assert!(completed[1].contains(&format!("block_epoch={epoch}")));
@@ -356,7 +381,6 @@ fn assert_owner_stop_only_wakes_parked_driver(
         None,
         None,
         None,
-        None,
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
             Arc::new(
                 crate::runtime::task_control::TaskExecutionControl::for_test(
@@ -407,7 +431,6 @@ fn assert_owner_stop_only_wakes_parked_driver(
         None,
         state,
         Some((91_082, 91_083)),
-        None,
         None,
         None,
     ));
@@ -735,7 +758,6 @@ fn output_full_task_that_finishes_before_parking_is_rechecked() {
         Some((67_100, 65_538)),
         None,
         None,
-        None,
     ));
     let completion = DriverGroupCompletion::new(1, task_ctx.runtime_state().error_state());
     let task = DriverRunner::new(driver, completion, task_ctx, Duration::from_millis(10));
@@ -876,7 +898,6 @@ impl EarlyFinishHarness {
             None,
             Arc::clone(&self.runtime_state),
             Some((67_300, 65_540)),
-            None,
             None,
             None,
         ));
@@ -1125,7 +1146,6 @@ fn owed_output_after_a_work_wait_reaches_the_sink_before_the_driver_ends() {
         Some((67_500, 65_550)),
         None,
         None,
-        None,
     ));
     let task = DriverRunner::new(
         driver,
@@ -1319,7 +1339,6 @@ fn pending_work_that_ended_before_parking_goes_straight_back_to_a_worker() {
             Some((67_600, 65_560)),
             None,
             None,
-            None,
         )),
         Duration::from_millis(10),
     );
@@ -1373,7 +1392,6 @@ fn notification_delivery_is_deduplicated_state_blind_and_aba_safe() {
         None,
         runtime_state,
         Some((72_100, 72_101)),
-        None,
         None,
         None,
     ));
@@ -1560,7 +1578,6 @@ fn old_input_deadline_cannot_wake_a_later_output_full_block() {
         Some((93_001, 93_002)),
         None,
         None,
-        None,
     ));
     let completion = DriverGroupCompletion::new(1, task_ctx.runtime_state().error_state());
     let mut task = DriverRunner::new(
@@ -1701,7 +1718,6 @@ fn shutdown_interrupts_a_far_future_deadline_wait() {
         None,
         runtime_state,
         Some((93_011, 93_012)),
-        None,
         None,
         None,
     ));

@@ -67,6 +67,12 @@ true 选择 coordinator，false 选择 worker。核对部署期望角色和启�
 
 `node.properties` · FE、BE · 可解析的地址或主机名 · 缺省时由地址来源推导。示例为 `node.internal-address=worker1.example`。
 
+### `node.ip`
+
+<!-- doc:config config.properties | node.properties -->
+
+[`node.internal-address`](#nodeinternal-address) 的别名。两个拼写只能选一个。
+
 ### `node.internal-address-source`
 
 <!-- doc:config node.properties -->
@@ -118,6 +124,12 @@ FE 心跳超时的重试次数。持续失败先查对端进程与 Control 网�
 公共目录定义的搜索位置。默认布局对应角色目录的 catalog 子目录。预检时核对解析后的实际路径，避免相对路径指向错误工作目录。
 
 `config.properties` · FE、BE · 非空目录路径 · 默认值为 `etc/catalog`。示例为 `catalog.config-dir=etc/catalog`。
+
+### `plugin.config-dir`
+
+<!-- doc:config config.properties -->
+
+[`catalog.config-dir`](#catalogconfig-dir) 的别名。两个拼写只能选一个。
 
 ### `catalog.disabled-catalogs`
 

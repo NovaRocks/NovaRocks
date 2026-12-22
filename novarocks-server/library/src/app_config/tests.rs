@@ -71,12 +71,30 @@ fn exchange_unit_bound_refuses_a_request_limit_that_cannot_hold_the_envelope() {
     runtime.native_ingress.ordinary_response_max_bytes = 128;
     runtime.native_ingress.control_request_max_bytes = 128;
     runtime.native_ingress.control_response_max_bytes = 128;
+    runtime.native_ingress.validate().unwrap();
+    runtime.exchange_flow_limits().unwrap();
+    let envelope = novarocks_rpc_codec::exchange_unit_codec::max_delivery_non_payload_bytes();
+    runtime.native_ingress.exchange.content_length = envelope + 1;
+    assert_eq!(
+        runtime
+            .exchange_flow_limits()
+            .unwrap()
+            .max_unit_payload_bytes(),
+        1
+    );
+    assert_eq!(
+        runtime.native_ingress.exchange.target_bytes().get() as usize,
+        envelope + 1
+    );
+    runtime.native_ingress.exchange.content_length = usize::MAX;
+    assert!(runtime.native_ingress.validate().is_err());
+    runtime.native_ingress.exchange.content_length = envelope;
     let error = runtime
         .exchange_flow_limits()
         .expect_err("the envelope must fit inside the request limit")
         .to_string();
     assert!(
-        error.contains("runtime.native_ingress.ordinary_request_max_bytes"),
+        error.contains("exchange.http-client.max-response-content-length"),
         "{error}"
     );
 }

@@ -2242,7 +2242,7 @@ mod tests {
             )
             .expect("test execution runtime"),
         );
-        RuntimeState::new(None, None, None, None, None, Some(runtime), control)
+        RuntimeState::new(None, None, None, None, Some(runtime), control)
     }
 
     #[test]

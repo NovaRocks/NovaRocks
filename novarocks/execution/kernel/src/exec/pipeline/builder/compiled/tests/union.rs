@@ -170,7 +170,6 @@ fn nested_union_preserves_branch_order_origins_drivers_and_duplicate_rows() {
                 None,
                 None,
                 None,
-                None,
                 Some(crate::runtime::execution_runtime::test_execution_runtime()),
             )
             .with_test_query_memory();

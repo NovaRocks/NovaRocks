@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - {id: ADR-0362, link: "ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Combined Worker Root metadata allowance only. Preserve independent public format limits."}
+  - {id: ADR-0365, link: "ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Combined Worker Root metadata allowance only. Preserve independent public format limits."}
 partially-supersedes:
   - id: ADR-0190
     scope: "Only the build-time compiler identity checks for resource projections. Library source checks, admission estimates and dependency governance remain active."

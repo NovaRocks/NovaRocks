@@ -156,6 +156,10 @@ impl RpcIngressOwnership {
         }
     }
 
+    pub(crate) fn exchange_target_bytes(&self) -> std::num::NonZeroU32 {
+        self.message_limits.exchange.target_bytes()
+    }
+
     /// Both Apply decoders use the same role-local limits as the listener.
     pub(crate) fn apply_budget(&self) -> Result<novarocks_rpc_codec::TransportBudget, Status> {
         novarocks_rpc_codec::TransportBudget::new(self.message_limits)

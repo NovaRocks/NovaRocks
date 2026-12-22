@@ -1173,7 +1173,6 @@ mod tests {
             Some(task_key),
             None,
             None,
-            None,
         ));
         let completion = DriverGroupCompletion::new(1, runtime.error_state());
         let event = session.authority.observable();
@@ -1284,7 +1283,6 @@ mod tests {
         let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
         let control = Arc::new(owner.view(TaskFailurePhase::Execution));
         let state = RuntimeState::new(
-            None,
             None,
             None,
             None,
@@ -2312,7 +2310,6 @@ mod tests {
             .unwrap(),
         );
         let state = RuntimeState::new(
-            None,
             None,
             None,
             None,

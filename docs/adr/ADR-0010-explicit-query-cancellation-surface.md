@@ -5,6 +5,7 @@ domain: [distributed-query-lifecycle]
 status: superseded
 supersedes: []
 superseded-by: ADR-0102
+related: [ADR-0362]
 date: 2026-07-29
 provenance:
   - "PR: #759"

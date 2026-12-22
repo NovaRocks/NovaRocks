@@ -33,6 +33,7 @@ mod aggregate_array_owner;
 mod aggregate_array_source_failure;
 pub mod aggregate_basic;
 mod aggregate_basic_owner;
+mod aggregate_bitwise;
 mod aggregate_by;
 pub mod aggregate_by_core;
 mod aggregate_by_owner;

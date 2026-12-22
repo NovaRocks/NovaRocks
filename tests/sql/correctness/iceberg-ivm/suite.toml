@@ -391,12 +391,6 @@ rest_isolation = "mv"
 env_inputs = []
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.iceberg_mv_target_enumeration_incomplete]
-catalogs = ["ice_rest"]
-rest_isolation = "mv"
-env_inputs = []
-sequential_reason = { kind = "derived" }
-
 [case_conditions.iceberg_rest_ivm_change_op_delta_source]
 catalogs = ["ice_rest", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -464,9 +458,6 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 primary = "mv.refresh"
 
 [case_functions.iceberg_mv_delete_verification_insufficient]
-primary = "mv.publication"
-
-[case_functions.iceberg_mv_target_enumeration_incomplete]
 primary = "mv.publication"
 
 [case_selection_groups]

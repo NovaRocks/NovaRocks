@@ -202,7 +202,7 @@ impl SessionPropertyRegistry {
     }
 }
 
-fn sql_parts(name: &ast::ObjectName) -> Vec<String> {
+pub(super) fn sql_parts(name: &ast::ObjectName) -> Vec<String> {
     // Trino QualifiedName normalizes each real component, including delimited
     // identifiers. A literal dot inside a component stays in that component.
     name.parts

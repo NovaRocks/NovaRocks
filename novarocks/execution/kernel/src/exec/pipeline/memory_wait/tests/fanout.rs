@@ -346,14 +346,7 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
     assert_eq!(recheck, Some(deadline));
     let schedule = driver.schedule_state();
     let completion = DriverGroupCompletion::new(1, state.error_state());
-    let context = Arc::new(TaskContext::new(
-        None,
-        state.clone(),
-        Some(key),
-        None,
-        None,
-        None,
-    ));
+    let context = Arc::new(TaskContext::new(None, state.clone(), Some(key), None, None));
     let executor = GlobalDriverExecutor::new(1);
     assert!(executor.submit(vec![DriverRunner::new(
         driver,

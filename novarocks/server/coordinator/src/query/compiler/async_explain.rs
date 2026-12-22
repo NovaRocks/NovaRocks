@@ -218,7 +218,7 @@ impl CoordinatorQueryCompiler {
                     "logical EXPLAIN requires the admitted result capacity".into(),
                 )));
             };
-            return Ok(planning_cpu
+            let result = planning_cpu
                 .logical_finish(LogicalFinishInput {
                     logical,
                     table_argument_capacity,
@@ -230,8 +230,20 @@ impl CoordinatorQueryCompiler {
                     sealed_functions: self.sealed_functions(),
                     policy: self.constant_policy(),
                     environment: SqlPlanningEnvironment::Distributed,
-                    level,
                 })
+                .await?;
+            let mut bound = match result {
+                Ok(value) => value,
+                Err(error) => return Ok(Err(CoordinatorQueryCompilerError::from_compile(error))),
+            };
+            if let Err(error) = catalog
+                .check_relation_access(&bound.take_relation_access())
+                .await
+            {
+                return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
+            }
+            return Ok(planning_cpu
+                .logical_render(bound, level)
                 .await?
                 .map(PreparedAsyncExplain::Lines)
                 .map_err(CoordinatorQueryCompilerError::from_compile));

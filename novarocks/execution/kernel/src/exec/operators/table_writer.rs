@@ -1624,7 +1624,7 @@ pub(crate) mod tests {
             )
             .expect("test execution runtime"),
         );
-        RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
+        RuntimeState::for_local_execution(None, None, None, None, Some(runtime))
     }
 
     fn install_construction(operator: &mut dyn Operator, state: &RuntimeState) {
@@ -4512,7 +4512,6 @@ pub(crate) mod tests {
         let fragment = Arc::new(TaskContext::new(
             None,
             Arc::clone(&runtime_state),
-            None,
             None,
             None,
             None,

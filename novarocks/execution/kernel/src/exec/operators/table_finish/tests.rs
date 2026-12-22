@@ -675,7 +675,7 @@ fn composite_runtime_state(
         )
         .expect("composite test runtime"),
     );
-    RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
+    RuntimeState::for_local_execution(None, None, None, None, Some(runtime))
 }
 
 fn install_composite_construction(
@@ -4299,8 +4299,7 @@ fn logical_finish_under_pool_pressure_settles_accepted_input_and_requires_both_e
             component_worker_runtime(test_execution_function_set());
         let pool = manager.pool().unwrap();
         pool.publish_capacity_bytes(FULL);
-        let base =
-            RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime.clone()));
+        let base = RuntimeState::for_local_execution(None, None, None, None, Some(runtime.clone()));
         let state = Arc::new(
             Arc::into_inner(IngressFixture::task_state(&base))
                 .unwrap()

@@ -202,7 +202,7 @@ pub struct PartitionCountDomain {
 }
 
 impl PartitionCountDomain {
-    /// Whether one TaskAssignment-time count is a member of this domain.
+    /// Whether one deployed Task count is a member of this domain.
     pub const fn admits(self, actual_count: u32) -> bool {
         actual_count >= self.min
             && actual_count <= self.max

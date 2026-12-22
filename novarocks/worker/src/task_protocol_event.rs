@@ -23,11 +23,11 @@
 
 use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 
-use novarocks_execution_types::task_execution::operation::{OperationOutcome, ReleaseOutcome};
+use novarocks_execution_types::task_execution::operation::OperationOutcome;
 use novarocks_execution_types::task_execution::status::TaskState;
 use novarocks_worker_decisions::node_execution::NodeExecutionAbortOrigin;
 
-use crate::{CreateTaskOutcome, NodeExecutionOutcome, ReleaseNodeExecutionOutcome};
+use crate::{CreateTaskOutcome, NodeExecutionOutcome};
 
 /// The runtime-filter observation carried by an applied node execution release.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -122,10 +122,12 @@ impl TaskProtocolEvent {
     /// Records the one release that actually moved an active node execution to release.
     pub fn release_node_execution(
         node_execution: NodeExecutionRef,
-        receipt: &ReleaseNodeExecutionOutcome,
+        receipt: &NodeExecutionOutcome,
     ) -> Option<Self> {
         (receipt.outcome() == OperationOutcome::Accepted
-            && receipt.acknowledgement().map(|ack| ack.release()) == Some(ReleaseOutcome::Released))
+            && receipt.acknowledgement().is_some_and(|ack| {
+                ack.state() == novarocks_execution_types::NodeExecutionState::Releasing
+            }))
         .then_some(Self::NodeExecutionReleaseApplied { node_execution })
     }
 
@@ -146,12 +148,9 @@ impl TaskProtocolEvent {
 #[cfg(test)]
 mod tests {
     use super::TaskProtocolEvent;
-    use crate::{
-        CreateTaskOutcome, NodeExecutionOutcome, OperationReceipt, ReleaseAcknowledgement,
-        ReleaseNodeExecutionOutcome,
-    };
+    use crate::{CreateTaskOutcome, NodeExecutionOutcome, OperationReceipt};
     use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
-    use novarocks_execution_types::task_execution::operation::{OperationOutcome, ReleaseOutcome};
+    use novarocks_execution_types::task_execution::operation::OperationOutcome;
     use novarocks_execution_types::task_execution::transition::NodeExecutionState;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 
@@ -213,14 +212,12 @@ mod tests {
     #[test]
     fn release_event_requires_a_real_release() {
         let node_execution = node_execution();
-        let receipt: ReleaseNodeExecutionOutcome = OperationReceipt::acknowledged(
+        let receipt: NodeExecutionOutcome = OperationReceipt::acknowledged(
             novarocks_execution_types::testkit::task_operation_id(),
             OperationOutcome::Accepted,
-            ReleaseAcknowledgement::new(
+            novarocks_execution_types::NodeExecutionReceipt::new(
                 node_execution,
-                ReleaseOutcome::Released,
                 NodeExecutionState::Releasing,
-                None,
             ),
         );
         assert!(matches!(

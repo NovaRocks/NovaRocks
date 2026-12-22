@@ -122,7 +122,7 @@ pub fn quote_target(
         ..Default::default()
     };
     let offered = candidates.len();
-    for candidate in candidates.take(super::MAX_SPLITS_PER_ASSIGNMENT) {
+    for candidate in candidates {
         let scheduled = candidate?;
         if scheduled.plan_node_id != node.get() || scheduled.split.is_none() {
             return Err(ConnectorReadCodecError::invalid(

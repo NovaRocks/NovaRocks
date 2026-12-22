@@ -170,6 +170,16 @@ pub(super) enum PropertyPhase {
     All,
 }
 
+impl PropertyPhase {
+    fn includes(self, property: &ast::SessionProperty) -> bool {
+        match self {
+            Self::Deadline => SessionPropertyRegistry::determines_statement_deadline(property),
+            Self::Admitted => !SessionPropertyRegistry::determines_statement_deadline(property),
+            Self::All => true,
+        }
+    }
+}
+
 pub(crate) struct QuerySessionPropertyCpuInput {
     pub(super) phase: PropertyPhase,
     pub(crate) source: Arc<str>,
@@ -206,15 +216,7 @@ impl QuerySessionPropertyCpuInput {
             query
                 .session_properties
                 .iter()
-                .filter(|property| match self.phase {
-                    PropertyPhase::Deadline => {
-                        SessionPropertyRegistry::determines_statement_deadline(property)
-                    }
-                    PropertyPhase::Admitted => {
-                        !SessionPropertyRegistry::determines_statement_deadline(property)
-                    }
-                    PropertyPhase::All => true,
-                }),
+                .filter(|property| self.phase.includes(property)),
             &self.original,
             self.catalogs.as_ref(),
             &self.context.control,
@@ -321,6 +323,7 @@ pub(super) fn complete_prepared_context(
 /// First phase of the registered Read/Explain Action. It moves the actual
 /// statement through the required CPU and retains the original queue wait.
 pub(super) struct QuerySessionPreparation {
+    access: novarocks_access_control::StatementAccess,
     source: Arc<crate::query_execution::completion_facts::CoordinatorPlanningCpuSource>,
     environment: QueryContextsEnvironment,
     phase: PreparationPhase,
@@ -341,6 +344,7 @@ enum PreparationPhase {
 }
 
 pub(super) struct QuerySessionPreparationInput {
+    pub(super) access: novarocks_access_control::StatementAccess,
     pub(super) source: Arc<str>,
     pub(super) parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     pub(super) statement: super::query_session_action::QueryFamily,
@@ -370,6 +374,7 @@ impl QuerySessionPreparation {
     ) -> Self {
         Self {
             source,
+            access: input.access,
             environment: QueryContextsEnvironment {
                 source: input.source,
                 compiler: input.compiler,
@@ -481,7 +486,9 @@ impl QuerySessionPreparation {
                     .cancellation()
                     .deadline()
                     .map(tokio::time::Instant::into_std),
-                crate::query_execution::planning::sql_cancellation_observation(cancellation),
+                crate::query_execution::planning::sql_cancellation_observation(
+                    cancellation.clone(),
+                ),
             );
             let environment = &self.environment;
             let context = environment.compiler.property_cpu_context(
@@ -507,7 +514,28 @@ impl QuerySessionPreparation {
                     catalogs: environment.catalogs.clone(),
                     context,
                 };
-                Box::pin(async move { source.query_session_properties(input).await })
+                let access = self.access.clone();
+                Box::pin(async move {
+                    let result = source.query_session_properties(input).await?;
+                    if let Ok(prepared) = &result {
+                        let properties = prepared
+                            .statement
+                            .query()
+                            .session_properties
+                            .iter()
+                            .filter(|property| phase.includes(property));
+                        tokio::select! {
+                            biased;
+                            reason = cancellation.cancelled() => return Ok(Err(cancellation_error(reason))),
+                            result = prepared.state.property_inputs().check_query_properties(&access, properties) => {
+                                if let Err(error) = result {
+                                    return Ok(Err(error));
+                                }
+                            }
+                        }
+                    }
+                    Ok(result)
+                })
             } else {
                 let input = QueryContextsCpuInput {
                     source: environment.source.clone(),

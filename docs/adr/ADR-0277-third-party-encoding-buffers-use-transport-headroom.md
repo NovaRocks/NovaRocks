@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - {id: ADR-0362, link: "ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Per-Root wallet, fixed metadata and derived wallet-size arithmetic in rules 2 and 4. Preserve ownership of encoded responses."}
+  - {id: ADR-0365, link: "ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Per-Root wallet, fixed metadata and derived wallet-size arithmetic in rules 2 and 4. Preserve ownership of encoded responses."}
 date: 2026-11-27
 provenance:
   - "discussion: 2026-11-27, Root reply encoding ownership and transport envelope"

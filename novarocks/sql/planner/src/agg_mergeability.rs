@@ -42,7 +42,11 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
     matches!(
         binding.aggregate_semantics(),
         Some(
-            Sum | Min
+            Sum | BitwiseAnd
+                | BitwiseOr
+                | BitwiseXor
+                | Checksum
+                | Min
                 | Max
                 | Count
                 | Average
@@ -216,6 +220,28 @@ mod tests {
                     ),
                 );
                 assert_eq!(aggregate_mergeability(&call), expected);
+            }
+        }
+    }
+
+    #[test]
+    fn bitwise_and_checksum_split_only_after_order_pruning_and_without_distinct() {
+        for name in [
+            "bitwise_and_agg",
+            "bitwise_or_agg",
+            "bitwise_xor_agg",
+            "checksum",
+        ] {
+            for (distinct, ordered, expected) in [
+                (false, false, AggMergeability::TwoPhase),
+                (false, true, AggMergeability::SinglePhaseOnly),
+                (true, false, AggMergeability::SinglePhaseOnly),
+            ] {
+                assert_eq!(
+                    aggregate_mergeability(&call(name, distinct, ordered)),
+                    expected,
+                    "{name} distinct={distinct} ordered={ordered}"
+                );
             }
         }
     }

@@ -1,21 +1,21 @@
--- query 6
+-- query 5
 -- types	bigint
 k
 20
 30
 
--- query 12
+-- query 10
 -- types	bigint
 k
 20
 40
 
--- query 22
+-- query 20
 -- types	bigint
 k
 40
 
--- query 33
+-- query 30
 -- types	bigint
 k
 60

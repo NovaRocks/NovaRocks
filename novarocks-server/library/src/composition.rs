@@ -641,6 +641,7 @@ fn coordinator_process_memory_observation()
 )]
 pub(crate) fn compose_coordinator_role_config(
     config: &NovaRocksConfig,
+    policies: crate::roles::authorization::CoordinatorPolicies,
     rpc_trust: &RpcTrustSnapshot,
     http: &crate::launch::RoleHttpConfig,
     started_at: std::time::Instant,
@@ -781,18 +782,29 @@ pub(crate) fn compose_coordinator_role_config(
     } else {
         execution
     };
+    let factories = connector_manifest.compose_control_factories(
+        &policies.catalogs,
+        config,
+        runtime,
+        &filesystem,
+        #[cfg(novarocks_dev_controls)]
+        &test_slots,
+    )?;
+    let connector_control = std::sync::Arc::new(
+        novarocks_catalog::ConnectorControlHost::with_role_factories(factories)?
+            .with_system_policies(policies.systems, policies.restrictive)
+            .map_err(anyhow::Error::msg)?,
+    );
+    let mut primary_http = http.primary(None);
+    primary_http.authentication = primary_http
+        .authentication
+        .with_access_control(connector_control.access_control());
     Ok(CoordinatorRoleConfig {
         application: CoordinatorApplicationOpenConfig {
             coordination,
             execution,
             backend_open,
-            connector_control_role_factories: connector_manifest.compose_control_factories(
-                config,
-                runtime,
-                &filesystem,
-                #[cfg(novarocks_dev_controls)]
-                &test_slots,
-            )?,
+            connector_control,
             rpc_trust: std::sync::Arc::clone(rpc_trust.trust()),
             rpc_transport: rpc_trust
                 .client_transport()
@@ -800,7 +812,7 @@ pub(crate) fn compose_coordinator_role_config(
                 .clone(),
         },
         management: CoordinatorManagementConfig {
-            primary_http: http.primary(None),
+            primary_http,
             reference_host: http.reference_host.clone(),
             installation_id: http.installation_id.as_str().to_owned(),
             environment: http.environment.clone(),

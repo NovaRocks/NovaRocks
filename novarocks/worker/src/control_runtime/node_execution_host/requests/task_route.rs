@@ -819,7 +819,7 @@ impl NodeExecutionHostRecord {
         self.admit_task_request_kind(
             ready,
             original.identity(),
-            TaskRequestAdmissionKind::Domain(task_update_class(original.domains())),
+            TaskRequestAdmissionKind::Domain(task_update_class(original.domain())),
             original.envelope().operation_id(),
             deadline,
         )

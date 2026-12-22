@@ -21,6 +21,7 @@
 //! transport activity and survives cancellation until that activity exits.
 //! Neither state lock is held across a transport or observer callback.
 
+// Design: ADR-0363 (docs/adr/ADR-0363-let-exchange-receivers-bound-delivery.md)
 // Design: ADR-0311 (docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -63,7 +64,6 @@ pub enum ExchangeUnitSenderError {
     InvalidLimits,
     InvalidStream,
     EmptyPayload,
-    UnitTooLarge,
     Stopped,
     AfterEnd,
     RetentionBacking(SharedDomainFailure),
@@ -81,7 +81,6 @@ impl fmt::Display for ExchangeUnitSenderError {
                 f.write_str("exchange sender count does not cover its exact stream")
             }
             Self::EmptyPayload => f.write_str("exchange data unit must contain wire bytes"),
-            Self::UnitTooLarge => f.write_str("exchange Unit exceeds its transport message bound"),
             Self::Stopped => f.write_str("exchange stream sender has stopped"),
             Self::AfterEnd => f.write_str("exchange stream cannot publish after End"),
             Self::RetentionBacking(error) => error.fmt(f),
@@ -100,7 +99,6 @@ impl FailureProjection for ExchangeUnitSenderError {
             _ => {}
         }
         let class = match self {
-            Self::UnitTooLarge => FailureClass::Resource,
             Self::Stopped => FailureClass::Control,
             _ => FailureClass::Invariant,
         };
@@ -181,27 +179,20 @@ impl ScheduleState {
 /// Instantiate once per execution process. Queued streams own no shared permit.
 pub struct ExchangeUnitSendScheduler {
     max_calls_per_peer: usize,
-    max_unit_bytes: usize,
     state: Mutex<ScheduleState>,
     observation: Option<novarocks_memory::lane::LaneShards>,
 }
 
 impl ExchangeUnitSendScheduler {
-    pub fn max_unit_bytes(&self) -> usize {
-        self.max_unit_bytes
-    }
-
     pub fn try_new(
         max_calls_per_peer: usize,
-        max_unit_bytes: usize,
         observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
-        if max_calls_per_peer == 0 || max_unit_bytes == 0 {
+        if max_calls_per_peer == 0 {
             return Err(ExchangeUnitSenderError::InvalidLimits);
         }
         Ok(Arc::new(Self {
             max_calls_per_peer,
-            max_unit_bytes,
             observation,
             state: Mutex::new(ScheduleState {
                 bytes: 0,
@@ -397,10 +388,7 @@ pub struct ExchangeStreamSenderConfig {
     pub stream: ExchangeStreamIdentity,
     pub destination: RuntimeEndpoint,
     pub sender_count: u32,
-    pub sender_id: i32,
-    pub backend_number: i32,
     pub delivery: ExchangeDeliveryRequirement,
-    pub max_unit_bytes: usize,
     pub retry_delay: Duration,
 }
 
@@ -473,6 +461,7 @@ struct RetainedPayload {
 enum TestSend {
     Unchecked,
     Held(ExchangeSendTestPhase),
+    AwaitingTarget,
     Open,
 }
 
@@ -481,14 +470,24 @@ struct ActiveCall {
     identity: u64,
 }
 
+type DemandSignature = (ExchangeUnitSequence, u64);
+
 struct PreparedExchangeSend {
+    announced: Option<DemandSignature>,
     identity: u64,
     range: ExchangeBatchRange,
     already_offered: u64,
     frame: ExchangeUnitFrame,
 }
 
+struct DeliverySelection {
+    count: usize,
+    terminal_end: Option<ExchangeEnd>,
+    backlog: Option<ExchangeBacklog>,
+}
+
 struct SenderState {
+    target_bytes: Option<std::num::NonZeroUsize>,
     payloads: VecDeque<RetainedPayload>,
     produced_through: u64,
     offered_through: u64,
@@ -506,7 +505,7 @@ struct SenderState {
     next_call_id: u64,
     replay_due: BTreeSet<u64>,
     retry_pending: BTreeSet<u64>,
-    demand_registered: Option<(ExchangeUnitSequence, u64)>,
+    demand_registered: Option<DemandSignature>,
     resynchronizing: bool,
     demand_active: bool,
     demand_retry_waiting: bool,
@@ -601,14 +600,24 @@ impl SenderState {
         })
     }
 
-    fn announce(&mut self, backlog: &ExchangeBacklog) {
+    fn first_uncredited(&self) -> usize {
+        self.payloads
+            .partition_point(|payload| payload.range.start_offset < self.credit_end_offset)
+    }
+
+    fn demand_signature(&self, index: usize) -> DemandSignature {
+        let head = self.payloads[index].range;
+        (head.sequence, self.write_offset - head.start_offset)
+    }
+
+    fn announce(&mut self, backlog: &ExchangeBacklog, signature: DemandSignature) {
         // All lengths were derived from previously checked publication ranges.
         let mut end = backlog.start_offset + backlog.head_wire_bytes;
         for bytes in &backlog.following_wire_lengths {
             end += bytes;
         }
         self.advertised_through = self.advertised_through.max(end);
-        self.demand_registered = Some((backlog.next_sequence, backlog.pending_wire_bytes));
+        self.demand_registered = Some(signature);
     }
 }
 
@@ -685,10 +694,7 @@ impl ExchangeStreamSender {
         {
             return Err(ExchangeUnitSenderError::InvalidStream);
         }
-        if config.max_unit_bytes == 0
-            || config.max_unit_bytes > scheduler.max_unit_bytes
-            || config.retry_delay.is_zero()
-        {
+        if config.retry_delay.is_zero() {
             return Err(ExchangeUnitSenderError::InvalidLimits);
         }
         Ok(Arc::new(Self {
@@ -701,6 +707,7 @@ impl ExchangeStreamSender {
             observation,
             task_memory,
             state: Mutex::new(SenderState {
+                target_bytes: None,
                 payloads: VecDeque::new(),
                 produced_through: 0,
                 offered_through: 0,
@@ -799,7 +806,8 @@ impl ExchangeStreamSender {
         })
     }
 
-    #[cfg(test)]
+    /// Publish a fixture Unit through the real sender without a driver buffer.
+    #[cfg(any(test, novarocks_dev_controls))]
     pub fn publish(
         self: &Arc<Self>,
         payload: &Bytes,
@@ -825,9 +833,6 @@ impl ExchangeStreamSender {
         if payload.is_empty() {
             return Err(ExchangeUnitSenderError::EmptyPayload);
         }
-        if payload.len() > self.config.max_unit_bytes {
-            return Err(ExchangeUnitSenderError::UnitTooLarge);
-        }
         let range = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
             if state.status != ExchangeStreamSenderStatus::Open {
@@ -852,9 +857,6 @@ impl ExchangeStreamSender {
                 start_offset: state.write_offset,
                 wire_bytes,
             };
-            if !self.delivery_fits(&[range], None, None) {
-                return Err(ExchangeUnitSenderError::UnitTooLarge);
-            }
             state.payloads.try_reserve(1).map_err(|error| {
                 ExchangeUnitSenderError::RetentionBacking(SharedDomainFailure::new(
                     novarocks_functions::allocation_failure::AllocationRefusal::new(
@@ -1088,7 +1090,7 @@ impl ExchangeStreamSender {
                         return;
                     }
                 }
-                ExchangeDemandCallOutcome::Observed(results) => {
+                ExchangeDemandCallOutcome::Observed(_, results) => {
                     let result = if results.len() == 1 && results[0].0 == self.config.stream {
                         results[0].1
                     } else {
@@ -1325,16 +1327,16 @@ impl ExchangeStreamSender {
 
     fn delivery_fits(
         &self,
+        target_bytes: usize,
         units: &[ExchangeUnitRange],
         terminal_end: Option<ExchangeEnd>,
         backlog: Option<&ExchangeBacklog>,
     ) -> bool {
         self.transmitter
             .exchange_delivery_fits(ExchangeDeliverySizing {
+                target_bytes,
                 stream: self.config.stream,
                 sender_count: self.config.sender_count,
-                sender_id: self.config.sender_id,
-                backend_number: self.config.backend_number,
                 units,
                 terminal_end,
                 backlog,
@@ -1385,31 +1387,34 @@ impl ExchangeStreamSender {
             state.end_replay_due = false;
             ExchangeDemandOperation::TerminalEnd(end)
         } else {
-            // Prefer piggybacking from the end of the next data message.
-            if !state.resynchronizing && state.candidate().is_some() {
-                return Ok(None);
-            }
             let index = if state.resynchronizing {
                 0
             } else {
-                state
-                    .payloads
-                    .partition_point(|payload| payload.range.start_offset < state.credit_end_offset)
+                state.first_uncredited()
             };
-            let Some(payload) = state.payloads.get(index) else {
+            if index == state.payloads.len() {
                 return Ok(None);
-            };
-            let head = payload.range;
-            let signature = (head.sequence, state.write_offset - head.start_offset);
+            }
+            let signature = state.demand_signature(index);
             if state.demand_registered == Some(signature) {
                 return Ok(None);
+            }
+            // Yield only if the very next packet can actually advertise the
+            // first uncredited Unit, including any intervening credited ones.
+            if !state.resynchronizing
+                && let Some((start, replay)) = state.candidate()
+            {
+                let next = self.select_delivery(state, start, replay);
+                if next.backlog.is_some() {
+                    return Ok(None);
+                }
             }
             let backlog = Self::fitted_backlog(state, index, |backlog| {
                 self.transmitter
                     .exchange_backlog_fits(self.config.stream, backlog)
             })
             .ok_or_else(contract_failure)?;
-            state.announce(&backlog);
+            state.announce(&backlog, signature);
             ExchangeDemandOperation::Register(backlog)
         };
         state.resynchronizing = false;
@@ -1545,6 +1550,7 @@ impl ExchangeStreamSender {
             let state = self.state.lock().expect("exchange stream sender lock");
             match state.test_send {
                 TestSend::Held(_) => return false,
+                TestSend::AwaitingTarget => return state.target_bytes.is_some(),
                 TestSend::Open => return true,
                 TestSend::Unchecked => {}
             }
@@ -1604,11 +1610,16 @@ impl ExchangeStreamSender {
                         sender.fail(failure);
                         return;
                     }
-                    sender
-                        .state
-                        .lock()
-                        .expect("exchange stream sender lock")
-                        .test_send = TestSend::Open;
+                    // The sealed-backlog fault must capture a multi-Unit Deliver.
+                    // Let Register run, but keep this probe's data parked if the
+                    // subscription publishes credit before the target arrives.
+                    let mut state = sender.state.lock().expect("exchange stream sender lock");
+                    state.test_send = if state.held_sealed_backlog().is_some() {
+                        TestSend::AwaitingTarget
+                    } else {
+                        TestSend::Open
+                    };
+                    drop(state);
                     sender.refresh();
                 }
             }),
@@ -1622,14 +1633,15 @@ impl ExchangeStreamSender {
         outcome: ExchangeDemandCallOutcome,
     ) {
         {
-            self.state
-                .lock()
-                .expect("exchange stream sender lock")
-                .demand_active = false;
+            let mut state = self.state.lock().expect("exchange stream sender lock");
+            if let ExchangeDemandCallOutcome::Observed(target, _) = &outcome {
+                state.target_bytes = Some(*target);
+            }
+            state.demand_active = false;
         }
         match outcome {
             ExchangeDemandCallOutcome::RouteRetired(_) => self.fail(contract_failure()),
-            ExchangeDemandCallOutcome::Observed(results) => {
+            ExchangeDemandCallOutcome::Observed(_, results) => {
                 if results.len() != 1 || results[0].0 != self.config.stream {
                     self.fail(contract_failure());
                     return;
@@ -1699,12 +1711,22 @@ impl ExchangeStreamSender {
             .is_some()
     }
 
-    fn make_batch(
+    fn select_delivery(
         &self,
         state: &SenderState,
         start: usize,
         replay: bool,
-    ) -> Result<ExchangeUnitReceiverFrame, FailureFact> {
+    ) -> DeliverySelection {
+        // A complete grant covers the first Unit and its required envelope.
+        let single = DeliverySelection {
+            count: 1,
+            terminal_end: None,
+            backlog: None,
+        };
+        let Some(target) = state.target_bytes else {
+            return single;
+        };
+        let target = target.get();
         let mut ranges = Vec::new();
         for payload in state.payloads.iter().skip(start) {
             let range = payload.range;
@@ -1719,25 +1741,49 @@ impl ExchangeStreamSender {
             ranges.push(range);
         }
         let count = longest_fitting_prefix(ranges.len(), |count| {
-            self.delivery_fits(&ranges[..count], None, None)
+            self.delivery_fits(target, &ranges[..count], None, None)
         });
         if count == 0 {
-            return Err(contract_failure());
+            return single;
         }
         let ranges = &ranges[..count];
         let terminal_end = state.end.filter(|end| {
             !state.end_observed
                 && (end.sequence.get() > state.offered_through || state.end_replay_due)
                 && ranges[count - 1].sequence.get() + 1 == end.sequence.get()
-                && self.delivery_fits(ranges, Some(*end), None)
+                && self.delivery_fits(target, ranges, Some(*end), None)
         });
         let backlog = (state.write_offset > state.credit_end_offset)
             .then(|| {
                 Self::fitted_backlog(state, start + count, |backlog| {
-                    self.delivery_fits(ranges, terminal_end, Some(backlog))
+                    self.delivery_fits(target, ranges, terminal_end, Some(backlog))
                 })
             })
-            .flatten();
+            .flatten()
+            .filter(|backlog| {
+                // An attachment describing only credited Units would displace
+                // the independent registration of the first uncredited Unit.
+                let last = start + count + backlog.following_wire_lengths.len();
+                state.payloads[last].range.start_offset >= state.credit_end_offset
+            });
+        DeliverySelection {
+            count,
+            terminal_end,
+            backlog,
+        }
+    }
+
+    fn make_batch(
+        &self,
+        state: &SenderState,
+        start: usize,
+        replay: bool,
+    ) -> ExchangeUnitReceiverFrame {
+        let DeliverySelection {
+            count,
+            terminal_end,
+            backlog,
+        } = self.select_delivery(state, start, replay);
         let units = state
             .payloads
             .iter()
@@ -1748,15 +1794,13 @@ impl ExchangeStreamSender {
                 payload: payload.bytes.clone(),
             })
             .collect();
-        Ok(ExchangeUnitReceiverFrame {
+        ExchangeUnitReceiverFrame {
             stream: self.config.stream,
             sender_count: self.config.sender_count,
-            sender_id: self.config.sender_id,
-            backend_number: self.config.backend_number,
             units,
             terminal_end,
             backlog,
-        })
+        }
     }
 
     fn prepare_send(&self) -> Result<Option<PreparedExchangeSend>, FailureFact> {
@@ -1764,7 +1808,7 @@ impl ExchangeStreamSender {
         let Some((start, replay)) = state.candidate() else {
             return Ok(None);
         };
-        let receiver = self.make_batch(&state, start, replay)?;
+        let receiver = self.make_batch(&state, start, replay);
         self.check_memory_publication()
             .map_err(|error| error.failure_fact())?;
         let range = receiver.request_range().expect("nonempty batch");
@@ -1792,10 +1836,15 @@ impl ExchangeStreamSender {
             state.offered_through = state.offered_through.max(end.sequence.get());
             state.end_replay_due = false;
         }
-        if let Some(backlog) = &receiver.backlog {
-            state.announce(backlog);
-        }
+        let announced = receiver.backlog.as_ref().map(|backlog| {
+            // The wire backlog starts immediately after this packet, possibly
+            // before the first Unit still needing credit. Deduplicate the latter.
+            let signature = state.demand_signature(state.first_uncredited());
+            state.announce(backlog, signature);
+            signature
+        });
         Ok(Some(PreparedExchangeSend {
+            announced,
             identity,
             range,
             already_offered,
@@ -1823,6 +1872,7 @@ impl ExchangeStreamSender {
 
     fn send_observed(self: &Arc<Self>, mut permit: SendPermit) {
         let PreparedExchangeSend {
+            announced,
             identity,
             range,
             already_offered,
@@ -1843,11 +1893,6 @@ impl ExchangeStreamSender {
             }
         };
         let had_end = frame.receiver.terminal_end.is_some();
-        let announced = frame
-            .receiver
-            .backlog
-            .as_ref()
-            .map(|backlog| (backlog.next_sequence, backlog.pending_wire_bytes));
         permit.record_send_start(&frame.receiver, already_offered);
         let sender = Arc::clone(self);
         let activity = ExchangeCallActivity::new(self.observation.as_ref(), move || {
@@ -1882,7 +1927,7 @@ impl ExchangeStreamSender {
         self: &Arc<Self>,
         range: ExchangeBatchRange,
         had_end: bool,
-        announced: Option<(ExchangeUnitSequence, u64)>,
+        announced: Option<DemandSignature>,
         outcome: ExchangeCallOutcome,
     ) {
         match outcome {

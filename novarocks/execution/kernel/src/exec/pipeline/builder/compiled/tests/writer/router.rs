@@ -601,7 +601,7 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
     for (index, branch) in program.graph().stream_branches().enumerate() {
         let instance = UniqueId::new(0x762, index as i64 + 1);
         let key = ExchangeReceiverKey {
-            task_key: instance,
+            task: fixture.task(instance),
             node_id: branch.dest_node_id(),
         };
         let layout = if index == summary_branch {
@@ -626,20 +626,16 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         })
         .unwrap();
         fixture.bind(key, &[SOURCE]);
-        groups.push(vec![fixture.destination(instance, SOURCE, 0, 1)]);
+        groups.push(vec![fixture.destination(instance, 0, 1)]);
         keys.push(key);
     }
-    let assignment = TaskSinkAssignment::DestinationGroups {
-        groups,
-        sender_id: None,
-    };
+    let assignment = TaskSinkAssignment::DestinationGroups { groups };
     let baseline = fixture.state(SOURCE);
     let state = Arc::new(RuntimeState::new(
         Some(crate::runtime::query_options::QueryOptions {
             query_max_run_time_ms: Some(5_000),
             ..Default::default()
         }),
-        None,
         None,
         None,
         None,
@@ -651,14 +647,14 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         assert_eq!(program.exchange_inputs().len(), 1);
         let materialized = materialize_compiled_exchange_receivers(
             &program,
-            SOURCE,
+            Some(fixture.task(SOURCE)),
             &assignments(receiver),
             Arc::clone(&port),
             Some(&creation),
         )
         .expect("the Router binds its original checked ExchangeSource input");
         let input_key = ExchangeReceiverKey {
-            task_key: SOURCE,
+            task: fixture.task(SOURCE),
             node_id: i32::try_from(receiver.get()).unwrap(),
         };
         for registration in materialized.registrations {
@@ -669,15 +665,13 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         let assignment = TaskSinkAssignment::StreamDestinations {
             destinations: vec![
                 TaskDestination::new(
-                    SOURCE,
+                    fixture.task(SOURCE),
                     RuntimeEndpoint::new("127.0.0.1", 9030).unwrap(),
-                    UPSTREAM,
                     0,
                     1,
                 )
                 .unwrap(),
             ],
-            sender_id: None,
         };
         let sink = fixture
             .sink(
@@ -773,7 +767,7 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
     }
     let mut outputs = Vec::new();
     for key in &keys {
-        let stream = fixture.stream(SOURCE, key.task_key, key.node_id, 0);
+        let stream = fixture.stream(SOURCE, fixture.instance(key.task), key.node_id, 0);
         assert!(
             matches!(
                 port.stream_close_facts(*key, &[stream]).unwrap()[0].disposition,

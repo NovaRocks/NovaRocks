@@ -19,68 +19,18 @@
 
 use super::*;
 use bytes::Bytes;
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::task::io::exchange_unit::{
     ExchangeCallActivity, ExchangeCallOutcome, ExchangeUnitFrame, ExchangeUnitReceiverFrame,
 };
 use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeStreamFacts, ExchangeUnitCloseDisposition,
-    ExchangeUnitRange, ExchangeUnitSequence,
+    ExchangeUnitSequence,
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
     ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
 };
 use novarocks_rpc_codec::exchange_unit_codec as codec;
-
-#[test]
-fn checked_envelope_uses_the_runtime_request_limit() {
-    use novarocks_execution_types::failure::FailureClass;
-    let source = TaskIdentity::new(
-        QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
-        StageId::new(1).unwrap(),
-        TaskId::new(1).unwrap(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    );
-    let destination = TaskIdentity::new(
-        source.query_execution_id(),
-        StageId::new(2).unwrap(),
-        TaskId::new(2).unwrap(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    );
-    let stream = ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(source, UniqueId::new(1, 1), 0),
-        destination,
-        UniqueId::new(2, 2),
-        FragmentNodeId::new(1),
-    )
-    .unwrap();
-    let mut limits = crate::TransportMessageLimits::DEFAULT;
-    limits.ordinary_request_max_bytes = 4096;
-    let make = |payload: Bytes| {
-        codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-            stream,
-            sender_count: 1,
-            sender_id: 0,
-            backend_number: 0,
-            units: vec![codec::DecodedExchangeUnit {
-                range: ExchangeUnitRange {
-                    sequence: ExchangeUnitSequence::FIRST,
-                    start_offset: 0,
-                    wire_bytes: payload.len() as u64,
-                },
-                payload,
-            }],
-            terminal_end: None,
-            backlog: None,
-        })
-    };
-    assert!(checked_envelope(&make(Bytes::from_static(b"abc")), limits).is_ok());
-    let large = make(Bytes::from(vec![9u8; 5000]));
-    let error = checked_envelope(&large, limits).expect_err("over the request limit");
-    assert_eq!(error.class(), FailureClass::Resource);
-    assert_eq!(error.reason().code(), 463);
-}
 
 fn task() -> TaskIdentity {
     TaskIdentity::new(
@@ -99,9 +49,8 @@ pub(crate) fn unit_frame() -> ExchangeUnitFrame {
         destination.worker_process_id(),
     );
     let stream = ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(source, UniqueId::new(21, 22), 1),
+        ExchangeSource::new(source, 1),
         destination,
-        UniqueId::new(11, 12),
         FragmentNodeId::new(7),
     )
     .unwrap();
@@ -136,21 +85,16 @@ pub(crate) fn unit_frame_descriptor(
     );
     let input = ExchangeInbound::try_new(
         stream.destination_node(),
-        vec![
-            ExchangeSource::new(other, UniqueId::new(31, 32), 0),
-            stream.source(),
-        ],
+        vec![ExchangeSource::new(other, 0), stream.source()],
         ExchangeDeliveryRequirement::MustDrain,
     )
     .unwrap();
-    TaskDescriptor::try_new(
+    TaskDescriptor::new(
         stream.destination(),
-        stream.destination_task_key(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         std::num::NonZeroUsize::MIN,
-        Vec::new(),
         ExchangeTopology::try_new(Vec::new(), vec![input]).unwrap(),
     )
-    .unwrap()
 }
 fn response(
     frame: &ExchangeUnitFrame,
@@ -206,6 +150,22 @@ fn malformed_success_cannot_confirm_or_retry_delivery_or_control() {
         matches!(delivery_outcome(&reply,stream,frame.receiver.request_range().unwrap()),
         ExchangeCallOutcome::Refused(fact) if fact.class()==FailureClass::Invariant)
     );
+    let mut demand = codec::encode_demand_response(
+        crate::TransportMessageLimits::DEFAULT
+            .exchange
+            .target_bytes(),
+        &[codec::DecodedExchangeDemandResult {
+            stream,
+            outcome: Ok(ExchangeStreamFacts::default()),
+        }],
+    );
+    assert!(matches!(
+        demand_outcome(&demand, &[stream]),
+        ExchangeDemandCallOutcome::Observed(..)
+    ));
+    demand.target_bytes = 0;
+    assert!(matches!(demand_outcome(&demand, &[stream]),
+        ExchangeDemandCallOutcome::Refused(fact) if fact.class()==FailureClass::Invariant));
     // Register and Stop share this response and must both be correlated.
     assert!(
         matches!(demand_outcome(&proto::RegisterExchangeDemandResponse::default(), &[stream]),
@@ -494,6 +454,8 @@ fn stalled_control_cancellation_keeps_activity_until_callback_and_capture_exit()
             Err(error) => panic!("control blackhole accept failed: {error}"),
         }
     };
+    // Accepted sockets can inherit the listener's nonblocking mode on macOS.
+    accepted.set_nonblocking(false).unwrap();
     accepted
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();
@@ -610,13 +572,9 @@ fn only_the_exact_local_destination_abort_fence_retires_stop_without_dialing() {
         stream.destination().task_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let remote_stream = ExchangeStreamIdentity::try_new(
-        stream.source(),
-        remote,
-        stream.destination_task_key(),
-        stream.destination_node(),
-    )
-    .unwrap();
+    let remote_stream =
+        ExchangeStreamIdentity::try_new(stream.source(), remote, stream.destination_node())
+            .unwrap();
     assert!(matches!(
         call(remote_stream, ExchangeDemandOperation::StopSender),
         ExchangeDemandCallOutcome::NotProcessed(_)
@@ -654,7 +612,6 @@ fn exact_normal_close_names_only_one_destination_stream() {
     other.receiver.stream = ExchangeStreamIdentity::try_new(
         frame.receiver.stream.source(),
         task(),
-        UniqueId::new(31, 32),
         frame.receiver.stream.destination_node(),
     )
     .unwrap();
@@ -672,11 +629,8 @@ fn stale_process_wrong_sender_and_wrong_request_sequence_never_become_normal_clo
             }
             1 => state(&mut reply).stream.as_mut().unwrap().sender_ordinal += 1,
             2 => {
-                state(&mut reply)
-                    .stream
-                    .as_mut()
-                    .unwrap()
-                    .source_task_key_lo += 1
+                state(&mut reply).stream.as_mut().unwrap().source_task =
+                    Some(novarocks_rpc_codec::identity::encode_task_identity(task()))
             }
             _ => reply.last_sequence += 1,
         }

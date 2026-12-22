@@ -86,6 +86,7 @@ pub struct RpcIngressConfig {
     pub worker_threads: usize,
     pub max_blocking_threads: usize,
     pub control_worker_threads: usize,
+    pub exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits,
     pub ordinary_request_max_bytes: usize,
     pub ordinary_response_max_bytes: usize,
     pub control_request_max_bytes: usize,
@@ -95,6 +96,7 @@ pub struct RpcIngressConfig {
 impl RpcIngressConfig {
     pub fn message_limits(self) -> crate::TransportMessageLimits {
         crate::TransportMessageLimits {
+            exchange: self.exchange,
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
             control_request_max_bytes: self.control_request_max_bytes,
@@ -109,6 +111,7 @@ impl Default for RpcIngressConfig {
             worker_threads: 8,
             max_blocking_threads: 64,
             control_worker_threads: 4,
+            exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits::DEFAULT,
             ordinary_request_max_bytes: GRPC_MAX_MESSAGE_BYTES,
             ordinary_response_max_bytes: GRPC_MAX_MESSAGE_BYTES,
             control_request_max_bytes: 1024 * 1024,

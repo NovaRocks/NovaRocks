@@ -594,6 +594,12 @@ pub(crate) mod test_support {
         pub(crate) fn new_measured() -> Arc<Self> {
             Self::with_measurements(Some(Box::default()))
         }
+        #[cfg(test)]
+        pub(crate) fn measured_for(identity: TaskIdentity) -> Arc<Self> {
+            let mut owner = Self::new_measured();
+            Arc::get_mut(&mut owner).unwrap().identity = identity;
+            owner
+        }
 
         fn with_measurements(
             measurements: Option<Box<crate::runtime::task_measurements::TaskExecutionMeasurements>>,
@@ -1323,12 +1329,11 @@ pub(crate) mod test_support {
             None,
             None,
             None,
-            None,
             Arc::new(RuntimeErrorState::for_task(Arc::new(
                 owner.view(TaskFailurePhase::Execution),
             ))),
         ));
-        let fragment = TaskContext::new(None, state.clone(), None, None, None, None);
+        let fragment = TaskContext::new(None, state.clone(), None, None, None);
         let completion = DriverGroupCompletion::new(2, state.error_state());
         let reentered = Arc::new(AtomicUsize::new(0));
         let callback_count = reentered.clone();
@@ -1413,7 +1418,6 @@ pub(crate) mod test_support {
             query_options: None,
             query_id: None,
             task_key: None,
-            instance_ordinal: None,
 
             runtime_filter_session: None,
             execution_runtime: None,

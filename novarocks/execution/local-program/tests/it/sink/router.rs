@@ -68,6 +68,7 @@ fn summary_layout(kind: SummaryKind) -> StaticLayout {
 }
 fn branch(node: i32, columns: Vec<SlotId>, role: ProgramOutputRole) -> StaticStreamBranch {
     StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         node,
         DataStreamPartitionType::Unpartitioned,
         vec![],

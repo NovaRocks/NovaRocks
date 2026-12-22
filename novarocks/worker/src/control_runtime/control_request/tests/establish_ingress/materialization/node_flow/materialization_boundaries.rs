@@ -288,11 +288,7 @@ fn probe_during_materialization(
     assert_eq!(delivery.request(), handle.request());
     assert!(matches!(
         delivery.body(),
-        NodeExecutionReplyBody::Release {
-            release: novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-            termination_cause: Some(novarocks_execution_types::AbortCause::Abandoned),
-            ..
-        }
+        NodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.termination_cause()==Some(novarocks_execution_types::AbortCause::Abandoned)
     ));
     // External delivery still owns this exact R. In the queued case this
     // is the derived peak A Establish + B Establish + B control = three.
@@ -938,10 +934,13 @@ pub(super) fn sender_exit_wakes_original_node_after_holder_disposal() {
         let delivery = wait_delivery(&mut release).expect("the original Release RPC completes");
         assert_eq!(delivery.request(), release.request());
         match delivery.body() {
-            NodeExecutionReplyBody::Release {
-                release: novarocks_execution_types::ReleaseOutcome::Released,
-                ..
-            } => (),
+            NodeExecutionReplyBody::NodeExecution(ack)
+                if matches!(
+                    ack.outcome,
+                    novarocks_execution_types::OperationOutcome::Accepted
+                ) && ack.receipt.state()
+                    == novarocks_execution_types::NodeExecutionState::Releasing
+                    && ack.receipt.termination_cause().is_none() => {}
             other => panic!("unexpected original RF Release result: {other:?}"),
         };
         drop(delivery);

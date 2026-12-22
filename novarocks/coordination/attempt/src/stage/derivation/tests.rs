@@ -22,7 +22,6 @@ use crate::{
     graph::TaskGraph,
     start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
 };
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{ExchangeDeliveryRequirement, NodeExecutionRef};
 use novarocks_execution_types::{StageId, TaskId};
@@ -54,9 +53,7 @@ fn shared_producers() -> TaskGraph {
                     coordinator,
                     identity.worker_process_id(),
                 ),
-                task_key: UniqueId::new(i64::from(value), 1),
                 fragment_id: stage.get(),
-                initial_splits: Box::new([]),
                 split_plan_nodes: Box::new([]),
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(value)).unwrap()),
@@ -209,4 +206,49 @@ fn closing_an_open_destination_retains_original_close_fanout() {
             .resolve_edge_member(graph.root_identity(), unknown, true)
             .is_err()
     );
+}
+
+#[test]
+fn only_the_original_producer_can_confirm_a_missing_destination() {
+    use crate::domain_tracker::TaskDomainIntentTracker;
+    use crate::effect::TaskDomainIntent;
+    for installed_first in [true, false] {
+        let graph = shared_producers();
+        let mut tracker = EdgeOpenTracker::from_graph(&graph);
+        let a = graph.root_identity();
+        let b = graph.task(TaskId::new(2).unwrap()).unwrap().identity();
+        let edge = ExchangeEdgeId::new(1).unwrap();
+        tracker.awaiting.get_mut(&edge).unwrap().insert(b);
+        tracker
+            .edges_of_destination
+            .get_mut(&b)
+            .unwrap()
+            .insert(0, edge);
+        let mut producers = [0, 1].map(|_| {
+            TaskDomainIntentTracker::new([], [edge])
+                .with_exchange_destinations([(edge, a), (edge, b)])
+        });
+        assert_eq!(destination(&mut tracker, a, true).len(), 2);
+        for p in &mut producers {
+            p.record(&TaskDomainIntent::CloseExchangeDestination {
+                destinations: vec![(edge, a)],
+            });
+        }
+        if installed_first {
+            destination(&mut tracker, b, false);
+            assert!(!tracker.can_open(edge, &producers[0]));
+        }
+        producers[0].confirm_withdrawal(&[(edge, a)]);
+        if !installed_first {
+            assert!(!tracker.can_open(edge, &producers[0]));
+            destination(&mut tracker, b, false);
+        }
+        assert!(tracker.can_open(edge, &producers[0]));
+        assert!(!tracker.can_open(edge, &producers[1]));
+        destination(&mut tracker, b, true);
+        producers[0].record(&TaskDomainIntent::CloseExchangeDestination {
+            destinations: vec![(edge, b)],
+        });
+        assert!(!tracker.can_open(edge, &producers[0]));
+    }
 }

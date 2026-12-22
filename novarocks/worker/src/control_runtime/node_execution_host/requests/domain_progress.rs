@@ -403,7 +403,7 @@ impl NodeExecutionHostRecord {
         let Some(request) = self.resources.requests.get(&work) else {
             return Err((NodeExecutionRequestError::UnknownRequest, original));
         };
-        if request.class != task_route::task_update_class(original.domains())
+        if request.class != task_route::task_update_class(original.domain())
             || request.expected_task != Some(task_id)
             || request.endpoint.metadata().operation != original.envelope().operation_id()
         {
@@ -1037,7 +1037,7 @@ impl NodeExecutionHostRecord {
                 .as_ref()
                 .expect("original pending effect")
                 .effect,
-            WorkerAction::NodeExecution(NodeExecutionEffect::ApplyTaskDomains { .. })
+            WorkerAction::NodeExecution(NodeExecutionEffect::ApplyTaskDomain { .. })
         ) {
             let task = self
                 .task(custody.task().expect("original Task Apply"))
@@ -1582,7 +1582,7 @@ impl NodeExecutionHostRecord {
         };
         let token = match &ticket.effect {
             WorkerAction::NodeExecution(
-                NodeExecutionEffect::ApplyTaskDomains { request, .. }
+                NodeExecutionEffect::ApplyTaskDomain { request, .. }
                 | NodeExecutionEffect::ApplyNodeExecutionDomain { request, .. }
                 | NodeExecutionEffect::RecompareNodeExecutionCredential { request, .. }
                 | NodeExecutionEffect::DomainRequestCompleted { request, .. }
@@ -2053,3 +2053,6 @@ impl NodeExecutionHostRecord {
 }
 
 use crate::control_runtime::request_endpoint::input_id;
+
+#[cfg(test)]
+mod tests;

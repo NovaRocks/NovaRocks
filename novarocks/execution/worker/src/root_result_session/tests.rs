@@ -40,7 +40,7 @@ use crate::worker_task_execution::tests::node_fixture::{
 };
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
 use novarocks_execution_types::{
-    CreateTask, CreationContent, ExchangeTopology, FrozenBytes, NodeExecutionRef, OperationOutcome,
+    CreateTask, ExchangeTopology, FrozenBytes, NodeExecutionRef, OperationOutcome,
     TaskCreationInput, TaskDescriptor, TaskOperationId,
 };
 use novarocks_worker::{
@@ -80,19 +80,6 @@ impl novarocks_execution_types::failure::FailureProjection for RootPreparationRe
             FailureClass::Control,
             FailureReason::new(domain::RPC, std::num::NonZeroU16::new(60046).unwrap()),
         )
-    }
-}
-#[derive(Debug)]
-struct RootAssignment;
-impl CreationContent for RootAssignment {
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-    fn encoded_len(&self) -> usize {
-        0
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
-        self
     }
 }
 type RootPreparationCallback = Box<dyn for<'a> FnOnce(TaskPreparationContext<'a>) + Send>;
@@ -143,7 +130,7 @@ impl TaskExecutionHost for RootCallbackHost {
         _: &TaskDescriptor,
         _: &novarocks_execution_types::TaskDomainUpdate,
         _: TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
         unreachable!("no task domains")
     }
 }
@@ -235,26 +222,18 @@ pub(crate) fn in_original_preparation<R: Send + 'static>(
         1,
     );
     node.establish(node_execution);
-    let descriptor = TaskDescriptor::try_new(
+    let descriptor = TaskDescriptor::new(
         task,
-        novarocks_cluster_types::UniqueId::new(907, 908),
+        node_execution.coordinator_process_id(),
         NonZeroUsize::new(1).unwrap(),
-        vec![],
         ExchangeTopology::default(),
-    )
-    .unwrap();
+    );
     let created = node.create(
-        CreateTask::try_new(
+        CreateTask::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            node_execution,
             descriptor,
-            vec![],
-        )
-        .unwrap(),
-        TaskCreationInput::new(
-            FrozenBytes::freeze(bytes::Bytes::from_static(&[1])),
-            Box::new(RootAssignment),
         ),
+        TaskCreationInput::new(FrozenBytes::freeze(bytes::Bytes::from_static(&[1]))),
     );
     assert!(matches!(
         created.reply(),

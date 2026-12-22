@@ -138,3 +138,39 @@ fn directory_lookup_does_not_hold_the_node_execution_cell_and_removed_aliases_ca
     assert!(directory_removed && old_address_cannot_borrow && old_alias_stays_empty);
     assert!(runtime.is_empty() && ledger.is_empty());
 }
+
+#[test]
+fn caller_unwind_cannot_retract_a_directory_change_or_revive_a_removed_alias() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let mut fixture = Harness::new(NODE_EXECUTION_BOOTSTRAP_STORAGE);
+    let materialize = fixture.materialize();
+    let binding = fixture.binding(node_execution_actor(), &materialize);
+    let directory = fixture.service.directory();
+    let identity = fixture.identity;
+    let query = identity.query_execution_id().query_id();
+    assert!(directory.node_execution(identity).is_none());
+    assert!(directory.query_addresses(query).is_empty());
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        fixture
+            .service
+            .adopt_node_execution(&materialize, binding)
+            .unwrap();
+        panic!("materialization caller lost the reply");
+    }));
+    assert!(failed.is_err());
+    let alias = directory.node_execution(identity).unwrap();
+    assert_eq!(directory.query_addresses(query).len(), 1);
+    assert!(alias.lock().is_some());
+    fixture.complete_materialize_handoff(materialize);
+    let mut retired = None;
+    let failed = catch_unwind(AssertUnwindSafe(|| {
+        retired = Some(fixture.actual_model_refusal_retirement());
+        panic!("retirement caller lost the reply");
+    }));
+    assert!(failed.is_err());
+    assert!(directory.node_execution(identity).is_none());
+    assert!(alias.lock().is_none());
+    assert!(directory.query_addresses(query).is_empty());
+    let (original, ticket) = retired.unwrap();
+    fixture.finish_retired_node_execution(original, ticket);
+}

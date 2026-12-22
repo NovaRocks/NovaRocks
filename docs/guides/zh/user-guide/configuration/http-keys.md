@@ -166,6 +166,12 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 `config.properties` · FE、BE · 启用 JWT 时必填。示例为 `http-server.authentication.jwt.key-file=https://issuer.example/keys`。
 
+### `http.authentication.jwt.key-file`
+
+<!-- doc:config config.properties -->
+
+[`http-server.authentication.jwt.key-file`](#http-serverauthenticationjwtkey-file) 的别名。两个拼写只能选一个。
+
 ### `http-server.authentication.jwt.principal-field`
 
 <!-- doc:config config.properties -->
@@ -182,6 +188,12 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 `config.properties` · FE、BE · 省略时不限制签发方。示例为 `http-server.authentication.jwt.required-issuer=https://issuer.example`。
 
+### `http.authentication.jwt.required-issuer`
+
+<!-- doc:config config.properties -->
+
+[`http-server.authentication.jwt.required-issuer`](#http-serverauthenticationjwtrequired-issuer) 的别名。两个拼写只能选一个。
+
 ### `http-server.authentication.jwt.required-audience`
 
 <!-- doc:config config.properties -->
@@ -189,6 +201,12 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 要求 `aud` 字符串等于配置值，或受众数组包含该值。启用后，缺少受众的令牌不能登录。
 
 `config.properties` · FE、BE · 省略时不限制受众。示例为 `http-server.authentication.jwt.required-audience=analytics`。
+
+### `http.authentication.jwt.required-audience`
+
+<!-- doc:config config.properties -->
+
+[`http-server.authentication.jwt.required-audience`](#http-serverauthenticationjwtrequired-audience) 的别名。两个拼写只能选一个。
 
 ### `http-server.authentication.jwt.user-mapping.file`
 
@@ -402,17 +420,51 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 `plugin properties` · FE、BE · KEEP、LOWER、UPPER · 默认值为 `KEEP`。示例为 `group-provider.group-case=LOWER`。
 
-## 其他插件选择器
+## 系统授权
 
-这些键选文件。预检会区分找不到文件、策略不支持和文件已识别但无执行效果。不能据此宣称已经启用外部插件。若未使用相应功能，省略键并检查默认目录中是否存在旧文件。
+主 HTTP 和 HTTPS 共用本角色的规则。先核对[授权顺序和失败处理](../security/access.md#部署两层规则)。
 
 ### `access-control.config-files`
 
 <!-- doc:config config.properties -->
 
-指定访问控制文件。示例是排错用的选择器，现有实现会拒绝选中的外部安全插件，不能用来打开 SQL 授权。
+按逗号分隔列出系统插件文件。显式非空列表替换默认选择，按顺序检查，任一拒绝即失败。缺省文件也不存在时使用 default。
 
 `config.properties` · FE、BE · 路径列表 · 省略时按角色目录查找 access-control.properties。示例为 `access-control.config-files=/etc/novarocks/access-control.properties`。
+
+### `access-control.name`
+
+<!-- doc:config plugin properties -->
+
+default 拒绝冒充及系统信息写。allow-all 全放行。read-only 限制写操作且拒绝系统信息读。file 从 JSON 加载策略。
+
+`plugin properties` · FE、BE · default、allow-all、read-only、file · 插件文件中必填。示例为 `access-control.name=file`。
+
+### `security.config-file`
+
+<!-- doc:config plugin properties -->
+
+选择 file 的系统规则。部署者控制该来源，使用受信目录或 HTTPS。规则与[披露示例](../security/access.md#核对列和清单)对应。
+
+`plugin properties` · FE、BE · 本地路径或 HTTP(S) URL · file 必填。示例为 `security.config-file=/etc/novarocks/system.json`。
+
+### `security.json-pointer`
+
+<!-- doc:config plugin properties -->
+
+从该 JSON 文档选择规则对象。指向缺失字段或非对象会导致加载失败。
+
+`plugin properties` · FE、BE · JSON Pointer · 默认取根对象。示例为 `security.json-pointer=/system`。
+
+### `security.refresh-period`
+
+<!-- doc:config plugin properties -->
+
+期限从成功加载起算。到期后首次检查等待刷新，读取失败时该检查报错，后续检查可重试。
+
+`plugin properties` · FE、BE · 时长，至少 1ms · 默认沿用初装版本。示例为 `security.refresh-period=1m`。
+
+## 其他插件选择器
 
 ### `cache-manager.config-files`
 
@@ -457,6 +509,12 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 应用日志目标。选择文件时先确保父目录可写，并为同机的多个角色分开设置。
 
 `config.properties` · FE、BE · console 或文件路径 · 默认值为 `console`。示例为 `log.path=/var/log/novarocks/server.log`。
+
+### `log.output-file`
+
+<!-- doc:config config.properties -->
+
+[`log.path`](#logpath) 的别名。两个拼写只能选一个。
 
 ### `log.levels-file`
 

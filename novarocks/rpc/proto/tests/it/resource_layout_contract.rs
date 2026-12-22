@@ -16,7 +16,7 @@
 // under the License.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet},
     mem::{align_of, align_of_val, size_of, size_of_val},
 };
 
@@ -384,30 +384,12 @@ fn target_layouts_follow_real_hash_maps_bytes_and_automatic_recursive_boxing() {
     };
     dimensions::<u32>(value);
 
-    let stats = novarocks::FileScanRange::default();
-    let _: &HashMap<i32, novarocks::FilePruningMinMaxValue> = &stats.file_pruning_min_max_values;
-    let stats_field = field_named(actual_object(&stats), "file_pruning_min_max_values");
-    actual_field(&stats_field.rust, &stats.file_pruning_min_max_values);
-    let Storage::HashMap { key, value } = stats_field.rust.storage else {
-        panic!("real HashMap cannot be modeled as another container");
-    };
-    dimensions::<i32>(key);
-    assert!(
-        matches!(value.storage, Storage::Message(target) if target == novarocks::FilePruningMinMaxValue::SCHEMA_ID)
-    );
-    let child = novarocks::FilePruningMinMaxValue::default();
-    let target = actual_object(&child);
-    assert_eq!(
-        (value.size, value.alignment),
-        (target.size, target.alignment)
-    );
-
     let request = novarocks::CreateTaskRequest::default();
-    let _: &Bytes = &request.frozen_fragment;
+    let _: &Bytes = &request.fragment_package;
     let request_object = actual_object(&request);
     for (name, value) in [
-        ("frozen_fragment", &request.frozen_fragment),
-        ("creation_metadata", &request.creation_metadata),
+        ("fragment_package", &request.fragment_package),
+        ("deployment", &request.deployment),
     ] {
         let field = field_named(request_object, name);
         assert!(matches!(field.rust.storage, Storage::Bytes));

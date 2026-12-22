@@ -31,7 +31,6 @@ fn normal_drain_waits_for_both_sides_of_the_strict_input() {
 }
 
 use crate::start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph};
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::{
     ExchangeDeliveryRequirement, ExchangeEdgeId, PlanNodeId, TaskOutputFacts, TaskStatusVersion,
     descriptor::FragmentNodeId,
@@ -58,9 +57,7 @@ fn many_tasks_with_split_node(count: u32, node: Option<PlanNodeId>) -> QueryTask
             FrozenTask {
                 identity,
                 node_execution: seed.node_execution(),
-                task_key: UniqueId::new(i64::from(n), 1),
                 fragment_id: n,
-                initial_splits: Box::new([]),
                 split_plan_nodes: node.into_iter().collect(),
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(n)).unwrap()),
@@ -300,34 +297,6 @@ fn bookmark_cannot_cover_rejected_entity_fact() {
         .begin_covered_subscription(node_execution, NonZeroU64::new(2).unwrap())
         .unwrap();
     assert_eq!(request.resume, 1);
-}
-
-#[test]
-fn required_split_pump_keeps_eof_delivery_live_after_task_terminals() {
-    let mut execution = many_tasks(1);
-    let pump = PayloadRef(NonZeroU64::MIN);
-    execution.bind_split_pump(Some(pump));
-    execution.require_split_completion();
-    assert!(matches!(
-        execution.split_pump_lifecycle(true),
-        Some(crate::effect::EffectBody::StartPump { .. })
-    ));
-
-    // The last Worker can publish its terminal before the Coordinator
-    // receives the original split EOF acknowledgement.
-    let task = identity(&execution, 1);
-    finish(&mut execution, task);
-    assert!(!execution.root_seal_facts(false).normal_drain_can_start);
-    execution.begin_normal_drain();
-    assert!(!execution.normal_drain_started());
-
-    assert!(!execution.split_pump_lifecycle_due(!execution.normal_drain_started()));
-
-    // The original split pump reports completion after settling delivery.
-    assert!(execution.finish_split_pump(pump));
-    assert!(execution.root_seal_facts(false).normal_drain_can_start);
-    execution.try_begin_normal_drain();
-    assert!(execution.normal_drain_started());
 }
 
 #[test]

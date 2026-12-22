@@ -249,22 +249,6 @@ pub enum StaticMulticastInput {
     },
 }
 
-#[derive(Clone, Debug)]
-pub struct StaticMulticastBranch {
-    edge: ExchangeEdgeId,
-    input: StaticMulticastInput,
-}
-
-impl StaticMulticastBranch {
-    pub const fn edge(&self) -> ExchangeEdgeId {
-        self.edge
-    }
-
-    pub const fn input(&self) -> &StaticMulticastInput {
-        &self.input
-    }
-}
-
 /// One producer's shared input to all its retained multicast branches.
 #[derive(Clone, Debug)]
 pub struct StaticRetainedOutput {
@@ -296,7 +280,8 @@ impl StaticRetainedOutput {
 #[derive(Clone, Debug)]
 pub struct StaticStreamBranch {
     contract: StaticStreamContract,
-    multicast: Option<StaticMulticastBranch>,
+    edge: ExchangeEdgeId,
+    multicast: Option<StaticMulticastInput>,
     dest_node_id: i32,
     partition_type: DataStreamPartitionType,
     partition_exprs: Arc<[ProgramRootRef]>,
@@ -305,6 +290,7 @@ pub struct StaticStreamBranch {
 
 impl StaticStreamBranch {
     pub fn try_new(
+        edge: ExchangeEdgeId,
         dest_node_id: i32,
         partition_type: DataStreamPartitionType,
         partition_exprs: Vec<ProgramRootRef>,
@@ -345,6 +331,7 @@ impl StaticStreamBranch {
         }
         Ok(Self {
             contract,
+            edge,
             multicast: None,
             dest_node_id,
             partition_type,
@@ -353,12 +340,16 @@ impl StaticStreamBranch {
         })
     }
 
-    pub fn with_multicast(mut self, edge: ExchangeEdgeId, input: StaticMulticastInput) -> Self {
-        self.multicast = Some(StaticMulticastBranch { edge, input });
+    pub const fn edge(&self) -> ExchangeEdgeId {
+        self.edge
+    }
+
+    pub fn with_multicast(mut self, input: StaticMulticastInput) -> Self {
+        self.multicast = Some(input);
         self
     }
 
-    pub const fn multicast(&self) -> Option<&StaticMulticastBranch> {
+    pub const fn multicast(&self) -> Option<&StaticMulticastInput> {
         self.multicast.as_ref()
     }
 
@@ -606,14 +597,14 @@ fn validate_multicast_core<E: From<StaticSinkError>>(
         let multicast = branch
             .multicast()
             .ok_or(StaticSinkError::InvalidMulticast)?;
-        if !edges.insert(multicast.edge())
+        if !edges.insert(branch.edge())
             || branch.contract().role != ProgramOutputRole::Relational
             || branch.contract().delivery
                 != novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven
         {
             return Err(StaticSinkError::InvalidMulticast.into());
         }
-        if let StaticMulticastInput::Retained { output_sources } = multicast.input() {
+        if let StaticMulticastInput::Retained { output_sources } = multicast {
             let retained = retained.ok_or(StaticSinkError::InvalidMulticast)?;
             if output_sources.len() != branch.output_columns().len() {
                 return Err(StaticSinkError::InvalidMulticast.into());

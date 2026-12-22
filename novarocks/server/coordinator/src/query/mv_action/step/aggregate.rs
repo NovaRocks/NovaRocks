@@ -224,31 +224,9 @@ impl AggregatePhase {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(result) => result?,
                     }
-                    let counts = distributed_phase.delete_verification();
-                    #[cfg(novarocks_dev_controls)]
-                    let counts = if self.plan.write == AggregateStateWrite::Incremental
-                        && distributed_phase.verified_coverage()
-                        && counts.is_some()
-                        && let Some(controls) = &port.input.services.controls
-                        && let Some(target) = source.refresh_identity()?.map(|(target, _)| target)
-                        && controls
-                            .omit_aggregate_state_summary(
-                                target
-                                    .catalog()
-                                    .ok_or_else(|| service("Aggregate MV has no catalog"))?,
-                                target.namespace(),
-                                target.name(),
-                            )
-                            .map_err(service)?
-                    {
-                        None
-                    } else {
-                        counts
-                    };
                     verify_state_computation(
                         self.plan.write,
-                        distributed_phase.verified_coverage(),
-                        counts,
+                        distributed_phase.delete_verification(),
                     )?;
                     self.phase = Phase::Freeze;
                 }
@@ -383,14 +361,8 @@ pub(super) fn verify_aggregate_withdrawals(
 
 fn verify_state_computation(
     write: AggregateStateWrite,
-    covered: bool,
     counts: Option<novarocks_result_types::DeleteVerificationCounts>,
 ) -> Result<(), QueryServiceError> {
-    if !covered {
-        return Err(service(
-            "MV state computation has incomplete split coverage",
-        ));
-    }
     if write == AggregateStateWrite::Incremental {
         verify_aggregate_withdrawals("the state table", counts)?;
     }

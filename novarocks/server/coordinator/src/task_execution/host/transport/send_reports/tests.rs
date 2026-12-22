@@ -202,6 +202,10 @@ fn assert_original_preparation_refusal(
     };
     if let Some(expected) = &expected_workload {
         let single = Arc::new(SingleSendReply {
+            reports: crate::task_execution::host::failure_lifecycle::CloseReports::new(
+                node_execution,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            ),
             key,
             kind: intent.kind(),
             value: Mutex::new(None),
@@ -216,7 +220,7 @@ fn assert_original_preparation_refusal(
             ),
             BodyOutcome::ReceiptsRecorded
         ));
-        let receipt = single.value.lock().unwrap().take().unwrap();
+        let receipt = single.value.lock().unwrap().take().unwrap().0;
         assert_eq!(receipt.governance_failure(), Some(expected));
         assert_eq!(receipt.worker_outcome(), None);
     }
@@ -542,6 +546,11 @@ fn dropping_an_apply_settles_only_the_generation_that_reached_the_channel_as_unk
         }
     }
 
+    let node_execution = NodeExecutionRef::new(
+        QueryExecutionId::new(QueryId::new(9, 13), AttemptId::new(1).unwrap()).unwrap(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
     for submitted in [false, true] {
         let key = SendKey {
             operation: novarocks_execution_types::testkit::task_operation_id(),
@@ -549,6 +558,10 @@ fn dropping_an_apply_settles_only_the_generation_that_reached_the_channel_as_unk
         };
         let kind = OperationKind::CancelTask;
         let reply = Arc::new(SingleSendReply {
+            reports: crate::task_execution::host::failure_lifecycle::CloseReports::new(
+                node_execution,
+                tokio::time::Instant::now() + std::time::Duration::from_secs(1),
+            ),
             key,
             kind,
             value: Mutex::new(None),
@@ -567,7 +580,7 @@ fn dropping_an_apply_settles_only_the_generation_that_reached_the_channel_as_unk
             receipts.report_submission(&Clock);
         }
         drop(receipts);
-        let ack = reply.value.lock().unwrap().take().unwrap();
+        let ack = reply.value.lock().unwrap().take().unwrap().0;
         assert_eq!(ack.operation_id(), key.operation);
         assert_eq!(
             ack.dispatch_result(),

@@ -15,8 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::HashMap;
-
 use prost::Message;
 
 use novarocks_proto::{common, novarocks};
@@ -74,57 +72,6 @@ fn id(hi: i64, lo: i64) -> common::UniqueId {
     common::UniqueId { hi, lo }
 }
 
-fn file_scan_range() -> novarocks::ScanRangeParams {
-    novarocks::ScanRangeParams {
-        range: Some(novarocks::ScanRange {
-            kind: Some(novarocks::scan_range::Kind::File(
-                novarocks::FileScanRange {
-                    file_format: "PARQUET".to_string(),
-                    full_path: Some("s3://bucket/data.parquet".to_string()),
-                    relative_path: Some("data.parquet".to_string()),
-                    table_id: Some(99),
-                    offset: 8,
-                    length: 16,
-                    file_length: 128,
-                    delete_files: vec![novarocks::IcebergDeleteFile {
-                        full_path: Some("s3://bucket/delete.parquet".to_string()),
-                        file_format: "PARQUET".to_string(),
-                        file_content: "POSITION_DELETES".to_string(),
-                        length: Some(64),
-                    }],
-                    deletion_vector_descriptor: None,
-                    first_row_id: Some(1_000),
-                    data_sequence_number: Some(44),
-                    modification_time: Some(123_456),
-                    datacache_options: Some(novarocks::DatacacheOptions {
-                        enable_populate_datacache: Some(true),
-                        priority: Some(3),
-                    }),
-                    included_positions: vec![3, 5, 8],
-                    serialized_split: Some("{\"split\":1}".to_string()),
-                    use_iceberg_jni_metadata_reader: true,
-                    change_op: Some(-1),
-                    file_pruning_min_max_values: HashMap::from([(
-                        1,
-                        novarocks::FilePruningMinMaxValue {
-                            value_kind: 2,
-                            has_null: true,
-                            all_null: false,
-                            min_int_value: Some(10),
-                            max_int_value: Some(20),
-                            min_float_value: None,
-                            max_float_value: None,
-                        },
-                    )]),
-                },
-            )),
-        }),
-        volume_id: Some(13),
-        empty: Some(false),
-        has_more: Some(false),
-    }
-}
-
 fn destination() -> novarocks::TaskExchangeDestination {
     novarocks::TaskExchangeDestination {
         task: Some(novarocks::TaskIdentity {
@@ -138,7 +85,6 @@ fn destination() -> novarocks::TaskExchangeDestination {
                 value: vec![1, 0, 0, 0, 0, 0, 0x70, 0, 0x80, 0, 0, 0, 0, 0, 0, 1],
             }),
         }),
-        task_key: Some(id(3, 4)),
         endpoint: Some(novarocks::QueryControlEndpoint {
             host: "10.0.0.8".to_string(),
             port: 8060,
@@ -235,8 +181,8 @@ fn task_topology_owns_runtime_endpoint_and_producer_sender_position() {
     destination_fields.sort_unstable();
     assert_eq!(
         destination_fields,
-        vec![1, 2, 3, 4],
-        "TaskExchangeDestination keeps the task fence, fragment instance, endpoint and node"
+        vec![1, 3, 4],
+        "TaskExchangeDestination keeps the task, endpoint and node"
     );
     let endpoint = destination_value
         .endpoint
@@ -255,61 +201,23 @@ fn task_topology_owns_runtime_endpoint_and_producer_sender_position() {
 }
 
 #[test]
-fn file_scan_range_survives_proto_roundtrip() {
-    let decoded: novarocks::ScanRangeParams = roundtrip_message(&file_scan_range());
-    assert_eq!(decoded, file_scan_range());
-    let fields = encoded_field_numbers(&decoded);
-    assert_eq!(fields, vec![1, 2, 3, 4]);
-}
-
-#[test]
-fn create_task_carriers_separate_frozen_plan_from_task_assignment() {
-    let fragment = novarocks::FrozenFragment {
-        package: b"opaque package".to_vec().into(),
-    };
-    let metadata = novarocks::CreationMetadata {
-        node_execution: None,
-        descriptor: Some(novarocks::TaskDescriptor {
-            topology: Some(topology()),
-            ..Default::default()
-        }),
-        initial_domains: vec![],
-        assignment: Some(novarocks::TaskAssignment {
-            instance_ordinal: 1,
-            initial_scan_ranges: vec![novarocks::TaskScanRanges {
-                plan_node_id: 10,
-                ranges: vec![file_scan_range()],
-            }],
-            sink_edge_ids: vec![1],
-        }),
+fn creation_reuses_a_package_with_one_deployment_per_task() {
+    let deployment = novarocks::TaskDescriptor {
+        topology: Some(topology()),
+        pipeline_dop: 2,
+        ..Default::default()
     };
     let request = novarocks::CreateTaskRequest {
-        frozen_fragment: fragment.encode_to_vec().into(),
-        creation_metadata: metadata.encode_to_vec().into(),
+        fragment_package: bytes::Bytes::from_static(b"package"),
+        deployment: deployment.encode_to_vec().into(),
     };
-    let fields = encoded_field_numbers(&request);
-
-    assert_eq!(fields, vec![4, 5], "CreateTask must carry two byte fields");
-
-    let decoded: novarocks::CreateTaskRequest = roundtrip_message(&request);
-    let decoded_fragment = novarocks::FrozenFragment::decode(decoded.frozen_fragment.as_ref())
-        .expect("decode frozen fragment");
-    let decoded_metadata = novarocks::CreationMetadata::decode(decoded.creation_metadata.as_ref())
-        .expect("decode creation metadata");
-    assert_eq!(fragment, decoded_fragment);
-    assert_eq!(metadata, decoded_metadata);
-    assert_eq!(encoded_field_numbers(&decoded_fragment), vec![7]);
-    assert_eq!(encoded_field_numbers(&decoded_metadata), vec![2, 5]);
-    let descriptor = decoded_metadata.descriptor.expect("task descriptor");
-    let edge = &descriptor.topology.expect("task topology").outbound[0];
-    let assignment = decoded_metadata.assignment.expect("task assignment");
-    assert_eq!(edge.edge_id, assignment.sink_edge_ids[0]);
-    assert_eq!(edge.destinations[0], destination());
+    assert_eq!(encoded_field_numbers(&request), vec![6, 7]);
+    let decoded = roundtrip_message(&request);
+    assert_eq!(decoded.fragment_package, request.fragment_package);
     assert_eq!(
-        assignment.initial_scan_ranges[0].ranges[0],
-        file_scan_range()
+        novarocks::TaskDescriptor::decode(decoded.deployment).unwrap(),
+        deployment
     );
-    assert_eq!(encoded_field_numbers(&assignment), vec![1, 2, 3]);
 }
 
 #[test]

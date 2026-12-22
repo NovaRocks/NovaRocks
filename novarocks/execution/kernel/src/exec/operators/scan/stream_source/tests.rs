@@ -1013,14 +1013,7 @@ fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_oper
     let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
     state.error_state().set_error(original.clone());
     let completion = DriverGroupCompletion::new(1, state.error_state());
-    let context = Arc::new(TaskContext::new(
-        None,
-        state.clone(),
-        None,
-        None,
-        None,
-        None,
-    ));
+    let context = Arc::new(TaskContext::new(None, state.clone(), None, None, None));
     let task = DriverRunner::new(pipeline.driver, completion.clone(), context, TURN);
 
     // A second real DriverTask on the same one-worker queue is a barrier:
@@ -1031,7 +1024,6 @@ fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_oper
     let barrier_context = Arc::new(TaskContext::new(
         None,
         barrier_state.clone(),
-        None,
         None,
         None,
         None,
@@ -1334,7 +1326,7 @@ fn cancelling_a_stream_scan_starts_its_scan_s_terminal_cleanup() {
 #[test]
 fn a_stream_scan_preserves_the_connector_hold_on_handoff() {
     let fragment = crate::runtime::layout_probe::LayoutProbe::new("fragment_under_test");
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None, None);
     let control = Arc::new(StreamControl::default());
     let (mut scan, _source, _) = observed_stream_scan_source_in(&control, &state);
     let mut input = one_row(3);

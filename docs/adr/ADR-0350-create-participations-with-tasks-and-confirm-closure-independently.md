@@ -28,11 +28,11 @@ date: 2026-12-18
 provenance:
   - "discussion: 2026-12-17 participation creation, liveness and final information"
 code-anchors:
-  - "idl/novarocks/service.proto (ApplyTaskOperationsRequest, GetFinalParticipationInfo)"
-  - "novarocks/coordination/attempt/src/core/sends.rs (Core::create, Core::close_participations)"
+  - "idl/novarocks/service.proto (ApplyTaskOperationsRequest, GetFinalNodeExecutionInfo)"
+  - "novarocks/coordination/attempt/src/core/sends.rs (Core::create, Core::close_part)"
   - "novarocks/coordination/attempt/src/core/observations.rs (Core::drive_observation)"
-  - "novarocks/coordination/worker-decisions/src/participation.rs (ParticipationCore::abandonment_deadline)"
-  - "novarocks/server/coordinator/src/rpc/data_runtime/subscription.rs (SubscriptionOpening::route)"
+  - "novarocks/coordination/worker-decisions/src/node_execution.rs (NodeExecutionCore::abandonment_deadline, NodeExecutionCore::request_close)"
+  - "novarocks/rpc/coordinator/src/data_runtime/subscription.rs (SubscriptionOpening::route)"
 ---
 
 ## 问题
@@ -41,7 +41,7 @@ FE 如何在创建、重试和中止并发时，让 BE 只接管一次，区分�
 
 ## 背景与执行事实
 
-FE 根据冻结图确定实际参与的 BE。每个参与由原查询执行、协调进程和工作进程共同标识，空闲节点没有对应记录。一个参与包含多个 Task，各自有创建结果和域版本。Worker 可以在准备结束之前接管，FE 也可能在 BE 接管之后失去响应。独立控制连接还可能让中止先于首批抵达。
+FE 根据冻结图确定实际参与的 BE。一次查询执行在一个 Worker 进程上的共享状态称为 NodeExecution，由原查询执行、协调进程和工作进程共同标识。空闲节点没有对应记录。每个 Task 单独接管和安装。接管之后 FE 仍可能失去响应，独立控制连接也可能让中止先于首批抵达。
 
 | 事实 | 谁能确认 | 可以据此做什么 |
 |---|---|---|
@@ -61,12 +61,14 @@ FE 根据冻结图确定实际参与的 BE。每个参与由原查询执行、�
 
 ## 裁决
 
-1. **共享头随首次创建。** 同版 FE 与 BE 一起切换。普通 Apply 按实际方法的请求和回复布局组批。合法的头和单项不能同行时先单发头。头与各项独立核对，保留合法部分及协议错误。已接管的重复创建不能重新安装或套用初始域。未知结果沿用原操作、冻结载荷和原期限。重放复用已发布的同版状态，未发布的变化留到下一版本。
-2. **按发送历史中止。** 未提交只结清这次尝试。更早的未知效果仍须清理。首次创建前到达的 Abort 也由 BE 封闭原身份，迟到创建不能越过它。正常停止与中止保留首因。首次结果未知后重放遇到身份拒绝时，仅独立观察到原进程已被替换才能报告该事实。逻辑执行者失效时，监督者交接原截止点及中止责任，原 Stop 的取消原因不变。
+1. **共享头随首次创建。** 同版 FE 与 BE 一起切换。普通 Apply 按实际请求和回复字节组批。头与单项不能同行时先单发头，分别核对各项，保留合法部分及协议错误。每次创建引用共享的物理包和该 Task 的部署。BE 接管后编译，按实际扫描节点建立队列，校验目录与通信成员，安装成功后才接受更新。重放原创建保留首次结论。
+   每次 Task 更新只做一件事。扫描按连续序号交付，回执取实际入队前缀、封口与需求，队深从状态快照读取。重叠批次只入队新后缀。打开原物理边与撤回指定目的端分别按集合生效，撤回可独立走控制连接。动态过滤保留自身版本。未知结果沿用原操作、冻结载荷和总期限，新变化另发。
+2. **按发送历史中止。** 单次未提交或创建被拒只结清该次。早先未知、仍在途和已建立的节点仍对原进程清理。已确证进程替换时单列，心跳过期不能证明替换。创建前收到 Abort 时，目录只保留提前中止决定与首因。此时收到 Release 就返回原决定。无登记时单独收到 Release 则报告未建立，不留记录。
+   首次关闭封住新业务。Release 允许已授权的交付退休，Abort 撤销授权。两者共用节点回执，重复或交叉请求返回实际分支、状态及适用的首因。只有仍持有原决定的记录能在过期时给出关闭证明。节点原因不覆盖 Task 首因。每次发送仍按原操作与发送代结算。失效接续和退避见 [ADR-0360](ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md) 第 4 条。
 3. **按参与判断活性。** 沿 ADR-0315 保留代次与已应用前缀。当前有效订阅存续时不放弃。断流后，从失去订阅和最近有效访问中较晚的时刻开始计时。新代接续后旧流的迟到退出不能撤销新代。HTTP/2 保活用于识别坏连接，默认间隔和超时各 60 秒，参考 RisingWave 的传输设置。检测耗时与断流后的放弃期分开。
 4. **按实际占用扩展订阅。** 保留每连接的真实流位限制。先复用可用位置，全部占满时按需建连，合并同一代次的并发拨号。就绪后重查空位，实际响应流退出才归还位置，扩展连接空闲后回收。短观察、普通发送和控制仍走原通信类。等待就绪可撤回，提交前有原回报位置，控制存储与实际回复解码检查保留。
-5. **分开整图与局部撤回。** 保留严格边的实际消费、必要的 split 回执和原 Root 消费确认。局部关闭只撤回对应目的端的需求。整图条件满足后可停止按需尾部。正常 Release 等待原读取封口，不能提前阻断消费。结果取尽与许可结算沿 ADR-0335，远端追踪到期只记未确认，实际资源仍按 ADR-0340 的归属退出。参与析构进入已有的 Task 生命周期线程池，避免与同一参与的控制回复争用同一公平组。
-6. **独立选定信息。** 延续 ADR-0308 与 ADR-0312 的原语句统计和诊断窗口。每个参与只在有需求、有 RF、关闭已确认且相关 Task 最终计数齐备时发一次共享 GetFinalParticipationInfo，允许状态流已经退出。按同一截止点限制封存等待，慢读取不改变成功结论。EXPLAIN ANALYZE 生成结果后把原读取的退出等待移交给清理方，避免结果发布与终页统计互等。不能证明完整的汇总字段从原始 JSON 省略，终页重放不变。失败和取消立即定稿。历史详情仍保留时，原参与可以在本次清理期限内补入迟到的停止计数。
+5. **分开整图与局部撤回。** 局部关闭只撤回对应目的端的需求。整图条件满足可停止按需尾部。正常 Release 要求原建立已确认、计算成功、严格边完成必要消费、原 Root 读取完成并封口。扫描交付进度用于发送和重放，源关闭与末批的顺序见 [ADR-0271](ADR-0271-iceberg-change-window-facts-and-complete-enumeration.md) 第 5 条。结果取尽与许可结算沿 ADR-0335。追踪到期逐节点保留关闭、替换及未知，本地登记都释放。实际资源仍按 ADR-0340 的归属退出，析构进入既有 Task 生命周期线程池。
+6. **独立选定信息。** 延续 ADR-0308 与 ADR-0312 的原语句统计和诊断窗口。每个参与只在有需求、有 RF、关闭已确认且相关 Task 最终计数齐备时发一次共享 GetFinalNodeExecutionInfo，允许状态流已经退出。按同一截止点限制封存等待，慢读取不改变成功结论。EXPLAIN ANALYZE 生成结果后把原读取的退出等待移交给清理方，避免结果发布与终页统计互等。不能证明完整的汇总字段从原始 JSON 省略，终页重放不变。失败和取消立即定稿。历史详情仍保留时，原参与可以在本次清理期限内补入迟到的停止计数。
 7. **期限由本地时钟解释。** 创建和头单次最多 15 秒，轻操作 5 秒，沿用方法级调用预算。参照 Trino 的远端错误、失联和任务历史窗口，默认连续无进展与清理重试各 60 秒，BE 无订阅放弃期 120 秒，终态信息保留期 300 秒。配套部署要求较长的重试窗口加最长单次调用小于放弃期，放弃期又小于保留期，以容纳最后一次在途调用。保留期覆盖合法重放跨度，读取与重放不延长它。诊断过期不能抹去仍活跃参与的接管历史。
 8. **一次输入推进相关决定。** 三个核心只接收显式时间和被动事实。按受影响的 Task、参与和交换边推进。宿主承接完整决定、原件、等待与退出，按实际邮箱和批次处理回报。连接背压和真实资源约束继续生效，纯决策不再按 CPU 步数切分。BE 入口明确报告等待队列暂满时，FE 在原操作期限内退避并重发原件。这次拒绝只能证明本次尚未接管，不能消除先前的未知结果。载荷超限、未分类容量错误和 Worker 资源拒绝仍按原失败处理。
 

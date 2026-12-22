@@ -103,7 +103,7 @@ impl RootWireFixture {
             ),
             novarocks_connector_types::testkit::statement_operation_identity(),
         );
-        let lengths = seed.lengths().unwrap();
+        let lengths = seed.size_without_projection().unwrap();
         let parts = seed.freeze(lengths).unwrap();
         let create = crate::task_execution::creation::CreateTaskIntent::new(
             novarocks_execution_types::OperationEnvelope::with_default_wait(

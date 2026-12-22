@@ -251,10 +251,10 @@ legal create, the identical request, and the same task identity with every
 body fact changed. Both replays must retain the winner's exact entity and
 return its current monotonic status, with no second apply marker. Creates under another
 frontend process, another attempt or another backend's identity must read no
-receipt. An initial domain naming an edge the descriptor never froze fails
-preparation after Accepted; that spent identity remains retained, so a later
-legal body cannot replace it. A replay after the context is released must
-apply nothing.
+receipt. A replay after the context is released must apply nothing.
+`accepted-preparation-control-races` submits a deployment whose DOP is outside
+the compiled package's domain. The Worker accepts the Task before preparation
+fails. A later legal body for that identity returns the retained failure.
 `creation-payload-lifetime` reads the FE task-creation gauges, which fall only
 when a payload's last holder drops it. An answered create must release its FE
 replay payload while its statement still runs, and the static plans must stay until

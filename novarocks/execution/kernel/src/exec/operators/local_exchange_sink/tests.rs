@@ -628,18 +628,15 @@ fn local_exchange_limit_zero_wakes_source_blocked_remote_driver() {
     let local_exchange = LocalExchange::new(1, 1, LocalExchangePartitionSpec::Single);
     let sink = LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange));
     let local_source = LocalExchangeSourceOperatorFactory::new(-1, 1, Arc::clone(&local_exchange));
+    let id = novarocks_cluster_types::UniqueId::new(97001, 97002);
     let key = ExchangeKey {
-        task_key_hi: 97001,
-        task_key_lo: 97002,
+        task: fixture.task(id),
         node_id: 97003,
     };
-    let receiver_key = crate::runtime::task::io::ExchangeReceiverKey {
-        task_key: novarocks_cluster_types::UniqueId::new(key.task_key_hi, key.task_key_lo),
-        node_id: key.node_id,
-    };
-    let state = fixture.state(receiver_key.task_key);
+    let receiver_key = key;
+    let state = fixture.state(id);
     let receiver_port = fixture.port.clone();
-    let creation_factory = fixture.creation(receiver_key.task_key);
+    let creation_factory = fixture.creation(id);
     let layout = crate::exec::chunk::typed_fixture::layout(
         Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)])),
         &[SlotId::new(1)],

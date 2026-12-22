@@ -36,7 +36,7 @@ use novarocks_worker::{
     WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig, WorkerNodeExecutionReplyBody,
     WorkerNodeRuntime, WorkerTaskControl,
 };
-use std::any::Any;
+
 use std::future::{Future, poll_fn};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -57,14 +57,13 @@ use novarocks_execution_types::root_result::{
     RootResultEnd, RootResultRead, RootResultReply,
 };
 use novarocks_execution_types::task_execution::creation::{
-    CreationContent, FrozenBytes, PreparedTaskFacts, TaskCreationInput,
+    FrozenBytes, PreparedTaskFacts, TaskCreationInput,
 };
 use novarocks_execution_types::task_execution::descriptor::{
     ExchangeTopology, FragmentSinkKind, TaskDescriptor,
 };
 use novarocks_execution_types::task_execution::domain::{
-    CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, PlanNodeId,
+    CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId, CredentialEpoch,
 };
 use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::{
@@ -93,19 +92,6 @@ const SEGMENT: usize = RootProfileV1::SEGMENT_BYTES + RootProfileV1::ENVELOPE_BY
 #[path = "root_result_reader/node_retention.rs"]
 mod node_retention;
 
-#[derive(Debug)]
-struct Assignment;
-impl CreationContent for Assignment {
-    fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
-    }
-    fn encoded_len(&self) -> usize {
-        8
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        self
-    }
-}
 #[derive(Debug)]
 struct Content;
 impl CodecOwnedContent for Content {
@@ -540,8 +526,8 @@ impl TaskExecutionHost for Host {
         _: &TaskDescriptor,
         _: &TaskDomainUpdate,
         _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
-        Ok(None)
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
+        Ok(novarocks_execution_types::TaskDomainApplication::Applied)
     }
 }
 struct ComponentIngressBacking;
@@ -684,27 +670,19 @@ impl Fixture {
         ))
     }
     fn install(&self) {
-        let descriptor = TaskDescriptor::try_new(
+        let descriptor = TaskDescriptor::new(
             self.root.spec().task,
-            UniqueId::new(1, 1),
+            self.node_execution.coordinator_process_id(),
             NonZeroUsize::new(1).unwrap(),
-            vec![PlanNodeId::new(1).unwrap()],
             ExchangeTopology::default(),
-        )
-        .unwrap();
-        let create = CreateTask::try_new(
+        );
+        let create = CreateTask::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            self.node_execution,
             descriptor,
-            Vec::new(),
-        )
-        .unwrap();
+        );
         let reply = await_original(self.control.create(
             Arc::new(create),
-            TaskCreationInput::new(
-                FrozenBytes::freeze(Bytes::from_static(b"root")),
-                Box::new(Assignment),
-            ),
+            TaskCreationInput::new(FrozenBytes::freeze(Bytes::from_static(b"root"))),
             0,
             deadline(&self.control),
             self.ingress_responsibility(),
@@ -789,8 +767,11 @@ impl Fixture {
                 deadline(&control),
             ))
             .unwrap();
+            let novarocks_worker::WorkerCloseDelivery::Hosted(reply) = reply else {
+                panic!("expected a hosted close")
+            };
             match reply.body() {
-                WorkerNodeExecutionReplyBody::Release { state, .. } => *state,
+                WorkerNodeExecutionReplyBody::NodeExecution(ack) => ack.receipt.state(),
                 other => panic!("unexpected release {other:?}"),
             }
         }));
@@ -1200,8 +1181,11 @@ mod root_observation_tests {
             deadline(&fixture.control),
         ))
         .unwrap();
+        let novarocks_worker::WorkerCloseDelivery::Hosted(replay) = replay else {
+            panic!("expected a hosted close")
+        };
         assert!(
-            matches!(replay.body(),WorkerNodeExecutionReplyBody::Release{node_execution,release:novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,state:NodeExecutionState::Releasing,..}if *node_execution==fixture.node_execution)
+            matches!(replay.body(),WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none() && ack.receipt.node_execution()==fixture.node_execution)
         );
         drop(replay);
         let reply = owned(
@@ -1615,12 +1599,10 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
                     deadline(&control),
                 ))
                 .unwrap();
+let novarocks_worker::WorkerCloseDelivery::Hosted(result)=result else{panic!("expected a hosted close")};
                 assert!(matches!(
                     result.body(),
-                    WorkerNodeExecutionReplyBody::Release {
-                        state: NodeExecutionState::Releasing,
-                        ..
-                    }
+                    WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
                 ));
             }));
             wait_until(|| root.upgrade().unwrap().is_closed());
@@ -1745,6 +1727,20 @@ impl std::ops::Deref for UnaryFixture {
     }
 }
 impl UnaryFixture {
+    fn wait_for_sealed_delivery(&self) {
+        // Encoding already dropped its original segment alias. The read fence
+        // closes before the queued segment is released outside that fence.
+        let mut sealed = None;
+        wait_until(|| {
+            sealed = self.root.try_ownership_snapshot().unwrap();
+            sealed
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.segments == 0)
+        });
+        let sealed = sealed.expect("observed actual retired segment exit");
+        assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
+    }
+
     fn new(count_only: bool) -> Self {
         Self {
             inner: Fixture::new(count_only),
@@ -2124,6 +2120,7 @@ async fn unary_last_data_slice_outlives_body_and_node_execution_seal() {
     drop(data);
     fixture.seal();
     drop(body);
+    fixture.wait_for_sealed_delivery();
     assert!(!SEND_FREED.with(Cell::get));
     assert!(!fixture.root.physical_idle());
 
@@ -2264,6 +2261,9 @@ async fn unary_two_bodies_hold_two_read_positions_before_first_poll() {
     drop(replacement);
     fixture.seal();
     fixture.released();
+    // Releasing acknowledges closure, while the original segment and
+    // notification holders can still be exiting on the cleanup worker.
+    wait_until(|| fixture.root.physical_idle());
     assert!(fixture.root.physical_idle());
 }
 
@@ -2464,17 +2464,7 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     drop(data);
     fixture.seal();
     drop(body);
-    // Encoding already dropped its original segment alias. The read fence
-    // closes before the queued segment is released outside that fence.
-    let mut sealed = None;
-    wait_until(|| {
-        sealed = fixture.root.try_ownership_snapshot().unwrap();
-        sealed
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.segments == 0)
-    });
-    let sealed = sealed.expect("observed actual retired segment exit");
-    assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
+    fixture.wait_for_sealed_delivery();
     for alias in [clone, short] {
         drop(alias);
         let state = send_snapshot();

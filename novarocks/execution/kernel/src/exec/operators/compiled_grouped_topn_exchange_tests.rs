@@ -560,7 +560,7 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
         SOURCE_INSTANCE,
         instances
             .iter()
-            .map(|instance| destination(*instance, SOURCE_INSTANCE, 0, 1))
+            .map(|instance| destination(&fixture, *instance, 0, 1))
             .collect(),
         &transmitter,
     );
@@ -581,8 +581,8 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
                 &inner,
                 *instance,
                 vec![destination(
+                    &fixture,
                     OUTER_INSTANCE,
-                    *instance,
                     ordinal as u32,
                     instances.len() as u32,
                 )],

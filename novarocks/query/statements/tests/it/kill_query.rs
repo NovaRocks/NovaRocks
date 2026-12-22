@@ -109,13 +109,25 @@ async fn kill_wakes_an_already_waiting_operation_and_preserves_the_original_rece
     let _command = service.begin_statement(requester.token()).unwrap();
     let mut waiting = statement.query_cancellation().stop_token().stopped();
     assert!(futures::poll!(&mut waiting).is_pending());
-    let receipt = service
-        .kill_client_query(
-            requester.token(),
+    let access = novarocks_access_control::StatementAccess {
+        subject: novarocks_access_control::AccessSubject::new("guest", vec![]).unwrap(),
+        policy: std::sync::Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
+    };
+    let checked = service
+        .authorize_query_cancellation(
+            &access,
             registration.id().as_str(),
-            Some("stop"),
+            novarocks_query::query_control::ManagementCancellationRequest::SqlKill {
+                requester: requester.token(),
+                message: Some("stop".into()),
+            },
             ClientQueryTime::now(),
         )
+        .await
+        .unwrap();
+    let receipt = service
+        .cancel_authorized_query(checked, ClientQueryTime::now())
+        .unwrap()
         .unwrap();
     assert!(futures::poll!(&mut waiting).is_ready());
     assert_eq!(

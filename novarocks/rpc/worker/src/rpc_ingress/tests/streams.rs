@@ -310,6 +310,7 @@ impl WorkerService for LaneProbe {
         &self,
         _request: tonic::Request<proto::DeliverExchangeUnitRequest>,
     ) -> Result<tonic::Response<proto::DeliverExchangeUnitResponse>, tonic::Status> {
+        self.dispatched();
         Err(tonic::Status::unimplemented(
             "Exchange unit delivery is not installed",
         ))
@@ -672,6 +673,10 @@ async fn split_length_header_alone_rejects_before_the_method_reads_a_payload() {
     let limits = RpcIngressConfig {
         control_request_max_bytes: 512,
         ordinary_request_max_bytes: above_default,
+        exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits {
+            content_length: 4096,
+            ..crate::TransportMessageLimits::DEFAULT.exchange
+        },
         ..Default::default()
     };
     let small = RpcIngressConfig {
@@ -684,6 +689,7 @@ async fn split_length_header_alone_rejects_before_the_method_reads_a_payload() {
             limits,
             RpcEndpointDomain::WorkerData,
             &[
+                (DeliverExchangeUnit, 4096),
                 (RegisterExchangeDemand, 512),
                 (SubscribeExchangeGrants, 512),
                 (SubscribeTaskStatus, 128),
@@ -697,7 +703,10 @@ async fn split_length_header_alone_rejects_before_the_method_reads_a_payload() {
         (
             small,
             RpcEndpointDomain::WorkerData,
-            &[(SubscribeTaskStatus, 64)][..],
+            &[
+                (SubscribeTaskStatus, 64),
+                (DeliverExchangeUnit, 64 * 1024 * 1024),
+            ][..],
         ),
         (
             limits,
@@ -807,7 +816,7 @@ async fn subscription_request_exact_wire_size_reaches_the_handler_only_after_pre
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn both_exchange_control_requests_reach_the_data_handler_at_the_exact_control_limit() {
+async fn exchange_requests_reach_the_data_handler_at_the_exact_method_limit() {
     use crate::exchange_grant_subscription::tests::{backlog, subscription, unit_range};
     use novarocks_rpc_codec::{FieldPath, exchange_unit_codec as codec};
     use prost::Message;
@@ -832,6 +841,15 @@ async fn both_exchange_control_requests_reach_the_data_handler_at_the_exact_cont
         .unwrap();
     let admission = RpcTransportAdmission::new().unwrap();
     for (method, raw) in [
+        (
+            RpcMethod::DeliverExchangeUnit,
+            codec::encode_delivery_request(crate::exchange_grant_subscription::tests::delivery(
+                stream,
+                unit_range(1, 0, 4096),
+                Bytes::from(vec![3; 4096]),
+            ))
+            .encode_to_vec(),
+        ),
         (RpcMethod::RegisterExchangeDemand, demand.encode_to_vec()),
         (RpcMethod::SubscribeExchangeGrants, grants.encode_to_vec()),
     ] {
@@ -842,6 +860,14 @@ async fn both_exchange_control_requests_reach_the_data_handler_at_the_exact_cont
             probe.clone(),
             RpcEndpointDomain::WorkerData,
             RpcIngressConfig {
+                exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits {
+                    content_length: if method == RpcMethod::DeliverExchangeUnit {
+                        raw.len()
+                    } else {
+                        4096
+                    },
+                    ..crate::TransportMessageLimits::DEFAULT.exchange
+                },
                 ordinary_request_max_bytes: 1,
                 control_request_max_bytes: raw.len(),
                 ..Default::default()
@@ -852,7 +878,10 @@ async fn both_exchange_control_requests_reach_the_data_handler_at_the_exact_cont
         let mut frame = vec![0];
         frame.extend_from_slice(&u32::try_from(raw.len()).unwrap().to_be_bytes());
         frame.extend(raw);
-        body.send_data(Bytes::from(frame), true).unwrap();
+        let mut frame = Bytes::from(frame);
+        body.send_data(frame.split_to(2), false).unwrap();
+        body.send_data(frame.split_to(4), false).unwrap();
+        body.send_data(frame, true).unwrap();
         let reply = bounded(response).await.unwrap();
         // The probe reports Unimplemented only from the actual method.
         assert_eq!(reply.headers()["grpc-status"], "12");

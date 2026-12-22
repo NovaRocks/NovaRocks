@@ -256,10 +256,11 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     for pruned in [false, true] {
         let detail = crate::query_detail::response(
             &fixture.state.control,
-            "root",
+            &crate::fixtures::access("root"),
             entry.id.as_str(),
             pruned,
-        );
+        )
+        .await;
         assert_eq!(detail.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(detail.into_body(), usize::MAX)
             .await
@@ -278,10 +279,11 @@ async fn original_success_waits_for_complete_receipt_and_terminal_readers_share_
     assert_eq!(
         crate::query_detail::response(
             &fixture.state.control,
-            "other-user",
+            &crate::fixtures::access("other-user"),
             entry.id.as_str(),
-            false,
+            false
         )
+        .await
         .status(),
         StatusCode::OK
     );
@@ -334,8 +336,13 @@ async fn local_memory_limit_uses_the_original_query_detail_stage_number() {
                 "Query exceeded per-node memory limit of 1kB [{expected}, Top Consumers: {{Stage 0=1.25kB, RuntimeFilter=256B}}]"
             )
         );
-        let detail =
-            crate::query_detail::response(&fixture.state.control, "root", entry.id.as_str(), false);
+        let detail = crate::query_detail::response(
+            &fixture.state.control,
+            &crate::fixtures::access("root"),
+            entry.id.as_str(),
+            false,
+        )
+        .await;
         let detail = axum::body::to_bytes(detail.into_body(), usize::MAX)
             .await
             .unwrap();
@@ -383,16 +390,14 @@ async fn failure_and_management_kill_freeze_unknown_fields_before_a_late_receipt
         drop(pending);
         if managed {
             let (requester, owner) = fixture.management_requester();
-            fixture
-                .state
-                .control
-                .kill_client_query(
-                    requester.token(),
-                    entry.id.as_str(),
-                    Some("stop while the original task is closing"),
-                    ClientQueryTime::now(),
-                )
-                .unwrap();
+            crate::fixtures::kill(
+                &fixture.state.control,
+                requester.token(),
+                entry.id.as_str(),
+                Some("stop while the original task is closing"),
+            )
+            .await
+            .unwrap();
             drop(owner);
             drop(requester);
         }
@@ -740,12 +745,13 @@ async fn delete_after_last_page_preserves_success_and_original_history() {
     );
     let (requester, requester_owner) = fixture.management_requester();
     assert_eq!(
-        fixture.state.control.kill_client_query(
+        crate::fixtures::kill(
+            &fixture.state.control,
             requester.token(),
             entry.id.as_str(),
-            None,
-            ClientQueryTime::now(),
-        ),
+            None
+        )
+        .await,
         Err(KillClientQueryError::NotRunning)
     );
     drop(requester_owner);
@@ -1036,16 +1042,14 @@ async fn interrupted_get_observes_empty_completion_or_cancellation_after_buffere
             assert!(entry.state.lock().await.retained.is_none());
             fixture.assert_live_original();
             let (requester, owner) = fixture.management_requester();
-            fixture
-                .state
-                .control
-                .kill_client_query(
-                    requester.token(),
-                    entry.id.as_str(),
-                    None,
-                    ClientQueryTime::now(),
-                )
-                .unwrap();
+            crate::fixtures::kill(
+                &fixture.state.control,
+                requester.token(),
+                entry.id.as_str(),
+                None,
+            )
+            .await
+            .unwrap();
             drop(owner);
             drop(requester);
         }
@@ -1225,10 +1229,11 @@ async fn memory_delivery_cut_freezes_the_first_cause_before_the_driver_exits() {
             assert_eq!(json(&terminal), wire);
             let reply = crate::query_detail::response(
                 &fixture.state.control,
-                "root",
+                &crate::fixtures::access("root"),
                 entry.id.as_str(),
                 false,
-            );
+            )
+            .await;
             let body = axum::body::to_bytes(reply.into_body(), usize::MAX)
                 .await
                 .unwrap();
@@ -1284,10 +1289,11 @@ async fn cluster_memory_settlement_retains_the_winning_message_and_replay() {
         for pruned in [false, true] {
             let response = crate::query_detail::response(
                 &fixture.state.control,
-                "root",
+                &crate::fixtures::access("root"),
                 entry.id.as_str(),
                 pruned,
-            );
+            )
+            .await;
             let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
                 .await
                 .unwrap();
@@ -1430,8 +1436,13 @@ async fn successful_counter_cutoff_wakes_without_get_and_late_stop_only_updates_
         }
 
         publish_stop(&writer, task);
-        let detail =
-            crate::query_detail::response(&fixture.state.control, "root", entry.id.as_str(), false);
+        let detail = crate::query_detail::response(
+            &fixture.state.control,
+            &crate::fixtures::access("root"),
+            entry.id.as_str(),
+            false,
+        )
+        .await;
         assert_eq!(detail.status(), StatusCode::OK);
         let raw = axum::body::to_bytes(detail.into_body(), usize::MAX)
             .await

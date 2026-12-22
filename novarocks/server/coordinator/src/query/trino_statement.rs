@@ -7,6 +7,9 @@ pub(crate) mod prepared_description;
 use super::*;
 
 mod kill_query;
+mod operation_access;
+#[cfg(test)]
+pub(super) mod tests;
 use crate::query_execution::dml::truncate::{TruncateCommand, TruncateTarget};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
@@ -79,6 +82,17 @@ impl CoordinatorQuerySession {
             .statement_clock
             .capture()
             .map_err(internal_error)?;
+        {
+            let properties = self
+                .state
+                .lock()
+                .map_err(poisoned_state)?
+                .property_inputs()
+                .clone();
+            self.execution_authorization
+                .check(&self.access, &properties)
+                .await?;
+        }
         let statement = novarocks_query::sql::parse_single_statement(&source)
             .map_err(|error| QueryServiceError::from_user_error(error.to_user_error(&source)))?;
         let snapshots =
@@ -541,6 +555,10 @@ impl CoordinatorQuerySession {
             mut statement,
             input,
         } = entry;
+        let access = operation_access::CommandAccess::new(&self.access, &input);
+        if let Err(error) = operation_access::while_active(&input, access.product(&command)).await {
+            return Ok(self.governed_typed_error(error, statement));
+        }
         let router = self.service.product_command_router.clone();
         let command = match command {
             ProductSqlCommand::Catalog(command) => match *command {
@@ -705,6 +723,12 @@ impl CoordinatorQuerySession {
                 &preparation,
                 input.request.execution().sql_semantics(),
             )
+        {
+            return Ok(self.governed_typed_error(error, statement));
+        }
+        let access = operation_access::CommandAccess::new(&self.access, &input);
+        if let Err(error) =
+            operation_access::while_active(&input, access.preparation(&source, &preparation)).await
         {
             return Ok(self.governed_typed_error(error, statement));
         }
@@ -1343,7 +1367,10 @@ impl CoordinatorQuerySession {
         let timing = statement.take_control_timing();
         let execution_owner =
             super::command_task::CommandRoot::new(execution_owner, &input.cancellation);
+        let access = self.access.clone();
         let worker = Box::pin(async move {
+            let publisher = view.clone();
+            let original = source.clone();
             let body = move |request: &RequestContext, context: &CommandContext| {
                 let command = match &command {
                     TrinoViewInput::Create(node) => {
@@ -1370,9 +1397,46 @@ impl CoordinatorQuerySession {
                 )
                 .map_err(|error| error.with_analysis_source(&source))
             };
-            let result = execute_product_command_edge(executor, input.request, input.command, body)
+            let result = async {
+                let result = run_product_command(
+                    executor.clone(),
+                    input.request.clone(),
+                    input.command.clone(),
+                    body,
+                )
                 .await
-                .map_err(product_command_error);
+                .map_err(|error| product_command_error(error.into_command_error()))?;
+                let prepared = match result {
+                    crate::view::command::ViewExecution::Complete(output) => return Ok(*output),
+                    crate::view::command::ViewExecution::Create(prepared) => prepared,
+                };
+                // INVOKER views use ordinary SELECT on the bound definition, from
+                // the same analysis that produced the declaration for publication.
+                for read in &prepared.reads {
+                    crate::query_execution::completion_facts::check_select(
+                        input.command.connector_context().stop(),
+                        &access,
+                        read,
+                    )
+                    .await
+                    .map_err(|error| {
+                        product_command_error(
+                            CommandError::from(error).with_analysis_source(&original),
+                        )
+                    })?;
+                }
+                execute_product_command_edge(
+                    executor,
+                    input.request,
+                    input.command,
+                    move |_, context| {
+                        publisher.publish_create(*prepared, &original, context.connector_context())
+                    },
+                )
+                .await
+                .map_err(product_command_error)
+            }
+            .await;
             Ok((result, execution_owner.returned()))
         }) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, worker)
@@ -2258,6 +2322,458 @@ async fn prepared_insert_and_table_execute_only_transfer_live_preparations() {
                     workload.wait_until_no_root_responsibilities().await;
                     assert_eq!(workload.snapshot().admitted_queries, 0);
                 }
+            }
+        },
+    )
+    .await;
+}
+
+#[cfg(test)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn claimed_execution_authorization_is_interruptible_and_precedes_parsing_and_admission() {
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_query::{
+        query_control::{
+            ClientQueryConclusion, ClientQueryStart, ClientQueryTime, ManagementCancellationRequest,
+        },
+        session::StatementSessionRequest,
+    };
+    crate::server::with_statement_service(
+        Default::default(),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        async |service, workload, request| {
+            let control = &service.query_control;
+            let policy = Arc::new(TestPolicy::default());
+            for (case, expected) in [
+                ("deny", QueryServiceErrorKind::PermissionDenied),
+                ("offline", QueryServiceErrorKind::Unavailable),
+                ("id", QueryServiceErrorKind::Interrupted),
+                ("stop", QueryServiceErrorKind::Interrupted),
+                ("abandon", QueryServiceErrorKind::Interrupted),
+                ("allow", QueryServiceErrorKind::Parse),
+            ] {
+                let (id, identity, value) = request(control, "alice").into_parts();
+                let registration = control
+                    .register_client_query(
+                        id.clone(),
+                        identity.clone(),
+                        None,
+                        None,
+                        ClientQueryTime::now(),
+                    )
+                    .unwrap();
+                let ClientQueryStart::Claimed(claim) =
+                    control.claim_client_query(&registration, ClientQueryTime::now())
+                else {
+                    panic!("original claim missing")
+                };
+                let input =
+                    StatementSessionRequest::new(id.clone(), identity, value, policy.clone())
+                        .with_client_query_claim(claim);
+                let admission = input.admission();
+                let session = service.open_coordinator_statement_session(input).unwrap();
+                let (entered, release) =
+                    policy.suspend(Call::System(SystemAction::ExecuteQuery(id.as_str().into())));
+                let execute = session.execute_statement("SELECT * FROM");
+                tokio::pin!(execute);
+                tokio::select! {
+                    entered = entered => entered.unwrap(),
+                    _ = &mut execute => panic!("statement escaped authorization"),
+                };
+                assert_eq!(workload.snapshot().admitted_queries, 0);
+                assert_eq!(workload.snapshot().queued_queries, 0);
+                assert!(admission.current().is_none());
+                match case {
+                    "deny" => release
+                        .send(Err(AccessError::Denied("execute".into())))
+                        .unwrap(),
+                    "offline" => release
+                        .send(Err(AccessError::SourceUnavailable("offline".into())))
+                        .unwrap(),
+                    "allow" => release.send(Ok(())).unwrap(),
+                    _ => {
+                        if case == "id" {
+                            let checked = control
+                                .authorize_query_cancellation(
+                                    &session.access,
+                                    id.as_str(),
+                                    ManagementCancellationRequest::Cancel {
+                                        user: "alice".into(),
+                                    },
+                                    ClientQueryTime::now(),
+                                )
+                                .await
+                                .unwrap();
+                            assert!(
+                                control
+                                    .cancel_authorized_query(checked, ClientQueryTime::now())
+                                    .unwrap()
+                                    .is_some()
+                            );
+                        } else {
+                            session.cancel_current(if case == "stop" {
+                                QueryCancellationReason::ClientCancelRequested
+                            } else {
+                                QueryCancellationReason::ClientDisconnected
+                            });
+                        }
+                        assert!(!release.is_closed());
+                        let result = futures::poll!(&mut execute);
+                        let std::task::Poll::Ready(Err(error)) = result else {
+                            panic!("cancellation must release the blocked check")
+                        };
+                        assert_eq!(error.kind(), expected);
+                        assert!(release.send(Ok(())).is_err());
+                        session.close();
+                        control.settle_client_query(
+                            &registration,
+                            ClientQueryConclusion::Finished,
+                            ClientQueryTime::now(),
+                        );
+                        continue;
+                    }
+                }
+                let error = execute.await.err().expect("permission or syntax failure");
+                assert_eq!(error.kind(), expected, "{case} {error:?}");
+                assert!(admission.current().is_none());
+                assert_eq!(workload.snapshot().admitted_queries, 0);
+                assert_eq!(workload.snapshot().queued_queries, 0);
+                session.close();
+                control.settle_client_query(
+                    &registration,
+                    ClientQueryConclusion::Finished,
+                    ClientQueryTime::now(),
+                );
+            }
+        },
+    )
+    .await;
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn sql_kill_authorizes_the_evaluated_owner_and_never_overrides_the_first_cancellation() {
+    use novarocks_access_control::{AccessError, CatalogAction, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_query::{
+        identity::StatementIdentity,
+        query_control::{ClientQueryConclusion, ClientQueryTime, ManagementCancellationRequest},
+        session::StatementSessionRequest,
+    };
+    let mut observations = Vec::new();
+    crate::server::with_statement_service(
+        Default::default(),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        async |mut service, workload, request| {
+            service.topology = super::tests::ready_statement_topology();
+            let control = &service.query_control;
+            let procedure = Call::Catalog(
+                "system".into(),
+                CatalogAction::ExecuteProcedure {
+                    schema: "runtime".into(),
+                    procedure: "kill_query".into(),
+                },
+            );
+            let kill = Call::System(SystemAction::KillQueryOwnedBy("alice".into()));
+            for case in [
+                "procedure",
+                "deny",
+                "offline",
+                "cancel",
+                "deadline",
+                "first",
+                "success",
+            ] {
+                let policy = Arc::new(TestPolicy::default());
+                let target = control
+                    .register_client_query(
+                        control.mint_client_query_id(),
+                        StatementIdentity::declared("alice").unwrap(),
+                        None,
+                        None,
+                        ClientQueryTime::now(),
+                    )
+                    .unwrap();
+                let (id, identity, mut value) = request(control, "operator").into_parts();
+                if case == "deadline" {
+                    value = novarocks_query::session_value::SessionValue::try_new(
+                        None,
+                        None,
+                        vec![("query_max_run_time".into(), "2s".into())],
+                        None,
+                        novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                            novarocks_result_types::TrinoJsonFacts::default(),
+                        ),
+                    )
+                    .unwrap();
+                }
+                let input = StatementSessionRequest::new(id, identity, value, policy.clone());
+                let session = service.open_coordinator_statement_session(input).unwrap();
+                // The service fixture installs identity only. Literal arguments
+                // still pass through the command's required constant evaluator.
+                let sql = format!(
+                    "CALL system.runtime.kill_query('{}', 'original')",
+                    target.id()
+                );
+                let (entered, mut release) = policy.suspend(if case == "procedure" {
+                    procedure.clone()
+                } else {
+                    kill.clone()
+                });
+                let execute = session.execute_statement(&sql);
+                tokio::pin!(execute);
+                let early = tokio::select! {
+                    entered = entered => { entered.unwrap(); None },
+                    result = &mut execute => Some(result),
+                };
+                let admitted = workload.snapshot().admitted_queries;
+                let premature = control.client_query_cancellation(&target).is_some();
+                let mut first = None;
+                let entered = early.is_none();
+                let command = if let Some(output) = early {
+                    output
+                } else {
+                    match case {
+                        "procedure" | "deny" => release
+                            .send(Err(AccessError::Denied("denied".into())))
+                            .unwrap(),
+                        "offline" => release
+                            .send(Err(AccessError::SourceUnavailable("offline".into())))
+                            .unwrap(),
+                        "cancel" => {
+                            session.cancel_current(QueryCancellationReason::ClientCancelRequested);
+                            release.closed().await;
+                        }
+                        "deadline" => {
+                            // This host also uses std::time deadlines during shutdown.
+                            // Let the original statement deadline cancel the policy wait.
+                            release.closed().await;
+                        }
+                        "first" => {
+                            let checked = control
+                                .authorize_query_cancellation(
+                                    &session.access,
+                                    target.id().as_str(),
+                                    ManagementCancellationRequest::Cancel {
+                                        user: "operator".into(),
+                                    },
+                                    ClientQueryTime::now(),
+                                )
+                                .await
+                                .unwrap();
+                            first = control
+                                .cancel_authorized_query(checked, ClientQueryTime::now())
+                                .unwrap();
+                            release.send(Ok(())).unwrap();
+                        }
+                        _ => release.send(Ok(())).unwrap(),
+                    }
+                    execute.await
+                };
+                let result = match command {
+                    Err(error) => Err(error),
+                    Ok(output) => {
+                        let (result, terminal) = output.into_parts();
+                        let decision = match result {
+                            StatementResult::GovernedCompletion(done) => {
+                                let (_, mut owner) = done.into_parts();
+                                let _ = owner.seal_success_visibility();
+                                let _ = owner.complete();
+                                Ok(())
+                            }
+                            StatementResult::GovernedError(failed) => {
+                                let (error, mut owner) = failed.into_parts();
+                                let _ = owner.fail();
+                                Err(error)
+                            }
+                            _ => Err(internal_error("Unexpected SQL kill result")),
+                        };
+                        terminal.complete();
+                        decision
+                    }
+                };
+                session.close();
+                let outcome = control.settle_client_query(
+                    &target,
+                    ClientQueryConclusion::Finished,
+                    ClientQueryTime::now(),
+                );
+                let calls = policy
+                    .calls()
+                    .into_iter()
+                    .map(|(_, call)| call)
+                    .collect::<Vec<_>>();
+                observations.push((
+                    case,
+                    entered,
+                    admitted,
+                    premature,
+                    calls.contains(&procedure),
+                    calls.contains(&kill),
+                    first,
+                    result,
+                    outcome,
+                ));
+            }
+        },
+    )
+    .await;
+    // A failed assertion must not unwind past the role host before its
+    // command terminals, products, and control pollers have closed.
+    for (case, entered, admitted, premature, procedure, kill, first, result, outcome) in
+        observations
+    {
+        assert!(entered, "Command escaped {case} authorization: {result:?}");
+        assert_eq!(admitted, 1, "{case}");
+        assert!(!premature, "{case}");
+        assert!(procedure, "{case}");
+        assert_eq!(kill, case != "procedure", "{case}");
+        if case == "success" {
+            result.unwrap();
+            let Some(ClientQueryConclusion::ManagementCancellation(receipt)) = outcome else {
+                panic!("a successful kill needs its own receipt")
+            };
+            assert_eq!(receipt.user(), "operator");
+            assert_eq!(receipt.message(), Some("original"));
+            continue;
+        }
+        let error = result.expect_err("only a winning SQL cancellation may succeed");
+        match case {
+            "procedure" => assert_eq!(error.kind(), QueryServiceErrorKind::PermissionDenied),
+            "offline" => assert_eq!(error.kind(), QueryServiceErrorKind::Unavailable),
+            "deny" => assert_eq!(
+                error.user_error().unwrap().code().as_str(),
+                "sql.admit.kill_query_permission_denied"
+            ),
+            "first" => assert_eq!(
+                error.user_error().unwrap().code().as_str(),
+                "sql.admit.kill_query_target_not_running"
+            ),
+            "cancel" => assert_eq!(error.kind(), QueryServiceErrorKind::Interrupted),
+            "deadline" => assert_eq!(error.kind(), QueryServiceErrorKind::Timeout),
+            _ => unreachable!(),
+        }
+        if case == "first" {
+            assert!(first.is_some());
+            assert_eq!(
+                outcome,
+                first.map(ClientQueryConclusion::ManagementCancellation)
+            );
+        } else {
+            assert_eq!(outcome, Some(ClientQueryConclusion::Finished));
+        }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn only_executed_session_assignments_require_a_fresh_set_decision() {
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_query::{
+        session::StatementSessionRequest,
+        session_value::{PreparedStatementDefinition, PreparedStatementSnapshot},
+    };
+    crate::server::with_statement_service(
+        Default::default(),
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        async |mut service, workload, request| {
+            service.topology = super::tests::ready_statement_topology();
+            let definition = "WITH SESSION novarocks_pipeline_dop = 2 SELECT 1";
+            let snapshot = PreparedStatementSnapshot::new(vec![(
+                "p".into(),
+                PreparedStatementDefinition::new(Arc::from(definition)),
+            )])
+            .unwrap();
+            for (source, requires_set) in [
+                (
+                    "PREPARE q FROM WITH SESSION novarocks_pipeline_dop = 2 SELECT 1",
+                    false,
+                ),
+                ("RESET SESSION novarocks_pipeline_dop", false),
+                ("SET SESSION novarocks_pipeline_dop = 2", true),
+                (definition, true),
+                ("EXECUTE p", true),
+                (
+                    "EXECUTE IMMEDIATE 'WITH SESSION novarocks_pipeline_dop = 2 SELECT 1'",
+                    true,
+                ),
+                ("DESCRIBE INPUT p", true),
+                ("DESCRIBE OUTPUT p", true),
+            ] {
+                let policy = Arc::new(TestPolicy::default());
+                policy.decide(|_, call| match call {
+                    Call::System(SystemAction::SetSystemSessionProperty(_)) => {
+                        Err(AccessError::Denied("assignment".into()))
+                    }
+                    _ => Ok(()),
+                });
+                let (id, identity, value) = request(&service.query_control, "alice").into_parts();
+                let input = StatementSessionRequest::new(
+                    id,
+                    identity,
+                    value.with_prepared_statements(snapshot.clone()),
+                    policy.clone(),
+                );
+                let session = service.open_coordinator_statement_session(input).unwrap();
+                let outcome = session.execute_statement(source).await;
+                let calls = policy.calls();
+                assert_eq!(
+                    calls
+                        .iter()
+                        .filter(|(_, call)| *call
+                            == Call::System(SystemAction::SetSystemSessionProperty(
+                                "novarocks_pipeline_dop".into()
+                            )))
+                        .count(),
+                    usize::from(requires_set),
+                    "{source}: {calls:?}"
+                );
+                match outcome {
+                    Err(error) => {
+                        assert!(requires_set);
+                        assert_eq!(
+                            error.kind(),
+                            QueryServiceErrorKind::PermissionDenied,
+                            "{source} {error:?}"
+                        );
+                    }
+                    Ok(result) => {
+                        let (result, terminal) = result.into_parts();
+                        match result {
+                            StatementResult::GovernedCompletion(completion) => {
+                                assert!(!requires_set, "{source}");
+                                let (_, mut owner) = completion.into_parts();
+                                let _ = owner.seal_success_visibility();
+                                let _ = owner.complete();
+                            }
+                            StatementResult::GovernedError(failed) => {
+                                let (error, mut owner) = failed.into_parts();
+                                assert!(requires_set, "{source} {error:?}");
+                                assert_eq!(
+                                    error.kind(),
+                                    QueryServiceErrorKind::PermissionDenied,
+                                    "{source} {error:?}"
+                                );
+                                let _ = owner.fail();
+                            }
+                            _ => panic!("unexpected result for {source}"),
+                        }
+                        terminal.complete();
+                    }
+                }
+                assert!(
+                    session
+                        .state
+                        .lock()
+                        .unwrap()
+                        .property_inputs()
+                        .raw_system_value("novarocks_pipeline_dop")
+                        .is_none()
+                );
+                session.close();
+                assert_eq!(workload.snapshot().admitted_queries, 0);
             }
         },
     )

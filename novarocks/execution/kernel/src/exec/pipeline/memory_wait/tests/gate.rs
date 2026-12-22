@@ -206,15 +206,9 @@ fn attributed_driver(
     let memory = QueryMemoryBinding::for_worker_context(execution, &manager, task).unwrap();
     let owner = MemoryWaitOwner::Query(query.id());
     let capacity = manager.pool().unwrap().capacity_bytes();
-    let state = RuntimeState::for_local_execution(
-        None,
-        None,
-        Some(query_id),
-        None,
-        None,
-        Some(runtime.clone()),
-    )
-    .with_query_memory(Some(memory));
+    let state =
+        RuntimeState::for_local_execution(None, None, Some(query_id), None, Some(runtime.clone()))
+            .with_query_memory(Some(memory));
     let exchange = LocalExchange::with_watermark(
         1,
         1,

@@ -7,3 +7,8 @@ NULL
 -- types	varchar	bigint
 c1	_col1
 NULL	1500
+
+-- query 7
+-- types	bigint	varchar
+unique_keys	digest
+1500	D6F2EA5282EDAC8A

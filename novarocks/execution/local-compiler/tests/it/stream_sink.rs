@@ -181,6 +181,7 @@ fn assert_order(
     let mut inputs = consumer.exchange_inputs().values();
     let input = inputs.next().expect("expected the peer exchange source");
     assert!(inputs.next().is_none());
+    assert_eq!(branch.edge().get(), 2);
     assert_eq!(branch.contract().role, role);
     assert_eq!(input.role, role);
     assert_eq!(input.order, expected);
@@ -312,6 +313,7 @@ fn ordinary_stream_sends_each_distinct_column_in_declared_order() {
         let expected = (0..WIDTH)
             .map(|i| slots[if reverse { WIDTH - 1 - i } else { i }])
             .collect::<Vec<_>>();
+        assert_eq!(branch.edge().get(), 2);
         assert_eq!(branch.output_columns(), expected);
         assert!(graph.requirements().entries().iter().any(|entry| matches!(entry,
             BindingRequirement::ExchangeOutput { branch: 0, layout, .. } if layout.slots() == expected

@@ -617,7 +617,7 @@ impl<'a> AnalyzerContext<'a> {
             "max",
             false,
             std::slice::from_ref(&marker_argument),
-            || Ok(Vec::new()),
+            |_| Ok(Vec::new()),
             self.constant_policy,
             self.purpose,
             super::resolve_expr::AggregateCallSite::Group(novarocks_sql_parser::SYNTHETIC),

@@ -94,6 +94,7 @@ impl ConnectorOriginalResultScopeCheck for ReadOriginalCheck {
     }
 }
 struct StatisticsReadAction {
+    access: novarocks_access_control::StatementAccess,
     family: novarocks_result_types::ClientPresentationFamily,
     io: Arc<MetadataIoAdmission>,
     origin: ResultWindowAlias,
@@ -111,8 +112,8 @@ struct StatisticsReadAction {
     metadata_cpu: Option<Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>>,
     source: Option<Arc<dyn StatisticsSummaryReadOriginal>>,
     future: Option<novarocks_connector_api::connector::StatisticsSessionFuture<'static, ()>>,
-    outcome: Option<Result<TableStatisticsSummary, novarocks_connector_types::ConnectorError>>,
-    receiver: Arc<Mutex<Option<Result<TableStatisticsSummary, ConnectorError>>>>,
+    outcome: Option<Result<TableStatisticsSummary, QueryServiceError>>,
+    receiver: Arc<Mutex<Option<Result<TableStatisticsSummary, QueryServiceError>>>>,
     io_failure: Option<WorkError>,
     health_failure: Option<StatementBackendHealthFailure>,
     started: bool,
@@ -204,6 +205,7 @@ impl StatisticsReadService {
             )
         })?;
         let origin = capacity.try_window_alias().map_err(fail)?;
+        let access = self.target_resolver.statement_access(context)?;
         let planning = self.target_resolver.planning_pin(&target)?;
         if planning.binding().descriptor().connector_name.as_str() != "iceberg" {
             return Err(
@@ -225,6 +227,7 @@ impl StatisticsReadService {
             MetadataIoAdmission::new(capacity.scope().clone(), profile, metadata).map_err(fail)?;
         let context = context.clone().with_io_admission(io.clone());
         Ok(Box::new(StatisticsReadAction {
+            access,
             family,
             io,
             origin,
@@ -298,8 +301,26 @@ impl StatisticsReadAction {
         let target = self.target.clone();
         let context = self.context.as_ref().unwrap().clone();
         let receiver = self.receiver.clone();
+        let access = self.access.clone();
+        let cancellation = self.cancellation.clone();
         self.future = Some(Box::pin(async move {
-            let result = read_summary(source, cpu, metadata, planning, target, context).await;
+            let result = async {
+                let fields = source.clone().prepare(metadata.clone()).await
+                    .map_err(|error| target_error(error, &target))?;
+                if let Some(fields) = fields {
+                    tokio::select! {
+                        biased;
+                        reason = cancellation.cancelled() => {
+                            return Err(novarocks_query::session_outcome::cancellation_error(reason));
+                        }
+                        checked = target.check_show_stats(&access, &fields) => checked?,
+                    }
+                    source.clone().read(cpu.clone(), metadata).await
+                        .map_err(|error| target_error(error, &target))?;
+                }
+                read_summary(source, cpu, planning, target.clone(), context).await
+                    .map_err(|error| target_error(error, &target))
+            }.await;
             let mut slot = receiver.lock().unwrap_or_else(|poison| poison.into_inner());
             assert!(slot.is_none(), "one original SHOW STATS result");
             *slot = Some(result);
@@ -320,7 +341,7 @@ impl StatisticsReadAction {
         if let Some(future) = self.future.as_mut() {
             let value = std::task::ready!(future.as_mut().poll(cx));
             if let Err(error) = value {
-                self.outcome = Some(Err(error));
+                self.outcome = Some(Err(connector_error(error)));
             }
             self.read_finished = true;
             // No result alias is extracted until actual F destruction finishes.
@@ -380,8 +401,7 @@ impl GovernedStatementAction for StatisticsReadAction {
         let evidence = self
             .outcome
             .take()
-            .expect("original read evidence receiver")
-            .map_err(|error| target_error(error, &self.target))?;
+            .expect("original read evidence receiver")?;
         if let Some(failure) = self.io_failure.as_ref() {
             return Poll::Ready(Err(work_error(failure.clone())));
         }
@@ -422,6 +442,7 @@ impl GovernedStatementAction for StatisticsReadAction {
         // Same stable action state, no worker/task or second original owner.
         *target = Some(Box::new(StatisticsReadResidual {
             original: StatisticsReadAction {
+                access: self.access.clone(),
                 family: self.family,
                 io: self.io.clone(),
                 origin: self.origin.clone(),
@@ -499,7 +520,7 @@ impl GovernedStatementResidual for StatisticsReadResidual {
         if let Some(future) = original.future.as_mut() {
             let result = std::task::ready!(future.as_mut().poll(cx));
             if let Err(error) = result {
-                original.outcome = Some(Err(error));
+                original.outcome = Some(Err(connector_error(error)));
             }
             original.read_finished = true;
             drop(original.future.take());
@@ -599,15 +620,10 @@ fn target_error(
 async fn read_summary(
     source: Arc<dyn StatisticsSummaryReadOriginal>,
     cpu: Arc<dyn StatisticsCpuPort>,
-    metadata: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     target: application::StatisticsTableTarget,
     context: ConnectorRequestContext,
 ) -> Result<TableStatisticsSummary, ConnectorError> {
-    let mut read = source.clone().read(cpu.clone(), metadata);
-    let returned = read.as_mut().await;
-    drop(read);
-    returned?;
     std::future::poll_fn(|cx| cpu.poll_closed(cx)).await?;
     let mut received = None;
     source.take_result_in(&mut received)?;

@@ -17,3 +17,7 @@
 
 mod operations;
 mod ordered_retained_stream;
+
+mod task_identity;
+
+mod descriptor;

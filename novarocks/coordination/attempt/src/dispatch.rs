@@ -34,7 +34,43 @@ pub(crate) struct Geometry {
     size: OperationSize,
     limit: OperationSize,
 }
+/// Pure size calculation supplied at composition. It can borrow the passive
+/// request only for the duration of this call and cannot capture a host.
+pub type TaskPricing = fn(TaskOperationFields<'_>) -> Result<OperationSize, TaskExecutionError>;
+pub enum TaskOperationFields<'a> {
+    Update {
+        identity: novarocks_execution_types::TaskIdentity,
+        wait: novarocks_execution_types::MaxWait,
+        domain: &'a crate::effect::TaskDomainIntent,
+    },
+    Cancel(novarocks_execution_types::CancelTask),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TaskBatchLimits {
+    pub limits: FrozenTransportLimits,
+    pub price: TaskPricing,
+}
 impl Geometry {
+    pub(crate) fn for_lane(
+        limits: FrozenTransportLimits,
+        lane: crate::config::DispatchLane,
+    ) -> Self {
+        if lane == crate::config::DispatchLane::Ordinary {
+            return Self::ordinary(limits);
+        }
+        Self {
+            size: OperationSize {
+                request: limits.control_response_limit_field_bytes,
+                reply: 0,
+            },
+            limit: OperationSize {
+                request: limits.control_request_max_bytes,
+                reply: limits.control_response_max_bytes,
+            },
+        }
+    }
+
     pub(crate) fn ordinary(limits: FrozenTransportLimits) -> Self {
         Self {
             size: OperationSize {
@@ -162,6 +198,7 @@ impl Dispatch {
             if self.active.contains_key(&id)
                 || op.worker_process_id() != backend
                 || op.lane() != lane
+                || op.requires_control_progress() != control_progress
                 || !items.insert(id)
             {
                 return Err(TaskExecutionError::UnknownOperation);
@@ -183,10 +220,11 @@ impl Dispatch {
                 let id = operation.operation_id();
                 let remaining = deadline.saturating_duration_since(now);
                 let remaining = match &operation {
-                    OperationIntent::UpdateTask { domains, .. }
-                        if domains.iter().any(|d| {
-                            matches!(d, crate::effect::TaskDomainIntent::SplitAssignment { .. })
-                        }) =>
+                    OperationIntent::UpdateTask { domain, .. }
+                        if matches!(
+                            domain.as_ref(),
+                            crate::effect::TaskDomainIntent::SplitAssignment { .. }
+                        ) =>
                     {
                         remaining.min(self.retry.rpc_timeout())
                     }

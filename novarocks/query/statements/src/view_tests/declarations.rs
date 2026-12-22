@@ -77,7 +77,7 @@ pub(super) fn execute(
     let command = view_command(sql, &statement)
         .unwrap()
         .expect("view command");
-    service.execute_command(engine, command, context(None, "db"))
+    super::execute_view(service, engine, sql, command, context(None, "db"))
 }
 
 fn identity(name: &str) -> TableIdentity {

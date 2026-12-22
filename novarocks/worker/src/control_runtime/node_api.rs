@@ -292,8 +292,8 @@ impl WorkerControlDelivery {
     pub fn body(&self) -> &WorkerControlReplyBody {
         match self.original.body() {
             super::control_request::DirectoryDecision::Reply(body) => body,
-            super::control_request::DirectoryDecision::ForwardAbort => {
-                unreachable!("Abort routing is handled by the original Worker call")
+            super::control_request::DirectoryDecision::ForwardClose => {
+                unreachable!("Close routing is handled by the original Worker call")
             }
         }
     }
@@ -302,35 +302,30 @@ impl WorkerControlDelivery {
 pub struct WorkerNodeExecutionDelivery {
     original: RequestDelivery<WorkerNodeExecutionReplyBody>,
 }
-/// A Create uses the NodeExecution R only after its actual address exists. Before
-/// that, the same call receives the Root's original retry/closing decision.
-pub enum WorkerAbortDelivery {
+/// Both close operations consult the directory before entering a hosted instance.
+pub enum WorkerCloseDelivery {
     Directory(WorkerControlDelivery),
     Hosted(WorkerNodeExecutionDelivery),
 }
 pub enum WorkerCreateDelivery {
     NodeExecution(WorkerNodeExecutionDelivery),
     BeforeNodeExecution(WorkerControlDelivery),
-    MissingCatalogMetadata { operation: TaskOperationId },
 }
 pub enum WorkerCreateReply<'a> {
     NodeExecution(&'a WorkerNodeExecutionReplyBody),
     Root(&'a WorkerControlReplyBody),
-    MissingCatalogMetadata,
 }
 impl WorkerCreateDelivery {
     pub fn operation(&self) -> TaskOperationId {
         match self {
             Self::NodeExecution(original) => original.operation(),
             Self::BeforeNodeExecution(original) => original.operation(),
-            Self::MissingCatalogMetadata { operation } => *operation,
         }
     }
     pub fn reply(&self) -> WorkerCreateReply<'_> {
         match self {
             Self::NodeExecution(original) => WorkerCreateReply::NodeExecution(original.body()),
             Self::BeforeNodeExecution(original) => WorkerCreateReply::Root(original.body()),
-            Self::MissingCatalogMetadata { .. } => WorkerCreateReply::MissingCatalogMetadata,
         }
     }
 }
@@ -534,7 +529,6 @@ impl WorkerTaskControl {
         deadline: WorkerMonotonicInstant,
         ingress: WorkerIngressResponsibility,
     ) -> Result<WorkerCreateDelivery, WorkerRequestError> {
-        let operation = request.envelope().operation_id();
         let payload = TaskCreatePayload {
             id: self.node.next_payload(),
             request,
@@ -558,9 +552,6 @@ impl WorkerTaskControl {
                 Ok(WorkerCreateDelivery::BeforeNodeExecution(
                     WorkerControlDelivery { original },
                 ))
-            }
-            NodeCreateHandle::MissingCatalogMetadata => {
-                Ok(WorkerCreateDelivery::MissingCatalogMetadata { operation })
             }
         }
     }
@@ -589,40 +580,61 @@ impl WorkerTaskControl {
         &self,
         request: AbortNodeExecution,
         deadline: WorkerMonotonicInstant,
-    ) -> Result<WorkerAbortDelivery, WorkerRequestError> {
-        use super::control_request::DirectoryDecision;
-        let node_execution = request.node_execution();
-        let operation = request.envelope().operation_id();
-        let route = self.node.submit_control(
-            self.node.next_source(),
-            operation,
+    ) -> Result<WorkerCloseDelivery, WorkerRequestError> {
+        self.close(
+            request.node_execution(),
+            request.envelope().operation_id(),
             deadline,
-            ControlInput::Abort {
-                node_execution,
-                cause: request.cause(),
-            },
-        )?;
+            Some(request.cause()),
+            #[cfg(novarocks_dev_controls)]
+            false,
+        )
+        .await
+    }
+    async fn close(
+        &self,
+        node_execution: NodeExecutionRef,
+        operation: TaskOperationId,
+        deadline: WorkerMonotonicInstant,
+        cause: Option<novarocks_execution_types::AbortCause>,
+        #[cfg(novarocks_dev_controls)] panic_on_release: bool,
+    ) -> Result<WorkerCloseDelivery, WorkerRequestError> {
+        use super::control_request::DirectoryDecision;
+        let (root, hosted) = match cause {
+            Some(cause) => (
+                ControlInput::Abort {
+                    node_execution,
+                    cause,
+                },
+                NodeExecutionCommand::Abort { cause },
+            ),
+            None => (
+                ControlInput::Release { node_execution },
+                NodeExecutionCommand::Release,
+            ),
+        };
+        let route = self
+            .node
+            .submit_control(self.node.next_source(), operation, deadline, root)?;
         let original = route.await.map_err(|_| WorkerRequestError::OwnerFailed)?;
         match original.body() {
             DirectoryDecision::Reply(_) => {
-                Ok(WorkerAbortDelivery::Directory(WorkerControlDelivery {
+                Ok(WorkerCloseDelivery::Directory(WorkerControlDelivery {
                     original,
                 }))
             }
-            DirectoryDecision::ForwardAbort => {
+            DirectoryDecision::ForwardClose => {
                 let delivery = self
                     .node_execution_request(
                         node_execution,
                         operation,
                         deadline,
-                        NodeExecutionCommand::Abort {
-                            cause: request.cause(),
-                        },
+                        hosted,
                         #[cfg(novarocks_dev_controls)]
-                        false,
+                        panic_on_release,
                     )
                     .await?;
-                Ok(WorkerAbortDelivery::Hosted(delivery))
+                Ok(WorkerCloseDelivery::Hosted(delivery))
             }
         }
     }
@@ -660,7 +672,7 @@ impl WorkerTaskControl {
         &self,
         request: ReleaseNodeExecution,
         deadline: WorkerMonotonicInstant,
-    ) -> Result<WorkerNodeExecutionDelivery, WorkerRequestError> {
+    ) -> Result<WorkerCloseDelivery, WorkerRequestError> {
         self.release_inner(
             request,
             deadline,
@@ -676,7 +688,7 @@ impl WorkerTaskControl {
         request: ReleaseNodeExecution,
         deadline: WorkerMonotonicInstant,
         panic_on_release: bool,
-    ) -> Result<WorkerNodeExecutionDelivery, WorkerRequestError> {
+    ) -> Result<WorkerCloseDelivery, WorkerRequestError> {
         self.release_inner(request, deadline, panic_on_release)
             .await
     }
@@ -686,12 +698,12 @@ impl WorkerTaskControl {
         request: ReleaseNodeExecution,
         deadline: WorkerMonotonicInstant,
         #[cfg(novarocks_dev_controls)] panic_on_release: bool,
-    ) -> Result<WorkerNodeExecutionDelivery, WorkerRequestError> {
-        self.node_execution_request(
+    ) -> Result<WorkerCloseDelivery, WorkerRequestError> {
+        self.close(
             request.node_execution(),
             request.envelope().operation_id(),
             deadline,
-            NodeExecutionCommand::Release,
+            None,
             #[cfg(novarocks_dev_controls)]
             panic_on_release,
         )

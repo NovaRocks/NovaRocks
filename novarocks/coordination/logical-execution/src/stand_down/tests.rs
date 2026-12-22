@@ -50,6 +50,9 @@ fn ids() -> OperationIds {
     OperationIds::new(IdSeed::new(19, 29))
 }
 fn ledger(n: u8, mode: StandDownMode) -> NodeExecutionStandDownLedger {
+    ledger_until(n, mode, 100)
+}
+fn ledger_until(n: u8, mode: StandDownMode, end: u64) -> NodeExecutionStandDownLedger {
     let mut ledger = NodeExecutionStandDownLedger::new(
         activation(),
         &(1..=n).map(p).collect::<Vec<_>>(),
@@ -65,7 +68,7 @@ fn ledger(n: u8, mode: StandDownMode) -> NodeExecutionStandDownLedger {
             )
             .unwrap();
     }
-    ledger.begin(mode, time(100)).unwrap();
+    ledger.begin(mode, time(end)).unwrap();
     ledger
 }
 fn cancelled() -> StandDownMode {
@@ -101,9 +104,13 @@ fn settle(
         s,
     )
 }
-fn worker(closure: AbortWorkerClosure) -> AbortIssueSettlement {
+fn worker(closure: WorkerClosure) -> AbortIssueSettlement {
     AbortIssueSettlement::Worker {
-        outcome: OperationOutcome::Accepted,
+        outcome: match closure {
+            WorkerClosure::Aborting(_) => OperationOutcome::Accepted,
+            WorkerClosure::Gone(_) => OperationOutcome::Gone,
+            _ => OperationOutcome::NodeExecutionTerminalReceipt,
+        },
         closure,
     }
 }
@@ -211,10 +218,10 @@ fn sibling_can_dispatch_during_backoff_and_cleanup_has_one_deadline() {
 #[test]
 fn every_worker_closing_state_acknowledges_closure() {
     for closure in [
-        AbortWorkerClosure::Aborting,
-        AbortWorkerClosure::Releasing,
-        AbortWorkerClosure::TerminalRetained,
-        AbortWorkerClosure::Gone,
+        WorkerClosure::Aborting(novarocks_execution_types::AbortCause::QueryFailed),
+        WorkerClosure::Releasing,
+        WorkerClosure::TerminalRetained(Some(novarocks_execution_types::AbortCause::QueryFailed)),
+        WorkerClosure::Gone(Some(novarocks_execution_types::AbortCause::QueryFailed)),
     ] {
         let mut l = ledger(1, cancelled());
         let d = issue(&mut l, 0, 1, &mut ids());
@@ -236,7 +243,9 @@ fn invalid_worker_outcome_and_foreign_actions_preserve_original_issue() {
             d,
             AbortIssueSettlement::Worker {
                 outcome: OperationOutcome::OwnerFailed,
-                closure: AbortWorkerClosure::Gone
+                closure: WorkerClosure::Gone(Some(
+                    novarocks_execution_types::AbortCause::QueryFailed
+                ))
             }
         ),
         Err(NodeExecutionStandDownError::InvalidWorkerSettlement)
@@ -248,7 +257,9 @@ fn invalid_worker_outcome_and_foreign_actions_preserve_original_issue() {
             action(9),
             p(1),
             d.request.envelope().operation_id(),
-            worker(AbortWorkerClosure::Gone)
+            worker(WorkerClosure::Gone(Some(
+                novarocks_execution_types::AbortCause::QueryFailed
+            )))
         ),
         Err(NodeExecutionStandDownError::UnknownAction)
     );
@@ -259,7 +270,9 @@ fn invalid_worker_outcome_and_foreign_actions_preserve_original_issue() {
             d.action,
             p(2),
             d.request.envelope().operation_id(),
-            worker(AbortWorkerClosure::Gone)
+            worker(WorkerClosure::Gone(Some(
+                novarocks_execution_types::AbortCause::QueryFailed
+            )))
         ),
         Err(NodeExecutionStandDownError::IdentityMismatch)
     );
@@ -280,7 +293,9 @@ fn late_worker_receipt_settles_original_operation_without_regressing_the_newer_a
         &mut l,
         51,
         first,
-        worker(AbortWorkerClosure::TerminalRetained),
+        worker(WorkerClosure::TerminalRetained(Some(
+            novarocks_execution_types::AbortCause::QueryFailed,
+        ))),
     )
     .unwrap();
     settle(&mut l, 52, second, AbortIssueSettlement::DefinitelyUnsent).unwrap();
@@ -297,7 +312,7 @@ fn late_worker_receipt_settles_original_operation_without_regressing_the_newer_a
 
 #[test]
 fn stale_transport_settlement_cannot_retract_new_authority_or_reset_its_retry() {
-    let mut l = ledger(1, cancelled());
+    let mut l = ledger_until(1, cancelled(), 200);
     let mut ids = ids();
     let first = issue(&mut l, 0, 1, &mut ids);
     settle(&mut l, 0, first, AbortIssueSettlement::TransportUnknown).unwrap();
@@ -309,25 +324,66 @@ fn stale_transport_settlement_cannot_retract_new_authority_or_reset_its_retry() 
     );
     settle(&mut l, 60, second, AbortIssueSettlement::TransportUnknown).unwrap();
     settle(&mut l, 80, first, AbortIssueSettlement::TransportUnknown).unwrap();
-    assert_eq!(l.next_abort_at(time(80)), Some(time(110)));
+    assert_eq!(l.next_abort_at(time(80)), Some(time(160)));
 }
 
 #[test]
 fn worker_closure_retains_first_branch_even_when_terminal_arrives_first() {
     let mut l = ledger(1, cancelled());
     let d = issue(&mut l, 0, 1, &mut ids());
-    settle(&mut l, 0, d, worker(AbortWorkerClosure::TerminalRetained)).unwrap();
-    settle(&mut l, 1, d, worker(AbortWorkerClosure::Aborting)).unwrap();
+    settle(
+        &mut l,
+        0,
+        d,
+        worker(WorkerClosure::TerminalRetained(Some(
+            novarocks_execution_types::AbortCause::QueryFailed,
+        ))),
+    )
+    .unwrap();
+    settle(
+        &mut l,
+        1,
+        d,
+        worker(WorkerClosure::Aborting(
+            novarocks_execution_types::AbortCause::QueryFailed,
+        )),
+    )
+    .unwrap();
     assert_eq!(
         l.snapshot(p(1)).unwrap().closure,
         NodeExecutionClosureState::TerminalRetained
     );
     assert_eq!(
-        settle(&mut l, 2, d, worker(AbortWorkerClosure::Releasing)),
+        settle(&mut l, 2, d, worker(WorkerClosure::Releasing)),
         Err(NodeExecutionStandDownError::ConflictingWorkerSettlement)
     );
-    settle(&mut l, 3, d, worker(AbortWorkerClosure::Gone)).unwrap();
-    settle(&mut l, 4, d, worker(AbortWorkerClosure::TerminalRetained)).unwrap();
+    assert_eq!(
+        settle(
+            &mut l,
+            2,
+            d,
+            worker(WorkerClosure::Aborting(AbortCause::PeerTaskFailed))
+        ),
+        Err(NodeExecutionStandDownError::ConflictingWorkerSettlement)
+    );
+    settle(
+        &mut l,
+        3,
+        d,
+        worker(WorkerClosure::Gone(Some(
+            novarocks_execution_types::AbortCause::QueryFailed,
+        ))),
+    )
+    .unwrap();
+    settle(
+        &mut l,
+        4,
+        d,
+        worker(WorkerClosure::TerminalRetained(Some(
+            novarocks_execution_types::AbortCause::QueryFailed,
+        ))),
+    )
+    .unwrap();
     assert_eq!(
         l.snapshot(p(1)).unwrap().closure,
         NodeExecutionClosureState::Gone
@@ -351,7 +407,7 @@ fn failed_closed_preserves_residual_and_positive_registry_fact_can_finish_it() {
     )
     .unwrap();
     assert!(l.closure_confirmed());
-    settle(&mut l, 2, d, worker(AbortWorkerClosure::Releasing)).unwrap();
+    settle(&mut l, 2, d, worker(WorkerClosure::Releasing)).unwrap();
     assert_eq!(
         l.snapshot(p(1)).unwrap().closure,
         NodeExecutionClosureState::WorkerProcessReplaced
@@ -442,4 +498,18 @@ fn deadline_only_shortens_and_idle_does_not_self_wake() {
     .unwrap();
     settle(&mut l, 51, d, AbortIssueSettlement::TransportUnknown).unwrap();
     assert_eq!(l.next_abort_at(time(51)), None);
+}
+
+#[test]
+fn abort_backoff_cannot_outlive_the_original_cut() {
+    let mut l = ledger_until(1, cancelled(), 25);
+    let mut ids = ids();
+    let first = issue(&mut l, 0, 1, &mut ids);
+    settle(&mut l, 0, first, AbortIssueSettlement::TransportUnknown).unwrap();
+    assert_eq!(l.next_abort_at(time(0)), Some(time(25)));
+    assert!(matches!(
+        l.poll_next_abort(time(25), action(2), &mut ids),
+        Ok(AbortPoll::Idle)
+    ));
+    assert_eq!(l.next_abort_at(time(25)), None);
 }

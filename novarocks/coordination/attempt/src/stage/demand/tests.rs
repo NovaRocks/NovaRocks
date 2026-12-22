@@ -19,7 +19,6 @@
 
 use super::*;
 use crate::start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef};
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::TaskId;
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeEdgeId, TaskIdentity};
@@ -64,9 +63,7 @@ fn build_graph(
             FrozenTask {
                 identity,
                 node_execution: sample.node_execution(),
-                task_key: UniqueId::new(i64::from(n), 1),
                 fragment_id: n,
-                initial_splits: Box::new([]),
                 split_plan_nodes: Box::new([]),
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(n)).unwrap()),

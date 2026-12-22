@@ -154,13 +154,13 @@ impl ControlRpc {
         receipt: &novarocks_execution_types::UpdateTaskReceipt,
         operation: TaskOperationId,
     ) {
-        use novarocks_execution_types::{DomainProgression, TaskDomainReceipt};
+        use novarocks_execution_types::TaskDomainReceipt;
         let task = receipt.identity();
         let execution = task.query_execution_id();
         if self
             .grant(execution)
             .is_some_and(|grant| grant.target.action == Action::SubscriptionLiveness)
-            && matches!(receipt.domains(), [TaskDomainReceipt::OpenExchangeEdges { progression: DomainProgression::Apply | DomainProgression::Idempotent, opened, .. }] if !opened.is_empty())
+            && matches!(receipt.receipt(),TaskDomainReceipt::OpenExchangeEdges{opened} if !opened.is_empty())
         {
             eprintln!(
                 "{} execution_id={} backend={} operation_id={operation}",
@@ -399,21 +399,22 @@ impl ControlRpc {
         let OperationIntent::UpdateTask(update) = intent else {
             return;
         };
-        for domain in update.domains() {
+        {
+            let domain = update.domain();
             let TaskDomainUpdate::SplitAssignment(split) = domain else {
-                continue;
+                return;
             };
             let Some(label) = self.split_label(update.identity(), split.node()) else {
-                continue;
+                return;
             };
             let Some((first, last)) = split.offer().range() else {
-                continue;
+                return;
             };
             use novarocks_rpc_codec::operation::wire_size;
             let Ok(operation_bytes) =
                 wire_size::update(update, false).and_then(wire_size::batch_item)
             else {
-                continue;
+                return;
             };
             eprintln!(
                 "{} {label} operation={} fingerprint={} request_bytes={request_bytes} operation_bytes={operation_bytes} first={} last={} sealed={}",

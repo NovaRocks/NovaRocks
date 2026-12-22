@@ -201,7 +201,9 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
                 )
                 .await
                 .unwrap();
-            let state = codec::decode_demand_response(&reply, &[stream], path()).unwrap();
+            let state = codec::decode_demand_response(&reply, &[stream], path())
+                .unwrap()
+                .results;
             assert_eq!(state[0].outcome, Ok(facts(0, unit.wire_bytes)));
         }
         let delta = live.message().await.unwrap().unwrap();

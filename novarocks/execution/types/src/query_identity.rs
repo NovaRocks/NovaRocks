@@ -121,6 +121,13 @@ impl QueryExecutionId {
     pub const fn attempt_id(self) -> AttemptId {
         self.attempt_id
     }
+
+    /// Compact key for consumers already scoped to this query. A process-wide
+    /// lookup must use TaskIdentity, since another query can reuse all three IDs.
+    pub const fn task_key(self, stage: StageId, task: TaskId) -> novarocks_cluster_types::UniqueId {
+        let low = ((stage.get() as u64) << 32) | task.get() as u64;
+        novarocks_cluster_types::UniqueId::new(self.attempt_id.get() as i64, low as i64)
+    }
 }
 
 impl Ord for QueryExecutionId {

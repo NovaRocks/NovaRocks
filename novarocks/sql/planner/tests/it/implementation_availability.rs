@@ -721,3 +721,61 @@ fn ordinary_visibility_and_lambda_diagnostics_preserve_the_original_source() {
         );
     }
 }
+
+#[test]
+fn bitwise_and_checksum_windows_freeze_exact_single_overload_and_suffix_frame() {
+    use novarocks_physical_plan::{AggregatePhase, NodeKind, NullOrdering, SortDirection};
+    use novarocks_scalar_types::{WindowBound, WindowFrameUnits};
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
+
+    let fields = [
+        Field::new("k", DataType::Int64, false),
+        Field::new("v", DataType::Int64, true),
+    ];
+    for name in [
+        "bitwise_and_agg",
+        "bitwise_or_agg",
+        "bitwise_xor_agg",
+        "checksum",
+    ] {
+        let sql = format!(
+            "SELECT {name}(DISTINCT v ORDER BY k DESC) OVER (
+            ORDER BY k ASC NULLS LAST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM t"
+        );
+        let source = try_sql_source_with_declared_fields_in(installed![Aggregate], &sql, &fields)
+            .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        let window = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|fragment| fragment.nodes().values())
+            .find_map(|node| match &node.kind {
+                NodeKind::Window(window) => Some(window),
+                _ => None,
+            })
+            .expect("window node");
+        let [call] = window.calls.as_ref() else {
+            panic!("one window call");
+        };
+        let state = call.aggregate_binding.as_ref().unwrap();
+        assert_eq!(state.phase, AggregatePhase::Single);
+        assert_eq!(
+            call.binding.function_id.as_str(),
+            format!("builtin.aggregate/{name}/v1")
+        );
+        assert_eq!(call.binding.function_id, state.function.function_id);
+        assert_eq!(call.binding.overload, state.function.overload);
+        assert!(call.distinct);
+        assert_eq!(call.arguments.len(), 1);
+        assert!(call.order_by.is_empty());
+        let [key] = window.order_by.as_ref() else {
+            panic!("one OVER key");
+        };
+        assert_eq!(key.direction, SortDirection::Ascending);
+        assert_eq!(key.null_ordering, NullOrdering::Last);
+        let frame = call.frame.as_ref().unwrap();
+        assert_eq!(frame.units, WindowFrameUnits::Rows);
+        assert_eq!(frame.start, WindowBound::CurrentRow);
+        assert_eq!(frame.end, WindowBound::UnboundedFollowing);
+    }
+}

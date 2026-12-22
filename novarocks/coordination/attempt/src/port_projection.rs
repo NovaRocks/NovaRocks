@@ -218,7 +218,8 @@ fn project_task_failure(
         }
         | E::DispatchRejected {
             result:
-                OperationDispatchResult::NonWorkerRejected
+                OperationDispatchResult::DefinitelyUnsent
+                | OperationDispatchResult::NonWorkerRejected
                 | OperationDispatchResult::UnclassifiedRejection
                 | OperationDispatchResult::ApplyReplyContractViolation,
             ..
@@ -383,28 +384,45 @@ pub enum AbortProjectionError {
     UnexpectedReceiptGeneration,
 }
 /// Only the original closing Worker receipt supplies isolation evidence.
-pub fn abort_worker_closure(
-    node_execution: NodeExecutionRef,
+/// The caller binds operation and generation to the original request before
+/// interpreting this payload. A cross-method replay reports the winning branch.
+pub fn worker_closure(
+    kind: OperationKind,
+    node: NodeExecutionRef,
     outcome: OperationOutcome,
     receipt: &novarocks_execution_types::NodeExecutionReceipt,
-) -> Result<novarocks_coordination_types::logical_port::AbortWorkerClosure, AbortProjectionError> {
-    if !matches!(
-        outcome,
-        OperationOutcome::Accepted
-            | OperationOutcome::Idempotent
-            | OperationOutcome::NodeExecutionTerminalReceipt
-            | OperationOutcome::Gone
-    ) {
-        return Err(AbortProjectionError::NonClosingOutcome);
+) -> Result<novarocks_coordination_types::logical_port::WorkerClosure, AbortProjectionError> {
+    use novarocks_coordination_types::logical_port::WorkerClosure as Closure;
+    use novarocks_execution_types::{
+        NodeExecutionState as State,
+        OperationKind::{AbortNodeExecution as Abort, ReleaseNodeExecution as Release},
+        OperationOutcome::{Accepted, Gone, NodeExecutionTerminalReceipt as Replay},
+    };
+    if !matches!(kind, Abort | Release) {
+        return Err(AbortProjectionError::WrongKind);
     }
-    if receipt.node_execution() != node_execution {
+    if receipt.node_execution() != node {
         return Err(AbortProjectionError::WrongNodeExecution);
     }
-    receipt
-        .state()
-        .try_into()
-        .map_err(|_| AbortProjectionError::NonClosingReceipt)
+    if !receipt.domains().is_empty() {
+        return Err(AbortProjectionError::NonClosingReceipt);
+    }
+    match (kind, outcome, receipt.state(), receipt.termination_cause()) {
+        (Release, Accepted, State::Releasing, None) | (_, Replay, State::Releasing, None) => {
+            Ok(Closure::Releasing)
+        }
+        (Abort, Accepted, State::Aborting, Some(reason))
+        | (_, Replay, State::Aborting, Some(reason)) => Ok(Closure::Aborting(reason)),
+        (Abort, Accepted, State::TerminalRetained, Some(reason)) => {
+            Ok(Closure::TerminalRetained(Some(reason)))
+        }
+        (_, Replay, State::TerminalRetained, reason) => Ok(Closure::TerminalRetained(reason)),
+        (_, Gone, State::Gone, reason) => Ok(Closure::Gone(reason)),
+        (_, Accepted | Replay | Gone, _, _) => Err(AbortProjectionError::NonClosingReceipt),
+        _ => Err(AbortProjectionError::NonClosingOutcome),
+    }
 }
+
 pub fn project_abort_settlement(
     message: &crate::port_output::AttemptToLogical<AttemptFailure>,
     resolve: &mut impl FnMut(
@@ -453,7 +471,7 @@ pub fn project_abort_settlement(
                 .ok_or(AbortProjectionError::MissingNodeExecutionReceipt)?;
             Out::Worker {
                 outcome: *outcome,
-                closure: abort_worker_closure(*node_execution, *outcome, receipt)?,
+                closure: worker_closure(original.kind, *node_execution, *outcome, receipt)?,
             }
         }
         original => {

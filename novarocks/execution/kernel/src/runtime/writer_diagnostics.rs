@@ -75,31 +75,44 @@ impl WriterDiagnostics {
     pub(crate) fn observe_fragment_unit(
         &self,
         destination: TaskIdentity,
-        fragment: &[u8],
+        batch: &arrow::record_batch::RecordBatch,
         encoded: usize,
-        limit: usize,
     ) {
+        use arrow::array::{Array, BinaryArray, Int8Array};
         use sha2::{Digest, Sha256};
-        if self.observer.is_active()
-            && self.task.worker_process_id() != destination.worker_process_id()
-        {
-            let digest = format!("{:x}", Sha256::digest(fragment));
-            let status = if encoded > limit {
-                "unit_too_large"
-            } else {
-                "fits"
-            };
+        if !self.observer.is_active() {
+            return;
+        }
+        let [kind, _, _, fragment, ..] = batch.columns() else {
+            return;
+        };
+        let Some(kind) = kind.as_any().downcast_ref::<Int8Array>() else {
+            return;
+        };
+        let Some(fragment) = fragment.as_any().downcast_ref::<BinaryArray>() else {
+            return;
+        };
+        let commit_kind =
+            novarocks_connector_api::connector::write_stack::WriterRowKind::CommitFragment
+                .to_wire();
+        for row in 0..batch.num_rows() {
+            if kind.is_null(row) || kind.value(row) != commit_kind || fragment.is_null(row) {
+                continue;
+            }
+            let bytes = fragment.value(row);
+            let digest = format!("{:x}", Sha256::digest(bytes));
             let execution = self.task.query_execution_id();
             self.observer.observe(&format!(
-                "{} execution_id={}:{}:{} task={} backend={} destination={} fragment_bytes={} encoded_bytes={encoded} limit={limit} digest={digest} status={status}",
+                "{} execution_id={}:{}:{} task={} backend={} destination_task={} destination={} fragment_bytes={} encoded_bytes={encoded} digest={digest}",
                 novarocks_observation_markers::WRITER_RESULTS_UNIT,
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
                 self.task,
                 self.task.worker_process_id(),
+                destination,
                 destination.worker_process_id(),
-                fragment.len(),
+                bytes.len(),
             ));
         }
     }

@@ -95,7 +95,7 @@ fn fixture() -> (
     Arc<LayoutProbe>,
     Arc<dyn InputConstructionFactory>,
 ) {
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None, None);
     let tracker = LayoutProbe::new("values-real-creation");
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),

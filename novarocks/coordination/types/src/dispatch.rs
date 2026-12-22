@@ -66,6 +66,8 @@ impl IngressRejection {
 pub enum OperationDispatchResult {
     WorkerReceipt(WorkerReceiptOutcome),
     IngressRejected(IngressRejection),
+    /// The original call ended before submission without a permanent rejection.
+    DefinitelyUnsent,
     /// Deterministic failure before local submission.
     NonWorkerRejected,
     /// Permanent failure without a Worker verdict or proof of non-admission.
@@ -79,13 +81,6 @@ use std::fmt;
 pub enum CapacityBound {
     /// A single indivisible request or its reply.
     OperationBytes { limit: usize, actual: usize },
-    /// Edge-open versions one producer task can mint.
-    ///
-    /// A task mints one per edge-open decision and never reuses one, so this
-    /// bound is the version space itself. It fails closed rather than wrapping
-    /// because a wrapped version would claim to be the request that opened a
-    /// different edge set.
-    EdgeOpenVersions { limit: u32 },
 }
 
 /// Facts belong to the exact FE bound that refused this request. A numeric
@@ -104,14 +99,6 @@ impl novarocks_execution_types::failure::FailureProjection for CapacityBound {
                 D::Bytes,
                 u64::try_from(actual).ok(),
                 u64::try_from(limit).ok(),
-            ),
-            Self::EdgeOpenVersions { limit } => (
-                49,
-                Some(S::Task),
-                Some(S::Task),
-                D::Items,
-                None,
-                Some(u64::from(limit)),
             ),
         };
         FailureFact::new(
@@ -138,9 +125,6 @@ impl fmt::Display for CapacityBound {
                 formatter,
                 "operation message is {actual} bytes, limit is {limit}"
             ),
-            Self::EdgeOpenVersions { limit } => {
-                write!(formatter, "edge-open versions for one task reached {limit}")
-            }
         }
     }
 }

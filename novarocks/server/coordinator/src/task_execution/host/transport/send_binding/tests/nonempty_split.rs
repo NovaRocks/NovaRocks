@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::query_execution::{
-    connector_domain::{PlanNodeAssignmentState, Split, TaskSplitAssignments},
+    connector_domain::{PlanNodeAssignmentState, Split, TaskSplitAssignment},
     split_assignment::{
         AssignmentTarget, SplitAssignmentStop, TaskUpdateOutcome, TaskUpdateTransport,
         TaskUpdateTransportErrorKind,
@@ -43,8 +43,8 @@ use novarocks_control_runtime_core::{
     scope::{WorkAdmission, WorkKind},
 };
 use novarocks_execution_types::{
-    DomainProgression, PlanNodeId, PlanNodeSplitReceipt, SplitSequence, SplitWatermark,
-    TaskDomainReceipt, UpdateTaskReceipt, operation::OperationResult,
+    PlanNodeId, PlanNodeSplitReceipt, SplitSequence, SplitWatermark, TaskDomainReceipt,
+    UpdateTaskReceipt, operation::OperationResult,
 };
 use novarocks_execution_types::{StageId, TaskId};
 
@@ -119,7 +119,7 @@ impl spi::ConnectorReadWireEncoder for Encoder {
         ))
     }
 }
-fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskSplitAssignments {
+fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskSplitAssignment {
     let selected_catalog_name =
         novarocks_connector_types::CatalogName::parse("original.nonempty").unwrap();
     let catalog = novarocks_connector_types::CatalogHandle::new(
@@ -155,7 +155,7 @@ fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskSplitAss
         .unwrap();
     assert_eq!(assignment.splits().len(), 1);
     assert!(assignment.no_more_splits());
-    TaskSplitAssignments::new(target.task_key, vec![assignment])
+    TaskSplitAssignment::new(target.task_key, assignment)
 }
 
 /// A finite frozen component graph author, rather than guessed destinations
@@ -186,14 +186,12 @@ fn original_graph(node: PlanNodeId) -> TaskGraph {
         tasks.insert(
             id,
             FrozenTask {
-                initial_splits: Box::new([]),
                 identity,
                 node_execution: NodeExecutionRef::new(
                     execution,
                     coordinator,
                     identity.worker_process_id(),
                 ),
-                task_key: UniqueId::new(592, i64::from(value)),
                 fragment_id: fragment,
                 split_plan_nodes: if value == 1 {
                     Box::new([])
@@ -295,7 +293,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             let Some(ExecutorFact::PumpTaskUpdate {
                 task: actual,
                 delivery,
-                domains,
+                domain,
                 ..
             }) = records.next_input(pump).unwrap()
             else {
@@ -303,13 +301,13 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             };
             assert_eq!(actual, task.identity());
             assert_eq!(delivery, row.delivery);
-            assert_eq!(domains.len(), 1);
+
             let TaskDomainIntent::SplitAssignment {
                 node: actual_node,
                 offer,
                 payload: same_payload,
                 ..
-            } = &domains[0]
+            } = &domain
             else {
                 panic!("the original split domain")
             };
@@ -329,7 +327,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             let passive = ProtocolIntent::UpdateTask {
                 envelope,
                 identity: actual,
-                domains: domains.into_vec().into(),
+                domain: Arc::new(domain),
             };
             let quote = split_quote(store.requests, &passive);
             assert!(
@@ -341,12 +339,12 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             let contrary_task = ProtocolIntent::UpdateTask {
                 envelope,
                 identity: graph.root_identity(),
-                domains: Arc::from([TaskDomainIntent::SplitAssignment {
+                domain: Arc::new(TaskDomainIntent::SplitAssignment {
                     node,
                     offer: row.assignment.offer(),
                     payload,
                     queued_bytes: canonical.encoded_len(),
-                }]),
+                }),
             };
             assert!(matches!(
                 store.requests.resolve(&contrary_task),
@@ -355,12 +353,12 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             let contrary_node = ProtocolIntent::UpdateTask {
                 envelope,
                 identity: actual,
-                domains: Arc::from([TaskDomainIntent::SplitAssignment {
+                domain: Arc::new(TaskDomainIntent::SplitAssignment {
                     node: PlanNodeId::new(6).unwrap(),
                     offer: row.assignment.offer(),
                     payload,
                     queued_bytes: canonical.encoded_len(),
-                }]),
+                }),
             };
             assert!(matches!(
                 store.requests.resolve(&contrary_node),
@@ -382,7 +380,7 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             };
             assert!(Arc::ptr_eq(&first, &replay));
             let request_exit = Arc::downgrade(&first);
-            let [TaskDomainUpdate::SplitAssignment(assignment)] = first.domains() else {
+            let TaskDomainUpdate::SplitAssignment(assignment) = first.domain() else {
                 panic!("one split assignment")
             };
             assert!(Arc::ptr_eq(assignment.payload(), &canonical));
@@ -406,13 +404,10 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             records
                 .operation_settled(delivery, operation, unknown)
                 .unwrap();
-            let failure = records
-                .poll(ticket, &SplitAssignmentStop::default())
-                .unwrap()
-                .unwrap_err();
-            assert_eq!(
-                failure.kind(),
-                TaskUpdateTransportErrorKind::RetryableNetwork
+            assert!(
+                records
+                    .poll(ticket, &SplitAssignmentStop::default())
+                    .is_none()
             );
             assert_eq!(records.begin(execution, &target, &request).unwrap(), ticket);
             assert!(records.next_input(pump).unwrap().is_none());
@@ -429,17 +424,12 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
                     acknowledgement: Some(novarocks_attempt::input::AckPayload::Update(
                         UpdateTaskReceipt::new(
                             actual,
-                            vec![TaskDomainReceipt::SplitAssignment {
-                                nodes: vec![
-                                    PlanNodeSplitReceipt::new(
-                                        node,
-                                        SplitWatermark::empty()
-                                            .apply_batch(SplitSequence::new(1).unwrap(), true),
-                                    )
-                                    .with_queued_splits(2),
-                                ],
-                                progression: DomainProgression::Apply,
-                            }],
+                            TaskDomainReceipt::SplitAssignment(PlanNodeSplitReceipt::new(
+                                node,
+                                SplitWatermark::empty()
+                                    .apply_batch(SplitSequence::new(1).unwrap(), true),
+                                false,
+                            )),
                         ),
                     )),
                 },
@@ -454,15 +444,14 @@ fn nonempty_split_records_keep_both_original_graph_targets_and_the_same_backend_
             else {
                 panic!("the same original accepted split receipt")
             };
-            assert_eq!(nodes.len(), 1);
             assert_eq!(
                 (
-                    nodes[0].plan_node_id,
-                    nodes[0].accepted_through_sequence,
-                    nodes[0].no_more_splits,
-                    nodes[0].queued_splits
+                    nodes.plan_node_id,
+                    nodes.accepted_through_sequence,
+                    nodes.no_more_splits,
+                    nodes.no_demand
                 ),
-                (node.get(), 1, true, 2)
+                (node.get(), 1, true, false)
             );
             let retired = records.take_retired_one().unwrap();
             assert_eq!(retired.payload, Some(payload));

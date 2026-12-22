@@ -48,7 +48,7 @@ use novarocks_scalar_types::{
 };
 
 use crate::exec::chunk::Chunk;
-use crate::exec::node::scan::{BoundScanRanges, ScanOp, ScanSource};
+use crate::exec::node::scan::{ScanOp, ScanSource};
 
 pub(crate) use super::scripted::{FixtureScanOp, SCAN_NODE};
 const FRAGMENT: FragmentId = FragmentId::new(1);
@@ -667,18 +667,7 @@ pub(crate) fn rows(chunks: &[Chunk]) -> Vec<(i64, i64)> {
 pub(crate) struct FixtureScanSource(pub(crate) Arc<FixtureScanOp>);
 
 impl ScanSource for FixtureScanSource {
-    fn bind(
-        &self,
-        ranges: BoundScanRanges,
-    ) -> crate::runtime::task::ExecutionResult<Arc<dyn ScanOp>> {
-        match ranges {
-            BoundScanRanges::None => Ok(Arc::clone(&self.0) as Arc<dyn ScanOp>),
-            other => Err(novarocks_functions::KernelFailure::Internal(
-                novarocks_functions::KernelDiagnostic::new(&format!(
-                    "fixture scan expects no frozen range, got {other:?}"
-                )),
-            )
-            .into()),
-        }
+    fn bind(&self) -> crate::runtime::task::ExecutionResult<Arc<dyn ScanOp>> {
+        Ok(Arc::clone(&self.0) as Arc<dyn ScanOp>)
     }
 }

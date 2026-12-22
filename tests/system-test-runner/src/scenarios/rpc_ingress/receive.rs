@@ -378,7 +378,7 @@ fn receive(
         }
         let release = pending.session.release(context).and_then(|outcome| {
             ensure!(
-                outcome == proto::ReleaseNodeExecutionOutcome::Released,
+                outcome == proto::TaskOperationOutcome::Accepted,
                 "unexpected release {outcome:?}"
             );
             Ok(())

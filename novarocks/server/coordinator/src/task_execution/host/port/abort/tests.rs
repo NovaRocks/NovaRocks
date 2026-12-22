@@ -33,7 +33,7 @@ use novarocks_control_runtime_core::{
     mailbox::{InputClass, InputEnvelope},
     owned_storage::OwnedSlotNeed,
 };
-use novarocks_coordination_types::logical_port::AbortWorkerClosure;
+use novarocks_coordination_types::logical_port::WorkerClosure;
 use novarocks_coordination_types::{IdSeed, OperationIds, logical_port as lp};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, NodeExecutionReceipt, NodeExecutionState, OperationOutcome,
@@ -74,7 +74,10 @@ fn acknowledgement(
         key(5).operation,
         OperationKind::AbortNodeExecution,
         outcome,
-        AckPayload::NodeExecution(NodeExecutionReceipt::new(part(11), state)),
+        AckPayload::NodeExecution(
+            NodeExecutionReceipt::new(part(11), state)
+                .with_termination_cause(Some(AbortCause::QueryFailed)),
+        ),
     )
 }
 type Received = Arc<Mutex<Vec<novarocks_coordination_types::LogicalToAttempt>>>;
@@ -576,7 +579,7 @@ fn exact_physical_generation_can_project_old_worker_closure_without_losing_newer
     };
     let fact = project_abort_settlement(&port, &mut |p, op, g| table.resolve(p, op, g)).unwrap();
     assert!(
-        matches!(fact,lp::AttemptToLogicalBody::AbortSettlement{abort_action:a,settlement:lp::AbortIssueSettlement::Worker{closure:AbortWorkerClosure::Aborting,..},..}if a==action(21))
+        matches!(fact,lp::AttemptToLogicalBody::AbortSettlement{abort_action:a,settlement:lp::AbortIssueSettlement::Worker{closure:WorkerClosure::Aborting(novarocks_execution_types::AbortCause::QueryFailed),..},..}if a==action(21))
     );
     assert!(
         table

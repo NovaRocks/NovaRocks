@@ -71,18 +71,13 @@ fn branch(
     eager: bool,
     delivery: ExchangeDeliveryRequirement,
 ) -> DataStreamSinkOperatorFactory {
-    let destination = destination_with_task_key(fixture, id);
+    let destination = destination_with_task_id(fixture, id);
     let gates = ExchangeEdgeGates::try_new([(
         edge_id(1),
-        vec![ExchangeDestinationKey::new(*destination.task_key(), 1)],
+        vec![ExchangeDestinationKey::new(destination.task_identity(), 1)],
     )])
     .unwrap();
-    gates
-        .open(
-            crate::task_execution::domain::EdgeOpenVersion::FIRST,
-            &[edge_id(1)],
-        )
-        .unwrap();
+    gates.open(&[edge_id(1)]).unwrap();
     let input = DataStreamSinkOperatorFactoryInput::try_new(
         1,
         DataStreamPartitionType::Unpartitioned,
@@ -94,7 +89,6 @@ fn branch(
     DataStreamSinkOperatorFactory::new(
         input,
         UniqueId::new(1, 2),
-        Some(11),
         1,
         fixture.transport(),
         output.clone(),
@@ -156,10 +150,10 @@ fn assert_output(fixture: &Fixture, destinations: &[i64], batches: &[&[i64]]) {
     );
     assert_eq!(ends.len(), destinations.len());
     for &id in destinations {
-        let key = UniqueId::new(9, id);
+        let key = fixture.destination_task(u32::try_from(id).unwrap());
         let units = frames
             .iter()
-            .filter(|frame| frame.receiver.stream.destination_task_key() == key)
+            .filter(|frame| frame.receiver.stream.destination() == key)
             .flat_map(|frame| frame.receiver.units.iter())
             .collect::<Vec<_>>();
         assert_eq!(units.len(), batches.len());
@@ -169,7 +163,7 @@ fn assert_output(fixture: &Fixture, destinations: &[i64], batches: &[&[i64]]) {
         }
         let end = ends
             .iter()
-            .find(|(stream, _)| stream.destination_task_key() == key)
+            .find(|(stream, _)| stream.destination() == key)
             .unwrap();
         assert_eq!(end.1.sequence.get(), batches.len() as u64 + 1);
     }
@@ -344,7 +338,7 @@ fn multicast_continues_one_parent_under_pressure_but_never_pulls_the_next() {
             let transport = transport.clone();
             move |sink| {
                 let stream = sink.groups().streams[0].stream;
-                assert_eq!(stream.destination_task_key(), UniqueId::new(9, 41));
+                assert_eq!(stream.destination().task_id().get(), 41);
                 assert_eq!(transport.demands().len(), 1);
                 let mut held = growth.take().unwrap();
                 held.set_bytes(1 << 20).unwrap();
@@ -372,7 +366,7 @@ fn multicast_continues_one_parent_under_pressure_but_never_pulls_the_next() {
                 assert!(
                     b_gates
                         .close_destination_normally(ExchangeDestinationKey::new(
-                            UniqueId::new(9, 42),
+                            fixture.destination_task(42),
                             1
                         ))
                         .unwrap()
@@ -427,7 +421,7 @@ fn unaccepted_encoding_releases_only_its_bytes_and_wakes_only_on_reopening() {
         producer.send_buffer = output.clone();
         waiting.send_buffer = output.clone();
         for (id, op) in [(41, &mut producer), (42, &mut waiting)] {
-            gate_destinations(op, vec![destination_with_task_key(&fixture, id)]);
+            gate_destinations(op, vec![destination_with_task_id(&fixture, id)]);
             prepare_test_operator(&fixture, op);
             open_edges(op, &[edge_id(1)]);
         }
@@ -444,7 +438,7 @@ fn unaccepted_encoding_releases_only_its_bytes_and_wakes_only_on_reopening() {
         assert_eq!(waiting.held.len(), 1);
         assert_eq!(output.snapshot(), (9, 10));
         assert!(producer.input_admissible());
-        let EncodedBatch::Ready(payload) = producer.encode_batch(0, &typed_int64_chunk(1)).unwrap()
+        let EncodedBatch::Ready(payload) = producer.encode_batch(&typed_int64_chunk(1)).unwrap()
         else {
             panic!("one row must fit");
         };
@@ -467,7 +461,10 @@ fn unaccepted_encoding_releases_only_its_bytes_and_wakes_only_on_reopening() {
                 .edge_gates
                 .as_ref()
                 .unwrap()
-                .close_destination_normally(ExchangeDestinationKey::new(UniqueId::new(9, 41), 1),)
+                .close_destination_normally(ExchangeDestinationKey::new(
+                    fixture.destination_task(41),
+                    1
+                ),)
                 .unwrap()
         );
         let route = producer.groups().streams[0];
@@ -698,7 +695,7 @@ fn pressure_events_distinguish_stream_custody_from_unpublished_bytes() {
             .zip(["input_wait", "unpublished", "input_wait", "released"])
     {
         assert!(event.contains(&format!(" event={name} ")));
-        assert!(event.contains(" task_key=1:2 output=9:29 node_id=1 "));
+        assert!(event.contains(" task_key=1:100000001 output=1:200000029 node_id=1 "));
         assert!(event.contains(" watermark_bytes=1"));
     }
     assert!(pressure[0].contains(" retained_bytes=3 "));

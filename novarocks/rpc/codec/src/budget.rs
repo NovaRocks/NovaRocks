@@ -17,10 +17,41 @@
 
 //! Task transport message sizes supplied by role configuration.
 
+/// Receiver settings for Exchange. Only the packing target leaves the receiver.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct ExchangeReceiveLimits {
+    pub response_size: usize,
+    pub content_length: usize,
+}
+
+impl ExchangeReceiveLimits {
+    pub const MIN_RESPONSE_SIZE: usize = 1024 * 1024;
+
+    pub fn content_length_fits_frame(bytes: usize) -> bool {
+        bytes > 0 && u32::try_from(bytes).is_ok() && bytes.checked_add(5).is_some()
+    }
+
+    pub const DEFAULT: Self = Self {
+        response_size: 16 * 1024 * 1024,
+        content_length: 64 * 1024 * 1024,
+    };
+
+    pub fn target_bytes(self) -> std::num::NonZeroU32 {
+        std::num::NonZeroU32::new(
+            self.response_size
+                .min(self.content_length)
+                .try_into()
+                .expect("validated gRPC message length"),
+        )
+        .expect("positive Exchange target")
+    }
+}
+
 /// Effective unary message limits supplied by role configuration. These are
 /// protobuf message lengths; gRPC owns its separate five-byte frame header.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct TransportMessageLimits {
+    pub exchange: ExchangeReceiveLimits,
     pub ordinary_request_max_bytes: usize,
     pub ordinary_response_max_bytes: usize,
     pub control_request_max_bytes: usize,
@@ -29,6 +60,7 @@ pub struct TransportMessageLimits {
 
 impl TransportMessageLimits {
     pub const DEFAULT: Self = Self {
+        exchange: ExchangeReceiveLimits::DEFAULT,
         ordinary_request_max_bytes: 64 * 1024 * 1024,
         ordinary_response_max_bytes: 64 * 1024 * 1024,
         control_request_max_bytes: 1024 * 1024,
@@ -46,7 +78,9 @@ impl TransportMessageLimits {
                 return None;
             }
         }
-        if self.control_request_max_bytes > self.ordinary_request_max_bytes
+        if self.exchange.response_size < ExchangeReceiveLimits::MIN_RESPONSE_SIZE
+            || !ExchangeReceiveLimits::content_length_fits_frame(self.exchange.content_length)
+            || self.control_request_max_bytes > self.ordinary_request_max_bytes
             || self.control_response_max_bytes > self.ordinary_response_max_bytes
         {
             return None;

@@ -379,6 +379,7 @@ pub struct RpcIngressRuntimeConfig {
     pub worker_threads: usize,
     pub max_blocking_threads: usize,
     pub control_worker_threads: usize,
+    pub exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits,
     pub ordinary_request_max_bytes: usize,
     pub ordinary_response_max_bytes: usize,
     pub control_request_max_bytes: usize,
@@ -388,6 +389,7 @@ pub struct RpcIngressRuntimeConfig {
 impl RpcIngressRuntimeConfig {
     pub fn message_limits(&self) -> novarocks_rpc_codec::TransportMessageLimits {
         novarocks_rpc_codec::TransportMessageLimits {
+            exchange: self.exchange,
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
             control_request_max_bytes: self.control_request_max_bytes,
@@ -400,6 +402,7 @@ impl RpcIngressRuntimeConfig {
             worker_threads: self.worker_threads,
             max_blocking_threads: self.max_blocking_threads,
             control_worker_threads: self.control_worker_threads,
+            exchange: self.exchange,
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
             control_request_max_bytes: self.control_request_max_bytes,
@@ -440,6 +443,15 @@ impl RpcIngressRuntimeConfig {
                 "runtime.native_ingress.control_response_max_bytes must not exceed ordinary_response_max_bytes"
             );
         }
+        use novarocks_rpc_codec::budget::ExchangeReceiveLimits;
+        if self.exchange.response_size < ExchangeReceiveLimits::MIN_RESPONSE_SIZE {
+            bail!("exchange.max-response-size must be at least 1MB");
+        }
+        if !ExchangeReceiveLimits::content_length_fits_frame(self.exchange.content_length) {
+            bail!(
+                "exchange.http-client.max-response-content-length must fit the gRPC length prefix and frame"
+            );
+        }
         if self.message_limits().validate().is_none() {
             bail!(
                 "runtime.native_ingress message lengths must be nonzero and fit the gRPC 4-byte length prefix"
@@ -458,6 +470,7 @@ impl Default for RpcIngressRuntimeConfig {
             worker_threads: default_worker_threads(),
             max_blocking_threads: default_max_blocking_threads(),
             control_worker_threads: default_control_worker_threads(),
+            exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits::DEFAULT,
             ordinary_request_max_bytes: default_ordinary_message_max_bytes(),
             ordinary_response_max_bytes: default_ordinary_message_max_bytes(),
             control_request_max_bytes: default_control_request_max_bytes(),
@@ -1128,11 +1141,11 @@ impl RuntimeConfig {
     /// Resolves the exchange structural limits without constructing a runtime.
     pub fn exchange_flow_limits(&self) -> Result<ExchangeFlowLimits> {
         let unit = novarocks_rpc_codec::exchange_unit_codec::grantable_delivery_payload_bytes(
-            self.native_ingress.ordinary_request_max_bytes,
+            self.native_ingress.exchange.content_length,
         )
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "runtime.native_ingress.ordinary_request_max_bytes must exceed the exchange delivery envelope of {} bytes",
+                "exchange.http-client.max-response-content-length must exceed the exchange delivery envelope of {} bytes",
                 novarocks_rpc_codec::exchange_unit_codec::max_delivery_non_payload_bytes()
             )
         })?;

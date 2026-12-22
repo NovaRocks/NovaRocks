@@ -25,7 +25,6 @@ use novarocks_physical_plan as p;
 use novarocks_plan_codec::physical_package_v2::{PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits};
 use novarocks_scalar_types::{FunctionValueType, SemanticParameters, ValueTypeStorageLifetime};
 use novarocks_sql::compiler::SqlCompileControl;
-use prost::Message;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
 #[test]
@@ -249,11 +248,10 @@ fn round_trip(rows: usize, padding_bytes: usize) {
         PackageDecodeLimits::FROZEN.wire,
     );
     let artifact = test_encoding::freeze_fragment_for_test(&package, &carrier, &control);
-    let envelope = novarocks_proto::novarocks::FrozenFragment::decode(artifact).unwrap();
     if padding_bytes != 0 {
-        assert!(envelope.package.len() > 16 << 20);
+        assert!(artifact.len() > 16 << 20);
     }
-    let chunks = receive_and_run(&envelope.package, &control);
+    let chunks = receive_and_run(&artifact, &control);
     assert_eq!(
         chunks.iter().map(|chunk| chunk.len()).collect::<Vec<_>>(),
         sizes,

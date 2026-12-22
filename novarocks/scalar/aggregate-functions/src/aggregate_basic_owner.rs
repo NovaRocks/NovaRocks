@@ -19,7 +19,8 @@
 //! DISTINCT and encoded-source aggregate OVER retain separate obligations.
 
 use super::{
-    aggregate_basic::{BasicKernel, operation, validate_contract},
+    aggregate_basic::{BasicKernel, BasicOperation, operation, validate_contract},
+    aggregate_bitwise::BitwiseKernel,
     registration::AggregateResolver,
 };
 use arrow_schema::DataType;
@@ -48,6 +49,31 @@ pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     use super::registration::Aggregate;
+    for (name, meaning) in [
+        ("bitwise_and_agg", AggregateSemantics::BitwiseAnd),
+        ("bitwise_or_agg", AggregateSemantics::BitwiseOr),
+        ("bitwise_xor_agg", AggregateSemantics::BitwiseXor),
+    ] {
+        Aggregate::exact(name, 1, "(bigint)->bigint")
+            .meaning(meaning)
+            .display(&[("bigint", "bigint")])
+            .install(
+                builder,
+                effects(),
+                PureKernelAbi::AggregateWindowV1,
+                bitwise_definition,
+            )?;
+    }
+    Aggregate::exact("checksum", 1, "(T)->varbinary")
+        .meaning(AggregateSemantics::Checksum)
+        .display(&[("T", "varbinary")])
+        .description("Checksum of the given values")
+        .install(
+            builder,
+            effects(),
+            PureKernelAbi::AggregateWindowV1,
+            bitwise_definition,
+        )?;
     Aggregate::exact("avg", 1, "(any)->derived")
         .display(&[
             ("bigint", "double"),
@@ -146,8 +172,119 @@ pub(super) fn definition(
     declaration: FunctionBindingDeclaration,
     resolver: Arc<AggregateResolver>,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
+    build(
+        name,
+        declaration,
+        resolver,
+        operation(name).expect("validated basic operation"),
+    )
+}
+
+fn bitwise_definition(
+    name: &str,
+    declaration: FunctionBindingDeclaration,
+    resolver: Arc<AggregateResolver>,
+) -> Result<FunctionDefinition, FunctionCatalogError> {
+    let operation = BitwiseFold(
+        resolver
+            .primary_semantics()
+            .expect("registered bitwise operation"),
+    );
+    build(name, declaration, resolver, operation)
+}
+
+/// Both families validate the binding, its effect scope and its exact
+/// Single contract once. Only their concrete state and frame strategy differ.
+trait Fold: Copy + Send + Sync + 'static {
+    type Kernel: PreparedAggregateKernel;
+    fn arity(self) -> usize;
+    fn supports_distinct(self) -> bool;
+    fn prepare(
+        self,
+        contract: Arc<AggregateCallContract>,
+        work: &mut CompileCheckpoints<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<Self::Kernel>, KernelFailure>;
+    fn window(
+        aggregate: Arc<Self::Kernel>,
+        contract: Arc<WindowCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure>;
+}
+
+impl Fold for BasicOperation {
+    type Kernel = BasicKernel;
+    fn arity(self) -> usize {
+        self.arity()
+    }
+    fn supports_distinct(self) -> bool {
+        false
+    }
+    fn prepare(
+        self,
+        contract: Arc<AggregateCallContract>,
+        work: &mut CompileCheckpoints<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<Arc<Self::Kernel>, KernelFailure> {
+        validate_contract(self, &contract, work)?;
+        work.flush().map_err(compile_failure)?;
+        Ok(Arc::new(BasicKernel {
+            contract,
+            operation: self,
+        }))
+    }
+    fn window(
+        aggregate: Arc<Self::Kernel>,
+        contract: Arc<WindowCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
+        super::aggregate_window_adapter::prepare(aggregate, contract, control)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct BitwiseFold(AggregateSemantics);
+
+impl Fold for BitwiseFold {
+    type Kernel = BitwiseKernel;
+    fn arity(self) -> usize {
+        1
+    }
+    fn supports_distinct(self) -> bool {
+        true
+    }
+    fn prepare(
+        self,
+        contract: Arc<AggregateCallContract>,
+        work: &mut CompileCheckpoints<'_>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<Self::Kernel>, KernelFailure> {
+        work.flush().map_err(compile_failure)?;
+        BitwiseKernel::prepare(contract, self.0, control)
+    }
+    fn window(
+        aggregate: Arc<Self::Kernel>,
+        contract: Arc<WindowCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
+        super::aggregate_bitwise::prepare_window(aggregate, contract, control)
+    }
+}
+
+fn build<O: Fold>(
+    name: &str,
+    declaration: FunctionBindingDeclaration,
+    resolver: Arc<AggregateResolver>,
+    operation: O,
+) -> Result<FunctionDefinition, FunctionCatalogError> {
     let visibility = resolver.visibility();
-    let owner = Arc::new(BasicOwner::new(name, declaration, resolver)?);
+    let owner = Arc::new(BasicOwner {
+        state_format: resolver.primary_state(),
+        operation,
+        implementations: resolver.implementations.clone(),
+        resolver,
+        declaration,
+    });
     FunctionDefinition::try_new_pure_aggregate_window(name, visibility, owner).map_err(|error| {
         FunctionCatalogError::InvalidStableIdentity {
             subject: "builtin basic aggregate pure owner",
@@ -155,29 +292,15 @@ pub(super) fn definition(
         }
     })
 }
-struct BasicOwner {
+
+struct BasicOwner<O> {
     state_format: novarocks_functions::AggregateStateFormatIdentity,
-    operation: super::aggregate_basic::BasicOperation,
+    operation: O,
     resolver: Arc<AggregateResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
 }
-impl BasicOwner {
-    fn new(
-        name: &str,
-        declaration: FunctionBindingDeclaration,
-        resolver: Arc<AggregateResolver>,
-    ) -> Result<Self, FunctionCatalogError> {
-        let implementations = resolver.implementations.clone();
-        let state_format = resolver.primary_state();
-        Ok(Self {
-            state_format,
-            operation: operation(name).expect("validated basic operation"),
-            resolver,
-            declaration,
-            implementations,
-        })
-    }
+impl<O: Fold> BasicOwner<O> {
     fn call_effects(&self, proof_scope: CallProofScope) -> CallEffects {
         let base = effects();
         CallEffects {
@@ -194,17 +317,17 @@ impl BasicOwner {
     }
 }
 
-impl PureAggregateWindowImplementation for BasicOwner {
+impl<O: Fold> PureAggregateWindowImplementation for BasicOwner<O> {
     fn prepare_aggregate_window(
         &self,
-        aggregate: Arc<BasicKernel>,
+        aggregate: Arc<O::Kernel>,
         contract: Arc<WindowCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
-        super::aggregate_window_adapter::prepare(aggregate, contract, control)
+        O::window(aggregate, contract, control)
     }
 }
-impl FunctionBindingResolver for BasicOwner {
+impl<O: Fold> FunctionBindingResolver for BasicOwner<O> {
     fn resolve(
         &self,
         request: FunctionBindingRequest<'_>,
@@ -231,7 +354,7 @@ impl FunctionBindingResolver for BasicOwner {
         self.resolver.validate_selected(selected, request, control)
     }
 }
-impl AggregateSignatureResolver for BasicOwner {
+impl<O: Fold> AggregateSignatureResolver for BasicOwner<O> {
     fn validate_value_arguments(
         &self,
         types: &[FunctionValueType],
@@ -266,7 +389,24 @@ impl AggregateSignatureResolver for BasicOwner {
         self.resolver.state_argument_contract(selected_overload)
     }
 }
-impl PureFunctionMetadataOwner for BasicOwner {
+impl<O: Fold> PureFunctionMetadataOwner for BasicOwner<O> {
+    fn admit_selected_lifecycle_profile_observed(
+        &self,
+        selected: &FunctionBindingSelection,
+        logical_argument_count: usize,
+        lifecycle: PureCallLifecycle,
+        control: &dyn PureCompileControl,
+    ) -> Result<(), FunctionBindingError> {
+        if let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle
+            && (ordered || (distinct && !self.operation.supports_distinct()))
+        {
+            return Err(FunctionBindingError::UnavailableImplementation(
+                selected.overload.clone(),
+            ));
+        }
+        self.admit_selected_profile_observed(selected, logical_argument_count, control)
+    }
+
     fn binding_resolver_owner(
         self: Arc<Self>,
     ) -> novarocks_functions::FunctionBindingResolverOwner {
@@ -280,7 +420,7 @@ impl PureFunctionMetadataOwner for BasicOwner {
         &self.implementations
     }
 }
-impl FunctionEffectOwner for BasicOwner {
+impl<O: Fold> FunctionEffectOwner for BasicOwner<O> {
     novarocks_functions::register_checked_effect_refinement!();
 
     type Error = FunctionBindingError;
@@ -318,7 +458,7 @@ impl FunctionEffectOwner for BasicOwner {
         .map_err(novarocks_functions::CheckedOwnerFailure::Original)
     }
 }
-impl PureAggregateImplementation for BasicOwner {
+impl<O: Fold> PureAggregateImplementation for BasicOwner<O> {
     novarocks_functions::register_checked_pure_preparation!(
         aggregate,
         "basic-aggregate-profile-v1"
@@ -331,13 +471,13 @@ impl PureAggregateImplementation for BasicOwner {
         Some(self.state_format.clone())
     }
 
-    type Kernel = BasicKernel;
+    type Kernel = O::Kernel;
     fn prepare_aggregate(
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
-    ) -> Result<Arc<BasicKernel>, KernelFailure> {
+    ) -> Result<Arc<O::Kernel>, KernelFailure> {
         self.prepare_core(input, contract, control, || {
             self.validate_selected(input.selected, input.request, control)
         })
@@ -356,7 +496,7 @@ impl PureAggregateImplementation for BasicOwner {
     }
 }
 
-impl BasicOwner {
+impl<O: Fold> BasicOwner<O> {
     fn refine_core(
         &self,
         input: CallEffectInput<'_>,
@@ -397,7 +537,7 @@ impl BasicOwner {
         contract: Arc<AggregateCallContract>,
         control: &dyn PureCompileControl,
         validate: impl FnOnce() -> Result<(), FunctionBindingError>,
-    ) -> Result<Arc<BasicKernel>, KernelFailure> {
+    ) -> Result<Arc<O::Kernel>, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
             .map_err(compile_failure)?;
         let result = (|| {
@@ -416,14 +556,14 @@ impl BasicOwner {
                     "basic aggregate preparation differs from its exact checked call",
                 ));
             }
-            let supported = !contract.distinct()
+            let supported = (!contract.distinct() || self.operation.supports_distinct())
                 && contract.order_keys().is_empty()
                 && input.request.logical_argument_count == self.operation.arity()
                 && input.request.logical_argument_count == input.request.arguments.len();
             work.step().map_err(compile_failure)?;
             if !supported {
                 return Err(invalid(
-                    "basic aggregate lifecycle does not implement DISTINCT or function ORDER BY",
+                    "unsupported aggregate modifiers or update channels",
                 ));
             }
             work.flush().map_err(compile_failure)?;
@@ -457,12 +597,7 @@ impl BasicOwner {
                     ));
                 }
             }
-            validate_contract(self.operation, &contract, &mut work)?;
-            work.flush().map_err(compile_failure)?;
-            let prepared = Arc::new(BasicKernel {
-                contract,
-                operation: self.operation,
-            });
+            let prepared = self.operation.prepare(contract, &mut work, control)?;
             work.flush().map_err(compile_failure)?;
             Ok(prepared)
         })();

@@ -222,6 +222,7 @@ fn events(
 
 fn stream(role: ProgramOutputRole, destination: i32, layout: &StaticLayout) -> StaticStreamBranch {
     StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         destination,
         DataStreamPartitionType::Unpartitioned,
         vec![],
@@ -513,7 +514,6 @@ fn state_with_runtime(runtime: &Arc<ExecutionRuntime>) -> RuntimeState {
             query_max_run_time_ms: Some(15_000),
             ..Default::default()
         }),
-        None,
         None,
         None,
         None,

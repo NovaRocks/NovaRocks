@@ -85,8 +85,8 @@ impl ExchangeSendBuffer {
         let source = stream.source();
         let identity = source.task();
         let execution = identity.query_execution_id();
-        let key = source.task_key();
-        let dest = stream.destination_task_key();
+        let key = identity.task_key();
+        let dest = stream.destination().task_key();
         let driver = driver
             .map(|id| format!(" driver_id={id}"))
             .unwrap_or_default();

@@ -220,8 +220,7 @@ fn producer_cancel_wakes_empty_source_and_last_retained_row_precedes_eos() {
 #[test]
 fn runtime_bound_union_uses_the_worker_watermark_without_scaling_it_by_producers() {
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
-    let state =
-        RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime.clone()));
+    let state = RuntimeState::for_local_execution(None, None, None, None, Some(runtime.clone()));
     let bytes = runtime.config().local_exchange_buffer_bytes;
     let one = chunk(1).estimated_bytes() + size_of::<QueuedChunk>();
     let count = bytes.div_ceil(one);

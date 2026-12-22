@@ -112,8 +112,7 @@ mod tests {
     #[test]
     fn exchange_bindings_lookup_by_node_id() {
         let key = ExchangeKey {
-            task_key_hi: 1,
-            task_key_lo: 2,
+            task: crate::runtime::exchange::test_task(),
             node_id: 7,
         };
         let mut b = ExchangeBindings::default();

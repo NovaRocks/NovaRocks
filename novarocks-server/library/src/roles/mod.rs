@@ -17,5 +17,6 @@
 
 //! Server-owned role runners over role-local application hosts.
 
+pub(crate) mod authorization;
 pub mod coordinator;
 pub mod worker;

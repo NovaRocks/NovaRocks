@@ -157,7 +157,8 @@ fn closure_requires_the_exact_duplicate_free_frozen_roster_for_either_dispositio
             closure_matches_roster(
                 &[a, b],
                 &AttemptConvergenceClosure::RemoteTrackingEnded {
-                    exact_node_executions: rows.into()
+                    exact_node_executions: rows.into(),
+                    resolved: Default::default()
                 }
             ),
             expected

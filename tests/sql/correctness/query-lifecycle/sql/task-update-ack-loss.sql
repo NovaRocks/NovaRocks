@@ -70,10 +70,10 @@ SELECT SUM(id) AS total FROM ${case_db}.task_update_ack_loss;
 
 -- query 12
 -- The selected BE accepts its nonempty terminal assignment, loses only the
--- reply, then observes the exact immutable retransmission as duplicates. The
+-- reply, then receives the exact immutable retransmission at RPC ingress. The
 -- result must remain complete and the retry must not re-enqueue a split.
 -- @query_lifecycle_fault=task-update-terminal-ack-drop,0
--- @task_update_replay_barrier=true
+-- @hold_task_status_until_replay=true
 -- @result_contains=45
 -- @statement_stats=nodes>=3
 SELECT SUM(id) AS total FROM ${case_db}.task_update_ack_loss;

@@ -181,6 +181,40 @@ SELECT count(*) AS num_rows, count(DISTINCT part_id) AS partitions,
 FROM observed;
 
 -- query 17
+SELECT bitwise_xor_agg(BIGINT '1' ORDER BY sum(x)) OVER () AS xor_value
+FROM (VALUES 1,2) t(x);
+
+-- query 18
+SELECT bitwise_xor_agg(BIGINT '1') OVER () AS xor_value
+FROM (VALUES 1,2) t(x);
+
+-- query 19
+SELECT i, bitwise_xor_agg(DISTINCT x ORDER BY i DESC) OVER
+           (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS moving,
+       bitwise_xor_agg(x ORDER BY i DESC) OVER
+           (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS suffix_xor,
+       to_hex(checksum(DISTINCT x) OVER
+           (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)) AS digest
+FROM (VALUES (1,2),(2,3),(3,2),(4,NULL),(5,NULL)) t(i,x)
+ORDER BY i;
+
+-- query 20
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT bitwise_or_agg(x) RESPECT NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 21
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT bitwise_or_agg(x) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 22
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT bitwise_or_agg(x) FILTER (WHERE x=1) RESPECT NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 23
+-- @expect_trino_error=NESTED_WINDOW,USER_ERROR
+SELECT bitwise_xor_agg(1 ORDER BY row_number() OVER ()) OVER ();
+
+-- query 24
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

@@ -6,7 +6,7 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - {id: ADR-0362, link: "ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Buffered and handoff exchange thresholds. Preserve the in-memory execution boundary."}
+  - {id: ADR-0365, link: "ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Buffered and handoff exchange thresholds. Preserve the in-memory execution boundary."}
 date: 2026-09-29
 provenance:
   - "discussion: 2026-09-28 to 2026-09-29 in-memory product boundary and spill retirement review"

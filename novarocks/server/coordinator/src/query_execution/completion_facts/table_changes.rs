@@ -18,6 +18,11 @@
 //! Original-statement description of a table_changes call.
 
 use super::*;
+use novarocks_access_control::{CatalogAction, StatementAccess};
+use novarocks_sql::compiler::RelationAccess;
+
+#[cfg(test)]
+mod tests;
 use crate::catalog_application::query_bindings::{
     QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
 };
@@ -64,42 +69,89 @@ impl TableChangesFactPort for CoordinatorTableChangesFacts {
                 )
             })?;
         let mut facts = Vec::with_capacity(needs.len());
-        let mut calls = self.scope.bindings.table_changes_calls.lock().await;
+        let access = statement_access(&self.owners, &self.scope)?;
         for need in needs {
-            if let Some((_, selectors)) = calls
-                .iter()
-                .find(|(original, _)| original == need.invocation())
-            {
-                facts.push(self.describe(cpu, need, selectors).await?);
-                continue;
-            }
-            self.scope
-                .bindings
-                .require_catalog_observation_allowed()
-                .map_err(SqlCompileError::Compilation)?;
-            let selectors = cpu
-                .table_changes_arguments(
-                    Arc::clone(&self.owners.required_constants),
-                    self.scope
-                        .capacity
-                        .try_clone()
-                        .map_err(super::super::required_constant_eval::work_error_to_compile)?,
-                    need.clone(),
-                )
-                .await
-                .map_err(|health| {
-                    SqlCompileError::Compilation(format!(
-                        "table_changes argument CPU failed: {health:?}"
-                    ))
-                })??;
-            facts.push(self.describe(cpu, need, &selectors).await?);
-            calls.push((need.invocation().clone(), selectors));
+            let fact = authorize_description(
+                self.scope.connector_context.stop(),
+                &access,
+                need.catalog_binding().catalog_name.as_str(),
+                need.span(),
+                async {
+                    let fact = self.describe_call(cpu, need).await?;
+                    let relation = fact.relation_access();
+                    Ok((fact, relation))
+                },
+            )
+            .await?;
+            facts.push(fact);
         }
         Ok(facts)
     }
 }
 
+/// The caller has resolved the registered function. Do not poll the argument
+/// and observation future until execution is allowed, even for a cached call.
+async fn authorize_description<T>(
+    stop: &novarocks_resource_api::stop::StopToken,
+    access: &StatementAccess,
+    catalog: &str,
+    span: novarocks_sql_parser::Span,
+    describe: impl Future<Output = Result<(T, RelationAccess), SqlCompileError>>,
+) -> Result<T, SqlCompileError> {
+    wait_for_access(
+        stop,
+        span,
+        access.check_catalog(
+            catalog,
+            CatalogAction::ExecuteFunction {
+                schema: "system".into(),
+                function: "table_changes".into(),
+            },
+        ),
+    )
+    .await?;
+    let (fact, read) = describe.await?;
+    check_select(stop, access, &read).await?;
+    Ok(fact)
+}
+
 impl CoordinatorTableChangesFacts {
+    async fn describe_call(
+        &self,
+        cpu: &CoordinatorPlanningCpuSource,
+        need: &TableChangesNeed,
+    ) -> Result<TableChangesFact, SqlCompileError> {
+        let mut calls = self.scope.bindings.table_changes_calls.lock().await;
+        if let Some((_, selectors)) = calls
+            .iter()
+            .find(|(original, _)| original == need.invocation())
+        {
+            return self.describe(cpu, need, selectors).await;
+        }
+        self.scope
+            .bindings
+            .require_catalog_observation_allowed()
+            .map_err(SqlCompileError::Compilation)?;
+        let selectors = cpu
+            .table_changes_arguments(
+                Arc::clone(&self.owners.required_constants),
+                self.scope
+                    .capacity
+                    .try_clone()
+                    .map_err(super::super::required_constant_eval::work_error_to_compile)?,
+                need.clone(),
+            )
+            .await
+            .map_err(|health| {
+                SqlCompileError::Compilation(format!(
+                    "table_changes argument CPU failed: {health:?}"
+                ))
+            })??;
+        let fact = self.describe(cpu, need, &selectors).await?;
+        calls.push((need.invocation().clone(), selectors));
+        Ok(fact)
+    }
+
     async fn describe(
         &self,
         cpu: &CoordinatorPlanningCpuSource,

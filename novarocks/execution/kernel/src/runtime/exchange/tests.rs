@@ -53,13 +53,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::{
-    BoundedPayloadWriter, ExchangeFailure, ExchangeKey, ExchangePopResult, ExchangeSenderIdentity,
-    ExchangeWireMeta, ExecutionExchangeRegistry, cancel_exchange_key, decode_chunks,
-    decode_chunks_for_sender, decode_root_result_chunks, encode_chunks, encode_chunks_bounded,
+    BoundedPayloadWriter, ExchangeFailure, ExchangeKey, ExchangePopResult, ExchangeWireMeta,
+    ExecutionExchangeRegistry, cancel_exchange_key, decode_chunks, decode_chunks_for_sender,
+    decode_root_result_chunks, encode_chunks, encode_chunks_bounded,
     encode_exchange_payload_envelope, register_expected_chunk_schema,
 };
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
-use novarocks_cluster_types::UniqueId;
 use novarocks_local_program::SlotId;
 use std::io::Write as _;
 
@@ -573,8 +572,7 @@ fn receiver_uses_required_wire_recipe_and_nullable_local_schema() {
     let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
     let registry = Arc::new(ExecutionExchangeRegistry::default());
     let key = ExchangeKey {
-        task_key_hi: 88011,
-        task_key_lo: 88012,
+        task: crate::runtime::exchange::test_task(),
         node_id: 3,
     };
     registry
@@ -614,8 +612,7 @@ fn receiver_rejects_narrowing_before_registration_and_changed_duplicate_wire() {
     let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
     let registry = ExecutionExchangeRegistry::default();
     let key = ExchangeKey {
-        task_key_hi: 88013,
-        task_key_lo: 88014,
+        task: crate::runtime::exchange::test_task(),
         node_id: 3,
     };
     let error = registry
@@ -705,8 +702,7 @@ fn first_and_later_recipe_construction_refusals_leave_no_receiver() {
         });
         let registry = ExecutionExchangeRegistry::default();
         let key = ExchangeKey {
-            task_key_hi: 88015,
-            task_key_lo: refuse_at as i64,
+            task: crate::runtime::exchange::test_task(),
             node_id: 3,
         };
         let error = registry
@@ -793,8 +789,7 @@ impl UnitFixture {
         .unwrap();
         let registry = Arc::new(ExecutionExchangeRegistry::with_flow_limits(limits));
         let key = ExchangeKey {
-            task_key_hi: 88001,
-            task_key_lo: 88002,
+            task: crate::runtime::exchange::test_task(),
             node_id: 3,
         };
         registry
@@ -814,7 +809,7 @@ impl UnitFixture {
         key: ExchangeKey,
         senders: usize,
     ) -> Self {
-        let task = Owner::new_measured();
+        let task = Owner::measured_for(key.task);
         let streams = Self::streams_for(key, senders, task.identity());
         registry
             .bind_unit_receiver(
@@ -850,13 +845,8 @@ impl UnitFixture {
                     destination.worker_process_id(),
                 );
                 ExchangeStreamIdentity::try_new(
-                    ExchangeSource::new(
-                        source,
-                        UniqueId::new(88003, ordinal as i64 + 1),
-                        ordinal as u32,
-                    ),
+                    ExchangeSource::new(source, ordinal as u32),
                     destination,
-                    UniqueId::new(key.task_key_hi, key.task_key_lo),
                     FragmentNodeId::new(key.node_id),
                 )
                 .unwrap()
@@ -1382,8 +1372,7 @@ fn m07_root_ipc_preserves_large_string_dictionary_without_changing_exchange_admi
         decoded[0].columns()[0].data_type()
     );
     let key = ExchangeKey {
-        task_key_hi: 1703,
-        task_key_lo: 1704,
+        task: crate::runtime::exchange::test_task(),
         node_id: 78,
     };
     register_expected_chunk_schema(
@@ -1393,7 +1382,7 @@ fn m07_root_ipc_preserves_large_string_dictionary_without_changing_exchange_admi
         logical_status_schema(SlotId::new(72)),
     )
     .unwrap();
-    let error = decode_chunks_for_sender(key, 9, 1, &bytes).unwrap_err();
+    let error = decode_chunks_for_sender(key, &bytes).unwrap_err();
     assert!(
         error
             .to_string()
@@ -1405,8 +1394,7 @@ fn m07_root_ipc_preserves_large_string_dictionary_without_changing_exchange_admi
 #[test]
 fn decode_chunks_for_sender_preserves_dictionary_carrier_with_logical_expected_schema() {
     let key = ExchangeKey {
-        task_key_hi: 1701,
-        task_key_lo: 1702,
+        task: crate::runtime::exchange::test_task(),
         node_id: 77,
     };
     let chunk = dictionary_status_chunk(
@@ -1423,7 +1411,7 @@ fn decode_chunks_for_sender_preserves_dictionary_carrier_with_logical_expected_s
     .expect("register schema");
 
     let payload = online_unit(&[chunk], true).expect("encode dictionary payload");
-    let decoded = decode_chunks_for_sender(key, 9, 1, &payload).expect("decode sender payload");
+    let decoded = decode_chunks_for_sender(key, &payload).expect("decode sender payload");
 
     assert_eq!(decoded.len(), 1);
     assert!(matches!(
@@ -1516,8 +1504,7 @@ fn encode_chunks_round_trip_zero_column_row_count() {
 #[test]
 fn encode_chunks_normalizes_runtime_nullable_widening() {
     let key = ExchangeKey {
-        task_key_hi: 299,
-        task_key_lo: 300,
+        task: crate::runtime::exchange::test_task(),
         node_id: 27,
     };
     let expected_chunk_schema = exchange_test_chunk("_cse_0").chunk_schema_ref();
@@ -1557,7 +1544,7 @@ fn encode_chunks_normalizes_runtime_nullable_widening() {
     for source in [strict, widened] {
         let bytes = online_unit_as(&source, &prepared);
         let decoded =
-            decode_chunks_for_sender(key, 3, 1, &bytes).expect("decode independent widened unit");
+            decode_chunks_for_sender(key, &bytes).expect("decode independent widened unit");
         assert_eq!(decoded.len(), 1);
         assert_eq!(decoded[0].len(), 1);
         for (ordinal, value) in [(0, 1), (1, 2), (2, 3)] {
@@ -1637,8 +1624,7 @@ fn decode_root_result_chunks_rejects_decimal_precision_drift() {
 #[test]
 fn decode_chunks_for_sender_rejects_decimal_precision_drift() {
     let key = ExchangeKey {
-        task_key_hi: 601,
-        task_key_lo: 602,
+        task: crate::runtime::exchange::test_task(),
         node_id: 33,
     };
     let expected_schema = Arc::new(
@@ -1658,7 +1644,7 @@ fn decode_chunks_for_sender_rejects_decimal_precision_drift() {
     let chunk = decimal128_chunk_with_over_precision_value(1234_i128);
     let payload = online_unit(&[chunk], true).expect("encode drifted decimal chunk");
 
-    let err = decode_chunks_for_sender(key, 3, 1, &payload)
+    let err = decode_chunks_for_sender(key, &payload)
         .expect_err("exchange decode must reject decimal precision drift");
 
     assert!(
@@ -1852,8 +1838,7 @@ fn exchange_publication_retains_descriptor_metadata_ownership() {
     assert!(validate_root_chunk(&original).is_err());
     let payload = online_unit(&[original], true).unwrap();
     let key = ExchangeKey {
-        task_key_hi: 91_735,
-        task_key_lo: 91_736,
+        task: crate::runtime::exchange::test_task(),
         node_id: 73,
     };
     let expected = plain_declaration(&expected);
@@ -1867,9 +1852,7 @@ fn exchange_publication_retains_descriptor_metadata_ownership() {
             crate::runtime::task::exchange::test_receiver_creation_factory(),
         )
         .unwrap();
-    let decoded = registry
-        .decode_chunks_for_sender(key, ExchangeSenderIdentity::local(3, 1), &payload)
-        .unwrap();
+    let decoded = registry.decode_chunks_for_sender(key, &payload).unwrap();
     assert_eq!(decoded[0].chunk_schema().slot_ids(), &[SlotId::new(73)]);
     assert_eq!(
         decoded[0]
@@ -2024,8 +2007,7 @@ fn encode_chunks_rejects_slot_id_mismatch() {
 #[test]
 fn decode_chunks_for_sender_uses_slot_id_map_without_field_metadata() {
     let key = ExchangeKey {
-        task_key_hi: 99,
-        task_key_lo: 100,
+        task: crate::runtime::exchange::test_task(),
         node_id: 7,
     };
 
@@ -2040,7 +2022,7 @@ fn decode_chunks_for_sender_uses_slot_id_map_without_field_metadata() {
 
     let first = exchange_test_chunk_without_metadata("_cse_0");
     let first_bytes = online_unit(&[first], true).expect("encode first");
-    let first_decoded = decode_chunks_for_sender(key, 3, 1, &first_bytes).expect("decode first");
+    let first_decoded = decode_chunks_for_sender(key, &first_bytes).expect("decode first");
     assert_eq!(first_decoded.len(), 1);
     assert_eq!(
         first_decoded[0].chunk_schema().slots()[3].slot_id(),
@@ -2050,7 +2032,7 @@ fn decode_chunks_for_sender_uses_slot_id_map_without_field_metadata() {
 
     let second = exchange_test_chunk_without_metadata("_cse_2");
     let second_bytes = online_unit(&[second], false).expect("encode second");
-    let second_decoded = decode_chunks_for_sender(key, 3, 1, &second_bytes).expect("decode second");
+    let second_decoded = decode_chunks_for_sender(key, &second_bytes).expect("decode second");
     assert_eq!(second_decoded.len(), 1);
     assert_eq!(
         second_decoded[0].chunk_schema().slots()[3].slot_id(),
@@ -2064,8 +2046,7 @@ fn decode_chunks_for_sender_uses_slot_id_map_without_field_metadata() {
 #[test]
 fn decode_chunks_for_sender_rejects_partial_expected_schema_match() {
     let key = ExchangeKey {
-        task_key_hi: 1099,
-        task_key_lo: 1100,
+        task: crate::runtime::exchange::test_task(),
         node_id: 77,
     };
     let expected_chunk_schema = exchange_test_chunk("_cse_0").chunk_schema_ref();
@@ -2091,7 +2072,7 @@ fn decode_chunks_for_sender_rejects_partial_expected_schema_match() {
     let payload =
         online_unit(&[Chunk::new_with_chunk_schema(batch, chunk_schema)], true).expect("encode");
 
-    let err = decode_chunks_for_sender(key, 3, 1, &payload)
+    let err = decode_chunks_for_sender(key, &payload)
         .expect_err("partial wire schema must not match registered expected schema");
     assert!(
         err.to_string().contains("recipe digest or version differs"),
@@ -2104,8 +2085,7 @@ fn decode_chunks_for_sender_rejects_partial_expected_schema_match() {
 #[test]
 fn decode_chunks_for_sender_accepts_runtime_nullable_widening() {
     let key = ExchangeKey {
-        task_key_hi: 199,
-        task_key_lo: 200,
+        task: crate::runtime::exchange::test_task(),
         node_id: 17,
     };
     let expected_chunk_schema = exchange_test_chunk("_cse_0").chunk_schema_ref();
@@ -2142,7 +2122,7 @@ fn decode_chunks_for_sender_accepts_runtime_nullable_widening() {
     let widened = Chunk::try_new_with_chunk_schema(widened, widened_chunk_schema).expect("chunk");
 
     let payload = online_unit_as(&widened, &plain_declaration(&expected_chunk_schema));
-    let decoded = decode_chunks_for_sender(key, 3, 1, &payload).expect("decode widened chunk");
+    let decoded = decode_chunks_for_sender(key, &payload).expect("decode widened chunk");
 
     assert_eq!(decoded.len(), 1);
     assert_eq!(decoded[0].len(), widened.len());
@@ -2162,8 +2142,7 @@ fn decode_chunks_for_sender_rejects_numeric_for_opaque_descriptor() {
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
 
     let key = ExchangeKey {
-        task_key_hi: 501,
-        task_key_lo: 502,
+        task: crate::runtime::exchange::test_task(),
         node_id: 31,
     };
 
@@ -2197,7 +2176,7 @@ fn decode_chunks_for_sender_rejects_numeric_for_opaque_descriptor() {
         .expect("register expected schema");
 
     let payload = online_unit(&[wire_chunk], true).expect("encode drifted chunk");
-    let err = decode_chunks_for_sender(key, 3, 1, &payload)
+    let err = decode_chunks_for_sender(key, &payload)
         .expect_err("numeric payload must not pass as an opaque aggregate state");
     assert!(
         err.to_string().contains("recipe digest or version differs"),
@@ -2210,15 +2189,14 @@ fn decode_chunks_for_sender_rejects_numeric_for_opaque_descriptor() {
 #[test]
 fn decode_chunks_for_sender_decodes_with_wire_meta_before_schema_registration() {
     let key = ExchangeKey {
-        task_key_hi: 201,
-        task_key_lo: 202,
+        task: crate::runtime::exchange::test_task(),
         node_id: 19,
     };
     let payload = online_unit(&[exchange_test_chunk("_cse_0")], true).expect("encode");
-    assert!(decode_chunks_for_sender(key, 7, 1, &payload).is_err());
+    assert!(decode_chunks_for_sender(key, &payload).is_err());
     let expected = plain_declaration(exchange_test_chunk("_cse_0").chunk_schema());
     register_expected_chunk_schema(key, 1, expected.clone(), expected).unwrap();
-    let decoded = decode_chunks_for_sender(key, 7, 1, &payload).expect("decode after registration");
+    let decoded = decode_chunks_for_sender(key, &payload).expect("decode after registration");
     assert_eq!(decoded.len(), 1);
     assert_eq!(
         decoded[0].chunk_schema().slots()[3].slot_id(),
@@ -2397,7 +2375,6 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
         })
         .collect();
     let expected = Arc::new(ChunkSchema::try_new_typed(slots, storage).unwrap());
-    let sender = ExchangeSenderIdentity::remote_task(UniqueId::new(1, 1), 0);
     let column = |chunk: &Chunk, slot: u32| -> Vec<i64> {
         chunk
             .column_by_slot_id(SlotId::new(slot))
@@ -2411,8 +2388,7 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
     let registry = Arc::new(ExecutionExchangeRegistry::default());
 
     let positional = ExchangeKey {
-        task_key_hi: 601,
-        task_key_lo: 602,
+        task: crate::runtime::exchange::test_task(),
         node_id: 3,
     };
     registry
@@ -2426,7 +2402,7 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
         )
         .expect("register positional receiver");
     let decoded = registry
-        .decode_chunks_for_sender(positional, sender, &payload)
+        .decode_chunks_for_sender(positional, &payload)
         .expect("positional decode");
     assert_eq!(decoded.len(), 1);
     assert!(decoded[0].chunk_schema().is_typed());
@@ -2449,11 +2425,7 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
         node_id: 5,
         ..positional
     };
-    assert!(
-        registry
-            .decode_chunks_for_sender(late, sender, &payload)
-            .is_err()
-    );
+    assert!(registry.decode_chunks_for_sender(late, &payload).is_err());
     registry
         .try_register_expected_chunk_schema_with_binding(
             late,
@@ -2496,7 +2468,7 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
         )
         .unwrap();
     let decoded = registry
-        .decode_chunks_for_sender(default_key, sender, &payload)
+        .decode_chunks_for_sender(default_key, &payload)
         .unwrap();
     assert_eq!(column(&decoded[0], 0), vec![10, 20]);
     assert_eq!(column(&decoded[0], 1), vec![1, 2]);
@@ -3064,7 +3036,6 @@ fn receiver_memory_failure_stops_ingress_and_retains_its_task_origin() {
 fn receiver_memory_refusal_stops_the_route_before_task_publication() {
     use crate::runtime::query_memory::QueryMemoryBinding;
     use crate::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
-    use crate::runtime::task_control::test_support::DeferredOwner;
     use novarocks_execution_types::ExchangeInputOrder;
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::local_memory::LocalMemoryLimitFacts;
@@ -3076,7 +3047,7 @@ fn receiver_memory_refusal_stops_the_route_before_task_publication() {
         1,
         crate::runtime::task::exchange::test_receiver_creation_factory(),
     );
-    let owner = DeferredOwner::new();
+    let owner = crate::runtime::task_control::test_support::deferred_owner_for(key.task);
     let identity = owner.identity();
     let execution = identity.query_execution_id();
     let id = execution.query_id();

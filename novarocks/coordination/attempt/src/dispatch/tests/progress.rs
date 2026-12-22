@@ -227,16 +227,16 @@ fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
     let id = OperationIds::new(IdSeed::new(11, 1)).issue();
     let kind = OperationKind::UpdateTask;
     let first = SplitSequence::new(1).unwrap();
-    let domains: Arc<[_]> = Arc::from([TaskDomainIntent::SplitAssignment {
+    let domain = Arc::new(TaskDomainIntent::SplitAssignment {
         node: PlanNodeId::new(7).unwrap(),
         offer: SplitOffer::batch(first, first, true).unwrap(),
         payload: PayloadRef(NonZeroU64::MIN),
         queued_bytes: 16,
-    }]);
+    });
     let original = OperationIntent::UpdateTask {
         envelope: OperationEnvelope::new(id, kind, MaxWait::default_for(kind)),
         identity: crate::test_support::remote(1).identity(),
-        domains: domains.clone(),
+        domain: domain.clone(),
     };
     enum Outcome {
         Success,
@@ -262,14 +262,14 @@ fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
             let [
                 OperationIntent::UpdateTask {
                     envelope,
-                    domains: sent,
+                    domain: sent,
                     ..
                 },
             ] = batch.items()
             else {
                 unreachable!()
             };
-            assert!(Arc::ptr_eq(sent, &domains));
+            assert!(Arc::ptr_eq(sent, &domain));
             assert_eq!(batch.deadline, end);
             assert_eq!(
                 envelope.max_wait(),

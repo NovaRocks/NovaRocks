@@ -102,7 +102,7 @@ pub(crate) enum WorkerAction {
     },
     Reply(BoundReply<NodeExecutionRequestSettlement>),
     ControlReply(BoundReply<novarocks_worker_decisions::control::ControlRequestSettlement>),
-    ForwardAbort(RequestBinding),
+    ForwardClose(RequestBinding),
     OwnerFailed {
         scope: ScopeId,
         generation: Generation,

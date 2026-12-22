@@ -129,6 +129,7 @@ impl PreparedRoleCatalog {
 
 #[derive(Clone)]
 pub struct PreparedRoleIcebergCatalog {
+    pub access_control: Option<novarocks_access_control_rules::ConnectorPolicy>,
     pub handle: CatalogHandle,
     pub catalog: RoleIcebergCatalog,
     pub storage: Option<IcebergS3Deployment>,
@@ -259,8 +260,18 @@ pub(crate) fn prepare_role_catalogs(
         let (namespaces, mut lookup) = directory.reference_context();
         prepare_static_catalogs(registry, role, &files, namespaces, &mut lookup)
     };
-    let (prepared, reports) =
+    let (mut prepared, reports) =
         prepared.map_err(|error| visible_catalog_error(directory, path.as_ref(), error))?;
+    if let PreparedCatalogDeployment::Static(entries) = &mut prepared {
+        for entry in entries.values_mut() {
+            if let PreparedRoleCatalog::Iceberg(catalog) = entry
+                && let Some(novarocks_access_control_rules::ConnectorPolicy::File(config)) =
+                    &mut catalog.access_control
+            {
+                config.resolve_local_path(|path| directory.loader_path(path));
+            }
+        }
+    }
     directory.report_mut().catalog_properties = reports;
     Ok(prepared)
 }
@@ -377,6 +388,15 @@ fn prepare_role_iceberg(
     file: &Path,
 ) -> Result<(PreparedRoleCatalog, Vec<CatalogPropertyReport>)> {
     let inputs = definition.resolve_with_namespaces(registry, role, namespaces, lookup)?;
+    let access_control = match role {
+        ClusterRole::Coordinator => Some(
+            novarocks_iceberg::catalog_config::declarations::access_control(|key| {
+                inputs.for_connector(key).map(|value| value.value)
+            })
+            .map_err(|reason| anyhow!(reason))?,
+        ),
+        ClusterRole::Worker => None,
+    };
     let (catalog, storage) = match inputs.kind() {
         IcebergCatalogKind::Rest => {
             let catalog = inputs
@@ -396,6 +416,7 @@ fn prepare_role_iceberg(
     Ok((
         PreparedRoleCatalog::Iceberg(Box::new(PreparedRoleIcebergCatalog {
             handle: inputs.handle().clone(),
+            access_control,
             catalog,
             storage,
             parquet_use_column_index: inputs.parquet_use_column_index()?,

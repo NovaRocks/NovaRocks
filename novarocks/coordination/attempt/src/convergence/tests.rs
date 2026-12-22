@@ -27,9 +27,12 @@ fn expiry_does_not_invent_closure_or_local_exit() {
     remote.begin(end);
     remote.begin(end.saturating_add(Duration::from_secs(4)));
     remote.ack(remote.exact[0]);
+    remote.observe(remote.exact[1], Evidence::WorkerProcessReplaced);
     assert!(remote.take_closure(Time::ORIGIN).is_none());
     assert!(
-        matches!(&*remote.take_closure(end).unwrap(),Closure::RemoteTrackingEnded{exact_node_executions} if exact_node_executions.len()==3)
+        matches!(&*remote.take_closure(end).unwrap(),Closure::RemoteTrackingEnded{exact_node_executions,resolved}
+        if exact_node_executions.len()==3 && resolved.get(&remote.exact[0])==Some(&Evidence::ClosureAcknowledged)
+        && resolved.get(&remote.exact[1])==Some(&Evidence::WorkerProcessReplaced) && !resolved.contains_key(&remote.exact[2]))
     );
     assert!(remote.take_closure(end).is_none());
     assert!(!remote.local_exited);

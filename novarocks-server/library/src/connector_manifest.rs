@@ -52,12 +52,14 @@ use crate::app_config::NovaRocksConfig;
 use crate::deployment_config::{
     PreparedCatalogDeployment, PreparedRoleCatalog, RoleIcebergCatalog,
 };
+use crate::roles::authorization::CatalogPolicies;
 use crate::scan_io::ScanIoServices;
 use crate::static_plan::CompositionControl;
 
 /// The product inputs shared by every registered role-local builder.
 /// Observation slots are inert until the role's exact session is authorized.
 struct ConnectorFactoryInput<'a> {
+    access_control: &'a CatalogPolicies,
     config: &'a NovaRocksConfig,
     runtime: tokio::runtime::Handle,
     filesystem: &'a novarocks_fs::FsAccessResources,
@@ -286,12 +288,14 @@ impl ConnectorManifest {
 
     pub fn compose_control_factories(
         &self,
+        access_control: &CatalogPolicies,
         config: &NovaRocksConfig,
         runtime: tokio::runtime::Handle,
         filesystem: &novarocks_fs::FsAccessResources,
         #[cfg(novarocks_dev_controls)] test_slots: &crate::connector_test_slots::ConnectorTestSlots,
     ) -> anyhow::Result<Vec<Arc<dyn ConnectorControlRoleBindingFactory>>> {
         let input = ConnectorFactoryInput {
+            access_control,
             config,
             runtime,
             filesystem,
@@ -385,6 +389,7 @@ impl ConnectorManifest {
             .register_storage(filesystem.storage_authority_registry().clone())
             .map_err(anyhow::Error::msg)?;
         let input = ConnectorFactoryInput {
+            access_control: &CatalogPolicies::new(),
             config,
             runtime,
             filesystem,
@@ -462,6 +467,11 @@ fn build_iceberg_control_factory(
             local.insert(
                 entry.handle.clone(),
                 Arc::new(IcebergControlCatalogDeployment {
+                    access_control: input
+                        .access_control
+                        .get(&entry.handle)
+                        .context("Missing prepared Iceberg catalog access control")?
+                        .clone(),
                     configuration,
                     rest_access,
                     storage: entry.storage.clone(),
@@ -919,6 +929,7 @@ mod tests {
         let test_slots = crate::connector_test_slots::ConnectorTestSlots::default();
         let error = manifest
             .compose_control_factories(
+                &Default::default(),
                 &NovaRocksConfig::default(),
                 runtime.handle().clone(),
                 &filesystem,
@@ -959,6 +970,7 @@ mod tests {
         let test_slots = crate::connector_test_slots::ConnectorTestSlots::default();
         manifest
             .compose_control_factories(
+                &Default::default(),
                 &NovaRocksConfig::default(),
                 runtime.handle().clone(),
                 &filesystem,
@@ -996,6 +1008,7 @@ mod tests {
             .collect::<Vec<_>>();
         let control_ids = manifest
             .compose_control_factories(
+                &Default::default(),
                 &fe_config,
                 runtime.handle().clone(),
                 &filesystem,

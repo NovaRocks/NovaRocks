@@ -32,8 +32,7 @@ use crate::exec::chunk::Chunk;
 use crate::exec::fragment::program::FragmentContractVersion;
 use crate::runtime::query_options::QueryOptions;
 use crate::runtime::task::instance::{
-    ExchangeInputAssignments, InstanceOrdinal, ScanAssignments, TaskInstanceSpec, TaskKey,
-    TaskRuntimeOptions, TaskSinkAssignment,
+    ExchangeInputAssignments, TaskInstanceSpec, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
 };
 use crate::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
@@ -153,7 +152,7 @@ impl ExchangeReceiverPort for ReceiverConstructionPort {
         self.removed.fetch_add(1, Ordering::SeqCst);
         self.delegate.remove(key);
     }
-    fn cancel_task(&self, task_key: UniqueId) {
+    fn cancel_task(&self, task_key: novarocks_execution_types::TaskIdentity) {
         self.delegate.cancel_task(task_key);
     }
     fn receiver_pin(
@@ -208,12 +207,10 @@ fn program_submission(
         FragmentContractVersion::CURRENT,
         QueryId::new(task_key.high() - 2, task_key.low() - 2),
         TaskKey::new(task_key),
-        ScanAssignments::default(),
         ExchangeInputAssignments::default(),
         TaskSinkAssignment::None,
         TaskRuntimeOptions::new(QueryOptions::default()),
         NonZeroUsize::MIN,
-        InstanceOrdinal::try_new(1).unwrap(),
     );
     CompiledTaskSubmission::try_new(
         program,
@@ -764,7 +761,7 @@ fn deferred_task_with_receiver(
         crate::exec::chunk::typed_fixture::layout(Arc::new(Schema::empty()), &[], &[]);
     let schema = factory.create_compiled_chunk_schema(&declaration).unwrap();
     let key = ExchangeReceiverKey {
-        task_key: id,
+        task: owner.identity(),
         node_id: 73,
     };
     dormant
@@ -797,7 +794,6 @@ fn actual_strict_input_failure_waits_for_deferred_task_settlement() {
         let id = UniqueId::new(84100 + i64::from(consumed), 1);
         let owner = deferred_task_owner(id);
         let (dormant, port, key) = deferred_task_with_receiver(id, &owner, None);
-        let source = UniqueId::new(id.high(), 99);
         let task = owner.identity();
         let source_task = novarocks_execution_types::TaskIdentity::new(
             task.query_execution_id(),
@@ -806,9 +802,8 @@ fn actual_strict_input_failure_waits_for_deferred_task_settlement() {
             task.worker_process_id(),
         );
         let stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
-            novarocks_execution_types::ExchangeSource::new(source_task, source, 0),
+            novarocks_execution_types::ExchangeSource::new(source_task, 0),
             task,
-            id,
             novarocks_execution_types::FragmentNodeId::new(key.node_id),
         )
         .unwrap();
@@ -1303,7 +1298,7 @@ fn empty_task_with_receiver(
         crate::exec::chunk::typed_fixture::layout(Arc::new(Schema::empty()), &[], &[]);
     let schema = factory.create_compiled_chunk_schema(&declaration).unwrap();
     let key = crate::runtime::task::io::ExchangeReceiverKey {
-        task_key: id,
+        task: crate::runtime::exchange::test_task(),
         node_id: 71,
     };
     dormant
@@ -1350,7 +1345,8 @@ fn plan_tree_receiver_prepare_rollback_preserves_primary_and_cleanup_diagnostics
     use crate::runtime::task::instance::ExchangeInputAssignment;
     use crate::runtime::task::resources::ResourceKind;
 
-    let id = UniqueId::new(84_500, 1);
+    let session = BoundedRootSession::new();
+    let task = session.spec.task;
     // The fixture builds a single-column physical Gather
     // and compiles its ExchangeSource through the production local compiler.
     let program = super::compiled_prepare::tests::gather_receiver_program();
@@ -1363,9 +1359,8 @@ fn plan_tree_receiver_prepare_rollback_preserves_primary_and_cleanup_diagnostics
     let node = FragmentNodeId::new(i32::try_from(input.receiver_node).unwrap());
     let instance = TaskInstanceSpec::new(
         FragmentContractVersion::CURRENT,
-        QueryId::new(84_498, 1),
-        TaskKey::new(id),
-        ScanAssignments::default(),
+        task.query_execution_id().query_id(),
+        TaskKey::new(task.task_key()),
         ExchangeInputAssignments::new(BTreeMap::from([(
             node,
             ExchangeInputAssignment::new(NonZeroUsize::MIN),
@@ -1373,7 +1368,6 @@ fn plan_tree_receiver_prepare_rollback_preserves_primary_and_cleanup_diagnostics
         TaskSinkAssignment::None,
         TaskRuntimeOptions::new(QueryOptions::default()),
         NonZeroUsize::MIN,
-        InstanceOrdinal::try_new(1).unwrap(),
     );
     let submission = CompiledTaskSubmission::try_new(
         program,
@@ -1383,7 +1377,7 @@ fn plan_tree_receiver_prepare_rollback_preserves_primary_and_cleanup_diagnostics
     .unwrap();
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let port = ReceiverConstructionPort::new(runtime.clone());
-    let context = BoundedRootSession::collecting()
+    let context = session
         .context()
         .with_execution_runtime(runtime)
         .with_exchange_receiver_port(port.clone())
@@ -1438,7 +1432,7 @@ fn plan_tree_receiver_prepare_rollback_preserves_primary_and_cleanup_diagnostics
     assert_eq!(
         loan.key,
         ExchangeReceiverKey {
-            task_key: id,
+            task,
             node_id: node.get()
         }
     );
@@ -1834,7 +1828,7 @@ impl ExchangeReceiverPort for GatedReceiverPort {
     fn remove(&self, key: ExchangeReceiverKey) {
         self.inner.remove(key);
     }
-    fn cancel_task(&self, task_key: UniqueId) {
+    fn cancel_task(&self, task_key: novarocks_execution_types::TaskIdentity) {
         self.inner.cancel_task(task_key);
     }
     fn receiver_pin(

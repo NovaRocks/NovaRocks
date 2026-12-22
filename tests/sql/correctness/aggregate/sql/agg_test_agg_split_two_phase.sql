@@ -48,3 +48,7 @@ select c1 from t0 where c1 is null group by c1;
 -- query 6
 USE ${case_db};
 select c1, count(*) from t0 where c1 is null group by c1;
+
+-- query 7
+SELECT count(DISTINCT c0) AS unique_keys, to_hex(checksum(c1)) AS digest
+FROM ${case_db}.t0;

@@ -18,33 +18,10 @@
 
 use crate::common::test_query_id;
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution::runtime::exchange::{ExchangeKey, ExecutionExchangeRegistry};
 use novarocks_execution::runtime::profile::Profiler;
 
 #[path = "common/mod.rs"]
 mod common;
-
-fn sample_exchange_key(node_id: i32) -> ExchangeKey {
-    ExchangeKey {
-        task_key_hi: 42,
-        task_key_lo: 24,
-        node_id,
-    }
-}
-
-#[test]
-fn test_runtime_module_structure() {
-    let key = sample_exchange_key(1);
-    let registry = ExecutionExchangeRegistry::default();
-    registry.cancel_task(key.task_key_hi, key.task_key_lo);
-}
-
-#[test]
-fn test_exchange_module() {
-    let key_a = sample_exchange_key(2);
-    let key_b = sample_exchange_key(2);
-    assert_eq!(key_a, key_b);
-}
 
 #[test]
 fn test_profile_module() {

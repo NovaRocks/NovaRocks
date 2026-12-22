@@ -17,8 +17,7 @@ pub use error::{TaskIoError, TaskIoErrorKind, TaskIoOperation};
 pub use events::{NoopTaskEventSink, TaskEvent, TaskEventSink, TaskProfileSnapshot, TaskProgress};
 pub use exchange::ExchangeFrameTransmitter;
 pub use exchange_edge::{
-    EdgeOpenAccepted, EdgeSendGate, EdgeSendState, ExchangeDestinationKey, ExchangeEdgeGateError,
-    ExchangeEdgeGates,
+    EdgeSendGate, EdgeSendState, ExchangeDestinationKey, ExchangeEdgeGateError, ExchangeEdgeGates,
 };
 pub use exchange_receiver::{
     ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,

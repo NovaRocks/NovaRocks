@@ -18,7 +18,7 @@
 //! Buffer occupancy gates a new publication. The Task restriction is a
 //! separate intake gate, never a second charge for already retained bytes.
 
-// Design: ADR-0362 (docs/adr/ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md)
+// Design: ADR-0365 (docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md)
 use super::RootInputReadinessNotifier;
 use crate::runtime::{
     node_memory::{NodeMemory, TaskPoolWait},

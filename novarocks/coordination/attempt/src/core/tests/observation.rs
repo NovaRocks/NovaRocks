@@ -192,7 +192,7 @@ fn covered_convergence_publishes_final_counters_after_the_terminal_status() {
 fn computation_ready_starts_normal_drain_without_a_root_seal() {
     use novarocks_coordination_types::{AttemptComputationCut, LogicalToAttempt};
     use novarocks_execution_types::{
-        NodeExecutionReceipt, NodeExecutionState, ReleaseOutcome, root_result::RootResultEnd,
+        NodeExecutionReceipt, NodeExecutionState, root_result::RootResultEnd,
     };
     let mut input = start();
     for h in input.plan.headers.values_mut() {
@@ -295,10 +295,7 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     let accepted = worker(
         op,
         OperationOutcome::Accepted,
-        AckPayload::Release {
-            receipt: NodeExecutionReceipt::new(p, NodeExecutionState::Releasing),
-            outcome: ReleaseOutcome::Released,
-        },
+        AckPayload::NodeExecution(NodeExecutionReceipt::new(p, NodeExecutionState::Releasing)),
     );
     core.receive(*send, op.operation_id(), Some(accepted))
         .unwrap();
@@ -356,8 +353,7 @@ fn split_installation_and_catch_up_use_original_nodes_and_released_ranges() {
         let seq = SplitSequence::new(n).unwrap();
         SplitOffer::batch(seq, seq, false).unwrap()
     };
-    let mut remote =
-        crate::test_support::remote_with_scans(1, Box::new([node]), Box::new([(node, offer(1))]));
+    let mut remote = crate::test_support::remote_with_scans(1, Box::new([node]));
     let identity = remote.identity();
     let running = |version| {
         TaskStatus::try_new(
@@ -381,8 +377,13 @@ fn split_installation_and_catch_up_use_original_nodes_and_released_ranges() {
         }]))
     };
     assert!(remote.observe_status(&running(2)).is_err());
-    assert!(remote.observe_status(&snapshot(2, None, None)).is_err());
-    let first = snapshot(2, Some(1), None);
+    assert!(remote.observe_status(&snapshot(2, Some(1), None)).is_err());
+    assert_eq!(
+        remote.observe_status(&snapshot(2, None, None)).unwrap(),
+        StatusObservation::Accept
+    );
+    remote.note_split_release(node, offer(1));
+    let first = snapshot(3, Some(1), None);
     assert_eq!(
         remote.observe_status(&first).unwrap(),
         StatusObservation::Accept
@@ -393,7 +394,7 @@ fn split_installation_and_catch_up_use_original_nodes_and_released_ranges() {
     );
     assert!(
         remote
-            .observe_status(&snapshot(2, Some(1), Some(1)))
+            .observe_status(&snapshot(3, Some(1), Some(1)))
             .is_err()
     );
     let catchup = snapshot(8, Some(2), Some(1));
@@ -409,9 +410,9 @@ fn split_installation_and_catch_up_use_original_nodes_and_released_ranges() {
     );
     assert!(remote.observe_status(&snapshot(9, Some(1), None)).is_err());
     assert!(remote.observe_status(&running(9)).is_err());
-    let mut successor = crate::test_support::remote_with_scans(2, Box::new([node]), Box::new([]));
+    let mut successor = crate::test_support::remote_with_scans(2, Box::new([node]));
     assert!(successor.observe_status(&catchup).is_err());
-    let mut empty = crate::test_support::remote_with_scans(1, Box::new([node]), Box::new([]));
+    let mut empty = crate::test_support::remote_with_scans(1, Box::new([node]));
     assert_eq!(
         empty.observe_status(&snapshot(6, None, None)).unwrap(),
         StatusObservation::Accept

@@ -33,7 +33,6 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorReadChangeWindow;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_rpc_codec::connector_read::MAX_SPLITS_PER_ASSIGNMENT;
 
 use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure;
 use crate::delete_semantics::TypedPartition;
@@ -299,11 +298,11 @@ impl TableChangesSplitSource {
             return Poll::Ready(Err(invalid("connector split batch size must be positive")));
         }
         if self.closed {
-            return Poll::Ready(Ok(ConnectorSplitBatch::closed()));
+            return Poll::Ready(Ok(ConnectorSplitBatch::finished()));
         }
         let mut splits = Vec::new();
         let mut visited_manifest = self.loaded.is_some();
-        while splits.len() < max_size.min(MAX_SPLITS_PER_ASSIGNMENT) && !self.exhausted {
+        while splits.len() < max_size && !self.exhausted {
             self.context.check_active()?;
             if self.loaded.is_none() {
                 if visited_manifest {

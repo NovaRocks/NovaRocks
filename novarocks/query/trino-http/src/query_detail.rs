@@ -42,13 +42,19 @@ use serde::{
 };
 use std::{sync::Arc, time::SystemTime};
 
-pub(crate) fn response(
+pub(crate) async fn response(
     control: &QueryControlService,
-    principal: &str,
+    access: &novarocks_access_control::StatementAccess,
     id: &str,
     pruned: bool,
 ) -> Response {
-    match control.observe_client_query_detail(principal, id, pruned, ClientQueryTime::now()) {
+    let Ok(detail) = control
+        .visible_query_detail(access, id, pruned, ClientQueryTime::now())
+        .await
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match detail {
         ClientQueryDetailLookup::Found(detail) => {
             encode(detail).unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
         }
@@ -1020,7 +1026,13 @@ mod tests {
             if let Some(message) = message {
                 registration.retain_public_failure(failure, message);
             }
-            let reply = response(&control, "root", registration.id().as_str(), false);
+            let reply = response(
+                &control,
+                &crate::fixtures::access("root"),
+                registration.id().as_str(),
+                false,
+            )
+            .await;
             let body = axum::body::to_bytes(reply.into_body(), usize::MAX)
                 .await
                 .unwrap();
@@ -1072,7 +1084,7 @@ mod tests {
             .unwrap();
         drop(text);
         drop(registration);
-        let response = response(&control, "root", &query_id, false);
+        let response = response(&control, &crate::fixtures::access("root"), &query_id, false).await;
         assert_eq!(response.status(), StatusCode::OK);
         let deadlines = body::WriteDeadlines::new(body::WRITE_TIMEOUT);
         let mut stream = deadlines.wrap(response).into_body();
@@ -1099,7 +1111,9 @@ mod tests {
         drop(frame);
         assert_eq!(tracker.status().backings, 0);
         assert_eq!(
-            super::response(&control, "root", &query_id, false).status(),
+            super::response(&control, &crate::fixtures::access("root"), &query_id, false)
+                .await
+                .status(),
             StatusCode::GONE,
         );
     }

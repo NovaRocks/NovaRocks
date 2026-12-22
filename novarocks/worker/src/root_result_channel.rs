@@ -18,7 +18,7 @@
 //! One context-owned root stream. Task retirement does not close this owner.
 //! ACKs retire queue capacity. Actual aliases retain their allocation and Task attribution.
 
-// Design: ADR-0362 (docs/adr/ADR-0362-pace-exchange-and-root-input-by-retained-bytes.md)
+// Design: ADR-0365 (docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md)
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

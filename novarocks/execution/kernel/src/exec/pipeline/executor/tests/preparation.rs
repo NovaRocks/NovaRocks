@@ -57,7 +57,6 @@ fn prepare(
         state,
         None,
         None,
-        None,
         Arc::new(NoopTaskEventSink),
         true,
         None,
@@ -68,15 +67,9 @@ fn prepare(
 fn wake_growth_refusal_precedes_all_driver_creation() {
     let binding = limited_test_binding();
     let context = binding.memory_context();
-    let state = RuntimeState::for_local_execution(
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(test_execution_runtime()),
-    )
-    .with_query_memory(Some(binding.clone()));
+    let state =
+        RuntimeState::for_local_execution(None, None, None, None, Some(test_execution_runtime()))
+            .with_query_memory(Some(binding.clone()));
     let mut held = context.growth();
     let width = 8;
     let bytes = size_of::<DriverKey>() as u64 * width;
@@ -288,7 +281,6 @@ fn preparing_another_driver_observes_cancellation_and_shortened_deadlines() {
             None,
             None,
             None,
-            None,
             Some(test_execution_runtime()),
         ));
         let error = ExecutionFailure::from(novarocks_functions::KernelFailure::Cancelled);
@@ -324,14 +316,7 @@ fn preparing_another_driver_observes_cancellation_and_shortened_deadlines() {
 #[test]
 fn interrupted_private_fill_retires_only_the_installed_prefix() {
     let state = test_runtime_state();
-    let ctx = Arc::new(TaskContext::new(
-        None,
-        state.clone(),
-        None,
-        None,
-        None,
-        None,
-    ));
+    let ctx = Arc::new(TaskContext::new(None, state.clone(), None, None, None));
     let completion = DriverGroupCompletion::new_prepared(2, state.error_state());
     let driver = Driver::new(
         0,

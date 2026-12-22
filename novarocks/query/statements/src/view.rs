@@ -43,6 +43,7 @@ pub struct ViewRequestContext<'a> {
 
 #[derive(Clone, Debug)]
 pub enum ViewStatementResult {
+    PreparedCreate(Box<PreparedViewCreation>),
     Ok,
     Definition { name: String, ddl: String },
 }
@@ -96,7 +97,6 @@ pub enum ViewCommand<'a> {
 }
 
 pub struct CreateViewCommand<'a> {
-    pub(crate) source: &'a str,
     pub(crate) span: Span,
     pub(crate) name: &'a ObjectName,
     pub(crate) query: &'a Query,
@@ -136,7 +136,6 @@ impl<'a> ViewCommand<'a> {
                 )
             })?;
         Ok(Self::Create(CreateViewCommand {
-            source,
             span: node.span,
             name: &node.name,
             query: &node.query,
@@ -146,6 +145,31 @@ impl<'a> ViewCommand<'a> {
             if_not_exists: node.not_exists,
         }))
     }
+}
+
+pub type ViewAnalysis = (
+    Vec<ViewColumnDefinition>,
+    Vec<novarocks_sql::compiler::RelationAccess>,
+);
+
+/// A single definition analysis shared by permission checks and publication.
+#[derive(Clone, Debug)]
+pub struct PreparedViewCreation {
+    pub reads: Vec<novarocks_sql::compiler::RelationAccess>,
+    pub(crate) publication: ViewPublication,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum ViewPublication {
+    Session {
+        key: crate::view_service::SessionViewKey,
+        declaration: std::sync::Arc<novarocks_sql::planning::catalog::SqlViewDefinition>,
+        or_replace: bool,
+    },
+    External {
+        request: CreateExternalViewRequest,
+        span: Span,
+    },
 }
 
 /// Query-application-owned view command and declaration service.
@@ -158,6 +182,14 @@ pub trait ViewService: Send + Sync {
         command: ViewCommand<'_>,
         context: ViewRequestContext<'_>,
     ) -> Result<ViewStatementResult, crate::api::CommandError>;
+
+    fn publish_create(
+        &self,
+        engine: &dyn ViewEngine,
+        prepared: PreparedViewCreation,
+        source: &str,
+        context: &ConnectorRequestContext,
+    ) -> Result<(), crate::api::CommandError>;
 
     fn drop_database(&self, catalog: &str, database: &str) -> Result<(), String>;
 }
@@ -185,5 +217,5 @@ pub trait ViewEngine: Send + Sync {
         &self,
         request: ViewDefinitionAnalysisRequest<'_>,
         context: &ConnectorRequestContext,
-    ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError>;
+    ) -> Result<ViewAnalysis, novarocks_sql::compiler::SqlCompileError>;
 }

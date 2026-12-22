@@ -599,7 +599,7 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
                     &fixture,
                     source,
                     sender,
-                    vec![destination(instance, sender, 0, 1)],
+                    vec![destination(&fixture, instance, 0, 1)],
                     &transmitter,
                 ),
                 ExchangeBindings::default(),
@@ -629,7 +629,7 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
                 .collect_until_finished()
                 .unwrap();
             let key = ExchangeReceiverKey {
-                task_key: instance,
+                task: fixture.task(instance),
                 node_id: node,
             };
             let stream = fixture.stream(sender, instance, node, 0);

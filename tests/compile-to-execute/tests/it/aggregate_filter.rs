@@ -414,6 +414,86 @@ fn single_only_aggregate_keeps_original_update_channels_with_a_mergeable_peer() 
 }
 
 #[test]
+fn bitwise_and_checksum_preserve_the_installed_overload_across_filtered_stages() {
+    use novarocks_functions::AggregateKernelPhase;
+    use novarocks_local_program::{ProgramCallSite, ProgramStateTemplate};
+
+    let catalogue = installed_builtin_owner_catalogue();
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
+        "SELECT bitwise_and_agg(k), bitwise_or_agg(k ORDER BY k DESC),
+                bitwise_xor_agg(k), checksum(k) FILTER (WHERE k > 0)
+         FROM fixture.source",
+        DataType::Int64,
+    );
+    let programs = programs_with_checked_catalogue(&source, &catalogue);
+    let mut phases = aggregates(source.plan()).collect::<Vec<_>>();
+    phases.sort_by_key(|(_, _, calls)| calls[0].binding.phase.produces_final_result());
+    let [(producer, _, partial), (consumer, _, merge)] = phases.as_slice() else {
+        panic!("expected Partial and Final stages after removing argument ordering");
+    };
+    assert_ne!(producer.id(), consumer.id());
+    assert_eq!(partial.len(), 4);
+    assert_eq!(merge.len(), 4);
+    for (fragment, node, calls) in &phases {
+        let program = &programs[&fragment.id()];
+        let local = local_aggregate(program, node);
+        for (ordinal, call) in calls.iter().enumerate() {
+            let binding = &call.binding.function;
+            let installed = catalogue
+                .installed_overload_observed(
+                    &binding.function_id,
+                    binding.kind,
+                    &binding.overload,
+                    &novarocks_sql::compiler::SqlCompileControl::unbounded(),
+                )
+                .unwrap();
+            let installation = installed.checked_installation().unwrap().identity();
+            let site = ProgramCallSite::Aggregate {
+                node: local.local_id(),
+                call: u32::try_from(ordinal).unwrap(),
+            };
+            let Some(ProgramStateTemplate::Aggregate { kernel, .. }) = program.state_template(site)
+            else {
+                panic!("missing checked aggregate preparation")
+            };
+            let contract = kernel.contract();
+            assert_eq!(
+                contract.call().selected().overload,
+                installation.implementation.overload
+            );
+            assert_eq!(
+                Some(contract.state_format()),
+                installation.aggregate_state_format.as_ref()
+            );
+            assert_eq!(
+                contract.state_format(),
+                &call.binding.merge_state.as_ref().unwrap().state_format
+            );
+            assert!(contract.order_keys().is_empty());
+            if fragment.id() == producer.id() {
+                assert_eq!(contract.phase(), AggregateKernelPhase::Partial);
+                assert_eq!(
+                    call.filter_root.is_some(),
+                    binding.function_id.as_str() == "builtin.aggregate/checksum/v1"
+                );
+            } else {
+                assert_eq!(contract.phase(), AggregateKernelPhase::Final);
+                assert!(call.filter_root.is_none());
+                let state = input_value(fragment, node, call.arguments[0]);
+                let origin = source_value(source.plan(), fragment.id(), state);
+                let update = partial
+                    .iter()
+                    .find(|p| (producer.id(), p.output) == origin)
+                    .unwrap();
+                assert_eq!(update.binding.function.overload, binding.overload);
+                assert_eq!(update.binding.function.function_id, binding.function_id);
+            }
+        }
+    }
+}
+
+#[test]
 fn approx_distinct_final_consumes_multiple_nonempty_filtered_partial_states() {
     assert_approx_distinct_multiple_filtered_partials(false);
 }

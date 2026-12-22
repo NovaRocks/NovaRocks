@@ -295,6 +295,8 @@
 | [`is_finite`](math.md#is_finite) | scalar | `real` | `boolean` |
 | [`is_infinite`](math.md#is_infinite) | scalar | `double` | `boolean` |
 | [`is_infinite`](math.md#is_infinite) | scalar | `number` | `boolean` |
+| [`is_json_scalar`](json.md#is_json_scalar) | scalar | `json` | `boolean` |
+| [`is_json_scalar`](json.md#is_json_scalar) | scalar | `varchar(x)` | `boolean` |
 | [`is_nan`](math.md#is_nan) | scalar | `double` | `boolean` |
 | [`is_nan`](math.md#is_nan) | scalar | `number` | `boolean` |
 | [`is_nan`](math.md#is_nan) | scalar | `real` | `boolean` |
@@ -303,6 +305,20 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`json_array_contains`](json.md#json_array_contains) | scalar | `json, bigint` | `boolean` |
+| [`json_array_contains`](json.md#json_array_contains) | scalar | `json, boolean` | `boolean` |
+| [`json_array_contains`](json.md#json_array_contains) | scalar | `json, double` | `boolean` |
+| [`json_array_contains`](json.md#json_array_contains) | scalar | `json, varchar(x)` | `boolean` |
+| [`json_array_contains`](json.md#json_array_contains) | scalar | `varchar(x), bigint` | `boolean` |
+| [`json_array_contains`](json.md#json_array_contains) | scalar | `varchar(x), boolean` | `boolean` |
+| [`json_array_contains`](json.md#json_array_contains) | scalar | `varchar(x), double` | `boolean` |
+| [`json_array_contains`](json.md#json_array_contains) | scalar | `varchar(x), varchar(y)` | `boolean` |
+| [`json_array_get`](json.md#json_array_get) | scalar | `json, bigint` | `json` |
+| [`json_array_get`](json.md#json_array_get) | scalar | `varchar(x), bigint` | `json` |
+| [`json_array_length`](json.md#json_array_length) | scalar | `json` | `bigint` |
+| [`json_array_length`](json.md#json_array_length) | scalar | `varchar(x)` | `bigint` |
+| [`json_extract_scalar`](json.md#json_extract_scalar) | scalar | `json, jsonpath` | `varchar` |
+| [`json_extract_scalar`](json.md#json_extract_scalar) | scalar | `varchar(x), jsonpath` | `varchar(x)` |
 | [`json_format`](json.md#json_format) | scalar | `json` | `varchar` |
 | [`json_parse`](json.md#json_parse) | scalar | `varchar(x)` | `json` |
 | [`json_scalar`](json.md#json_scalar) | scalar | `bigint` | `json` |
@@ -322,6 +338,8 @@
 | [`json_scalar`](json.md#json_scalar) | scalar | `tinyint` | `json` |
 | [`json_scalar`](json.md#json_scalar) | scalar | `unknown` | `json` |
 | [`json_scalar`](json.md#json_scalar) | scalar | `varchar(x)` | `json` |
+| [`json_size`](json.md#json_size) | scalar | `json, jsonpath` | `bigint` |
+| [`json_size`](json.md#json_size) | scalar | `varchar(x), jsonpath` | `bigint` |
 
 ## L
 

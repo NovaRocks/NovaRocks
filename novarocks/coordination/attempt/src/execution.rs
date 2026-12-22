@@ -435,8 +435,7 @@ impl QueryTaskExecution {
             normal_drain_can_start: !self.terminal_cleanup_started
                 && failure == FailureReadiness::Empty
                 && !current_turn_failed
-                && self.strict_pending.is_empty()
-                && !self.required_split_completion_pending(),
+                && self.strict_pending.is_empty(),
         }
     }
     pub(crate) fn try_begin_normal_drain(&mut self) {
@@ -445,12 +444,11 @@ impl QueryTaskExecution {
             || self.terminal_cleanup_started
             || self.failure_cause().is_some()
             || !self.strict_pending.is_empty()
-            || self.required_split_completion_pending()
         {
             return;
         }
         // At the whole-graph cut the Root has released its result and
-        // strict consumers and required split acknowledgements are complete.
+        // strict consumers have reached their terminals.
         // Demand-driven tails no longer have to reach a physical terminal.
         self.normal_drain_started = true;
     }
@@ -494,10 +492,22 @@ impl QueryTaskExecution {
         self.dirty.insert(identity);
         Ok((operation, result))
     }
+    #[cfg(test)]
     pub(crate) fn next_intents(
         &mut self,
         identity: TaskIdentity,
     ) -> Result<Vec<OperationIntent>, TaskExecutionError> {
+        Ok(self
+            .priced_intents(identity, crate::test_support::test_budget())?
+            .into_iter()
+            .map(|(op, _)| op)
+            .collect())
+    }
+    pub(crate) fn priced_intents(
+        &mut self,
+        identity: TaskIdentity,
+        budget: crate::dispatch::TaskBatchLimits,
+    ) -> Result<Vec<(OperationIntent, crate::start::OperationSize)>, TaskExecutionError> {
         let mut task = self
             .stages
             .get_mut(&identity.stage_id())
@@ -508,10 +518,17 @@ impl QueryTaskExecution {
             && let Some(cancel) =
                 task.cancel_intent(CancelReason::UpstreamNoLongerNeeded, &mut self.ids)
         {
-            out.push(cancel);
+            let OperationIntent::CancelTask(request) = &cancel else {
+                unreachable!()
+            };
+            let price = (budget.price)(crate::dispatch::TaskOperationFields::Cancel(*request))?;
+            out.push((cancel, price));
         }
-        if let Some(update) = task.next_update_intent()? {
-            out.push(update)
+        use crate::config::DispatchLane::{Control, Ordinary};
+        for lane in [Control, Ordinary] {
+            if let Some(intent) = task.release_update(lane, &self.edges, budget)? {
+                out.push(intent)
+            }
         }
         Ok(out)
     }
@@ -587,6 +604,7 @@ impl QueryTaskExecution {
         self.apply_edges(effects)
     }
     fn open_ready_edges(&mut self, destination: TaskIdentity) -> Result<(), TaskExecutionError> {
+        self.dirty.extend(self.edges.waiting_producers(destination));
         let effects = crate::stage::derivation::destination(&mut self.edges, destination, false);
         self.apply_edges(effects)
     }
@@ -597,14 +615,13 @@ impl QueryTaskExecution {
         use crate::stage::derivation::DerivedEdgeEffect::*;
         for effect in effects {
             let producer = effect.producer();
-            let task = self
-                .task_by_identity_ref(producer)
-                .ok_or(TaskExecutionError::UnknownOperation)?;
             let update = match effect {
                 Close {
                     edge, destination, ..
-                } => task.prepare_destination_close(edge, destination)?,
-                Open { edge, .. } => task.prepare_edge_open(edge)?,
+                } => TaskDomainIntent::CloseExchangeDestination {
+                    destinations: vec![(edge, destination)],
+                },
+                Open { edge, .. } => TaskDomainIntent::OpenExchangeEdges { edges: vec![edge] },
             };
             self.enqueue(producer, update)?;
         }

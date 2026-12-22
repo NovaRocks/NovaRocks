@@ -327,3 +327,195 @@ fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool)
         }
     }
 }
+
+fn mutation_reads(query: ast::Query) -> Vec<novarocks_sql::compiler::RelationAccess> {
+    use novarocks_sql::compiler::{
+        CatalogRelationFact, SqlCompileControl, SqlCompileIntent, SqlDmlAnalysisProgress,
+        SqlDmlCatalogPreparation, SqlSessionContext, SqlStatementInput,
+    };
+    use novarocks_sql::planning::catalog::{
+        ConnectorReadTableFacts, materialize_connector_read_table,
+    };
+    let mut allocator = novarocks_sql::binding::SqlTableBindingAllocator::new_unique().unwrap();
+    let mut preparation = SqlDmlCatalogPreparation::try_new_for_intent(
+        SqlStatementInput::parsed_query(Box::new(query)),
+        SqlSessionContext {
+            current_catalog: Some("ice".into()),
+            current_database: "db1".into(),
+            optimizer_settings: dml_change_stream_optimizer_settings(),
+            sql_semantics: Default::default(),
+        },
+        SqlCompileControl::unbounded(),
+        SqlCompileIntent::ChangeStreamWrite,
+    )
+    .unwrap();
+    while !preparation.needs().is_empty() {
+        let facts = preparation
+            .needs()
+            .iter()
+            .map(|need| {
+                let table = need.relation();
+                let columns = vec![col("id"), col("v")];
+                let hidden = vec![
+                    typed_col("_file", DataType::Utf8),
+                    col("_pos"),
+                    col("_row_id"),
+                    col("_last_updated_sequence_number"),
+                    typed_col("_spec_id", DataType::Int32),
+                    col("_partition"),
+                ];
+                let schema = std::sync::Arc::new(arrow::datatypes::Schema::new(
+                    columns
+                        .iter()
+                        .chain(&hidden)
+                        .map(|field| {
+                            arrow::datatypes::Field::new(
+                                &field.name,
+                                field.data_type.clone(),
+                                field.nullable,
+                            )
+                        })
+                        .collect::<Vec<_>>(),
+                ));
+                let resolved = materialize_connector_read_table(ConnectorReadTableFacts {
+                    catalog: table.catalog.clone(),
+                    namespace: table.namespace.clone(),
+                    table: table.table.clone(),
+                    columns,
+                    iceberg_row_lineage_metadata_columns: hidden,
+                    schema,
+                    binding: allocator.allocate().unwrap(),
+                    selector: novarocks_connector_types::ConnectorReadSelector::Current,
+                    planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
+                })
+                .unwrap()
+                .into_resolved_table();
+                CatalogRelationFact::resolved(need, resolved).unwrap()
+            })
+            .collect::<Vec<_>>();
+        preparation = preparation
+            .continue_catalog(facts.into_boxed_slice())
+            .unwrap();
+    }
+    use crate::fixtures::functions::{Numeric, Value, installed};
+    let sealed = installed(&[&Numeric, &Value]);
+    let SqlDmlAnalysisProgress::Ready(mut bound) = preparation
+        .begin_analysis(
+            sealed.metadata(),
+            sealed.clone(),
+            crate::application::test_constant_policy(),
+        )
+        .unwrap()
+    else {
+        panic!("table sequence unexpected")
+    };
+    bound.take_relation_access()
+}
+
+#[tokio::test]
+async fn update_reads_only_user_references_even_when_replacing_the_whole_row() {
+    use novarocks_access_control::{AccessError, AccessSubject, CatalogAction, StatementAccess};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    let policy = std::sync::Arc::new(TestPolicy::default());
+    policy.decide(|_, call| match call {
+        Call::Catalog(_, CatalogAction::SelectFromColumns { columns, .. })
+            if columns.contains("v") || columns.contains("_pos") =>
+        {
+            Err(AccessError::Denied("source column".into()))
+        }
+        _ => Ok(()),
+    });
+    let access = StatementAccess {
+        subject: AccessSubject::new("alice", vec![]).unwrap(),
+        policy,
+    };
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    for (sql, column, allowed) in [
+        ("UPDATE ice.db1.t SET v = 99 WHERE id = 1", "id", true),
+        ("UPDATE ice.db1.t SET v = 99 WHERE v = 1", "v", false),
+        ("UPDATE ice.db1.t SET v = 99 WHERE _pos = 1", "_pos", false),
+        ("UPDATE ice.db1.t SET v = v", "v", false),
+    ] {
+        let (query, _, _) = build_update_mor_producer(
+            &iceberg_target(),
+            &prepared_update(sql),
+            Some("ice"),
+            &[col("id"), col("v")],
+            "main",
+        )
+        .unwrap();
+        let reads = mutation_reads(query);
+        assert_eq!(reads.len(), 1, "{sql}");
+        assert_eq!(reads[0].columns, [column.to_owned()].into(), "{sql}");
+        let result = crate::query_execution::completion_facts::check_select(
+            &stop.view(),
+            &access,
+            &reads[0],
+        )
+        .await;
+        assert_eq!(result.is_ok(), allowed, "{sql}");
+    }
+}
+
+#[test]
+fn merge_keeps_the_user_source_occurrence_and_drops_generated_target_inputs() {
+    let stmt = prepared_merge(
+        "MERGE INTO ice.db1.t AS d USING ice.db1.s AS s ON d.id=s.id WHEN MATCHED AND s.v=2 THEN UPDATE SET v=s.v",
+    );
+    let (query, _, _) = build_merge_mor_producer(
+        &iceberg_target(),
+        &stmt,
+        Some("ice"),
+        &[col("id"), col("v")],
+        None,
+        "main",
+    )
+    .unwrap();
+    let reads = mutation_reads(query);
+    let source = reads
+        .iter()
+        .find(|read| read.relation.table == "s")
+        .unwrap();
+    let target = reads
+        .iter()
+        .find(|read| read.relation.table == "t")
+        .unwrap();
+    assert_ne!(source.span, SYNTHETIC);
+    assert_eq!(source.columns, ["id".to_owned(), "v".to_owned()].into());
+    assert_eq!(target.columns, ["id".to_owned()].into());
+}
+
+#[test]
+fn delete_predicate_and_isolated_update_use_the_real_target_and_branch_only_for_generated_scans() {
+    use crate::catalog_application::{
+        query_bindings::QueryTableBindingKey, query_materializer::QueryLocalTableOverlay,
+    };
+    use crate::query_execution::dml::delete::absorption::predicate_query;
+    let original = iceberg_target();
+    let mut isolated = original.clone();
+    isolated.table = "__nr_mutation_target_01".into();
+    for target in [&original, &isolated] {
+        let overlay = QueryLocalTableOverlay::for_catalog(
+            &target.catalog,
+            &target.namespace,
+            &target.table,
+            QueryTableBindingKey::strict_base(&target.catalog, &target.namespace, &target.table),
+            |_| panic!("authorization never materializes a scan"),
+        )
+        .with_mutation_target("t", Some("dev".into()));
+        let query = predicate_query(target, Some(test_expr("id=1"))).unwrap();
+        let reads = mutation_reads(query);
+        assert_eq!(reads.len(), 1);
+        let read = &reads[0];
+        let actual = overlay.mutation_access(read).unwrap();
+        assert_eq!(actual.relation.table, "t");
+        assert_eq!(actual.branch.as_deref(), Some("dev"));
+        assert_eq!(actual.columns, ["id".to_owned()].into());
+        let mut user_read = read.clone();
+        user_read.span = novarocks_sql_parser::Span::new(1, 3);
+        assert!(overlay.mutation_access(&user_read).is_none());
+        let mut other_catalog = read.clone();
+        other_catalog.relation.catalog = "elsewhere".into();
+        assert!(overlay.mutation_access(&other_catalog).is_none());
+    }
+}
