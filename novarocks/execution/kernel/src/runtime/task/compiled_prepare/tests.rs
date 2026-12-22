@@ -15,90 +15,34 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[cfg(test)]
+//! Exercise the private compiler fixtures, preparation failures and original
+//! Root input handoff before and after materialization.
+
 use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use arrow::array::{Int32Array, Int64Array};
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::QueryId;
 
+use super::super::tests::{BoundedRootSession, count_sink};
 use super::*;
 use crate::exec::chunk::Chunk;
 use crate::exec::expr::fixtures::{RandArgument, program};
 use crate::exec::fragment::program::FragmentContractVersion;
 use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::node::scan::ScanSource;
-use crate::runtime::observable::Observable;
 use crate::runtime::query_options::QueryOptions;
 use crate::runtime::task::instance::{
     ExchangeInputAssignment, ExchangeInputAssignments, TaskKey, TaskRuntimeOptions,
     TaskSinkAssignment,
 };
-use crate::runtime::task::io::{
-    ResultAbort, ResultWriteAdmission, ResultWriteCredit, ResultWriteSpec, TaskIoError,
-    TaskResultSession, TaskResultWriter,
-};
 use crate::runtime::task::scan::compiled_fixture::{
     FixtureScanOp, FixtureScanSource, rows, scan_chunk, scan_program,
 };
 use crate::runtime::task::{ExecutionFailureCause, ExecutionResult};
-
-#[derive(Default)]
-struct CollectingSession {
-    chunks: Mutex<Vec<Chunk>>,
-    finished: Mutex<bool>,
-}
-
-impl TaskResultSession for CollectingSession {
-    fn reservation_bytes(
-        &self,
-        input: crate::runtime::task::io::ResultInputMetadata,
-    ) -> Result<usize, TaskIoError> {
-        Ok(input.retained_bytes())
-    }
-
-    fn try_acquire(&self, bytes: usize) -> Result<ResultWriteAdmission, TaskIoError> {
-        Ok(ResultWriteAdmission::Granted(ResultWriteCredit::new(
-            bytes,
-            |_| {},
-        )))
-    }
-
-    fn writable_observable(&self) -> Option<Arc<Observable>> {
-        None
-    }
-
-    fn write_with_credit(
-        &self,
-        chunk: Chunk,
-        _credit: ResultWriteCredit,
-        _factory: &dyn crate::exec::pipeline::operator::InputConstructionFactory,
-        _control: &dyn novarocks_functions::KernelEvaluationControl,
-    ) -> Result<(), crate::runtime::task::io::ResultWriteFailure> {
-        self.chunks.lock().unwrap().push(chunk);
-        Ok(())
-    }
-
-    fn finish(&self) -> Result<(), TaskIoError> {
-        *self.finished.lock().unwrap() = true;
-        Ok(())
-    }
-
-    fn abort(&self, _reason: ResultAbort) {}
-}
-
-struct CollectingWriter {
-    session: Arc<CollectingSession>,
-}
-
-impl TaskResultWriter for CollectingWriter {
-    fn open(&self, _spec: ResultWriteSpec) -> Result<Arc<dyn TaskResultSession>, TaskIoError> {
-        Ok(self.session.clone())
-    }
-}
 
 fn refused(result: Result<PreparedTaskExecution, LocalTaskLaunchError>) -> LocalTaskLaunchError {
     match result {
@@ -118,7 +62,7 @@ fn instance(
         TaskKey::new(task_key),
         exchange_inputs,
         TaskSinkAssignment::None,
-        TaskRuntimeOptions::new(QueryOptions::default(), false),
+        TaskRuntimeOptions::new(QueryOptions::default()),
         NonZeroUsize::new(pipeline_dop).expect("nonzero DOP"),
     )
 }
@@ -185,12 +129,7 @@ pub(in crate::runtime::task) fn gather_receiver_program() -> Arc<LocalProgram> {
         |_| Distribution::Singleton,
     );
     let receiver = receiver
-        .finish_definition(
-            input,
-            FragmentSink::Result,
-            dop(1),
-            StagePlacementPolicy::Singleton,
-        )
+        .finish_definition(input, count_sink(), dop(1), StagePlacementPolicy::Singleton)
         .unwrap();
     let result = ResultPort {
         fragment: receiver_id,
@@ -428,7 +367,7 @@ fn wire_and_local_schema_memory_refusals_release_all_partial_construction() {
 
 #[test]
 fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_control() {
-    use super::super::owner_tests::ReceiverConstructionPort;
+    use super::super::tests::ReceiverConstructionPort;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::runtime::task::io::ExchangeReceiverPort;
     use crate::runtime::task::resources::ResourceKind;
@@ -454,9 +393,8 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
     .unwrap();
     assert!(matches!(
         program.graph().sink(),
-        Some(StaticSinkProgram::Result)
+        Some(StaticSinkProgram::RootResult(_))
     ));
-    let session = Arc::new(CollectingSession::default());
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let port = ReceiverConstructionPort::new(Arc::clone(&runtime));
     let execution = novarocks_execution_types::QueryExecutionId::new(
@@ -470,27 +408,18 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
         novarocks_execution_types::TaskId::new(1).unwrap(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let owner = crate::runtime::task_control::test_support::owner_for(identity);
+    let session = BoundedRootSession::for_task(identity, true, None);
     let binding = crate::runtime::query_memory::test_query_memory_binding(
         execution,
         runtime.memory_manager().clone(),
     );
-    let mut context = LocalTaskPrepareContext {
-        result_writer: Arc::new(CollectingWriter {
-            session: Arc::clone(&session),
-        }),
-        ..LocalTaskPrepareContext::default()
-    }
-    .with_result_identity(identity)
-    .with_task_control(Arc::new(
-        owner.view(novarocks_execution_types::TaskFailurePhase::Execution),
-    ))
-    .with_completion_work(owner.issue_fixture_completion_work())
-    .with_query_memory(Some(binding))
-    .with_execution_runtime(runtime)
-    .with_registration_owned_exchange_receivers()
-    .with_prepare_failure(PrepareFailurePoint::AfterExchange)
-    .with_cleanup_failure(ResourceKind::Exchange);
+    let mut context = session
+        .context()
+        .with_query_memory(Some(binding))
+        .with_execution_runtime(runtime)
+        .with_registration_owned_exchange_receivers()
+        .with_prepare_failure(PrepareFailurePoint::AfterExchange)
+        .with_cleanup_failure(ResourceKind::Exchange);
 
     context.exchange_receiver_port = port.clone();
     let error = refused(prepare_compiled_task(submission, context));
@@ -537,31 +466,12 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
 fn incomplete_or_foreign_task_capabilities_are_refused_before_host_acquisition() {
     use crate::runtime::task_control::test_support::Owner;
     use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    // Result-writer open is the first host acquisition. A submission-boundary
-    // refusal must not reach it.
-    struct FirstResultOpen(AtomicUsize);
-    impl TaskResultWriter for FirstResultOpen {
-        fn open(&self, _: ResultWriteSpec) -> Result<Arc<dyn TaskResultSession>, TaskIoError> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(TaskIoError::new(
-                crate::runtime::task::io::TaskIoOperation::ResultOpen,
-                crate::runtime::task::io::TaskIoErrorKind::Unavailable,
-                "result writer probe",
-            ))
-        }
-    }
-    // No first-host-call refusal is allowed to hide a missing role/control
-    // error. Each malformed Task binding must fail at the submission boundary.
     for scenario in 0..6 {
         let owner = Owner::new();
         let foreign = Owner::new();
-        let writer_calls = Arc::new(FirstResultOpen(AtomicUsize::new(0)));
+        let root = BoundedRootSession::collecting();
         let control = Arc::new(owner.view(TaskFailurePhase::Execution));
-        let mut context = LocalTaskPrepareContext {
-            result_writer: writer_calls.clone(),
-            ..LocalTaskPrepareContext::default()
-        };
+        let mut context = LocalTaskPrepareContext::default().with_root_result_session(root.clone());
         context = match scenario {
             0 => context
                 .with_result_identity(owner.identity())
@@ -602,11 +512,7 @@ fn incomplete_or_foreign_task_capabilities_are_refused_before_host_acquisition()
             LocalTaskLaunchErrorKind::Binding,
             "scenario {scenario}"
         );
-        assert_eq!(
-            writer_calls.0.load(Ordering::SeqCst),
-            0,
-            "scenario {scenario} reached result-writer acquisition"
-        );
+        assert!(root.aborts.lock().unwrap().is_empty());
         assert!(error.cleanup_diagnostics().is_empty());
     }
 }
@@ -628,13 +534,8 @@ fn compiled_submission_prepares_and_runs_into_the_result_session() {
     )
     .expect("compiled submission");
     assert_eq!(submission.sink_kind(), FragmentSinkKind::Result);
-    let session = Arc::new(CollectingSession::default());
-    let context = LocalTaskPrepareContext {
-        result_writer: Arc::new(CollectingWriter {
-            session: Arc::clone(&session),
-        }),
-        ..LocalTaskPrepareContext::default()
-    };
+    let session = BoundedRootSession::collecting();
+    let context = session.context();
     let handle = prepare_compiled_task(submission, context).expect("compiled prepare");
     assert!(matches!(
         handle.start().join().outcome(),
@@ -691,7 +592,7 @@ fn compiled_submission_refuses_a_foreign_dop_and_unaddressed_inputs() {
     .expect("submission facts are consistent");
     let error = refused(prepare_compiled_task(
         submission,
-        LocalTaskPrepareContext::default(),
+        BoundedRootSession::collecting().context(),
     ));
     assert!(
         error
@@ -729,7 +630,7 @@ fn scan_instance(task_key: UniqueId) -> TaskInstanceSpec {
         TaskKey::new(task_key),
         ExchangeInputAssignments::default(),
         TaskSinkAssignment::None,
-        TaskRuntimeOptions::new(QueryOptions::default(), false),
+        TaskRuntimeOptions::new(QueryOptions::default()),
         NonZeroUsize::new(1).expect("nonzero DOP"),
     )
 }
@@ -776,15 +677,8 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
     )
     .expect("compiled scan submission");
     assert_eq!(submission.sink_kind(), FragmentSinkKind::Result);
-    let session = Arc::new(CollectingSession::default());
-    let context = LocalTaskPrepareContext {
-        result_writer: Arc::new(CollectingWriter {
-            session: Arc::clone(&session),
-        }),
-        ..LocalTaskPrepareContext::default()
-    };
+    use novarocks_execution_types::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, StageId, TaskId};
-    use novarocks_execution_types::{TaskFailurePhase, TaskIdentity};
     let execution =
         QueryExecutionId::new(submission.instance().query_id(), AttemptId::new(1).unwrap())
             .unwrap();
@@ -794,16 +688,14 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
         TaskId::new(1).unwrap(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let owner = crate::runtime::task_control::test_support::owner_for(identity);
+    let session = BoundedRootSession::for_task(identity, true, None);
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let binding = crate::runtime::query_memory::test_query_memory_binding(
         execution,
         runtime.memory_manager().clone(),
     );
-    let context = context
-        .with_result_identity(identity)
-        .with_task_control(Arc::new(owner.view(TaskFailurePhase::Execution)))
-        .with_completion_work(owner.issue_fixture_completion_work())
+    let context = session
+        .context()
         .with_execution_runtime(runtime)
         .with_query_memory(Some(binding));
     let handle = prepare_compiled_task(submission, context).expect("compiled prepare");
@@ -912,13 +804,8 @@ fn project_metadata_borrow_reaches_nested_projects_before_running() {
         ),
     )
     .unwrap();
-    let session = Arc::new(CollectingSession::default());
-    let context = LocalTaskPrepareContext {
-        result_writer: Arc::new(CollectingWriter {
-            session: Arc::clone(&session),
-        }),
-        ..LocalTaskPrepareContext::default()
-    };
+    let session = BoundedRootSession::collecting();
+    let context = session.context();
     let mut host = RecordingProjectSchemaHost {
         program: &program,
         sites: Vec::new(),
@@ -941,7 +828,8 @@ fn project_metadata_borrow_reaches_nested_projects_before_running() {
             CompiledSchemaSite::Project(novarocks_local_program::ProgramNodeId::new(index))
         })
         .collect();
-    assert_eq!(host.sites.len(), expected.len());
+    assert_eq!(host.sites.len(), expected.len() + 1);
+    assert_eq!(host.sites.last(), Some(&CompiledSchemaSite::FinalResult));
     for site in expected {
         assert_eq!(
             host.sites.iter().filter(|&&actual| actual == site).count(),
@@ -1013,13 +901,8 @@ fn project_metadata_refusal_keeps_nominal_cause_through_the_original_prepare_cha
                 ),
             )
             .unwrap();
-            let session = Arc::new(CollectingSession::default());
-            let context = LocalTaskPrepareContext {
-                result_writer: Arc::new(CollectingWriter {
-                    session: Arc::clone(&session),
-                }),
-                ..LocalTaskPrepareContext::default()
-            };
+            let session = BoundedRootSession::collecting();
+            let context = session.context();
             let mut host = RecordingProjectSchemaHost {
                 program: &program,
                 sites: Vec::new(),

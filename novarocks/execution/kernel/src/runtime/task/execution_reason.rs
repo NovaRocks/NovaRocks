@@ -92,7 +92,6 @@ pub(crate) enum ExecutionReason {
     ReceiverForeignRootTask = 51,
     RootInvalidDop = 52,
     RootInputAfterFinish = 53,
-    RootFinishUnderflow = 54,
     RootNotActivated = 55,
     #[cfg(test)]
     TestWriteFailure = 60,
@@ -133,8 +132,7 @@ pub(crate) enum ExecutionReason {
     PipelineMultipleEndpoint = 143,
     PipelineMissingEndpoint = 144,
     PipelineEndpointPosition = 145,
-    RootDopRebound = 146,
-    RootMetadataExtent = 147,
+    // 146 and 147 retired with the Root sink layout estimate.
     BindingMissingAssignment = 152,
     BindingExtraAssignment = 153,
     BindingWrongAssignmentKind = 154,
@@ -381,7 +379,7 @@ pub(crate) enum ExecutionReason {
     AggregateViewType = 346,
     RootStorageCarrier = 351,
     RootStorageOwner = 352,
-    RootStorageByteBound = 353,
+    // 353 retired with the root storage quote.
     RootStorageWorkBound = 354,
     // 355..=357 retired with the old Exchange send queue; never reuse.
     ExchangeStreamContract = 358,
@@ -581,7 +579,7 @@ pub(crate) enum ExecutionReason {
     AnalyticRowIndexExtent = 511,
     ExecutorDrainDeadline = 513,
     StatisticsContract = 536,
-    StatisticsResultLimit = 537,
+    // 537 retired with the statistics result credit.
     StatisticsArtifactExtent = 538,
     StatisticsArrowContract = 540,
     StatisticsArrowAllocation = 541,

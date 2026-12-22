@@ -69,8 +69,11 @@ pub(super) fn assemble(
         .probes
         .checked_add(participants.tails)
         .ok_or_else(arithmetic)?;
-    let handoff =
-        LocalExchange::new_handoff(producers, participants.probes, ctx.operator_buffer_chunks);
+    let handoff = LocalExchange::new_handoff(
+        producers,
+        participants.probes,
+        ctx.local_exchange_buffer_bytes,
+    );
     let ProgramNodeKind::ContentApply(spec) = program.graph().nodes()[id.index()].kind() else {
         return Err(program_failure(
             FragmentBindingErrorKind::InvalidAssignment,

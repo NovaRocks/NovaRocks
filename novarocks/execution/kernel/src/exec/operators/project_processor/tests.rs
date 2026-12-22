@@ -71,7 +71,7 @@ fn typed_output(declaration: &novarocks_scalar_types::FunctionValueType) -> Chun
 #[test]
 fn project_materializes_bufferless_unknown_as_a_standard_root_array() {
     use crate::exec::{
-        chunk::{RootArrayStorageError, RootArrayStorageLimits, borrowed_root_array_storage},
+        chunk::{RootArrayStorageError, validate_array},
         operators::compiled_expression::RuntimeKernelControl,
         pipeline::operator::input_construction::try_runtime_input_construction_factory,
     };
@@ -93,13 +93,9 @@ fn project_materializes_bufferless_unknown_as_a_standard_root_array() {
         let owned = retain_source_backing(Arc::new(NullArray::new(3)), &source, &control).unwrap();
         drop(source);
         assert_eq!(Arc::strong_count(&drop_witness), 2);
-        let limits = RootArrayStorageLimits {
-            bytes: 1 << 20,
-            nodes: 4,
-            depth: 2,
-        };
+
         assert_eq!(
-            borrowed_root_array_storage(owned.as_ref(), limits),
+            validate_array(owned.as_ref()),
             Err(RootArrayStorageError::CarrierOuterOwnerMismatch)
         );
 
@@ -134,7 +130,7 @@ fn project_materializes_bufferless_unknown_as_a_standard_root_array() {
         let array = &output.columns()[0];
         assert_eq!(array.data_type(), &DataType::Null);
         assert_eq!(array.logical_null_count(), 3);
-        assert!(borrowed_root_array_storage(array.as_ref(), limits).is_ok());
+        assert!(validate_array(array.as_ref()).is_ok());
         drop((output, owner, factory, control));
         assert_eq!(tracker.current(), 0);
     }

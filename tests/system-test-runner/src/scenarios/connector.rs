@@ -5177,9 +5177,9 @@ pub(super) fn connector_launch_config() -> ScenarioLaunchConfig {
     let mut launch = ScenarioLaunchConfig::default();
     launch.config_overlay.set(
         RoleTarget::AllBe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.operator-buffer-chunks",
-        "1",
+        RoleFile::Config,
+        "task.max-local-exchange-buffer-size",
+        "1B",
     );
     launch
 }

@@ -879,7 +879,7 @@ fn fetch_rows(
 
     let request = |wanted_sequence, consumed_sequence| proto::FetchRootResultRequest {
         root_task: Some(identity.clone()),
-        profile_id: 1,
+        profile_id: novarocks_result_types::RootProfileId::V1.get(),
         output_kind: Some(result_proto::RootOutputKind {
             kind: Some(result_proto::root_output_kind::Kind::ClientRows(true)),
         }),
@@ -1057,7 +1057,7 @@ fn fetch_rows(
                     && census["sealed"] == 0
                     && census["data_positions"] == 0
                     && census["payload_bytes"] == 0
-                    && census["metadata_bytes"] > 0,
+                    && census["queued_bytes"] == 0,
                 "the original Context Root census changed its acknowledged ownership: {census:?}"
             );
             break;

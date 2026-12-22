@@ -41,6 +41,8 @@ pub(super) struct Completion {
     before_produced: u64,
     before_offered: u64,
     before_consumed: u64,
+    before_queued: u64,
+    after_queued: u64,
     before_positions: u64,
     after_produced: u64,
     after_consumed: u64,
@@ -117,6 +119,8 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
             before_produced: number("before_produced")?,
             before_offered: number("before_offered")?,
             before_consumed: number("before_consumed")?,
+            before_queued: number("before_queued")?,
+            after_queued: number("after_queued")?,
             before_positions: number("before_positions")?,
             after_produced: number("after_produced")?,
             after_consumed: number("after_consumed")?,
@@ -124,8 +128,6 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
             end_sequence: number("end_sequence")?,
             input_sealed: true,
         };
-        let segment = (novarocks_result_types::RootProfileV1::SEGMENT_BYTES
-            + novarocks_result_types::RootProfileV1::ENVELOPE_BYTES) as u64;
         ensure!(
             value.query_generation > 0
                 && value.limit > 0
@@ -137,9 +139,10 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
                 && value.after_positions == 2
                 && value.after_produced == 3
                 && value.end_sequence == 3
-                && (value.before_positions * segment..=value.limit)
-                    .contains(&value.before_accounted)
-                && (value.after_positions * segment..=value.limit).contains(&value.after_accounted),
+                && value.before_queued > 0
+                && value.after_queued >= value.before_queued
+                && (value.before_queued..=value.limit).contains(&value.before_accounted)
+                && (value.after_queued..=value.limit).contains(&value.after_accounted),
             "Root completion lost its original retained backing or stream frontier: {value:?}"
         );
         ensure!(
@@ -258,7 +261,7 @@ mod tests {
             "{ROOT_ASYNC_MEMORY_COMPLETED} execution_id={} stage=2 task=3 backend={} query_generation=9 \
             input_sealed=true limit=4194304 before_accounted=2000000 after_accounted=3000000 \
             before_produced=1 after_produced=3 before_offered=1 before_consumed=0 after_consumed=0 \
-            before_positions=1 after_positions=2 end_sequence=3\n",
+            before_positions=1 after_positions=2 end_sequence=3 before_queued=1048576 after_queued=1114112\n",
             execution_key(root),
             root.worker_process_id()
         )
@@ -278,6 +281,7 @@ mod tests {
             ("task=3", "task=4"),
             ("input_sealed=true", "input_sealed=false"),
             ("before_accounted=2000000", "before_accounted=1"),
+            ("after_queued=1114112", "after_queued=3000001"),
             ("before_consumed=0", "before_consumed=1"),
             ("end_sequence=3", "end_sequence=2"),
         ] {

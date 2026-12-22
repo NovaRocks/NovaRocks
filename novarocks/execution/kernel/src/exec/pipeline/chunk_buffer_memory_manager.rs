@@ -14,157 +14,93 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Chunk-buffer memory budget controller.
-//!
-//! Responsibilities:
-//! - Tracks buffered chunk memory usage across pipeline exchange/queue components.
-//! - Provides threshold-based admission and wake-up decisions for backpressure control.
-//!
-//! Key exported interfaces:
-//! - Types: `ChunkBufferMemoryManager`.
-//!
-//! Current limitations:
-//! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
-//! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
+//! Byte pressure shared by all partitions of one local exchange.
 
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use super::driver_step::{DriverStep, publish_to_queue};
+use crate::exec::chunk::Chunk;
+use crate::runtime::task::{ExecutionResult, io::buffer_pressure::BufferPressure};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use tracing::debug;
+pub(crate) struct QueuedChunk {
+    pub(crate) chunk: Chunk,
+    bytes: usize,
+}
 
-/// Memory-budget controller for buffered chunks in pipeline exchange queues.
+/// The original queue lock serializes publication and removal. Producers
+/// sample occupancy without that lock before pulling the next input.
 pub struct ChunkBufferMemoryManager {
-    max_memory_usage: AtomicI64,
-    max_memory_usage_per_driver: i64,
-    max_buffered_rows: AtomicI64,
-    memory_usage: AtomicI64,
-    buffered_num_rows: AtomicI64,
-    peak_memory_usage: AtomicI64,
-    peak_num_rows: AtomicI64,
-    max_input_dop: usize,
-    full_events_changed: AtomicBool,
+    pressure: BufferPressure,
+    retained: AtomicUsize,
+    rows: AtomicUsize,
+    peak_bytes: AtomicUsize,
+    peak_rows: AtomicUsize,
 }
 
 impl ChunkBufferMemoryManager {
-    pub fn new(max_input_dop: usize, per_driver_mem_limit: i64, max_buffered_rows: i64) -> Self {
-        let per_driver = per_driver_mem_limit.max(1);
-        let max_memory_usage = per_driver.saturating_mul(max_input_dop as i64);
-        if per_driver_mem_limit <= 0 {
-            debug!(
-                "ChunkBufferMemoryManager: invalid per_driver_mem_limit={}, clamped to 1",
-                per_driver_mem_limit
-            );
-        }
+    pub(crate) fn new(watermark: usize) -> Self {
         Self {
-            max_memory_usage: AtomicI64::new(max_memory_usage),
-            max_memory_usage_per_driver: per_driver,
-            max_buffered_rows: AtomicI64::new(max_buffered_rows.max(1)),
-            memory_usage: AtomicI64::new(0),
-            buffered_num_rows: AtomicI64::new(0),
-            peak_memory_usage: AtomicI64::new(0),
-            peak_num_rows: AtomicI64::new(0),
-            max_input_dop,
-            full_events_changed: AtomicBool::new(false),
+            pressure: BufferPressure::new(watermark),
+            retained: AtomicUsize::new(0),
+            rows: AtomicUsize::new(0),
+            peak_bytes: AtomicUsize::new(0),
+            peak_rows: AtomicUsize::new(0),
         }
     }
 
-    pub fn update_memory_usage(&self, memory_delta: i64, row_delta: i64) {
-        let prev_full = self.is_full();
-        let prev_mem = self.memory_usage.fetch_add(memory_delta, Ordering::Relaxed);
-        let prev_rows = self
-            .buffered_num_rows
-            .fetch_add(row_delta, Ordering::Relaxed);
-        let cur_mem = prev_mem.saturating_add(memory_delta);
-        let cur_rows = prev_rows.saturating_add(row_delta);
-        self.update_peaks(cur_mem, cur_rows);
-        let is_full = cur_mem >= self.max_memory_usage.load(Ordering::Relaxed)
-            || cur_rows > self.max_buffered_rows.load(Ordering::Relaxed);
-        if prev_full != is_full {
-            self.full_events_changed.store(true, Ordering::Release);
-        }
+    pub(crate) fn publish(
+        &self,
+        step: Option<&DriverStep<'_>>,
+        queue: &mut VecDeque<QueuedChunk>,
+        chunk: Chunk,
+    ) -> ExecutionResult<()> {
+        let overflow = || {
+            novarocks_functions::KernelFailure::InvalidProgram(
+                novarocks_functions::KernelDiagnostic::new(
+                    "local exchange retained byte count overflow",
+                ),
+            )
+        };
+        let bytes = chunk
+            .estimated_bytes()
+            .checked_add(size_of::<QueuedChunk>())
+            .ok_or_else(overflow)?;
+        let retained = self
+            .get_memory_usage()
+            .checked_add(bytes)
+            .ok_or_else(overflow)?;
+        let rows = chunk.len();
+        publish_to_queue(step, queue, QueuedChunk { chunk, bytes })?;
+        self.retained.store(retained, Ordering::Release);
+        self.peak_bytes.fetch_max(retained, Ordering::Relaxed);
+        let previous = self.rows.fetch_add(rows, Ordering::Relaxed);
+        self.peak_rows
+            .fetch_max(previous.saturating_add(rows), Ordering::Relaxed);
+        Ok(())
     }
 
-    pub fn get_memory_limit_per_driver(&self) -> i64 {
-        self.max_memory_usage_per_driver
+    /// Retire the original queue estimate, even if a reader keeps the arrays.
+    pub(crate) fn release(&self, entry: &QueuedChunk) -> bool {
+        let before = self.get_memory_usage();
+        let after = before - entry.bytes;
+        self.retained.store(after, Ordering::Release);
+        self.rows.fetch_sub(entry.chunk.len(), Ordering::Relaxed);
+        self.pressure.reopened(before, after)
     }
 
-    pub fn get_memory_usage(&self) -> i64 {
-        self.memory_usage.load(Ordering::Relaxed)
+    pub fn get_memory_usage(&self) -> usize {
+        self.retained.load(Ordering::Acquire)
     }
 
-    pub fn get_peak_memory_usage(&self) -> i64 {
-        self.peak_memory_usage.load(Ordering::Relaxed)
+    pub fn get_peak_memory_usage(&self) -> usize {
+        self.peak_bytes.load(Ordering::Relaxed)
     }
 
-    pub fn get_peak_num_rows(&self) -> i64 {
-        self.peak_num_rows.load(Ordering::Relaxed)
+    pub fn get_peak_num_rows(&self) -> usize {
+        self.peak_rows.load(Ordering::Relaxed)
     }
 
-    pub fn is_full(&self) -> bool {
-        let mem = self.memory_usage.load(Ordering::Relaxed);
-        let rows = self.buffered_num_rows.load(Ordering::Relaxed);
-        mem >= self.max_memory_usage.load(Ordering::Relaxed)
-            || rows > self.max_buffered_rows.load(Ordering::Relaxed)
-    }
-
-    pub fn is_half_full(&self) -> bool {
-        let mem = self.memory_usage.load(Ordering::Relaxed);
-        mem.saturating_mul(2) >= self.max_memory_usage.load(Ordering::Relaxed)
-    }
-
-    pub fn get_max_input_dop(&self) -> usize {
-        self.max_input_dop
-    }
-
-    pub fn update_max_memory_usage(&self, max_memory_usage: i64) {
-        self.max_memory_usage
-            .store(max_memory_usage.max(1), Ordering::Relaxed);
-    }
-
-    pub fn update_max_buffered_rows(&self, max_buffered_rows: i64) {
-        self.max_buffered_rows
-            .store(max_buffered_rows.max(1), Ordering::Relaxed);
-    }
-
-    pub fn clear(&self) {
-        self.memory_usage.store(0, Ordering::Relaxed);
-        self.buffered_num_rows.store(0, Ordering::Relaxed);
-    }
-
-    pub fn full_events_changed(&self) -> bool {
-        if !self.full_events_changed.load(Ordering::Acquire) {
-            return false;
-        }
-        self.full_events_changed
-            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Relaxed)
-            .is_ok()
-    }
-
-    fn update_peaks(&self, memory_usage: i64, num_rows: i64) {
-        let mem = memory_usage.max(0);
-        let rows = num_rows.max(0);
-        let mut prev = self.peak_memory_usage.load(Ordering::Relaxed);
-        while mem > prev {
-            match self.peak_memory_usage.compare_exchange(
-                prev,
-                mem,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(actual) => prev = actual,
-            }
-        }
-        let mut prev_rows = self.peak_num_rows.load(Ordering::Relaxed);
-        while rows > prev_rows {
-            match self.peak_num_rows.compare_exchange(
-                prev_rows,
-                rows,
-                Ordering::AcqRel,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(actual) => prev_rows = actual,
-            }
-        }
+    pub(crate) fn is_full(&self) -> bool {
+        !self.pressure.writable(self.get_memory_usage())
     }
 }

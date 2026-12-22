@@ -65,15 +65,13 @@ fn roots(sealed: bool, holder: bool) -> [BTreeMap<String, u64>; 3] {
     row.insert("data_positions".into(), if sealed { 0 } else { 2 });
     row.insert("payload_bytes".into(), if sealed { 0 } else { S + 8 });
     row.insert("segments".into(), if sealed { 0 } else { 2 });
-    if holder {
-        for name in ["deliveries", "metadata_holders", "metadata_bytes"] {
-            row.insert(name.into(), 1);
-        }
-    }
+    row.insert("watermark_bytes".into(), 32 << 20);
+    row.insert("queued_bytes".into(), if sealed { 0 } else { S + 65536 });
+    row.insert("deliveries".into(), u64::from(holder));
     roots
 }
 #[test]
-fn genuine_w2_quiet_and_sealed_positive_holder_have_distinct_facts() {
+fn two_segments_quiet_and_sealed_positive_holder_have_distinct_facts() {
     assert!(roots_match(&roots(false, false), 1, false, false).unwrap());
     assert!(!roots_match(&roots(false, false), 1, false, true).unwrap());
     assert!(roots_match(&roots(false, true), 1, false, true).unwrap());
@@ -86,12 +84,11 @@ fn zero_census_or_released_node_execution_never_substitutes_for_sealed_holder() 
     roots[1].values_mut().for_each(|value| *value = 0);
     assert!(!roots_match(&roots, 1, true, true).unwrap());
     roots[1].insert("deliveries".into(), 1);
-    roots[1].insert("metadata_holders".into(), 1);
     assert!(!roots_match(&roots, 1, true, true).unwrap());
 }
 #[test]
 fn every_required_physical_holder_dimension_and_end_frontier_must_be_positive() {
-    for name in ["deliveries", "metadata_holders", "metadata_bytes"] {
+    for name in ["deliveries", "watermark_bytes"] {
         let mut roots = roots(true, true);
         roots[1].insert(name.into(), 0);
         assert!(!roots_match(&roots, 1, true, true).unwrap(), "{name}");
@@ -101,9 +98,9 @@ fn every_required_physical_holder_dimension_and_end_frontier_must_be_positive() 
     assert!(!roots_match(&roots, 1, true, true).unwrap());
 }
 #[test]
-fn encoded_holder_survives_seal_without_retained_reservations() {
+fn encoded_holder_survives_seal_after_original_data_and_producer_exit() {
     // The transport backing preserves the send owner while seal retires the
-    // original segments. A copy credit would reintroduce a retained reservation.
+    // original segments after the producer has finished.
     for sealed in [false, true] {
         let expected = if sealed { 0 } else { 2 };
         assert!(roots_match(&roots(sealed, true), 1, sealed, true).unwrap());
@@ -118,10 +115,22 @@ fn encoded_holder_survives_seal_without_retained_reservations() {
         let mut rows = roots(sealed, true);
         rows[1].insert("deliveries".into(), 0);
         assert!(!roots_match(&rows, 1, sealed, true).unwrap());
+        for (field, invalid) in [
+            ("producers_running", 1),
+            ("producers_exited", 0),
+            ("ends_acknowledged", 1),
+            ("queued_bytes", if sealed { 1 } else { S }),
+            ("data_positions", if sealed { 1 } else { 0 }),
+            ("payload_bytes", if sealed { 1 } else { 0 }),
+        ] {
+            let mut rows = roots(sealed, true);
+            rows[1].insert(field.into(), invalid);
+            assert!(!roots_match(&rows, 1, sealed, true).unwrap(), "{field}");
+        }
         for holder in [false, true] {
             let mut rows = roots(sealed, holder);
             assert!(roots_match(&rows, 1, sealed, holder).unwrap());
-            rows[1].insert("retained_reservations".into(), 1);
+            rows[1].insert("producers_exited".into(), 0);
             assert!(!roots_match(&rows, 1, sealed, holder).unwrap());
         }
     }
@@ -134,7 +143,7 @@ fn foreign_root_wrong_backend_missing_or_extra_projection_field_refuse() {
     rows[0].insert("channels".into(), 1);
     assert!(!roots_match(&rows, 1, true, true).unwrap());
     let mut rows = roots(true, true);
-    rows[1].remove("metadata_holders");
+    rows[1].remove("queued_bytes");
     assert!(roots_match(&rows, 1, true, true).is_err());
     let mut rows = roots(true, true);
     rows[1].insert("unfrozen".into(), 1);

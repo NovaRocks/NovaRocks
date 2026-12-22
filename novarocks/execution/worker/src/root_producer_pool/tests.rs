@@ -23,7 +23,6 @@ use std::sync::mpsc;
 use std::task::Wake;
 use std::time::{Duration, Instant};
 const WAIT: Duration = Duration::from_secs(5);
-const BUDGET: usize = 8 * MIN_STACK;
 const EXIT: RootCleanupPlan = RootCleanupPlan::new(&[0]);
 struct FakeJob {
     turn: Box<dyn Fn() -> RootProducerTurn + Send + Sync>,
@@ -78,60 +77,46 @@ impl Drop for ReleaseGate {
         self.0.release();
     }
 }
-fn pool(positions: usize) -> (Arc<RootProducerPool>, Arc<ResultRetainedBudget>) {
-    let budget = ResultRetainedBudget::new(NonZeroUsize::new(BUDGET).unwrap());
+fn pool(positions: usize) -> (Arc<RootProducerPool>, Arc<()>) {
+    let owners = Arc::new(());
     let pool = RootProducerPool::try_new(
         NonZeroUsize::new(1).unwrap(),
         NonZeroUsize::new(positions).unwrap(),
         MIN_STACK,
-        budget.clone(),
         Arc::new(ExecutionHealth::new()),
     )
     .unwrap();
-    (pool, budget)
+    (pool, owners)
 }
 fn reserve(
     pool: &RootProducerPool,
-    budget: &Arc<ResultRetainedBudget>,
+    owners: &Arc<()>,
     plan: RootCleanupPlan,
 ) -> Result<RootProducerReservation, RootProducerReserveFailure> {
-    let bytes = root_exit_metadata_bytes(plan).unwrap();
-    let ResultWriteAdmission::Granted(credit) = budget.try_reserve_process(bytes).unwrap() else {
-        panic!("test metadata must be actually reserved");
-    };
-    pool.reserve_inner(plan, RootExitMetadata::Test { _credit: credit })
+    pool.reserve_inner(
+        plan,
+        RootExitMetadata::Test {
+            _owner: Arc::clone(owners),
+        },
+    )
 }
 fn install(
     pool: &RootProducerPool,
-    budget: &Arc<ResultRetainedBudget>,
+    owners: &Arc<()>,
     plan: RootCleanupPlan,
     job: Arc<dyn RootProducerJob>,
 ) -> RootProducerRegistration {
-    match reserve(pool, budget, plan).unwrap().commit(job) {
+    match reserve(pool, owners, plan).unwrap().commit(job) {
         Ok(r) => r,
         Err(e) => panic!("unexpected commit refusal: {}", e.cause),
     }
 }
 
 fn register(pool: &RootProducerPool, job: &Arc<dyn RootProducerJob>) -> RootProducerRegistration {
-    install(
-        pool,
-        pool.fixture_budget.as_ref().unwrap(),
-        EXIT,
-        job.clone(),
-    )
+    install(pool, &Arc::new(()), EXIT, job.clone())
 }
-fn assert_retained_bytes(budget: &Arc<ResultRetainedBudget>, retained: usize) {
-    assert!(matches!(
-        budget.try_reserve_process(BUDGET - retained).unwrap(),
-        ResultWriteAdmission::Granted(_)
-    ));
-    if retained > 0 {
-        assert!(matches!(
-            budget.try_reserve_process(BUDGET - retained + 1).unwrap(),
-            ResultWriteAdmission::Blocked
-        ));
-    }
+fn assert_exit_owners(owners: &Arc<()>, retained: usize) {
+    assert_eq!(Arc::strong_count(owners) - 1, retained);
 }
 fn wait_drained(pool: &RootProducerPool) {
     let state = pool.core.state.lock().unwrap();
@@ -153,10 +138,10 @@ fn wait_drained(pool: &RootProducerPool) {
     );
 }
 
-fn complete_new_job(pool: &RootProducerPool, budget: &Arc<ResultRetainedBudget>) {
+fn complete_new_job(pool: &RootProducerPool, owners: &Arc<()>) {
     let next = install(
         pool,
-        budget,
+        owners,
         EXIT,
         Arc::new(FakeJob {
             turn: Box::new(|| RootProducerTurn::Complete),
@@ -258,7 +243,7 @@ fn root_pool_cancel_and_dispose_keep_the_original_job_observation() {
     }
 
     let owner = crate::execution_test_support::test_local_memory().create_service_observation();
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let phases = Arc::new(Mutex::new(Vec::with_capacity(5)));
     let gate = Arc::new(Gate::default());
     let release = ReleaseGate(gate.clone());
@@ -267,7 +252,7 @@ fn root_pool_cancel_and_dispose_keep_the_original_job_observation() {
         entered: gate.clone(),
         phases: phases.clone(),
     });
-    let registration = install(&pool, &budget, EXIT, job);
+    let registration = install(&pool, &owners, EXIT, job);
     let exit = registration.exit_observation();
     registration.wake().unwrap();
     gate.wait_entered();
@@ -377,12 +362,6 @@ fn prefix_channel() -> Arc<novarocks_worker::root_result_channel::RootResultChan
     use novarocks_execution_types::TaskIdentity;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-    let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
-        256 * 1024 * 1024,
-        4 * 1024 * 1024 * 1024,
-    )
-    .unwrap();
-    let budget = ResultRetainedBudget::new(limits.per_process());
     novarocks_worker::root_result_channel::RootResultChannel::try_open(
         RootResultWriteSpec {
             task: TaskIdentity::new(
@@ -397,8 +376,7 @@ fn prefix_channel() -> Arc<novarocks_worker::root_result_channel::RootResultChan
                 FrozenRootOutput::CountOnly,
             )),
         },
-        budget,
-        limits,
+        32 << 20,
         Arc::new(ExecutionHealth::default()),
     )
     .unwrap()
@@ -442,7 +420,7 @@ fn a_taken_capture_with_panicked_or_unknown_exit_cannot_release_the_real_encoder
     const PLAN: RootCleanupPlan = RootCleanupPlan::new(&[6, 7, 8, 9]);
     for phase in [6, 7] {
         for panic in [false, true] {
-            let (pool, budget) = pool(1);
+            let (pool, owners) = pool(1);
             let channel = prefix_channel();
             let (job, drops) = prefix_job(
                 &channel,
@@ -451,7 +429,7 @@ fn a_taken_capture_with_panicked_or_unknown_exit_cannot_release_the_real_encoder
                 (!panic).then_some(phase),
                 None,
             );
-            let registration = install(&pool, &budget, PLAN, job.clone());
+            let registration = install(&pool, &owners, PLAN, job.clone());
             let exit = registration.exit_observation();
             registration.wake().unwrap();
             wait_drained(&pool);
@@ -489,12 +467,12 @@ fn a_taken_capture_with_panicked_or_unknown_exit_cannot_release_the_real_encoder
 #[test]
 fn an_in_flight_capture_does_not_advance_the_original_cleanup_prefix() {
     const PLAN: RootCleanupPlan = RootCleanupPlan::new(&[6, 7, 8, 9]);
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let channel = prefix_channel();
     let gate = Arc::new(Gate::default());
     let release = ReleaseGate(gate.clone());
     let (job, drops) = prefix_job(&channel, None, false, None, Some(gate.clone()));
-    let registration = install(&pool, &budget, PLAN, job.clone());
+    let registration = install(&pool, &owners, PLAN, job.clone());
     let exit = registration.exit_observation();
     registration.wake().unwrap();
     gate.wait_entered();
@@ -535,10 +513,10 @@ fn an_in_flight_capture_does_not_advance_the_original_cleanup_prefix() {
 #[test]
 fn a_turn_failure_does_not_replace_the_actual_cleanup_prefix_receipt() {
     const PLAN: RootCleanupPlan = RootCleanupPlan::new(&[6, 7, 8, 9]);
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let channel = prefix_channel();
     let (job, drops) = prefix_job(&channel, None, true, None, None);
-    let registration = install(&pool, &budget, PLAN, job.clone());
+    let registration = install(&pool, &owners, PLAN, job.clone());
     let exit = registration.exit_observation();
     registration.wake().unwrap();
     wait_drained(&pool);
@@ -568,7 +546,7 @@ fn a_turn_failure_does_not_replace_the_actual_cleanup_prefix_receipt() {
 #[test]
 fn never_acquired_captures_still_complete_the_original_cleanup_prefix() {
     const PLAN: RootCleanupPlan = RootCleanupPlan::new(&[6, 7, 8, 9]);
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let job = Arc::new(PrefixJob {
         client: Mutex::new(None),
         builder: Mutex::new(None),
@@ -578,7 +556,7 @@ fn never_acquired_captures_still_complete_the_original_cleanup_prefix() {
         turn_panics: false,
         unknown_phase: None,
     });
-    let registration = install(&pool, &budget, PLAN, job.clone());
+    let registration = install(&pool, &owners, PLAN, job.clone());
     let exit = registration.exit_observation();
     registration.wake().unwrap();
     wait_drained(&pool);
@@ -672,8 +650,8 @@ impl Drop for LastDrop {
 
 #[test]
 fn reservation_withdrawal_proves_only_no_cpu_job_not_parent_construction_exit() {
-    let (pool, budget) = pool(1);
-    let reservation = reserve(&pool, &budget, EXIT).unwrap();
+    let (pool, owners) = pool(1);
+    let reservation = reserve(&pool, &owners, EXIT).unwrap();
     let exit = reservation.exit_observation();
     assert_eq!(exit.status(), RootProducerExitStatus::Pending);
     let parent_dropped = Arc::new(AtomicUsize::new(0));
@@ -689,7 +667,7 @@ fn reservation_withdrawal_proves_only_no_cpu_job_not_parent_construction_exit() 
         0,
         "parent synchronous construction is still owned"
     );
-    let next = reserve(&pool, &budget, EXIT).unwrap();
+    let next = reserve(&pool, &owners, EXIT).unwrap();
     drop(next);
     pool.shutdown().unwrap();
     drop(parent);
@@ -697,8 +675,8 @@ fn reservation_withdrawal_proves_only_no_cpu_job_not_parent_construction_exit() 
 }
 #[test]
 fn shutdown_rejects_commit_and_returns_uninstalled_work_to_parent() {
-    let (pool, budget) = pool(1);
-    let reservation = reserve(&pool, &budget, EXIT).unwrap();
+    let (pool, owners) = pool(1);
+    let reservation = reserve(&pool, &owners, EXIT).unwrap();
     let exit = reservation.exit_observation();
     pool.shutdown().unwrap();
     let dropped = Arc::new(AtomicUsize::new(0));
@@ -722,8 +700,8 @@ fn shutdown_rejects_commit_and_returns_uninstalled_work_to_parent() {
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
 }
 #[test]
-fn installed_dormant_work_is_strong_and_budget_wake_does_not_activate_it() {
-    let (pool, budget) = pool(1);
+fn installed_dormant_work_is_strong_and_readiness_wake_does_not_activate_it() {
+    let (pool, owners) = pool(1);
     let turns = Arc::new(AtomicUsize::new(0));
     let t = turns.clone();
     let dropped = Arc::new(AtomicUsize::new(0));
@@ -740,7 +718,7 @@ fn installed_dormant_work_is_strong_and_budget_wake_does_not_activate_it() {
         exit: Box::new(move || capture.borrow()),
     });
     let weak = Arc::downgrade(&job);
-    let registration = install(&pool, &budget, EXIT, job);
+    let registration = install(&pool, &owners, EXIT, job);
     let exit = registration.exit_observation();
     for _ in 0..100 {
         registration.wake_handle().wake_active().unwrap();
@@ -756,7 +734,7 @@ fn installed_dormant_work_is_strong_and_budget_wake_does_not_activate_it() {
 }
 #[test]
 fn registration_drop_only_requests_cancel_and_cpu_owner_calls_once_after_turn() {
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let gate = Arc::new(Gate::default());
     let inside = gate.clone();
     let cancelled = Arc::new(AtomicUsize::new(0));
@@ -776,7 +754,7 @@ fn registration_drop_only_requests_cancel_and_cpu_owner_calls_once_after_turn() 
         }),
     });
     let release = ReleaseGate(gate.clone());
-    let registration = install(&pool, &budget, EXIT, job);
+    let registration = install(&pool, &owners, EXIT, job);
     let exit = registration.exit_observation();
     registration.wake().unwrap();
     gate.wait_entered();
@@ -795,7 +773,7 @@ fn registration_drop_only_requests_cancel_and_cpu_owner_calls_once_after_turn() 
 }
 #[test]
 fn completing_job_keeps_position_until_its_last_capture_actually_drops() {
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let turn_gate = Arc::new(Gate::default());
     let capture_gate = Arc::new(Gate::default());
     let dropped = Arc::new(AtomicUsize::new(0));
@@ -819,13 +797,13 @@ fn completing_job_keeps_position_until_its_last_capture_actually_drops() {
     });
     let _release_turn = ReleaseGate(turn_gate.clone());
     let _release_capture = ReleaseGate(capture_gate.clone());
-    let registration = install(&pool, &budget, EXIT, job);
+    let registration = install(&pool, &owners, EXIT, job);
     let exit = registration.exit_observation();
     registration.wake().unwrap();
     turn_gate.wait_entered();
     turn_gate.release();
     capture_gate.wait_entered();
-    let admission = match reserve(&pool, &budget, EXIT) {
+    let admission = match reserve(&pool, &owners, EXIT) {
         Ok(uninstalled) => {
             drop(uninstalled);
             Ok(())
@@ -898,11 +876,11 @@ impl Drop for FaultJob {
     }
 }
 #[test]
-fn turn_cancel_and_cleanup_panics_keep_real_work_credit_and_drain_safe_siblings() {
+fn turn_cancel_and_cleanup_panics_keep_real_work_owner_and_drain_safe_siblings() {
     const PLAN: RootCleanupPlan = RootCleanupPlan::new(&[0, 1, 2]);
     for fault in 0..3 {
         for secondary in [false, true] {
-            let (pool, budget) = pool(2);
+            let (pool, owners) = pool(2);
             let health = Arc::clone(&pool.core.health);
             assert!(health.is_healthy());
             let turns = Arc::new(AtomicUsize::new(0));
@@ -921,7 +899,7 @@ fn turn_cancel_and_cleanup_panics_keep_real_work_credit_and_drain_safe_siblings(
                 secondary_dropped: secondary_dropped.clone(),
                 work_dropped: work_dropped.clone(),
             }) as Arc<dyn RootProducerJob>;
-            let mut bad = Some(install(&pool, &budget, PLAN, job));
+            let mut bad = Some(install(&pool, &owners, PLAN, job));
             let bad_exit = bad.as_ref().unwrap().exit_observation();
             let good_dropped = Arc::new(AtomicUsize::new(0));
             let capture = LastDrop {
@@ -937,7 +915,7 @@ fn turn_cancel_and_cleanup_panics_keep_real_work_credit_and_drain_safe_siblings(
                     done.send(()).unwrap();
                 }),
             });
-            let good = install(&pool, &budget, EXIT, good);
+            let good = install(&pool, &owners, EXIT, good);
             let good_exit = good.exit_observation();
             if fault == 1 {
                 drop(bad.take());
@@ -948,7 +926,7 @@ fn turn_cancel_and_cleanup_panics_keep_real_work_credit_and_drain_safe_siblings(
             receiver.recv_timeout(WAIT).unwrap();
             wait_drained(&pool);
             assert_eq!(bad_exit.status(), RootProducerExitStatus::Unresolved);
-            complete_new_job(&pool, &budget);
+            complete_new_job(&pool, &owners);
             pool.shutdown().unwrap();
             drop(bad);
             drop(good);
@@ -979,25 +957,24 @@ fn turn_cancel_and_cleanup_panics_keep_real_work_credit_and_drain_safe_siblings(
             );
             assert_eq!(good_dropped.load(Ordering::SeqCst), 1);
             assert!(matches!(
-                reserve(&pool, &budget, EXIT),
+                reserve(&pool, &owners, EXIT),
                 Err(RootProducerReserveFailure::Control(
                     RootProducerControlFailure::Stopping
                 ))
             ));
-            let metadata =
-                root_exit_metadata_bytes(PLAN).unwrap() + root_exit_metadata_bytes(EXIT).unwrap();
+            let metadata = 2;
             drop(pool);
-            assert_retained_bytes(&budget, metadata);
+            assert_exit_owners(&owners, metadata);
             assert!(health.is_healthy());
         }
     }
 }
 #[test]
 fn named_metadata_roles_share_one_runtime_waker_and_clear_preparation_on_handoff() {
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let registration = install(
         &pool,
-        &budget,
+        &owners,
         EXIT,
         Arc::new(FakeJob {
             turn: Box::new(|| RootProducerTurn::Complete),
@@ -1014,7 +991,7 @@ fn named_metadata_roles_share_one_runtime_waker_and_clear_preparation_on_handoff
         exit.poll(RootExitOwner::Preparation, &pw).unwrap(),
         RootProducerExitStatus::Pending
     );
-    for _ in 0..novarocks_execution_types::root_result::MAX_ROOT_DRIVERS {
+    for _ in 0..2 {
         assert_eq!(
             exit.poll(RootExitOwner::Runtime, &rw).unwrap(),
             RootProducerExitStatus::Pending
@@ -1033,10 +1010,10 @@ fn named_metadata_roles_share_one_runtime_waker_and_clear_preparation_on_handoff
 }
 #[test]
 fn a_second_runtime_factory_is_a_typed_metadata_fault_not_silent_overwrite() {
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let registration = install(
         &pool,
-        &budget,
+        &owners,
         EXIT,
         Arc::new(FakeJob {
             turn: Box::new(|| RootProducerTurn::Complete),
@@ -1063,7 +1040,7 @@ fn a_second_runtime_factory_is_a_typed_metadata_fault_not_silent_overwrite() {
 }
 #[test]
 fn metadata_wake_panic_keeps_its_secondary_payload_without_reversing_physical_proof() {
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let dropped = Arc::new(AtomicUsize::new(0));
     let capture = LastDrop {
         gate: None,
@@ -1071,7 +1048,7 @@ fn metadata_wake_panic_keeps_its_secondary_payload_without_reversing_physical_pr
     };
     let registration = install(
         &pool,
-        &budget,
+        &owners,
         EXIT,
         Arc::new(FakeJob {
             turn: Box::new(|| RootProducerTurn::Complete),
@@ -1198,7 +1175,7 @@ fn wake_during_running_blocked_turn_is_not_lost() {
 }
 
 #[test]
-fn active_budget_wake_resumes_a_parked_blocked_job() {
+fn active_wake_resumes_a_parked_blocked_job() {
     let (pool, _) = pool(1);
     let turns = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&turns);
@@ -1264,11 +1241,7 @@ fn larger_worker_layouts_complete_work_without_charging_result_retention() {
             limits.aligned_stack_bytes,
             stack.next_multiple_of(STACK_ALIGNMENT)
         );
-        let budget = ResultRetainedBudget::new(NonZeroUsize::new(BUDGET).unwrap());
-        let ResultWriteAdmission::Granted(held) = budget.try_reserve_process(BUDGET).unwrap()
-        else {
-            panic!("fresh result budget must be fully available");
-        };
+        let owners = Arc::new(());
         let pool = RootProducerPool::start(
             test_activity(),
             crate::execution_test_support::test_worker_runtime(),
@@ -1277,9 +1250,6 @@ fn larger_worker_layouts_complete_work_without_charging_result_retention() {
             Arc::new(ExecutionHealth::new()),
         )
         .unwrap();
-        assert_retained_bytes(&budget, BUDGET);
-        drop(held);
-        assert_retained_bytes(&budget, 0);
         assert_eq!(pool.handles.lock().unwrap().len(), threads);
         {
             let state = pool.core.state.lock().unwrap();
@@ -1296,7 +1266,7 @@ fn larger_worker_layouts_complete_work_without_charging_result_retention() {
             cancel: Box::new(|| {}),
             exit: Box::new(|| {}),
         });
-        let registration = install(&pool, &budget, EXIT, job);
+        let registration = install(&pool, &owners, EXIT, job);
         let exit = registration.exit_observation();
         registration.wake().unwrap();
         receiver.recv_timeout(WAIT).unwrap();
@@ -1306,13 +1276,12 @@ fn larger_worker_layouts_complete_work_without_charging_result_retention() {
         assert_eq!(exit.status(), RootProducerExitStatus::Exited);
         drop(registration);
         drop(exit);
-        assert_retained_bytes(&budget, 0);
+        assert_exit_owners(&owners, 0);
     }
 }
 
 #[test]
 fn partial_spawn_failure_stops_and_joins_the_already_started_workers() {
-    let budget = ResultRetainedBudget::new(NonZeroUsize::new(BUDGET).unwrap());
     let health = Arc::new(ExecutionHealth::new());
     let observed_exit = Arc::new(AtomicUsize::new(0));
     let mut attempts = 0;
@@ -1322,7 +1291,6 @@ fn partial_spawn_failure_stops_and_joins_the_already_started_workers() {
         RootProducerLimits::try_new(3, 1, MIN_STACK).unwrap(),
         test_job_observation(),
         health.clone(),
-        Some(budget.clone()),
         |core, _| {
             attempts += 1;
             if attempts == 3 {
@@ -1340,24 +1308,19 @@ fn partial_spawn_failure_stops_and_joins_the_already_started_workers() {
     assert_eq!(attempts, 3);
     assert_eq!(observed_exit.load(Ordering::SeqCst), 2);
     assert!(health.is_healthy());
-    assert_retained_bytes(&budget, 0);
 }
 
 #[test]
 fn wake_keeps_exact_core_arc_tail_after_shutdown_and_pool_owner_drop() {
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let job: Arc<dyn RootProducerJob> = Arc::new(FakeJob {
         turn: Box::new(|| RootProducerTurn::Complete),
         cancel: Box::new(|| {}),
         exit: Box::new(|| {}),
     });
-    let registration = register(&pool, &job);
+    let registration = install(&pool, &owners, EXIT, job.clone());
     let wake = registration.wake_handle();
     let pointer = wake.core.as_ptr();
-    assert_eq!(
-        weak_core_backing_bytes(),
-        std::mem::size_of_val(pool.core.as_ref())
-    );
     pool.shutdown().unwrap();
     drop(registration);
     drop(job);
@@ -1370,14 +1333,14 @@ fn wake_keeps_exact_core_arc_tail_after_shutdown_and_pool_owner_drop() {
         "Weak retains the Arc allocation without retaining Core's live value"
     );
     assert!(wake.wake_active().is_err());
-    // The still-live wake retains the Root metadata grant.
-    assert_retained_bytes(&budget, root_exit_metadata_bytes(EXIT).unwrap());
+    // The still-live wake retains the original exit owner.
+    assert_exit_owners(&owners, 1);
     let callback_alias = wake.clone();
     drop(wake);
     assert_eq!(callback_alias.core.as_ptr(), pointer);
     assert!(callback_alias.wake_active().is_err());
     drop(callback_alias);
-    assert_retained_bytes(&budget, 0);
+    assert_exit_owners(&owners, 0);
 }
 
 #[test]
@@ -1440,9 +1403,9 @@ impl Drop for DropPanicJob {
     }
 }
 #[test]
-fn real_last_work_drop_panic_keeps_the_root_metadata_grant() {
+fn real_last_work_drop_panic_keeps_the_root_exit_owner() {
     for secondary in [false, true] {
-        let (pool, budget) = pool(1);
+        let (pool, owners) = pool(1);
         let phases = Arc::new(AtomicUsize::new(0));
         let attempts = Arc::new(AtomicUsize::new(0));
         let primary = Arc::new(AtomicUsize::new(0));
@@ -1454,7 +1417,7 @@ fn real_last_work_drop_panic_keeps_the_root_metadata_grant() {
             secondary: secondary.then(|| secondary_count.clone()),
         });
         let weak = Arc::downgrade(&job);
-        let registration = install(&pool, &budget, EXIT, job);
+        let registration = install(&pool, &owners, EXIT, job);
         let exit = registration.exit_observation();
         registration.wake().unwrap();
         pool.shutdown().unwrap();
@@ -1474,17 +1437,17 @@ fn real_last_work_drop_panic_keeps_the_root_metadata_grant() {
         );
         drop(registration);
         drop(pool);
-        assert_retained_bytes(&budget, root_exit_metadata_bytes(EXIT).unwrap());
+        assert_exit_owners(&owners, 1);
     }
 }
 #[test]
 fn duplicate_domain_phase_is_rejected_before_any_cpu_work_is_installed() {
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     assert!(matches!(
-        reserve(&pool, &budget, RootCleanupPlan::new(&[7, 7])),
+        reserve(&pool, &owners, RootCleanupPlan::new(&[7, 7])),
         Err(RootProducerReserveFailure::DuplicatePhase(7))
     ));
-    let reservation = reserve(&pool, &budget, EXIT).unwrap();
+    let reservation = reserve(&pool, &owners, EXIT).unwrap();
     let exit = reservation.exit_observation();
     drop(reservation);
     assert_eq!(exit.status(), RootProducerExitStatus::NoJobInstalled);
@@ -1494,17 +1457,17 @@ fn duplicate_domain_phase_is_rejected_before_any_cpu_work_is_installed() {
 #[test]
 fn actual_exit_then_slot_reuse_rejects_old_generation_wakes() {
     const POSITIONS: usize = 4097;
-    let (pool, budget) = pool(POSITIONS);
+    let (pool, owners) = pool(POSITIONS);
     let held: Vec<_> = (0..POSITIONS - 1)
         .map(|index| {
-            let reserved = reserve(&pool, &budget, EXIT).unwrap();
+            let reserved = reserve(&pool, &owners, EXIT).unwrap();
             assert_eq!(reserved.ticket.index, index);
             reserved
         })
         .collect();
     let first = install(
         &pool,
-        &budget,
+        &owners,
         EXIT,
         Arc::new(FakeJob {
             turn: Box::new(|| RootProducerTurn::Complete),
@@ -1515,7 +1478,7 @@ fn actual_exit_then_slot_reuse_rejects_old_generation_wakes() {
     assert_eq!(first.ticket.index, POSITIONS - 1);
     assert!(pool.core.state.lock().unwrap().free.is_empty());
     assert!(matches!(
-        reserve(&pool, &budget, EXIT),
+        reserve(&pool, &owners, EXIT),
         Err(RootProducerReserveFailure::Control(
             RootProducerControlFailure::Positions { limit: POSITIONS }
         ))
@@ -1537,7 +1500,7 @@ fn actual_exit_then_slot_reuse_rejects_old_generation_wakes() {
     let t = turns.clone();
     let second = install(
         &pool,
-        &budget,
+        &owners,
         EXIT,
         Arc::new(FakeJob {
             turn: Box::new(move || {
@@ -1568,25 +1531,25 @@ fn actual_exit_then_slot_reuse_rejects_old_generation_wakes() {
 
 #[test]
 fn exhausted_generation_never_returns_to_the_free_index() {
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     pool.core.state.lock().unwrap().slots[0].generation = u64::MAX - 1;
-    let final_registration = reserve(&pool, &budget, EXIT).unwrap();
+    let final_registration = reserve(&pool, &owners, EXIT).unwrap();
     assert_eq!(final_registration.ticket.generation, u64::MAX);
     drop(final_registration);
     assert!(pool.core.state.lock().unwrap().free.is_empty());
     assert!(matches!(
-        reserve(&pool, &budget, EXIT),
+        reserve(&pool, &owners, EXIT),
         Err(RootProducerReserveFailure::Control(
             RootProducerControlFailure::Positions { limit: 1 }
         ))
     ));
     pool.shutdown().unwrap();
-    assert_retained_bytes(&budget, 0);
+    assert_exit_owners(&owners, 0);
 }
 
 #[test]
 fn shutdown_cancels_live_turn_and_joins_before_disposing_service_storage() {
-    let (pool, budget) = pool(2);
+    let (pool, owners) = pool(2);
     let gate = Arc::new(Gate::default());
     let _release_on_exit = ReleaseGate(Arc::clone(&gate));
     let inside = Arc::clone(&gate);
@@ -1610,7 +1573,7 @@ fn shutdown_cancels_live_turn_and_joins_before_disposing_service_storage() {
         }),
         exit: Box::new(move || exited.send(()).unwrap()),
     });
-    let registration = register(&pool, &job);
+    let registration = install(&pool, &owners, EXIT, job.clone());
     registration.wake().unwrap();
     gate.wait_entered();
     let (done, done_receiver) = mpsc::channel();
@@ -1636,8 +1599,8 @@ fn shutdown_cancels_live_turn_and_joins_before_disposing_service_storage() {
         done_receiver.try_recv().is_err(),
         "join must await the still-running turn"
     );
-    let metadata = root_exit_metadata_bytes(EXIT).unwrap();
-    assert_retained_bytes(&budget, metadata);
+    let metadata = 1;
+    assert_exit_owners(&owners, metadata);
     gate.release();
     cancelled_receiver.recv_timeout(WAIT).unwrap();
     exit_receiver.recv_timeout(WAIT).unwrap();
@@ -1645,23 +1608,23 @@ fn shutdown_cancels_live_turn_and_joins_before_disposing_service_storage() {
     shutdown.join().unwrap();
     assert!(registration.wake().is_err());
     assert!(matches!(
-        reserve(&pool, &budget, EXIT),
+        reserve(&pool, &owners, EXIT),
         Err(RootProducerReserveFailure::Control(
             RootProducerControlFailure::Stopping
         ))
     ));
-    assert_retained_bytes(&budget, metadata);
+    assert_exit_owners(&owners, metadata);
     let weak_core = registration.core.clone();
     drop(pool);
     assert!(weak_core.upgrade().is_none());
-    assert_retained_bytes(&budget, metadata);
+    assert_exit_owners(&owners, metadata);
     drop(registration);
-    assert_retained_bytes(&budget, 0);
+    assert_exit_owners(&owners, 0);
 }
 
 #[test]
 fn pure_cancel_wake_does_not_run_foreign_cancel_inline_and_cpu_calls_once() {
-    let (pool, budget) = pool(1);
+    let (pool, owners) = pool(1);
     let gate = Arc::new(Gate::default());
     let inside = gate.clone();
     let calls = Arc::new(AtomicUsize::new(0));
@@ -1681,7 +1644,7 @@ fn pure_cancel_wake_does_not_run_foreign_cancel_inline_and_cpu_calls_once() {
         }),
     });
     let _release = ReleaseGate(gate.clone());
-    let registration = install(&pool, &budget, EXIT, job);
+    let registration = install(&pool, &owners, EXIT, job);
     let exit = registration.exit_observation();
     registration.wake().unwrap();
     gate.wait_entered();
@@ -1702,8 +1665,8 @@ fn pure_cancel_wake_does_not_run_foreign_cancel_inline_and_cpu_calls_once() {
 }
 #[test]
 fn reserved_cancel_request_survives_commit_without_running_normal_production() {
-    let (pool, budget) = pool(1);
-    let reservation = reserve(&pool, &budget, EXIT).unwrap();
+    let (pool, owners) = pool(1);
+    let reservation = reserve(&pool, &owners, EXIT).unwrap();
     let exit = reservation.exit_observation();
     let wake = reservation.wake_handle();
     wake.request_cancel().unwrap();
@@ -1765,10 +1728,10 @@ impl Drop for UnresolvedPhaseJob {
     }
 }
 #[test]
-fn unresolved_cleanup_keeps_real_work_credit_and_drains_independent_owners() {
+fn unresolved_cleanup_keeps_real_work_owner_and_drains_independent_owners() {
     const PLAN: RootCleanupPlan = RootCleanupPlan::new(&[0, 1, 2]);
     for unresolved_phase in 0..3 {
-        let (pool, budget) = pool(2);
+        let (pool, owners) = pool(2);
         let health = pool.execution_health();
         assert!(Arc::ptr_eq(&health, &pool.core.health));
         assert!(health.is_healthy());
@@ -1785,7 +1748,7 @@ fn unresolved_cleanup_keeps_real_work_credit_and_drains_independent_owners() {
             dropped: dropped.clone(),
         });
         let actual_work = Arc::downgrade(&job);
-        let bad = install(&pool, &budget, PLAN, job);
+        let bad = install(&pool, &owners, PLAN, job);
         let original_ticket = bad.ticket;
         let bad_exit = bad.exit_observation();
         let good_dropped = Arc::new(AtomicUsize::new(0));
@@ -1796,7 +1759,7 @@ fn unresolved_cleanup_keeps_real_work_credit_and_drains_independent_owners() {
         let (done, receiver) = mpsc::channel();
         let good = install(
             &pool,
-            &budget,
+            &owners,
             EXIT,
             Arc::new(FakeJob {
                 turn: Box::new(|| RootProducerTurn::Complete),
@@ -1812,7 +1775,7 @@ fn unresolved_cleanup_keeps_real_work_credit_and_drains_independent_owners() {
         good.wake().unwrap();
         receiver.recv_timeout(WAIT).unwrap();
         wait_drained(&pool);
-        complete_new_job(&pool, &budget);
+        complete_new_job(&pool, &owners);
         pool.shutdown().unwrap();
         assert_eq!(bad_exit.status(), RootProducerExitStatus::Unresolved);
         assert_eq!(good_exit.status(), RootProducerExitStatus::Exited);
@@ -1848,9 +1811,8 @@ fn unresolved_cleanup_keeps_real_work_credit_and_drains_independent_owners() {
         drop(pool);
         assert_eq!(actual_data.upgrade().unwrap()[0], 151);
         assert!(actual_work.upgrade().is_some());
-        let metadata =
-            root_exit_metadata_bytes(PLAN).unwrap() + root_exit_metadata_bytes(EXIT).unwrap();
-        assert_retained_bytes(&budget, metadata);
+        let metadata = 2;
+        assert_exit_owners(&owners, metadata);
         assert!(health.is_healthy());
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
     }

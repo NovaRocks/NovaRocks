@@ -74,12 +74,8 @@ fn canonical_typed_actual_schema_requires_the_original_arc_not_equal_foreign_sch
         |step| owner.observe(0, &[], step),
     )
     .unwrap();
-    let limits = RootArrayStorageLimits {
-        bytes: 96 << 20,
-        nodes: 8192,
-        depth: 64,
-    };
-    assert!(borrowed_root_chunk_storage(&chunk, limits).is_ok());
+
+    assert!(validate_root_chunk(&chunk).is_ok());
     let foreign = Arc::new(Schema::new(vec![Field::new(
         "value",
         DataType::Int32,
@@ -90,7 +86,7 @@ fn canonical_typed_actual_schema_requires_the_original_arc_not_equal_foreign_sch
         RecordBatch::try_new(foreign, chunk.record_batch().columns().to_vec()).unwrap();
     chunk.replace_record_batch_for_test(replacement);
     assert_eq!(
-        borrowed_root_chunk_storage(&chunk, limits),
+        validate_root_chunk(&chunk),
         Err(RootArrayStorageError::UnknownMetadataOwner)
     );
     drop(chunk);

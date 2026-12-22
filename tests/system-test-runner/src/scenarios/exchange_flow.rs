@@ -2931,6 +2931,7 @@ impl ExchangeFlow {
                 .lines()
                 .filter(|line| {
                     line.starts_with(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
+                        || line.starts_with(novarocks_observation_markers::EXCHANGE_SEND_PRESSURE)
                         || line.starts_with(novarocks_observation_markers::EXCHANGE_RECEIVER_HOLD)
                         || line
                             .starts_with(novarocks_observation_markers::EXCHANGE_DELIVERY_ATTEMPT)

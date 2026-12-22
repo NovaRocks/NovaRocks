@@ -15,9 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Borrowed root input backing inspection, before any cursor/clone/hydration.
-
-use super::root_array_storage::borrowed_root_batch_storage_with_types;
+//! Check the original Arrow schema and each physical carrier at handoff.
+use super::root_array_storage::validate_carriers;
 use super::root_schema_backing::{
     RootFieldSource, RootSchemaBackingError, RootSchemaInspection, RootSchemaSource,
 };
@@ -104,25 +103,9 @@ fn inspect_indices<'a>(
         }
     }
 }
-use super::{Chunk, ChunkSchema, RootArrayStorageError, RootArrayStorageLimits};
+use super::{Chunk, ChunkSchema, RootArrayStorageError};
 use novarocks_result_types::RootProfileV1;
-
-/// Inspect this input's actual Arrow backing, immutable metadata owners, and
-/// Chunk scaffolds without allocation, hashing unknown maps, or touching rows.
-/// Shared payload aliases use the array inspector's fixed identity cache;
-/// metadata owners and uncached aliases remain conservative. The upper bound
-/// covers the original input allowance; it does not mint a funding grant or
-/// establish a bounded hydration/source-growth capability.
-///
-/// MEM tracker/connector governance graphs retain their existing admitted owner
-/// scope. Their fixed Chunk holder shells are counted, while referenced shared
-/// authorities are not relabeled as result payload allocations. All Arrow
-/// buffers are inspected regardless of their existing accounting charges.
-pub fn borrowed_root_chunk_storage(
-    chunk: &Chunk,
-    limits: RootArrayStorageLimits,
-) -> Result<usize, RootArrayStorageError> {
-    let cap = limits.bytes.min(96 * 1024 * 1024);
+pub fn validate_root_chunk(chunk: &Chunk) -> Result<(), RootArrayStorageError> {
     if chunk.record_batch().num_columns() > RootProfileV1::MAX_COLUMNS
         || chunk.chunk_schema().slots().len() > RootProfileV1::MAX_COLUMNS
     {
@@ -141,69 +124,21 @@ pub fn borrowed_root_chunk_storage(
         _ => return Err(RootArrayStorageError::UnknownMetadataOwner),
     }
     let mut metadata = RootSchemaInspection::new(
-        cap,
-        limits.nodes.min(2 * RootProfileV1::SCHEMA_TYPE_NODES),
-        limits.depth,
+        2 * RootProfileV1::SCHEMA_TYPE_NODES,
+        RootProfileV1::MAX_DEPTH,
     );
-    chunk
-        .inspect_root_holder_scaffolds(&mut metadata)
-        .map_err(map_error)?;
-    schema
-        .inspect_root_scaffolds(&mut metadata)
-        .map_err(map_error)?;
     inspect_indices(schema, origins, &mut metadata)?;
     metadata
         .inspect_schema_source(&actual, top, origins)
         .map_err(map_error)?;
-    let storage_cap = cap
-        .checked_sub(metadata.bytes())
-        .ok_or(RootArrayStorageError::CapacityExceeded)?;
-    let storage = borrowed_root_batch_storage_with_types(
-        chunk.record_batch(),
-        RootArrayStorageLimits {
-            bytes: storage_cap,
-            ..limits
-        },
-        &mut |data_type| {
-            metadata
-                .inspect_data_type_source(data_type, origins)
-                .map_err(map_error)
-        },
-    )?;
-    storage
-        .checked_add(metadata.bytes())
-        .filter(|bytes| *bytes <= cap)
-        .ok_or(RootArrayStorageError::CapacityExceeded)
+    validate_carriers(chunk.record_batch(), &mut |ty| {
+        metadata
+            .inspect_data_type_source(ty, origins)
+            .map_err(map_error)
+    })
 }
-
-/// Borrow only the immutable output schema, provenance indices, and its own
-/// scaffolds before a source allocates arrays. No dummy batch, map clone, or
-/// row inspection is needed. This does not cover arrays, Chunk/RecordBatch
-/// holders, column Vec capacity, or construction workspace; the source must
-/// include those in the same original grant's preflight.
-pub fn borrowed_root_chunk_schema_storage(
-    schema: &ChunkSchema,
-    limits: RootArrayStorageLimits,
-) -> Result<usize, RootArrayStorageError> {
-    if schema.slots().len() > RootProfileV1::MAX_COLUMNS {
-        return Err(RootArrayStorageError::WorkExceeded);
-    }
-    let (top, origins) = sources(schema)?;
-    let actual = schema.arrow_schema_ref();
-    let mut inspection = RootSchemaInspection::new(limits.bytes, limits.nodes, limits.depth);
-    schema
-        .inspect_root_scaffolds(&mut inspection)
-        .map_err(map_error)?;
-    inspect_indices(schema, origins, &mut inspection)?;
-    inspection
-        .inspect_schema_source(&actual, top, origins)
-        .map_err(map_error)?;
-    Ok(inspection.bytes())
-}
-
 fn map_error(error: RootSchemaBackingError) -> RootArrayStorageError {
     match error {
-        RootSchemaBackingError::CapacityExceeded => RootArrayStorageError::CapacityExceeded,
         RootSchemaBackingError::WorkExceeded => RootArrayStorageError::WorkExceeded,
         RootSchemaBackingError::UnsupportedType => RootArrayStorageError::UnsupportedSchemaType,
         RootSchemaBackingError::UnknownSchemaMetadataOwner

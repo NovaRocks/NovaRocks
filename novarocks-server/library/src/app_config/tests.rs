@@ -18,7 +18,7 @@
 use super::{
     ClusterConfig, ClusterRole, CoordinationBudgets, DEFAULT_MEM_LIMIT_SPEC, MaxWait,
     RpcIngressRuntimeConfig, RuntimeConfig, validate_query_control_config,
-    validate_result_retained_config, validate_root_producer_config, validate_task_execution_config,
+    validate_root_producer_config, validate_task_execution_config,
 };
 
 #[test]
@@ -273,49 +273,6 @@ fn task_execution_config_uses_operation_waits_and_independent_role_timeouts() {
     );
     assert!(runtime.task_status_subscription_error_budget > 0);
     validate_task_execution_config(&runtime).expect("the frozen defaults are valid");
-    validate_result_retained_config(&runtime)
-        .expect("the default result retained-byte hierarchy is valid");
-}
-
-#[test]
-fn result_retained_config_rejects_zero_and_inverted_limits() {
-    let defaults = RuntimeConfig::default();
-    assert_eq!(defaults.result_retained_bytes_per_root, 16 * 1024 * 1024);
-    assert_eq!(
-        defaults.result_retained_bytes_per_process,
-        4 * 1024 * 1024 * 1024
-    );
-    let mut runtime = RuntimeConfig {
-        result_retained_bytes_per_root: 0,
-        ..Default::default()
-    };
-    let error = validate_result_retained_config(&runtime)
-        .expect_err("a zero per-root retained-byte cap must fail");
-    assert!(format!("{error:#}").contains("per-root"));
-
-    runtime = RuntimeConfig {
-        result_retained_bytes_per_process: 0,
-        ..Default::default()
-    };
-    let error = validate_result_retained_config(&runtime)
-        .expect_err("a zero per-process retained-byte cap must fail");
-    assert!(format!("{error:#}").contains("per-process"));
-
-    runtime = RuntimeConfig {
-        result_retained_bytes_per_root: 33,
-        result_retained_bytes_per_process: 32,
-        ..Default::default()
-    };
-    let error = validate_result_retained_config(&runtime)
-        .expect_err("a per-root cap above the process cap must fail");
-    assert!(format!("{error:#}").contains("must not exceed"));
-
-    runtime = RuntimeConfig {
-        result_retained_bytes_per_root: 256 * 1024 * 1024,
-        ..Default::default()
-    };
-    validate_result_retained_config(&runtime)
-        .expect("retained inputs and outputs are not one wire payload");
 }
 
 #[test]

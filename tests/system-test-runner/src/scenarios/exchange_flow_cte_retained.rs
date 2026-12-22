@@ -56,8 +56,9 @@ const QUERY_LIMIT_WINDOW_BYTES: u64 = 15 * 1024 * 1024;
 const QUERY_LIMIT_SEND_BUFFER_BYTES: u64 = 5 * 512 * 1024;
 const QUERY_LIMIT_BACKEND_INDEX: usize = 2;
 const HIGH_QUERY_MEMORY_LIMIT_PER_NODE: u64 = 128 * 1024 * 1024;
-// Leave room for variation in the retained producer's reported peak.
-const LOW_QUERY_MEMORY_LIMIT_PER_NODE: u64 = 23 * 1024 * 1024 - 512 * 1024;
+// The selected producer peaked below 19 MiB without a hold and reached
+// 22 MiB with its probe held. Exercise refusal between those observed peaks.
+const LOW_QUERY_MEMORY_LIMIT_PER_NODE: u64 = 20 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 enum Case {

@@ -26,7 +26,7 @@ use novarocks_execution::runtime::{
     query_options::QueryOptions,
     task::{
         LocalTaskPrepareContext,
-        io::{ExchangeFrameTransmitter, TaskEventSink, TaskResultWriter},
+        io::{ExchangeFrameTransmitter, TaskEventSink},
     },
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
@@ -319,7 +319,6 @@ impl TaskAdmissionResources {
         self,
         profiler: Option<Profiler>,
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
-        result_writer: Arc<dyn TaskResultWriter>,
         event_sink: Arc<dyn TaskEventSink>,
         identity: novarocks_execution_types::TaskIdentity,
         control: Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>,
@@ -331,7 +330,6 @@ impl TaskAdmissionResources {
             profiler,
             self.runtime_filter,
             exchange_transmitter,
-            result_writer,
             event_sink,
             identity,
             control,

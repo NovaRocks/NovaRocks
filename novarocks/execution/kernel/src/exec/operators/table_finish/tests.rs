@@ -664,9 +664,7 @@ fn composite_runtime_state(
                 exchange_send_buffer_bytes: 1024,
                 partitioning_buffer_bytes:
                     crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1024,
-                local_exchange_max_buffered_rows: 1024,
+                local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
@@ -4018,7 +4016,7 @@ fn typed_finish_cannot_replace_one_kinds_missing_source_with_another_complete_ki
     use novarocks_result_types::{PerKind, SummaryKind, SummaryValue};
     for missing in SummaryKind::ALL {
         let state = IngressFixture::task_state(&RuntimeState::default());
-        let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+        let writers = UnionAllSharedState::with_watermark(1, 901, 1);
         writers
             .push_chunk(writer_rows(vec![row_count_row(0, 0)]))
             .unwrap();
@@ -4086,7 +4084,7 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
     });
     for with_counts in [false, true] {
         let state = IngressFixture::task_state(&RuntimeState::default());
-        let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+        let writers = UnionAllSharedState::with_watermark(1, 901, 1);
         writers
             .push_chunk(writer_rows(vec![row_count_row(0, 5)]))
             .unwrap();
@@ -4247,7 +4245,7 @@ fn logical_finish_drain_preserves_selected_but_unaccepted_inputs() {
     use std::num::{NonZeroU32, NonZeroU64};
 
     let state = IngressFixture::task_state(&RuntimeState::default());
-    let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+    let writers = UnionAllSharedState::with_watermark(1, 901, 1);
     let ingress = IngressFixture::new(1, &state);
     let factory = factory(1).with_logical_input(
         writers.clone(),
@@ -4394,7 +4392,7 @@ fn logical_finish_under_pool_pressure_settles_accepted_input_and_requires_both_e
         );
         let memory = state.query_memory().unwrap().memory_context().clone();
         assert!(std::ptr::eq(memory.query().pool(), pool));
-        let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+        let writers = UnionAllSharedState::with_watermark(1, 901, 1);
         writers
             .push_chunk(writer_rows(vec![row_count_row(0, 5)]))
             .unwrap();
@@ -4467,7 +4465,7 @@ fn logical_change_summary_finish_drains_writers_before_summary_end() {
     use crate::exec::pipeline::driver_step::DriverTurn;
     for summary_first in [true, false] {
         let state = RuntimeState::default();
-        let shared = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+        let shared = UnionAllSharedState::with_watermark(1, 901, 1);
         let state = IngressFixture::task_state(&state);
         let ingress = IngressFixture::new(1, &state);
         shared
@@ -4558,7 +4556,7 @@ fn logical_change_summary_finish_real_driver_drains_early_statistics_under_a_tin
     use crate::exec::pipeline::driver::{Driver, DriverState};
     let (fixture, state, schema) = composite_fixture(2, 1, 1);
     let state = Arc::new(state);
-    let shared = UnionAllSharedState::new_with_limits(1, 902, 1, 1);
+    let shared = UnionAllSharedState::with_watermark(1, 902, 1);
     let state = IngressFixture::task_state(&state);
     let ingress = Arc::new(IngressFixture::new(1, &state));
     // Each legal partial is larger than the whole local waterline. The
@@ -4689,7 +4687,7 @@ fn logical_change_summary_finish_rejects_normal_missing_and_withdrawn_writer_but
     };
     for abandoned in [false, true] {
         let state = RuntimeState::default();
-        let shared = UnionAllSharedState::new_with_limits(1, 903, 1024, 1024);
+        let shared = UnionAllSharedState::with_watermark(1, 903, 1024);
         let state = IngressFixture::task_state(&state);
         let ingress = IngressFixture::new(1, &state);
         if abandoned {
@@ -4720,7 +4718,7 @@ fn logical_change_summary_finish_rejects_normal_missing_and_withdrawn_writer_but
         );
     }
     let state = RuntimeState::default();
-    let shared = UnionAllSharedState::new_with_limits(1, 904, 1024, 1024);
+    let shared = UnionAllSharedState::with_watermark(1, 904, 1024);
     let state = IngressFixture::task_state(&state);
     let ingress = IngressFixture::new(1, &state);
     shared.producer_finished();
@@ -4757,7 +4755,7 @@ fn logical_change_summary_finish_steps_include_real_statistics_and_grouped_unpiv
     };
     use crate::exec::pipeline::driver_step::DriverTurn;
     let (fixture, state, schema) = composite_fixture(2, 1, 1);
-    let shared = UnionAllSharedState::new_with_limits(1, 905, 1, 1);
+    let shared = UnionAllSharedState::with_watermark(1, 905, 1);
     let state = IngressFixture::task_state(&state);
     let ingress = IngressFixture::new(1, &state);
     shared
@@ -4854,7 +4852,7 @@ fn logical_change_summary_finish_preloaded_separate_end_requires_no_future_produ
     };
     use crate::exec::pipeline::driver_step::DriverTurn;
     let (fixture, state, schema) = composite_fixture(2, 1, 1);
-    let shared = UnionAllSharedState::new_with_limits(1, 905, 1, 1);
+    let shared = UnionAllSharedState::with_watermark(1, 905, 1);
     let state = IngressFixture::task_state(&state);
     let ingress = IngressFixture::new(1, &state);
     shared

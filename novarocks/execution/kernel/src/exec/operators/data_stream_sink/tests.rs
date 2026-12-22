@@ -32,6 +32,8 @@ use crate::runtime::endpoint::RuntimeEndpoint;
 mod test_support;
 use test_support::*;
 
+pub(super) mod pressure;
+
 #[test]
 fn variant_instance_shuffle_spreads_only_complete_grouping_occurrences() {
     use crate::exec::pipeline::driver_step::DriverTurn;
@@ -792,6 +794,8 @@ fn coupled_outputs_charge_each_broadcast_unit_once_and_resume_when_its_last_stre
     let &[p, q, r] = broadcast.groups().streams.as_slice() else {
         panic!("three streams");
     };
+    // Both drivers own a batch before the broadcast crosses the watermark.
+    push_batch(&mut first, &fixture, typed_int64_chunk_from(2, 2));
     push_batch(&mut broadcast, &fixture, typed_int64_chunk(2));
     advance(&mut broadcast, &fixture);
     assert!(!broadcast.has_pending_data());
@@ -810,15 +814,17 @@ fn coupled_outputs_charge_each_broadcast_unit_once_and_resume_when_its_last_stre
     assert_eq!(profiles.common.counter_value("UnitsPublished"), Some(1));
     assert_eq!(profiles.common.counter_value("RowsPublished"), Some(2));
 
-    push_batch(&mut first, &fixture, typed_int64_chunk_from(2, 2));
+    assert!(SinkKernel::upstream_wait(&broadcast).unwrap().is_some());
     let waiting = first.send_observable.generation();
     advance(&mut first, &fixture);
     assert_eq!(first.held.len(), 1);
     assert!(first.inflight.is_none());
 
-    for stream in [p.stream, r.stream] {
+    for stream in [p.stream, p.stream, r.stream] {
         transport.grant_stream(stream);
         assert_eq!(send_buffer.snapshot().0, 2 * payload_bytes);
+        assert_eq!(first.send_observable.generation(), waiting);
+        assert!(!first.held_can_publish(first.held[0].group));
     }
     let frames = transport.frames();
     assert_eq!(frames.len(), 2);
@@ -847,6 +853,19 @@ fn coupled_outputs_charge_each_broadcast_unit_once_and_resume_when_its_last_stre
     assert!(!first.has_pending_data());
 
     transport.grant_stream(first_stream);
+    let frames = transport.frames();
+    let units = frames
+        .iter()
+        .filter(|f| f.receiver.stream == first_stream)
+        .flat_map(|f| &f.receiver.units)
+        .map(|unit| {
+            (
+                unit.range.sequence.get(),
+                decoded_int64_rows(&first, &unit.payload),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(units, [(1, vec![0, 1]), (2, vec![2, 3])]);
     assert_eq!(send_buffer.snapshot().0, 0);
     assert_eq!(runtime.exchange_send_buffer_retained_bytes(), 0);
 }
@@ -1020,12 +1039,22 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
         .unwrap()
         .unwrap();
     assert!(matches!(
-        scope.run(|| stalled_driver.advance_to_boundary()).unwrap().unwrap().next,
-        NextStep::Wait(wait) if wait.reason == WaitReason::Output
+        scope
+            .run(|| stalled_driver.advance_to_boundary())
+            .unwrap()
+            .unwrap()
+            .next,
+        NextStep::NeedInput
     ));
+    let wait = stalled_driver
+        .operator()
+        .upstream_wait()
+        .unwrap()
+        .expect("full output");
+    assert_eq!(wait.reason, WaitReason::Output);
     let (retained, limit) = stalled_buffer.snapshot();
     assert!(retained > limit);
-    assert!(!stalled_buffer.can_start_publication());
+    assert!(!wait.is_ready());
     assert_eq!(stalled_transport.call_count(), 0);
     assert_eq!(stalled_transport.demands().len(), 1);
 
@@ -1043,6 +1072,10 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
         );
         assert_eq!(healthy_buffer.snapshot().0, 0);
         assert_eq!(stalled_buffer.snapshot().0, retained);
+        assert!(
+            !wait.is_ready(),
+            "an independent output cannot release this wait"
+        );
         assert_eq!(runtime.exchange_send_buffer_retained_bytes(), retained);
     }
     healthy_driver.signal_eos().unwrap();
@@ -1053,6 +1086,8 @@ fn independent_exchange_outputs_keep_publishing_when_a_sibling_fills_its_buffer(
     assert_eq!(stalled_transport.call_count(), 0);
 
     stalled_transport.grant_pending();
+    assert!(wait.is_ready());
+    assert!(stalled_driver.operator().upstream_wait().unwrap().is_none());
     assert_eq!(stalled_transport.take_frames().len(), 1);
     assert_eq!(runtime.exchange_send_buffer_retained_bytes(), 0);
     stalled_driver.signal_eos().unwrap();

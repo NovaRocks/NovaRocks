@@ -1,5 +1,6 @@
 //! Host capability ports used by a prepared fragment.
 
+pub mod buffer_pressure;
 pub mod error;
 pub mod events;
 pub mod exchange;
@@ -23,10 +24,7 @@ pub use exchange_receiver::{
     ExecutionRuntimeExchangeReceiverPort, UnavailableExchangeReceiverPort,
 };
 pub use result::{
-    ResultAbort, ResultInputMetadata, ResultPresentation, ResultProjection, ResultWriteAdmission,
-    ResultWriteCredit, ResultWriteFailure, ResultWriteSpec, RootFailureObservation,
-    RootInputAdmission, RootInputAuthority, RootInputPermit, RootInputReadinessNotifier,
-    RootInputReservation, RootInputReservationAdmission, RootProducerState, RootResultInput,
-    RootResultSession, RootResultWriteSpec, RootResultWriter, RootWorkExitProgress,
-    TaskResultSession, TaskResultWriter,
+    ResultAbort, RootFailureObservation, RootInputAdmission, RootInputAuthority, RootInputPermit,
+    RootInputReadinessNotifier, RootProducerState, RootResultInput, RootResultSession,
+    RootResultWriteSpec, RootResultWriter, RootWorkExitProgress,
 };

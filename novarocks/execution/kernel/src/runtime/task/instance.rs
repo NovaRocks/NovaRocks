@@ -105,23 +105,15 @@ pub enum TaskSinkAssignment {
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskRuntimeOptions {
     query_options: QueryOptions,
-    typed_result_sink: bool,
 }
 
 impl TaskRuntimeOptions {
-    pub fn new(query_options: QueryOptions, typed_result_sink: bool) -> Self {
-        Self {
-            query_options,
-            typed_result_sink,
-        }
+    pub fn new(query_options: QueryOptions) -> Self {
+        Self { query_options }
     }
 
     pub fn query_options(&self) -> &QueryOptions {
         &self.query_options
-    }
-
-    pub const fn typed_result_sink(&self) -> bool {
-        self.typed_result_sink
     }
 }
 

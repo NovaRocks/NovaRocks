@@ -28,7 +28,6 @@ use crate::scenario::ScenarioDeclaration;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_result_types::RootProfileV1;
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -37,6 +36,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod small_window;
+const PROGRESS_INPUT: &str = file!();
 const WORKERS: usize = 3;
 const ROWS: u64 = 8192;
 const BASE_CELL_BYTES: usize = 1024;
@@ -54,6 +55,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(ClientProgress(Mode::Slow)),
         Box::new(ClientProgress(Mode::Unread)),
+        Box::new(small_window::SmallWindow::default()),
     ]
 }
 impl Scenario for ClientProgress {
@@ -641,19 +643,17 @@ fn await_saturated_root(
             .filter_map(Option::as_ref)
             .filter(|root| root["channels"] != 0)
             .collect::<Vec<_>>();
-        // RootChannel refuses another builder when the Data position window is
-        // full. Completed rows legally flush partial segments, so retained bytes
-        // need not reach the independent byte ceiling. A live producer without
-        // End distinguishes this held state from ordinary completed output.
+        // The original producer has stopped for queue capacity before End.
         let saturated = roots.iter().all(Option::is_some)
             && occupied.len() == 1
             && occupied[0]["channels"] == 1
-            && occupied[0]["data_positions"] == RootProfileV1::DATA_POSITIONS as u64
+            && occupied[0]["data_positions"] > 0
+            && occupied[0]["segments"] >= occupied[0]["data_positions"]
+            && occupied[0]["watermark_bytes"] > 0
+            && occupied[0]["queued_bytes"] >= occupied[0]["watermark_bytes"]
             && occupied[0]["payload_bytes"] > 0
-            && occupied[0]["payload_bytes"]
-                <= (RootProfileV1::DATA_POSITIONS * RootProfileV1::SEGMENT_BYTES) as u64
-            && occupied[0]["segments"] >= RootProfileV1::DATA_POSITIONS as u64
-            && occupied[0]["retained_reservations"] >= RootProfileV1::DATA_POSITIONS as u64
+            && occupied[0]["payload_bytes"] <= occupied[0]["queued_bytes"]
+            && occupied[0]["output_blocked"] == 1
             && occupied[0]["producers_running"] == 1
             && occupied[0]["producers_exited"] == 0
             && occupied[0]["ends_published"] == 0

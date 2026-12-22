@@ -26,10 +26,10 @@ use crate::runtime::exchange::ExchangeColumnBinding;
 use crate::runtime::task::error::{
     LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
 };
+use crate::runtime::task::io::ResultAbort;
 use crate::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
 };
-use crate::runtime::task::io::{ResultAbort, ResultWriteSpec, TaskResultSession, TaskResultWriter};
 #[cfg(test)]
 use novarocks_cluster_types::UniqueId;
 
@@ -83,77 +83,6 @@ impl ResourceCleanupFaults {
 
     fn should_fail(&self, resource: ResourceKind) -> bool {
         self.failed.contains(&resource)
-    }
-}
-
-pub(crate) struct ResultRegistration {
-    session: Arc<dyn TaskResultSession>,
-    active: bool,
-    cleanup_should_fail: bool,
-}
-
-impl ResultRegistration {
-    pub(crate) fn acquire(
-        writer: &Arc<dyn TaskResultWriter>,
-        spec: ResultWriteSpec,
-        cleanup_should_fail: bool,
-    ) -> Result<Self, LocalTaskLaunchError> {
-        let session = writer.open(spec).map_err(registration_error)?;
-        Ok(Self {
-            session,
-            active: true,
-            cleanup_should_fail,
-        })
-    }
-
-    fn rollback(&mut self) -> super::ExecutionResult<()> {
-        if self.active {
-            self.active = false;
-            self.session.abort(ResultAbort::PrepareRollback);
-        }
-        if self.cleanup_should_fail {
-            self.cleanup_should_fail = false;
-            return Err(super::ExecutionFailure::from_domain(
-                InjectedCleanupFailure(ResourceKind::Result),
-            ));
-        }
-        Ok(())
-    }
-
-    fn finish_success(&mut self) {
-        self.active = false;
-        self.cleanup_should_fail = false;
-    }
-
-    fn finish_failure(&mut self, error: String) {
-        if self.active {
-            self.active = false;
-            self.session.abort(ResultAbort::Failed(error));
-        }
-        self.cleanup_should_fail = false;
-    }
-
-    fn finish_cancelled(&mut self, reason: String) {
-        if self.active {
-            self.active = false;
-            self.session.abort(ResultAbort::Cancelled(reason));
-        }
-        self.cleanup_should_fail = false;
-    }
-
-    /// Interrupt a result write as soon as cancellation wins, while retaining
-    /// this registration until the fragment has actually stopped.
-    fn abort_for_cancellation(&mut self, reason: String) {
-        if self.active {
-            self.active = false;
-            self.session.abort(ResultAbort::Cancelled(reason));
-        }
-    }
-}
-
-impl Drop for ResultRegistration {
-    fn drop(&mut self) {
-        let _ = self.rollback();
     }
 }
 
@@ -419,7 +348,6 @@ impl Drop for ExchangeReceiverRetirement {
 
 pub(crate) struct LocalTaskResources {
     exchange_receiver_port: Option<Arc<dyn ExchangeReceiverPort>>,
-    result: Option<ResultRegistration>,
     root_result: Option<RootResultRegistration>,
     exchange: Option<ExchangeRegistration>,
     cleanup_faults: ResourceCleanupFaults,
@@ -433,7 +361,6 @@ impl LocalTaskResources {
     ) -> Self {
         Self {
             exchange_receiver_port: Some(exchange_receiver_port),
-            result: None,
             root_result: None,
             exchange: None,
             cleanup_faults,
@@ -452,26 +379,6 @@ impl LocalTaskResources {
         self.query_task = guard;
     }
 
-    pub(crate) fn acquire_result_for_static(
-        &mut self,
-        sink: Option<&novarocks_local_program::StaticSinkProgram>,
-        writer: &Arc<dyn TaskResultWriter>,
-        spec: ResultWriteSpec,
-    ) -> Result<(), LocalTaskLaunchError> {
-        if !matches!(
-            sink,
-            Some(novarocks_local_program::StaticSinkProgram::Result)
-        ) {
-            return Ok(());
-        }
-        self.result = Some(ResultRegistration::acquire(
-            writer,
-            spec,
-            self.cleanup_faults.should_fail(ResourceKind::Result),
-        )?);
-        Ok(())
-    }
-
     pub(crate) fn acquire_root_result_for_static(
         &mut self,
         sink: Option<&novarocks_local_program::StaticSinkProgram>,
@@ -483,6 +390,14 @@ impl LocalTaskResources {
                 session.abort(ResultAbort::PrepareRollback);
                 return Err(root_registration_contract(
                     "bounded root session supplied for a different sink",
+                ));
+            }
+            if matches!(
+                sink,
+                Some(novarocks_local_program::StaticSinkProgram::Result)
+            ) {
+                return Err(root_registration_contract(
+                    "result sink requires a frozen Root output contract",
                 ));
             }
             return Ok(());
@@ -511,12 +426,6 @@ impl LocalTaskResources {
         self.root_result
             .as_ref()
             .map(|root| Arc::clone(&root.session))
-    }
-
-    pub(crate) fn result_session(&self) -> Option<Arc<dyn TaskResultSession>> {
-        self.result
-            .as_ref()
-            .map(|registration| Arc::clone(&registration.session))
     }
 
     pub(crate) fn acquire_compiled_exchange(
@@ -558,11 +467,6 @@ impl LocalTaskResources {
         {
             diagnostics.push(error);
         }
-        if let Some(mut result) = self.result.take()
-            && let Err(error) = result.rollback()
-        {
-            diagnostics.push(error);
-        }
         diagnostics
     }
 }
@@ -587,7 +491,6 @@ impl LocalTaskResources {
         });
         RuntimeTaskResources {
             root: self.root_result.take().map(ResourceCell::new),
-            result: self.result.take().map(ResourceCell::new),
             exchange,
             exchange_port: self.exchange_receiver_port.take().map(ResourceCell::new),
             query_task: self.query_task.take().map(ResourceCell::new),
@@ -780,7 +683,6 @@ struct RuntimeExchange {
 /// no rejected-work queue, copied stream-facts table or parking owner is created.
 pub(crate) struct RuntimeTaskResources {
     root: Option<ResourceCell<RootResultRegistration>>,
-    result: Option<ResourceCell<ResultRegistration>>,
     exchange: Option<RuntimeExchange>,
     exchange_port: Option<ResourceCell<Arc<dyn ExchangeReceiverPort>>>,
     query_task:
@@ -792,13 +694,6 @@ impl RuntimeTaskResources {
             root.hook(control, |root| {
                 root.cleanup_should_fail = false;
                 root.abort(ResultAbort::Cancelled(reason.to_owned()));
-                Ok(())
-            });
-        }
-        if let Some(result) = &mut self.result {
-            result.hook(control, |result| {
-                result.cleanup_should_fail = false;
-                result.abort_for_cancellation(reason.to_owned());
                 Ok(())
             });
         }
@@ -825,19 +720,6 @@ impl RuntimeTaskResources {
                 Ok(())
             });
             root.retire(control);
-        }
-        if let Some(result) = &mut self.result {
-            result.hook(control, |result| {
-                match outcome {
-                    LocalTaskOutcome::Succeeded => result.finish_success(),
-                    LocalTaskOutcome::Failed(error) => result.finish_failure(error.to_string()),
-                    LocalTaskOutcome::Cancelled { reason } => {
-                        result.finish_cancelled(reason.detail().to_owned())
-                    }
-                }
-                Ok(())
-            });
-            result.retire(control);
         }
         if let Some(exchange) = &mut self.exchange {
             if let Some(stop) = &mut exchange.stop {
@@ -866,7 +748,6 @@ impl RuntimeTaskResources {
             port.retire(control);
         }
         let resources_exited = self.root.as_ref().is_none_or(ResourceCell::exited)
-            && self.result.as_ref().is_none_or(ResourceCell::exited)
             && self.exchange_port.as_ref().is_none_or(ResourceCell::exited)
             && self.exchange.as_ref().is_none_or(|exchange| {
                 exchange.stop.as_ref().is_none_or(ResourceCell::exited)

@@ -22,7 +22,6 @@
 //! weak payload lifetime and tracker convergence, rather than RSS or timing.
 
 use super::*;
-use crate::exec::chunk::root_schema_backing::RootSchemaInspection;
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
@@ -419,27 +418,9 @@ fn pure_values_refuses_a_runtime_keeper_and_preserves_plain_values() {
 }
 
 #[test]
-fn fixed_root_inspection_counts_known_holders_without_granting_payload_authority() {
+fn paid_column_metadata_does_not_grant_payload_authority() {
     let tracker = LayoutProbe::new("column-metadata-root-holder");
     let chunk = paid_chunk(expression_allocation_host(tracker.clone()));
-    let metadata = OutputColumnMetadata::try_new(
-        1,
-        expression_allocation_host(tracker.clone()),
-        &Control::running(),
-    )
-    .unwrap();
-    let holder = metadata.holder_bytes().unwrap();
-    drop(metadata);
-    let mut inspection = RootSchemaInspection::new(1 << 20, 32, 8);
-    chunk
-        .inspect_root_holder_scaffolds(&mut inspection)
-        .unwrap();
-    // The shared RecordBatch contributes only its public payload.
-    let batch_holder = size_of::<RecordBatch>();
-    assert_eq!(
-        inspection.bytes(),
-        std::mem::size_of::<Chunk>() + batch_holder + holder
-    );
     assert!(!chunk.source_authority().is_attached());
     drop(chunk);
     assert_eq!(tracker.current(), 0);

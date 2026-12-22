@@ -217,15 +217,36 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
             .unwrap();
         assert_eq!(flow.granted_not_received_bytes, unit.wire_bytes);
         assert!(!job.is_finished());
+        // The actual data call has credit, but it cannot enter the handler.
+        // Reuse the identical encoded request when the executor reopens.
+        let request = codec::encode_delivery_request(delivery(stream, unit, payload));
+        let busy = client
+            .deliver_exchange_unit_async(
+                request.clone(),
+                Duration::from_secs(2),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            busy,
+            crate::rpc_client::PeerRpcFailure::Busy(IngressRejection::DataJobsFull)
+        ));
+        assert_eq!(
+            fixture
+                .execution
+                .exchange_registry()
+                .try_flow_snapshot()
+                .unwrap()
+                .granted_not_received_bytes,
+            unit.wire_bytes,
+        );
+        assert!(receiver.consume_unit_for_fixture(1).unwrap().is_none());
         release.send(()).unwrap();
         job.await.unwrap().unwrap();
 
         let reply = client
-            .deliver_exchange_unit_async(
-                codec::encode_delivery_request(delivery(stream, unit, payload)),
-                Duration::from_secs(2),
-                CancellationToken::new(),
-            )
+            .deliver_exchange_unit_async(request, Duration::from_secs(2), CancellationToken::new())
             .await
             .unwrap();
         assert_eq!(

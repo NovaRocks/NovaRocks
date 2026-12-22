@@ -16,13 +16,11 @@
 // under the License.
 
 //! Final StatisticsArtifactV1 source. Only the frozen root purpose selects it.
-//! Its immutable plan facts remain with preparation's owner; every new batch
-//! backing is preflighted before growth under the original last-edge permit.
+//! Use the soft batch target between records and respect Arrow offset widths.
 
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
 
-use std::mem::size_of;
 use std::sync::Arc;
 
 use arrow::array::{
@@ -35,11 +33,8 @@ use novarocks_connector_types::{
     MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
 };
 use novarocks_local_program::SlotId;
-use novarocks_result_types::RootProfileV1;
 
-use crate::exec::chunk::{
-    Chunk, ChunkSchemaRef, RootArrayStorageLimits, borrowed_root_chunk_schema_storage,
-};
+use crate::exec::chunk::{Chunk, ChunkSchemaRef};
 use crate::exec::node::unpivot::{UnpivotConstant, UnpivotValueMapping};
 use crate::exec::pipeline::operator::{
     ConstructionFailure, InputConstructionFactory, InputEncodingPolicy, Operator,
@@ -57,6 +52,8 @@ use crate::exec::pipeline::{
 use crate::runtime::task::io::RootInputPermit;
 use novarocks_local_program::StaticLayout;
 use novarocks_scalar_types::ValueKind;
+
+use novarocks_result_types::RootProfileV1;
 
 const NAME: &str = "BOUNDED_STATISTICS_MATERIALIZER";
 // Finalization validates four offset vectors and fixed canonical carriers.
@@ -102,7 +99,6 @@ enum StatisticsSchemaPreparation {
     #[cfg(test)]
     Fixture {
         schema: ChunkSchemaRef,
-        fixed_capacity: usize,
     },
     Compiled(StaticLayout),
 }
@@ -110,21 +106,21 @@ impl StatisticsSchemaPreparation {
     fn arrow_schema(&self) -> arrow::datatypes::SchemaRef {
         match self {
             #[cfg(test)]
-            Self::Fixture { schema, .. } => schema.arrow_schema_ref(),
+            Self::Fixture { schema } => schema.arrow_schema_ref(),
             Self::Compiled(layout) => layout.schema().clone(),
         }
     }
     fn slots(&self) -> &[SlotId] {
         match self {
             #[cfg(test)]
-            Self::Fixture { schema, .. } => schema.slot_ids(),
+            Self::Fixture { schema } => schema.slot_ids(),
             Self::Compiled(layout) => layout.slots(),
         }
     }
     fn fixture_schema(&self) -> Option<&ChunkSchemaRef> {
         match self {
             #[cfg(test)]
-            Self::Fixture { schema, .. } => Some(schema),
+            Self::Fixture { schema } => Some(schema),
             Self::Compiled(_) => None,
         }
     }
@@ -159,10 +155,7 @@ impl StatisticsMaterializerOperatorFactory {
             literal_slots,
             mappings,
             input_slots,
-            StatisticsSchemaPreparation::Fixture {
-                fixed_capacity: 0,
-                schema,
-            },
+            StatisticsSchemaPreparation::Fixture { schema },
             passthrough_count,
             max_rows,
             max_bytes,
@@ -356,16 +349,6 @@ impl StatisticsMaterializerOperatorFactory {
                     })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        #[cfg(test)]
-        let mut schema = schema;
-        #[cfg(test)]
-        if let StatisticsSchemaPreparation::Fixture {
-            schema,
-            fixed_capacity,
-        } = &mut schema
-        {
-            *fixed_capacity = statistics_fixed_capacity(schema)?;
-        }
         Ok(Self(Arc::new(Definition {
             source,
             mappings,
@@ -376,41 +359,6 @@ impl StatisticsMaterializerOperatorFactory {
             batch_target_bytes: max_bytes,
         })))
     }
-}
-/// The original root grant's fixed-backing calculation. Compiled execution
-/// calls it after actual schema preparation; numeric limits and coefficients
-/// are the same as the explicit legacy source adapter.
-fn statistics_fixed_capacity(schema: &ChunkSchemaRef) -> ExecutionResult<usize> {
-    let metadata = borrowed_root_chunk_schema_storage(
-        schema,
-        RootArrayStorageLimits {
-            bytes: novarocks_execution_types::root_result::ROOT_INPUT_BYTES as usize,
-            nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
-            depth: RootProfileV1::MAX_DEPTH,
-        },
-    )
-    .map_err(ExecutionFailure::from_domain)?;
-    // One extra full metadata copy conservatively covers each actual
-    // List/Map/inline Struct DataType alias inspected by the input oracle.
-    // Object allowance mirrors that oracle, including inline Map entries.
-    let objects = size_of::<ListArray>()
-        + size_of::<Int32Array>()
-        + 3 * size_of::<StringArray>()
-        + size_of::<BinaryArray>()
-        + size_of::<MapArray>()
-        + size_of::<StructArray>()
-        + 8 * 4 * size_of::<usize>();
-    let buffers = crate::exec::chunk::ARROW_BUFFER_OWNER_METADATA_BOUND;
-    let fixed_capacity = metadata
-        .checked_mul(2)
-        .and_then(|n| n.checked_add(objects))
-        .and_then(|n| n.checked_add(11 * buffers))
-        .and_then(|n| n.checked_add(6 * size_of::<ArrayRef>()))
-        .and_then(|n| {
-            n.checked_add(size_of::<Chunk>() + size_of::<RecordBatch>() + size_of::<Workspace>())
-        })
-        .ok_or_else(|| statistics_contract("statistics fixed backing overflow"))?;
-    Ok(fixed_capacity)
 }
 impl OperatorFactory for StatisticsMaterializerOperatorFactory {
     fn name(&self) -> &str {
@@ -423,11 +371,6 @@ impl OperatorFactory for StatisticsMaterializerOperatorFactory {
             failure: None,
             definition: self.0.clone(),
             output: self.0.schema.fixture_schema().cloned(),
-            fixed_capacity: match &self.0.schema {
-                #[cfg(test)]
-                StatisticsSchemaPreparation::Fixture { fixed_capacity, .. } => *fixed_capacity,
-                StatisticsSchemaPreparation::Compiled(_) => 0,
-            },
             construction: None,
             input: None,
             workspace: None,
@@ -442,7 +385,6 @@ struct StatisticsMaterializerOperator {
     failure: Option<crate::runtime::task::ExecutionFailure>,
     definition: Arc<Definition>,
     output: Option<ChunkSchemaRef>,
-    fixed_capacity: usize,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     input: Option<Chunk>,
     workspace: Option<Workspace>,
@@ -470,12 +412,8 @@ impl OperatorLifecycle for StatisticsMaterializerOperator {
         #[cfg(test)]
         let layout = match &self.definition.schema {
             StatisticsSchemaPreparation::Compiled(layout) => layout,
-            StatisticsSchemaPreparation::Fixture {
-                schema,
-                fixed_capacity,
-            } => {
+            StatisticsSchemaPreparation::Fixture { schema } => {
                 self.output = Some(Arc::clone(schema));
-                self.fixed_capacity = *fixed_capacity;
                 return Ok(());
             }
         };
@@ -486,8 +424,6 @@ impl OperatorLifecycle for StatisticsMaterializerOperator {
             .as_ref()
             .ok_or_else(|| ConstructionFailure::MissingOwner)?;
         let schema = factory.create_compiled_chunk_schema(layout)?;
-        let fixed_capacity = statistics_fixed_capacity(&schema)?;
-        self.fixed_capacity = fixed_capacity;
         self.output = Some(schema);
         Ok(())
     }
@@ -624,41 +560,16 @@ impl StatisticsMaterializerOperator {
                 let mut sizes = Sizes::default();
                 let mut rows = 0;
                 let row_limit = (total - self.cursor).min(self.definition.batch_rows);
-                let original_bytes = permit.original_backing_bytes();
                 for flat in self.cursor..self.cursor + row_limit {
                     let (ids, blob, body) = record(input, &self.definition, flat)?;
                     let next = sizes.add(ids.len(), blob.len(), body.len())?;
-                    let offset = next.ids.max(next.blob).max(next.body);
-                    if offset > i32::MAX as usize {
-                        if rows == 0 {
-                            return Err(statistics_extent(
-                                "statistics Arrow offsets",
-                                offset as u128,
-                                i32::MAX as usize,
-                            ));
-                        }
-                        break;
-                    }
-                    let backing = next.capacity(rows + 1, self.fixed_capacity)?;
-                    if backing > original_bytes {
-                        if rows == 0 {
-                            return Err(statistics_limit(
-                                "statistics artifact backing",
-                                novarocks_failure_types::ResourceDimension::Bytes,
-                                backing as u128,
-                                original_bytes,
-                            ));
-                        }
-                        break;
-                    }
-                    if rows > 0 && backing > self.definition.batch_target_bytes {
+                    if !next.fits(rows, self.definition.batch_target_bytes)? {
                         break;
                     }
                     sizes = next;
                     rows += 1;
                 }
-                // Every capacity, fixed owner and simultaneous temporary is known
-                // before any MutableBuffer can grow. No candidate/probe batch.
+                // Allocate the selected rows once and resume copying under this input position.
                 self.workspace = Some(Workspace::new(
                     self.cursor,
                     rows,
@@ -851,6 +762,21 @@ struct Sizes {
     body: usize,
 }
 impl Sizes {
+    fn fits(self, previous_rows: usize, target: usize) -> ExecutionResult<bool> {
+        let offset = self.ids.max(self.blob).max(self.body);
+        if offset > i32::MAX as usize {
+            if previous_rows == 0 {
+                return Err(statistics_extent(
+                    "statistics Arrow offsets",
+                    offset as u128,
+                    i32::MAX as usize,
+                ));
+            }
+            return Ok(false);
+        }
+        let backing = self.capacity(previous_rows + 1)?;
+        Ok(previous_rows == 0 || backing <= target)
+    }
     fn add(self, ids: usize, blob: usize, body: usize) -> ExecutionResult<Self> {
         Ok(Self {
             ids: self
@@ -867,18 +793,14 @@ impl Sizes {
                 .ok_or_else(|| statistics_contract("statistics body size overflow"))?,
         })
     }
-    fn capacity(self, rows: usize, fixed: usize) -> ExecutionResult<usize> {
+    fn capacity(self, rows: usize) -> ExecutionResult<usize> {
         let offsets = round64(
             (rows + 1)
                 .checked_mul(4)
                 .ok_or_else(|| statistics_contract("statistics offset overflow"))?,
         )?;
-        fixed
-            .checked_add(
-                offsets
-                    .checked_mul(4)
-                    .ok_or_else(|| statistics_contract("statistics offsets capacity overflow"))?,
-            )
+        offsets
+            .checked_mul(4)
             .and_then(|n| n.checked_add(round64(self.ids.checked_mul(4)?).ok()?))
             .and_then(|n| n.checked_add(round64(self.blob).ok()?))
             .and_then(|n| n.checked_add(round64(self.body).ok()?))
@@ -1061,12 +983,6 @@ enum StatisticsFailure {
         source: arrow::error::ArrowError,
     },
     Contract(novarocks_failure_types::BoundedDetail),
-    Limit {
-        label: &'static str,
-        dimension: novarocks_failure_types::ResourceDimension,
-        requested: u128,
-        limit: usize,
-    },
     ArtifactExtent {
         label: &'static str,
         required: u128,
@@ -1078,15 +994,6 @@ impl std::fmt::Display for StatisticsFailure {
         match self {
             Self::Arrow { operation, source } => write!(f, "{operation}: {source}"),
             Self::Contract(detail) => detail.fmt(f),
-            Self::Limit {
-                label,
-                requested,
-                limit,
-                ..
-            } => write!(
-                f,
-                "{label} requested extent {requested} exceeds its limit {limit}"
-            ),
             Self::ArtifactExtent {
                 label,
                 required,
@@ -1129,25 +1036,6 @@ impl novarocks_failure_types::FailureProjection for StatisticsFailure {
                 FailureClass::Invariant,
                 ExecutionReason::StatisticsContract.reason(),
             ),
-            Self::Limit {
-                dimension,
-                requested,
-                limit,
-                ..
-            } => FailureFact::new(
-                FailureClass::Resource,
-                ExecutionReason::StatisticsResultLimit.reason(),
-            )
-            .with_resource(ResourceFacts {
-                request_scope: Some(ResourceScope::Operator),
-                constraint_scope: Some(ResourceScope::Task),
-                dimension: *dimension,
-                requested: u64::try_from(*requested).ok(),
-                required_growth: None,
-                limit: u64::try_from(*limit).ok(),
-                live: None,
-                committed: None,
-            }),
             Self::ArtifactExtent {
                 required, limit, ..
             } => FailureFact::new(
@@ -1174,19 +1062,6 @@ fn statistics_contract(detail: impl std::fmt::Display) -> ExecutionFailure {
     ExecutionFailure::from_domain(StatisticsFailure::Contract(
         novarocks_failure_types::BoundedDetail::truncating_display(detail),
     ))
-}
-fn statistics_limit(
-    label: &'static str,
-    dimension: novarocks_failure_types::ResourceDimension,
-    requested: u128,
-    limit: usize,
-) -> ExecutionFailure {
-    ExecutionFailure::from_domain(StatisticsFailure::Limit {
-        label,
-        dimension,
-        requested,
-        limit,
-    })
 }
 fn statistics_extent(label: &'static str, required: u128, limit: usize) -> ExecutionFailure {
     ExecutionFailure::from_domain(StatisticsFailure::ArtifactExtent {

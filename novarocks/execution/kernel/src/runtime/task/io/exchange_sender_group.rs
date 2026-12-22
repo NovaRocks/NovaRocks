@@ -157,8 +157,12 @@ impl ExchangeSenderGroup {
                 entry.sender.try_diagnostic_snapshot()?,
             ));
         }
+        let output = binding
+            .send_buffer
+            .as_ref()
+            .map(|(buffer, _)| buffer.snapshot());
         drop(state);
-        Some(format!("{samples:?}"))
+        Some(format!("send_buffer_bytes={output:?} streams={samples:?}"))
     }
 
     /// The stream group contributes its transport counters once to the

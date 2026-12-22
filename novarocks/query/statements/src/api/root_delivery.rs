@@ -34,6 +34,10 @@ use std::{future::Future, num::NonZeroU64, pin::Pin};
 /// one exact read owner and serializes both fetch and optional ACK-only calls.
 /// The physical guard follows the body/codec/connection until actual exit.
 pub trait BoundedRootReadPort: Send + Sync + 'static {
+    /// Only successful consumer receipts advance the original relay frontier.
+    #[cfg(novarocks_dev_controls)]
+    fn observe_delivery_receipt(&self, _root: TaskIdentity, _sequence: u64) {}
+
     /// A failure carries its recovery class and topology requirement exactly
     /// as the transport classified it.
     fn read(

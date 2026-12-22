@@ -21,7 +21,7 @@ use std::task::{Wake, Waker};
 
 use novarocks_execution::runtime::execution_health::ExecutionHealth;
 use novarocks_execution::runtime::task::io::{
-    RootInputAuthority, RootInputReservationAdmission, RootResultWriteSpec, RootWorkExitProgress,
+    RootInputAdmission, RootInputAuthority, RootResultWriteSpec, RootWorkExitProgress,
 };
 use novarocks_execution_types::{
     AttemptId, QueryExecutionId, QueryId, StageId, TaskId, TaskIdentity,
@@ -57,8 +57,7 @@ fn rollback_and_runtime_observe_the_same_pending_input_exit() {
     let preparation = Arc::new(ExitWake::default());
     let runtime = Arc::new(ExitWake::default());
     // Hold one real input position across both polls, independent of thread scheduling.
-    let RootInputReservationAdmission::Granted(reservation) = authority.try_reserve().unwrap()
-    else {
+    let RootInputAdmission::Granted(mut permit) = authority.try_acquire().unwrap() else {
         panic!("expected a pending input reservation")
     };
     assert_eq!(
@@ -69,7 +68,7 @@ fn rollback_and_runtime_observe_the_same_pending_input_exit() {
         authority.poll_input_exit(&Waker::from(Arc::clone(&runtime))),
         RootWorkExitProgress::Pending
     );
-    assert_eq!(reservation.release_unfunded(), RootWorkExitProgress::Exited);
+    assert_eq!(permit.retire(), RootWorkExitProgress::Exited);
     assert!(health.is_healthy(), "{:?}", health.failure());
     assert_eq!(preparation.0.load(Ordering::SeqCst), 1);
     assert_eq!(runtime.0.load(Ordering::SeqCst), 1);
@@ -77,6 +76,7 @@ fn rollback_and_runtime_observe_the_same_pending_input_exit() {
         authority.input_exit_progress(),
         RootWorkExitProgress::Exited
     );
+    drop(permit);
     drop(authority);
     assert!(
         readiness.upgrade().is_none(),

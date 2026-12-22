@@ -27,7 +27,6 @@ use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use novarocks_worker::{
     CatalogManager, CatalogManagerConfig, ConnectorExecutionRoleBindingFactorySet,
-    WorkerResultRetainedLimits,
 };
 
 // backend application composition and lifecycle owner.
@@ -71,7 +70,7 @@ use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnve
 use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
 use novarocks_worker_execution::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
 use novarocks_worker_execution::task_execution_observation::worker_task_execution_ports;
-use novarocks_worker_execution::task_result_writer::rpc_result_writer;
+
 use novarocks_worker_execution::worker_task_execution::{
     CompiledPackageCompiler, CompiledPackageInterpreter,
 };
@@ -110,8 +109,6 @@ pub struct WorkerServerConfig {
     pub local_memory: Arc<LocalMemoryManager>,
     pub rpc_transport: WorkerRpcTransport,
     pub announce: WorkerAnnounceConfig,
-    /// Server-validated hierarchy for retained query results.
-    pub result_retained_limits: WorkerResultRetainedLimits,
     /// Time before stopped local work is counted as detached.
     pub termination_timeout: std::time::Duration,
     pub wait_caps: novarocks_execution_types::OperationWaitCaps,
@@ -486,14 +483,12 @@ fn node_workers(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "Role composition keeps the original retained budget and independent runtime inputs explicit."
+    reason = "Role composition keeps the independent runtime inputs explicit."
 )]
 fn compose_worker_application_services(
     data_runtime: WorkerDataRuntime,
     worker_process_id: WorkerProcessId,
     execution: BackendExecutionRuntimeInput,
-    result_retained_limits: WorkerResultRetainedLimits,
-    result_retained_budget: Arc<novarocks_worker::result_buffer::ResultRetainedBudget>,
     termination_timeout: std::time::Duration,
     wait_caps: novarocks_execution_types::OperationWaitCaps,
     task_client_timeout: Duration,
@@ -707,12 +702,6 @@ fn compose_worker_application_services(
                     }
                 }),
             ),
-            rpc_result_writer(
-                Arc::clone(&result_retained_budget),
-                result_retained_limits.per_root(),
-            ),
-            result_retained_budget,
-            result_retained_limits,
             Arc::clone(&root_producer_pool),
             Arc::clone(&exchange_receiver_port),
             Arc::clone(&execution_runtime),
@@ -1094,7 +1083,6 @@ impl WorkerApplicationHost {
             local_memory,
             rpc_transport,
             announce,
-            result_retained_limits,
             termination_timeout,
             wait_caps,
             task_client_timeout,
@@ -1144,24 +1132,6 @@ impl WorkerApplicationHost {
                 "backend advertised Control and data endpoints must be distinct",
             ));
         }
-        let bounded_root_process_bytes = usize::try_from(
-            novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES,
-        )
-        .map_err(|_| {
-            WorkerApplicationError::new(
-                WorkerApplicationErrorKind::Configuration,
-                "bounded root process capacity exceeds the target",
-            )
-        })?;
-        if result_retained_limits.per_process().get() < bounded_root_process_bytes {
-            return Err(WorkerApplicationError::new(
-                WorkerApplicationErrorKind::Configuration,
-                "backend result retained process capacity cannot cover the frozen bounded root profile",
-            ));
-        }
-        let root_process_limit = result_retained_limits.per_process();
-        let result_retained_budget =
-            novarocks_worker::result_buffer::ResultRetainedBudget::new(root_process_limit);
         let transport_admission = RpcTransportAdmission::backend(Some(
             novarocks_worker_rpc::metrics::backend_rpc_transport_observer(),
         ))
@@ -1217,8 +1187,6 @@ impl WorkerApplicationHost {
                 Arc::clone(&local_memory),
             )
             .with_exchange_flow_limits(exchange_flow_limits),
-            result_retained_limits,
-            result_retained_budget,
             termination_timeout,
             wait_caps,
             task_client_timeout,

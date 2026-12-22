@@ -33,9 +33,7 @@ use novarocks_execution_types::{
 };
 use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
-use novarocks_worker::{
-    FinalNodeExecutionEvidence, NodeExecutionHost, SharedFactsRequest, WorkerResultRetainedLimits,
-};
+use novarocks_worker::{FinalNodeExecutionEvidence, NodeExecutionHost, SharedFactsRequest};
 use std::num::NonZeroUsize;
 
 struct ClosedPreparationFacts(Arc<NodeExecutionResources>);
@@ -205,8 +203,6 @@ pub fn observe_original_worker_preparation(
     let context =
         Arc::new(NodeExecutionResources::try_new(binding.execution(), binding.clone()).unwrap());
     let facts = Arc::new(ClosedPreparationFacts(context));
-    let limits = WorkerResultRetainedLimits::try_new(256 << 20, 4 << 30).unwrap();
-    let budget = novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
     let health = runtime.execution_health();
     let producer_limits = crate::root_producer_pool::RootProducerLimits::try_new(1, 1, 1024 * 1024)
         .expect("fixture producer limits");
@@ -232,9 +228,6 @@ pub fn observe_original_worker_preparation(
         facts.clone(),
         capabilities.clone(),
         Arc::new(crate::execution_test_support::UnusedTransport),
-        crate::task_result_writer::rpc_result_writer(budget.clone(), limits.per_root()),
-        budget,
-        limits,
         pool,
         Arc::new(UnavailableExchangeReceiverPort),
         Arc::clone(&runtime),

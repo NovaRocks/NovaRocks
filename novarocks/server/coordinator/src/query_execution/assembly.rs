@@ -204,9 +204,8 @@ fn align_typed_root_array(
     })
 }
 
-/// ResultBufferSink::accepts_encoded_column explicitly retains Int32 string
-/// dictionaries (Utf8 or LargeUtf8). This is a result-boundary carrier rule;
-/// it neither broadens generic type compatibility nor hydrates the column.
+/// The fixture keeps Int32 dictionaries encoded at the result boundary.
+/// Generic compatibility still uses the declared type and metadata.
 #[cfg(test)]
 fn result_string_dictionary_carrier(expected: &DataType, actual: &DataType) -> bool {
     match (expected, actual) {

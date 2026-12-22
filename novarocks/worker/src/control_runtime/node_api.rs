@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     TaskRootDrainPermit,
-    root_result_channel::{RootChannelError, RootDeliveryOwner, RootMetadataReservation},
+    root_result_channel::{RootChannelError, RootDeliveryOwner},
 };
 use novarocks_execution_types::{
     AbortNodeExecution, CreateTask, NodeExecutionCreationHeader, NodeExecutionRef,
@@ -836,7 +836,7 @@ impl WorkerRootReadError {
             RootReadError::Capacity(facts) => Some(RootReadDeferral::ReadHoldersBusy(*facts)),
             RootReadError::Channel(RootChannelError::Capacity(cause))
             | RootReadError::Task(TaskRootReadError::Channel(RootChannelError::Capacity(cause))) => {
-                Some(RootReadDeferral::ReadHoldersBusy(cause.resource_facts()))
+                Some(RootReadDeferral::SendMetadataBusy(cause.resource_facts()))
             }
             _ => None,
         }
@@ -904,12 +904,6 @@ pub struct WorkerRootRead {
     original: NodeRootRead,
 }
 impl WorkerRootRead {
-    pub fn try_reserve_send_metadata(
-        &self,
-        bytes: usize,
-    ) -> Result<RootMetadataReservation, RootChannelError> {
-        self.original.try_reserve_send_metadata(bytes)
-    }
     pub fn apply_consumed(&self) -> Result<u64, RootChannelError> {
         self.original.apply_consumed()
     }

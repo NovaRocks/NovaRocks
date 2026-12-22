@@ -1480,7 +1480,7 @@ impl crate::exec::pipeline::shape::SinkKernel for BlockingSink {
 fn the_scan_keeps_producing_while_a_second_worker_runs_the_downstream() {
     let control = Arc::new(StreamControl::default());
     let (scan, _source) = stream_scan_source(&control);
-    let local_exchange = LocalExchange::new_handoff(1, 1, 8);
+    let local_exchange = LocalExchange::new_handoff(1, 1, 1 << 20);
     let state = Arc::new(RuntimeState::default());
     let mut exchange_sink =
         LocalExchangeSinkOperatorFactory::new(-1, Arc::clone(&local_exchange)).create(1, 0);

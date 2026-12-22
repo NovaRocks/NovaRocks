@@ -155,9 +155,7 @@ fn statistics_state(function_set: Arc<SealedExecutionFunctionSet>) -> RuntimeSta
                 exchange_send_buffer_bytes: 1024,
                 partitioning_buffer_bytes:
                     crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1024,
-                local_exchange_max_buffered_rows: 1024,
+                local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
@@ -2068,20 +2066,8 @@ fn root_positive_source_structural_compiled_statistics_canonical_owner() {
             assert!(chunk.chunk_schema().metadata_materializations().is_none());
             assert!(chunk.chunk_schema().field_metadata_origins().is_none());
             assert!(chunk.chunk_schema().schema_metadata_origin().is_none());
-            let limits = crate::exec::chunk::RootArrayStorageLimits {
-                bytes: 96 << 20,
-                nodes: 8192,
-                depth: 64,
-            };
-            let schema_bytes = crate::exec::chunk::borrowed_root_chunk_schema_storage(
-                chunk.chunk_schema(),
-                limits,
-            )
-            .expect("actual canonical schema creator");
-            let input_bytes = crate::exec::chunk::borrowed_root_chunk_storage(&chunk, limits)
-                .expect("canonical schema and actual batch backing");
-            assert!(schema_bytes > 0);
-            assert!(input_bytes > 0);
+            crate::exec::chunk::validate_root_chunk(&chunk)
+                .expect("canonical schema and actual batch carriers");
         }
     }
 }

@@ -41,8 +41,6 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
     )
 }
 
-use std::num::NonZeroUsize;
-
 mod catalog_manager;
 mod catalog_manager_config;
 mod clock;
@@ -64,8 +62,6 @@ mod local_activity;
 pub mod read_attempt;
 mod receipt;
 mod reliable_transport;
-pub mod result_batch;
-pub mod result_buffer;
 pub mod root_result_channel;
 mod runtime_filter_error;
 mod settlement;
@@ -224,7 +220,6 @@ pub use task_diagnostics::{
 };
 pub use task_execution_ports::{
     NodeExecutionLifecycleObserver, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver,
-    TaskResultLifecycle,
 };
 pub use task_lifecycle::{
     CompletionExitCapability, CompletionExitNotice, TaskLifecycleHandoffError,
@@ -244,80 +239,6 @@ pub use connector_scan_runtime::{
 };
 pub use task_preparation_limits::{METRIC_PUBLISH_MIN_INTERVAL, TaskPreparationLimits};
 pub use task_reporter::TaskStatusReporter;
-
-/// Positive, ordered joint retained-result limits owned by one worker process.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct WorkerResultRetainedLimits {
-    per_root: NonZeroUsize,
-    per_process: NonZeroUsize,
-}
-
-/// The immutable result policy is installed before a channel can reserve.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ResultRetainedPolicyError {
-    ZeroRoot,
-    ZeroProcess,
-    RootExceedsProcess { per_root: usize, per_process: usize },
-}
-impl std::fmt::Display for ResultRetainedPolicyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::ZeroRoot => {
-                f.write_str("per-root joint result retained-byte cap must be greater than 0")
-            }
-            Self::ZeroProcess => {
-                f.write_str("per-process joint result retained-byte cap must be greater than 0")
-            }
-            Self::RootExceedsProcess {
-                per_root,
-                per_process,
-            } => write!(
-                f,
-                "per-root joint result retained-byte cap {per_root} must not exceed per-process cap {per_process}"
-            ),
-        }
-    }
-}
-impl std::error::Error for ResultRetainedPolicyError {}
-impl novarocks_execution_types::failure::FailureProjection for ResultRetainedPolicyError {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_types::failure::*;
-        FailureFact::new(
-            FailureClass::Invariant,
-            match self {
-                Self::ZeroRoot => R::ResultPolicyZeroRoot,
-                Self::ZeroProcess => R::ResultPolicyZeroProcess,
-                Self::RootExceedsProcess { .. } => R::ResultPolicyRootExceedsProcess,
-            }
-            .reason(),
-        )
-    }
-}
-
-impl WorkerResultRetainedLimits {
-    pub fn try_new(per_root: usize, per_process: usize) -> Result<Self, ResultRetainedPolicyError> {
-        let per_root = NonZeroUsize::new(per_root).ok_or(ResultRetainedPolicyError::ZeroRoot)?;
-        let per_process =
-            NonZeroUsize::new(per_process).ok_or(ResultRetainedPolicyError::ZeroProcess)?;
-        if per_root > per_process {
-            return Err(ResultRetainedPolicyError::RootExceedsProcess {
-                per_root: per_root.get(),
-                per_process: per_process.get(),
-            });
-        }
-        Ok(Self {
-            per_root,
-            per_process,
-        })
-    }
-    pub fn per_root(self) -> NonZeroUsize {
-        self.per_root
-    }
-    pub fn per_process(self) -> NonZeroUsize {
-        self.per_process
-    }
-}
 
 // Refuse flags that would make capability reporting disagree with compiled seams.
 #[cfg(any(
@@ -339,32 +260,3 @@ pub use control_runtime::dynamic_filters::{
     DynamicFilterSubmission, TaskDynamicFilterCommittedNotice, TaskDynamicFilterProducer,
     TaskDynamicFilterWriter,
 };
-
-#[cfg(test)]
-mod result_policy_failure_tests {
-    use super::*;
-    use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-    #[test]
-    fn immutable_policy_refusal_is_not_a_live_capacity_denial() {
-        let cases = [
-            (0, 1, ResultRetainedPolicyError::ZeroRoot),
-            (1, 0, ResultRetainedPolicyError::ZeroProcess),
-            (
-                2,
-                1,
-                ResultRetainedPolicyError::RootExceedsProcess {
-                    per_root: 2,
-                    per_process: 1,
-                },
-            ),
-        ];
-        for (root, process, expected) in cases {
-            let actual = WorkerResultRetainedLimits::try_new(root, process).unwrap_err();
-            assert_eq!(actual, expected);
-            assert_eq!(actual.failure_fact().class(), FailureClass::Invariant);
-            assert_eq!(actual.failure_fact().resource(), None);
-        }
-        let valid = WorkerResultRetainedLimits::try_new(8, 16).unwrap();
-        assert_eq!((valid.per_root().get(), valid.per_process().get()), (8, 16));
-    }
-}

@@ -67,7 +67,7 @@ use novarocks_execution::runtime::profile::fragment_root_profiler;
 use novarocks_execution::runtime::task::ExecutionFailureCause;
 use novarocks_execution::runtime::task::io::{
     ExchangeDestinationKey, ExchangeEdgeGates, ExchangeFrameTransmitter, ExchangeReceiverPort,
-    TaskEvent, TaskEventSink, TaskResultWriter,
+    TaskEvent, TaskEventSink,
 };
 use novarocks_execution::runtime::task::scan::compiled_scan_nodes;
 use novarocks_execution::runtime::task::{
@@ -260,9 +260,6 @@ pub struct WorkerTaskExecutionHost {
     node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
     capabilities: Arc<TaskInboundCapabilities>,
     exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
-    result_writer: Arc<dyn TaskResultWriter>,
-    result_retained_budget: Arc<novarocks_worker::result_buffer::ResultRetainedBudget>,
-    result_retained_limits: novarocks_worker::WorkerResultRetainedLimits,
     root_producer_pool: Arc<RootProducerPool>,
     exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     execution_runtime: Arc<ExecutionRuntime>,
@@ -732,20 +729,12 @@ const TASK_LOCK: &str = "task execution host lock";
 const DORMANT_LOCK: &str = "dormant fragment handle lock";
 
 impl WorkerTaskExecutionHost {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Every execution port this host drives is injected explicitly; \
-                  a bundle struct would only move the same list one level away."
-    )]
     pub fn new(
         compiler: Arc<dyn CompiledPackageCompiler>,
         queries: QueryResources,
         node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
         capabilities: Arc<TaskInboundCapabilities>,
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
-        result_writer: Arc<dyn TaskResultWriter>,
-        result_retained_budget: Arc<novarocks_worker::result_buffer::ResultRetainedBudget>,
-        result_retained_limits: novarocks_worker::WorkerResultRetainedLimits,
         root_producer_pool: Arc<RootProducerPool>,
         exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
         execution_runtime: Arc<ExecutionRuntime>,
@@ -757,9 +746,6 @@ impl WorkerTaskExecutionHost {
             node_execution_facts,
             capabilities,
             exchange_transmitter,
-            result_writer,
-            result_retained_budget,
-            result_retained_limits,
             root_producer_pool,
             exchange_receiver_port,
             execution_runtime,
@@ -817,21 +803,6 @@ impl WorkerTaskExecutionHost {
                 {
                     return Err(host_failure(RootPreparationFailure::StatisticsSource));
                 }
-                // V1 input/hydrate coexistence uses the frozen joint root
-                // allowance. Legacy Arrow results keep their original limit;
-                // both paths still debit the same process budget below.
-                let bounded_limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
-                    usize::try_from(novarocks_worker::root_result_channel::ROOT_RETAINED_BYTES)
-                        .map_err(|source| {
-                            host_failure(RootPreparationFailure::LimitWidth {
-                                required:
-                                    novarocks_worker::root_result_channel::ROOT_RETAINED_BYTES,
-                                source,
-                            })
-                        })?,
-                    self.result_retained_limits.per_process().get(),
-                )
-                .map_err(host_failure)?;
                 preparation_child.begin_root_birth().map_err(host_failure)?;
                 let channel =
                     novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
@@ -839,10 +810,8 @@ impl WorkerTaskExecutionHost {
                             task: identity,
                             contract: Arc::clone(contract),
                         },
-                        Arc::clone(&self.result_retained_budget),
-                        bounded_limits,
+                        self.execution_runtime.sink_buffer_watermark(),
                         self.execution_runtime.execution_health(),
-                        BackendPreparationChild::root_birth_metadata_bytes(),
                         Some(memory),
                     );
                 let channel = match channel {
@@ -876,6 +845,7 @@ impl WorkerTaskExecutionHost {
                     preparation,
                     preparation_child,
                     memory.observation(),
+                    Arc::clone(self.execution_runtime.node_memory()),
                 ) {
                     Ok(session) => {
                         if let Err(error) = channel.check_memory_limit() {
@@ -1134,10 +1104,7 @@ impl WorkerTaskExecutionHost {
             instance_input.task_key,
             instance_input.exchange_inputs,
             sink_assignment,
-            TaskRuntimeOptions::new(
-                instance_input.query_options,
-                instance_input.typed_result_sink,
-            ),
+            TaskRuntimeOptions::new(instance_input.query_options),
             instance_input.pipeline_dop,
         );
         let novarocks_worker::TaskPreparationCapture {
@@ -1287,7 +1254,6 @@ impl WorkerTaskExecutionHost {
             .into_prepare_context(
                 profiler,
                 Arc::clone(&self.exchange_transmitter),
-                Arc::clone(&self.result_writer),
                 event_sink,
                 identity,
                 task_control,
@@ -3211,10 +3177,6 @@ fn compiled_package_rejection(
 #[derive(Debug)]
 enum RootPreparationFailure {
     StatisticsSource,
-    LimitWidth {
-        required: u64,
-        source: std::num::TryFromIntError,
-    },
 }
 impl std::fmt::Display for RootPreparationFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -3222,21 +3184,10 @@ impl std::fmt::Display for RootPreparationFailure {
             Self::StatisticsSource => {
                 f.write_str("StatisticsArtifactV1 requires its bounded final Unpivot source")
             }
-            Self::LimitWidth { required, .. } => write!(
-                f,
-                "bounded root limit {required} exceeds the target size range"
-            ),
         }
     }
 }
-impl std::error::Error for RootPreparationFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::LimitWidth { source, .. } => Some(source),
-            _ => None,
-        }
-    }
-}
+impl std::error::Error for RootPreparationFailure {}
 impl novarocks_execution_types::failure::FailureProjection for RootPreparationFailure {
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use novarocks_execution_types::failure::*;
@@ -3245,20 +3196,6 @@ impl novarocks_execution_types::failure::FailureProjection for RootPreparationFa
                 FailureClass::Invariant,
                 FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9400).unwrap()),
             ),
-            Self::LimitWidth { required, .. } => FailureFact::new(
-                FailureClass::Resource,
-                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9401).unwrap()),
-            )
-            .with_resource(ResourceFacts {
-                request_scope: Some(ResourceScope::Task),
-                constraint_scope: None,
-                dimension: ResourceDimension::Bytes,
-                requested: Some(*required),
-                required_growth: None,
-                limit: u64::try_from(usize::MAX).ok(),
-                live: None,
-                committed: None,
-            }),
         }
     }
 }
@@ -3414,6 +3351,7 @@ pub(super) mod ordinary_preparation_test_support;
 pub(crate) mod tests {
     mod compiled_aggregate;
     pub(in crate::worker_task_execution) mod receiver_probe;
+    mod result;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, BackendRunnableTask,
         CompositeTaskEventSink, EstablishedQueryOptions, PreparationStopGuard,
@@ -4062,9 +4000,7 @@ pub(crate) mod tests {
                         novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1,
                     partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                    operator_buffer_chunks: 1,
-                    local_exchange_buffer_mem_limit_per_driver: 1,
-                    local_exchange_max_buffered_rows: 1,
+                    local_exchange_buffer_bytes: 1,
                     runtime_filter_scan_wait_time_ms_override: None,
                     runtime_filter_wait_timeout_ms_override: None,
                     sink_io_worker_threads: 1,
@@ -4092,20 +4028,12 @@ pub(crate) mod tests {
     }
 
     fn host(facts: Arc<StubNodeExecutionFacts>) -> WorkerTaskExecutionHost {
-        let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
-            256 * 1024 * 1024,
-            4 * 1024 * 1024 * 1024,
-        )
-        .expect("valid root test limits");
-        let budget =
-            novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
         let memory = facts.local_memory.clone();
         let runtime = test_execution_runtime(memory.clone());
         let pool = RootProducerPool::try_new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(64).unwrap(),
             1024 * 1024,
-            Arc::clone(&budget),
             runtime.execution_health(),
         )
         .expect("finite test producer pool");
@@ -4119,9 +4047,6 @@ pub(crate) mod tests {
             facts,
             Arc::clone(&inbound_capabilities),
             Arc::new(crate::execution_test_support::UnusedTransport),
-            crate::task_result_writer::rpc_result_writer(Arc::clone(&budget), limits.per_root()),
-            budget,
-            limits,
             pool,
             Arc::new(UnavailableExchangeReceiverPort),
             Arc::clone(&runtime),
@@ -4537,77 +4462,6 @@ pub(crate) mod tests {
     }
 
     // ----------------------------------------------------- prepared lifecycle
-
-    #[test]
-    fn opaque_result_writer_failure_keeps_nominal_source_in_preparation_projection() {
-        use novarocks_execution::runtime::task::io::{
-            ResultPresentation, ResultWriteSpec, TaskIoError, TaskIoErrorKind, TaskIoOperation,
-            TaskResultSession, TaskResultWriter,
-        };
-        use novarocks_execution::runtime::task::{
-            LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
-        };
-        struct RefusingWriter {
-            opens: AtomicUsize,
-            message: &'static str,
-        }
-        impl TaskResultWriter for RefusingWriter {
-            fn open(
-                &self,
-                _spec: ResultWriteSpec,
-            ) -> Result<Arc<dyn TaskResultSession>, TaskIoError> {
-                self.opens.fetch_add(1, Ordering::SeqCst);
-                Err(TaskIoError::new(
-                    TaskIoOperation::ResultOpen,
-                    TaskIoErrorKind::Internal,
-                    self.message,
-                ))
-            }
-        }
-        for (index, message) in [
-            "Internal: same launch text",
-            "Cancelled",
-            "ResourceExhausted",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let task = identity(80_030 + index as i64, 1, 1);
-            let writer = RefusingWriter {
-                opens: AtomicUsize::new(0),
-                message,
-            };
-            let source = match writer.open(
-                ResultWriteSpec::new(
-                    UniqueId::new(80_030 + index as i64, 1),
-                    ResultPresentation::ArrowIpc,
-                    None,
-                    true,
-                )
-                .with_task_identity(task),
-            ) {
-                Err(original) => original,
-                Ok(_) => panic!("the actual callback must refuse opening"),
-            };
-            let error = LocalTaskLaunchError::from_failure(
-                LocalTaskLaunchStage::BuildPipelines,
-                LocalTaskLaunchErrorKind::PipelineBuild,
-                ExecutionFailure::from_domain(source),
-            );
-            let refusal = super::preparation_failure_to_host(task, &error);
-            assert_eq!(writer.opens.load(Ordering::SeqCst), 1);
-            assert_eq!(refusal.category(), TaskFailureCategory::Internal);
-            let original = crate::execution_test_support::find_source::<TaskIoError>(&refusal)
-                .expect("the actual writer refusal survives the projection");
-            assert_eq!(original.kind(), TaskIoErrorKind::Internal);
-            assert_eq!(
-                original.to_string(),
-                format!("{} {}: {message}", original.operation(), original.kind())
-            );
-            assert!(!refusal.detail().as_str().contains(message));
-            assert!(refusal.detail().as_str().contains("Unexpected failure"));
-        }
-    }
 
     #[test]
     fn preparation_registration_rolls_back_when_a_prepared_receiver_is_removed() {
@@ -6618,21 +6472,17 @@ pub(crate) mod tests {
             Self::new_with_node_execution_dop(query, 1)
         }
         fn new_with_node_execution_dop(query: i64, dop: i32) -> Self {
-            Self::new_with_legacy_root_limit(query, dop, 256 * 1024 * 1024)
-        }
-        fn new_with_legacy_root_limit(query: i64, dop: i32, legacy_root_bytes: usize) -> Self {
-            Self::with_settings(query, dop, legacy_root_bytes, false)
+            Self::with_settings(query, dop, false)
         }
         fn profiled(query: i64) -> Self {
-            Self::with_settings(query, 1, 256 * 1024 * 1024, true)
+            Self::with_settings(query, 1, true)
         }
-        fn with_settings(query: i64, dop: i32, legacy_root_bytes: usize, profile: bool) -> Self {
-            Self::with_host(query, dop, legacy_root_bytes, profile, None, |_| {})
+        fn with_settings(query: i64, dop: i32, profile: bool) -> Self {
+            Self::with_host(query, dop, profile, None, |_| {})
         }
         fn with_host(
             query: i64,
             dop: i32,
-            legacy_root_bytes: usize,
             profile: bool,
             history: Option<novarocks_worker::WorkerHistoryCapture>,
             configure: impl FnOnce(&mut WorkerTaskExecutionHost),
@@ -6649,11 +6499,6 @@ pub(crate) mod tests {
 
             let manager = Arc::clone(&facts.query_manager);
             let mut inner = host(Arc::clone(&facts));
-            inner.result_retained_limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
-                legacy_root_bytes,
-                inner.result_retained_limits.per_process().get(),
-            )
-            .unwrap();
             configure(&mut inner);
             let counting = Arc::new(CountingHost::from_rpc_host(inner));
             let node = super::super::tests::node_fixture::RpcNodeFixture::start_observed(
@@ -6946,14 +6791,7 @@ pub(crate) mod tests {
     #[test]
     fn an_abort_fencing_the_original_running_author_resumes_only_stopped_cleanup() {
         let history = novarocks_worker::WorkerHistoryCapture::new(4096);
-        let fixture = OwnerFixture::with_host(
-            61_901,
-            1,
-            256 * 1024 * 1024,
-            false,
-            Some(history.clone()),
-            |_| {},
-        );
+        let fixture = OwnerFixture::with_host(61_901, 1, false, Some(history.clone()), |_| {});
         let identity = fixture.identity(1);
         let edge = ExchangeEdgeId::new(1).unwrap();
         let descriptor = descriptor_with(
@@ -7235,7 +7073,6 @@ pub(crate) mod tests {
         );
         assert_eq!(status.state(), TaskState::Failed);
         assert!(!status.installed());
-        let original_host = fixture.host.clone();
         let original_manager = fixture.manager.clone();
         drop(pause);
         drop(fixture);
@@ -7245,21 +7082,6 @@ pub(crate) mod tests {
                 .active_fragments,
             0
         );
-        let available = original_host
-            .inner
-            .result_retained_limits
-            .per_process()
-            .get();
-        let novarocks_execution::runtime::task::io::ResultWriteAdmission::Granted(original) =
-            original_host
-                .inner
-                .result_retained_budget
-                .try_reserve_process(available)
-                .unwrap()
-        else {
-            panic!("actual Node retirement still retains original rollback capacity")
-        };
-        drop(original);
     }
 
     #[test]
@@ -7921,11 +7743,7 @@ pub(crate) mod tests {
             1,
         )
         .unwrap();
-        let fixture = OwnerFixture::new_with_legacy_root_limit(91_002, 1, 16 * 1024 * 1024);
-        assert_eq!(
-            fixture.host.inner.result_retained_limits.per_root().get(),
-            16 * 1024 * 1024
-        );
+        let fixture = OwnerFixture::new(91_002);
         let root = fixture.identity(1);
         let descriptor = consistent_descriptor(root);
         let receipt = fixture.create(
@@ -8039,18 +7857,6 @@ pub(crate) mod tests {
         let root = identity(91_006, 1, 1);
         let descriptor = consistent_descriptor(root);
         let body = Body::bounded_statistics_with_field_id(0);
-        let available = host.result_retained_limits.per_process().get();
-        let reserve_remaining = |phase| {
-            let novarocks_execution::runtime::task::io::ResultWriteAdmission::Granted(credit) =
-                host.result_retained_budget
-                    .try_reserve_process(available)
-                    .unwrap()
-            else {
-                panic!("Statistics capacity is still retained {phase}");
-            };
-            drop(credit);
-        };
-        reserve_remaining("before installation");
         inspect_rpc_receiver(
             &host,
             facts,
@@ -8073,7 +7879,6 @@ pub(crate) mod tests {
         // proves the last worker pin has exited; shutdown keeps the pool's
         // original fixed reservation, so the full-capacity oracle is unchanged.
         host.root_producer_pool.shutdown().unwrap();
-        reserve_remaining("after rollback and physical worker exit");
     }
 
     #[test]
@@ -8119,15 +7924,6 @@ pub(crate) mod tests {
             0
         );
         host.root_producer_pool.shutdown().unwrap();
-        let available = host.result_retained_limits.per_process().get();
-        let novarocks_execution::runtime::task::io::ResultWriteAdmission::Granted(original) = host
-            .result_retained_budget
-            .try_reserve_process(available)
-            .unwrap()
-        else {
-            panic!("actual Node rollback and H still retain original Root capacity")
-        };
-        drop(original);
     }
 
     #[test]
@@ -9677,20 +9473,12 @@ pub(crate) mod tests {
         fn scan_host(facts: Arc<ScanNodeExecutionFacts>) -> WorkerTaskExecutionHost {
             let data_runtime = crate::execution_test_support::test_worker_runtime();
             let completion_supervisor = TaskCompletionSupervisor::start(data_runtime);
-            let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
-                256 * 1024 * 1024,
-                4 * 1024 * 1024 * 1024,
-            )
-            .expect("valid root test limits");
-            let budget =
-                novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
             let memory = facts.0.local_memory.clone();
             let runtime = test_execution_runtime(memory.clone());
             let pool = RootProducerPool::try_new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(64).unwrap(),
                 1024 * 1024,
-                Arc::clone(&budget),
                 runtime.execution_health(),
             )
             .expect("finite test producer pool");
@@ -9702,12 +9490,6 @@ pub(crate) mod tests {
                 facts,
                 Arc::clone(&inbound_capabilities),
                 Arc::new(crate::execution_test_support::UnusedTransport),
-                crate::task_result_writer::rpc_result_writer(
-                    Arc::clone(&budget),
-                    limits.per_root(),
-                ),
-                budget,
-                limits,
                 pool,
                 Arc::new(UnavailableExchangeReceiverPort),
                 Arc::clone(&runtime),
@@ -10184,20 +9966,12 @@ pub(crate) mod tests {
         fn writer_host(facts: Arc<WriteNodeExecutionFacts>) -> WorkerTaskExecutionHost {
             let data_runtime = crate::execution_test_support::test_worker_runtime();
             let completion_supervisor = TaskCompletionSupervisor::start(data_runtime);
-            let limits = novarocks_worker::WorkerResultRetainedLimits::try_new(
-                256 * 1024 * 1024,
-                4 * 1024 * 1024 * 1024,
-            )
-            .expect("valid root test limits");
-            let budget =
-                novarocks_worker::result_buffer::ResultRetainedBudget::new(limits.per_process());
             let memory = facts.stub.local_memory.clone();
             let runtime = test_execution_runtime(memory.clone());
             let pool = RootProducerPool::try_new(
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(64).unwrap(),
                 1024 * 1024,
-                Arc::clone(&budget),
                 runtime.execution_health(),
             )
             .expect("finite test producer pool");
@@ -10209,12 +9983,6 @@ pub(crate) mod tests {
                 facts,
                 Arc::clone(&inbound_capabilities),
                 Arc::new(crate::execution_test_support::UnusedTransport),
-                crate::task_result_writer::rpc_result_writer(
-                    Arc::clone(&budget),
-                    limits.per_root(),
-                ),
-                budget,
-                limits,
                 pool,
                 Arc::new(UnavailableExchangeReceiverPort),
                 Arc::clone(&runtime),
