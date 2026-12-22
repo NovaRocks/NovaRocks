@@ -16,9 +16,9 @@ partially-supersedes:
     scope: "Decision 4, deriving admission provenance from confirmed execution identities"
     link: "ADR-0189-merge-queue-admission-and-current-attempt-evidence.md"
 partially-superseded-by:
-  - id: ADR-0367
+  - id: ADR-0368
     scope: "Decisions 5 and 6 on admission and cross-run mode references"
-    link: "ADR-0367-separate-pr-checks-and-manual-regression.md"
+    link: "ADR-0368-separate-pr-checks-and-manual-regression.md"
 date: 2026-12-04
 provenance:
   - "TST-S0 accepted design revision 6 and approved implementation plan revision 3"

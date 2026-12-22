@@ -23,7 +23,7 @@ under the License.
 
 ## 四层验证与证据组合
 
-命令、前提和失败示例见[测试流程与结果判读](workflow.md)。设计取舍见 [ADR-0367](../../../../adr/ADR-0367-separate-pr-checks-and-manual-regression.md)。
+命令、前提和失败示例见[测试流程与结果判读](workflow.md)。设计取舍见 [ADR-0368](../../../../adr/ADR-0368-separate-pr-checks-and-manual-regression.md)。
 
 | 层级 | 覆盖与边界 |
 |---|---|

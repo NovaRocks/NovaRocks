@@ -4,7 +4,7 @@ title: "Merge-queue admission and current-attempt evidence"
 domain: [test-capabilities]
 status: superseded
 supersedes: []
-superseded-by: ADR-0367
+superseded-by: ADR-0368
 partially-superseded-by:
   - id: ADR-0296
     scope: "Decision 4, formal provenance from confirmed execution identities"

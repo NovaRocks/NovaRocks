@@ -1,5 +1,5 @@
 ---
-id: ADR-0367
+id: ADR-0368
 title: "Separate PR checks and manual regression"
 domain: [test-capabilities]
 status: active

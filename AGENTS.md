@@ -1334,7 +1334,7 @@ wire、持久格式或公共契约按已知领域扩大，真正无法界定的 
 按[测试流程与结果判读](docs/guides/zh/developer-guide/testing/workflow.md)区分开发、PR 工程检查、手动默认和手动全量。
 PR 仅运行工程和静态文档检查。开发与默认不执行 Loom/Miri。模型在全量使用本轮身份独立执行。
 手动 `tools/ci/local-full-ci.sh --scope default` 或 `--scope full` 可加 `--collect-all`，遇到准备、身份或清理问题仍须停止。
-显式 SQL 和 System 尚未接齐，全量非零退出。不要拼接其它运行的通过结果。见 [ADR-0367](docs/adr/ADR-0367-separate-pr-checks-and-manual-regression.md)。
+显式 SQL 和 System 尚未接齐，全量非零退出。不要拼接其它运行的通过结果。见 [ADR-0368](docs/adr/ADR-0368-separate-pr-checks-and-manual-regression.md)。
 
 用 `tools/ci/dev-verify.sh plan --base origin/main --declaration "$decl"` 离线预览成员、入选理由、Workspace 缺口及运行前提。
 `run` 冻结声明和选集，并在启动集群或 fixture 前完成所有选中侧的原生只读预检。每个有活动成员的 SQL/System 侧调用一次 runner，

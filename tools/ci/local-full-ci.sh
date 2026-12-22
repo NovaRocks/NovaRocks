@@ -62,7 +62,7 @@ else
       ;;
   esac
 fi
-# Design: ADR-0367 (docs/adr/ADR-0367-separate-pr-checks-and-manual-regression.md)
+# Design: ADR-0368 (docs/adr/ADR-0368-separate-pr-checks-and-manual-regression.md)
 CI_SCOPE=default
 CI_SCOPE_EXPLICIT=false
 

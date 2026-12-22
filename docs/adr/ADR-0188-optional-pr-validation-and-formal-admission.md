@@ -4,7 +4,7 @@ title: "Optional PR validation and formal admission"
 domain: [test-capabilities]
 status: superseded
 supersedes: []
-superseded-by: ADR-0367
+superseded-by: ADR-0368
 partially-supersedes:
   - id: ADR-0189
     scope: "PR-only fast precheck cost decision; formal admission and evidence rules remain active"

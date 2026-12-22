@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0367
+  - id: ADR-0368
     scope: "Admission grouping and independent mode delivery in development"
-    link: "ADR-0367-separate-pr-checks-and-manual-regression.md"
+    link: "ADR-0368-separate-pr-checks-and-manual-regression.md"
   - id: ADR-0306
     scope: "Suite-level SQL fixture preparation and the granularity of batch confirmation."
     link: "ADR-0306-resolve-sql-execution-conditions-per-case.md"
