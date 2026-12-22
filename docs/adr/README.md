@@ -353,6 +353,7 @@ code-anchors:
 - ADR-0131 — Server 为何从 role-local resource 组装 provider binding（superseded → ADR-0132）
 ### distributed-query-lifecycle
 
+- [ADR-0367](ADR-0367-authorize-view-bodies-in-their-execution-context.md) — 嵌套视图如何逐层检查受托权限、求表函数参数并在 Iceberg REST 上转让所有者（active，补充 ADR-0362，保留物化视图限制）
 - [ADR-0362](ADR-0362-authorize-original-operations-with-role-local-policies.md) — 原语句、元数据和查询控制如何使用可刷新的系统与实例策略（active，部分替代 ADR-0102、0334、0335，保留原取消、认证、登记与结算）
 - [ADR-0360](ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md) — 连接池如何独立完成首拨，调用者如何结算各次发送并在失效时按节点接续关闭（active，部分替代 ADR-0355 第 3 条）
 - [ADR-0355](ADR-0355-supervise-role-coordination-separately-from-query-execution.md) — 角色如何独立调度成员观察、控制首拨与公告，按原期限收取作业（active，部分替代 ADR-0211，原任务结算和保管继续有效，首拨归属与撤回后的处理见 ADR-0360）
@@ -424,6 +425,7 @@ code-anchors:
 - ADR-0135 — 分布式工作为何以 task 为单位创建、驱动与终结，而不是 query-wide participant 状态机（superseded → ADR-0146）
 ### sql-compiler
 
+- [ADR-0367](ADR-0367-authorize-view-bodies-in-their-execution-context.md) — 嵌套视图如何逐层检查受托权限、求表函数参数并在 Iceberg REST 上转让所有者（active，补充 ADR-0362，保留物化视图限制）
 - [ADR-0364](ADR-0364-preserve-grouping-before-pruning-aggregate-order.md) — 删除聚合调用排序前怎样保留分组行数，并独立判定窗口反转和阶段合并（active，部分替代 ADR-0274）
 - [ADR-0359](ADR-0359-keep-legacy-json-paths-typed-and-numeric-spellings-separate.md) — 传统 JSON 如何按需读取原文、保留路径类型，并分开数字拼写与计算值（active）
 - [ADR-0358](ADR-0358-separate-iceberg-column-declarations-from-distinct-state.md) — Iceberg 窄整数声明、读取绑定与去重状态怎样独立演进（active，部分替代 ADR-0182、ADR-0346、ADR-0249）

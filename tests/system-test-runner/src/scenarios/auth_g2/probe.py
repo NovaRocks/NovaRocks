@@ -91,11 +91,33 @@ class Probe:
         with urlopen(uri, timeout=15) as r:
             return json.load(r)
 
+    def view(self, name, owner, schema="g3"):
+        reply = self.metadata(name, schema, "views")
+        self.log(view=name, rest=reply)
+        metadata = reply["metadata"]
+        props = metadata.get("properties", {})
+        key = "trino.run-as-owner"
+        check(key not in props if owner is None else props.get(key) == owner,
+              f"unexpected owner property for {name}")
+        return reply
+
     def snapshot(self, table, schema="sales"):
         doc = self.metadata(table, schema)
         key = [doc["metadata-location"], doc["metadata"].get("current-snapshot-id")]
         self.log(table=table, schema=schema, snapshot=key)
         return key
+
+    def prepare_changes(self, phase):
+        script = Path(__file__).resolve().parents[4] / "sql/fixtures/iceberg-table-changes/prepare.sh"
+        extra = self.files / "mv-rest.conf"
+        extra.write_text("spark.sql.catalog.ice_rest.uri http://rest-mv:8181\n"
+                         f"spark.sql.catalog.ice_rest.warehouse {self.fixture['warehouse']}\n")
+        env = dict(os.environ, NOVA_ENV_REST_ENV_FILE=self.fixture["spark"],
+                   NOVAROCKS_SPARK_EXTRA_DEFAULTS=str(extra))
+        result = subprocess.run([script, phase, "sales", "orders"], env=env,
+                                timeout=300, capture_output=True)
+        self.log(spark=phase, code=result.returncode, warehouse=self.fixture["warehouse"])
+        check(result.returncode == 0 and b"TRC10_FIXTURE_READY" in result.stdout, "Spark " + phase)
 
     def spark(self, scala):
         # Use the same isolated Spark service and REST warehouse as the TRC-10 snapshots.
@@ -167,7 +189,7 @@ try {
         self.policy()
         try:
             only_nova = self.stage in ("seed", "mv-seed", "other-file", "other-read-only",
-                                       "mv-system", "sources")
+                                       "mv-system", "sources", "view-restart")
             self.clients = [self.nova] if only_nova else [self.nova, stock.start(self)]
             module.run(self)
             check(not self.failures, f"failed comparisons: {self.failures}")

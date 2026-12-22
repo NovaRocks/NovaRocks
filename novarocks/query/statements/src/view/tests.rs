@@ -327,7 +327,10 @@ fn view_command<'a>(
         }
         TrinoStatement::DropView(node) => ViewCommand::Drop { source, node },
         TrinoStatement::ShowCreate(node) if node.kind == ShowCreateKind::View => {
-            ViewCommand::ShowCreate { name: &node.name }
+            ViewCommand::ShowCreate {
+                source,
+                name: &node.name,
+            }
         }
         _ => return Ok(None),
     };
@@ -846,3 +849,27 @@ fn dropping_external_database_does_not_remove_default_catalog_views() {
 
 mod authorization;
 mod declarations;
+
+#[test]
+fn show_create_reports_missing_local_and_external_views_as_user_errors() {
+    let service = QueryViewService::new();
+    let engine = FakeViewEngine::default();
+    for catalog in ["default_catalog", "ice"] {
+        let source = format!("SHOW CREATE VIEW {catalog}.db.missing");
+        let statement = crate::sql::parse_single_statement(&source).unwrap();
+        let command = view_command(&source, &statement).unwrap().unwrap();
+        let err = execute_view(
+            &service,
+            &engine,
+            &source,
+            command,
+            context(Some(catalog), "db"),
+        )
+        .err()
+        .expect("missing view");
+        assert_eq!(
+            err.user_error().unwrap().code().as_str(),
+            "sql.analyze.unknown_table"
+        );
+    }
+}

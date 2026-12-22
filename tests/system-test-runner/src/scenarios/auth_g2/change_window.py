@@ -17,24 +17,7 @@
 
 """Spark-authored snapshots and positionally aliased event columns."""
 from collections import Counter
-import os
-from pathlib import Path
-import subprocess
-
 from client import access, check, table
-
-
-def prepare(p, phase):
-    script = Path(__file__).resolve().parents[4] / "sql/fixtures/iceberg-table-changes/prepare.sh"
-    extra = p.files / "mv-rest.conf"
-    extra.write_text("spark.sql.catalog.ice_rest.uri http://rest-mv:8181\n"
-                     f"spark.sql.catalog.ice_rest.warehouse {p.fixture['warehouse']}\n")
-    env = dict(os.environ, NOVA_ENV_REST_ENV_FILE=p.fixture["spark"],
-               NOVAROCKS_SPARK_EXTRA_DEFAULTS=str(extra))
-    result = subprocess.run([script, phase, "sales", "orders"], env=env,
-                            timeout=300, capture_output=True)
-    p.log(spark=phase, code=result.returncode, warehouse=p.fixture["warehouse"])
-    check(result.returncode == 0 and b"TRC10_FIXTURE_READY" in result.stdout, "Spark " + phase)
 
 
 def rules(p, system, catalog, deny_function=None):
@@ -49,7 +32,7 @@ def rules(p, system, catalog, deny_function=None):
 def run(p):
     admin = p.nova.as_user("admin")
     admin.sql("CREATE SCHEMA lake.sales")
-    prepare(p, "normal")
+    p.prepare_changes("normal")
     check(p.snapshot("orders")[1] == 104, "independent normal snapshot")
     normal = "TABLE(lake.system.table_changes('sales','orders',BIGINT '101',BIGINT '104'))"
     history = normal.replace("104", "170").replace("101", "104")
@@ -79,7 +62,7 @@ def run(p):
               and types[5] == "integer", "normal event types")
         p.log(engine=c.engine, events=rows, types=types)
     p.policy()
-    prepare(p, "history")
+    p.prepare_changes("history")
     check(p.snapshot("orders")[1] == 170, "independent historical snapshot")
     for c in p.clients:
         rules(p, ["order_id", "region"], [])

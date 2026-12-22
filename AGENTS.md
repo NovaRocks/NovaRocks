@@ -267,6 +267,13 @@ SQL client
   关系取得别名后，该别名是该关系在当前查询层的唯一限定名。
   SQL 分析器以类型化错误报告未支持的查询构造。
 
+- `novarocks/sql/planner/src/analyzer/access_columns.rs::AccessColumns::enter_view`
+  在进入普通视图前记录输出列访问，进入定义时更新 `CheckContext` 的身份和受托要求。
+  `novarocks/server/coordinator/src/query_execution/completion_facts.rs::complete_view_owners`
+  经 `novarocks/query/statements/src/admitted_query_context.rs::ViewOwners::resolve` 按语句取得所有者当前组，
+  同名读者也沿此路径。表函数参数与 `check_access_record` 共用检查身份，普通表达式沿用读者。
+  见 [ADR-0367](docs/adr/ADR-0367-authorize-view-bodies-in-their-execution-context.md)。
+
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
   rules, `cost.rs` and `estimate/**` for cost and statistics, `options.rs` for

@@ -1395,9 +1395,10 @@ impl CoordinatorQuerySession {
                         source: &source,
                         node,
                     },
-                    TrinoViewInput::ShowCreate(node) => {
-                        ViewCommand::ShowCreate { name: &node.name }
-                    }
+                    TrinoViewInput::ShowCreate(node) => ViewCommand::ShowCreate {
+                        source: &source,
+                        name: &node.name,
+                    },
                 };
                 if let Some(timing) = timing {
                     timing.start_control();

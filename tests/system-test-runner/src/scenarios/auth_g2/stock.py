@@ -78,7 +78,8 @@ s3.aws-secret-key={cfg['secret']}
     if stage in ("actions", "connector"):
         with cat.open("a") as target:
             target.write("iceberg.add-files-procedure.enabled=true\n")
-    if stage in ("local", "connector", "actions", "metadata", "catalog-only", "changes"):
+    if stage in ("local", "connector", "actions", "metadata", "catalog-only", "changes",
+                 "view-catalog", "view-changes"):
         with cat.open("a") as target:
             target.write("iceberg.security=FILE\nsecurity.config-file=/tmp/rules/catalog.json\n"
                          "security.json-pointer=/rules\nsecurity.refresh-period=100ms\n")
@@ -90,6 +91,10 @@ rm -rf catalog
 mkdir catalog
 cp /auth/lake.properties catalog/lake.properties
 printf 'group-provider.name=file\\nfile.group-file=/auth/groups\\n' > group-provider.properties
+"""
+    if stage.startswith("view-"):
+        command += """cp /auth/groups /tmp/rules/groups.json
+printf 'group-provider.name=file\\nfile.group-file=/tmp/rules/groups.json\\nfile.refresh-period=100ms\\n' > group-provider.properties
 """
     if stage == "local":
         # With refresh configured the stock catalog defers loading until first access.
@@ -106,7 +111,7 @@ EOF
 """
     if stage == "read-only":
         command += "cp /auth/readonly.properties access-control.properties\n"
-    elif stage not in ("default", "connector", "catalog-only"):
+    elif stage not in ("default", "connector", "catalog-only", "view-catalog"):
         command += """printf 'access-control.name=file\\nsecurity.config-file=/tmp/rules/system.json\\nsecurity.json-pointer=/rules\\nsecurity.refresh-period=100ms\\n' > access-control.properties
 """
     if stage in ("default", "queries", "actions", "connector"):

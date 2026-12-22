@@ -115,6 +115,7 @@ pub enum ViewCommand<'a> {
         node: &'a TrinoDropView,
     },
     ShowCreate {
+        source: &'a str,
         name: &'a ObjectName,
     },
 }

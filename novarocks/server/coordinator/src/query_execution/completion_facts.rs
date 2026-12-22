@@ -464,6 +464,7 @@ pub(crate) async fn wait_for_access<T>(
     }
 }
 
+// Design: ADR-0367 (docs/adr/ADR-0367-authorize-view-bodies-in-their-execution-context.md)
 /// Resolve identities after collecting the whole batch, including local views.
 /// Blank owners are rejected by the analyzer at the original view reference.
 pub(crate) async fn complete_view_owners(

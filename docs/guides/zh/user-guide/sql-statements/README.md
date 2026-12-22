@@ -48,7 +48,8 @@ under the License.
 | [DROP TABLE](drop-table.md) | 删除表 |
 | [CREATE BRANCH](create-branch.md) | 建快照分支 |
 | [DROP BRANCH](drop-branch.md) | 移除分支 |
-| [CREATE VIEW](create-view.md) | 保存查询定义 |
+| [CREATE VIEW](create-view.md) | 保存查询定义并选择执行权限 |
+| [ALTER VIEW](alter-view.md) | 转让 DEFINER 视图的所有者 |
 | [DROP VIEW](drop-view.md) | 删除普通视图 |
 | [CREATE MATERIALIZED VIEW](create-materialized-view.md) | 建结果存储 |
 | [REFRESH MATERIALIZED VIEW](refresh-materialized-view.md) | 更新结果 |
@@ -76,7 +77,7 @@ under the License.
 | [DESCRIBE](describe.md) | 核对字段次序与 SQL 类型 |
 | [SHOW FUNCTIONS](show-functions.md) | 核对同名函数的不同重载 |
 | [SHOW CREATE TABLE](show-create-table.md) | 取得外部表的结构和属性 |
-| [SHOW CREATE VIEW](show-create-view.md) | 检查保存的视图查询 |
+| [SHOW CREATE VIEW](show-create-view.md) | 核对定义、注释和 SECURITY 模式 |
 | [SHOW CREATE MATERIALIZED VIEW](show-create-materialized-view.md) | 核实物化视图的存储和过期策略 |
 | [system 与 information_schema](system-tables.md) | 按表查列名和类型 |
 
@@ -208,7 +209,7 @@ SET TIME ZONE 'UTC';
 |---|---|
 | UPDATE、DELETE、MERGE INTO、TRUNCATE TABLE | [变更数据](../connectors/iceberg/dml.md)。UPDATE 与 MERGE 要求 V3。没有 WHERE 的 DELETE 和 TRUNCATE 影响整个目标。 |
 | CREATE BRANCH、DROP BRANCH | [分支写入](../connectors/iceberg/branches-and-tags.md)。可用 `CREATE BRANCH dev IN TABLE t`。列举引用请查[元数据表](../connectors/iceberg/metadata-tables.md)，SHOW BRANCHES 和 FAST FORWARD 不支持。 |
-| CREATE VIEW、SHOW CREATE VIEW、DROP VIEW | `CREATE VIEW lake.demo_shop.v AS SELECT region FROM lake.demo_shop.sales`，查看后用 `DROP VIEW lake.demo_shop.v` 删除。普通视图不支持 ALTER VIEW RENAME 或 REFRESH。 |
+| CREATE VIEW、ALTER VIEW、SHOW CREATE VIEW、DROP VIEW | 缺省为 SECURITY DEFINER。用 SET AUTHORIZATION 更换所有者，切换模式用 CREATE OR REPLACE VIEW。普通视图不支持 ALTER VIEW RENAME 或 REFRESH。 |
 | CREATE、REFRESH、ALTER、DROP MATERIALIZED VIEW | [创建与刷新](../connectors/iceberg/materialized-views.md)。ALTER 的重命名、属性设置受定义和 Catalog 限制，不提供通用 ALTER MATERIALIZED VIEW EXECUTE。 |
 | COMMENT ON | 可对 TABLE、COLUMN 和 MATERIALIZED VIEW 注释，如 `COMMENT ON TABLE lake.demo_shop.sales IS 'demo'`。不支持普通 VIEW。 |
 | CREATE CATALOG、DROP CATALOG | [开发构建动态目录](../configuration/catalogs.md#开发动态目录)专用。发布构建部署角色文件。DROP CATALOG 不支持 CASCADE。 |

@@ -36,6 +36,7 @@ pub(super) fn missing() -> PreparationFailure {
     ))
 }
 
+// Design: ADR-0367 (docs/adr/ADR-0367-authorize-view-bodies-in-their-execution-context.md)
 pub(super) fn prepare(
     ident: TableIdent,
     current: &ViewMetadata,

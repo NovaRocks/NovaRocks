@@ -348,11 +348,14 @@ impl QueryViewService {
     fn show_create(
         &self,
         engine: &dyn ViewEngine,
+        source: &str,
         name: &ObjectName,
         context: ViewRequestContext<'_>,
     ) -> Result<ViewStatementResult, CommandError> {
         let target = resolve_target(name, context)?;
-        let missing = || format!("unknown view: {}", target.qualified_name());
+        let missing = || {
+            CommandError::from_user_error(missing_view(&target.qualified_name(), source, name.span))
+        };
         if target.catalog == DEFAULT_CATALOG {
             let snapshot = self.catalog_snapshot()?;
             let view = snapshot.entries.get(&target).ok_or_else(missing)?;
@@ -411,7 +414,9 @@ impl ViewService for QueryViewService {
                 }
                 Ok(ViewStatementResult::Ok)
             }
-            ViewCommand::ShowCreate { name } => self.show_create(engine, name, context),
+            ViewCommand::ShowCreate { source, name } => {
+                self.show_create(engine, source, name, context)
+            }
         }
     }
 
