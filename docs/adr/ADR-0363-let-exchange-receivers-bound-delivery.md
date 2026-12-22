@@ -1,5 +1,5 @@
 ---
-id: ADR-0362
+id: ADR-0363
 title: "Let Exchange receivers bound delivery and advertise packing targets"
 domain: [pipeline-execution]
 status: active

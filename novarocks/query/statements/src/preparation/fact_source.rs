@@ -33,8 +33,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use novarocks_sql::compiler::{
     CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact, ConnectorReadNeed,
-    MaterializedViewFact, MaterializedViewNeed, SqlCompileError, SqlFactBatch, SqlNeedBatch,
-    StatisticsFact, StatisticsNeed, SystemTableSnapshotFact, SystemTableSnapshotNeed,
+    MaterializedViewFact, MaterializedViewNeed, RelationAccess, SqlCompileError, SqlFactBatch,
+    SqlNeedBatch, StatisticsFact, StatisticsNeed, SystemTableSnapshotFact, SystemTableSnapshotNeed,
     TableSequenceArgumentFact, TableSequenceArgumentNeed,
 };
 
@@ -43,6 +43,11 @@ use super::{final_plan::SqlCompletionFactSource, runtime_access::ReadAccessSink}
 /// Resolves table and metadata-relation lookups.
 #[async_trait]
 pub trait CatalogFactPort: Send + Sync {
+    async fn check_relation_access(
+        &self,
+        relations: &[RelationAccess],
+    ) -> Result<(), SqlCompileError>;
+
     async fn resolve_relations(
         &self,
         needs: &[CatalogRelationNeed],
@@ -152,6 +157,13 @@ impl<A> QueryCompletionFactSource<A> {
         self
     }
 
+    pub async fn check_relation_access(
+        &self,
+        relations: &[RelationAccess],
+    ) -> Result<(), SqlCompileError> {
+        self.catalog.check_relation_access(relations).await
+    }
+
     pub fn with_table_changes(mut self, owner: Arc<dyn TableChangesFactPort>) -> Self {
         self.table_changes = Some(owner);
         self
@@ -184,6 +196,10 @@ impl<A: Send + Sync> SqlCompletionFactSource for QueryCompletionFactSource<A> {
         taken: &ReadAccessSink<A>,
     ) -> Result<SqlFactBatch, SqlCompileError> {
         match needs {
+            SqlNeedBatch::RelationAccess { id, relations } => {
+                self.check_relation_access(relations).await?;
+                Ok(SqlFactBatch::RelationAccess(*id))
+            }
             SqlNeedBatch::TableChanges(needs) => {
                 let owner = self.table_changes.as_ref().ok_or_else(|| {
                     SqlCompileError::InvalidRequest(
@@ -280,6 +296,10 @@ mod tests {
 
     #[async_trait]
     impl CatalogFactPort for RefusingCatalog {
+        async fn check_relation_access(&self, _: &[RelationAccess]) -> Result<(), SqlCompileError> {
+            Err(self.0.clone())
+        }
+
         async fn resolve_relations(
             &self,
             _: &[CatalogRelationNeed],
@@ -324,6 +344,10 @@ mod tests {
 
     #[async_trait]
     impl CatalogFactPort for Silent {
+        async fn check_relation_access(&self, _: &[RelationAccess]) -> Result<(), SqlCompileError> {
+            Ok(())
+        }
+
         async fn resolve_relations(
             &self,
             _: &[CatalogRelationNeed],

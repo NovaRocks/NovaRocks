@@ -6,6 +6,9 @@ status: active
 supersedes: [ADR-0230]
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0362
+    scope: "Check EXECUTE before parsing on first receipt and KILL outside query locks. Preserve admission, original decisions and settlement."
+    link: "ADR-0362-authorize-original-operations-with-role-local-policies.md"
   - id: ADR-0350
     scope: "Rule 5 on ordinary dispatch permits and queues. Retain real resource backpressure, permit settlement and separate cleanup."
     link: "ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md"

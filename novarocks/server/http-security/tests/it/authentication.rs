@@ -556,3 +556,130 @@ async fn shared_and_cached_directory_logins_authorize_each_header_pair_independe
     );
     role.shutdown().await;
 }
+
+#[tokio::test]
+async fn each_username_and_impersonation_check_uses_its_original_subject() {
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    let dir = tempfile::tempdir().unwrap();
+    let groups = dir.path().join("groups");
+    write(&groups, "Staff:alice\nSales:bob\nAudit:carol").unwrap();
+    let mut cfg = config();
+    cfg.groups = Some(GroupFile {
+        path: groups,
+        refresh: Duration::from_secs(30),
+        case: GroupCase::Lower,
+    });
+    let policy = std::sync::Arc::new(TestPolicy::default());
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .with_access_control(policy.clone())
+        .start(1)
+        .unwrap();
+    let mut headers = basic(b"alice:");
+    headers.insert("x-trino-original-user", "bob".parse().unwrap());
+    headers.insert("x-trino-user", "carol".parse().unwrap());
+    let identity = role.authenticate(&headers, false, Statement).await.unwrap();
+    assert_eq!(identity.user, "carol");
+    assert_eq!(identity.original_user, "bob");
+    assert_eq!(identity.groups, ["audit"]);
+    let set = |name: &str| SystemAction::SetUser {
+        principal: "alice".into(),
+        user: name.into(),
+    };
+    let calls = policy.calls();
+    let expected = [
+        ("alice", "staff", set("bob")),
+        ("alice", "staff", SystemAction::Impersonate("bob".into())),
+        ("bob", "sales", set("carol")),
+        ("bob", "sales", SystemAction::Impersonate("carol".into())),
+    ];
+    assert_eq!(calls.len(), expected.len());
+    for (index, (actor, group, action)) in expected.into_iter().enumerate() {
+        let (subject, call) = &calls[index];
+        assert_eq!(subject.user().as_ref(), actor);
+        assert_eq!(subject.groups(), &[group]);
+        assert_eq!(call, &Call::System(action));
+        let forbidden = call.clone();
+        policy.decide(move |_, call| {
+            if call == &forbidden {
+                Err(AccessError::Denied("denied".into()))
+            } else {
+                Ok(())
+            }
+        });
+        let before = policy.calls().len();
+        assert_eq!(
+            role.authenticate(&headers, false, Statement).await,
+            Err(Error::PermissionDenied)
+        );
+        assert_eq!(policy.calls().len() - before, index + 1);
+    }
+    policy.decide(|_, _| Err(AccessError::SourceUnavailable("offline".into())));
+    assert_eq!(
+        role.authenticate(&headers, false, Statement).await,
+        Err(Error::Unavailable)
+    );
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_writes_require_both_verified_credentials_and_system_permission() {
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_http_access::IdentityUse::ManagementWrite;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("password.db");
+    write(&path, format!("bob:{PBKDF}\n")).unwrap();
+    let mut cfg = config();
+    cfg.management_user = Some("bob".into());
+    cfg.https_methods = vec![Method::Password, Method::Insecure];
+    cfg.passwords.push(
+        PasswordFile {
+            path,
+            refresh: Duration::from_secs(30),
+            cache_size: 2,
+        }
+        .into(),
+    );
+    let policy = std::sync::Arc::new(TestPolicy::default());
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .with_access_control(policy.clone())
+        .start(1)
+        .unwrap();
+    for secure in [false, true] {
+        assert_eq!(
+            role.authenticate(&basic(b"bob:"), secure, ManagementWrite)
+                .await,
+            Err(Error::PermissionDenied)
+        );
+    }
+    let credentials = basic(b"bob:password");
+    let identity = role
+        .authenticate(&credentials, true, ManagementWrite)
+        .await
+        .unwrap();
+    assert_eq!(identity.user, "bob");
+    assert_eq!(identity.method, Method::Password);
+    assert_eq!(
+        policy.calls().last().unwrap().1,
+        Call::System(SystemAction::WriteSystemInformation)
+    );
+    policy.decide(|_, call| match call {
+        Call::System(
+            SystemAction::ReadSystemInformation | SystemAction::WriteSystemInformation,
+        ) => Err(AccessError::Denied("management".into())),
+        _ => Ok(()),
+    });
+    assert_eq!(
+        role.authenticate(&HeaderMap::new(), false, ManagementRead)
+            .await,
+        Err(Error::PermissionDenied)
+    );
+    assert_eq!(
+        role.authenticate(&credentials, true, ManagementWrite).await,
+        Err(Error::PermissionDenied)
+    );
+    role.shutdown().await;
+}

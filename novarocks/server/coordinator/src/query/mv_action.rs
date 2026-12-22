@@ -351,6 +351,9 @@ pub(crate) fn prepare_in(
     context: ConnectorRequestContext,
     completion: MvCommandCompletionReceiving,
 ) -> Result<Box<dyn GovernedStatementAction>, CommandError> {
+    if !matches!(&request, MvCommandRequest::Control(_)) {
+        crate::mv::domain::iceberg_guard::check_mv_data_operation(ports.connector_control_host())?;
+    }
     let target = request.target();
     let catalog = target
         .catalog

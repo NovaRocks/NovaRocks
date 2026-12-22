@@ -446,6 +446,12 @@ impl ClientQueryRegistration {
 #[must_use]
 pub struct ClientQueryClaim(ClientQueryRegistration);
 
+impl ClientQueryClaim {
+    pub fn registration(&self) -> &ClientQueryRegistration {
+        &self.0
+    }
+}
+
 pub enum ClientQueryStart {
     Claimed(ClientQueryClaim),
     Cancelled,
@@ -572,6 +578,7 @@ pub struct ClientQueryHistoryStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KillClientQueryError {
+    Authorization(novarocks_access_control::AccessError),
     InvalidId,
     UnknownRequester,
     PermissionDenied,
@@ -638,31 +645,32 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
     ) -> bool;
     fn request_query_cancellation(
         &self,
-        target: &str,
+        expected: &ClientQueryText,
         request: ManagementCancellationRequest,
         now: ClientQueryTime,
     ) -> Result<Option<Arc<ManagementCancellationReceipt>>, KillClientQueryError>;
     fn observe_client_query(
         &self,
-        principal: &str,
-        id: &str,
+        expected: &ClientQueryText,
         columns: ClientQueryColumns,
         now: ClientQueryTime,
     ) -> Option<ClientQueryObservation>;
     fn observe_client_query_detail(
         &self,
-        principal: &str,
-        id: &str,
+        expected: &ClientQueryText,
         pruned: bool,
         now: ClientQueryTime,
     ) -> ClientQueryDetailLookup;
-    fn next_client_query(
+    fn query_owner(
         &self,
-        principal: &str,
-        after: Option<&str>,
-        columns: ClientQueryColumns,
+        id: &str,
         now: ClientQueryTime,
-    ) -> Option<ClientQueryObservation>;
+    ) -> Option<(ClientQueryText, ClientQueryText)>;
+    fn next_query_owner(
+        &self,
+        after: Option<&str>,
+        now: ClientQueryTime,
+    ) -> Option<(ClientQueryText, ClientQueryText)>;
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>>;
     fn client_query_history_status(&self) -> ClientQueryHistoryStatus;
     fn evict_client_query_history(&self, now: Instant) -> ClientQueryHistoryStatus;
@@ -828,26 +836,7 @@ impl LiveQuery {
     }
 }
 
-/// Evaluated while observing the original registration under the control lock.
-/// Decisions depend only on the supplied effective users and immutable policy.
-trait QueryAccess: Send + Sync {
-    fn can_view(&self, requester: &str, owner: &str) -> bool;
-    fn can_kill(&self, requester: &str, owner: &str) -> bool;
-}
-
-struct DefaultQueryAccess;
-
-impl QueryAccess for DefaultQueryAccess {
-    fn can_view(&self, _: &str, _: &str) -> bool {
-        true
-    }
-    fn can_kill(&self, _: &str, _: &str) -> bool {
-        true
-    }
-}
-
 pub(super) struct ClientQueries {
-    access: Box<dyn QueryAccess>,
     brand: Arc<()>,
     active: BTreeMap<ClientQueryId, LiveQuery>,
     history: RecentClientQueries,
@@ -862,7 +851,6 @@ impl Default for ClientQueries {
 impl ClientQueries {
     pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
         Self {
-            access: Box::new(DefaultQueryAccess),
             brand: Arc::new(()),
             active: BTreeMap::new(),
             history: RecentClientQueries::new(config),
@@ -1237,17 +1225,11 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
 
     fn request_query_cancellation(
         &self,
-        target: &str,
+        expected: &ClientQueryText,
         request: ManagementCancellationRequest,
         now: ClientQueryTime,
     ) -> Result<Option<Arc<ManagementCancellationReceipt>>, KillClientQueryError> {
-        if target.is_empty()
-            || !target
-                .bytes()
-                .all(|byte| byte == b'_' || byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        {
-            return Err(KillClientQueryError::InvalidId);
-        }
+        let target = expected.as_str();
         let state = self.lock();
         let (user, reason) = match &request {
             ManagementCancellationRequest::SqlKill { requester, .. } => {
@@ -1282,14 +1264,14 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 .history
                 .get_live(target, now.monotonic)
                 .ok_or(KillClientQueryError::NotFound)?;
-            return if queries.access.can_kill(&user, historical.user.as_str()) {
+            return if Arc::ptr_eq(&expected.0, &historical.id.0) {
                 Err(KillClientQueryError::NotRunning)
             } else {
-                Err(KillClientQueryError::PermissionDenied)
+                Err(KillClientQueryError::NotFound)
             };
         };
-        if !queries.access.can_kill(&user, live.user.as_str()) {
-            return Err(KillClientQueryError::PermissionDenied);
+        if !Arc::ptr_eq(&expected.0, &live.id.0) {
+            return Err(KillClientQueryError::NotFound);
         }
         // A live target may already have a winner. A management request is
         // still accepted, but only the winner can publish a receipt. The SQL
@@ -1349,61 +1331,70 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
 
     fn observe_client_query(
         &self,
-        principal: &str,
-        id: &str,
+        expected: &ClientQueryText,
         columns: ClientQueryColumns,
         now: ClientQueryTime,
     ) -> Option<ClientQueryObservation> {
         let state = self.lock();
         let queries = &state.client_queries;
-        if let Some(live) = queries.active.get(id) {
+        if let Some(live) = queries.active.get(expected.as_str()) {
             return (live.created.monotonic <= now.monotonic
-                && queries.access.can_view(principal, live.user.as_str()))
+                && Arc::ptr_eq(&expected.0, &live.id.0))
             .then(|| live.observe(columns, now));
         }
         queries
             .history
-            .get_live(id, now.monotonic)
-            .filter(|row| queries.access.can_view(principal, row.user.as_str()))
+            .get_live(expected.as_str(), now.monotonic)
+            .filter(|row| Arc::ptr_eq(&expected.0, &row.id.0))
             .map(|row| row.observe(columns))
     }
 
-    fn next_client_query(
+    fn query_owner(
         &self,
-        principal: &str,
-        after: Option<&str>,
-        columns: ClientQueryColumns,
+        id: &str,
         now: ClientQueryTime,
-    ) -> Option<ClientQueryObservation> {
+    ) -> Option<(ClientQueryText, ClientQueryText)> {
+        let state = self.lock();
+        let queries = &state.client_queries;
+        if let Some(query) = queries.active.get(id) {
+            return (query.created.monotonic <= now.monotonic)
+                .then(|| (query.id.clone(), query.user.clone()));
+        }
+        queries
+            .history
+            .get_live(id, now.monotonic)
+            .map(|row| (row.id.clone(), row.user.clone()))
+    }
+
+    fn next_query_owner(
+        &self,
+        after: Option<&str>,
+        now: ClientQueryTime,
+    ) -> Option<(ClientQueryText, ClientQueryText)> {
         let state = self.lock();
         let queries = &state.client_queries;
         let range = (
             after.map_or(Bound::Unbounded, Bound::Excluded),
             Bound::Unbounded,
         );
-        let live = queries.active.range::<str, _>(range).find(|(_, query)| {
-            query.created.monotonic <= now.monotonic
-                && queries.access.can_view(principal, query.user.as_str())
-        });
-        let recent = queries.history.next(
-            |owner| queries.access.can_view(principal, owner),
-            after,
-            now.monotonic,
-        );
+        let live = queries
+            .active
+            .range::<str, _>(range)
+            .find(|(_, query)| query.created.monotonic <= now.monotonic);
+        let recent = queries.history.next(after, now.monotonic);
         match (live, recent) {
             (Some((key, live)), Some(row)) if key.as_str() < row.id.as_str() => {
-                Some(live.observe(columns, now))
+                Some((live.id.clone(), live.user.clone()))
             }
-            (_, Some(row)) => Some(row.observe(columns)),
-            (Some((_, live)), None) => Some(live.observe(columns, now)),
+            (_, Some(row)) => Some((row.id.clone(), row.user.clone())),
+            (Some((_, live)), None) => Some((live.id.clone(), live.user.clone())),
             _ => None,
         }
     }
 
     fn observe_client_query_detail(
         &self,
-        principal: &str,
-        id: &str,
+        expected: &ClientQueryText,
         pruned: bool,
         now: ClientQueryTime,
     ) -> ClientQueryDetailLookup {
@@ -1414,12 +1405,12 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         };
         let state = self.lock();
         let queries = &state.client_queries;
-        if let Some(live) = queries.active.get(id) {
+        if let Some(live) = queries.active.get(expected.as_str()) {
             if live.created.monotonic > now.monotonic {
                 return ClientQueryDetailLookup::Missing;
             }
-            if !queries.access.can_view(principal, live.user.as_str()) {
-                return ClientQueryDetailLookup::Forbidden;
+            if !Arc::ptr_eq(&expected.0, &live.id.0) {
+                return ClientQueryDetailLookup::Missing;
             }
             let execution = live.registration.0.execution.upgrade();
             let (snapshot, attempts, storage_unavailable) = execution.as_ref().map_or_else(
@@ -1443,11 +1434,11 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 storage_unavailable,
             });
         }
-        let Some(row) = queries.history.get_live(id, now.monotonic) else {
+        let Some(row) = queries.history.get_live(expected.as_str(), now.monotonic) else {
             return ClientQueryDetailLookup::Missing;
         };
-        if !queries.access.can_view(principal, row.user.as_str()) {
-            return ClientQueryDetailLookup::Forbidden;
+        if !Arc::ptr_eq(&expected.0, &row.id.0) {
+            return ClientQueryDetailLookup::Missing;
         }
         ClientQueryDetailLookup::Found(row.detail(COLUMNS, pruned))
     }

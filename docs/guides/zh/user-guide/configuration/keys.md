@@ -48,6 +48,9 @@
 | [`s3.path-style-access`](../storage/properties.md#s3path-style-access) | coordinator, worker | supported |
 | [`s3.region`](../storage/properties.md#s3region) | coordinator, worker | supported |
 | [`s3.security-mapping.enabled`](../storage/properties.md#s3security-mappingenabled) | coordinator, worker | supported |
+| [`security.config-file`](connector-keys.md#securityconfig-file) | coordinator | required |
+| [`security.json-pointer`](connector-keys.md#securityjson-pointer) | coordinator | supported |
+| [`security.refresh-period`](connector-keys.md#securityrefresh-period) | coordinator | supported |
 
 ## `config.properties`
 
@@ -258,6 +261,7 @@
 
 | 键 | 声明角色 | 状态 |
 |---|---|---|
+| [`access-control.name`](http-keys.md#access-controlname) | coordinator, worker | required |
 | [`file.auth-token-cache.max-size`](http-keys.md#fileauth-token-cachemax-size) | coordinator, worker | supported |
 | [`file.group-file`](http-keys.md#filegroup-file) | coordinator, worker | required |
 | [`file.password-file`](http-keys.md#filepassword-file) | coordinator, worker | required |
@@ -278,3 +282,6 @@
 | [`ldap.user-base-dn`](http-keys.md#ldapuser-base-dn) | coordinator, worker | supported |
 | [`ldap.user-bind-pattern`](http-keys.md#ldapuser-bind-pattern) | coordinator, worker | supported |
 | [`password-authenticator.name`](http-keys.md#password-authenticatorname) | coordinator, worker | required |
+| [`security.config-file`](http-keys.md#securityconfig-file) | coordinator, worker | required |
+| [`security.json-pointer`](http-keys.md#securityjson-pointer) | coordinator, worker | supported |
+| [`security.refresh-period`](http-keys.md#securityrefresh-period) | coordinator, worker | supported |

@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_access_control::ConnectorAccessControl;
 use novarocks_connector_types::ConnectorReadBinding;
 use std::sync::Arc;
 
@@ -271,9 +272,18 @@ impl ConnectorControlWriteBinding {
     }
 }
 
+pub type ConnectorControlRoleParts = (
+    Arc<dyn ConnectorAccessControl>,
+    NormalizedCatalogProperties,
+    Arc<ConnectorControlBinding>,
+    Option<ConnectorControlReadBinding>,
+    Option<ConnectorControlWriteBinding>,
+);
+
 /// One complete FE role binding for one exact desired catalog generation.
 // Design: ADR-0130 (docs/adr/ADR-0130-connector-role-binding-generation-ownership.md)
 pub struct ConnectorControlRoleBinding {
+    access_control: Arc<dyn ConnectorAccessControl>,
     properties: NormalizedCatalogProperties,
     control: Arc<ConnectorControlBinding>,
     read: Option<ConnectorControlReadBinding>,
@@ -282,6 +292,7 @@ pub struct ConnectorControlRoleBinding {
 
 impl ConnectorControlRoleBinding {
     pub fn try_new(
+        access_control: Arc<dyn ConnectorAccessControl>,
         properties: NormalizedCatalogProperties,
         control: Arc<ConnectorControlBinding>,
         read: Option<ConnectorControlReadBinding>,
@@ -327,11 +338,16 @@ impl ConnectorControlRoleBinding {
             write.validate_for_role(&expected_key, control.descriptor().catalog_name.as_str())?;
         }
         Ok(Self {
+            access_control,
             properties,
             control,
             read,
             write,
         })
+    }
+
+    pub fn access_control(&self) -> &Arc<dyn ConnectorAccessControl> {
+        &self.access_control
     }
 
     pub const fn properties(&self) -> &NormalizedCatalogProperties {
@@ -376,15 +392,14 @@ impl ConnectorControlRoleBinding {
         Ok(())
     }
 
-    pub fn into_parts(
-        self,
-    ) -> (
-        NormalizedCatalogProperties,
-        Arc<ConnectorControlBinding>,
-        Option<ConnectorControlReadBinding>,
-        Option<ConnectorControlWriteBinding>,
-    ) {
-        (self.properties, self.control, self.read, self.write)
+    pub fn into_parts(self) -> ConnectorControlRoleParts {
+        (
+            self.access_control,
+            self.properties,
+            self.control,
+            self.read,
+            self.write,
+        )
     }
 }
 

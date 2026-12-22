@@ -8,6 +8,8 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-access-control-rules.workspace = true
+novarocks-access-control.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 base64.workspace = true
@@ -44,6 +46,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 tracing.workspace = true
 
 [dev-dependencies]
+novarocks-access-control-testkit.workspace = true
 novarocks-rpc-trust.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true

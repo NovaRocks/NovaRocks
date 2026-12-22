@@ -393,5 +393,61 @@
       "http-server.authentication.type": "JWT",
       "http-server.https.enabled": "true"
     }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-file-local-coordinator",
+    "properties": {
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "rest",
+      "iceberg.security": "FILE",
+      "security.config-file": "/etc/hosts"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-file-http-coordinator",
+    "properties": {
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1"
+    },
+    "role": "coordinator",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "rest",
+      "iceberg.security": "FILE",
+      "security.config-file": "http://127.0.0.1:1/rules"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-file-local-worker",
+    "properties": {
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "rest",
+      "iceberg.security": "FILE",
+      "security.config-file": "/etc/hosts"
+    }
+  },
+  {
+    "domain": "catalog",
+    "id": "iceberg-file-http-worker",
+    "properties": {
+      "iceberg.rest-catalog.uri": "http://127.0.0.1:1"
+    },
+    "role": "worker",
+    "selectors": {
+      "fs.s3.enabled": "false",
+      "iceberg.catalog.type": "rest",
+      "iceberg.security": "FILE",
+      "security.config-file": "http://127.0.0.1:1/rules"
+    }
   }
 ]

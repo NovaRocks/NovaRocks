@@ -857,7 +857,9 @@ fn complete_root_intrinsic_fixture(
                     SqlNeedBatch::ConnectorInputs { .. } => {
                         panic!("root intrinsic fixture has no system tables")
                     }
-                    SqlNeedBatch::TableSequenceArguments(_) | SqlNeedBatch::TableChanges(_) => {
+                    SqlNeedBatch::RelationAccess { .. }
+                    | SqlNeedBatch::TableSequenceArguments(_)
+                    | SqlNeedBatch::TableChanges(_) => {
                         panic!("root intrinsic fixture has no table arguments")
                     }
                 };
@@ -1053,7 +1055,9 @@ fn complete_base_query_with_counters(
             SqlNeedBatch::ConnectorInputs { .. } => {
                 panic!("base query fixture has no system tables")
             }
-            SqlNeedBatch::TableSequenceArguments(_) | SqlNeedBatch::TableChanges(_) => {
+            SqlNeedBatch::RelationAccess { .. }
+            | SqlNeedBatch::TableSequenceArguments(_)
+            | SqlNeedBatch::TableChanges(_) => {
                 panic!("base query fixture has no table arguments")
             }
         };
@@ -2647,4 +2651,105 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
             }));
         }
     }
+}
+
+#[test]
+fn access_to_an_unused_field_precedes_mv_discovery_and_statistics() {
+    let request = request_with_mv(
+        installed![Identity],
+        "SELECT 1 FROM (SELECT order_key FROM orders) t",
+        SqlCompileIntent::Query,
+        true,
+    )
+    .require_relation_access();
+    let control = SqlCompileControl::unbounded();
+    let catalog =
+        incomplete(SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap());
+    let access = incomplete(answer_catalog(catalog));
+    let SqlNeedBatch::RelationAccess { id, relations } = access.needs() else {
+        panic!("original reads must precede optional planning work");
+    };
+    assert_eq!(relations.len(), 1);
+    let read = &relations[0];
+    assert_eq!(read.relation.table, "orders");
+    assert_eq!(read.columns, ["order_key".to_owned()].into());
+    let denied = SqlCompileError::access(
+        novarocks_access_control::AccessError::Denied("Cannot select order_key".into()),
+        read.span,
+    );
+    let SqlCompileError::Analyze(error) = denied else {
+        panic!("expected permission denial")
+    };
+    assert_eq!(
+        error.kind(),
+        crate::analyze_error::AnalyzeErrorKind::PermissionDenied
+    );
+    assert_eq!(error.span(), Some(read.span));
+    let allowed = SqlFactBatch::RelationAccess(*id);
+    let next = incomplete(SqlCompiler::finish(access, allowed, &control).unwrap());
+    assert!(matches!(next.needs(), SqlNeedBatch::MaterializedViews(_)));
+}
+
+#[test]
+fn same_value_view_fields_survive_access_and_physical_completion() {
+    let control = SqlCompileControl::unbounded();
+    let initial = request_with_mv(
+        installed![Identity],
+        "SELECT b, a FROM v",
+        SqlCompileIntent::Query,
+        false,
+    )
+    .require_relation_access()
+    .try_into_completion()
+    .unwrap();
+    let catalog = incomplete(SqlCompiler::start(initial, &control).unwrap());
+    let SqlNeedBatch::CatalogRelations(needs) = catalog.needs() else {
+        panic!("view lookup")
+    };
+    let need = &needs[0];
+    let mut view = crate::testkit::completion::view_definition(
+        need,
+        "SELECT order_key AS a, order_key AS b FROM orders",
+    );
+    let mut a = view.columns[0].clone();
+    a.name = "a".into();
+    let mut b = a.clone();
+    b.name = "b".into();
+    Arc::make_mut(&mut view).columns = vec![a, b].into();
+    let fact = CatalogRelationFact::view(need, view).unwrap();
+    let base = incomplete(
+        SqlCompiler::finish(
+            catalog,
+            SqlFactBatch::CatalogRelations(vec![fact].into()),
+            &control,
+        )
+        .unwrap(),
+    );
+    let access = incomplete(answer_catalog(base));
+    let SqlNeedBatch::RelationAccess { id, relations } = access.needs() else {
+        panic!("invoker reads")
+    };
+    assert_eq!(relations.len(), 2);
+    assert_eq!(relations[0].columns, ["a", "b"].map(String::from).into());
+    assert_eq!(relations[1].columns, ["order_key".to_owned()].into());
+    let allowed = SqlFactBatch::RelationAccess(*id);
+    let stats = incomplete(SqlCompiler::finish(access, allowed, &control).unwrap());
+    let reads = incomplete(answer_statistics(stats));
+    let SqlNeedBatch::ConnectorReads(needs) = reads.needs() else {
+        panic!("connector reads")
+    };
+    assert_eq!(needs.len(), 1);
+    assert_eq!(needs[0].columns().len(), 1);
+    let SqlCompileProgress::Complete(completed) = answer_connector(reads) else {
+        panic!("physical plan")
+    };
+    let output = completed.plan().result_port().unwrap();
+    assert_eq!(
+        output
+            .fields
+            .iter()
+            .map(|f| f.alias.as_deref().unwrap_or(f.name.as_ref()))
+            .collect::<Vec<_>>(),
+        ["b", "a"]
+    );
 }

@@ -222,19 +222,27 @@ impl PreparedMutationFacts {
             )?,
         };
         let from = mutation_match_select(&mut query)?;
-        let (target_factor, preparations) = match self.as_ref() {
+        let (target_factor, preparations, explicit_branch) = match self.as_ref() {
             Self::Update(p) => {
                 let target = match from {
                     novarocks_sql_parser::ast::Relation::Join(join) => join.left.as_mut(),
                     relation => relation,
                 };
-                (target, p.mor_preparations.as_ref())
+                (
+                    target,
+                    p.mor_preparations.as_ref(),
+                    p.stmt.table.branch_is_explicit(),
+                )
             }
             Self::Merge(p) => {
                 let novarocks_sql_parser::ast::Relation::Join(join) = from else {
                     return Err("generated MERGE lost its match target join".into());
                 };
-                (join.right.as_mut(), p.mor_preparations.as_ref())
+                (
+                    join.right.as_mut(),
+                    p.mor_preparations.as_ref(),
+                    p.stmt.table.branch_is_explicit(),
+                )
             }
         };
         let preparations = preparations.ok_or("MOR lost its original match preparation")?;
@@ -249,7 +257,11 @@ impl PreparedMutationFacts {
             &preparations.preparation,
             original,
             self.planning_pin(),
-        )?;
+        )?
+        .with_mutation_target(
+            &self.target().table,
+            explicit_branch.then(|| self.target_ref().to_owned()),
+        );
         let bindings = Arc::new(QueryTableBindingStore::try_new()?);
         bindings.register_row_mutation_current(
             original,

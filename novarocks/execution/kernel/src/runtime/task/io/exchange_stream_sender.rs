@@ -21,7 +21,7 @@
 //! transport activity and survives cancellation until that activity exits.
 //! Neither state lock is held across a transport or observer callback.
 
-// Design: ADR-0362 (docs/adr/ADR-0362-let-exchange-receivers-bound-delivery.md)
+// Design: ADR-0363 (docs/adr/ADR-0363-let-exchange-receivers-bound-delivery.md)
 // Design: ADR-0311 (docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};

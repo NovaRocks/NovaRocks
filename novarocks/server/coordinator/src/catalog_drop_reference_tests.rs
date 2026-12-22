@@ -224,6 +224,7 @@ impl novarocks_connector_api::connector::ConnectorCatalogControlFactory for Read
             .with_catalog_properties(properties.as_catalog_properties().clone())
             .map_err(novarocks_connector_api::connector::ConnectorMaterializationError::from)?;
             novarocks_connector_api::connector::ConnectorControlRoleBinding::try_new(
+                std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
                 properties,
                 Arc::new(binding),
                 None,

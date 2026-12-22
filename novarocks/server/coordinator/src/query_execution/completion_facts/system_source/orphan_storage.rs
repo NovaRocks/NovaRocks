@@ -23,7 +23,7 @@ use crate::mv::domain::iceberg_guard::inventory::{
     PublicMvViewCursor, RawMvTableCursor, StorageRole, current_binding_references_state,
     qualified_private_role,
 };
-use crate::system_tables::PinnedCatalogListing;
+use crate::system_tables::{ListingAccess, PinnedCatalogListing};
 use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_query::system_tables::SystemTableError;
 use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias};
@@ -146,7 +146,20 @@ fn is_unobservable(kind: ConnectorErrorKind) -> bool {
     )
 }
 
+async fn visible_candidates(
+    policy: &ListingAccess<'_>,
+    mut rows: Vec<MvStorageOrphanFacts>,
+) -> Result<Vec<MvStorageOrphanFacts>, SystemTableError> {
+    if let Some(first) = rows.first() {
+        let names = rows.iter().map(|row| row.table.to_string()).collect();
+        let visible = policy.tables(&first.catalog, &first.schema, names).await?;
+        rows.retain(|row| visible.contains(row.table.as_ref()));
+    }
+    Ok(rows)
+}
+
 pub(super) async fn namespace_candidates(
+    policy: &ListingAccess<'_>,
     listing: &PinnedCatalogListing,
     namespace: &str,
     context: &ConnectorRequestContext,
@@ -261,7 +274,7 @@ pub(super) async fn namespace_candidates(
     }
     let rows = display_candidate_rows(&targets, &observations, observed_all_private, context)?;
     Ok(NamespaceCandidates {
-        rows: rows.into_iter(),
+        rows: visible_candidates(policy, rows).await?.into_iter(),
         _retained: retained,
     })
 }
@@ -295,8 +308,8 @@ mod tests {
         ConnectorTableObjectId::try_new(uuid.to_string().into_bytes().into()).unwrap()
     }
 
-    #[test]
-    fn orphan_candidates_distinguish_local_view_absence_and_a_moved_current_root() {
+    #[tokio::test]
+    async fn orphan_candidates_distinguish_local_view_absence_and_a_moved_current_root() {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
             StopSource::new().view(),
@@ -380,6 +393,54 @@ mod tests {
         assert_eq!(
             rows[1].owner_storage_table.as_deref(),
             Some("storage_active")
+        );
+        let policy = Arc::new(novarocks_access_control_testkit::TestPolicy::default());
+        let access = novarocks_access_control::StatementAccess {
+            subject: novarocks_access_control::AccessSubject::new("reader", vec![]).unwrap(),
+            policy: policy.clone(),
+        };
+        let table = |name| novarocks_access_control::TableName::new("db", name);
+        for hidden in [
+            "storage_active",
+            "storage_local_orphan",
+            "state_missing_owner",
+        ] {
+            policy.hide_table("ice", table(hidden));
+        }
+        let visible = visible_candidates(&ListingAccess::new(&access, &context), rows)
+            .await
+            .unwrap();
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].table.as_ref(), "state_retired");
+        assert_eq!(
+            visible[0].owner_storage_table.as_deref(),
+            Some("storage_active")
+        );
+        assert_eq!(
+            visible[1].owner_storage_table.as_deref(),
+            Some("storage_local_orphan")
+        );
+        assert_eq!(
+            visible[1].owner_storage_uuid,
+            Some(local_orphan_owner.to_string())
+        );
+        // Neither the active result nor its current state ever entered the candidate set.
+        assert_eq!(
+            policy.calls(),
+            [(
+                access.subject,
+                novarocks_access_control_testkit::Call::Tables(
+                    "ice".into(),
+                    [
+                        "storage_local_orphan",
+                        "state_retired",
+                        "state_orphan_owner",
+                        "state_missing_owner"
+                    ]
+                    .map(table)
+                    .into()
+                )
+            )]
         );
         let partial = display_candidate_rows(&referenced, &roles, false, &context).unwrap();
         assert!(

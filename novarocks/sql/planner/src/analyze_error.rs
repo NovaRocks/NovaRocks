@@ -60,6 +60,11 @@ const UNKNOWN_COLUMN: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const PERMISSION_DENIED: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.permission_denied"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const UNKNOWN_FUNCTION: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.unknown_function"),
     phase: ErrorPhase::Analyze,
@@ -255,6 +260,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     TABLE_REFERENCE_SCHEMA_NOT_FOUND,
     TABLE_REFERENCE_NOT_FOUND,
     UNKNOWN_COLUMN,
+    PERMISSION_DENIED,
     UNKNOWN_FUNCTION,
     OPERATOR_NOT_FOUND,
     UNKNOWN_TYPE,
@@ -299,6 +305,7 @@ pub enum AnalyzeErrorKind {
     TableReferenceSchemaNotFound,
     TableReferenceNotFound,
     UnknownColumn,
+    PermissionDenied,
     UnknownFunction,
     OperatorNotFound,
     UnknownType,
@@ -351,6 +358,7 @@ impl AnalyzeErrorKind {
             Self::TableReferenceSchemaNotFound => TABLE_REFERENCE_SCHEMA_NOT_FOUND,
             Self::TableReferenceNotFound => TABLE_REFERENCE_NOT_FOUND,
             Self::UnknownColumn => UNKNOWN_COLUMN,
+            Self::PermissionDenied => PERMISSION_DENIED,
             Self::UnknownFunction => UNKNOWN_FUNCTION,
             Self::OperatorNotFound => OPERATOR_NOT_FOUND,
             Self::UnknownType => UNKNOWN_TYPE,
@@ -758,6 +766,10 @@ impl AnalyzeError {
 
     pub fn unknown_column(message: impl Into<String>, span: Span) -> Self {
         Self::at(AnalyzeErrorKind::UnknownColumn, message, span)
+    }
+
+    pub fn permission_denied(message: impl Into<String>, span: Span) -> Self {
+        Self::at(AnalyzeErrorKind::PermissionDenied, message, span)
     }
 
     pub fn unknown_function(message: impl Into<String>, span: Span) -> Self {

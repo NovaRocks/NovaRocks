@@ -970,9 +970,39 @@ pub struct RoleOverride {
     pub value: Option<String>,
 }
 
+/// Deployments that deny every management read use the original role
+/// launches, public node info and a real SQL query instead of admin probes.
+pub type ReadOnlyTopologyProbe = fn(
+    &process_resources::ProcessLaunchIdentity,
+    &[process_resources::ProcessLaunchIdentity],
+    Instant,
+) -> Result<bool>;
+
+fn wait_for_read_only_topology(
+    deadline: Instant,
+    mut health: impl FnMut() -> Result<()>,
+    mut probe: impl FnMut() -> Result<bool>,
+) -> Result<()> {
+    loop {
+        health()?;
+        remaining_until(deadline, "read-only SQL topology")?;
+        if probe()? {
+            health()?;
+            remaining_until(deadline, "read-only topology completion")?;
+            return Ok(());
+        }
+        thread::sleep(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(100)),
+        );
+    }
+}
+
 /// Scenario inputs applied after copying a role template and assigning runtime bindings.
 #[derive(Debug, Clone, Default)]
 pub struct CrossProcessConfigOverlay {
+    pub read_only_topology: Option<ReadOnlyTopologyProbe>,
     pub role_overrides: Vec<RoleOverride>,
     pub catalogs: Vec<(RoleTarget, PathBuf)>,
     pub published_roles: Option<PublishedRoleDirectories>,
@@ -4118,27 +4148,45 @@ impl CrossProcessCluster {
                 be_launch_identities.push(be_launch_identity);
             }
 
-            wait_for_live_worker_topology(
-                LiveWorkerTopologyWait {
-                    trust: &rpc_trust_fixture,
-                    runtime: &runtime,
-                    expected_ports: &be_grpc_ports,
-                    launches: &be_launch_identities,
-                    drained_backends: &BTreeSet::new(),
-                    fe_config_path: &fe_config_path,
-                    be_config_paths: &be_config_paths,
-                    timeout: startup_timeout.min(remaining_until(
-                        initial_deadline,
-                        "original cluster topology deadline",
-                    )?),
-                },
-                fe_process,
-                be_processes,
-            )
-            .context("cross-process backend topology barrier")?;
-            assert_role_scoped_metrics(&rpc_trust_fixture, &runtime, scenario_deadline)
-                .context("cross-process role-scoped metrics barrier")?;
-
+            if let Some(probe) = config_overlay.read_only_topology {
+                wait_for_read_only_topology(
+                    initial_deadline,
+                    || {
+                        process_runtime_diagnostics_with_drained_backends(
+                            fe_process,
+                            be_processes,
+                            &fe_config_path,
+                            &be_config_paths,
+                            &runtime,
+                            &BTreeSet::new(),
+                        )
+                        .map(|_| ())
+                    },
+                    || probe(&fe_launch_identity, &be_launch_identities, initial_deadline),
+                )
+                .context("cross-process public info and SQL topology barrier")?;
+            } else {
+                wait_for_live_worker_topology(
+                    LiveWorkerTopologyWait {
+                        trust: &rpc_trust_fixture,
+                        runtime: &runtime,
+                        expected_ports: &be_grpc_ports,
+                        launches: &be_launch_identities,
+                        drained_backends: &BTreeSet::new(),
+                        fe_config_path: &fe_config_path,
+                        be_config_paths: &be_config_paths,
+                        timeout: startup_timeout.min(remaining_until(
+                            initial_deadline,
+                            "original cluster topology deadline",
+                        )?),
+                    },
+                    fe_process,
+                    be_processes,
+                )
+                .context("cross-process backend topology barrier")?;
+                assert_role_scoped_metrics(&rpc_trust_fixture, &runtime, scenario_deadline)
+                    .context("cross-process role-scoped metrics barrier")?;
+            }
             Ok((fe_launch_identity, be_launch_identities))
         })();
         let (fe_launch_identity, be_launch_identities) = match started {
@@ -6936,6 +6984,51 @@ fn create_runtime_dir(runtime_root: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_only_topology_is_explicit_and_keeps_process_and_deadline_checks() {
+        assert!(
+            super::CrossProcessConfigOverlay::default()
+                .read_only_topology
+                .is_none()
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut checks = 0;
+        let mut observations = 0;
+        super::wait_for_read_only_topology(
+            deadline,
+            || {
+                checks += 1;
+                Ok(())
+            },
+            || {
+                observations += 1;
+                Ok(observations == 2)
+            },
+        )
+        .unwrap();
+        assert_eq!((checks, observations), (3, 2));
+        assert!(
+            super::wait_for_read_only_topology(
+                deadline,
+                || anyhow::bail!("role exited"),
+                || panic!()
+            )
+            .is_err()
+        );
+        assert!(
+            super::wait_for_read_only_topology(std::time::Instant::now(), || Ok(()), || panic!())
+                .is_err()
+        );
+        assert!(
+            super::wait_for_read_only_topology(
+                deadline,
+                || Ok(()),
+                || anyhow::bail!("management allowed")
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn actual_role_build_output_survives_successful_runtime_removal() {
         let runtime = tempfile::tempdir().unwrap();

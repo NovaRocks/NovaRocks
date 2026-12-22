@@ -245,6 +245,17 @@ impl PreparedIcebergDeclaration {
         }
         let IcebergProfile { oauth2, vended, .. } = profile;
 
+        let file_security = iceberg::file_security(resolver.value("iceberg.security")?)
+            .map_err(|error| self.error("iceberg.security", &error.to_string()))?;
+        if file_security && !self.properties.contains_key("security.config-file") {
+            return Err(self.error("iceberg.security", "FILE requires security.config-file"));
+        }
+        // The FILE module is independent of catalog backend and filesystem.
+        // Both its local and HTTP bindings register the same three keys.
+        let file_profile = match role {
+            ClusterRole::Coordinator => "iceberg-file-local-coordinator",
+            ClusterRole::Worker => "iceberg-file-local-worker",
+        };
         let active = profile_id(role, kind, s3_enabled, oauth2);
         let alternatives = self.alternate_profiles(role, kind, s3_enabled);
         let mut not_applied = BTreeMap::new();
@@ -252,6 +263,20 @@ impl PreparedIcebergDeclaration {
             if resolver.local.contains_key(key) {
                 continue;
             }
+            if key.starts_with("access-control.") {
+                return Err(self.error(
+                    key,
+                    "custom authorization HTTP client settings are unsupported",
+                ));
+            }
+            let binding_profile = if iceberg::FILE_SECURITY_KEYS.contains(&key.as_str()) {
+                if !file_security {
+                    return Err(self.error(key, "requires iceberg.security=FILE"));
+                }
+                file_profile
+            } else {
+                &active
+            };
             let rule = iceberg::role_use(key, profile);
             let source = iceberg::source(key);
             if source == Some(CatalogPropertySource::Extension)
@@ -275,7 +300,9 @@ impl PreparedIcebergDeclaration {
                 let binding = registry
                     .upstream
                     .keys_for(Domain::Catalog, key)
-                    .find(|entry| entry.kind == KeyKind::Canonical && entry.applies_to(&active));
+                    .find(|entry| {
+                        entry.kind == KeyKind::Canonical && entry.applies_to(binding_profile)
+                    });
                 let Some(binding) = binding else {
                     if registry
                         .upstream

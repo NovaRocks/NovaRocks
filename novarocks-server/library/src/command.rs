@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use crate::app_config::NovaRocksConfig;
+use crate::roles::authorization::{CoordinatorPolicies, RuleServices};
 use crate::{
     composition, connector_manifest::ConnectorManifest, launch, logging, memory_limit,
     memory_observation, scan_io::ScanIoRuntime, static_plan::ServerStaticPlan,
@@ -171,7 +172,7 @@ fn termination_signal() -> std::io::Result<impl std::future::Future<Output = ()>
 }
 
 async fn run_coordinator(
-    role: launch::RoleConfig,
+    (role, policies): (launch::RoleConfig, CoordinatorPolicies),
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -186,6 +187,7 @@ async fn run_coordinator(
         composition::compose_connector_file_planning_resources(&role.config, runtime.clone())?;
     let coordinator = composition::compose_coordinator_role_config(
         &role.config,
+        policies,
         &role.rpc_trust,
         &role.http,
         started_at,
@@ -305,7 +307,7 @@ async fn finish_backend(
 )]
 async fn run_all_in_one(
     build: &crate::build_information::BuildInformation,
-    fe: launch::RoleConfig,
+    (fe, policies): (launch::RoleConfig, CoordinatorPolicies),
     be: launch::RoleConfig,
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
@@ -330,6 +332,7 @@ async fn run_all_in_one(
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
     let coordinator = composition::compose_coordinator_role_config(
         &fe.config,
+        policies,
         &fe.rpc_trust,
         &fe.http,
         fe_started_at,
@@ -475,54 +478,79 @@ fn run(
     let build = *build;
 
     process.supervise(events.clone(), async move {
-        let result = match resolved {
-            launch::ResolvedServerLaunch::Fe(role) => {
-                run_coordinator(
-                    role,
-                    node_version,
-                    &static_plan,
-                    functions,
-                    connector_manifest,
-                    &handle,
-                    coordination,
-                    termination.stop(),
-                    &events,
-                )
-                .await
+        let mut rules = RuleServices::default();
+        let result = async {
+            let stop = termination.stop();
+            match resolved {
+                launch::ResolvedServerLaunch::Fe(role) => {
+                    let role = tokio::select! {
+                        biased;
+                        _ = stop.wait() => return Ok(()),
+                        result = rules.coordinator(role) => result?,
+                    };
+                    run_coordinator(
+                        role,
+                        node_version,
+                        &static_plan,
+                        functions,
+                        connector_manifest,
+                        &handle,
+                        coordination,
+                        termination.stop(),
+                        &events,
+                    )
+                    .await
+                }
+                launch::ResolvedServerLaunch::Be(role) => {
+                    let role = tokio::select! {
+                        biased;
+                        _ = stop.wait() => return Ok(()),
+                        result = rules.worker(role) => result?,
+                    };
+                    run_backend(
+                        &build,
+                        role,
+                        node_version,
+                        &static_plan,
+                        function_set,
+                        connector_manifest,
+                        &handle,
+                        coordination,
+                        termination.stop(),
+                        &events,
+                    )
+                    .await
+                }
+                launch::ResolvedServerLaunch::AllInOne { fe, be } => {
+                    let (fe, be) = tokio::select! {
+                        biased;
+                        _ = stop.wait() => return Ok(()),
+                        result = async {
+                            let fe = rules.coordinator(fe).await?;
+                            let be = rules.worker(be).await?;
+                            anyhow::Ok((fe,be))
+                        } => result?,
+                    };
+                    run_all_in_one(
+                        &build,
+                        fe,
+                        be,
+                        node_version,
+                        &static_plan,
+                        function_set,
+                        connector_manifest,
+                        handle.clone(),
+                        coordination,
+                        other_coordination.expect("worker coordination runtime was installed"),
+                        &termination,
+                        events,
+                    )
+                    .await
+                }
             }
-            launch::ResolvedServerLaunch::Be(role) => {
-                run_backend(
-                    &build,
-                    role,
-                    node_version,
-                    &static_plan,
-                    function_set,
-                    connector_manifest,
-                    &handle,
-                    coordination,
-                    termination.stop(),
-                    &events,
-                )
-                .await
-            }
-            launch::ResolvedServerLaunch::AllInOne { fe, be } => {
-                run_all_in_one(
-                    &build,
-                    fe,
-                    be,
-                    node_version,
-                    &static_plan,
-                    function_set,
-                    connector_manifest,
-                    handle.clone(),
-                    coordination,
-                    other_coordination.expect("worker coordination runtime was installed"),
-                    &termination,
-                    events,
-                )
-                .await
-            }
-        };
+        }
+        .await;
+        rules.shutdown().await;
         let observer = termination.join().await;
         match (result, observer) {
             (Ok(()), observer) => observer,

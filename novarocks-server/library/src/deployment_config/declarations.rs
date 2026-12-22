@@ -448,6 +448,14 @@ macro_rules! role_inputs {
 pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     owner: SERVER,
     properties: role_inputs! {
+    Plugin, "access-control.name", Both, Supported(Enum(&["default", "allow-all", "read-only", "file"])), Required,
+        "System access control implementation";
+    Plugin, "security.config-file", Both, Supported(NonEmptyText), Required,
+        "Authorization JSON file or URL", true;
+    Plugin, "security.json-pointer", Both, Supported(Text), Trino(""),
+        "JSON Pointer to the authorization rules";
+    Plugin, "security.refresh-period", Both, Supported(Duration), Unavailable,
+        "Authorization rules refresh interval";
     Plugin, "password-authenticator.name", Both, Supported(Enum(&["file", "ldap"])), Required,
         "PASSWORD authenticator implementation";
     Plugin, "ldap.url", Both, Supported(NonEmptyText), Required,
