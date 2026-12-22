@@ -246,6 +246,7 @@ impl Scenario for TrinoProtocol {
             Case::QueryObservation => query_observation::apply_coordinator_overrides(overlay),
             Case::QueryHistory => query_observation::apply_history_overrides(overlay),
             Case::Delete => {
+                super::execution_failure_streaming::keep_visible_prefix_producer_live(overlay);
                 launch.fault_proxies.backend_retained_byte_limits =
                     (0..WORKERS).map(|index| (index, 64 * 1024)).collect();
             }
