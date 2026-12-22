@@ -15,4 +15,73 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Job ownership and exit reporting for one execution.
+//! A result is an input. Only a join retires its original job.
+
+use crate::task_execution::{
+    send::job::SendJob,
+    subscription::{read_record::StreamKey, reader::Reader},
+};
+use novarocks_attempt::start::PayloadRef;
+use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken};
+use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
+use novarocks_logical_execution::LogicalActionId;
+use novarocks_query::api::LogicalFuture;
+
+#[derive(Clone, Copy)]
+pub(super) enum StatementJob {
+    Activate,
+    Backend,
+    StartRelay,
+    StopRelay,
+    Consumer,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum AttemptJob {
+    Send { closing: bool },
+    Reader(StreamKey),
+    Split(PayloadRef),
+    ReadFilter(AttemptRequestToken, TaskIdentity),
+    AdmitFilter(AttemptRequestToken, TaskIdentity),
+    NodeInfo(AttemptRequestToken, NodeExecutionRef),
+    TaskInfo(AttemptRequestToken, TaskIdentity),
+    Profile,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum JobKey {
+    Statement(LogicalActionId),
+    Attempt(AttemptActionId),
+    Release,
+    Tail(novarocks_query::coordination::executor::OriginalTailKind),
+    RetireProducer,
+    Dispose,
+}
+
+pub(super) enum Work {
+    Future(LogicalFuture<'static, ()>),
+    Blocking(Box<dyn FnOnce() + Send>),
+    Send(SendJob),
+    Reader(Reader),
+}
+
+pub(super) struct Request {
+    pub(super) key: JobKey,
+    pub(super) control: bool,
+    pub(super) closing: bool,
+    pub(super) work: Work,
+}
+
+pub(super) struct Running<K> {
+    pub(super) kind: K,
+    pub(super) reported: bool,
+}
+
+impl<K> Running<K> {
+    pub(super) fn new(kind: K) -> Self {
+        Self {
+            kind,
+            reported: false,
+        }
+    }
+}

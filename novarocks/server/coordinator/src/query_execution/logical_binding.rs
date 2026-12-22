@@ -815,38 +815,46 @@ impl LogicalHostPorts for BoundLogicalPorts {
             if !self.lifecycle.is_enabled() {
                 return Ok(());
             }
-            let row = self.observation(original.activation)?;
-            if !row.observes_lifecycle() {
-                return Ok(());
-            }
-            let detached = {
-                let mut state = row.state.lock().unwrap_or_else(|e| e.into_inner());
-                let detached = state.lifecycle.as_ref().ok_or_else(|| {
-                    binding_error(
-                        "original lifecycle snapshot was not transferred before attempt exit",
-                    )
-                })?;
-                let same_selection = match (&detached.selection, &original.runtime_filters) {
-                    (None, None) => true,
-                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                    _ => false,
-                };
-                if !same_selection {
-                    return Err(binding_error(
-                        "lifecycle publication has a foreign original selection",
-                    ));
-                }
-                state.lifecycle.take().unwrap()
-            };
-            self.lifecycle.publish(QueryLifecycleConvergenceSnapshot {
-                execution_id: original.activation.execution(),
-                primary_error: None,
-                failure: original.accepted_failure,
-                worker_node_executions_converged: original.all_node_executions_closed,
-                runtime_filter: detached.snapshot,
-            });
-            Ok(())
+            self.observation(original.activation)?
+                .publish_lifecycle(&self.lifecycle, original)
         })
+    }
+}
+
+impl OriginalAttemptObservation {
+    pub(crate) fn publish_lifecycle(
+        &self,
+        lifecycle: &CoordinatorLifecycleDiagnostics,
+        original: AttemptLifecycleDiagnostic,
+    ) -> Result<(), QueryExecutionError> {
+        if !self.observes_lifecycle() {
+            return Ok(());
+        }
+        let detached = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            let detached = state.lifecycle.as_ref().ok_or_else(|| {
+                binding_error("original lifecycle snapshot was not transferred before attempt exit")
+            })?;
+            let same_selection = match (&detached.selection, &original.runtime_filters) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            };
+            if !same_selection {
+                return Err(binding_error(
+                    "lifecycle publication has a foreign original selection",
+                ));
+            }
+            state.lifecycle.take().unwrap()
+        };
+        lifecycle.publish(QueryLifecycleConvergenceSnapshot {
+            execution_id: original.activation.execution(),
+            primary_error: None,
+            failure: original.accepted_failure,
+            worker_node_executions_converged: original.all_node_executions_closed,
+            runtime_filter: detached.snapshot,
+        });
+        Ok(())
     }
 }
 

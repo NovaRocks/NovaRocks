@@ -15,4 +15,272 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Ordered application of facts to the logical and attempt cores.
+//! The synchronous half of one logical execution. All storage belongs to
+//! the outer task, including the unfinished batch and unflushed requests.
+
+mod actions;
+mod apply;
+mod cores;
+mod exits;
+mod logical;
+mod tails;
+
+use super::{
+    jobs::{AttemptJob, JobKey, Request, Running, StatementJob, Work},
+    message::{Applied, Inbox, Message, Readiness},
+};
+use crate::{
+    query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
+    task_execution::{
+        activation::{
+            ActivatedMaterial, ActivationSlot,
+            release::{Release, ReleaseReport},
+        },
+        send::report::{SendFailures, SendState},
+        subscription::read_record::{ReadPermit, Reception, StreamKey},
+    },
+};
+use novarocks_attempt::{
+    AttemptCore,
+    effect::AttemptEffect,
+    failure::HostFailureRef,
+    input::{AttemptInput, ExecutorFact},
+};
+use novarocks_coordination_runtime::JobExit;
+use novarocks_coordination_types::{
+    AttemptActionId, AttemptActivationIdentity, AttemptRequestToken, ExecutionFailureInput,
+    MonotonicClock, MonotonicInstant, QueryExecutionError,
+};
+use novarocks_logical_execution::{
+    LogicalActionId, LogicalExecutionCore,
+    effect::LogicalEffect,
+    input::{LogicalInput, RegistryClose},
+    start::LogicalStart,
+};
+use novarocks_query::{
+    api::{LogicalFuture, StatementBackendHealthFailure, logical_runtime::LogicalJoinReadiness},
+    coordination::executor::LogicalExecutors,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
+
+pub(super) type Result<T = ()> = std::result::Result<T, QueryExecutionError>;
+
+enum Action {
+    Statement(LogicalEffect),
+    Attempt(AttemptEffect),
+}
+
+#[derive(Default)]
+pub(super) struct Output {
+    pub(super) jobs: VecDeque<Request>,
+    pub(super) applied: Vec<Applied>,
+    pub(super) registry: Option<(Readiness, Option<LogicalJoinReadiness>)>,
+    pub(super) permits: Vec<ReadPermit>,
+}
+
+#[derive(Default)]
+pub(super) struct Jobs {
+    pub(super) statement: BTreeMap<LogicalActionId, Running<StatementJob>>,
+    pub(super) attempt: BTreeMap<AttemptActionId, Running<AttemptJob>>,
+    pub(super) sends: BTreeMap<AttemptActionId, SendState>,
+    pub(super) exits: VecDeque<JobExit<JobKey, ()>>,
+    pub(super) release: Option<Box<ReleaseReport>>,
+    pub(super) disposals: usize,
+}
+
+#[derive(Default)]
+struct Streams {
+    snapshots: BTreeMap<StreamKey, AttemptRequestToken>,
+    resumed: Vec<StreamKey>,
+    exiting: BTreeSet<StreamKey>,
+    failed: BTreeSet<StreamKey>,
+}
+
+#[derive(Default)]
+struct Failures {
+    originals: BTreeMap<HostFailureRef, ExecutionFailureInput>,
+    sends: SendFailures,
+}
+
+pub(super) struct Writer {
+    pub(super) inbox: Inbox,
+    pub(super) output: Output,
+    pub(super) jobs: Jobs,
+    pub(super) tails: tails::Tails,
+    pub(super) clock: Arc<dyn MonotonicClock>,
+    pub(super) now: MonotonicInstant,
+    pub(super) activation: AttemptActivationIdentity,
+    pub(super) slot: Arc<ActivationSlot>,
+    pub(super) active: Option<Box<ActivatedMaterial>>,
+    pub(super) executors: LogicalExecutors,
+    pub(super) logical: Option<Box<LogicalExecutionCore>>,
+    pub(super) reception: Arc<Reception>,
+    pub(super) release: Release,
+    pub(super) unproven: Option<StatementBackendHealthFailure>,
+    pub(super) counter: Option<LogicalFuture<'static, ()>>,
+    pub(super) in_attempt: bool,
+    pub(super) stopped: bool,
+    pub(super) retiring: bool,
+    pub(super) lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) memory_observer:
+        Option<std::sync::Weak<crate::preparation_diagnostics::StatementObservationOwner>>,
+    #[cfg(novarocks_dev_controls)]
+    pub(super) control: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
+    actions: VecDeque<Action>,
+    failures: Failures,
+    streams: Streams,
+    attempt_dirty: bool,
+    observations_closed: bool,
+    local_requested: bool,
+    awaiting_release: bool,
+    cutoff: Option<MonotonicInstant>,
+}
+
+impl Writer {
+    pub(super) fn new(
+        start: LogicalStart,
+        executors: LogicalExecutors,
+        slot: Arc<ActivationSlot>,
+        clock: Arc<dyn MonotonicClock>,
+        lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
+    ) -> Self {
+        let inbox = Inbox::default();
+        let sender = inbox.sender.clone();
+        Self {
+            now: start.started_at,
+            activation: start.first_attempt.activation,
+            reception: Reception::new(clock.clone(), move |event| {
+                sender.emit(Message::Subscription(event))
+            }),
+            inbox,
+            output: Output::default(),
+            jobs: Jobs::default(),
+            tails: tails::Tails::default(),
+            clock,
+            slot,
+            active: None,
+            executors,
+            logical: Some(Box::new(LogicalExecutionCore::new(start))),
+            release: Release::default(),
+            unproven: None,
+            counter: None,
+            in_attempt: false,
+            stopped: false,
+            retiring: false,
+            lifecycle,
+            #[cfg(novarocks_dev_controls)]
+            memory_observer: None,
+            #[cfg(novarocks_dev_controls)]
+            control: None,
+            actions: VecDeque::new(),
+            failures: Failures::default(),
+            streams: Streams::default(),
+            attempt_dirty: false,
+            observations_closed: false,
+            local_requested: false,
+            awaiting_release: false,
+            cutoff: None,
+        }
+    }
+
+    fn active(&mut self) -> &mut ActivatedMaterial {
+        self.active
+            .as_deref_mut()
+            .expect("attempt effect requires activation")
+    }
+
+    pub(super) fn next_deadline(&self) -> Option<MonotonicInstant> {
+        let logical = self.logical.as_ref()?.next_deadline();
+        let attempt = self.active.as_ref().and_then(|a| a.core.next_deadline());
+        logical.into_iter().chain(attempt).min()
+    }
+
+    pub(super) fn waiting_for_snapshot(&self) -> bool {
+        !self.streams.snapshots.is_empty()
+    }
+
+    pub(super) fn step(&mut self, now: MonotonicInstant, close: Option<RegistryClose>) -> Result {
+        self.now = self.now.max(now);
+        self.inbox.mark_batch();
+        if let Some(close) = close {
+            self.logical_input(LogicalInput::RegistryClose(close))?;
+        }
+        self.apply_batch()?;
+        self.settle_exits()?;
+        self.confirm_reads()?;
+        loop {
+            self.finish_reads()?;
+            self.drive()?;
+            self.withdraw_memory();
+            while let Some(action) = self.actions.pop_front() {
+                match action {
+                    Action::Statement(effect) => self.statement_action(effect)?,
+                    Action::Attempt(effect) => self.attempt_action(effect)?,
+                }
+            }
+            self.resume_reads()?;
+            self.release_if_ready()?;
+            if !self.attempt_dirty && self.actions.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+
+    fn apply_batch(&mut self) -> Result {
+        while let Some(message) = self.inbox.next_in_batch() {
+            self.apply(message)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+        if let Some(active) = &self.active {
+            if let Some(split) = &active.split {
+                split.request_stop();
+            }
+            if let Some(filters) = &active.filters {
+                filters.close();
+            }
+        }
+        for (id, state) in &self.jobs.sends {
+            if matches!(
+                self.jobs.attempt[id].kind,
+                AttemptJob::Send { closing: false }
+            ) {
+                state.withdraw();
+            }
+        }
+    }
+
+    fn withdraw_memory(&mut self) {
+        let Some(memory) = &self.executors.memory else {
+            return;
+        };
+        let facts = self.logical.as_ref().unwrap().facts();
+        if facts.conclusion().is_some() {
+            memory.finish(facts.failure());
+        } else if facts.supervision_failure().is_some() {
+            memory.supervised();
+        } else {
+            return;
+        }
+        self.executors.memory = None;
+        #[cfg(novarocks_dev_controls)]
+        if let Some(owner) = self
+            .memory_observer
+            .as_ref()
+            .and_then(std::sync::Weak::upgrade)
+            && owner.observed_memory_queries().contains(&facts.identity())
+        {
+            crate::cluster_memory::observe_conclusion(&facts);
+        }
+    }
+}

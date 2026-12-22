@@ -377,6 +377,11 @@ impl Core {
             }),
         });
     }
+    /// A failed local reader cannot be recovered by reopening a remote subscription.
+    pub fn reader_failed(&mut self, failure: crate::failure::HostProjectedFailure) {
+        self.fail(AttemptFailure::Host(failure));
+    }
+
     fn fail(&mut self, failure: AttemptFailure) {
         if self.closed_business {
             self.diagnostic_failure.get_or_insert(failure);
