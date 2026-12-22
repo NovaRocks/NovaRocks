@@ -2,9 +2,9 @@
 id: ADR-0189
 title: "Merge-queue admission and current-attempt evidence"
 domain: [test-capabilities]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0367
 partially-superseded-by:
   - id: ADR-0296
     scope: "Decision 4, formal provenance from confirmed execution identities"

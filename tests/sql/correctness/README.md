@@ -23,6 +23,10 @@ under the License.
 three manifests are derived from runnable cases rather than maintained as a
 separate compatibility spreadsheet.
 
+See the [verification workflow](../../../docs/guides/zh/developer-guide/testing/workflow.md).
+The default SQL tier `full` excludes explicit cases. Manual full regression
+still reports a coverage gap for those cases.
+
 ## Suite map
 
 Suite manifests declare preconfigured fixture catalogs. Ordinary cases use a
@@ -93,7 +97,7 @@ after joint preparation to check both generated sections. `admission` denotes
 regular coverage and `full` explicit coverage. These are cost tiers; paused, known-failure
 and quarantine dispositions are separate states. The runner's default collection,
 minus paused items, defines regular SQL coverage; dispositions do not create a
-second suite list. Formal admission and full verification group by suite.
+second suite list. Manual regression groups results by suite and checks each planned batch.
 Development can pick exact native members across suites and expects one
 complete SQL invocation with actual oracle execution and cleanup.
 [SQL evidence](../README.md#开发选择与逐-case-证据)

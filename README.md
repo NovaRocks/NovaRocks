@@ -267,6 +267,8 @@ tools/ci/dev-test.sh test
 tools/ci/dev-test.sh doc
 ```
 
+For development, PR checks and manual regression, see the [verification workflow](docs/guides/zh/developer-guide/testing/workflow.md).
+
 Tests are layered by owner. Pick the layer that owns what you changed:
 
 | Layer | Entry point |
