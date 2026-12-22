@@ -313,6 +313,63 @@ fn grpc_timeout_parser_preserves_units_and_rejects_bad_headers() {
 }
 
 #[tokio::test]
+async fn deliver_counts_the_frame_prefix_against_declared_and_streamed_body_lengths() {
+    let config = RpcIngressConfig {
+        exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits {
+            content_length: 4096,
+            ..crate::TransportMessageLimits::DEFAULT.exchange
+        },
+        ..Default::default()
+    };
+    let service = tower::service_fn(|request: Request<Body>| async move {
+        let mut body = request.into_body();
+        while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
+        {
+            if let Err(error) = frame {
+                return Ok::<_, Infallible>(Status::from_error(error.into_inner()).into_http());
+            }
+        }
+        Ok(Status::unimplemented("reached").into_http())
+    });
+    let ingress = RpcIngressService::new(
+        service,
+        config,
+        "test",
+        false,
+        RpcEndpointDomain::WorkerData,
+    );
+    for declared in [true, false] {
+        for bytes in [4101, 4102] {
+            let mut request =
+                Request::builder().uri(RpcMethod::DeliverExchangeUnit.contract().path);
+            if declared {
+                request = request.header(header::CONTENT_LENGTH, bytes);
+            }
+            let body = if declared && bytes == 4102 {
+                Body::empty()
+            } else {
+                Body::from(vec![0u8; bytes])
+            };
+            let reply = ingress
+                .clone()
+                .oneshot(request.body(body).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                reply.headers()["grpc-status"],
+                if bytes == 4101 { "12" } else { "8" }
+            );
+            if bytes == 4102 {
+                assert_eq!(
+                    reply.headers()["x-novarocks-ingress-rejection"],
+                    "body_limit"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn over_limit_request_body_stops_before_decoder() {
     let mut body = LimitedRequestBody::new(Body::from("123456"), 5, "ordinary", false);
     let first = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await;

@@ -24,59 +24,13 @@ use novarocks_execution::runtime::task::io::exchange_unit::{
 };
 use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeStreamFacts, ExchangeUnitCloseDisposition,
-    ExchangeUnitRange, ExchangeUnitSequence,
+    ExchangeUnitSequence,
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
     ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
 };
 use novarocks_rpc_codec::exchange_unit_codec as codec;
-
-#[test]
-fn checked_envelope_uses_the_runtime_request_limit() {
-    use novarocks_execution_types::failure::FailureClass;
-    let source = TaskIdentity::new(
-        QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
-        StageId::new(1).unwrap(),
-        TaskId::new(1).unwrap(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    );
-    let destination = TaskIdentity::new(
-        source.query_execution_id(),
-        StageId::new(2).unwrap(),
-        TaskId::new(2).unwrap(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    );
-    let stream = ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(source, 0),
-        destination,
-        FragmentNodeId::new(1),
-    )
-    .unwrap();
-    let mut limits = crate::TransportMessageLimits::DEFAULT;
-    limits.ordinary_request_max_bytes = 4096;
-    let make = |payload: Bytes| {
-        codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
-            stream,
-            sender_count: 1,
-            units: vec![codec::DecodedExchangeUnit {
-                range: ExchangeUnitRange {
-                    sequence: ExchangeUnitSequence::FIRST,
-                    start_offset: 0,
-                    wire_bytes: payload.len() as u64,
-                },
-                payload,
-            }],
-            terminal_end: None,
-            backlog: None,
-        })
-    };
-    assert!(checked_envelope(&make(Bytes::from_static(b"abc")), limits).is_ok());
-    let large = make(Bytes::from(vec![9u8; 5000]));
-    let error = checked_envelope(&large, limits).expect_err("over the request limit");
-    assert_eq!(error.class(), FailureClass::Resource);
-    assert_eq!(error.reason().code(), 463);
-}
 
 fn task() -> TaskIdentity {
     TaskIdentity::new(
@@ -196,6 +150,22 @@ fn malformed_success_cannot_confirm_or_retry_delivery_or_control() {
         matches!(delivery_outcome(&reply,stream,frame.receiver.request_range().unwrap()),
         ExchangeCallOutcome::Refused(fact) if fact.class()==FailureClass::Invariant)
     );
+    let mut demand = codec::encode_demand_response(
+        crate::TransportMessageLimits::DEFAULT
+            .exchange
+            .target_bytes(),
+        &[codec::DecodedExchangeDemandResult {
+            stream,
+            outcome: Ok(ExchangeStreamFacts::default()),
+        }],
+    );
+    assert!(matches!(
+        demand_outcome(&demand, &[stream]),
+        ExchangeDemandCallOutcome::Observed(..)
+    ));
+    demand.target_bytes = 0;
+    assert!(matches!(demand_outcome(&demand, &[stream]),
+        ExchangeDemandCallOutcome::Refused(fact) if fact.class()==FailureClass::Invariant));
     // Register and Stop share this response and must both be correlated.
     assert!(
         matches!(demand_outcome(&proto::RegisterExchangeDemandResponse::default(), &[stream]),
@@ -484,6 +454,8 @@ fn stalled_control_cancellation_keeps_activity_until_callback_and_capture_exit()
             Err(error) => panic!("control blackhole accept failed: {error}"),
         }
     };
+    // Accepted sockets can inherit the listener's nonblocking mode on macOS.
+    accepted.set_nonblocking(false).unwrap();
     accepted
         .set_read_timeout(Some(Duration::from_secs(1)))
         .unwrap();

@@ -549,7 +549,6 @@ fn same_config(a: &ExchangeStreamSenderConfig, b: &ExchangeStreamSenderConfig) -
         && a.destination == b.destination
         && a.sender_count == b.sender_count
         && a.delivery == b.delivery
-        && a.max_unit_bytes == b.max_unit_bytes
         && a.retry_delay == b.retry_delay
 }
 
@@ -743,18 +742,23 @@ mod tests {
         let gates = ExchangeEdgeGates::try_new([(edge, vec![destination_key])]).unwrap();
         gates.open(&[edge]).unwrap();
         let group = ExchangeSenderGroup::new();
-        group.bind(
-            fixture.state(source).error_state(),
-            vec![ExchangeStreamSenderConfig {
-                stream,
-                destination: crate::runtime::endpoint::RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
-                sender_count: 1,
-                delivery: ExchangeDeliveryRequirement::DemandDriven,
-                max_unit_bytes: novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
-                retry_delay: std::time::Duration::from_millis(10),
-            }],
-            fixture.transport.clone(), fixture.runtime.exchange_unit_scheduler(), gates.clone(), None,
-        ).unwrap();
+        group
+            .bind(
+                fixture.state(source).error_state(),
+                vec![ExchangeStreamSenderConfig {
+                    stream,
+                    destination: crate::runtime::endpoint::RuntimeEndpoint::new("127.0.0.1", 9090)
+                        .unwrap(),
+                    sender_count: 1,
+                    delivery: ExchangeDeliveryRequirement::DemandDriven,
+                    retry_delay: std::time::Duration::from_millis(10),
+                }],
+                fixture.transport.clone(),
+                fixture.runtime.exchange_unit_scheduler(),
+                gates.clone(),
+                None,
+            )
+            .unwrap();
         // The driver already observed Open. The real gate-owner operation can
         // run before either local publication boundary is entered.
         assert_eq!(

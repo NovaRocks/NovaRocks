@@ -2912,6 +2912,7 @@ fn exchange_probe(
             session.original_deadline,
         )?;
         let result = codec::decode_demand_response(&response, &[stream], field())?
+            .results
             .pop()
             .context("exchange End probe omitted its exact stream result")?;
         return Ok(ExchangeProbeResponse {

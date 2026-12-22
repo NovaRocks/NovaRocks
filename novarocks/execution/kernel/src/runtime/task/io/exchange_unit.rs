@@ -98,6 +98,7 @@ pub struct ExchangeUnitPayload {
 /// The transport owns the encoded length of its envelope, without seeing the
 /// original byte backing or holding a sender state capability.
 pub struct ExchangeDeliverySizing<'a> {
+    pub target_bytes: usize,
     pub stream: ExchangeStreamIdentity,
     pub sender_count: u32,
     pub units: &'a [ExchangeUnitRange],
@@ -176,6 +177,7 @@ pub enum ExchangeDemandCallOutcome {
     /// SenderStopped, Consumed or proof that local request captures exited.
     RouteRetired(ExchangeStreamIdentity),
     Observed(
+        std::num::NonZeroUsize,
         Vec<(
             ExchangeStreamIdentity,
             Result<ExchangeStreamFacts, FailureFact>,

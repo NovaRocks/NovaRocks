@@ -622,6 +622,10 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Sampled whole-query total memory, currently equal to user memory" => "Enforce combined query and revocable memory across execution processes";
     Server, "memory.heap-headroom-per-node", Be, Resource(ProtectionKey::HeapHeadroom.request()), Unavailable,
         "Reserve for untracked allocations" => "Reserve process headroom outside governed capacity";
+    Server, "exchange.max-response-size", Be, Supported(DataSize), Trino("16MB"),
+        "Preferred Exchange delivery size advertised by the receiving Worker";
+    Server, "exchange.http-client.max-response-content-length", Be, Supported(DataSize), Trino("64MB"),
+        "Maximum Exchange delivery protobuf length on the receiving Worker";
     Server, "exchange.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
         "Outstanding wire payload bytes per exchange receive instance";
     Server, "sink.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),

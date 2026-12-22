@@ -576,12 +576,12 @@
 | `exchange.http-client.log.queue-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.max-connections` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `exchange.http-client.max-connections-per-server` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `exchange.http-client.max-content-length` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `exchange.http-client.max-content-length` | `config.properties` | worker | supported |  | novarocks-server-application | Maximum Exchange delivery protobuf length on the receiving Worker |
 | `exchange.http-client.max-direct-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.max-heap-memory` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.max-request-header-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.max-requests-queued-per-destination` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `exchange.http-client.max-response-content-length` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `exchange.http-client.max-response-content-length` | `config.properties` | worker | supported |  | novarocks-server-application | Maximum Exchange delivery protobuf length on the receiving Worker |
 | `exchange.http-client.max-response-header-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.max-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `exchange.http-client.min-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -608,7 +608,7 @@
 | `exchange.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `exchange.max-buffer-size` | `config.properties` | worker | supported |  | novarocks-server-application | Outstanding wire payload bytes per exchange receive instance |
 | `exchange.max-error-duration` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `exchange.max-response-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `exchange.max-response-size` | `config.properties` | worker | supported |  | novarocks-server-application | Preferred Exchange delivery size advertised by the receiving Worker |
 | `exchange.min-error-duration` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `exchange.page-buffer-client.max-callback-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `experimental-syntax-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
@@ -776,9 +776,9 @@
 | `http-server.threads.max-idle-time` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.threads.min` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http-server.track-memory-allocations` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `http.authentication.jwt.key-file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `http.authentication.jwt.required-audience` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `http.authentication.jwt.required-issuer` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `http.authentication.jwt.key-file` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Verification key path, template or JWKS URL |
+| `http.authentication.jwt.required-audience` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Required token audience |
+| `http.authentication.jwt.required-issuer` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Required token issuer |
 | `http.include-exception-in-response` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `http.server.authentication.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `incremental-hash-array-load-factor.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
@@ -890,7 +890,7 @@
 | `log.max-size` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Maximum active log file size |
 | `log.max-size-in-bytes` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `log.max-total-size` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Total log size including retained files |
-| `log.output-file` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `log.output-file` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Console or rolling log destination |
 | `log.path` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Console or rolling log destination |
 | `management.user` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Fixed management read identity |
 | `management.user.https-enabled` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Apply the fixed management identity to HTTPS |
@@ -1066,7 +1066,7 @@
 | `node.id` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.internal-address` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.internal-address-source` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `node.ip` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `node.ip` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Address advertised by the role |
 | `node.location` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.pool` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.prefer-ipv6-address` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1123,7 +1123,7 @@
 | `pages-index.eager-compaction-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `parse-decimal-literals-as-double` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `password-authenticator.config-files` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Ordered password authenticator files |
-| `plugin.config-dir` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | persistence | novarocks-server-application | Catalog or object-store configuration |
+| `plugin.config-dir` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Directory of public static catalog definitions |
 | `plugin.dir` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | security | novarocks-server-application | Use the connectors registered by NovaRocks |
 | `preferred-write-partitioning-min-number-of-partitions` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `protocol.spooling.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1430,7 +1430,7 @@
 | `node.id` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Deployment node identity |
 | `node.internal-address` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Address advertised by the role |
 | `node.internal-address-source` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Automatic node address source |
-| `node.ip` | `node.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `node.ip` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Address advertised by the role |
 | `node.location` | `node.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.pool` | `node.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `node.prefer-ipv6-address` | `node.properties` | coordinator, worker | supported |  | novarocks-server-application | Preferred address family |

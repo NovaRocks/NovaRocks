@@ -716,6 +716,18 @@ fn preview_reports_configured_role_and_path_sources_without_startup() {
     );
     assert!(!caller.join("override").exists());
 
+    assert_eq!(
+        property("exchange.max-response-size")["value"]["text"],
+        "16777216"
+    );
+    assert_eq!(
+        property("exchange.http-client.max-response-content-length")["value"]["text"],
+        "67108864"
+    );
+    assert_eq!(
+        property("novarocks.effective.exchange.target-bytes")["value"]["text"],
+        "16777216"
+    );
     let partitioning_budget = "driver.max-page-partitioning-buffer-size";
     let default_budget = property(partitioning_budget);
     assert_eq!(default_budget["origin"], "default");

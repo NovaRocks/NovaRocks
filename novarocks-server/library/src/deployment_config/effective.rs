@@ -811,6 +811,27 @@ pub(crate) fn render_support_matrix() -> Result<String> {
             Domain::Catalog => "catalog/*.properties",
             Domain::Log => "log.properties",
         };
+        // A direct public alias binds to the same declaration as its canonical
+        // spelling. A legacy setter may require a different conversion.
+        if matches!(entry.domain, Domain::Node | Domain::Server)
+            && entry.kind == KeyKind::Legacy
+            && entry.legacy_setter.is_none()
+            && let Some(key) = entry.canonical.as_deref()
+            && let Some(declaration) = registry.public_declaration(key)
+            && matches!(declaration.policy, Policy::Supported(_))
+        {
+            rows.insert(
+                (file, &entry.spelling, ""),
+                MatrixRow {
+                    roles: matrix_roles(declaration.roles),
+                    status: policy_status(declaration.policy),
+                    impact: "",
+                    owner: declaration.owner.name,
+                    note: declaration.description,
+                },
+            );
+            continue;
+        }
         let policy = if entry.kind == KeyKind::Defunct || entry.legacy_setter.is_some() {
             (
                 Policy::Unsupported(Impact::Unclassified),

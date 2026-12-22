@@ -166,6 +166,12 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 `config.properties` · FE、BE · 启用 JWT 时必填。示例为 `http-server.authentication.jwt.key-file=https://issuer.example/keys`。
 
+### `http.authentication.jwt.key-file`
+
+<!-- doc:config config.properties -->
+
+[`http-server.authentication.jwt.key-file`](#http-serverauthenticationjwtkey-file) 的别名。两个拼写只能选一个。
+
 ### `http-server.authentication.jwt.principal-field`
 
 <!-- doc:config config.properties -->
@@ -182,6 +188,12 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 `config.properties` · FE、BE · 省略时不限制签发方。示例为 `http-server.authentication.jwt.required-issuer=https://issuer.example`。
 
+### `http.authentication.jwt.required-issuer`
+
+<!-- doc:config config.properties -->
+
+[`http-server.authentication.jwt.required-issuer`](#http-serverauthenticationjwtrequired-issuer) 的别名。两个拼写只能选一个。
+
 ### `http-server.authentication.jwt.required-audience`
 
 <!-- doc:config config.properties -->
@@ -189,6 +201,12 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 要求 `aud` 字符串等于配置值，或受众数组包含该值。启用后，缺少受众的令牌不能登录。
 
 `config.properties` · FE、BE · 省略时不限制受众。示例为 `http-server.authentication.jwt.required-audience=analytics`。
+
+### `http.authentication.jwt.required-audience`
+
+<!-- doc:config config.properties -->
+
+[`http-server.authentication.jwt.required-audience`](#http-serverauthenticationjwtrequired-audience) 的别名。两个拼写只能选一个。
 
 ### `http-server.authentication.jwt.user-mapping.file`
 
@@ -491,6 +509,12 @@ default 拒绝冒充及系统信息写。allow-all 全放行。read-only 限制�
 应用日志目标。选择文件时先确保父目录可写，并为同机的多个角色分开设置。
 
 `config.properties` · FE、BE · console 或文件路径 · 默认值为 `console`。示例为 `log.path=/var/log/novarocks/server.log`。
+
+### `log.output-file`
+
+<!-- doc:config config.properties -->
+
+[`log.path`](#logpath) 的别名。两个拼写只能选一个。
 
 ### `log.levels-file`
 

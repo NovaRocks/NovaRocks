@@ -156,9 +156,9 @@ fn failed_installed_route_projects_only_correlated_stop_observations() {
         )
         .unwrap();
         let response = plane.register_unit_demands(request, caller).unwrap();
-        let results =
+        let decoded =
             codec::decode_demand_response(&response, &[stream], FieldPath::root("test")).unwrap();
-        assert_eq!(results[0].outcome, Err(EXCHANGE_ROUTE_FAILURE_STOP));
+        assert_eq!(decoded.results[0].outcome, Err(EXCHANGE_ROUTE_FAILURE_STOP));
         let other = ExchangeStreamIdentity::try_new(
             descriptor.topology().inbound()[0].sources()[0],
             stream.destination(),

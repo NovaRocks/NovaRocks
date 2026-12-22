@@ -2206,8 +2206,6 @@ impl OperatorFactory for DataStreamSinkOperatorFactory {
             held: VecDeque::new(),
             inflight: None,
             next_tail: 0,
-            max_unit_payload_bytes:
-                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
             finished: AtomicBool::new(false),
             aborting: AtomicBool::new(false),
             finishing: AtomicBool::new(false),
@@ -2262,6 +2260,11 @@ struct PendingPayload {
     rows: usize,
 }
 
+// Design: ADR-0363 (docs/adr/ADR-0363-let-exchange-receivers-bound-delivery.md)
+// Twice the normal 1 MiB builder target leaves room for a whole input
+// segment. Only the encoded NRU1 length decides whether to split.
+const ENCODED_BATCH_TARGET: usize = 2 * 1024 * 1024;
+
 enum EncodedBatch {
     Ready(PendingPayload),
     Oversized(usize),
@@ -2287,8 +2290,6 @@ struct DataStreamSinkOperator {
     held: VecDeque<HeldBatch>,
     inflight: Option<BlockedPublication>,
     next_tail: usize,
-    /// Wire upper bound on one unit payload. Not a memory budget.
-    max_unit_payload_bytes: usize,
     finished: AtomicBool,
     aborting: AtomicBool,
     finishing: AtomicBool,
@@ -2414,7 +2415,6 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         let runtime = state
             .execution_runtime()
             .ok_or(crate::runtime::runtime_state::RuntimeBindingFailure::MissingExecutionRuntime)?;
-        self.max_unit_payload_bytes = runtime.exchange_flow_limits().max_unit_payload_bytes();
         let gates = self
             .edge_gates
             .clone()
@@ -2441,7 +2441,6 @@ impl OperatorLifecycle for DataStreamSinkOperator {
                     destination: destination.endpoint().clone(),
                     sender_count: destination.sender_count(),
                     delivery: self.input.delivery,
-                    max_unit_bytes: self.max_unit_payload_bytes,
                     retry_delay: std::time::Duration::from_millis(10),
                 }
             })
@@ -3121,13 +3120,11 @@ impl DataStreamSinkOperator {
         })
     }
 
-    fn encode_batch(&self, _destination: usize, chunk: &Chunk) -> ExecutionResult<EncodedBatch> {
+    fn encode_batch(&self, chunk: &Chunk) -> ExecutionResult<EncodedBatch> {
         let factory = self
             .construction_factory
             .as_deref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        #[cfg(novarocks_dev_controls)]
-        let dest = &self.destinations()[_destination];
         let row_count = chunk.len();
         let encode_start = std::time::Instant::now();
         let error_state = self
@@ -3146,43 +3143,11 @@ impl DataStreamSinkOperator {
         .map_err(|error| error.into_execution())?;
         let encode_ns = encode_start.elapsed().as_nanos();
         let payload_bytes = payload.len();
-        #[cfg(novarocks_dev_controls)]
-        if self.observe_writer_results
-            && let Some(scope) = self.writer_diagnostics.as_ref()
-            && (payload_bytes <= self.max_unit_payload_bytes || row_count == 1)
-            && let [kind, _, _, fragment, ..] = chunk.record_batch().columns()
-            && let Some(kind) = kind.as_any().downcast_ref::<arrow::array::Int8Array>()
-            && let Some(fragment) = fragment
-                .as_any()
-                .downcast_ref::<arrow::array::BinaryArray>()
-        {
-            let destination = dest.task_identity();
-            let commit_kind =
-                novarocks_connector_api::connector::write_stack::WriterRowKind::CommitFragment
-                    .to_wire();
-            for row in 0..row_count {
-                if !kind.is_null(row) && kind.value(row) == commit_kind && !fragment.is_null(row) {
-                    scope.observe_fragment_unit(
-                        destination,
-                        fragment.value(row),
-                        payload_bytes,
-                        self.max_unit_payload_bytes,
-                    );
-                }
-            }
+        if payload_bytes > ENCODED_BATCH_TARGET && row_count > 1 {
+            // Split while the batch is still unpublished. Single rows remain atomic.
+            drop(payload);
+            return Ok(EncodedBatch::Oversized(payload_bytes));
         }
-        if payload_bytes > self.max_unit_payload_bytes {
-            let rows = row_count;
-            if rows > 1 {
-                // Drop the encoded bytes before any sequence is consumed.
-                drop(payload);
-                return Ok(EncodedBatch::Oversized(payload_bytes));
-            }
-            return Err(crate::runtime::task::ExecutionFailure::from_domain(
-                crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSenderError::UnitTooLarge,
-            ));
-        }
-
         if let Some(profile) = self.profiles.as_ref() {
             profile.common.counter_add(
                 "OverallTime",
@@ -3359,15 +3324,15 @@ impl DataStreamSinkOperator {
             .destinations_for(group);
         let mut chunks = VecDeque::from([chunk]);
         while let Some(chunk) = chunks.pop_front() {
-            let Some(target) = routes.iter().find(|route| !self.route_withdrawn(**route)) else {
+            if routes.iter().all(|route| self.route_withdrawn(*route)) {
                 self.discard_group(group);
                 return Ok(());
             };
             ctx.checkpoint()?;
-            match self.encode_batch(target.destination, &chunk)? {
+            match self.encode_batch(&chunk)? {
                 EncodedBatch::Oversized(bytes) => {
                     let per_row = bytes.div_ceil(chunk.len()).max(1);
-                    let rows_per_slice = (self.max_unit_payload_bytes / per_row).max(1);
+                    let rows_per_slice = (ENCODED_BATCH_TARGET / per_row).max(1);
                     let factory = self.construction_factory.as_deref().ok_or(
                         crate::exec::pipeline::operator::ConstructionFailure::MissingOwner,
                     )?;
@@ -3388,6 +3353,16 @@ impl DataStreamSinkOperator {
                     for route in routes {
                         match self.publish_payload(*route, &payload)? {
                             GroupPublication::Published => {
+                                #[cfg(novarocks_dev_controls)]
+                                if self.observe_writer_results
+                                    && let Some(scope) = &self.writer_diagnostics
+                                {
+                                    scope.observe_fragment_unit(
+                                        route.stream.destination(),
+                                        chunk.record_batch(),
+                                        payload.payload.bytes().len(),
+                                    );
+                                }
                                 if !accepted {
                                     self.record_published_batch(payload.rows);
                                     accepted = true;
