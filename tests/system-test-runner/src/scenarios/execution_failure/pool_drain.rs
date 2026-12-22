@@ -143,6 +143,9 @@ pub(super) fn await_dispatch(
 }
 
 pub(super) fn loads() -> Vec<Load> {
+    // At 24 MiB the first Root refunds can retire the growth before the
+    // remote Unit arrives. Keep one additional pair of 512 KiB rows live.
+    let held_rows = ROWS + 2;
     let sql = |first: &str, second: &str| {
         format!(
             "WITH SESSION novarocks_pipeline_dop = 1 SELECT row_no AS k, rpad('x',64,'x') AS payload FROM {first}.ns.input UNION ALL (SELECT row_no+{KEYS}, rpad('x',64,'x') FROM {second}.ns.input LIMIT 262145) UNION ALL (SELECT row_no+{}, rpad('x',64,'x') FROM memory_c.ns.input LIMIT 262145)",
@@ -159,13 +162,11 @@ pub(super) fn loads() -> Vec<Load> {
                     pause: true,
                     offset_ms: 0,
                 },
-                // Hold 24 MiB across the directory resize. With six narrow
-                // rows the directory can grow before the pool fills.
                 Query {
                     sql: format!(
-                        "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad('x',width / 2,'x'),IF(sleep(delay_s),'x','y'))) FROM memory_a.ns.input WHERE row_no <= {ROWS}"
+                        "WITH SESSION novarocks_pipeline_dop = 1 SELECT sum(strpos(rpad('x',width / 2,'x'),IF(sleep(delay_s),'x','y'))) FROM memory_a.ns.input WHERE row_no <= {held_rows}"
                     ),
-                    expected: vec![ROWS],
+                    expected: vec![held_rows],
                     pause: false,
                     offset_ms: 0,
                 },
