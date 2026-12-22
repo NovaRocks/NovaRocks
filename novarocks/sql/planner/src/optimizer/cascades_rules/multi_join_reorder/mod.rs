@@ -81,13 +81,11 @@ impl MultiJoinGraph {
 pub(crate) struct EquiClass {
     columns: Vec<ColumnId>,
     reps: Vec<(usize, ScalarId)>,
+    /// The root equality does not prove equality inside an opaque atom.
+    has_multi_column_atom: bool,
 }
 
 impl EquiClass {
-    pub(crate) fn new(columns: Vec<ColumnId>, reps: Vec<(usize, ScalarId)>) -> Self {
-        Self { columns, reps }
-    }
-
     /// The representative column-ref scalar of the first atom in `mask` that
     /// belongs to this class, if any.
     pub(crate) fn rep_in(&self, mask: u32) -> Option<ScalarId> {
