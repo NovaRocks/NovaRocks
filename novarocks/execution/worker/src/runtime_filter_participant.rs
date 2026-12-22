@@ -149,10 +149,47 @@ impl WorkerRuntimeFilterParticipantFactory {
     }
 }
 
+/// Indexed once per install. A missing publication permits any carrier.
+#[derive(Default)]
+struct InstalledTaskBindings {
+    by_task: BTreeMap<UniqueId, BTreeSet<u32>>,
+    feedback_carriers: Option<BTreeSet<UniqueId>>,
+}
+
+impl InstalledTaskBindings {
+    fn new(install: &BackendParticipantInstall) -> Self {
+        let mut index = Self::default();
+        for channel in install.channels().values() {
+            let mut carriers = channel
+                .coordinator_feedback_publication()
+                .map(|_| index.feedback_carriers.get_or_insert_default());
+            for (id, producer) in channel.producers() {
+                for &task in producer.expected_tasks() {
+                    index.by_task.entry(task).or_default().insert(id.get());
+                    // A scan may terminate before the producer can publish its domain.
+                    if let Some(tasks) = carriers.as_mut() {
+                        tasks.insert(task);
+                    }
+                }
+            }
+            for (id, consumer) in channel.consumers() {
+                for &task in consumer.expected_tasks() {
+                    index.by_task.entry(task).or_default().insert(id.get());
+                }
+            }
+        }
+        if let Some(required) = install.required_scope_feedback_task() {
+            index.feedback_carriers = Some(BTreeSet::from([required]));
+        }
+        index
+    }
+}
+
 /// One sealed Backend participant for exactly one query execution attempt.
 pub struct RuntimeFilterParticipant {
     execution_id: QueryExecutionId,
     state: Arc<WorkerRuntimeFilterParticipant>,
+    bindings: Arc<InstalledTaskBindings>,
     outbound: Arc<BackendParticipantOutbound>,
     dispatch_closed: Arc<RwLock<bool>>,
     close_hook: RuntimeFilterParticipantCloseHook,
@@ -310,7 +347,7 @@ impl RuntimeFilterParticipant {
         transport_sink: Arc<dyn WorkerRuntimeFilterEnvelopeSink>,
     ) -> Result<Arc<Self>, RuntimeFilterContractError> {
         let outbound = Arc::new(BackendParticipantOutbound::new(
-            install.clone(),
+            install,
             transport_policy,
             transport_sink,
             state.observation_emitter(),
@@ -321,6 +358,7 @@ impl RuntimeFilterParticipant {
         Ok(Arc::new(Self {
             execution_id,
             state,
+            bindings: Arc::new(InstalledTaskBindings::new(&outbound.install)),
             outbound,
             dispatch_closed: Arc::new(RwLock::new(false)),
             close_hook: Arc::new(|_, _| Ok(())),
@@ -352,46 +390,18 @@ impl RuntimeFilterParticipant {
     /// every producer and consumer binding whose expected fragment instances
     /// name it.
     pub fn task_bindings(&self, task_key: UniqueId) -> BTreeSet<u32> {
-        let mut bindings = BTreeSet::new();
-        for channel in self.outbound.install.channels().values() {
-            for (binding_id, producer) in channel.producers() {
-                if producer.expected_tasks().contains(&task_key) {
-                    bindings.insert(binding_id.get());
-                }
-            }
-            for (binding_id, consumer) in channel.consumers() {
-                if consumer.expected_tasks().contains(&task_key) {
-                    bindings.insert(binding_id.get());
-                }
-            }
-        }
-        bindings
+        self.bindings
+            .by_task
+            .get(&task_key)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub(crate) fn admits_coordinator_feedback_carrier(&self, task_key: UniqueId) -> bool {
-        let install = &self.outbound.install;
-        if let Some(required) = install.required_scope_feedback_task() {
-            return required == task_key;
-        }
-
-        // An unrelated scan can finish before the join reduces its domain.
-        // A terminal task cannot advertise a new version, so reserve the
-        // shared carrier for a producer of a publishing channel.
-        let mut has_publication = false;
-        for channel in install.channels().values() {
-            if channel.coordinator_feedback_publication().is_none() {
-                continue;
-            }
-            has_publication = true;
-            if channel
-                .producers()
-                .values()
-                .any(|producer| producer.expected_tasks().contains(&task_key))
-            {
-                return true;
-            }
-        }
-        !has_publication
+        self.bindings
+            .feedback_carriers
+            .as_ref()
+            .is_none_or(|tasks| tasks.contains(&task_key))
     }
 
     /// The session of a fragment whose program binds exactly `bindings`.
@@ -415,8 +425,9 @@ impl RuntimeFilterParticipant {
                 "runtime filter participant does not belong to this execution attempt",
             ));
         }
-        let hosted = self.task_bindings(task_key);
-        if hosted != *bindings {
+        let empty = BTreeSet::new();
+        let hosted = self.bindings.by_task.get(&task_key).unwrap_or(&empty);
+        if hosted != bindings {
             return Err(RuntimeFilterContractError::invalid_contract(format!(
                 "fragment instance {task_key} binds runtime filters {bindings:?}, but \
                  this backend's participant installed {hosted:?} for it"
@@ -642,6 +653,7 @@ impl RuntimeFilterParticipant {
         Arc::new(Self {
             execution_id: self.execution_id,
             state: Arc::clone(&self.state),
+            bindings: Arc::clone(&self.bindings),
             outbound: Arc::clone(&self.outbound),
             dispatch_closed: Arc::clone(&self.dispatch_closed),
             close_hook,
@@ -1279,15 +1291,12 @@ pub(crate) mod tests {
         RuntimeEndpoint::new("127.0.0.1", port).expect("valid endpoint")
     }
 
-    fn final_domain_participant(
+    fn final_domain_channel(
+        binding_id: u32,
+        channel_id: u32,
+        tasks: impl IntoIterator<Item = UniqueId>,
         max_contribution_bytes: usize,
-    ) -> (
-        Arc<RuntimeFilterParticipant>,
-        RuntimeFilterProducerContract,
-        UniqueId,
-    ) {
-        let participant_identity = BackendParticipantIdentity::new(UniqueId::new(701, 703), 23);
-        let task_key = UniqueId::new(709, 711);
+    ) -> (RuntimeFilterProducerContract, BackendChannelInstall) {
         let schema = RuntimeFilterMembershipSchema::new(
             &DataType::Int64,
             RuntimeFilterNullSemantics::NeverMatches,
@@ -1295,8 +1304,8 @@ pub(crate) mod tests {
         .expect("Int64 membership schema is supported");
         let contract = RuntimeFilterExecutionContract::Membership(schema);
         let producer = RuntimeFilterProducerContract::final_domain(
-            novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(71),
-            RuntimeFilterChannelId::new(73),
+            novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(binding_id),
+            RuntimeFilterChannelId::new(channel_id),
             contract.clone(),
         )
         .expect("FinalDomain producer contract is valid");
@@ -1317,7 +1326,7 @@ pub(crate) mod tests {
                 novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
                     producer.clone(),
                     coverage_witness,
-                    [task_key],
+                    tasks,
                     max_contribution_bytes,
                 )
                 .expect("FinalDomain producer install"),
@@ -1326,6 +1335,19 @@ pub(crate) mod tests {
             [],
         )
         .expect("FinalDomain channel install");
+        (producer, channel)
+    }
+
+    fn final_domain_participant(
+        max_contribution_bytes: usize,
+    ) -> (
+        Arc<RuntimeFilterParticipant>,
+        RuntimeFilterProducerContract,
+        UniqueId,
+    ) {
+        let participant_identity = BackendParticipantIdentity::new(UniqueId::new(701, 703), 23);
+        let task_key = UniqueId::new(709, 711);
+        let (producer, channel) = final_domain_channel(71, 73, [task_key], max_contribution_bytes);
         let routing = BackendRoutingShard::new(
             participant_identity,
             1,
@@ -1465,6 +1487,108 @@ pub(crate) mod tests {
                 )
             }
         }
+    }
+
+    #[test]
+    fn sparse_task_sessions_share_only_the_current_install_and_keep_task_authority() {
+        let identity = BackendParticipantIdentity::new(UniqueId::new(701, 703), 23);
+        let first = UniqueId::new(709, 711);
+        let second = UniqueId::new(709, 712);
+        let shared = UniqueId::new(709, 713);
+        let (left, left_channel) = final_domain_channel(71, 73, [first, shared], 1024);
+        let (right, right_channel) = final_domain_channel(u32::MAX, 97, [second, shared], 1024);
+        let routing = BackendRoutingShard::new(
+            identity,
+            1,
+            [(&left, first), (&right, second)].map(|(producer, task)| {
+                let id = producer.binding_id();
+                BackendRoutingChannel::new(
+                    producer.channel_id(),
+                    [BackendRouteRole::Producer(id)],
+                    [],
+                    [],
+                    [((id, task), 1), ((id, shared), 1)],
+                )
+                .unwrap()
+            }),
+        )
+        .unwrap();
+        let install =
+            BackendParticipantInstall::new(identity, 1, [left_channel, right_channel], routing)
+                .unwrap();
+        let observation = RuntimeFilterObservationEmitter::from_install(&install, None);
+        let producers = [&left, &right]
+            .into_iter()
+            .map(|producer| {
+                let session = WorkerRuntimeFilterSession::from_channel_install(
+                    identity,
+                    install.channels()[&producer.channel_id()].clone(),
+                    observation.clone(),
+                )
+                .unwrap();
+                (producer.binding_id(), Arc::new(session))
+            })
+            .collect();
+        let participant = RuntimeFilterParticipant::from_test_parts(
+            execution_id(),
+            install,
+            observation,
+            transport_policy(),
+            producers,
+            BTreeMap::new(),
+            Arc::new(DiscardSink),
+        )
+        .unwrap();
+        let mut sessions = Vec::new();
+        for (task, expected) in [
+            (first, BTreeSet::from([71])),
+            (second, BTreeSet::from([u32::MAX])),
+            (shared, BTreeSet::from([71, u32::MAX])),
+        ] {
+            assert_eq!(participant.task_bindings(task), expected);
+            sessions.push(
+                participant
+                    .session_for_task_bindings(execution_id(), task, &expected)
+                    .unwrap()
+                    .unwrap(),
+            );
+        }
+        assert!(
+            participant
+                .session_for_task_bindings(execution_id(), shared, &BTreeSet::from([71]))
+                .is_err()
+        );
+        assert!(
+            participant
+                .session_for_task_bindings(execution_id(), first, &BTreeSet::from([u32::MAX]))
+                .is_err()
+        );
+        assert!(
+            sessions[0]
+                .open_final_domain_completion(RuntimeFilterFinalDomainOpenRequest::new(right, 1))
+                .is_err()
+        );
+
+        let old_index = Arc::downgrade(&participant.bindings);
+        participant
+            .close(QueryTerminationReason::QueryTerminationLocalFailure)
+            .unwrap();
+        drop(participant);
+        assert!(old_index.upgrade().is_none());
+        let (replacement, producer, task) = final_domain_participant(1024);
+        assert!(
+            replacement
+                .session_for_task_bindings(execution_id(), second, &BTreeSet::new())
+                .unwrap()
+                .is_none()
+        );
+        assert!(matches!(
+            sessions[0]
+                .open_final_domain_completion(RuntimeFilterFinalDomainOpenRequest::new(left, 1))
+                .unwrap(),
+            RuntimeFilterBindOutcome::Unavailable(UnavailableReason::RouteUnavailable)
+        ));
+        let _completion = open_final_domain_completion(&replacement, producer, task, 1);
     }
 
     #[test]
@@ -2275,6 +2399,24 @@ pub(crate) mod tests {
             BackendRouteRole::Consumer(consumer_contract.binding_id()),
         )
         .expect("target endpoint");
+        let wrong_target = BackendRoutingEdge::new(
+            edge_id,
+            source_endpoint.clone(),
+            BackendRouteEndpoint::new(
+                2,
+                BackendRouteRole::Consumer(
+                    novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(77),
+                ),
+            )
+            .unwrap(),
+            BackendRoutePeer::Remote {
+                worker_process_id: novarocks_cluster_types::testkit::worker_process_id(),
+                participant_id: 1,
+                endpoint: endpoint(9071),
+            },
+            [BackendEnvelopeKind::Unavailable],
+        )
+        .unwrap();
         let target_edge = BackendRoutingEdge::new(
             edge_id,
             source_endpoint,
@@ -2311,6 +2453,27 @@ pub(crate) mod tests {
             [],
         )
         .expect("target channel");
+        // The installed consumer lists this edge, but the authorized route
+        // targets a different binding. An edge-only session search would misdeliver.
+        let inconsistent = BackendParticipantInstall::new(
+            identity,
+            2,
+            [target_channel.clone()],
+            BackendRoutingShard::new(
+                identity,
+                2,
+                [BackendRoutingChannel::new(
+                    producer.channel_id(),
+                    [BackendRouteRole::Consumer(consumer_contract.binding_id())],
+                    [wrong_target],
+                    [],
+                    [],
+                )
+                .unwrap()],
+            )
+            .unwrap(),
+        )
+        .unwrap();
         let target_routing = BackendRoutingShard::new(
             identity,
             2,
@@ -2337,6 +2500,16 @@ pub(crate) mod tests {
             )
             .expect("target session"),
         );
+        let rejected_target = RuntimeFilterParticipant::from_test_parts(
+            execution_id(),
+            inconsistent,
+            target_observation.clone(),
+            transport_policy(),
+            BTreeMap::new(),
+            BTreeMap::from([(consumer_contract.binding_id(), target_session.clone())]),
+            Arc::new(DiscardSink),
+        )
+        .unwrap();
         let target = RuntimeFilterParticipant::from_test_parts(
             execution_id(),
             target_install,
@@ -2379,6 +2552,11 @@ pub(crate) mod tests {
         )
         .expect("delivery envelope");
 
+        assert!(matches!(
+            rejected_target.dispatch_envelope(envelope.clone()).status(),
+            novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Rejected
+        ));
+        assert!(subscription.try_outcome().is_none());
         assert!(matches!(
             target.dispatch_envelope(envelope).status(),
             novarocks_worker::runtime_filter::domain::BackendAcceptStatus::Accepted

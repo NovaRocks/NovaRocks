@@ -38,7 +38,7 @@ use super::domain::{
     BackendChannelIdentity, BackendDeliveryAdmission, BackendDeliveryPreparation,
     BackendDeliveryRouteIdentity, BackendEnvelopeKind, BackendIngressDedupe, BackendIngressResult,
     BackendParticipantIdentity, BackendParticipantInstall, BackendProducerStreamIdentity,
-    BackendRouteEdgeId, BackendTransportSequence, WorkerRuntimeFilterEvent,
+    BackendRouteEdgeId, BackendRouteRole, BackendTransportSequence, WorkerRuntimeFilterEvent,
     WorkerRuntimeFilterEventObserver, WorkerRuntimeFilterSession,
 };
 use super::observation::RuntimeFilterObservationEmitter;
@@ -115,26 +115,25 @@ pub fn dispatch_delivery_frame(
     route: DeliveryIngressRoute,
     frame: DeliveryIngressFrame<'_>,
 ) -> BackendIngressResult {
-    if install
-        .routing()
-        .authorize_delivery(route.channel_id, route.route_edge_id, frame.kind)
-        .is_err()
-    {
+    let Ok(edge) =
+        install
+            .routing()
+            .authorize_delivery(route.channel_id, route.route_edge_id, frame.kind)
+    else {
         return rejected(
             "runtime filter ingress rejected [artifact-delivery]: route is not authorized for this delivery",
         );
-    }
-    let Some((binding_id, session)) = consumer_sessions.iter().find_map(|(binding_id, session)| {
-        session
-            .channel()
-            .consumers()
-            .get(binding_id)
-            .filter(|consumer| consumer.route_edge_ids().contains(&route.route_edge_id))
-            .map(|_| (*binding_id, Arc::clone(session)))
-    }) else {
-        return rejected(
+    };
+    let unowned = || {
+        rejected(
             "runtime filter ingress rejected [artifact-delivery]: no installed consumer owns this route",
-        );
+        )
+    };
+    let BackendRouteRole::Consumer(binding_id) = edge.target().role() else {
+        return unowned();
+    };
+    let Some(session) = consumer_sessions.get(&binding_id) else {
+        return unowned();
     };
     if session.channel().channel_id() != route.channel_id {
         return rejected(
@@ -142,10 +141,11 @@ pub fn dispatch_delivery_frame(
         );
     }
     let Some(consumer) = session.channel().consumers().get(&binding_id) else {
-        return rejected(
-            "runtime filter ingress rejected [artifact-delivery]: consumer install disappeared",
-        );
+        return unowned();
     };
+    if !consumer.route_edge_ids().contains(&route.route_edge_id) {
+        return unowned();
+    }
     let terminal = match frame.kind {
         BackendEnvelopeKind::FinalArtifact => Some(LiveTerminal::Completed),
         BackendEnvelopeKind::CompletedWithoutArtifact => {
@@ -168,7 +168,7 @@ pub fn dispatch_delivery_frame(
         };
     }
     let prepare = || {
-        let outcome = decode_delivery(binding_id, &session, consumer, &frame)?;
+        let outcome = decode_delivery(binding_id, session, consumer, &frame)?;
         let version = match &outcome {
             SnapshotAcquireOutcome::Published(snapshot) => Some(snapshot.logical_version()),
             _ => None,
@@ -219,7 +219,7 @@ pub fn dispatch_delivery_frame(
     let version = reservation.version;
     let verdict = if let Some(outcome) = outcome {
         if session
-            .publish_materialized(route.route_edge_id, outcome, terminal)
+            .publish_materialized(binding_id, route.route_edge_id, outcome, terminal)
             .is_err()
         {
             return rejected(

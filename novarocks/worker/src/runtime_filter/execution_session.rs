@@ -83,8 +83,8 @@ pub trait RuntimeFilterParticipantOutbound: Send + Sync {
 pub struct WorkerRuntimeFilterExecutionSession {
     task_key: UniqueId,
     participant: BackendParticipantIdentity,
-    producers: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
-    consumers: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
+    producers: Arc<BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>>,
+    consumers: Arc<BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>>,
     outbound: Arc<dyn RuntimeFilterParticipantOutbound>,
     observation: Arc<RuntimeFilterObservationEmitter>,
     cancelled: Arc<AtomicBool>,
@@ -94,8 +94,8 @@ impl WorkerRuntimeFilterExecutionSession {
     pub fn new(
         task_key: UniqueId,
         participant: BackendParticipantIdentity,
-        producers: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
-        consumers: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
+        producers: Arc<BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>>,
+        consumers: Arc<BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>>,
         outbound: Arc<dyn RuntimeFilterParticipantOutbound>,
         observation: Arc<RuntimeFilterObservationEmitter>,
         cancelled: Arc<AtomicBool>,

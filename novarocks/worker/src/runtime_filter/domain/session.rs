@@ -845,14 +845,15 @@ impl WorkerRuntimeFilterSession {
     /// route. It accepts neither Arrow values nor row/scan evaluator facts.
     pub fn publish_materialized(
         &self,
+        binding_id: RuntimeFilterBindingId,
         route_edge_id: BackendRouteEdgeId,
         outcome: SnapshotAcquireOutcome,
         terminal: Option<LiveTerminal>,
     ) -> Result<(), RuntimeFilterContractViolation> {
         let consumer = self
             .consumers
-            .values()
-            .find(|consumer| consumer.routes.contains(&route_edge_id))
+            .get(&binding_id)
+            .filter(|consumer| consumer.routes.contains(&route_edge_id))
             .ok_or_else(|| {
                 contract_violation(
                     RuntimeFilterContractViolationKind::UnauthorizedBinding,
@@ -1911,8 +1912,24 @@ mod tests {
         else {
             panic!("installed consumer-only binding must subscribe")
         };
+        for (binding_id, edge_id) in [(70, 105), (71, 101)] {
+            let error = session
+                .publish_materialized(
+                    RuntimeFilterBindingId::new(binding_id),
+                    BackendRouteEdgeId::new(edge_id),
+                    SnapshotAcquireOutcome::Unavailable(UnavailableReason::ProducerFailed),
+                    None,
+                )
+                .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                RuntimeFilterContractViolationKind::UnauthorizedBinding
+            );
+            assert!(subscription_pin.try_outcome().is_none());
+        }
         session
             .publish_materialized(
+                RuntimeFilterBindingId::new(70),
                 BackendRouteEdgeId::new(101),
                 SnapshotAcquireOutcome::Unavailable(UnavailableReason::ProducerFailed),
                 None,

@@ -206,6 +206,10 @@ pub struct BackendRoutingChannel {
     local_roles: BTreeSet<BackendRouteRole>,
     inbound_edges: Vec<BackendRoutingEdge>,
     outbound_edges: Vec<BackendRoutingEdge>,
+    inbound_by_id: BTreeMap<BackendRouteEdgeId, usize>,
+    outbound_by_id: BTreeMap<BackendRouteEdgeId, usize>,
+    inbound_contributions: BTreeMap<(RuntimeFilterBindingId, u32), Vec<usize>>,
+    outbound_contributions: BTreeMap<RuntimeFilterBindingId, Vec<usize>>,
     producer_participants: BTreeMap<(RuntimeFilterBindingId, UniqueId), u32>,
 }
 
@@ -229,20 +233,38 @@ impl BackendRoutingChannel {
         // rejection within either projection, but accept the one valid
         // cross-projection duplicate only when it is the identical self edge.
         let mut inbound_by_id = BTreeMap::new();
-        for edge in &inbound_edges {
-            if inbound_by_id.insert(edge.id(), edge).is_some() {
+        let mut inbound_contributions = BTreeMap::<_, Vec<_>>::new();
+        for (index, edge) in inbound_edges.iter().enumerate() {
+            if inbound_by_id.insert(edge.id(), index).is_some() {
                 return Err(BackendRoutingError::DuplicateRouteEdge(edge.id()));
             }
+            if let (BackendRouteRole::Producer(binding), BackendRouteRole::Aggregator) =
+                (edge.source.role(), edge.target.role())
+            {
+                inbound_contributions
+                    .entry((binding, edge.source.participant_id()))
+                    .or_default()
+                    .push(index);
+            }
         }
-        let mut outbound_ids = BTreeSet::new();
-        for edge in &outbound_edges {
-            if !outbound_ids.insert(edge.id()) {
+        let mut outbound_by_id = BTreeMap::new();
+        let mut outbound_contributions = BTreeMap::<_, Vec<_>>::new();
+        for (index, edge) in outbound_edges.iter().enumerate() {
+            if outbound_by_id.insert(edge.id(), index).is_some() {
                 return Err(BackendRoutingError::DuplicateRouteEdge(edge.id()));
             }
             if let Some(inbound) = inbound_by_id.get(&edge.id())
-                && (*inbound != edge || !edge.is_loopback_self())
+                && (&inbound_edges[*inbound] != edge || !edge.is_loopback_self())
             {
                 return Err(BackendRoutingError::DuplicateRouteEdge(edge.id()));
+            }
+            if let (BackendRouteRole::Producer(binding), BackendRouteRole::Aggregator) =
+                (edge.source.role(), edge.target.role())
+            {
+                outbound_contributions
+                    .entry(binding)
+                    .or_default()
+                    .push(index);
             }
         }
         let mut participants = BTreeMap::new();
@@ -263,6 +285,10 @@ impl BackendRoutingChannel {
             local_roles,
             inbound_edges,
             outbound_edges,
+            inbound_by_id,
+            outbound_by_id,
+            inbound_contributions,
+            outbound_contributions,
             producer_participants: participants,
         })
     }
@@ -351,10 +377,35 @@ impl BackendRoutingShard {
                 role: source,
             });
         }
-        let edges = channel.outbound_edges.iter().filter(|edge| {
-            edge.source.role() == source && edge.target.role() == BackendRouteRole::Aggregator
-        });
-        self.decision(channel_id, source, kind, edges)
+        let edges = channel
+            .outbound_contributions
+            .get(&binding_id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let edge = match edges {
+            [index] => &channel.outbound_edges[*index],
+            [] => {
+                return Err(BackendRoutingError::ForbiddenOutboundKind {
+                    channel: channel_id,
+                    role: source,
+                    kind,
+                });
+            }
+            _ => {
+                return Err(BackendRoutingError::AmbiguousOutboundRoute {
+                    channel: channel_id,
+                    role: source,
+                });
+            }
+        };
+        if !edge.allows(kind) {
+            return Err(BackendRoutingError::ForbiddenOutboundKind {
+                channel: channel_id,
+                role: source,
+                kind,
+            });
+        }
+        self.make_decision([edge])
     }
 
     pub fn route_delivery(
@@ -367,9 +418,9 @@ impl BackendRoutingShard {
         let mut edges = Vec::with_capacity(route_edge_ids.len());
         for route_edge_id in route_edge_ids {
             let edge = channel
-                .outbound_edges
-                .iter()
-                .find(|edge| edge.id() == *route_edge_id)
+                .outbound_by_id
+                .get(route_edge_id)
+                .map(|&index| &channel.outbound_edges[index])
                 .ok_or(BackendRoutingError::UnknownRouteEdge {
                     channel: channel_id,
                     edge: *route_edge_id,
@@ -414,17 +465,12 @@ impl BackendRoutingShard {
                 binding: binding_id,
                 task_key,
             })?;
-        let source_role = BackendRouteRole::Producer(binding_id);
         let edges = channel
-            .inbound_edges
-            .iter()
-            .filter(|edge| {
-                edge.source.participant_id() == source_participant
-                    && edge.source.role() == source_role
-                    && edge.target.role() == BackendRouteRole::Aggregator
-            })
-            .collect::<Vec<_>>();
-        let edge = match edges.as_slice() {
+            .inbound_contributions
+            .get(&(binding_id, source_participant))
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let edge = match edges {
             [] => {
                 return Err(BackendRoutingError::UnknownInboundProducerRoute {
                     channel: channel_id,
@@ -432,7 +478,7 @@ impl BackendRoutingShard {
                     participant: source_participant,
                 });
             }
-            [edge] => *edge,
+            [index] => &channel.inbound_edges[*index],
             _ => {
                 return Err(BackendRoutingError::AmbiguousInboundRoute {
                     channel: channel_id,
@@ -478,9 +524,9 @@ impl BackendRoutingShard {
         }
         let channel = self.channel(channel_id)?;
         let edge = channel
-            .inbound_edges
-            .iter()
-            .find(|edge| edge.id() == route_edge_id)
+            .inbound_by_id
+            .get(&route_edge_id)
+            .map(|&index| &channel.inbound_edges[index])
             .ok_or(BackendRoutingError::UnknownRouteEdge {
                 channel: channel_id,
                 edge: route_edge_id,
@@ -509,40 +555,6 @@ impl BackendRoutingShard {
         self.channels
             .get(&channel_id)
             .ok_or(BackendRoutingError::UnknownChannel(channel_id))
-    }
-
-    fn decision<'a>(
-        &self,
-        channel: RuntimeFilterChannelId,
-        source: BackendRouteRole,
-        kind: BackendEnvelopeKind,
-        edges: impl Iterator<Item = &'a BackendRoutingEdge>,
-    ) -> Result<BackendRouteDecision, BackendRoutingError> {
-        let edges = edges.collect::<Vec<_>>();
-        let edge = match edges.as_slice() {
-            [] => {
-                return Err(BackendRoutingError::ForbiddenOutboundKind {
-                    channel,
-                    role: source,
-                    kind,
-                });
-            }
-            [edge] => *edge,
-            _ => {
-                return Err(BackendRoutingError::AmbiguousOutboundRoute {
-                    channel,
-                    role: source,
-                });
-            }
-        };
-        if !edge.allows(kind) {
-            return Err(BackendRoutingError::ForbiddenOutboundKind {
-                channel,
-                role: source,
-                kind,
-            });
-        }
-        self.make_decision([edge])
     }
 
     fn make_decision<'a>(
@@ -861,6 +873,119 @@ mod tests {
             )
             .is_ok()
         );
+    }
+
+    #[test]
+    fn loopback_indexes_preserve_delivery_order_and_reject_same_direction_duplicates() {
+        let channel = RuntimeFilterChannelId::new(31);
+        let producer = BackendRouteRole::Producer(RuntimeFilterBindingId::new(17));
+        let consumer = BackendRouteRole::Consumer(RuntimeFilterBindingId::new(u32::MAX));
+        let edge = |id| {
+            BackendRoutingEdge::new(
+                BackendRouteEdgeId::new(id),
+                BackendRouteEndpoint::new(1, producer).unwrap(),
+                BackendRouteEndpoint::new(1, consumer).unwrap(),
+                BackendRoutePeer::Loopback,
+                [BackendEnvelopeKind::Artifact],
+            )
+            .unwrap()
+        };
+        for (inbound, outbound) in [
+            (vec![edge(9), edge(9)], vec![]),
+            (vec![], vec![edge(9), edge(9)]),
+        ] {
+            assert!(
+                matches!(BackendRoutingChannel::new(channel,[producer,consumer],inbound,outbound,[]),Err(BackendRoutingError::DuplicateRouteEdge(id)) if id==BackendRouteEdgeId::new(9))
+            );
+        }
+        let routes = BackendRoutingChannel::new(
+            channel,
+            [producer, consumer],
+            [edge(9), edge(41)],
+            [edge(41), edge(9)],
+            [],
+        )
+        .unwrap();
+        let shard = BackendRoutingShard::new(
+            BackendParticipantIdentity::new(UniqueId::new(1, 2), 3),
+            1,
+            [routes],
+        )
+        .unwrap();
+        let order = [
+            BackendRouteEdgeId::new(9),
+            BackendRouteEdgeId::new(41),
+            BackendRouteEdgeId::new(9),
+        ];
+        let decision = shard
+            .route_delivery(channel, &order, BackendEnvelopeKind::Artifact)
+            .unwrap();
+        assert_eq!(decision.loopback_route_edge_ids(), order);
+        assert_eq!(
+            shard
+                .authorize_delivery(channel, order[1], BackendEnvelopeKind::Artifact)
+                .unwrap()
+                .target()
+                .role(),
+            consumer
+        );
+        assert!(matches!(
+            shard.authorize_delivery(channel, order[1], BackendEnvelopeKind::FinalArtifact),
+            Err(BackendRoutingError::ForbiddenInboundKind { .. })
+        ));
+        assert!(matches!(
+            shard.route_delivery(channel, &order, BackendEnvelopeKind::FinalArtifact),
+            Err(BackendRoutingError::ForbiddenOutboundKind { .. })
+        ));
+    }
+
+    #[test]
+    fn a_contribution_requires_one_route_for_the_exact_producer_and_source() {
+        let channel = RuntimeFilterChannelId::new(11);
+        let binding = RuntimeFilterBindingId::new(19);
+        let task = UniqueId::new(5, 6);
+        let producer = BackendRouteRole::Producer(binding);
+        let edge = |id| {
+            BackendRoutingEdge::new(
+                BackendRouteEdgeId::new(id),
+                BackendRouteEndpoint::new(1, producer).unwrap(),
+                BackendRouteEndpoint::new(1, BackendRouteRole::Aggregator).unwrap(),
+                BackendRoutePeer::Loopback,
+                [BackendEnvelopeKind::Contribution],
+            )
+            .unwrap()
+        };
+        let routes = BackendRoutingChannel::new(
+            channel,
+            [producer, BackendRouteRole::Aggregator],
+            [edge(11), edge(59)],
+            [edge(11), edge(59)],
+            [((binding, task), 1), ((binding, UniqueId::new(5, 7)), 2)],
+        )
+        .unwrap();
+        let shard = BackendRoutingShard::new(
+            BackendParticipantIdentity::new(UniqueId::new(1, 2), 3),
+            1,
+            [routes],
+        )
+        .unwrap();
+        assert!(matches!(
+            shard.authorize_contribution(channel, binding, task, BackendEnvelopeKind::Contribution),
+            Err(BackendRoutingError::AmbiguousInboundRoute { .. })
+        ));
+        assert!(matches!(
+            shard.authorize_contribution(
+                channel,
+                binding,
+                UniqueId::new(5, 7),
+                BackendEnvelopeKind::Contribution
+            ),
+            Err(BackendRoutingError::UnknownInboundProducerRoute { .. })
+        ));
+        assert!(matches!(
+            shard.route_producer(channel, binding, BackendEnvelopeKind::Contribution),
+            Err(BackendRoutingError::AmbiguousOutboundRoute { .. })
+        ));
     }
 
     #[test]
