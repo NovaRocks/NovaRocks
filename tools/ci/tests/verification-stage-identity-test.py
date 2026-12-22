@@ -41,7 +41,7 @@ class Stages(unittest.TestCase):
         marker=self.root/'executed';bin_dir=self.root/'bin';bin_dir.mkdir()
         cargo=bin_dir/'cargo';cargo.write_text('#!/bin/sh\necho executed >"$STAGE_EXECUTION_MARKER"\nexit 91\n');cargo.chmod(0o755)
         environment=dict(os.environ,PATH=str(bin_dir)+os.pathsep+os.environ['PATH'],STAGE_EXECUTION_MARKER=str(marker))
-        for name in ('CI build inputs','locked Cargo metadata','legacy branding','workspace nextest and doctests','memory-model:loom','control-runtime:loom','resource-api:loom'):
+        for name in ('CI build inputs','locked Cargo metadata','cargo fmt','cargo clippy','Cargo dependency policy','unused dependencies','workspace nextest and doctests','memory-model:loom','control-runtime:loom','resource-api:loom'):
             output=self.root/('runtime-'+name.replace('/','-'))
             result=subprocess.run(['bash',str(REPO/'tools/ci/local-full-ci.sh'),'--describe-stage',name,str(self.root/'absent-receipt'),str(output)],cwd=REPO,env=environment,text=True,capture_output=True)
             self.assertEqual(result.returncode,0,result.stderr)
@@ -83,6 +83,30 @@ run_fail_fast_stage 'CI build inputs' stage.log ci_validate_build_inputs dev
         self.assertEqual(marker.read_text().splitlines(),['deny --locked check bans licenses sources'])
         self.assertEqual(result.returncode,23,result.stderr)
         self.assertEqual(result.stderr,'')
+
+    def test_engineering_steps_propagate_their_own_failure(self):
+        marker = self.root / 'commands'
+        cargo = self.root / 'cargo'
+        cargo.write_text("""#!/bin/sh
+echo "$*" >> "$TRACE"
+if [ "$*" = "metadata --locked --no-deps --format-version 1" ]; then
+    echo '{"packages":[{"id":"a","name":"a","manifest_path":"/tmp/a/Cargo.toml"}],"workspace_members":["a"]}'
+    exit 0
+fi
+exit 23
+""")
+        cargo.chmod(0o755)
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], TRACE=str(marker))
+        for stage, commands in (("cargo fmt", ["metadata --locked --no-deps --format-version 1",
+                                               "fmt --package a --check"]),
+                                ("locked Cargo metadata", ["metadata --locked --format-version 1"]),
+                                ("cargo clippy", [f"clippy --workspace --profile dev --locked --target-dir {REPO}/target --all-targets -- -D warnings"])):
+            with self.subTest(stage=stage):
+                marker.write_text("")
+                result = subprocess.run(run.stage_argv(REPO, self.native, {"name":stage}, self.root/stage),
+                                        cwd=REPO, env=env, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 23, result.stderr)
+                self.assertEqual(marker.read_text().splitlines(), commands)
 
     def test_record_keeps_native_and_dispatcher_commands(self):
         script = self.root / 'native'

@@ -74,6 +74,7 @@ ci_invocation_start() {
   echo captured
 }
 ci_invocation_finish() { :; }
+ci_check_system_result() { :; }
 ci_epoch() { echo 1; }
 ci_bound_binary() { case "$1" in novarocks) echo "$PRIMARY" ;; novarocks-system-tests) echo "$RUNNER" ;; esac; }
 ci_run_logged() { : >"$1"; }
@@ -150,21 +151,11 @@ ci_run_system_scenarios "$RUNNER" "$PRIMARY" "$ROLE_TEMPLATE" "$OUTPUT/artifacts
             run.functional.system_execution_selection(
                 ['limit'], {active: [], paused: []}, original, changed_profile)
 
-    def test_loads_v5_and_v6_without_rewriting_frozen_argv(self):
-        path = self.root / 'selection.json'
-        argument_sets = {5: ['--member', 'system-scenario:fixture/one'],
-                         6: ['--feature', 'limit']}
-        for schema, expected in argument_sets.items():
-            side = dict(self.chosen['functional_verification']['system'])
-            if schema == 6:
-                side['execution_arguments'] = expected
-            choice = dict(self.chosen, functional_verification={'system': side})
-            serialized = json.dumps({'schema': schema, 'selection': choice})
-            path.write_text(serialized)
-            saved = run.read_json(path, run.READABLE_FROZEN_SELECTION_SCHEMAS)
-            argv = run.functional_argv(self.native, saved['selection'], 'system')
-            self.assertEqual(argv[-3:-1], expected)
-            self.assertEqual(path.read_text(), serialized)
+    def test_uses_frozen_execution_arguments(self):
+        side = self.chosen['functional_verification']['system']
+        side['execution_arguments'] = ['--feature', 'limit']
+        argv = run.functional_argv(self.native, self.chosen, 'system')
+        self.assertEqual(argv[-3:-1], side['execution_arguments'])
 
     def test_template_override_is_bound_to_frozen_directory_content(self):
         custom = self.root / 'custom template'

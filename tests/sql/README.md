@@ -257,7 +257,7 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 case的`diagnostics`独立保存publication故障中原查询的错误、部分执行和保留状态，不进入`oracle.required/executed`。保留诊断不授予正确性断言或完整`R_old`输入资格；真实保留失败仍使原case失败，不能靠诊断字段伪造PASS。
 
-开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。正式准入与全量按 suite 归组。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
+开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。手动回归按 suite 归组，逐批核验计划成员、执行、退出与清理。`--scope full` 仍缺显式范围，`--from` 只在新目录生成 SQL 报告。见[测试流程](../../docs/guides/zh/developer-guide/testing/workflow.md)。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
 
 ## 受管进程与原始双流
 

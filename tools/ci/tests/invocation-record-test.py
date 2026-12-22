@@ -29,6 +29,8 @@ from unittest import mock
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lib'))
 import invocation_record as record
 import identity_snapshot
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from verification import models
 
 
 class Records(unittest.TestCase):
@@ -36,6 +38,64 @@ class Records(unittest.TestCase):
         self.temporary=tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root=Path(self.temporary.name)
+
+    def test_models_keep_distinct_native_invocations_for_the_current_attempt(self):
+        repo = Path(__file__).resolve().parents[3]
+        root = self.root.resolve()
+        env = dict(os.environ, NOVA_VERIFY_RUN_ID=root.name, NOVA_VERIFY_ATTEMPT_ID=root.name)
+        env.pop('NOVA_VERIFY_PREPARED', None)
+        for name in ('rustc', 'rustup'):
+            compiler = root / name
+            compiler.write_text('#!/bin/sh\necho test-toolchain\n')
+            compiler.chmod(0o755)
+        env["PATH"] = str(root) + os.pathsep + env["PATH"]
+        stages = [item for item in models.run.stage_declarations(repo)["stages"] if item.get("mode")]
+        self.assertCountEqual([stage["mode"] for stage in stages], ["loom", "loom", "loom", "miri"])
+        with mock.patch.object(models.run, 'stage_argv', return_value=[sys.executable, '-c', 'pass']), \
+             mock.patch.object(models.run, 'stage_spec', return_value={}):
+            for stage in stages:
+                models.dedicated(repo, root, stage, env)
+        results = [json.loads((root/'models'/stage['name']/'result.json').read_text()) for stage in stages]
+        self.assertEqual(len({row["ref"] for row in results}), len(stages))
+        for row, stage in zip(results, stages):
+            native = json.loads(Path(row["ref"]).read_text())
+            self.assertEqual((native["run_id"], native["attempt_id"]), (root.name, root.name))
+            self.assertEqual(native["units"], ["stage:" + stage["name"] + "#" + stage["mode"]])
+            self.assertTrue(Path(native["log"]).is_file())
+            self.assertTrue(Path(native["materials"]["toolchain"]).is_file())
+            for run_id, attempt in (("wrong", root.name), (root.name, "wrong")):
+                with self.assertRaises(ValueError):
+                    models.read_invocation(row["ref"], attempt, run_id=run_id)
+
+    def test_model_toolchain_failure_stops_before_dispatch(self):
+        with mock.patch.object(models.run, 'stage_spec') as launch:
+            with self.assertRaisesRegex(ValueError, "toolchain unavailable"):
+                models.dedicated(self.root, self.root, dict(name="missing", mode="miri"), {"PATH": ""})
+            launch.assert_not_called()
+        with mock.patch.dict(os.environ, LOOM_CHECKPOINT_INTERVAL="1", LOOM_MAX_PERMUTATIONS="1"), \
+             mock.patch.object(models, "embedded") as launch:
+            with self.assertRaisesRegex(ValueError, "external Loom overrides"):
+                models.execute(self.root, self.root, True)
+            launch.assert_not_called()
+
+    def test_embedded_uses_one_exact_ignored_selection(self):
+        root = self.root.resolve()
+        inputs = root / 'rust/inputs'
+        inputs.mkdir(parents=True)
+        (inputs/'prepared.json').write_text(json.dumps(dict(schema=2, profile='dev')))
+        members = {"rust-test:p::one":"test(=one)", "rust-test:q::two":"test(=two)"}
+        (root/'actual.json').write_text(json.dumps(dict(schema=2, run_id=root.name, attempt_id=root.name,
+            units=sorted(members), exit={"code":1}, materials={"execution_index":str(root/"rust-loom/execution-index.json")})))
+        with mock.patch.object(models.run, "recorded_invocation", return_value=(1, root/'actual.json')) as launch, \
+             mock.patch.object(models, "check", return_value={"safe_to_continue":True}):
+            self.assertEqual(models.embedded(root, root, {"preparation_id":"p"}, members, {}), 1)
+        args = launch.call_args.args
+        self.assertEqual(args[4], sorted(members))
+        argv = args[5]
+        self.assertEqual(argv[argv.index("--prepared")+1], inputs)
+        self.assertEqual(argv[-4:], ["--run-ignored", "only", "-E", "test(=one) | test(=two)"])
+        self.assertIn("--no-doctest", argv)
+        self.assertEqual(json.loads(argv[argv.index("--expected-selection")+1].read_text()), sorted(members))
 
     def test_started_final_original_exit_and_atomic_persistence(self):
         path=record.start(self.root,self.root,'stage','fixture',['stage:fixture'],['false'],

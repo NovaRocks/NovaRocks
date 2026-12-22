@@ -63,18 +63,16 @@ else:
                                             text=True, capture_output=True)
                     self.assertEqual(result.returncode == 0, case == 'ok', result.stderr)
 
-    def test_changes_select_independent_loom_and_require_a_receipt(self):
+    def test_changes_defer_loom_after_resolving_impact(self):
         stages = json.loads(subprocess.check_output(
             ['bash', 'tools/ci/local-full-ci.sh', '--list-stages'], cwd=REPO))
         for path in ['novarocks/resource/api/src/stop.rs', 'tools/ci/resource-api-model-checks.sh']:
             selection = select([path], {'version': 1, 'workspace_members': [], 'packages': []},
                                stages, {'rules': []}, REPO)
-            stage = next(row for row in selection['stages'] if row['name'] == 'resource-api:loom')
+            stage = next(row for row in selection['deferred_stages'] if row['name'] == 'resource-api:loom')
             self.assertEqual((stage['tier'], stage['mode']), ('full', 'loom'))
-            delivery = run.independent_delivery({
-                'layer_ok': True, 'independent_obligations': [{'key': 'stage:resource-api:loom#loom'}]
-            }, {}, [])
-            self.assertEqual(delivery['status'], 'incomplete')
+            self.assertEqual(stage['deferred']['backstop'], 'full verification')
+            self.assertNotIn(stage['name'], [item['name'] for item in selection['stages']])
 
 
 if __name__ == '__main__':

@@ -45,7 +45,7 @@ under the License.
 
 例如 [System 固定输入](../../../../../tests/system-test-runner/fixtures/) 随测试程序维护。移动测试数据前先搜索 `include_str!`、运行时路径、清单与摘要，再检查受影响的读取与校验。覆盖范围以用例实际读取的路径为准。
 
-区分[开发验证和 PR 准入](test-governance.md#三层验证与证据组合)。历史记录可以用于追查当时的输入和例外，不能推断当前提交的状态。
+参照[测试流程与结果判读](workflow.md)选择入口，区分[四层验证与证据组合](test-governance.md#四层验证与证据组合)。历史记录可以用于追查当时的输入和例外，不能推断当前提交的状态。
 
 - [TST-G2 验证快照](history/tst-g2-validation-status.md)
 - [早期单元测试修复和 Paimon 暂停记录](history/baseline-unit-test-repair-status.md)

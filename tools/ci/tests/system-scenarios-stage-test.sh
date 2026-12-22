@@ -95,7 +95,7 @@ import hashlib,json,sys
 from pathlib import Path
 root=Path(sys.argv[1]);root.mkdir(parents=True,exist_ok=True)
 if sys.argv[2]!='missing':
-    resource=[] if sys.argv[2]=='ok' else [{"state":sys.argv[2]}]
+    resource=[] if sys.argv[2] in ('ok','mismatch') else [{"state":sys.argv[2]}]
     (root/'scenario-teardown.json').write_text(json.dumps({"schema":1,"fixture":{"launch_config":"ok","teardown":{"status":"ok"},"resources":resource},"cluster":{"launch":"ok","shutdown":"ok","partial_cleanup":None}}))
 cluster_size = int(sys.argv[7])
 roles = [
@@ -109,8 +109,8 @@ raw = json.dumps(config).encode()
 digest = hashlib.sha256(raw).hexdigest()
 (root/'scenario-effective-launch-config.json').write_bytes(raw)
 (root/'scenario-evidence.json').write_text(json.dumps({
-    'schema_version': 6, 'scenario': sys.argv[3],
-    'outcome': ('failed' if sys.argv[3] == sys.argv[5] else 'passed') if sys.argv[4] else 'Passed',
+    'schema_version': 6, 'scenario': 'wrong' if sys.argv[2]=='mismatch' else sys.argv[3],
+    'outcome': 'failed' if sys.argv[3] == sys.argv[5] else 'passed',
     'role_template_dir': str(Path(sys.argv[6]).resolve()),
     'role_template_sha256': 'd1c31bf0e1fe83e4d60b08866a9f1acd39e70940e0f6199616c489f81ffcfab3',
     'launch_profile': 'fault-scenario', 'cluster_size': cluster_size,
@@ -145,7 +145,7 @@ CI_RUN_DIR="$tmpdir/run"; mkdir -p "$CI_RUN_DIR"
 CI_SUMMARY="$CI_RUN_DIR/summary.md"
 ci_init_summary_state
 ci_select_system_scenarios "$runner" "$tmpdir/default"
-ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$tmpdir/runtime" 3 30 "$tmpdir/default"
+ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/runtime" 3 30 "$tmpdir/default"
 [ "$(cat "$FAKE_SCENARIO_CALLS")" = $'alpha/one\nbeta/two' ]
 
 (
@@ -199,7 +199,7 @@ ARGUMENTS
 
 export FAKE_SCENARIO_FAILURE=beta/two
 code=0
-ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$tmpdir/failure" 3 30 "$tmpdir/default" || code=$?
+ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/failure" 3 30 "$tmpdir/default" || code=$?
 [ "$code" = 23 ]
 grep -q 'original scenario error' "$CI_RUN_DIR/system/beta-two.log"
 unset FAKE_SCENARIO_FAILURE
@@ -250,12 +250,12 @@ ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/artifact
 if RUSTFLAGS=invalid ci_validate_build_environment 2>/dev/null; then exit 1; fi
 
 # Invocation facts preserve native failures, panic exits, inferred signals and
-# producer cleanup independently. Fake evidence deliberately says Passed.
+# producer cleanup independently. A zero exit cannot replace valid evidence.
 runner="$(ci_bound_binary novarocks-system-tests)"
 binary="$(ci_bound_binary novarocks)"
 printf 'alpha/one\nbeta/two\n' >"$tmpdir/invocation-selection"
 for native_exit in 0 1 101 143; do
-  for cleanup_state in ok missing cleanup_failed unsettled; do
+  for cleanup_state in ok missing cleanup_failed unsettled mismatch; do
     CI_RUN_DIR="$tmpdir/invocation-$native_exit-$cleanup_state"
     mkdir -p "$CI_RUN_DIR"
     CI_SUMMARY="$CI_RUN_DIR/summary.md"
@@ -264,17 +264,19 @@ for native_exit in 0 1 101 143; do
     if [ "$native_exit" = 0 ]; then unset FAKE_SCENARIO_FAILURE; else export FAKE_SCENARIO_FAILURE=alpha/one; fi
     code=0
     ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/artifacts" 3 30 "$tmpdir/invocation-selection" || code=$?
-    [ "$code" = "$native_exit" ]
+    expected="$native_exit"
+    if [ "$native_exit" = 0 ] && [ "$cleanup_state" != ok ]; then expected=1; fi
+    [ "$code" = "$expected" ]
     python3 - "$CI_RUN_DIR" "$native_exit" "$cleanup_state" <<'ASSERT_INVOCATION'
 import json,sys
 from pathlib import Path
 root=Path(sys.argv[1]);code=int(sys.argv[2]);state=sys.argv[3]
 files=sorted(p for p in (root/'invocations').glob('*.json') if not p.name.endswith('.started.json'))
-assert len(files)==(2 if code==0 else 1)
+assert len(files)==(2 if code==0 and state=="ok" else 1)
 value=json.loads(files[0].read_text())
 assert value['exit']['code']==code
 assert value['exit']['signal_inferred']==('SIGTERM' if code==143 else None)
-assert value['cleanup']['summary']=={'ok':'ok','missing':'unknown','cleanup_failed':'violation','unsettled':'unknown'}[state]
+assert value['cleanup']['summary']=={'mismatch':'ok','ok':'ok','missing':'unknown','cleanup_failed':'violation','unsettled':'unknown'}[state]
 assert value['run_id'] == root.name and value['attempt_id'] == root.name
 assert value['programs']['primary'] == value['argv'][value['argv'].index('--binary')+1]
 assert len(json.loads((root/'selection.json').read_text())['units'])==2
@@ -304,7 +306,7 @@ assert all(json.loads(p.read_text())['safe_to_continue'] for p in (root/'collect
 ASSERT_COLLECTION
 # PASS without cleanup is not safe, and a real failure with unknown cleanup
 # cannot let a later scenario run. The default still stops at its first error.
-for mode in missing cleanup_failed; do
+for mode in missing cleanup_failed unsettled mismatch; do
   for first_exit in 0 1; do
     export FAKE_SCENARIO_CLEANUP="$mode" FAKE_SCENARIO_EXIT="$first_exit"
     if [ "$first_exit" = 0 ]; then unset FAKE_SCENARIO_FAILURE; else export FAKE_SCENARIO_FAILURE=alpha/one; fi

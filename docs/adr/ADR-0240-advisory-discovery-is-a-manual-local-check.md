@@ -39,7 +39,7 @@ code-anchors:
 
 命令不修改 `Cargo.lock` 或 `deny.toml`。它记录这两份文件是否保持未改，也不在它们发生变化时把它们恢复回去。版本与声明不一致、声明缺失或重复、刷新失败，都是命令输入错误（退出码 2），此时不运行检查。检查实际运行之后，进程退出码就是 cargo-deny 的退出码。非空输出目录同样是输入错误（退出码 2），已有结果不会被覆盖。
 
-cargo-deny 0.20.2 报告 vulnerability、unsound、unmaintained、notice、yanked 和 unused ignore。cargo-audit 不报告 unused ignore，因此发现工具保持 cargo-deny。ADR-0188 的真实 PR 状态、ADR-0189 的正式准入来源、ADR-0190 的通用供应链职责继续约束它们自己的检查；那些检查不再选择或覆盖公告。
+cargo-deny 0.20.2 报告 vulnerability、unsound、unmaintained、notice、yanked 和 unused ignore。cargo-audit 不报告 unused ignore，因此发现工具保持 cargo-deny。ADR-0368 的 PR 与手动验证分工、ADR-0190 的通用供应链职责继续约束它们自己的检查；那些检查不再选择或覆盖公告。
 
 ## 考虑过的选项
 

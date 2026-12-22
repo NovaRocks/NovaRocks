@@ -16,10 +16,9 @@
 # under the License.
 """Compose coverage, product counterexamples and cleanup obligations separately."""
 from collections import defaultdict
-import re
 
 from .dispositions import Dispositions
-from .model import Attempt
+from .model import Attempt, UnitKey
 from .scope import required_scopes
 
 
@@ -45,7 +44,7 @@ def _confirmed_cleanup(observation, confirmations):
 
 
 # Design: ADR-0186 (docs/adr/ADR-0186-layered-verification-and-read-only-evidence-composition.md)
-def compose(target, layer, attempts, declarations, dispositions=None, confirmations=(), enablement=None, *, admission_current=False):
+def compose(target, layer, attempts, declarations, dispositions=None, confirmations=()):
     """Derive a verdict from native observations belonging to one run."""
     scopes = required_scopes(layer, declarations)
     disposition = dispositions if isinstance(dispositions, Dispositions) else Dispositions(dispositions)
@@ -62,23 +61,15 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
     current_ids = {value.id for value in attempts if value.current or value.id == current}
     if layer == "full" and len(current_ids) > 1:
         raise ValueError("full verification has one current attempt")
-    if layer == "admission" and admission_current:
-        pool = [value for value in attempts if value.id in current_ids]
-    elif layer == "admission":
-        pool = [value for value in attempts if value.formal
-                and value.source.get("dirty") is False
-                and re.fullmatch(r"[0-9a-f]{40}", value.source.get("commit", ""))]
-    elif layer == "full":
+    if layer == "full":
         pool = [value for value in attempts if value.id in current_ids]
     else:
         pool = attempts
     result = {"schema": 2, "layer": layer, "target": target,
-              "attempts": [{"id": value.id, "formal": value.formal,
+              "attempts": [{"id": value.id,
                             "current": value.id in current_ids, "source": value.source,
                             "root": value.root, "errors": list(value.errors)} for value in attempts],
               "scopes": [], "layer_ok": True}
-    if layer == "admission":
-        result["admission_gaps"] = {"not_admitted": [], "enumeration": list(enablement.enumeration_gaps) if enablement else []}
     observed_by_scope = defaultdict(list)
     for attempt in pool:
         for observation in attempt.observations:
@@ -88,8 +79,7 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
         members = set(scope.units)
         observations = [obs for obs in observed_by_scope[scope.key] if obs.unit in members]
         quarantined = {unit: disposition.excluded(unit) for unit in scope.units if disposition.excluded(unit)}
-        excluded = quarantined if layer == "admission" else {}
-        gated = [unit for unit in scope.units if unit not in excluded]
+        gated = scope.units
         counter, passes, diagnostic = defaultdict(list), defaultdict(list), defaultdict(list)
         records, obligations = [], {}
         for obs in observations:
@@ -145,7 +135,7 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
                              "scope": scope.key})
         all_counter = [obs for unit in gated for obs in counter[unit]]
         undisposed = [obs for obs in all_counter if functional_side or not
-                      (layer in {"dev", "admission"} and disposition.match(obs))]
+                      (layer == "dev" and disposition.match(obs))]
         if not gated:
             verdict = "excluded"
         elif any(counter[unit] and passes[unit] for unit in gated):
@@ -169,7 +159,7 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
         eligible.sort(key=lambda value: (value["source"] != "current", value["attempt"], value["lifecycle"]))
         item = {"key": scope.key, "units": [str(unit) for unit in scope.units],
                 "gated_units": [str(unit) for unit in gated], "verdict": verdict,
-                "excluded": {str(unit): entry for unit, entry in excluded.items()},
+                "excluded": {},
                 "quarantined": {str(unit): entry for unit, entry in quarantined.items()},
                 "observations": sorted(records, key=lambda record: (record["attempt"], record["lifecycle"], record["unit"], record["ref"])),
                 "accepted_execution": eligible[0] if eligible else None,
@@ -179,14 +169,10 @@ def compose(target, layer, attempts, declarations, dispositions=None, confirmati
                     obs for obs in observations if source_valid
                     and obs.applicability == "canonical"]),
                 "deferred": scope.deferred if verdict == "deferred" else None}
-        if layer == "admission" and enablement and not enablement.covers(scope):
-            item["verdict"] = "not_admitted"
-            item["reason"] = enablement.reason(scope)
-            result["admission_gaps"]["not_admitted"].append({"key": scope.key, "reason": item["reason"]})
         result["scopes"].append(item)
-    if layer in {"admission", "full"}:
+    if layer == "full":
         _derive_rust_aggregate(result, pool, current_ids, target, scopes)
-    result["layer_ok"] = source_valid and bool(scopes) and all(item["verdict"] in {"satisfied", "known_failure", "excluded", "not_admitted"}
+    result["layer_ok"] = source_valid and bool(scopes) and all(item["verdict"] in {"satisfied", "known_failure", "excluded"}
                              and not item["cleanup_obligations"] for item in result["scopes"])
     return result
 
@@ -213,10 +199,11 @@ def _batch_ok(observation):
 def _derive_rust_aggregate(result, pool, current_ids, target, scopes):
     key = "stage:workspace nextest and doctests"
     aggregate = next((item for item in result["scopes"] if item["key"] == key), None)
-    if aggregate is None or aggregate["verdict"] in {"not_admitted", "excluded"}:
+    if aggregate is None or aggregate["verdict"] == "excluded":
         return
     members = [item for item in result["scopes"]
-               if item["key"].startswith(("rust-test:", "rust-doctest:")) and item["verdict"] != "not_admitted"]
+               if item["key"].startswith(("rust-test:", "rust-doctest:"))
+               and UnitKey.parse(item["key"]).mode == "default"]
     observations = [obs for attempt in pool if attempt.id in current_ids for obs in attempt.observations if obs.scope == key]
     declarations = {scope.key: scope for scope in scopes}
     valid_batch = [obs for obs in observations if target.get("source_valid", True) and _batch_ok(obs)]
