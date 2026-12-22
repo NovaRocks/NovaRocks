@@ -15,6 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Observe actual UNNEST rows handed to the output edge while the sink is
+//! waiting. Delivery alone would not detect a third page produced too early.
+
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -72,7 +75,22 @@ fn held_unnest_tail(slice: Duration) -> Vec<Vec<Vec<Option<i64>>>> {
         max_rows: NonZeroU32::new(4).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     };
-    let prepared = prepare_delivery(program.clone(), four_rows, &runtime, sink);
+    let profile = crate::runtime::profile::Profiler::new("blocked UNNEST");
+    let prepared = prepare_delivery_with_profile(
+        program.clone(),
+        four_rows,
+        &runtime,
+        sink,
+        Some(profile.clone()),
+    );
+    let operator = profile
+        .children()
+        .into_iter()
+        .flat_map(|pipeline| pipeline.children())
+        .flat_map(|driver| driver.children())
+        .find(|operator| operator.name().starts_with("COMPILED_TABLE_FUNCTION"))
+        .expect("compiled UNNEST operator profile");
+    let counters = operator.get_child("CommonMetrics").unwrap();
     let running = prepared.start();
     let entered = wait_seen.recv_timeout(Duration::from_secs(5));
     // On this single-thread executor an independent original driver can finish
@@ -89,6 +107,7 @@ fn held_unnest_tail(slice: Duration) -> Vec<Vec<Vec<Option<i64>>>> {
     )
     .start();
     let barrier_status = barrier.join();
+    let expanded = counters.counter_value("PullRowNum");
     let before = output.take_chunks();
     let before_eof = output.eof_count();
     let before_stop = running.stopped_fact().is_some();
@@ -103,6 +122,12 @@ fn held_unnest_tail(slice: Duration) -> Vec<Vec<Vec<Option<i64>>>> {
     assert!(barrier.stopped_fact().is_some());
     assert!(!before_stop);
     assert_eq!(before_eof, 0);
+    assert_eq!(
+        expanded,
+        Some(8),
+        "the edge owns the second page and no third page"
+    );
+    assert_eq!(counters.counter_value("PullRowNum"), Some(13));
     assert_eq!(before.len(), 1);
     assert_eq!(int64_rows(&before), oracle[..4]);
     result.unwrap();

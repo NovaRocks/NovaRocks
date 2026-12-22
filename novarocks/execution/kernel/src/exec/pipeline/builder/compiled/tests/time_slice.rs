@@ -53,6 +53,16 @@ fn prepare_delivery(
     runtime: &Arc<ExecutionRuntime>,
     sink: RecordingSink,
 ) -> PreparedPipelineExecution {
+    prepare_delivery_with_profile(program, policy, runtime, sink, None)
+}
+
+fn prepare_delivery_with_profile(
+    program: Arc<LocalProgram>,
+    policy: ScanOutputPolicy,
+    runtime: &Arc<ExecutionRuntime>,
+    sink: RecordingSink,
+    profiler: Option<crate::runtime::profile::Profiler>,
+) -> PreparedPipelineExecution {
     let state = Arc::new(
         RuntimeState::for_local_execution(None, None, None, None, Some(runtime.clone()))
             .with_test_query_memory(),
@@ -67,7 +77,7 @@ fn prepare_delivery(
         ScanBindings::default(),
         CompiledWriterBindings::default(),
         None,
-        None,
+        profiler,
         1,
         policy,
         state,

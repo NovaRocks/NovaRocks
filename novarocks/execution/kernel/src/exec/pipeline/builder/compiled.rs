@@ -1413,12 +1413,8 @@ fn build_recursive_node(
             // Each driver expands its own rows in input order; its input is
             // the subordinate argument Project, so the stream keeps its width
             // and placement.
-            let factory = TableFunctionOperatorFactory::try_new(
-                Arc::clone(program),
-                id,
-                Arc::clone(error),
-                ctx.work_pages.output_rows(),
-            )?;
+            let factory =
+                TableFunctionOperatorFactory::try_new(Arc::clone(program), id, Arc::clone(error))?;
             let mut build = build_node(program, *input, ctx, error, ordered, prompt)?;
             owner.push(&mut build.pipeline, Box::new(factory));
             Ok(build)
