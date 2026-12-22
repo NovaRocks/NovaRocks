@@ -50,7 +50,8 @@ impl MapState {
         from: usize,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), KernelFailure> {
-        for entry in &self.core.entries[from..] {
+        for i in from..self.core.entries.len() {
+            let entry = &self.core.entries[i];
             for scalar in std::iter::once(&entry.key).chain(entry.value.iter()) {
                 self.heap_bytes = self
                     .heap_bytes
@@ -271,9 +272,8 @@ impl PreparedAggregateKernel for MapKernel {
     }
     fn retained_bytes(&self, state: &Self::State) -> usize {
         state.core.allocator.metadata_bytes()
-            + state.core.key_heads.raw_table().allocation_info().1.size()
-            + state.core.entries.capacity()
-                * std::mem::size_of::<core::MapEntry<HostAggregateAllocator>>()
+            + state.core.key_heads.retained_bytes()
+            + state.core.entries.retained_bytes()
             + state.heap_bytes
     }
     fn prepared_update_retained_bytes(&self, prepared: &Self::PreparedUpdateBatch<'_>) -> usize {
@@ -303,7 +303,7 @@ impl PreparedAggregateKernel for MapKernel {
         control: &dyn KernelEvaluationControl,
     ) -> Result<Self::State, KernelFailure> {
         control.checkpoint(0)?;
-        let host = HostAggregateAllocator::try_new(
+        let host = HostAggregateAllocator::for_state(
             allocator.ok_or_else(|| invalid("map_agg requires its host allocator"))?,
         )?;
         Ok(MapState {

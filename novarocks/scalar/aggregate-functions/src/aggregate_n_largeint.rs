@@ -62,7 +62,7 @@ impl NLargeIntState {
         for value in &core.values {
             work.step()?;
             if let TrackedAggScalarValue::Utf8(value) = value {
-                bytes = add(bytes, value.capacity())?;
+                bytes = add(bytes, value.len())?;
             }
         }
         self.retained.set(bytes);
@@ -294,7 +294,7 @@ impl PreparedAggregateKernel for NLargeIntKernel {
         let charge = OpaqueRetainedCharge::try_new(Arc::clone(&host))?;
         let _prefix = charge.reserve_operation(operation_prefix_bytes()?)?;
         control.checkpoint(0)?;
-        let allocator = HostAggregateAllocator::try_new_with_journal(host)?;
+        let allocator = HostAggregateAllocator::for_state_with_journal(host)?;
         let base_retained = allocator.metadata_bytes();
         control.checkpoint(0)?;
         Ok(NLargeIntState {

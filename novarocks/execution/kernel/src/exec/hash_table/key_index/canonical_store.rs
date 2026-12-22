@@ -34,19 +34,14 @@ use crate::{
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use arrow::array::{Array, ArrayRef, BinaryViewArray};
+#[cfg(test)]
 use novarocks_functions::{AggregateStateAllocator, KernelEvaluationControl};
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_value_arrays::{
-    ByteLayout, ValueViolation,
-    batch::OwnedBytesPage,
-    build::{BuiltArray, ValueBuilder, WriteFailure},
-    reachability::ReachableRows,
+    ValueViolation, batch::OwnedBytesPage, build::BuiltArray, reachability::ReachableRows,
 };
 use std::sync::Arc;
 
-// A soft aggregation target. Large individual encoded values get their own
-// page; no key length, number of rows or collision quota follows from it.
-const PAGE_TARGET: usize = 64 * 1024;
 struct CanonicalPage {
     array: ArrayRef,
     #[cfg_attr(
@@ -83,10 +78,10 @@ impl OwnedCanonicalColumn {
         std::mem::size_of::<Location>() + std::mem::size_of::<u128>()
     }
 
-    pub(super) fn from_compacted(
+    pub(super) fn from_page(
         built: Vec<BuiltArray>,
         binding: FunctionValueType,
-        construction: &super::compact::Construction<'_>,
+        construction: &super::tail::Construction<'_>,
     ) -> ExecutionResult<Self> {
         let owner = construction.owner;
         let checkpoint = || {
@@ -96,7 +91,7 @@ impl OwnedCanonicalColumn {
                 .map_err(ExecutionFailure::from)
         };
         checkpoint()?;
-        super::owned_batch::validate_compacted_binding(
+        super::owned_batch::validate_binding(
             construction.spec,
             construction.column,
             &binding,
@@ -138,7 +133,7 @@ impl OwnedCanonicalColumn {
             built.array = super::store::retain_created_array(
                 built.array,
                 &binding,
-                &owner.storage_lifetime(),
+                construction.storage,
                 Arc::clone(&construction.host),
                 construction.control,
             )?;
@@ -167,6 +162,7 @@ impl OwnedCanonicalColumn {
             column: construction.column,
         })
     }
+    #[cfg(test)]
     pub(super) fn copy_selected(
         input: &PreparedKeyBatch<'_>,
         column: usize,
@@ -175,7 +171,15 @@ impl OwnedCanonicalColumn {
         host: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<Self> {
-        Self::copy_with_target(input, column, rows, owner, host, control, PAGE_TARGET)
+        Self::copy_selected_for_target(
+            input,
+            column,
+            rows,
+            owner,
+            host,
+            control,
+            super::tail::PAGE_TARGET,
+        )
     }
     #[cfg(test)]
     pub(super) fn copy_selected_for_target(
@@ -187,127 +191,31 @@ impl OwnedCanonicalColumn {
         control: &dyn KernelEvaluationControl,
         target: usize,
     ) -> ExecutionResult<Self> {
-        Self::copy_with_target(input, column, rows, owner, host, control, target)
+        let construction = super::tail::Construction {
+            spec: &input.spec,
+            column,
+            owner,
+            host,
+            control,
+            storage: &owner.storage_lifetime(),
+        };
+        let pages = super::tail::copy_test_pages(
+            &construction,
+            input,
+            rows,
+            novarocks_value_arrays::ByteLayout::BinaryView,
+            true,
+            target,
+        )?;
+        Self::from_page(
+            pages,
+            input.component_binding(column)?.clone(),
+            &construction,
+        )
     }
     #[cfg(test)]
     pub(super) fn page_count(&self) -> usize {
         self.pages.len()
-    }
-    fn copy_with_target(
-        input: &PreparedKeyBatch<'_>,
-        column: usize,
-        rows: &[usize],
-        owner: &dyn InputConstructionOwner,
-        host: Arc<dyn AggregateStateAllocator>,
-        control: &dyn KernelEvaluationControl,
-        target: usize,
-    ) -> ExecutionResult<Self> {
-        match input.spec.equalities()[column] {
-            KeyEquality::IeeeFloat => Err(invariant(ValueViolation::Carrier)),
-            KeyEquality::SqlGrouping(_) | KeyEquality::Variant(_) => {
-                Self::copy_with_policy::<false>(input, column, rows, owner, host, control, target)
-            }
-            KeyEquality::ResultContent => {
-                Self::copy_with_policy::<true>(input, column, rows, owner, host, control, target)
-            }
-        }
-    }
-    #[allow(clippy::too_many_arguments)]
-    fn copy_with_policy<const CONTENT: bool>(
-        input: &PreparedKeyBatch<'_>,
-        column: usize,
-        rows: &[usize],
-        owner: &dyn InputConstructionOwner,
-        host: Arc<dyn AggregateStateAllocator>,
-        control: &dyn KernelEvaluationControl,
-        target: usize,
-    ) -> ExecutionResult<Self> {
-        let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
-        checkpoint()?;
-        let signed = input
-            .spec
-            .types()
-            .get(column)
-            .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-        if super::prepared::is_fixed(signed.data_type())
-            || (ByteLayout::from_data_type(signed.data_type()).is_some()
-                && !input.spec.uses_variant(column))
-        {
-            return Err(invariant(ValueViolation::Carrier));
-        }
-        let (source, mapping) = input.tuples().physical_component(column)?;
-        let binding = input
-            .component_binding(column)?
-            .clone_observed(checkpoint)?;
-        let mut locations = vector(owner, rows.len())?;
-        let mut pages = Vec::new();
-        let mut builder = ValueBuilder::new(ByteLayout::BinaryView);
-        let mut bytes_in_page = 0usize;
-        for (i, &row) in rows.iter().enumerate() {
-            checkpoint_at(i, &checkpoint)?;
-            if !input.input.selected().contains(row) {
-                return Err(invariant(ValueViolation::UndefinedRow));
-            }
-            let physical = super::pairs::physical_row(mapping, row)?;
-            // This is the original cooperative serializer, not a new key codec.
-            // Its temporary is released after copying this representative.
-            let bytes = input.encode_component_row::<CONTENT, true>(column, row, &checkpoint)?;
-            if !builder.is_empty() && bytes_in_page >= target {
-                publish(
-                    builder,
-                    &mut pages,
-                    &binding,
-                    owner,
-                    Arc::clone(&host),
-                    control,
-                )?;
-                builder = ValueBuilder::new(ByteLayout::BinaryView);
-                bytes_in_page = 0;
-            }
-            loop {
-                let result = builder.append_bytes(
-                    &bytes,
-                    &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-                    &mut |_| checkpoint(),
-                );
-                match result {
-                    Ok(()) => break,
-                    Err(WriteFailure::Full) if !builder.is_empty() => {
-                        publish(
-                            builder,
-                            &mut pages,
-                            &binding,
-                            owner,
-                            Arc::clone(&host),
-                            control,
-                        )?;
-                        builder = ValueBuilder::new(ByteLayout::BinaryView);
-                        bytes_in_page = 0;
-                    }
-                    Err(WriteFailure::Full) => {
-                        return Err(invariant(ValueViolation::RowTransaction));
-                    }
-                    Err(WriteFailure::Failure(cause)) => return Err(original(cause)),
-                }
-            }
-            locations.push(Location {
-                page: pages.len(),
-                row: builder.len() - 1,
-                is_null: source.is_null(physical),
-            });
-            bytes_in_page = bytes_in_page.saturating_add(16).saturating_add(bytes.len());
-        }
-        if !builder.is_empty() || pages.is_empty() {
-            publish(builder, &mut pages, &binding, owner, host, control)?;
-        }
-        checkpoint()?;
-        Ok(Self {
-            pages,
-            locations,
-            binding,
-            spec: input.spec.clone(),
-            column,
-        })
     }
     pub(super) fn len(&self) -> usize {
         self.locations.len()
@@ -463,58 +371,4 @@ impl CanonicalPage {
             .downcast_ref::<BinaryViewArray>()
             .ok_or_else(|| invariant(ValueViolation::Carrier))
     }
-}
-fn publish(
-    builder: ValueBuilder,
-    pages: &mut Vec<CanonicalPage>,
-    declaration: &FunctionValueType,
-    owner: &dyn InputConstructionOwner,
-    host: Arc<dyn AggregateStateAllocator>,
-    control: &dyn KernelEvaluationControl,
-) -> ExecutionResult<()> {
-    let checkpoint = || control.checkpoint(0).map_err(ExecutionFailure::from);
-    let mut built = builder
-        .finish_structured_observed(
-            &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-            &mut |_| checkpoint(),
-            &mut |event| {
-                owner
-                    .observe(
-                        0,
-                        &[],
-                        crate::exec::chunk::ArrayNormalizationStep::ValueStructure {
-                            path: &[],
-                            event,
-                        },
-                    )
-                    .map_err(ExecutionFailure::from)
-            },
-        )
-        .map_err(original)?;
-    // This is private encoded Binary storage. The cold declaration retains its
-    // semantic metadata only; it does not bind List/Struct values to BinaryView.
-    built.array = super::store::retain_created_array(
-        built.array,
-        declaration,
-        &owner.storage_lifetime(),
-        host,
-        control,
-    )?;
-    let array = Arc::clone(&built.array);
-    let defined = ReachableRows::all(array.len())
-        .materialize_observed(
-            &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-            &mut |_| checkpoint(),
-        )
-        .map_err(original)?;
-    let page = OwnedBytesPage::new(
-        built,
-        defined,
-        &mut |layout| owner.request(layout).map_err(ExecutionFailure::from),
-        &mut |_| checkpoint(),
-    )
-    .map_err(original)?;
-    reserve_push(pages, owner, &checkpoint)?;
-    pages.push(CanonicalPage { array, page });
-    checkpoint()
 }

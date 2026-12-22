@@ -1351,14 +1351,17 @@ fn compiled_grouped_topn_complete_key_domains_preserve_order_types_and_contribut
     }
 }
 
-#[path = "compiled_grouped_topn_state_tests.rs"]
+#[path = "../compiled_grouped_topn_state_tests.rs"]
 mod state_tests;
 
-#[path = "compiled_grouped_topn_exchange_tests.rs"]
+#[path = "../compiled_grouped_topn_exchange_tests.rs"]
 mod exchange_tests;
 
-#[path = "compiled_grouped_topn_error_tests.rs"]
+#[path = "../compiled_grouped_topn_error_tests.rs"]
 mod error_tests;
 
-#[path = "compiled_grouped_topn_ordered_tests.rs"]
+#[path = "../compiled_grouped_topn_ordered_tests.rs"]
 mod ordered_tests;
+
+pub(in crate::exec::operators) use ordered_tests::ordered_pressure_input;
+mod replacement;

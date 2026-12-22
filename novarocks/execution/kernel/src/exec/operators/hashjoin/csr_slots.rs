@@ -168,9 +168,17 @@ impl CsrSlotsInit {
         control.checkpoint(0)?;
         let count = rows.min(workers.get());
         let mut segments = funded_vec(owner, count)?;
-        for _ in 0..count {
+        for id in 0..count {
             control.checkpoint(1)?;
-            segments.push(OnceLock::new());
+            let range = segment_cells(rows, count, id)?;
+            segments.push(OnceLock::from(funded_shared(
+                owner,
+                Segment {
+                    cells: funded_vec(owner, range.len())?,
+                    range,
+                    _storage: owner.storage_lifetime(),
+                },
+            )?));
         }
         let ranges = funded_shared(
             owner,
@@ -203,11 +211,10 @@ impl CsrSlotsInit {
                 .latch(build_contract("join CSR initialization state was poisoned"))
         })
     }
-    /// Allocation is charged to this actual claim worker, not initializer F0.
-    /// It reserves the segment's backing without an O(cells) initialization.
+    /// The initializer has reserved every segment. The range owner
+    /// removes its uninitialized backing and installs it after filling.
     pub(crate) fn claim(
         self: &Arc<Self>,
-        creator: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<SlotsClaim> {
         let notify = self.changed.defer_notify();
@@ -215,8 +222,8 @@ impl CsrSlotsInit {
             control
                 .checkpoint(0)
                 .map_err(|cause| self.ranges.latch(cause.into()))?;
-            let mut owned = {
-                let state = self.state()?;
+            let owned = {
+                let mut state = self.state()?;
                 self.ranges.check()?;
                 match state.phase {
                     Phase::Retired => return Ok(SlotsClaim::Retired),
@@ -233,7 +240,7 @@ impl CsrSlotsInit {
                 // Keep the raw original lease local until pure geometry is
                 // checked. On failure it drops before state is unlocked;
                 // the outer deferred notification then runs after both exit.
-                let directory = state.segments.as_ref().ok_or_else(|| {
+                let directory = state.segments.as_mut().ok_or_else(|| {
                     self.ranges
                         .latch(build_contract("join CSR directory is absent"))
                 })?;
@@ -242,26 +249,12 @@ impl CsrSlotsInit {
                 let cells = segment_cells(count, directory.len(), id)
                     .map_err(|cause| self.ranges.latch(cause))?;
                 SlotsObligation {
-                    pending: None,
+                    pending: Some(directory[id].take().expect("unclaimed segment backing")),
                     owner: Arc::clone(self),
                     obligation: Some(lease),
                     cells,
                 }
             };
-            // Neither allocator callbacks nor cell initialization hold state.
-            let cells =
-                funded_vec(creator, owned.cells.len()).map_err(|cause| self.ranges.latch(cause))?;
-            owned.pending = Some(
-                funded_shared(
-                    creator,
-                    Segment {
-                        cells,
-                        range: owned.cells.clone(),
-                        _storage: creator.storage_lifetime(),
-                    },
-                )
-                .map_err(|cause| self.ranges.latch(cause))?,
-            );
             Ok(SlotsClaim::Range(owned))
         })();
         if result.is_err() {

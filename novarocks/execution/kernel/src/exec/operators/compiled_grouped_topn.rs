@@ -242,6 +242,9 @@ impl GroupedTopNOperatorFactory {
     }
 }
 impl OperatorFactory for GroupedTopNOperatorFactory {
+    fn memory_role(&self) -> &'static str {
+        "GroupedTopNOperator"
+    }
     fn name(&self) -> &str {
         &self.name
     }
@@ -253,8 +256,7 @@ impl OperatorFactory for GroupedTopNOperatorFactory {
 #[cfg(test)]
 use super::{aggregate_fixture, family_fixture};
 #[cfg(test)]
-#[path = "compiled_grouped_topn_tests.rs"]
-mod tests;
+pub(super) mod tests;
 
 struct Candidate {
     key: AggregateVec<u8>,

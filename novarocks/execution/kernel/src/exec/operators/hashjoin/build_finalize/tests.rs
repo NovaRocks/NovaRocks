@@ -116,6 +116,10 @@ fn exact_e_receipts_gate_real_k_csr_and_one_bitmap_before_publication() {
     let (owner, tracker) = fixture();
     let work = work(owner.as_ref(), &tracker, &Control);
     let frame = build_frame(0, true, &work);
+    let binding = crate::runtime::query_memory::limited_test_binding();
+    frame.activate(&work, Some(&binding)).unwrap();
+    let observation = frame.context().unwrap().observe();
+    let work = frame.build_work(work);
     let values: Vec<_> = (0..2301)
         .map(|i| if i % 17 == 0 { None } else { Some(i % 101) })
         .collect();
@@ -169,8 +173,22 @@ fn exact_e_receipts_gate_real_k_csr_and_one_bitmap_before_publication() {
     bitmap.mark(values.len() - 1).unwrap();
     assert!(bitmap.is_marked(values.len() - 1).unwrap());
     drop(workers);
+    drop(work);
     drop(frame);
     assert_eq!(published.artifact.rows.len(), values.len());
+    let memory = published.artifact._memory.as_ref().unwrap();
+    assert_eq!(
+        memory.consumer(),
+        &novarocks_memory::MemoryConsumer::Named("HashBuilderOperator")
+    );
+    assert!(observation.accounted_bytes() > 0);
+    assert_eq!(
+        observation.accounted_bytes(),
+        binding.memory_context().query().accounted_bytes()
+    );
+    drop(published);
+    assert_eq!(observation.accounted_bytes(), 0);
+    assert_eq!(binding.memory_context().query().accounted_bytes(), 0);
 }
 
 #[test]
@@ -471,7 +489,7 @@ fn original_handoff_all_closed_event_wakes_frame_without_partial_close_withdrawa
         !frame.completion.activation_started(),
         "prepare must remain dormant"
     );
-    frame.activate(&work).unwrap();
+    frame.activate(&work, None).unwrap();
     let changed = frame.completion.observable();
     let before = changed.generation();
     handoff.close_consumer(0);
@@ -923,4 +941,89 @@ fn join_begin_keeps_the_winning_worker_through_single_visit_preparation_pages() 
     assert_eq!(published.rows, 5);
     assert_eq!(published.artifact.rows.run_count(), 4);
     assert!(published.artifact.matches.is_some());
+}
+
+// 4097 rows need 65 words. The whole bitmap is parked before installation,
+// so another finalizer cannot take a segment or post a second reservation.
+#[test]
+fn bitmap_preparation_retains_the_single_balance_before_installation() {
+    let pressure = crate::exec::pipeline::PressureTask::new(64 << 20);
+    let pool = pressure.task.query().pool();
+    let original_capacity = pool.capacity_bytes();
+    let mut background = pressure.task.growth();
+    background
+        .set_bytes(novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES as u64)
+        .unwrap();
+    let (owner, tracker) = fixture();
+    let work = work(owner.as_ref(), &tracker, &Control);
+    let frame = build_frame_with_participants(1, 1, 0, true, &work);
+    frame
+        .activate(&work, pressure.state.query_memory())
+        .unwrap();
+    let work = frame.build_work(work);
+    input(&frame, 0, vec![Some(7); 4097], &work);
+    let mut worker = FinalizeWorker::new();
+    let advance = |worker: &mut FinalizeWorker| {
+        pressure.growth_step(|ctx| {
+            let publication = frame.publication();
+            publication
+                .run(|| {
+                    ctx.with_growth(frame.context(), |step, gate| {
+                        worker.step_with_growth(&frame, ctx_pages(), step, &work, publication, gate)
+                    })
+                })
+                .unwrap()
+        })
+    };
+    fn ctx_pages() -> WorkPages {
+        WorkPages::new(novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY)
+    }
+    pool.publish_capacity_bytes(1);
+    let mut parked = false;
+    for _ in 0..10_000 {
+        let (step, wait) = advance(&mut worker);
+        if wait.is_some() {
+            assert!(
+                worker
+                    .preparing
+                    .as_ref()
+                    .unwrap()
+                    .build
+                    .as_ref()
+                    .unwrap()
+                    .growth
+                    .is_some()
+            );
+            assert!(matches!(&*frame.state().unwrap(), State::Collecting));
+            let bytes = (65 * size_of::<u64>()
+                + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES)
+                as u64;
+            assert_eq!(
+                (pool.outstanding_growth_bytes() - background.remaining_bytes()),
+                bytes
+            );
+            assert!(advance(&mut worker).1.is_some());
+            assert_eq!(
+                (pool.outstanding_growth_bytes() - background.remaining_bytes()),
+                bytes
+            );
+            pool.publish_capacity_bytes(original_capacity);
+            pressure.pump.dispatch();
+            parked = true;
+        }
+        if step == FinalizeStep::Finished {
+            break;
+        }
+    }
+    assert!(parked);
+    assert_eq!(
+        (pool.outstanding_growth_bytes() - background.remaining_bytes()),
+        0
+    );
+    let ready = frame.completion.published().unwrap().unwrap();
+    assert_eq!(ready.artifact.matches.as_ref().unwrap().word_count(), 65);
+    drop((ready, worker, frame, work));
+    drop(background);
+    assert_eq!(pressure.task.query().accounted_bytes(), 0);
+    pressure.runtime.shutdown_driver_execution().unwrap();
 }

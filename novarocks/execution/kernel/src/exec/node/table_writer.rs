@@ -38,7 +38,7 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorPositionShardSource, ConnectorWriteExecution, ConnectorWriterHandle,
     ConnectorWriterPhysicalContext,
 };
-use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorRequestContext};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorResourceLedger};
 use novarocks_connector_types::ConnectorMutationContributionGroupId;
 use novarocks_execution_types::descriptor::ExchangeSource;
 
@@ -955,10 +955,21 @@ mod required_value_source_properties {
     }
 }
 
+/// The Worker supplies a fresh ledger for each physical writer. Only the
+/// operator sees the binding port. The connector receives the ledger alone.
+pub trait WriterResourceView: ConnectorResourceLedger {
+    fn bind_memory(
+        &self,
+        context: &novarocks_memory::MemoryTrackingContext,
+    ) -> crate::runtime::task::ExecutionResult<()>;
+}
+
+pub type WriterResourceFactory = fn() -> Arc<dyn WriterResourceView>;
+
 /// Connector and attempt capabilities moved out of the transient decoder node.
 /// A pure local program never owns any of these values.
 pub struct TableWriterRuntimeBinding {
-    pub(crate) resources: Option<ConnectorExecutionResources>,
+    pub(crate) resource_factory: Option<WriterResourceFactory>,
     pub(crate) physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     pub(crate) position_shards: Option<Arc<PositionShardWriterSources>>,
     pub(crate) handle: ConnectorWriterHandle,
@@ -989,7 +1000,7 @@ impl TableWriterRuntimeBinding {
             ));
         }
         Ok(Self {
-            resources: None,
+            resource_factory: None,
             physical_written_bytes: None,
             position_shards: None,
             handle,

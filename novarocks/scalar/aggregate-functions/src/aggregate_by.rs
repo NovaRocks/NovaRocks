@@ -185,7 +185,7 @@ impl PreparedAggregateKernel for ByKernel {
                 invalid("allocation-tracked max_by/min_by requires a host allocator")
             })?;
             work.step()?;
-            Ok(ByState::new(HostAggregateAllocator::try_new(allocator)?))
+            Ok(ByState::new(HostAggregateAllocator::for_state(allocator)?))
         })
     }
     fn prepare_update<'a>(

@@ -22,7 +22,7 @@
 //! use existing tracker/control APIs, and add no performance or product hook.
 
 use super::*;
-use crate::exec::pipeline::{shape::StepOperator, test_driver::TestDriver};
+use crate::exec::pipeline::test_driver::TestDriver;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::{BinaryArray, ListArray};
@@ -54,7 +54,7 @@ const N_ROWS: &[(Option<i64>, Option<i128>)] = &[
     (Some(1), None),
     (Some(1), Some(-11)),
 ];
-fn n_fixture(limit: usize) -> Fixture {
+pub(super) fn n_fixture(limit: usize) -> Fixture {
     let rows = N_ROWS
         .iter()
         .map(|(key, value)| {
@@ -152,7 +152,7 @@ fn n_results(chunks: &[Chunk]) -> Vec<NOutput> {
     result.sort_by_key(|(key, _, _)| *key);
     result
 }
-fn populated_n_consumer(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
+pub(super) fn populated_n_consumer(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
     let factory = GroupedTopNOperatorFactory::try_new(
         Arc::clone(&f.program),
         f.grouped,
@@ -286,64 +286,6 @@ fn compiled_grouped_topn_actual_n_final_child_keeps_original_stock_until_last_al
     );
     std::thread::spawn(move || drop(alias)).join().unwrap();
     assert_eq!(final_tracker.current(), 0);
-}
-
-#[test]
-fn compiled_grouped_topn_populated_n_state_drop_cancel_and_host_refusal_release_real_owners() {
-    let f = n_fixture(3);
-    let tracker = LayoutProbe::new("grouped-n-drop");
-    let operator = populated_n_consumer(&f, tracker.clone());
-    assert!(tracker.current() > 0);
-    drop(operator);
-    assert_eq!(
-        tracker.current(),
-        0,
-        "actual state Drop, without cancel flag"
-    );
-
-    let tracker = LayoutProbe::new("grouped-n-cancel");
-    let mut operator = populated_n_consumer(&f, tracker.clone());
-    assert!(tracker.current() > 0);
-    operator.cancel();
-    let closed = operator.drive_for_test(&RuntimeState::default()).unwrap();
-    assert!(matches!(closed.next, NextStep::Finished));
-    assert!(closed.output.is_none());
-    assert_eq!(tracker.current(), 0);
-    operator.close().unwrap();
-    assert!(
-        operator
-            .drive_for_test(&RuntimeState::default())
-            .map(|step| step.output)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        operator.kernel_for_test().failed.is_none(),
-        "mechanical exit does not invent a Task cancellation cause"
-    );
-
-    let tracker = LayoutProbe::new("grouped-n-host-refusal");
-    let mut operator = populated_n_consumer(&f, tracker.clone());
-    tracker.reject_above(tracker.current() + 1);
-    let next = partial_chunks(&f, 0, 3).remove(0);
-    let state = RuntimeState::default();
-    let error = TestDriver::new(&mut operator, &state)
-        .input_without_output(next)
-        .unwrap_err();
-    assert_eq!(
-        error.cause(),
-        &ExecutionFailureCause::Kernel(KernelFailure::ResourceExhausted)
-    );
-    assert_eq!(tracker.current(), 0);
-    assert!(operator.drive_for_test(&RuntimeState::default()).is_err());
-    assert_eq!(
-        operator
-            .drive_for_test(&RuntimeState::default())
-            .map(|step| step.output)
-            .unwrap_err(),
-        error
-    );
-    operator.close().unwrap();
 }
 
 #[test]

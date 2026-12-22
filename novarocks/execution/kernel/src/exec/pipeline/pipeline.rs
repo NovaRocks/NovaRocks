@@ -185,11 +185,9 @@ impl DriverFactory {
                         &identity.label,
                     )
                 });
-                let binding = ctx
-                    .runtime_state()
-                    .query_memory()
-                    .cloned()
-                    .map(|binding| binding.for_operator(measurement.clone()));
+                let binding = ctx.runtime_state().query_memory().cloned().map(|binding| {
+                    binding.for_operator(factory.memory_role(), measurement.clone())
+                });
                 let memory = binding
                     .as_ref()
                     .and_then(|binding| binding.operator_memory_context())

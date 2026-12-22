@@ -906,7 +906,7 @@ fn query_memory_step_tracks_only_its_task_and_keeps_the_original_owner_across_wa
     let peer = task
         .open_peer(novarocks_memory::MemoryConsumer::Stage(2))
         .unwrap();
-    let memory = OperatorMemoryContext::new(task.clone(), None);
+    let memory = OperatorMemoryContext::new(task.clone(), "Operator", None);
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
     let sink = ScriptedSink::new(wait.clone());
     let observable = sink.observable.clone();

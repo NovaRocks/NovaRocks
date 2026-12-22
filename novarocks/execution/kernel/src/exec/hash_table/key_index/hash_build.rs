@@ -41,11 +41,13 @@ pub(super) struct BuildWork<'a> {
     pub(super) control: &'a dyn KernelEvaluationControl,
 }
 
+use crate::exec::pipeline::driver_step::GrowthGate;
+
 struct Building {
+    pending: Option<(super::table::PendingIntern, usize)>,
     index: KeyIndex,
     current: Option<ReferencePage>,
     input: MergedReferencePages,
-    purpose: IndexPurpose,
     eligible: usize,
     offset: usize,
     consumed: usize,
@@ -85,10 +87,10 @@ impl PartitionBuildCursor {
         let eligible = input.eligible();
         Ok(Self {
             state: Some(Building {
+                pending: None,
                 index,
                 current: None,
                 input: input.into_reference_pages(),
-                purpose,
                 eligible,
                 offset: 0,
                 consumed: 0,
@@ -126,7 +128,17 @@ impl PartitionBuildCursor {
     /// Work segmentation only: one original reference page and at most quota
     /// original occurrences per call. A large quota is not a distinct estimate
     /// or reservation. Even quota=0 observes the original control.
+    #[cfg(test)]
     pub(super) fn advance(&mut self, quota: usize, work: &BuildWork<'_>) -> ExecutionResult<bool> {
+        self.advance_with_growth(quota, work, &mut GrowthGate::default())
+    }
+
+    pub(super) fn advance_with_growth(
+        &mut self,
+        quota: usize,
+        work: &BuildWork<'_>,
+        gate: &mut GrowthGate<'_>,
+    ) -> ExecutionResult<bool> {
         let result: ExecutionResult<_> = (|| {
             self.check()?;
             checkpoint(work)?;
@@ -150,44 +162,41 @@ impl PartitionBuildCursor {
             if references.len() == 0 || state.offset >= references.len() {
                 return Err(invariant(ValueViolation::RowTransaction));
             }
-            let end = state.offset.saturating_add(quota).min(references.len());
-            let page_finished = end == references.len();
-            let occurrences = &references.occurrences()[state.offset..end];
-            let consumed = state
-                .consumed
-                .checked_add(occurrences.len())
-                .filter(|&count| count <= state.eligible)
-                .ok_or_else(|| invariant(ValueViolation::Bounds))?;
-            let source = references.source_page()?;
-            let prepared = PreparedKeyBatch::from_captured(
-                state.index.spec(),
-                source.input(),
-                work.allocator.clone(),
-                &|| checkpoint(work),
-            )?;
-            // Both selected authors validate the saved batch against this
-            // original input/policy and own all equality/store operations.
-            match state.purpose {
-                IndexPurpose::KeyIds => {
-                    drop(state.index.intern_selected(
+            // Save the original end too: on re-entry the remaining visit
+            // allowance need not equal that of the interrupted step.
+            let (mut pending, end) = match state.pending.take() {
+                Some(saved) => saved,
+                None => {
+                    let end = state.offset.saturating_add(quota).min(references.len());
+                    let source = references.source_page()?;
+                    let prepared = PreparedKeyBatch::from_captured(
+                        state.index.spec(),
+                        source.input(),
+                        work.allocator.clone(),
+                        &|| checkpoint(work),
+                    )?;
+                    let pending = state.index.prepare_intern(
                         &prepared,
                         source.hashes(),
-                        occurrences,
-                        work.owner,
-                        work.control,
-                    )?);
-                }
-                IndexPurpose::PresenceOnly => {
-                    state.index.include_selected_presence(
-                        &prepared,
-                        source.hashes(),
-                        occurrences,
+                        references.occurrences()[state.offset..end].iter().copied(),
+                        gate,
                         work.owner,
                         work.control,
                     )?;
+                    (pending, end)
                 }
+            };
+            if pending.waiting(gate)? {
+                state.pending = Some((pending, end));
+                return Ok(false);
             }
-            drop(prepared);
+            let page_finished = end == references.len();
+            let consumed = state
+                .consumed
+                .checked_add(end - state.offset)
+                .filter(|&count| count <= state.eligible)
+                .ok_or_else(|| invariant(ValueViolation::Bounds))?;
+            state.index.publish_intern(pending, work.control)?;
             state.consumed = consumed;
             if page_finished {
                 state.offset = 0;

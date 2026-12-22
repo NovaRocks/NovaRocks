@@ -19,8 +19,8 @@ use super::aggregate_array_source_failure as failure;
 use allocator_api2::vec::Vec as ScalarVec;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Float32Array, Float64Array,
-    Int8Array, Int16Array, Int32Array, Int64Array, ListArray, MapArray, NullArray, StringArray,
-    StructArray, TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+    Int8Array, Int16Array, Int32Array, Int64Array, ListArray, MapArray, NullArray, StructArray,
+    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
     TimestampSecondArray,
 };
 use arrow_buffer::{NullBufferBuilder, OffsetBuffer};
@@ -28,22 +28,21 @@ use arrow_schema::{DataType, Field, Fields, TimeUnit};
 use hashbrown::raw::RawTable;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_scalar::{
-    checked_list_output_offset, checked_map_output_offset, checked_utf8_output_offset,
+    checked_list_output_offset, checked_map_output_offset,
 };
 use novarocks_functions::json_canonical::{JsonCanonicalKey, normalize_json_key_in};
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
 use novarocks_functions::{
     aggregate_scalar::{
-        AggScalarValue, ScalarStateAllocator, ScalarWork, TrackedAggScalarValue,
-        aggregate_vec_with_capacity, tracked_scalar_from_array, tracked_scalar_heap_capacity,
-        tracked_scalar_to_output,
+        ScalarStateAllocator, ScalarWork, StateRows, TrackedAggScalarValue,
+        aggregate_vec_with_capacity, build_tracked_scalar_array, compare_tracked_scalar_values,
+        tracked_scalar_from_array, tracked_scalar_heap_capacity,
     },
-    aggregate_scalar_fingerprint::{compare_scalar_values, key_fingerprint},
+    aggregate_scalar_fingerprint::tracked_optional_key_fingerprint,
     largeint,
 };
 use std::{
     cmp::Ordering,
-    collections::HashSet,
     hash::{DefaultHasher, Hasher},
     sync::Arc,
 };
@@ -98,13 +97,13 @@ impl PreparedAggregateJsonKey {
 #[derive(Debug)]
 pub struct ArrayAggState<A: ScalarStateAllocator> {
     pub allocator: A,
-    rows: ScalarVec<ScalarVec<Option<TrackedAggScalarValue<A>>, A>, A>,
+    rows: StateRows<Option<TrackedAggScalarValue<A>>, A>,
     row_backing_bytes: usize,
 }
 impl<A: ScalarStateAllocator> ArrayAggState<A> {
     pub fn new(allocator: A) -> Self {
         Self {
-            rows: ScalarVec::new_in(allocator.clone()),
+            rows: StateRows::new(allocator.clone()),
             allocator,
             row_backing_bytes: 0,
         }
@@ -113,15 +112,14 @@ impl<A: ScalarStateAllocator> ArrayAggState<A> {
         self.rows.is_empty()
     }
     pub fn retained_bytes(&self) -> usize {
-        self.rows.capacity() * std::mem::size_of::<ScalarVec<Option<TrackedAggScalarValue<A>>, A>>()
-            + self.row_backing_bytes
+        self.rows.retained_bytes() + self.row_backing_bytes
     }
     fn note_row_backing(
         &mut self,
-        row: &ScalarVec<Option<TrackedAggScalarValue<A>>, A>,
+        row: &[Option<TrackedAggScalarValue<A>>],
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), KernelFailure> {
-        let mut retained = row.capacity() * std::mem::size_of::<Option<TrackedAggScalarValue<A>>>();
+        let mut retained = 0_usize;
         for value in row.iter().flatten() {
             work.step()?;
             retained = retained
@@ -136,7 +134,7 @@ impl<A: ScalarStateAllocator> ArrayAggState<A> {
     }
     pub fn clear(&mut self) {
         self.row_backing_bytes = 0;
-        self.rows = ScalarVec::new_in(self.allocator.clone());
+        self.rows = StateRows::new(self.allocator.clone());
     }
     fn push_row(
         &mut self,
@@ -144,90 +142,50 @@ impl<A: ScalarStateAllocator> ArrayAggState<A> {
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), KernelFailure> {
         work.flush()?;
-        self.rows.try_reserve(1).map_err(|source| {
-            self.allocator
-                .scalar_allocation_error("reserve array_agg row", source)
-        })?;
-        work.flush()?;
         self.note_row_backing(&row, work)?;
-        self.rows.push(row);
+        self.rows.append(row.into_iter())?;
         Ok(())
     }
 }
-#[derive(Clone, Debug)]
-pub enum ArrayAggValue {
-    Bool(bool),
-    Int64(i64),
-    Float64(f64),
-    Utf8(String),
-    Binary(Vec<u8>),
-    Date32(i32),
-    Timestamp(i64),
-    Decimal128(i128),
-    Struct(Vec<Option<ArrayAggValue>>),
-    List(Vec<Option<ArrayAggValue>>),
-}
+type Row<'s, A> = &'s [Option<TrackedAggScalarValue<A>>];
 
-pub fn to_common_scalar(
-    value: &ArrayAggValue,
+// Ordinary ARRAY_AGG keeps the existing comparison domain. JSON has its
+// own canonical key and preserves the first *actual* value for emission.
+fn check_key<A: ScalarStateAllocator>(
+    value: &TrackedAggScalarValue<A>,
     work: &mut ScalarWork<'_, '_>,
-) -> Result<AggScalarValue, KernelFailure> {
+) -> Result<(), KernelFailure> {
     work.step()?;
-    Ok(match value {
-        ArrayAggValue::Bool(v) => AggScalarValue::Bool(*v),
-        ArrayAggValue::Int64(v) => AggScalarValue::Int64(*v),
-        ArrayAggValue::Float64(v) => AggScalarValue::Float64(*v),
-        ArrayAggValue::Utf8(v) => {
-            work.flush()?;
-            let value = v.clone();
-            work.flush()?;
-            AggScalarValue::Utf8(value)
-        }
-        ArrayAggValue::Binary(_) => {
+    match value {
+        TrackedAggScalarValue::Binary(_) => {
             return Err(failure::contract(
                 "array_agg binary payload cannot be used as a comparison key",
             ));
         }
-        ArrayAggValue::Date32(v) => AggScalarValue::Date32(*v),
-        ArrayAggValue::Timestamp(v) => AggScalarValue::Timestamp(*v),
-        ArrayAggValue::Decimal128(v) => AggScalarValue::Decimal128(*v),
-        ArrayAggValue::Struct(items) => AggScalarValue::Struct(
-            items
-                .iter()
-                .map(|item| {
-                    work.step()?;
-                    item.as_ref().map(|v| to_common_scalar(v, work)).transpose()
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        ArrayAggValue::List(items) => AggScalarValue::List(
-            items
-                .iter()
-                .map(|item| {
-                    work.step()?;
-                    item.as_ref().map(|v| to_common_scalar(v, work)).transpose()
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-    })
-}
-pub fn distinct_key(
-    value: &Option<ArrayAggValue>,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<Vec<u8>, KernelFailure> {
-    work.step()?;
-    Ok(match value {
-        None => vec![0],
-        Some(v) => {
-            let mut out = vec![1];
-            out.extend(key_fingerprint(&to_common_scalar(v, work)?, work)?);
-            out
+        TrackedAggScalarValue::Decimal256(_) | TrackedAggScalarValue::Temporal(..) => {
+            return Err(failure::contract(
+                "array_agg tracked scalar type is not supported by its output ABI",
+            ));
         }
-    })
+        TrackedAggScalarValue::List(items) | TrackedAggScalarValue::Struct(items) => {
+            for item in items.iter().flatten() {
+                check_key(item, work)?;
+            }
+        }
+        TrackedAggScalarValue::Map(entries) => {
+            for (key, value) in entries {
+                for item in key.iter().chain(value) {
+                    check_key(item, work)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
-fn compare_optional_values(
-    left: &Option<ArrayAggValue>,
-    right: &Option<ArrayAggValue>,
+fn compare_optional_values<A: ScalarStateAllocator>(
+    left: &Option<TrackedAggScalarValue<A>>,
+    right: &Option<TrackedAggScalarValue<A>>,
     asc: bool,
     nulls_first: bool,
     work: &mut ScalarWork<'_, '_>,
@@ -250,78 +208,17 @@ fn compare_optional_values(
             }
         }
         (Some(left), Some(right)) => {
-            let left = to_common_scalar(left, work)?;
-            let right = to_common_scalar(right, work)?;
-            let ord = compare_scalar_values(&left, &right, work)?;
+            check_key(left, work)?;
+            check_key(right, work)?;
+            let ord = compare_tracked_scalar_values(left, right, work)?;
             if asc { ord } else { ord.reverse() }
         }
     };
     Ok(ord)
 }
 
-fn array_value_from_tracked<A: ScalarStateAllocator>(
-    value: &TrackedAggScalarValue<A>,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<ArrayAggValue, KernelFailure> {
-    array_value_from_common(tracked_scalar_to_output(value, work)?, work)
-}
-
-fn array_value_from_common(
-    value: AggScalarValue,
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<ArrayAggValue, KernelFailure> {
-    work.step()?;
-    Ok(match value {
-        AggScalarValue::Bool(value) => ArrayAggValue::Bool(value),
-        AggScalarValue::Int64(value) => ArrayAggValue::Int64(value),
-        AggScalarValue::Float64(value) => ArrayAggValue::Float64(value),
-        AggScalarValue::Utf8(value) => ArrayAggValue::Utf8(value),
-        AggScalarValue::Binary(value) => ArrayAggValue::Binary(value),
-        AggScalarValue::Date32(value) => ArrayAggValue::Date32(value),
-        AggScalarValue::Timestamp(value) => ArrayAggValue::Timestamp(value),
-        AggScalarValue::Decimal128(value) => ArrayAggValue::Decimal128(value),
-        AggScalarValue::Struct(values) => ArrayAggValue::Struct(
-            values
-                .into_iter()
-                .map(|value| {
-                    work.step()?;
-                    value.map(|v| array_value_from_common(v, work)).transpose()
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        AggScalarValue::List(values) => ArrayAggValue::List(
-            values
-                .into_iter()
-                .map(|value| {
-                    work.step()?;
-                    value.map(|v| array_value_from_common(v, work)).transpose()
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        ),
-        AggScalarValue::Map(entries) => ArrayAggValue::List(
-            entries
-                .into_iter()
-                .map(|(key, value)| {
-                    work.step()?;
-                    Ok(Some(ArrayAggValue::Struct(vec![
-                        key.map(|v| array_value_from_common(v, work)).transpose()?,
-                        value
-                            .map(|v| array_value_from_common(v, work))
-                            .transpose()?,
-                    ])))
-                })
-                .collect::<Result<Vec<_>, KernelFailure>>()?,
-        ),
-        AggScalarValue::Decimal256(_) | AggScalarValue::Temporal(..) => {
-            return Err(failure::contract(
-                "array_agg tracked scalar type is not supported by its output ABI",
-            ));
-        }
-    })
-}
-
-fn sort_rows(
-    rows: &mut [Vec<Option<ArrayAggValue>>],
+fn sort_rows<A: ScalarStateAllocator>(
+    rows: &mut [Row<'_, A>],
     is_asc_order: &[bool],
     nulls_first: &[bool],
     work: &mut ScalarWork<'_, '_>,
@@ -338,9 +235,9 @@ fn sort_rows(
         }
         for key in 0..order_by_num {
             let col = 1 + key;
-            let l = left.get(col).cloned().unwrap_or(None);
-            let r = right.get(col).cloned().unwrap_or(None);
-            match compare_optional_values(&l, &r, is_asc_order[key], nulls_first[key], work) {
+            let l = left.get(col).unwrap_or(&None);
+            let r = right.get(col).unwrap_or(&None);
+            match compare_optional_values(l, r, is_asc_order[key], nulls_first[key], work) {
                 Ok(Ordering::Equal) => continue,
                 Ok(ord) => return ord,
                 Err(err) => {
@@ -358,64 +255,61 @@ fn sort_rows(
     Ok(())
 }
 
-fn extract_final_values<A: ScalarStateAllocator>(
+fn extract_final_values<'s, A: ScalarStateAllocator>(
     spec: &ArrayAggConfig<'_>,
-    state: &ArrayAggState<A>,
+    state: &'s ArrayAggState<A>,
     work: &mut ScalarWork<'_, '_>,
-) -> Result<Vec<Option<ArrayAggValue>>, KernelFailure> {
-    let mut rows = state
-        .rows
-        .iter()
-        .map(|row| {
-            work.step()?;
-            row.iter()
-                .map(|value| {
-                    work.step()?;
-                    value
-                        .as_ref()
-                        .map(|v| array_value_from_tracked(v, work))
-                        .transpose()
-                })
-                .collect::<Result<Vec<_>, KernelFailure>>()
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    sort_rows(&mut rows, spec.ascending, spec.nulls_first, work)?;
-
-    let mut out = Vec::with_capacity(rows.len());
-    let mut seen = HashSet::new();
-    for row in rows {
+) -> Result<Vec<Row<'s, A>>, KernelFailure> {
+    let mut rows = Vec::with_capacity(state.rows.len());
+    for row in state.rows.iter() {
         work.step()?;
-        let value = row.into_iter().next().flatten();
-        if spec.distinct {
-            let key = distinct_key(&value, work)?;
-            if seen.insert(key) {
-                out.push(value);
-            }
-        } else {
-            out.push(value);
-        }
+        rows.push(row);
     }
-    Ok(out)
+    sort_rows(&mut rows, spec.ascending, spec.nulls_first, work)?;
+    if spec.distinct {
+        let mut seen = hashbrown::HashSet::new_in(state.allocator.clone());
+        let mut count = 0;
+        for index in 0..rows.len() {
+            work.step()?;
+            let value = &rows[index][0];
+            if let Some(value) = value {
+                check_key(value, work)?;
+            }
+            let key = tracked_optional_key_fingerprint(value, &state.allocator, work)?;
+            if !seen.contains(&key) {
+                state
+                    .allocator
+                    .try_reserve_operation("reserve array_agg DISTINCT keys", || {
+                        seen.try_reserve(1)
+                    })?;
+                seen.insert(key);
+                rows[count] = rows[index];
+                count += 1;
+            }
+        }
+        rows.truncate(count);
+    }
+    Ok(rows)
 }
 
-fn extract_final_json_values(
-    state: &ArrayAggState<HostAggregateAllocator>,
+fn extract_final_json_values<'s>(
+    state: &'s ArrayAggState<HostAggregateAllocator>,
     work: &mut ScalarWork<'_, '_>,
     control: &dyn KernelEvaluationControl,
-) -> Result<Vec<Option<ArrayAggValue>>, KernelFailure> {
+) -> Result<Vec<Row<'s, HostAggregateAllocator>>, KernelFailure> {
     let mut out = Vec::new();
     let mut seen_null = false;
     let mut keys = RawTable::<PreparedAggregateJsonKey, _>::new_in(state.allocator.clone());
-    for row in &state.rows {
+    for row in state.rows.iter() {
         work.step()?;
-        match row.as_slice() {
+        match row {
             [None] => {
                 if !seen_null {
-                    out.push(None);
+                    out.push(row);
                     seen_null = true;
                 }
             }
-            [Some(value @ TrackedAggScalarValue::Binary(bytes))] => {
+            [Some(TrackedAggScalarValue::Binary(bytes))] => {
                 work.flush()?;
                 let key = PreparedAggregateJsonKey::prepare(bytes, &state.allocator, control)?;
                 let mut refusal = None;
@@ -443,7 +337,7 @@ fn extract_final_json_values(
                             keys.try_reserve(1, |entry| entry.hash)
                         })?;
                     keys.insert(key.hash, key, |entry| entry.hash);
-                    out.push(Some(array_value_from_tracked(value, work)?));
+                    out.push(row);
                 }
             }
             _ => {
@@ -585,9 +479,9 @@ fn append_value<A: ScalarStateAllocator>(
     value: Option<TrackedAggScalarValue<A>>,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<(), KernelFailure> {
-    let mut row = aggregate_vec_with_capacity(&state.allocator, 1, "reserve array_agg row", work)?;
-    row.push(value);
-    state.push_row(row, work)
+    work.flush()?;
+    state.note_row_backing(std::slice::from_ref(&value), work)?;
+    state.rows.append(std::iter::once(value))
 }
 
 pub fn unwrap_update_value_array<'a>(
@@ -633,9 +527,9 @@ pub fn unwrap_update_value_array<'a>(
     result
 }
 
-fn build_scalar_array(
+fn build_scalar_array<A: ScalarStateAllocator>(
     output_type: &DataType,
-    values: Vec<Option<ArrayAggValue>>,
+    values: Vec<Option<&TrackedAggScalarValue<A>>>,
     work: &mut ScalarWork<'_, '_>,
 ) -> Result<ArrayRef, KernelFailure> {
     match output_type {
@@ -656,7 +550,7 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Bool(v)) => out.push(Some(v)),
+                    Some(TrackedAggScalarValue::Bool(v)) => out.push(Some(*v)),
                     None => out.push(None),
                     _ => return Err(failure::contract("scalar output type mismatch for Boolean")),
                 }
@@ -668,9 +562,9 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Int64(v)) => {
+                    Some(TrackedAggScalarValue::Int64(v)) => {
                         let v =
-                            i8::try_from(v).map_err(|source| failure::narrow("int8", source))?;
+                            i8::try_from(*v).map_err(|source| failure::narrow("int8", source))?;
                         out.push(Some(v));
                     }
                     None => out.push(None),
@@ -684,9 +578,9 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Int64(v)) => {
+                    Some(TrackedAggScalarValue::Int64(v)) => {
                         let v =
-                            i16::try_from(v).map_err(|source| failure::narrow("int16", source))?;
+                            i16::try_from(*v).map_err(|source| failure::narrow("int16", source))?;
                         out.push(Some(v));
                     }
                     None => out.push(None),
@@ -700,9 +594,9 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Int64(v)) => {
+                    Some(TrackedAggScalarValue::Int64(v)) => {
                         let v =
-                            i32::try_from(v).map_err(|source| failure::narrow("int32", source))?;
+                            i32::try_from(*v).map_err(|source| failure::narrow("int32", source))?;
                         out.push(Some(v));
                     }
                     None => out.push(None),
@@ -716,7 +610,7 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Int64(v)) => out.push(Some(v)),
+                    Some(TrackedAggScalarValue::Int64(v)) => out.push(Some(*v)),
                     None => out.push(None),
                     _ => return Err(failure::contract("scalar output type mismatch for Int64")),
                 }
@@ -728,7 +622,7 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Float64(v)) => out.push(Some(v as f32)),
+                    Some(TrackedAggScalarValue::Float64(v)) => out.push(Some(*v as f32)),
                     None => out.push(None),
                     _ => return Err(failure::contract("scalar output type mismatch for Float32")),
                 }
@@ -740,69 +634,22 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Float64(v)) => out.push(Some(v)),
+                    Some(TrackedAggScalarValue::Float64(v)) => out.push(Some(*v)),
                     None => out.push(None),
                     _ => return Err(failure::contract("scalar output type mismatch for Float64")),
                 }
             }
             Ok(Arc::new(Float64Array::from(out)) as ArrayRef)
         }
-        DataType::Utf8 => {
-            let mut out = Vec::with_capacity(values.len());
-            let mut bytes = 0_i32;
-            for value in values {
-                work.step()?;
-                match value {
-                    Some(ArrayAggValue::Utf8(v)) => {
-                        bytes = checked_utf8_output_offset(bytes, v.len())?;
-                        out.push(Some(v));
-                    }
-                    None => out.push(None),
-                    _ => return Err(failure::contract("scalar output type mismatch for Utf8")),
-                }
-            }
-            Ok(Arc::new(StringArray::from(out)) as ArrayRef)
-        }
-        DataType::Utf8View => {
-            let values = values
-                .into_iter()
-                .map(|value| {
-                    work.step()?;
-                    match value {
-                        Some(ArrayAggValue::Utf8(value)) => Ok(Some(AggScalarValue::Utf8(value))),
-                        None => Ok(None),
-                        _ => Err(failure::contract(
-                            "scalar output type mismatch for Utf8View",
-                        )),
-                    }
-                })
-                .collect::<Result<_, _>>()?;
-            novarocks_functions::aggregate_scalar::build_scalar_array(output_type, values, work)
-        }
-        DataType::LargeBinary => {
-            let values = values
-                .into_iter()
-                .map(|value| {
-                    work.step()?;
-                    match value {
-                        Some(ArrayAggValue::Binary(value)) => {
-                            Ok(Some(AggScalarValue::Binary(value)))
-                        }
-                        None => Ok(None),
-                        _ => Err(failure::contract(
-                            "scalar output type mismatch for LargeBinary",
-                        )),
-                    }
-                })
-                .collect::<Result<_, _>>()?;
-            novarocks_functions::aggregate_scalar::build_scalar_array(output_type, values, work)
+        DataType::Utf8 | DataType::Utf8View | DataType::LargeBinary => {
+            build_tracked_scalar_array(output_type, None, values, work)
         }
         DataType::Date32 => {
             let mut out = Vec::with_capacity(values.len());
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Date32(v)) => out.push(Some(v)),
+                    Some(TrackedAggScalarValue::Date32(v)) => out.push(Some(*v)),
                     None => out.push(None),
                     _ => return Err(failure::contract("scalar output type mismatch for Date32")),
                 }
@@ -814,7 +661,7 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Timestamp(v)) => out.push(Some(v)),
+                    Some(TrackedAggScalarValue::Timestamp(v)) => out.push(Some(*v)),
                     None => out.push(None),
                     _ => {
                         return Err(failure::contract(
@@ -865,7 +712,7 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Decimal128(v)) => out.push(Some(v)),
+                    Some(TrackedAggScalarValue::Decimal128(v)) => out.push(Some(*v)),
                     None => out.push(None),
                     _ => {
                         return Err(failure::contract(
@@ -884,7 +731,7 @@ fn build_scalar_array(
             for value in values {
                 work.step()?;
                 match value {
-                    Some(ArrayAggValue::Decimal128(v)) => out.push(Some(v)),
+                    Some(TrackedAggScalarValue::Decimal128(v)) => out.push(Some(*v)),
                     None => out.push(None),
                     _ => {
                         return Err(failure::contract(
@@ -905,7 +752,7 @@ fn build_scalar_array(
                 ));
             }
             let mut null_builder = NullBufferBuilder::new(values.len());
-            let mut by_field: Vec<Vec<Option<ArrayAggValue>>> = (0..fields.len())
+            let mut by_field: Vec<Vec<Option<&TrackedAggScalarValue<A>>>> = (0..fields.len())
                 .map(|_| Vec::with_capacity(values.len()))
                 .collect();
             for value in values {
@@ -918,7 +765,7 @@ fn build_scalar_array(
                             field_values.push(None);
                         }
                     }
-                    Some(ArrayAggValue::Struct(items)) => {
+                    Some(TrackedAggScalarValue::Struct(items)) => {
                         if items.len() != fields.len() {
                             return Err(failure::contract(format_args!(
                                 "scalar output type mismatch for Struct: expected {} fields, got {}",
@@ -927,9 +774,9 @@ fn build_scalar_array(
                             )));
                         }
                         null_builder.append_non_null();
-                        for (idx, item) in items.into_iter().enumerate() {
+                        for (idx, item) in items.iter().enumerate() {
                             work.step()?;
-                            by_field[idx].push(item);
+                            by_field[idx].push(item.as_ref());
                         }
                     }
                     Some(other) => {
@@ -985,24 +832,13 @@ fn build_scalar_array(
                         null_builder.append_null();
                         offsets.push(current);
                     }
-                    Some(ArrayAggValue::List(items)) => {
+                    Some(TrackedAggScalarValue::Map(items)) => {
                         let next = checked_map_output_offset(current, items.len())?;
                         null_builder.append_non_null();
-                        for item in items {
+                        for (key, value) in items {
                             work.step()?;
-                            let Some(ArrayAggValue::Struct(entry)) = item else {
-                                return Err(failure::contract(
-                                    "scalar output type mismatch for Map entry",
-                                ));
-                            };
-                            if entry.len() != 2 {
-                                return Err(failure::contract(format_args!(
-                                    "scalar output type mismatch for Map entry field count: expected 2, got {}",
-                                    entry.len()
-                                )));
-                            }
-                            key_values.push(entry[0].clone());
-                            value_values.push(entry[1].clone());
+                            key_values.push(key.as_ref());
+                            value_values.push(value.as_ref());
                         }
                         current = next;
                         offsets.push(current);
@@ -1048,7 +884,7 @@ fn build_scalar_array(
             Ok(Arc::new(out) as ArrayRef)
         }
         DataType::List(field) => {
-            let mut flattened = Vec::<Option<ArrayAggValue>>::new();
+            let mut flattened = Vec::new();
             let mut offsets = Vec::with_capacity(values.len() + 1);
             offsets.push(0_i32);
             let mut current: i32 = 0;
@@ -1060,9 +896,9 @@ fn build_scalar_array(
                         null_builder.append_null();
                         offsets.push(current);
                     }
-                    Some(ArrayAggValue::List(items)) => {
+                    Some(TrackedAggScalarValue::List(items)) => {
                         current = checked_list_output_offset(current, items.len())?;
-                        flattened.extend(items);
+                        flattened.extend(items.iter().map(Option::as_ref));
                         null_builder.append_non_null();
                         offsets.push(current);
                     }
@@ -1285,9 +1121,9 @@ fn build_array_with<'s, A: ScalarStateAllocator>(
     output_intermediate: bool,
     work: &mut ScalarWork<'_, '_>,
     mut extract: impl FnMut(
-        &ArrayAggState<A>,
+        &'s ArrayAggState<A>,
         &mut ScalarWork<'_, '_>,
-    ) -> Result<Vec<Option<ArrayAggValue>>, KernelFailure>,
+    ) -> Result<Vec<Row<'s, A>>, KernelFailure>,
 ) -> Result<ArrayRef, KernelFailure> {
     let target_type = if output_intermediate {
         spec.intermediate_type
@@ -1297,32 +1133,28 @@ fn build_array_with<'s, A: ScalarStateAllocator>(
     };
     match target_type {
         DataType::List(list_field) => {
-            let mut flattened = Vec::<Option<ArrayAggValue>>::new();
+            let mut flattened = Vec::new();
             let mut validity = NullBufferBuilder::new(states.len());
             let mut out_offsets = Vec::with_capacity(states.len() + 1);
             out_offsets.push(0_i32);
             let mut current: i32 = 0;
             for state in states {
                 work.step()?;
-                let values = if output_intermediate {
-                    state
-                        .rows
-                        .iter()
-                        .map(|row| {
-                            work.step()?;
-                            row.first()
-                                .and_then(Option::as_ref)
-                                .map(|v| array_value_from_tracked(v, work))
-                                .transpose()
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
+                let start = flattened.len();
+                if output_intermediate {
+                    for row in state.rows.iter() {
+                        work.step()?;
+                        flattened.push(row[0].as_ref());
+                    }
                 } else {
-                    extract(state, work)?
-                };
-                current = checked_list_output_offset(current, values.len())?;
+                    for row in extract(state, work)? {
+                        work.step()?;
+                        flattened.push(row[0].as_ref());
+                    }
+                }
+                current = checked_list_output_offset(current, flattened.len() - start)?;
                 out_offsets.push(current);
-                validity.append(output_intermediate || !values.is_empty());
-                flattened.extend(values);
+                validity.append(output_intermediate || flattened.len() != start);
             }
             let values = build_scalar_array(list_field.data_type(), flattened, work)?;
             let output_list_field = reconcile_field_to_data_type(
@@ -1350,7 +1182,7 @@ fn build_array_with<'s, A: ScalarStateAllocator>(
                     first.data_type()
                 )));
             };
-            let mut flattened_by_col: Vec<Vec<Option<ArrayAggValue>>> =
+            let mut flattened_by_col: Vec<Vec<Option<&TrackedAggScalarValue<A>>>> =
                 (0..fields.len()).map(|_| Vec::new()).collect();
             let mut out_offsets = Vec::with_capacity(states.len() + 1);
             out_offsets.push(0_i32);
@@ -1358,41 +1190,33 @@ fn build_array_with<'s, A: ScalarStateAllocator>(
 
             for state in states {
                 work.step()?;
-                let rows = if output_intermediate {
-                    state
-                        .rows
-                        .iter()
-                        .map(|row| {
-                            work.step()?;
-                            row.iter()
-                                .map(|value| {
-                                    work.step()?;
-                                    value
-                                        .as_ref()
-                                        .map(|v| array_value_from_tracked(v, work))
-                                        .transpose()
-                                })
-                                .collect::<Result<Vec<_>, KernelFailure>>()
-                        })
-                        .collect::<Result<Vec<_>, _>>()?
-                } else {
-                    extract(state, work)?
-                        .into_iter()
-                        .map(|value| vec![value])
-                        .collect()
-                };
-                current = checked_list_output_offset(current, rows.len())?;
-                out_offsets.push(current);
-                for row in rows {
-                    work.step()?;
-                    let mut row = row.into_iter();
-                    for values in &mut flattened_by_col {
+                let mut append =
+                    |row: Row<'s, A>, work: &mut ScalarWork<'_, '_>| -> Result<(), KernelFailure> {
                         work.step()?;
-                        values.push(row.next().flatten());
+                        for (idx, values) in flattened_by_col.iter_mut().enumerate() {
+                            work.step()?;
+                            values.push(if output_intermediate || idx == 0 {
+                                row.get(idx).and_then(Option::as_ref)
+                            } else {
+                                None
+                            });
+                        }
+                        Ok(())
+                    };
+                if output_intermediate {
+                    current = checked_list_output_offset(current, state.rows.len())?;
+                    for row in state.rows.iter() {
+                        append(row, work)?;
+                    }
+                } else {
+                    let rows = extract(state, work)?;
+                    current = checked_list_output_offset(current, rows.len())?;
+                    for row in rows {
+                        append(row, work)?;
                     }
                 }
+                out_offsets.push(current);
             }
-
             let mut columns = Vec::with_capacity(fields.len());
             for (idx, (field, values)) in fields.iter().zip(flattened_by_col).enumerate() {
                 work.step()?;
@@ -1473,103 +1297,4 @@ mod merge_input_failure_tests {
 }
 
 #[cfg(test)]
-mod typed_array_source_properties {
-    use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    use std::error::Error;
-
-    #[test]
-    fn actual_whole_array_numeric_refusal_keeps_the_integer_source() {
-        for (ty, value) in [
-            (DataType::Int8, 128),
-            (DataType::Int16, 32768),
-            (DataType::Int32, i64::from(i32::MAX) + 1),
-        ] {
-            let failure = build_scalar_array(
-                &ty,
-                vec![Some(ArrayAggValue::Int64(value))],
-                &mut ScalarWork::new(None),
-            )
-            .unwrap_err();
-            assert_eq!(
-                failure.failure_fact(),
-                novarocks_functions::DataFailureReason::NumericOutOfRange.failure_fact()
-            );
-            let KernelFailure::Source(source) = failure else {
-                panic!("actual numeric source required")
-            };
-            assert!(
-                source
-                    .source()
-                    .unwrap()
-                    .source()
-                    .unwrap()
-                    .is::<std::num::TryFromIntError>()
-            );
-        }
-    }
-
-    #[test]
-    fn actual_list_constructor_refusal_releases_its_input_field() {
-        let field = Arc::new(Field::new("ResourceExhausted", DataType::Int64, false));
-        let weak = Arc::downgrade(&field);
-        let ty = DataType::List(field.clone());
-        let failure = build_scalar_array(
-            &ty,
-            vec![Some(ArrayAggValue::List(vec![None]))],
-            &mut ScalarWork::new(None),
-        )
-        .unwrap_err();
-        assert_eq!(failure.failure_fact().class(), FailureClass::Invariant);
-        let KernelFailure::Source(source) = failure else {
-            panic!("actual Arrow source required")
-        };
-        assert!(
-            source
-                .source()
-                .unwrap()
-                .source()
-                .unwrap()
-                .is::<arrow_schema::ArrowError>()
-        );
-        drop(ty);
-        drop(field);
-        assert!(weak.upgrade().is_none());
-    }
-
-    #[test]
-    fn real_unordered_sort_failure_precedes_optional_footer() {
-        use novarocks_functions::{KernelEvaluationControl, kernel_input::EvaluationCheckpoints};
-        use std::{
-            sync::atomic::{AtomicUsize, Ordering as AtomicOrdering},
-            time::Duration,
-        };
-        struct NoFooter(AtomicUsize);
-        impl KernelEvaluationControl for NoFooter {
-            fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
-                assert_eq!(
-                    self.0.fetch_add(1, AtomicOrdering::SeqCst),
-                    0,
-                    "no footer after actual NaN refusal"
-                );
-                Ok(())
-            }
-            fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-                panic!("sort does not wait")
-            }
-        }
-        let control = NoFooter(AtomicUsize::new(0));
-        let mut checkpoints = EvaluationCheckpoints::new(&control);
-        let mut work = ScalarWork::new(Some(&mut checkpoints));
-        let mut rows = vec![
-            vec![None, Some(ArrayAggValue::Float64(f64::NAN))],
-            vec![None, Some(ArrayAggValue::Float64(1.0))],
-        ];
-        let failure = sort_rows(&mut rows, &[true], &[false], &mut work).unwrap_err();
-        assert_eq!(
-            failure.failure_fact(),
-            novarocks_functions::DataFailureReason::InvalidValue.failure_fact()
-        );
-        assert_eq!(control.0.load(AtomicOrdering::SeqCst), 1);
-    }
-}
+mod tests;

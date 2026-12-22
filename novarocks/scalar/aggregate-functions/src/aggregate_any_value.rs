@@ -141,7 +141,7 @@ impl PreparedAggregateKernel for AnyValueKernel {
             let allocator = allocator
                 .ok_or_else(|| invalid("allocation-tracked any_value requires a host allocator"))?;
             work.step()?;
-            Ok(AnyValueState::new(HostAggregateAllocator::try_new(
+            Ok(AnyValueState::new(HostAggregateAllocator::for_state(
                 allocator,
             )?))
         })

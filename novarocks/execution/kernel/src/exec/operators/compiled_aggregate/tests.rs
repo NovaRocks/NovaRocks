@@ -192,6 +192,10 @@ fn prepared_operator(
 ) {
     let error = factory.error.clone();
     let tracker = LayoutProbe::new("CompiledAggregateFailureLatchTest");
+    let topn = factory
+        .topn
+        .as_ref()
+        .map(|topn| topn.create_for_driver(&factory.program, 1, 0).unwrap());
     let mut operator = AggregationOperator {
         name: factory.name,
         program: factory.program,
@@ -215,7 +219,7 @@ fn prepared_operator(
         groups: 0,
         emission: None,
         failed: None,
-        topn: None,
+        topn,
     };
 
     operator.control.observe_allocations(tracker.clone());
@@ -315,8 +319,17 @@ fn compiled_aggregate_k_cross_dictionary_generations_share_dense_states_and_expo
     );
     for (array, expected) in [(first, vec![0, 1, 0, 2]), (second, vec![1, 2, 0, 1, 2])] {
         let rows = array.len();
+        let pending = operator
+            .prepare_groups(
+                &[array],
+                &declared,
+                rows,
+                owner.as_ref(),
+                &GrowthGate::default(),
+            )
+            .unwrap();
         let mapping = operator
-            .assign_groups(&[array], &declared, rows, owner.as_ref())
+            .assign_groups(Some(pending), rows, owner.as_ref())
             .unwrap();
         assert_eq!(mapping, expected);
         with_context(&RuntimeState::default(), |ctx| {
@@ -868,7 +881,7 @@ fn bound_aggregate_state(limit: u64) -> RuntimeState {
     let execution = QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap();
     let binding = QueryMemoryBinding::for_worker_context(execution, &manager, task)
         .unwrap()
-        .for_operator(None);
+        .for_operator("HashAggregationOperator", None);
     RuntimeState::default().with_query_memory(Some(binding))
 }
 
@@ -957,13 +970,25 @@ struct AggregatePressure {
 
 impl AggregatePressure {
     fn new() -> Self {
+        Self::with_limit(16 << 20)
+    }
+
+    fn with_limit(limit: u64) -> Self {
         use crate::runtime::execution_runtime::{
-            component_worker_runtime, test_execution_function_set,
+            component_worker_with_memory, test_execution_function_set,
         };
-        let (runtime, manager, pump) = component_worker_runtime(test_execution_function_set());
+        let manager = Arc::new(
+            novarocks_memory::LocalMemoryManager::for_worker(64 << 20, 16 << 20, limit).unwrap(),
+        );
+        let (runtime, manager, pump) =
+            component_worker_with_memory(test_execution_function_set(), manager);
         let state = RuntimeState::for_local_execution(None, None, None, None, Some(runtime))
             .with_test_query_memory();
-        let binding = state.query_memory().unwrap().clone().for_operator(None);
+        let binding = state
+            .query_memory()
+            .unwrap()
+            .clone()
+            .for_operator("HashAggregationOperator", None);
         let task = binding.memory_context().clone();
         let mut held = task.growth();
         held.set_bytes(novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES as u64)
@@ -1010,6 +1035,26 @@ impl AggregatePressure {
                 action(&mut ctx)
             })
             .unwrap()
+    }
+
+    // Apply pressure exactly between the real group publication and the
+    // first state allocation. Even a tiny state block must reach its gate.
+    fn park_first_state(&self, operator: &mut AggregationOperator, input: Chunk) -> StepResult {
+        let result = self
+            .step(|ctx| {
+                let mut pending = PendingAggregate {
+                    input: Some(operator.prepare_input(input)?),
+                    ..Default::default()
+                };
+                assert!(operator.advance_groups(ctx, &mut pending)?.is_none());
+                self.restrict();
+                operator.advance(ctx, pending)
+            })
+            .unwrap();
+        let pending = operator.pending.as_ref().expect("parked state");
+        assert!(pending.directory.is_none());
+        assert!(pending.growth.block.is_some());
+        result
     }
 
     fn assert_parked(&self, result: &StepResult, expected: u64) {
@@ -1090,10 +1135,7 @@ fn compiled_aggregate_second_column_wait_keeps_initialized_prefix_and_exact_bala
         }
         let bytes = 2 * columns[0].handle().state_layout().pad_to_align().size();
         assert!(bytes > 0 && bytes < novarocks_memory::attribution::ATTRIBUTION_THRESHOLD_BYTES);
-        pressure.restrict();
-        let mut result = pressure
-            .step(|ctx| operator.apply(ctx, PreparedInput::for_test(input)))
-            .unwrap();
+        let mut result = pressure.park_first_state(&mut operator, input);
         for (index, lens, blocks) in [
             (0, [0, 0], [0, 0]),
             (0, [2, 0], [1, 0]),
@@ -1103,7 +1145,17 @@ fn compiled_aggregate_second_column_wait_keeps_initialized_prefix_and_exact_bala
             pressure.assert_parked(&result, bytes as u64);
             let saved = operator.pending.as_ref().unwrap();
             assert_eq!(saved.growth.column, index);
-            assert_eq!(saved.input.as_ref().unwrap().mapping, [0, 1, 0, 2, 1, 0]);
+            assert_eq!(
+                saved
+                    .input
+                    .as_ref()
+                    .unwrap()
+                    .mapping
+                    .as_ref()
+                    .unwrap()
+                    .as_slice(),
+                [0, 1, 0, 2, 1, 0]
+            );
             assert_eq!(operator.groups, 3);
             let states = operator.states.as_ref().unwrap();
             for column in 0..2 {
@@ -1165,12 +1217,13 @@ fn compiled_aggregate_growth_resumes_local_partial_and_merge_once() {
         for (factory, rows) in [(partial, 6), (final_stage, 3)] {
             let (mut operator, _, _) = prepared_operator(factory);
             operator.bind_runtime_state(&pressure.state).unwrap();
-            if park {
-                pressure.restrict();
-            }
-            let mut result = pressure
-                .step(|ctx| operator.apply(ctx, PreparedInput::for_test(input)))
-                .unwrap();
+            let mut result = if park {
+                pressure.park_first_state(&mut operator, input)
+            } else {
+                pressure
+                    .step(|ctx| operator.apply(ctx, PreparedInput::for_test(input)))
+                    .unwrap()
+            };
             if park {
                 let layout = operator.states.as_ref().unwrap()[0]
                     .next_block_layout()
@@ -1212,15 +1265,15 @@ fn compiled_aggregate_pending_growth_failure_keeps_original_error_and_returns_ba
     let (mut operator, input, _, _) = operator();
     let pressure = AggregatePressure::new();
     operator.bind_runtime_state(&pressure.state).unwrap();
-    pressure.restrict();
-    let result = pressure
-        .step(|ctx| operator.apply(ctx, PreparedInput::for_test(input)))
-        .unwrap();
+    let result = pressure.park_first_state(&mut operator, input);
     assert!(matches!(result.next, NextStep::Wait(_)));
     assert!(pressure.posted() > 0);
     operator.state_host.as_ref().unwrap().refuse_next_layout();
     pressure.resume();
-    let first = pressure.step(|ctx| operator.drive(ctx)).unwrap_err();
+    let first = pressure
+        .step(|ctx| operator.drive(&mut ctx.operator_step(7, PipelineOperation::Pull)))
+        .unwrap_err();
+    assert_eq!(first.site().unwrap().operation, PipelineOperation::Push);
     assert!(pressure.state.error().unwrap().same_occurrence(&first));
     assert_eq!(pressure.posted(), 0);
     assert!(operator.states.is_none() && operator.pending.is_none());
@@ -1292,10 +1345,7 @@ fn compiled_aggregate_parked_input_advances_topn_once_after_updates() {
     );
     let pressure = AggregatePressure::new();
     operator.bind_runtime_state(&pressure.state).unwrap();
-    pressure.restrict();
-    let result = pressure
-        .step(|ctx| operator.apply(ctx, PreparedInput::for_test(input)))
-        .unwrap();
+    let result = pressure.park_first_state(&mut operator, input);
     assert!(matches!(result.next, NextStep::Wait(_)));
     // The fixture has no scan. Feed the actual newly assigned K classes to
     // the installed boundary and session at the saved post-assignment point.
@@ -1351,11 +1401,19 @@ fn compiled_aggregate_parked_input_advances_topn_once_after_updates() {
     assert_eq!(events(), (1, 1));
 }
 
-#[test]
-fn compiled_aggregate_directory_growth_keeps_existing_state_block_and_limits_the_next_step() {
-    let pressure = AggregatePressure::new();
+// Only private cursors distinguish an actual directory wait from parking
+// later on a state allocation. The seed already has room for every group.
+fn directory_growth(pressure: &AggregatePressure, park: bool) -> u64 {
     let (mut operator, seed, _, _) = operator();
     operator.bind_runtime_state(&pressure.state).unwrap();
+    // Keep the seed's state page smaller than the directory replacement.
+    // Eight slots hold the seed plus all new groups without another page.
+    operator.ensure_state().unwrap();
+    let host = operator.state_host.clone().unwrap();
+    let first = &mut operator.states.as_mut().unwrap()[0];
+    *first =
+        AggregateStateColumn::try_new(first.handle().clone(), host, NonZeroUsize::new(8).unwrap())
+            .unwrap();
     pressure
         .step(|ctx| operator.apply(ctx, PreparedInput::for_test(seed.clone())))
         .unwrap();
@@ -1384,20 +1442,45 @@ fn compiled_aggregate_directory_growth_keeps_existing_state_block_and_limits_the
         seed.chunk_schema_ref(),
     )
     .unwrap();
-    pressure.restrict();
-    let result = pressure
-        .state
-        .query_memory()
-        .unwrap()
-        .run_attributed_with_boundaries(|guard| {
-            let result = operator
-                .apply_for_test(&pressure.state, additional)
-                .unwrap();
-            assert!(guard.take_step_growth() > 0);
-            assert!(pressure.task.is_task_restricted());
-            result
-        })
+    let query = pressure.task.query();
+    let background = pressure.held.remaining_bytes();
+    if park {
+        pressure.restrict();
+    }
+    let mut result = pressure
+        .step(|ctx| operator.apply(ctx, PreparedInput::for_test(additional)))
         .unwrap();
+    let mut duplicate = None;
+    if park {
+        let target = operator
+            .pending
+            .as_ref()
+            .unwrap()
+            .directory
+            .as_ref()
+            .unwrap()
+            .posted();
+        assert!(target > 0);
+        let before_install = query.accounted_bytes() as u64;
+        for _ in 0..2 {
+            pressure.assert_parked(&result, target);
+            let pending = operator.pending.as_ref().unwrap();
+            assert!(pending.input.as_ref().unwrap().mapping.is_none());
+            assert!(pending.growth.block.is_none());
+            assert_eq!(pending.directory.as_ref().unwrap().posted(), target);
+            assert_eq!(operator.groups, 2);
+            let table = operator.key_table.as_ref().unwrap();
+            assert_eq!(table.len(), 2);
+            assert_eq!(table.directory_capacity_for_test(), before);
+            assert_eq!(query.accounted_bytes() as u64, before_install);
+            assert_eq!(query.pool().outstanding_growth_bytes(), background + target);
+            result = pressure.step(|ctx| operator.drive(ctx)).unwrap();
+        }
+        pressure.assert_parked(&result, target);
+        pressure.resume();
+        result = pressure.step(|ctx| operator.drive(ctx)).unwrap();
+        duplicate = Some(before_install + target);
+    }
     assert!(matches!(result.next, NextStep::NeedInput));
     assert_eq!(result.committed_rows, count as u64);
     assert!(
@@ -1413,9 +1496,10 @@ fn compiled_aggregate_directory_growth_keeps_existing_state_block_and_limits_the
         backing
     );
     assert_eq!(pressure.posted(), 0);
-    pressure.resume();
-    let output = operator
-        .finalize_for_test(&pressure.state)
+    assert_eq!(query.outstanding_growth_bytes(), background);
+    assert_eq!(query.pool().outstanding_growth_bytes(), background);
+    let output = pressure
+        .step(|ctx| operator.finish(ctx))
         .unwrap()
         .output
         .unwrap();
@@ -1425,4 +1509,174 @@ fn compiled_aggregate_directory_growth_keeps_existing_state_block_and_limits_the
         (1..=count as i64 + 2).map(Some).collect::<Vec<_>>()
     );
     assert_eq!(rows[1], vec![Some(1); count + 2]);
+    drop((output, operator));
+    assert_eq!(pressure.posted(), 0);
+    // Include final key reads and result production. The same budget must
+    // still reject a second posting at the original directory boundary.
+    let peak = query.peak_bytes();
+    if let Some(duplicate) = duplicate {
+        assert!(peak < duplicate, "full peak {peak}, duplicate {duplicate}");
+    }
+    peak
+}
+
+#[test]
+fn compiled_aggregate_directory_growth_keeps_existing_state_block_and_limits_the_next_step() {
+    // Calibrate from the actual host, then replay both schedules against the
+    // same narrow query limit. Neither path can afford a duplicate posting.
+    let limit = directory_growth(&AggregatePressure::new(), true);
+    for park in [false, true] {
+        let pressure = AggregatePressure::with_limit(limit);
+        assert_eq!(pressure.task.query().limit_bytes(), limit);
+        assert!(directory_growth(&pressure, park) <= limit);
+    }
+}
+
+// The original Task and K table have published the seed before cancellation.
+// Dropping the unpublished directory must refund both pool and query balances.
+#[test]
+fn compiled_aggregate_cancel_directory_drops_initialized_and_unpublished_groups() {
+    let pressure = AggregatePressure::new();
+    let (mut operator, seed, _, _) = operator();
+    operator.bind_runtime_state(&pressure.state).unwrap();
+    pressure
+        .step(|ctx| operator.apply(ctx, PreparedInput::for_test(seed.clone())))
+        .unwrap();
+    let next = Chunk::try_new_with_chunk_schema(
+        RecordBatch::try_new(
+            seed.schema().clone(),
+            vec![Arc::new(Int64Array::from_iter_values(3..19)) as ArrayRef],
+        )
+        .unwrap(),
+        seed.chunk_schema_ref(),
+    )
+    .unwrap();
+    pressure.restrict();
+    let result = pressure
+        .step(|ctx| operator.apply(ctx, PreparedInput::for_test(next)))
+        .unwrap();
+    let target = operator
+        .pending
+        .as_ref()
+        .unwrap()
+        .directory
+        .as_ref()
+        .unwrap()
+        .posted();
+    assert!(target > 0);
+    pressure.assert_parked(&result, target);
+    assert_eq!(operator.groups, 2);
+    operator.cancel();
+    assert!(
+        operator.pending.is_none() && operator.states.is_none() && operator.key_table.is_none()
+    );
+    assert_eq!(pressure.posted(), 0);
+    let query = pressure.task.query();
+    assert_eq!(
+        query.pool().outstanding_growth_bytes(),
+        pressure.held.remaining_bytes()
+    );
+    assert_eq!(
+        query.accounted_bytes(),
+        pressure.held.remaining_bytes() as i64
+    );
+}
+
+// The checked Partial producer receives z,y,x,w,v,v, ordered ascending with
+// limit two. Five new groups force three replacements. Inspect its private
+// cursor before and after directory publication, plus the actual RF events.
+#[test]
+fn compiled_aggregate_topn_directory_wait_observes_each_group_and_input_once() {
+    use crate::exec::operators::compiled_grouped_topn::tests::ordered_pressure_input;
+    let pressure = AggregatePressure::new();
+    let (factory, input, events) = ordered_pressure_input(&pressure.state);
+    assert_eq!(factory.memory_role(), "HashAggregationOperator");
+    let (mut operator, _, _) = prepared_operator(factory);
+    operator.bind_runtime_state(&pressure.state).unwrap();
+    pressure.restrict();
+    let mut result = pressure
+        .step(|ctx| operator.apply(ctx, PreparedInput::for_test(input)))
+        .unwrap();
+    let posted = operator
+        .pending
+        .as_ref()
+        .unwrap()
+        .directory
+        .as_ref()
+        .unwrap()
+        .posted();
+    assert!(posted > 0);
+    for _ in 0..2 {
+        pressure.assert_parked(&result, posted);
+        assert_eq!(operator.groups, 0);
+        let topn = operator.topn.as_ref().unwrap();
+        assert_eq!(topn.observed_groups(), 0);
+        assert_eq!(topn.pending_rows(), 0);
+        assert_eq!(events(), (0, 0));
+        result = pressure.step(|ctx| operator.drive(ctx)).unwrap();
+    }
+    pressure.assert_parked(&result, posted);
+    pressure.resume();
+    result = pressure.step(|ctx| operator.drive(ctx)).unwrap();
+    assert_eq!(result.committed_rows, 6);
+    assert!(matches!(result.next, NextStep::NeedInput));
+    let topn = operator.topn.as_ref().unwrap();
+    assert_eq!(topn.observed_groups(), 5);
+    assert_eq!(topn.pending_rows(), 6);
+    assert_eq!(events(), (0, 0));
+    let output = pressure
+        .step(|ctx| operator.finish(ctx))
+        .unwrap()
+        .output
+        .unwrap();
+    assert_eq!(output.len(), 5);
+    assert_eq!(events(), (1, 1));
+    assert_eq!(pressure.posted(), 0);
+}
+
+// A resumed empty global group fails on its original finishing allocation.
+// The outer transform calls drive as Pull, which must not replace that site.
+#[test]
+fn compiled_aggregate_resumed_empty_finish_reports_the_original_phase() {
+    let pressure = AggregatePressure::new();
+    let program = super::schema_prepare_tests::count_star_program();
+    let factory = AggregationOperatorFactory::try_new(
+        program.clone(),
+        program.graph().root(),
+        pressure.state.error_state(),
+    )
+    .unwrap();
+    let (mut operator, _, _) = prepared_operator(factory);
+    operator.bind_runtime_state(&pressure.state).unwrap();
+    pressure.restrict();
+    let result = pressure.step(|ctx| operator.finish(ctx)).unwrap();
+    let pending = operator.pending.as_ref().unwrap();
+    assert!(pending.input.is_none() && pending.growth.block.is_some());
+    pressure.assert_parked(
+        &result,
+        pending
+            .growth
+            .block
+            .as_ref()
+            .unwrap()
+            .balance
+            .remaining_bytes(),
+    );
+    operator.state_host.as_ref().unwrap().refuse_next_layout();
+    pressure.resume();
+    let first = pressure
+        .step(|ctx| operator.drive(&mut ctx.operator_step(3, PipelineOperation::Pull)))
+        .unwrap_err();
+    assert_eq!(
+        first.site().unwrap().operation,
+        PipelineOperation::Finishing
+    );
+    assert!(pressure.state.error().unwrap().same_occurrence(&first));
+    assert!(
+        pressure
+            .step(|ctx| operator.drive(ctx))
+            .unwrap_err()
+            .same_occurrence(&first)
+    );
+    assert_eq!(pressure.posted(), 0);
 }

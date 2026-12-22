@@ -172,7 +172,7 @@ impl PreparedAggregateKernel for ArrayKernel {
             })?;
             work.step()?;
             Ok(ArrayState {
-                values: ArrayAggState::new(HostAggregateAllocator::try_new(host)?),
+                values: ArrayAggState::new(HostAggregateAllocator::for_state(host)?),
                 failed: false,
             })
         })
