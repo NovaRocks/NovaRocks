@@ -917,7 +917,7 @@ fn current_package_refuses_a_legacy_eos_after_a_valid_constant_record() {
 fn absent_required_components_are_refused_without_defaults() {
     let package = rich_package();
     type PackageMutation = fn(&mut wire::FragmentPackage);
-    let cases: [(&str, PackageMutation); 7] = [
+    let cases: [(&str, PackageMutation); 6] = [
         ("fragment", |d| d.fragment = None),
         ("expression_control", |d| {
             d.fragment
@@ -930,7 +930,6 @@ fn absent_required_components_are_refused_without_defaults() {
                 .control = None;
         }),
         ("calls", |d| d.calls = None),
-        ("pruning", |d| d.pruning = None),
         ("parameters", |d| d.parameters = None),
         ("cuts", |d| d.cuts = None),
         ("call_requests", |d| {

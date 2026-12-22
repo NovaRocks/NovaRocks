@@ -15,11 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Package identity and local annotation projection.
+//! Package version identity.
 //! These contributions join a caller invoice; they are not allocation grants.
 
 use crate::physical_node_v2::{self as resource, Model, NodeCodecError};
-use crate::physical_result_v2::{copy_box, copy_string};
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
@@ -74,59 +73,9 @@ impl std::error::Error for PackageMetadataCodecError {
 
 pub struct EncodedPackageMetadata {
     pub plan_version: Vec<u8>,
-    pub annotations: Vec<wire::PlanAnnotation>,
 }
 pub struct DecodedPackageMetadata {
     pub version: p::PlanVersionId,
-    pub annotations: Box<[p::PlanAnnotation]>,
-}
-fn required<T>(value: Option<T>, message: &'static str) -> Result<T, Error> {
-    value.ok_or(Error::InvalidShape(message))
-}
-fn encode_subject(subject: p::AnnotationSubject) -> Result<wire::AnnotationSubject, Error> {
-    use wire::annotation_subject::Kind;
-    let kind = match subject {
-        p::AnnotationSubject::Plan => {
-            return Err(Error::InvalidShape(
-                "local package annotation names the global plan",
-            ));
-        }
-        p::AnnotationSubject::Fragment(fragment) => Kind::FragmentId(fragment.get()),
-        p::AnnotationSubject::Node(fragment, node) => Kind::Node(wire::FragmentNodeSubject {
-            fragment_id: Some(fragment.get()),
-            node_id: Some(node.get()),
-        }),
-        p::AnnotationSubject::Value(fragment, value) => Kind::Value(wire::FragmentValueSubject {
-            fragment_id: Some(fragment.get()),
-            value_id: Some(value.get()),
-        }),
-    };
-    Ok(wire::AnnotationSubject { kind: Some(kind) })
-}
-fn decode_subject(
-    subject: Option<&wire::AnnotationSubject>,
-) -> Result<p::AnnotationSubject, Error> {
-    use wire::annotation_subject::Kind;
-    let subject = required(subject, "annotation subject is absent")?;
-    Ok(
-        match required(subject.kind.as_ref(), "annotation subject kind is absent")? {
-            Kind::FragmentId(id) => p::AnnotationSubject::Fragment(p::FragmentId::new(*id)),
-            Kind::Node(node) => p::AnnotationSubject::Node(
-                p::FragmentId::new(required(
-                    node.fragment_id,
-                    "annotation fragment ID is absent",
-                )?),
-                p::NodeId::new(required(node.node_id, "annotation node ID is absent")?),
-            ),
-            Kind::Value(value) => p::AnnotationSubject::Value(
-                p::FragmentId::new(required(
-                    value.fragment_id,
-                    "annotation fragment ID is absent",
-                )?),
-                p::ValueId::new(required(value.value_id, "annotation value ID is absent")?),
-            ),
-        },
-    )
 }
 fn gate(
     model: &Model,
@@ -160,63 +109,23 @@ pub fn encode_package_metadata_observed(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(EncodedPackageMetadata, PackageMetadataProjectionFacts), Error> {
     let limits = limits.into();
-    let annotations = input.annotations();
-    let mut model = Model {
-        items: annotations.len(),
-        ..Model::default()
-    };
+    let mut model = Model::default();
     model.request::<u8>(16, 1)?;
-    model.request::<wire::PlanAnnotation>(annotations.len(), 1)?;
-    gate(&model, source_retained_bytes, limits, admit)?;
-    let mut known = resource::add(
-        size_of::<p::FragmentPackage>(),
-        resource::bytes::<p::PlanAnnotation>(annotations.len())?,
-    )?;
+    let facts = gate(&model, source_retained_bytes, limits, admit)?;
+    let known = size_of::<p::FragmentPackage>();
     if limits.is_some() {
         source_floor(source_retained_bytes, known)?;
     }
-    for annotation in annotations {
-        model.request::<u8>(annotation.key.len(), 1)?;
-        model.request::<u8>(annotation.value.len(), 1)?;
-        known = resource::add(
-            known,
-            resource::add(annotation.key.len(), annotation.value.len())?,
-        )?;
-        gate(&model, source_retained_bytes, limits, admit)?;
-        if limits.is_some() {
-            source_floor(source_retained_bytes, known)?;
-        }
-        let subject = encode_subject(annotation.subject);
-        work.step()?;
-        subject?;
-    }
-    let facts = gate(&model, source_retained_bytes, limits, admit)?;
     work.step()?;
     let mut plan_version = resource::reserve(16, work)?;
     for byte in input.version().as_bytes() {
         plan_version.push(*byte);
         work.step()?;
     }
-    let mut output = resource::reserve(annotations.len(), work)?;
-    for annotation in annotations {
-        output.push(wire::PlanAnnotation {
-            subject: Some(encode_subject(annotation.subject)?),
-            key: copy_string(&annotation.key, work)?,
-            value: copy_string(&annotation.value, work)?,
-        });
-        work.step()?;
-    }
-    Ok((
-        EncodedPackageMetadata {
-            plan_version,
-            annotations: output,
-        },
-        facts,
-    ))
+    Ok((EncodedPackageMetadata { plan_version }, facts))
 }
 
-/// Decode every original local annotation into fresh bounded owned backing.
-/// Validate the original plan identity before projecting annotations.
+/// Validate the original plan identity.
 pub fn decode_package_metadata_observed(
     input: &wire::FragmentPackage,
     source_retained_bytes: usize,
@@ -225,62 +134,22 @@ pub fn decode_package_metadata_observed(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(DecodedPackageMetadata, PackageMetadataProjectionFacts), Error> {
     let limits = limits.into();
-    let mut model = Model {
-        items: input.annotations.len(),
-        ..Model::default()
-    };
-    model.request::<p::PlanAnnotation>(input.annotations.len(), 2)?;
-    gate(&model, source_retained_bytes, limits, admit)?;
+    let facts = gate(&Model::default(), source_retained_bytes, limits, admit)?;
     let bytes: [u8; 16] = input
         .plan_version
         .as_slice()
         .try_into()
         .map_err(|_| Error::InvalidShape("plan version must contain exactly 16 bytes"))?;
     let version = p::PlanVersionId::try_new(bytes).map_err(Error::Identity)?;
-    let mut known = resource::add(
+    let known = resource::add(
         size_of::<wire::FragmentPackage>(),
-        resource::add(
-            input.plan_version.capacity(),
-            resource::bytes::<wire::PlanAnnotation>(input.annotations.capacity())?,
-        )?,
+        input.plan_version.capacity(),
     )?;
     if limits.is_some() {
         source_floor(source_retained_bytes, known)?;
     }
-    for annotation in &input.annotations {
-        model.request::<u8>(annotation.key.len(), 2)?;
-        model.request::<u8>(annotation.value.len(), 2)?;
-        known = resource::add(
-            known,
-            resource::add(annotation.key.capacity(), annotation.value.capacity())?,
-        )?;
-        gate(&model, source_retained_bytes, limits, admit)?;
-        if limits.is_some() {
-            source_floor(source_retained_bytes, known)?;
-        }
-        let subject = decode_subject(annotation.subject.as_ref());
-        work.step()?;
-        subject?;
-    }
-    let facts = gate(&model, source_retained_bytes, limits, admit)?;
     work.step()?;
-    let mut annotations = resource::reserve(input.annotations.len(), work)?;
-    for annotation in &input.annotations {
-        annotations.push(p::PlanAnnotation {
-            subject: decode_subject(annotation.subject.as_ref())?,
-            key: copy_box(&annotation.key, work)?,
-            value: copy_box(&annotation.value, work)?,
-        });
-        work.step()?;
-    }
-    let annotations = resource::boxed(annotations, work)?;
-    Ok((
-        DecodedPackageMetadata {
-            version,
-            annotations,
-        },
-        facts,
-    ))
+    Ok((DecodedPackageMetadata { version }, facts))
 }
 
 #[cfg(test)]

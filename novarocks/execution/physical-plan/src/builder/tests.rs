@@ -229,20 +229,17 @@ fn structure_stage_defers_property_derivation_but_definition_and_package_still_r
             )
             .is_err()
     );
-    let setup = Control::default();
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &setup).unwrap();
+
     let input = FragmentPackageInput {
         constants: ConstantPools::empty(),
         version: PlanVersionId::try_new([9; 16]).unwrap(),
         fragment,
 
-        pruning,
         cuts: FragmentCuts::default(),
         result: None,
         parameters: SemanticParameters::default(),
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
-        annotations: Box::default(),
         layouts: Default::default(),
     };
     assert!(FragmentPackage::try_new(input, package_admission(), &Control::default()).is_err());

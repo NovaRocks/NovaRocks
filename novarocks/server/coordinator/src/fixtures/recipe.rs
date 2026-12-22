@@ -466,15 +466,13 @@ impl RecipeRoot {
             ));
         }
         let id = fragment.id();
-        let pruning = p::FrozenFragmentPruning::try_new(id, Vec::new(), control)
-            .map_err(|error| refused(&error))?;
+
         // Full-plan extraction proves exact fragment coverage and preserves
-        // the original plan's version/result/constants/parameters/metadata.
+        // the original plan's version, result, constants and parameters.
         let mut packages = p::extract_fragment_packages_input_derived(
             plan,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &[(id, pruning)].into(),
             carrier.plan_limits(),
             control,
         )

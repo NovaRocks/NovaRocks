@@ -3353,12 +3353,11 @@ pub(crate) fn validate_relation(
         require_value(fragment, key.value, path, errors);
     }
     if let Relation::Metadata(metadata) = relation
-        && (metadata.coverage_evidence.is_empty()
-            || metadata.coverage_evidence.len() > MAX_METADATA_COVERAGE_EVIDENCE_BYTES)
+        && metadata.coverage_evidence.is_empty()
     {
         errors.push(ValidationError::new(
             path,
-            "metadata relation coverage evidence must be bounded and non-empty",
+            "metadata relation coverage evidence must be non-empty",
         ));
     }
 }

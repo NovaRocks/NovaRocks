@@ -36,10 +36,10 @@ use novarocks_local_program::{
 use novarocks_physical_plan::{
     DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning,
     EdgeSource, ExprId, FragmentId, FragmentInputCompletion, FragmentPackage,
-    FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning, JoinDistribution, JoinKey,
-    JoinKind, JoinSide, NestLoopJoinDistribution, NodeId, NodeKind, PhysicalPlan, PlanLimits,
-    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity,
-    ValueId, ValueOrigin, extract_fragment_packages,
+    FragmentPackageAdmission, FragmentSink, JoinDistribution, JoinKey, JoinKind, JoinSide,
+    NestLoopJoinDistribution, NodeId, NodeKind, PhysicalPlan, PlanLimits, PlanVersionId,
+    PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
+    extract_fragment_packages,
 };
 use novarocks_scalar_types::{
     ArithmeticOperator, EvaluationDemand, FunctionValueType, SemanticParameters,
@@ -914,16 +914,6 @@ fn exchange_plan(
 }
 
 pub(super) fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     let admissions = plan
         .fragments()
         .keys()
@@ -933,7 +923,6 @@ pub(super) fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPack
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

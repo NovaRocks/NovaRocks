@@ -105,19 +105,16 @@ fn system_fragment(padding: usize) -> Arc<crate::rpc::fragment_encoder::frozen::
             p::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let pruning = p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &control).unwrap();
     let package = p::FragmentPackage::try_new(
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([0x72; 16]).unwrap(),
             fragment,
-            pruning,
             constants: p::ConstantPools::empty(),
             cuts: p::FragmentCuts::default(),
             result: None,
             parameters: SemanticParameters::default(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,

@@ -1025,13 +1025,8 @@ fn count_star_join_with(
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the COUNT(*) runtime-filter plan validates: {error:?}"));
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, novarocks_local_compiler::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
@@ -1041,7 +1036,6 @@ fn count_star_join_with(
             frozen_read_columns(false, 1, vec![dynamic_filter()]),
         )]),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

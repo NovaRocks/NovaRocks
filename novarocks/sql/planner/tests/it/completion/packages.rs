@@ -18,8 +18,8 @@
 //! Inspect checked packages and call bindings produced from table-free statements.
 
 use novarocks_physical_plan::{
-    FragmentPackageAdmission, FrozenFragmentPruning, NodeKind, PlanLimits,
-    PropertyProofProjectionLimits, extract_fragment_packages,
+    FragmentPackageAdmission, NodeKind, PlanLimits, PropertyProofProjectionLimits,
+    extract_fragment_packages,
 };
 use novarocks_sql::compiler::{SqlAuthoredPhysicalPlan, SqlCompileControl, SqlCompileIntent};
 use novarocks_sql::testkit::completion::request;
@@ -45,18 +45,13 @@ fn table_free_owner(
 }
 
 // A connector-free statement publishes complete checked packages through the
-// original extraction law with the authored uses, calls and pruning.
+// original extraction law with the authored uses and calls.
 #[test]
 fn connector_free_statement_publishes_checked_packages_through_extraction() {
     let owner = table_free_owner(installed![Numeric], "SELECT 1 + 2 AS x, abs(-5) AS y");
     let control = SqlCompileControl::unbounded();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in owner.plan().fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, Vec::new(), &control).unwrap(),
-        );
         admissions.insert(
             id,
             FragmentPackageAdmission {
@@ -74,7 +69,6 @@ fn connector_free_statement_publishes_checked_packages_through_extraction() {
         owner.plan(),
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &control,
     )

@@ -310,10 +310,6 @@ pub(crate) fn ordered_scan_package(
         &plan,
         &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
         &BTreeMap::new(),
-        &BTreeMap::from([(
-            PROBE,
-            FrozenFragmentPruning::try_new(PROBE, vec![], &FixtureControl).unwrap(),
-        )]),
         &BTreeMap::from([(PROBE, novarocks_local_compiler::testkit::ADMISSION)]),
         &FixtureControl,
     )

@@ -135,13 +135,8 @@ fn distributed_select_compiles_a_single_int32_gather_receiver() {
     assert_eq!(wire_type.data_type(), &DataType::Int32);
     assert_eq!(local_type.data_type(), &DataType::Int32);
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            novarocks_physical_plan::FrozenFragmentPruning::try_new(id, vec![], &control).unwrap(),
-        );
         admissions.insert(
             id,
             FragmentPackageAdmission {
@@ -159,7 +154,6 @@ fn distributed_select_compiles_a_single_int32_gather_receiver() {
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &control,
     )

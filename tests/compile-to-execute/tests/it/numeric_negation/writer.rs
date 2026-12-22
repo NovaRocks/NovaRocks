@@ -618,18 +618,6 @@ fn wide_collect_true_actual_theta_plan_freezes_with_production_limits() {
         })
         .collect::<Vec<_>>();
     assert_eq!(authored.len(), owner.plan().fragments().len());
-    let pruning = owner
-        .plan()
-        .fragments()
-        .keys()
-        .map(|&id| {
-            (
-                id,
-                novarocks_physical_plan::FrozenFragmentPruning::try_new(id, Vec::new(), &control)
-                    .unwrap(),
-            )
-        })
-        .collect();
     let admissions = owner
         .plan()
         .fragments()
@@ -641,7 +629,6 @@ fn wide_collect_true_actual_theta_plan_freezes_with_production_limits() {
         owner.plan(),
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, recipe.clone())]),
-        &pruning,
         &admissions,
         &control,
     )

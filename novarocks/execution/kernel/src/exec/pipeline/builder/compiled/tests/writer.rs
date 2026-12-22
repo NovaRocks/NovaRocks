@@ -55,8 +55,8 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentId, FragmentPackage, FragmentSink, FrozenFragmentPruning, NodeId, NodeKind, OutputPort,
-    PhysicalNode, PhysicalPlan, PhysicalProperties, PipelineDopDomain, PlanVersionId,
+    FragmentId, FragmentPackage, FragmentSink, NodeId, NodeKind, OutputPort, PhysicalNode,
+    PhysicalPlan, PhysicalProperties, PipelineDopDomain, PlanVersionId,
     ROOT_WRITE_RESULT_SCHEMA_REVISION, ResultField, ResultPort, RowMultiplicity, ValueOrigin,
     WRITER_MULTIPLEX_SCHEMA_REVISION, WriteTargetOrdinal, WriterDerivedKind, WriterFinishSpec,
     WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
@@ -552,20 +552,14 @@ fn packages_with_draft(
     plan: &PhysicalPlan,
     draft: ConnectorWriteRecipeDraft,
 ) -> BTreeMap<FragmentId, FragmentPackage> {
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, admission());
     }
     extract_fragment_packages(
         plan,
         &BTreeMap::new(),
         &BTreeMap::from([(WriteTargetOrdinal::try_new(0).unwrap(), draft)]),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

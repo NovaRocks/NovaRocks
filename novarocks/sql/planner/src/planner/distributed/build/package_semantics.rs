@@ -25,7 +25,6 @@ use super::expression_occurrences::ExpressionOccurrenceError;
 use super::lowered_draft::SqlSourceJournalError;
 use super::physical_fragment_effects::PhysicalFragmentEffectsError;
 use novarocks_functions::FunctionSpecializationFailure;
-use novarocks_physical_plan::FrozenPruningError;
 use novarocks_scalar_types::CompileControlError;
 #[cfg(test)]
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
@@ -46,7 +45,6 @@ pub enum PackageSemanticsError {
         source: novarocks_failure_types::SharedFailureCause,
         cast: Option<(arrow::datatypes::DataType, arrow::datatypes::DataType)>,
     },
-    Pruning(String),
     InvalidSource(&'static str),
 }
 impl fmt::Display for PackageSemanticsError {
@@ -63,7 +61,6 @@ impl fmt::Display for PackageSemanticsError {
                 Some((from, to)) => write!(f, "package cast {from:?} to {to:?}: {source}"),
                 None => source.fmt(f),
             },
-            Self::Pruning(detail) => write!(f, "package pruning: {detail}"),
             Self::InvalidSource(detail) => f.write_str(detail),
         }
     }
@@ -91,7 +88,6 @@ impl novarocks_failure_types::FailureProjection for PackageSemanticsError {
             Self::Journal(_) => (FailureClass::Invariant, 8),
             Self::Effects(_) => (FailureClass::Invariant, 9),
             Self::UnsupportedCapability(_) => (FailureClass::Unsupported, 10),
-            Self::Pruning(_) => (FailureClass::Invariant, 11),
             Self::InvalidSource(_) => (FailureClass::Invariant, 13),
         };
         FailureFact::new(
@@ -184,14 +180,6 @@ impl From<novarocks_physical_plan::FrozenCallError> for PackageSemanticsError {
         match error {
             novarocks_physical_plan::FrozenCallError::Control(cause) => Self::Control(cause),
             error => Self::from(PhysicalFragmentEffectsError::Calls(error)),
-        }
-    }
-}
-impl From<FrozenPruningError> for PackageSemanticsError {
-    fn from(error: FrozenPruningError) -> Self {
-        match error {
-            FrozenPruningError::Control(cause) => Self::Control(cause),
-            other => Self::Pruning(format!("{other:?}")),
         }
     }
 }

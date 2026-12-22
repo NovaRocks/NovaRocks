@@ -35,8 +35,8 @@ use novarocks_local_program::{
 };
 use novarocks_physical_plan::{
     Distribution, Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage,
-    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, JoinDistribution, JoinKey, JoinKind,
-    JoinSide, NestLoopJoinDistribution, NodeId, NodeKind, PhysicalProperties, PipelineDopDomain,
+    FragmentPackageInput, FragmentSink, JoinDistribution, JoinKey, JoinKind, JoinSide,
+    NestLoopJoinDistribution, NodeId, NodeKind, PhysicalProperties, PipelineDopDomain,
     PlanVersionId, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
@@ -441,7 +441,6 @@ fn publish(
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     };
-    let id = fragment.id();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -449,13 +448,11 @@ fn publish(
                 version: PlanVersionId::try_new([41; 16]).unwrap(),
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             novarocks_local_compiler::testkit::ADMISSION,

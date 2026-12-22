@@ -633,7 +633,6 @@ fn fixture_with_guarantee_count(
         constants: fixture_constants.for_fragment(&fragment),
 
         version: version(),
-        pruning: FrozenFragmentPruning::try_new(fragment.id(), Vec::new(), &Control).unwrap(),
         fragment,
         cuts: FragmentCuts::default(),
         result: None,
@@ -641,7 +640,6 @@ fn fixture_with_guarantee_count(
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
         layouts: Default::default(),
-        annotations: Box::default(),
     };
     input.scans.insert(scan, read);
     input

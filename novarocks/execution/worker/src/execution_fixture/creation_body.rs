@@ -215,7 +215,6 @@ pub(crate) fn package(fragment: Fragment, constants: ConstantPools, cuts: Fragme
         FragmentPackageInput {
             constants,
             version: PlanVersionId::try_new([1; 16]).unwrap(),
-            pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control).unwrap(),
             fragment,
 
             cuts,
@@ -223,7 +222,6 @@ pub(crate) fn package(fragment: Fragment, constants: ConstantPools, cuts: Fragme
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         FragmentPackageAdmission {

@@ -1449,13 +1449,8 @@ fn checked_writer_plan_packages_inner(
     })
     .unwrap();
     let plan = plan.finish_observed(&Setup).unwrap();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for id in plan.fragments().keys() {
-        pruning.insert(
-            *id,
-            p::FrozenFragmentPruning::try_new(*id, vec![], &Setup).unwrap(),
-        );
         admissions.insert(
             *id,
             p::FragmentPackageAdmission {
@@ -1473,7 +1468,6 @@ fn checked_writer_plan_packages_inner(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, recipe)]),
-        &pruning,
         &admissions,
         &Setup,
     )

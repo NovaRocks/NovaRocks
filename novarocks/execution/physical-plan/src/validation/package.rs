@@ -182,11 +182,6 @@ fn validate_package_core(
         }
     }
     usage.add_items(input.parameters.entries().len());
-    usage.add_items(input.annotations.len());
-    for annotation in &input.annotations {
-        usage.add_bytes(annotation.key.len());
-        usage.add_bytes(annotation.value.len());
-    }
     usage.validate("package.resources", &mut errors);
     if !errors.is_empty() {
         return Err(crate::FragmentPackageError::Structure(
@@ -220,20 +215,6 @@ fn validate_package_core(
         )),
         (_, None) => {}
     }
-    validate_annotation_table(
-        &input.annotations,
-        |subject| match subject {
-            AnnotationSubject::Plan => false,
-            AnnotationSubject::Fragment(id) => id == fragment.id(),
-            AnnotationSubject::Node(id, node) => {
-                id == fragment.id() && fragment.nodes().contains_key(&node)
-            }
-            AnnotationSubject::Value(id, value) => {
-                id == fragment.id() && fragment.values().contains_key(&value)
-            }
-        },
-        &mut errors,
-    );
     validate_package_scans(input, &mut errors);
     validate_package_writes(input, &mut errors);
     super::graph::validate_write_layout_recipes(

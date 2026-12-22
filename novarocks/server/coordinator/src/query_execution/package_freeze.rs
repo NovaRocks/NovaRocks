@@ -34,8 +34,8 @@ use novarocks_connector_types::ConnectorWriteRecipeDraft;
 #[cfg(test)]
 use novarocks_physical_plan::FragmentPackageAdmission;
 use novarocks_physical_plan::{
-    ConnectorReadOccurrenceId, FragmentId, FragmentPackage, FrozenFragmentPruning, PlanLimits,
-    WriteTargetOrdinal, map_fragment_packages_input_derived,
+    ConnectorReadOccurrenceId, FragmentId, FragmentPackage, PlanLimits, WriteTargetOrdinal,
+    map_fragment_packages_input_derived,
 };
 #[cfg(test)]
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
@@ -117,7 +117,6 @@ impl fmt::Debug for CompiledPackageCarrier {
 #[derive(Debug)]
 pub(crate) enum PackageFreezeError {
     Control(CompileControlError),
-    Semantics(novarocks_sql::compiler::PackageSemanticsError),
     Extraction(String),
     Encode(PackageEncodeError),
     Receiver(ResourceModelError),
@@ -132,7 +131,6 @@ impl fmt::Display for PackageFreezeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Control(cause) => cause.fmt(f),
-            Self::Semantics(error) => error.fmt(f),
             Self::Extraction(detail) => write!(f, "fragment package extraction: {detail}"),
             Self::Encode(error) => error.fmt(f),
             Self::Receiver(error) => error.fmt(f),
@@ -146,7 +144,6 @@ impl std::error::Error for PackageFreezeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Control(cause) => Some(cause),
-            Self::Semantics(source) => Some(source),
             Self::Encode(source) => Some(source),
             Self::Receiver(source) => Some(source),
             _ => None,
@@ -158,7 +155,6 @@ impl novarocks_failure_types::FailureProjection for PackageFreezeError {
         use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         let code = match self {
             Self::Control(cause) => return cause.failure_fact(),
-            Self::Semantics(source) => return source.failure_fact(),
             Self::Encode(source) => return source.failure_fact(),
             Self::Receiver(source) => return source.failure_fact(),
             Self::Extraction(_) => 200,
@@ -280,28 +276,9 @@ pub(crate) fn map_checked_packages<T, E: From<PackageFreezeError>>(
 ) -> Result<BTreeMap<FragmentId, T>, E> {
     let plan = candidate.plan();
     let scans = author_frozen_reads(plan, encodings, control)?;
-    let mut pruning = BTreeMap::new();
-    // This path has no pruning witness author. Empty tables grant no authority.
-    for &id in plan.fragments().keys() {
-        let table = FrozenFragmentPruning::try_new(id, vec![], control).map_err(|error| {
-            match novarocks_sql::compiler::PackageSemanticsError::from(error) {
-                novarocks_sql::compiler::PackageSemanticsError::Control(cause) => {
-                    PackageFreezeError::Control(cause)
-                }
-                other => PackageFreezeError::Semantics(other),
-            }
-        })?;
-        pruning.insert(id, table);
-    }
-    map_fragment_packages_input_derived(
-        plan,
-        &scans,
-        writes,
-        &pruning,
-        plan_limits,
-        control,
-        |package| project(package).map_err(PackageProjectionError),
-    )
+    map_fragment_packages_input_derived(plan, &scans, writes, plan_limits, control, |package| {
+        project(package).map_err(PackageProjectionError)
+    })
     .map_err(|error| error.0)
 }
 
@@ -384,7 +361,6 @@ fn reserve_freeze_buffer(len: usize) -> Result<Vec<u8>, PackageFreezeError> {
 mod error_projection_tests {
     use super::*;
     use novarocks_plan_codec::PhysicalEncodeError;
-    use novarocks_sql::compiler::PackageSemanticsError;
 
     #[test]
     fn whole_freeze_buffer_reservation_failure_is_typed_resource() {
@@ -455,29 +431,7 @@ mod error_projection_tests {
     }
 
     #[test]
-    fn package_freeze_preserves_only_typed_semantic_capability_refusals() {
-        use novarocks_failure_types::{FailureClass, FailureProjection};
-        for original in [
-            PackageSemanticsError::UnsupportedCapability("cast List<Int8> to List<Int64>".into()),
-            PackageSemanticsError::Effects("UnsupportedCast diagnostic".into()),
-        ] {
-            let expected = original.failure_fact();
-            let error = PhysicalEncodeError::from(PackageFreezeError::Semantics(original));
-            assert_eq!(error.failure_fact(), expected);
-            let PhysicalEncodeError::Source(source) = error else {
-                panic!("retain the actual freeze author")
-            };
-            let Some(PackageFreezeError::Semantics(original)) =
-                source.downcast_ref::<PackageFreezeError>()
-            else {
-                panic!("retain the nested SQL semantics author")
-            };
-            assert_eq!(original.failure_fact(), expected);
-            assert_eq!(
-                matches!(original, PackageSemanticsError::UnsupportedCapability(_)),
-                expected.class() == FailureClass::Unsupported
-            );
-        }
+    fn package_freeze_preserves_original_control_causes() {
         for cause in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -487,58 +441,6 @@ mod error_projection_tests {
                 PhysicalEncodeError::from(PackageFreezeError::Control(cause.clone())),
                 PhysicalEncodeError::Control(cause)
             );
-        }
-    }
-    #[test]
-    fn package_freeze_keeps_comparison_source_identity_fact_and_detail() {
-        use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-        use novarocks_functions::ComparisonPrepareError;
-        use std::error::Error;
-        for (original, class) in [
-            (
-                ComparisonPrepareError::Unsupported,
-                FailureClass::Unsupported,
-            ),
-            (
-                ComparisonPrepareError::TypeMismatch,
-                FailureClass::Invariant,
-            ),
-        ] {
-            let source = SharedFailureCause::new(original.clone());
-            let expected = original.failure_fact();
-            let error = PhysicalEncodeError::from(PackageFreezeError::Semantics(
-                PackageSemanticsError::PrimitiveSource {
-                    source: source.clone(),
-                    cast: None,
-                },
-            ));
-            assert_eq!(error.failure_fact(), expected);
-            let PhysicalEncodeError::Source(outer) = &error else {
-                panic!("freeze must retain its actual author");
-            };
-            let freeze = outer.downcast_ref::<PackageFreezeError>().unwrap();
-            let PackageFreezeError::Semantics(PackageSemanticsError::PrimitiveSource {
-                source: actual,
-                cast: None,
-            }) = freeze
-            else {
-                panic!("comparison source identity was not retained");
-            };
-            assert_eq!(actual, &source);
-            assert_eq!(actual.detail(), source.detail());
-            assert_eq!(
-                actual.downcast_ref::<ComparisonPrepareError>(),
-                Some(&original)
-            );
-            assert_eq!(
-                actual
-                    .source()
-                    .unwrap()
-                    .downcast_ref::<ComparisonPrepareError>(),
-                Some(&original)
-            );
-            assert_eq!(error.to_string(), source.detail());
-            assert_eq!(error.failure_fact().class(), class);
         }
     }
 }

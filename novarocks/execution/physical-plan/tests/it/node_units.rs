@@ -959,16 +959,11 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
     // Red before R1: PlanConstructionError::Constants(UnusedPools). The pool
     // has one real consumer, the frame, even though no scalar unit names it.
     let plan = plan.finish_observed(&Control).unwrap();
-    let pruning = BTreeMap::from([(
-        fragment.id(),
-        FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control).unwrap(),
-    )]);
     let admissions = novarocks_physical_plan::testkit::package::package_admissions(&plan);
     let packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &Control,
     )

@@ -28,10 +28,10 @@ use novarocks_physical_plan::{
     CteDeliveryMode, CutImport, CutValue, DeliveryRequirement, Distribution, EdgeId, EdgeKind,
     EdgePartitioning, ExchangePayloadContract, Fragment, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentOutputPort, FragmentPackage, FragmentPackageError, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, HashDefinition, HashPartitionScheme, InboundFragmentCut, NodeId,
-    OutboundFragmentCut, PartitionCountDomain, PartitionCountParameter, PlanVersionId, ResultField,
-    ResultPort, ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueDef, ValueId,
-    ValueOrigin, ValueType, WriterResultCut,
+    HashDefinition, HashPartitionScheme, InboundFragmentCut, NodeId, OutboundFragmentCut,
+    PartitionCountDomain, PartitionCountParameter, PlanVersionId, ResultField, ResultPort,
+    ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueDef, ValueId, ValueOrigin,
+    ValueType, WriterResultCut,
 };
 use novarocks_scalar_types::{PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId};
 
@@ -49,7 +49,6 @@ fn package_input(
         version: PlanVersionId::try_new([1; 16]).unwrap(),
         constants: novarocks_constant_types::ConstantPools::empty(),
 
-        pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &HarnessControl).unwrap(),
         fragment,
         cuts,
         result,
@@ -57,7 +56,6 @@ fn package_input(
         scans: Default::default(),
         writes: Default::default(),
         layouts: Default::default(),
-        annotations: Box::default(),
     }
 }
 

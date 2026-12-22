@@ -254,13 +254,11 @@ fn source_for_arguments(
             version: PlanVersionId::try_new([63; 16]).unwrap(),
             fragment,
             constants,
-            pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
             cuts: FragmentCuts::default(),
             result: Some(result),
             parameters,
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         FragmentPackageAdmission {

@@ -820,20 +820,14 @@ fn compiled_with_finish_package(
     let catalog = theta_catalog();
     let ordinal = WriteTargetOrdinal::try_new(target).unwrap();
     let (plan, receiver) = plan(target, rows);
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, admission());
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, draft())]),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

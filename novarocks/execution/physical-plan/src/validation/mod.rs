@@ -59,7 +59,6 @@ pub(crate) use summary::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::resource::{
-    MAX_ANNOTATION_BYTES, MAX_ANNOTATION_KEY_BYTES, MAX_ANNOTATION_VALUE_BYTES, MAX_ANNOTATIONS,
     validate_fragment_cut_resources, validate_fragment_resources, validate_plan_resources,
 };
 use crate::{
@@ -72,7 +71,6 @@ use crate::{
 pub const MAX_RUNTIME_FILTER_ARTIFACT_BYTES: u64 = 1 << 30;
 pub const MAX_RUNTIME_FILTER_DEADLINE_MS: u64 = 86_400_000;
 pub const MAX_RUNTIME_FILTER_RETRIES: u32 = 100;
-pub const MAX_METADATA_COVERAGE_EVIDENCE_BYTES: usize = 1024 * 1024;
 pub const MAX_ARTIFACT_REFERENCE_BYTES: u32 = 16 * 1024 * 1024;
 pub const MAX_UNPIVOT_LITERAL_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_UNPIVOT_OUTPUT_ROWS: u64 = 1 << 30;
@@ -673,9 +671,8 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
 }
 
 pub(crate) fn validate_annotations(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    validate_annotation_table(
-        plan.annotations(),
-        |subject| match subject {
+    for (index, annotation) in plan.annotations().iter().enumerate() {
+        let valid = match annotation.subject {
             AnnotationSubject::Plan => true,
             AnnotationSubject::Fragment(fragment) => plan.fragments().contains_key(&fragment),
             AnnotationSubject::Node(fragment, node) => plan
@@ -686,32 +683,7 @@ pub(crate) fn validate_annotations(plan: &PhysicalPlan, errors: &mut ValidationC
                 .fragments()
                 .get(&fragment)
                 .is_some_and(|fragment| fragment.values().contains_key(&value)),
-        },
-        errors,
-    );
-}
-
-pub(crate) fn validate_annotation_table(
-    annotations: &[crate::PlanAnnotation],
-    valid_subject: impl Fn(AnnotationSubject) -> bool,
-    errors: &mut ValidationContext,
-) {
-    bounded_count(errors, "annotations", annotations.len(), MAX_ANNOTATIONS);
-    let total_bytes = annotations.iter().fold(0_usize, |total, annotation| {
-        total
-            .saturating_add(annotation.key.len())
-            .saturating_add(annotation.value.len())
-    });
-    if total_bytes > MAX_ANNOTATION_BYTES {
-        errors.push(ValidationError::resource_limit(
-            "annotations",
-            format!("contains {total_bytes} bytes, exceeding {MAX_ANNOTATION_BYTES}"),
-        ));
-    }
-    for (index, annotation) in annotations.iter().enumerate() {
-        let valid = valid_subject(annotation.subject);
-        // Four different faults read alike once they are one message, and an
-        // annotation names a subject the reader has to go and find.
+        };
         let fault = if !valid {
             Some(format!(
                 "names a subject this plan does not have: {:?}",
@@ -719,16 +691,6 @@ pub(crate) fn validate_annotation_table(
             ))
         } else if annotation.key.is_empty() {
             Some("has an empty key".to_string())
-        } else if annotation.key.len() > MAX_ANNOTATION_KEY_BYTES {
-            Some(format!(
-                "key is {} bytes, exceeding {MAX_ANNOTATION_KEY_BYTES}",
-                annotation.key.len()
-            ))
-        } else if annotation.value.len() > MAX_ANNOTATION_VALUE_BYTES {
-            Some(format!(
-                "value is {} bytes, exceeding {MAX_ANNOTATION_VALUE_BYTES}",
-                annotation.value.len()
-            ))
         } else {
             None
         };

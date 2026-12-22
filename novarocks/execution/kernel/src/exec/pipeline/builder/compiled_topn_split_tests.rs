@@ -47,12 +47,12 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{KernelAbiVersion, LimitScope, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning,
-    HashDefinition, HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering,
-    PartitionCountDomain, PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId,
-    PhysicalPlan, PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
-    ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, ValueId,
-    ValueOrigin, extract_fragment_packages,
+    FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, HashDefinition,
+    HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering, PartitionCountDomain,
+    PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId, PhysicalPlan,
+    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
+    ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, ValueId, ValueOrigin,
+    extract_fragment_packages,
 };
 use novarocks_scalar_types::EvaluationDemand;
 
@@ -537,16 +537,6 @@ fn admission() -> FragmentPackageAdmission {
 }
 
 fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     let admissions = plan
         .fragments()
         .keys()
@@ -556,7 +546,6 @@ fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

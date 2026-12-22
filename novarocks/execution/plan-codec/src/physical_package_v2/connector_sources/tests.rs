@@ -340,7 +340,7 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
     )
     .unwrap();
     let frozen = c::FrozenConnectorRead::try_new(scan_owner, public).unwrap();
-    let pruning = p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap();
+
     p::FragmentPackage::try_new(
         p::FragmentPackageInput {
             constants: p::ConstantPools::empty(),
@@ -353,11 +353,10 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
                 runtime_filter_bindings: Box::default(),
             },
             result: None,
-            pruning,
+
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::from([(scan, frozen)]),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         admission(),

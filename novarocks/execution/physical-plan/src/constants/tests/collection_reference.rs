@@ -692,14 +692,11 @@ fn actual_plan_extraction_publishes_direct_collection_closure_without_scalar_pla
     let plan = plan_builder(std::slice::from_ref(&fragment), pools.clone())
         .finish_observed(&Control::good())
         .unwrap();
-    let input = package_input(fragment.clone(), pools);
-    let pruning = BTreeMap::from([(fragment.id(), input.pruning)]);
     let extract = |control: &Control| {
         crate::extract_fragment_packages(
             &plan,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &pruning,
             &package_admissions(&plan),
             control,
         )

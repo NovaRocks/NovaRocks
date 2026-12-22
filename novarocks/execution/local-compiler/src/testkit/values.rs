@@ -25,8 +25,8 @@ use novarocks_local_program::KernelAbiVersion;
 use novarocks_physical_plan::FragmentPackage;
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
-    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain,
-    PlanVersionId, ResultField, ResultPort, ValueOrigin,
+    FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanVersionId, ResultField,
+    ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::ValueLogicalType;
 use novarocks_scalar_types::{
@@ -276,7 +276,7 @@ pub fn build_with_tail(
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control::good()).unwrap();
+
     let output = fragment.nodes()[&root].output.clone();
     let persistent_hash = matches!(tail, FixtureTail::PersistentGroupingHash(_));
     // The hash root preserves its child's Values labels and appends the hash label.
@@ -326,8 +326,6 @@ pub fn build_with_tail(
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
-                pruning,
                 layouts: Default::default(),
             },
             crate::testkit::ADMISSION,

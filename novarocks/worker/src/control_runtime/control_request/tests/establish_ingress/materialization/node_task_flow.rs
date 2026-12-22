@@ -71,9 +71,8 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
     ConstantPools, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage,
-    FragmentPackageAdmission, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultPort,
-    StagePlacementPolicy,
+    FragmentPackageAdmission, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain,
+    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultPort, StagePlacementPolicy,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, SemanticParameters,
@@ -134,7 +133,6 @@ fn compiled_count_root() -> Arc<LocalProgram> {
             StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &CompileControl).unwrap();
     let result = ResultPort {
         fragment: fragment.id(),
         output: fragment.nodes()[&fragment.root()].output.clone(),
@@ -164,8 +162,6 @@ fn compiled_count_root() -> Arc<LocalProgram> {
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
-                pruning,
                 layouts: Default::default(),
             },
             FragmentPackageAdmission {

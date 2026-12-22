@@ -27,8 +27,8 @@ use novarocks_local_program::{
 };
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, GroupingOutput, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
-    ResultField, ResultPort, ValueId, ValueOrigin,
+    GroupingOutput, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort,
+    ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
@@ -323,13 +323,11 @@ fn fixture(
             version: PlanVersionId::try_new([73; 16]).unwrap(),
             fragment,
 
-            pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &Control)?,
             cuts: FragmentCuts::default(),
             result: Some(result),
             parameters: SemanticParameters::try_new([])?,
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         novarocks_local_compiler::testkit::ADMISSION,

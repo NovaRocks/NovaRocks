@@ -749,27 +749,15 @@ pub fn packages_with_reads(
     plan: &PhysicalPlan,
     scans: BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
 ) -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, crate::testkit::ADMISSION);
     }
-    extract_fragment_packages(
-        plan,
-        &scans,
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &FixtureControl,
-    )
-    .unwrap_or_else(|error| panic!("runtime-filter packages extract: {error:?}"))
-    .into_iter()
-    .map(|(id, package)| (id, Arc::new(package)))
-    .collect()
+    extract_fragment_packages(plan, &scans, &BTreeMap::new(), &admissions, &FixtureControl)
+        .unwrap_or_else(|error| panic!("runtime-filter packages extract: {error:?}"))
+        .into_iter()
+        .map(|(id, package)| (id, Arc::new(package)))
+        .collect()
 }
 
 pub fn dynamic_filter() -> StaticScanDynamicFilter {

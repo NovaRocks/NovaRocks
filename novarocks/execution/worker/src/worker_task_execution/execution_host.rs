@@ -8043,9 +8043,9 @@ pub(crate) mod tests {
         use novarocks_connector_api::PureConnectorProgramCatalog;
         use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
         use novarocks_physical_plan::{
-            FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
-            FrozenFragmentPruning, NodeKind, PipelineDopDomain, PlanLimits, PlanVersionId,
-            PropertyProofProjectionLimits, extract_fragment_packages,
+            FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, NodeKind,
+            PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
+            extract_fragment_packages,
         };
         use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
         use novarocks_plan_codec::physical_package_v2::testkit::{
@@ -8606,13 +8606,8 @@ pub(crate) mod tests {
                 ))
                 .expect("the fixture declares its actual CountOnly RootV1 output");
             let plan = owner.plan();
-            let mut pruning = BTreeMap::new();
             let mut admissions = BTreeMap::new();
             for &id in plan.fragments().keys() {
-                pruning.insert(
-                    id,
-                    FrozenFragmentPruning::try_new(id, vec![], &control).unwrap(),
-                );
                 admissions.insert(
                     id,
                     FragmentPackageAdmission {
@@ -8630,7 +8625,6 @@ pub(crate) mod tests {
                 plan,
                 &BTreeMap::new(),
                 &BTreeMap::new(),
-                &pruning,
                 &admissions,
                 &control,
             )

@@ -2771,9 +2771,9 @@ mod compiled_fixture {
     use novarocks_physical_plan::{
         AggregateBinding, AggregatePhase, ConstantPool, ConstantPoolId, ConstantReference,
         Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-        FragmentId, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning, NodeId,
-        NodeKind, OutputPort, PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties,
-        PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
+        FragmentId, FragmentPackageAdmission, FragmentSink, NodeId, NodeKind, OutputPort,
+        PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties, PipelineDopDomain,
+        PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
         ROOT_WRITE_RESULT_SCHEMA_REVISION, ResultField, ResultPort, RowMultiplicity,
         SetOperationKind, StaticFunctionArgument, UnpivotConstant, ValueOrigin,
         WRITER_MULTIPLEX_SCHEMA_REVISION, WriterAggregateCall, WriterDerivedKind, WriterFinishSpec,
@@ -3848,13 +3848,8 @@ mod compiled_fixture {
         let catalog = catalog();
         let target_count = 1;
         let (plan, drafts) = plan(target_count, channel_count, max_output_rows, first_target);
-        let mut pruning = BTreeMap::new();
         let mut admissions = BTreeMap::new();
         for &id in plan.fragments().keys() {
-            pruning.insert(
-                id,
-                FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-            );
             admissions.insert(
                 id,
                 FragmentPackageAdmission {
@@ -3872,7 +3867,6 @@ mod compiled_fixture {
             &plan,
             &BTreeMap::new(),
             &drafts,
-            &pruning,
             &admissions,
             &FixtureControl,
         )

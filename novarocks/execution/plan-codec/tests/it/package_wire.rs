@@ -89,7 +89,6 @@ fn generated_dto_presence_survives_byte_admission_without_semantic_publication()
         }),
         types: Some(Default::default()),
         calls: Some(Default::default()),
-        pruning: Some(Default::default()),
         parameters: Some(Default::default()),
         cuts: Some(Default::default()),
         layouts: vec![wire::FrozenWriteLayoutRecipe {
@@ -304,4 +303,31 @@ fn production_wire_projection_counts_legal_occurrences_without_a_second_quota() 
             "protobuf field occurrences exceed caller limit"
         ))
     ));
+}
+
+#[test]
+fn display_annotations_do_not_change_executable_package_bytes() {
+    use novarocks_physical_plan::{
+        AnnotationSubject, FragmentId, FragmentSink, PlanAnnotation, PlanBuilder,
+        testkit::{
+            constant_fixture::{ConstantFixture, publish_plan},
+            plan::{literal_fragment, version},
+        },
+    };
+    use novarocks_plan_codec::physical_package_v2::testkit::roundtrip::{encode, plan_packages};
+    let id = FragmentId::new(1);
+    let mut constants = ConstantFixture::new();
+    let (fragment, value) = literal_fragment(id, FragmentSink::Noop, false, &mut constants);
+    let bytes = |name: &str| {
+        let mut builder = PlanBuilder::new(version());
+        builder.add_fragment(fragment.clone()).unwrap();
+        builder.add_annotation(PlanAnnotation {
+            subject: AnnotationSubject::Value(id, value),
+            key: "sql.display_name".into(),
+            value: name.into(),
+        });
+        let plan = publish_plan(builder, &constants).unwrap();
+        encode(&plan_packages(&plan)[&id]).unwrap()
+    };
+    assert_eq!(bytes("first"), bytes("other"));
 }

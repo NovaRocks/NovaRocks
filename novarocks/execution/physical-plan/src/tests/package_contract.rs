@@ -18,9 +18,9 @@
 //! Inspect unpublished request tables and replace private fragment or plan parts before extraction.
 
 use crate::testkit::package::{
-    Control, ParameterClaimSpec, candidate_fixture_unit, extract, fixture_pruning_tables,
-    package_admission, package_admissions, package_input, parameter_fragment,
-    parameter_fragment_with_claims, parameter_unit, public_read,
+    Control, ParameterClaimSpec, candidate_fixture_unit, extract, package_admission,
+    package_admissions, package_input, parameter_fragment, parameter_fragment_with_claims,
+    parameter_unit, public_read,
 };
 use crate::testkit::plan::{
     connector_binding, dop, literal_fragment, single_fragment_runtime_filter_bindings, singleton,
@@ -323,7 +323,6 @@ fn package_control_checks_correspondence_without_claiming_literal_content_identi
         matches!(
             error,
             FragmentPackageError::Calls(FrozenCallError::WrongFragment)
-                | FragmentPackageError::Pruning(FrozenPruningError::WrongFragment)
         ),
         "{error:?}"
     );
@@ -664,7 +663,6 @@ fn frozen_call_environment_is_the_only_package_dependency_authority() {
         &fixture_plan_parameters(&plan, snapshot.clone()),
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &fixture_pruning_tables(&plan),
         &package_admissions(&fixture_plan_parameters(&plan, snapshot.clone())),
         &Control,
     )
@@ -695,7 +693,6 @@ fn frozen_call_environment_is_the_only_package_dependency_authority() {
             &malformed,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &fixture_pruning_tables(&malformed),
             &package_admissions(&malformed),
             &Control,
         ),
@@ -751,7 +748,6 @@ fn package_parameters_are_the_exact_call_dependency_closure() {
             &malformed,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &fixture_pruning_tables(&malformed),
             &package_admissions(&malformed),
             &Control,
         ),

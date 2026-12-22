@@ -43,25 +43,6 @@ enum PhysicalReason {
     PredicateSourceWrongControl = 59,
     PredicateSourceWrongArguments = 60,
     PredicateSourceInvalidArgument = 61,
-    PruningStructureTooLarge = 70,
-    PruningStructureEmptySources = 71,
-    PruningStructureInvalidFragment = 72,
-    PruningStructureInvalidScan = 73,
-    PruningStructureInvalidOccurrence = 74,
-    PruningStructureWrongResponsibility = 75,
-    PruningStructureWrongContext = 76,
-    PruningStructureWrongSnapshot = 77,
-    PruningStructureInvalidPath = 78,
-    PruningStructureSharedLocalProducer = 79,
-    PruningStructureDuplicateSource = 80,
-    PruningStructureInvalidColumn = 81,
-    PruningStructureInvalidTransport = 82,
-    PruningStructureMissingDomainColumn = 83,
-    FrozenPruningResourceSource = 90,
-    FrozenPruningWrongFragment = 91,
-    FrozenPruningDuplicateTarget = 92,
-    FrozenPruningTooLarge = 93,
-    FrozenPruningEmptySources = 94,
     FrozenCallResourceSource = 100,
     FrozenCallTooManyItems = 101,
     FrozenCallWrongFragment = 102,
@@ -173,100 +154,6 @@ impl FailureProjection for PredicateSourceError {
             Self::InvalidArgument => fact(
                 FailureClass::Invariant,
                 PhysicalReason::PredicateSourceInvalidArgument,
-            ),
-        }
-    }
-}
-
-impl FailureProjection for PruningStructureError {
-    fn failure_fact(&self) -> FailureFact {
-        match self {
-            Self::Control(source) => source.failure_fact(),
-            Self::Source(source) => source.failure_fact(),
-            Self::TooLarge => fact(
-                FailureClass::Resource,
-                PhysicalReason::PruningStructureTooLarge,
-            ),
-            Self::EmptySources => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureEmptySources,
-            ),
-            Self::InvalidFragment => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureInvalidFragment,
-            ),
-            Self::InvalidScan => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureInvalidScan,
-            ),
-            Self::InvalidOccurrence => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureInvalidOccurrence,
-            ),
-            Self::WrongResponsibility => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureWrongResponsibility,
-            ),
-            Self::WrongContext => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureWrongContext,
-            ),
-            Self::WrongSnapshot => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureWrongSnapshot,
-            ),
-            Self::InvalidPath => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureInvalidPath,
-            ),
-            Self::SharedLocalProducer => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureSharedLocalProducer,
-            ),
-            Self::DuplicateSource => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureDuplicateSource,
-            ),
-            Self::InvalidColumn => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureInvalidColumn,
-            ),
-            Self::InvalidTransport => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureInvalidTransport,
-            ),
-            Self::MissingDomainColumn => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PruningStructureMissingDomainColumn,
-            ),
-        }
-    }
-}
-
-impl FailureProjection for FrozenPruningError {
-    fn failure_fact(&self) -> FailureFact {
-        match self {
-            Self::Control(source) => source.failure_fact(),
-            Self::Structure(source) => source.failure_fact(),
-            Self::ResourceSource(_) => fact(
-                FailureClass::Invariant,
-                PhysicalReason::FrozenPruningResourceSource,
-            ),
-            Self::WrongFragment => fact(
-                FailureClass::Invariant,
-                PhysicalReason::FrozenPruningWrongFragment,
-            ),
-            Self::DuplicateTarget => fact(
-                FailureClass::Invariant,
-                PhysicalReason::FrozenPruningDuplicateTarget,
-            ),
-            Self::TooLarge => fact(
-                FailureClass::Resource,
-                PhysicalReason::FrozenPruningTooLarge,
-            ),
-            Self::EmptySources => fact(
-                FailureClass::Invariant,
-                PhysicalReason::FrozenPruningEmptySources,
             ),
         }
     }
@@ -398,7 +285,6 @@ impl FailureProjection for FragmentPackageError {
             Self::Constant(source) => source.failure_fact(),
             Self::Structure(source) => source.failure_fact(),
             Self::Calls(source) => source.failure_fact(),
-            Self::Pruning(source) => source.failure_fact(),
             Self::Parameter(source) => source.failure_fact(),
             Self::ResourceSource(_) => fact(
                 FailureClass::Invariant,

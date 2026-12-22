@@ -566,23 +566,11 @@ fn extract(
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
 ) -> Result<BTreeMap<p::FragmentId, p::FragmentPackage>, p::FragmentPackageExtractionError> {
     let control = SqlCompileControl::unbounded();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            p::FrozenFragmentPruning::try_new(id, vec![], &control).expect("pruning"),
-        );
         admissions.insert(id, admission());
     }
-    p::extract_fragment_packages(
-        plan,
-        &BTreeMap::new(),
-        writes,
-        &pruning,
-        &admissions,
-        &control,
-    )
+    p::extract_fragment_packages(plan, &BTreeMap::new(), writes, &admissions, &control)
 }
 
 /// Real checked writer/finish packages frozen by the production artifact author.

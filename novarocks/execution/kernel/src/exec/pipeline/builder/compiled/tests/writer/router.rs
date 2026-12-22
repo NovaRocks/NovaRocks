@@ -338,8 +338,6 @@ fn source_package_with_input(
             version: p::PlanVersionId::try_new([61; 16]).unwrap(),
             fragment,
 
-            pruning: p::FrozenFragmentPruning::try_new(fragment_id, vec![], &FixtureControl)
-                .unwrap(),
             cuts: p::FragmentCuts {
                 inbound: inbound.into(),
                 outbound: outbound.into(),
@@ -349,7 +347,6 @@ fn source_package_with_input(
             parameters: novarocks_scalar_types::SemanticParameters::default(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         admission(),
@@ -455,7 +452,6 @@ fn upstream_package(
     destination: p::ValueId,
 ) -> p::FragmentPackage {
     let (fragment, constants) = fragment.into_parts();
-    let fragment_id = fragment.id();
     let projected = p::CutValue {
         value: source,
         ty: int64(),
@@ -466,8 +462,6 @@ fn upstream_package(
             version: p::PlanVersionId::try_new([60; 16]).unwrap(),
             fragment,
 
-            pruning: p::FrozenFragmentPruning::try_new(fragment_id, vec![], &FixtureControl)
-                .unwrap(),
             cuts: p::FragmentCuts {
                 outbound: Box::from([p::OutboundFragmentCut {
                     edge: INPUT_EDGE,
@@ -490,7 +484,6 @@ fn upstream_package(
             parameters: novarocks_scalar_types::SemanticParameters::default(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         admission(),

@@ -35,10 +35,10 @@ use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
     BoundTableFunction, ConstantPoolId, ConstantPools, ConstantReference, Fragment,
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind, OutputPort,
-    PhysicalCallSite, PhysicalNode, PhysicalProperties, PipelineDopDomain, PlanLimits,
-    PlanVersionId, ResultField, ResultPort, StaticFunctionArgument, TableFunctionOutput, ValueId,
-    ValueOrigin, passthrough_requirement,
+    FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind, OutputPort, PhysicalCallSite,
+    PhysicalNode, PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId, ResultField,
+    ResultPort, StaticFunctionArgument, TableFunctionOutput, ValueId, ValueOrigin,
+    passthrough_requirement,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionEffects,
@@ -470,7 +470,6 @@ fn package(
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     };
-    let id = fragment.id();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -478,13 +477,11 @@ fn package(
 
                 version: PlanVersionId::try_new([83; 16]).unwrap(),
                 fragment,
-                pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters,
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             crate::testkit::ADMISSION,

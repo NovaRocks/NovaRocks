@@ -858,13 +858,8 @@ fn packages_with_content(
     })
     .unwrap();
     let plan = plan.finish_observed(&FixtureControl).unwrap();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, novarocks_local_compiler::testkit::ADMISSION);
     }
     extract_fragment_packages(
@@ -874,7 +869,6 @@ fn packages_with_content(
             (ordinals[0], drafts[0].clone()),
             (ordinals[1], drafts[1].clone()),
         ]),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
@@ -1353,7 +1347,6 @@ fn router_partition_affinity_sends_actual_layout_key_after_connector_occurrences
     let input = FragmentPackageInput {
         version: plan.version(),
         constants: constants.for_fragment(&fragment),
-        pruning: FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         cuts: fragment_cuts(&plan, id).unwrap(),
         fragment,
         result: None,
@@ -1361,7 +1354,6 @@ fn router_partition_affinity_sends_actual_layout_key_after_connector_occurrences
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
         layouts: BTreeMap::from([(node, recipe.clone())]),
-        annotations: Box::default(),
     };
     let package = |input| {
         FragmentPackage::try_new(

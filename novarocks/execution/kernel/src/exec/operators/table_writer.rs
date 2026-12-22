@@ -2830,7 +2830,6 @@ pub(crate) mod tests {
                 constants,
                 version: PlanVersionId::try_new([71; 16]).unwrap(),
 
-                pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &control).unwrap(),
                 fragment,
                 cuts: FragmentCuts {
                     outbound: Box::from([cut]),
@@ -2840,7 +2839,6 @@ pub(crate) mod tests {
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::from([(writer, draft)]),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             FragmentPackageAdmission {

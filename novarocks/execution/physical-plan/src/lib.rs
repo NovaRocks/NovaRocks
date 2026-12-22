@@ -28,7 +28,6 @@ mod definition_sources;
 mod expression;
 mod failure_projection;
 mod frozen_calls;
-mod frozen_pruning;
 mod identity;
 mod join_condition;
 mod node_roots;
@@ -36,7 +35,6 @@ mod package;
 
 mod plan;
 mod predicate;
-mod pruning_structure;
 mod relation;
 mod resource;
 mod runtime_filter_binding;
@@ -54,7 +52,6 @@ pub use definition_sources::{FragmentDefinitionSource, visit_fragment_definition
 pub use expression::*;
 
 pub use frozen_calls::*;
-pub use frozen_pruning::*;
 pub use identity::*;
 pub use join_condition::*;
 pub use novarocks_connector_types::{ConnectorWriteRouteId, WriteTargetOrdinal};
@@ -77,10 +74,8 @@ pub use package::*;
 
 pub use plan::*;
 pub use predicate::*;
-pub use pruning_structure::*;
 pub use relation::*;
 pub use resource::{
-    MAX_ANNOTATION_BYTES, MAX_ANNOTATION_KEY_BYTES, MAX_ANNOTATION_VALUE_BYTES, MAX_ANNOTATIONS,
     MAX_FRAGMENT_DYNAMIC_BYTES, MAX_FRAGMENT_DYNAMIC_ITEMS, MAX_PLAN_DERIVED_CUT_BYTES,
     MAX_PLAN_DERIVED_CUT_ITEMS, MAX_PLAN_DYNAMIC_BYTES, MAX_PLAN_DYNAMIC_ITEMS,
 };

@@ -50,8 +50,8 @@ use novarocks_physical_plan::{
     AggregateBinding, AggregateCall, AggregateCallId, AggregateGrouping, AggregatePhase,
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource, Fragment,
     FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, FrozenCallError,
-    FrozenFragmentCalls, FrozenFragmentPruning, FrozenPhysicalCall, FunctionArgumentType,
-    HashDefinition, HashPartitionScheme, NodeId, NodeKind, OutputPort, PartitionCountDomain,
+    FrozenFragmentCalls, FrozenPhysicalCall, FunctionArgumentType, HashDefinition,
+    HashPartitionScheme, NodeId, NodeKind, OutputPort, PartitionCountDomain,
     PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId, PhysicalCallBinding,
     PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties, PipelineDopDomain,
     PlanLimits, PropertyProofProjectionLimits, RowMultiplicity, StaticFunctionArgument, ValueId,
@@ -766,30 +766,13 @@ pub(crate) fn packages_with_reads(
         novarocks_connector_types::FrozenConnectorRead,
     >,
 ) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     let admissions = plan
         .fragments()
         .keys()
         .map(|id| (*id, admission()))
         .collect::<BTreeMap<_, _>>();
-    extract_fragment_packages(
-        plan,
-        reads,
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &FixtureControl,
-    )
-    .unwrap_or_else(|error| panic!("aggregate packages extract: {error:?}"))
+    extract_fragment_packages(plan, reads, &BTreeMap::new(), &admissions, &FixtureControl)
+        .unwrap_or_else(|error| panic!("aggregate packages extract: {error:?}"))
 }
 
 pub(crate) fn try_compile(

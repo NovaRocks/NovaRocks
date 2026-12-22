@@ -274,7 +274,6 @@ impl FailureProjection for crate::physical_semantics_v2::SemanticsCodecError {
             Self::Control(source) => source.failure_fact(),
             Self::Parameter(source) => source.failure_fact(),
             Self::Calls(source) => source.failure_fact(),
-            Self::Pruning(source) => source.failure_fact(),
             Self::ControlComponent(source) => source.failure_fact(),
             Self::InvalidShape(_) => CodecReason::SemanticsShape.fact(FailureClass::Data),
             Self::SourceModel(_) => CodecReason::SemanticsModel.fact(FailureClass::Invariant),

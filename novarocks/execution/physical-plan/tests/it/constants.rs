@@ -201,28 +201,11 @@ fn actual_peer_fragments_project_their_own_constants_without_global_local_charge
             ConstantReferenceError::Structure(_)
         ))
     ));
-    let mut pruning = BTreeMap::new();
-    for fragment in &fragments {
-        let mut projected = ConstantPools::empty();
-        let id = if fragment.id().get() == 93 {
-            0
-        } else {
-            u32::MAX
-        };
-        projected
-            .insert(
-                ConstantPoolId::new(id),
-                plan.constants().entries()[&ConstantPoolId::new(id)].clone(),
-            )
-            .unwrap();
-        let input = package_input(fragment.clone(), projected);
-        pruning.insert(fragment.id(), input.pruning);
-    }
+
     let packages = novarocks_physical_plan::extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &package_admissions(&plan),
         &Control::good(),
     )

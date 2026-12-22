@@ -564,20 +564,14 @@ pub fn fixture_with_types(
     .unwrap();
     let plan = plan.finish_observed(&FixtureControl)?;
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, crate::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, draft)]),
-        &pruning,
         &admissions,
         &FixtureControl,
     )?;
@@ -1366,20 +1360,14 @@ pub fn statistics_with_catalog(
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the statistics plan validates: {error:?}"));
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, crate::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, draft)]),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

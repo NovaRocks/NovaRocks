@@ -503,13 +503,8 @@ fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
 /// Extract the one package and compile it for `dop` drivers with local-compiler.
 fn compile(dop: usize) -> Arc<LocalProgram> {
     let (plan, read) = plan();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         // Conservative retained-source invoice and independent projection
         // ceilings for this small fixture only; not a production default.
         admissions.insert(
@@ -529,7 +524,6 @@ fn compile(dop: usize) -> Arc<LocalProgram> {
         &plan,
         &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

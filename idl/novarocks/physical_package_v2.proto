@@ -55,13 +55,13 @@ message FragmentPackage {
   reserved 13;
   reserved "expression_control";
   novarocks.physical_semantics_v2.FrozenCalls calls = 14;
-  novarocks.physical_semantics_v2.FrozenPruning pruning = 15;
+  reserved 15, 21;
+  reserved "pruning", "annotations";
   novarocks.physical_semantics_v2.SemanticParameters parameters = 16;
   FragmentCuts cuts = 17;
   ResultPort result = 18;
   repeated FrozenReadScan scans = 19;
   repeated FrozenWriterRecipe writes = 20;
-  repeated PlanAnnotation annotations = 21;
   // Connector public residual expressions use this separate real vocabulary;
   // these IDs do not name engine expressions or engine function overloads.
   repeated ConnectorExpressionDefinition connector_expressions = 22;
@@ -1194,27 +1194,6 @@ enum ResultValueDomain {
   reserved "RESULT_VALUE_DOMAIN_HLL", "RESULT_VALUE_DOMAIN_BITMAP";
   RESULT_VALUE_DOMAIN_OBJECT = 5;
   RESULT_VALUE_DOMAIN_PERCENTILE = 6;
-}
-message PlanAnnotation {
-  AnnotationSubject subject = 1;
-  string key = 2;
-  string value = 3;
-}
-// A global Plan subject is invalid in this local package and has no branch.
-message AnnotationSubject {
-  oneof kind {
-    uint32 fragment_id = 1;
-    FragmentNodeSubject node = 2;
-    FragmentValueSubject value = 3;
-  }
-}
-message FragmentNodeSubject {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-}
-message FragmentValueSubject {
-  optional uint32 fragment_id = 1;
-  optional uint32 value_id = 2;
 }
 
 message FragmentCuts {

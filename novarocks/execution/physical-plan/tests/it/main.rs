@@ -36,7 +36,6 @@ mod plan;
 mod predicate_sites;
 mod properties;
 mod property_law;
-mod pruning_structure;
 mod runtime_filter;
 mod runtime_filter_binding;
 mod runtime_filter_wait;

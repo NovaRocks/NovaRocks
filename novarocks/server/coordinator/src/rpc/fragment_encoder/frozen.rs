@@ -578,8 +578,7 @@ pub(crate) mod tests {
                 novarocks_physical_plan::StagePlacementPolicy::Singleton,
             )
             .expect("checked fragment definition");
-        let pruning =
-            p::FrozenFragmentPruning::try_new(id, vec![], &control).expect("empty pruning");
+
         let mut edges = BTreeMap::new();
         let mut cuts = p::FragmentCuts::default();
         let result = match target {
@@ -674,13 +673,11 @@ pub(crate) mod tests {
                 version: p::PlanVersionId::try_new(version).expect("nonzero version"),
                 fragment,
 
-                pruning,
                 cuts,
                 result,
                 parameters: SemanticParameters::default(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,

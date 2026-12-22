@@ -34,11 +34,11 @@ use novarocks_local_program::{
 };
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentBuilder, FragmentId, FragmentPackage, FragmentSink, FrozenFragmentPruning,
-    HashDefinition, HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering,
-    OutputPort, PartitionCountDomain, PartitionCountParameter, PipelineDopDomain, PlanBuilder,
-    PlanVersionId, ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, SortMode,
-    ValueOrigin, ValueType, extract_fragment_packages,
+    FragmentBuilder, FragmentId, FragmentPackage, FragmentSink, HashDefinition,
+    HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering, OutputPort,
+    PartitionCountDomain, PartitionCountParameter, PipelineDopDomain, PlanBuilder, PlanVersionId,
+    ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, SortMode, ValueOrigin,
+    ValueType, extract_fragment_packages,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, PartitionCountParameterId,
@@ -447,20 +447,14 @@ fn packages(shape: Shape) -> BTreeMap<FragmentId, FragmentPackage> {
     }
     let plan = plan.finish_observed(&FixtureControl).unwrap();
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, novarocks_local_compiler::testkit::ADMISSION);
     }
     extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
@@ -1201,20 +1195,14 @@ fn full_outer_exchange_input_packages(
         plan.insert_constant_pool(id, pool.clone()).unwrap();
     }
     let plan = plan.finish_observed(&FixtureControl).unwrap();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, novarocks_local_compiler::testkit::ADMISSION);
     }
     extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

@@ -359,7 +359,7 @@ fn package_refuses_exact_relation_and_batch_contract_drift() {
 }
 
 #[test]
-fn result_and_annotation_facts_are_checked_at_the_local_boundary() {
+fn result_facts_are_checked_at_the_local_boundary() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let id = FragmentId::new(81);
@@ -391,17 +391,6 @@ fn result_and_annotation_facts_are_checked_at_the_local_boundary() {
             .unwrap_err()
             .to_string()
             .contains("result type differs")
-    );
-    input.annotations = Box::from([PlanAnnotation {
-        subject: AnnotationSubject::Node(FragmentId::new(82), fragment.root()),
-        key: "statistics.row_count".into(),
-        value: "17".into(),
-    }]);
-    assert!(
-        FragmentPackage::try_new(input, package_admission(), &Control)
-            .unwrap_err()
-            .to_string()
-            .contains("subject this plan does not have")
     );
 }
 
@@ -456,25 +445,6 @@ fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
             && error.message() == "local producer 0 of runtime filter 410 has no binding"),
         "{errors}"
     );
-}
-
-#[test]
-fn package_cannot_carry_whole_plan_display_annotations() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, _) = literal_fragment(
-        FragmentId::new(81),
-        FragmentSink::Noop,
-        false,
-        &mut fixture_constants,
-    );
-    let mut input = package_input(fragment, &mut fixture_constants);
-    input.annotations = Box::from([PlanAnnotation {
-        subject: AnnotationSubject::Plan,
-        key: "optimizer.table_statistics".into(),
-        value: "peer facts".into(),
-    }]);
-    assert!(FragmentPackage::try_new(input, package_admission(), &Control).is_err());
 }
 
 #[test]

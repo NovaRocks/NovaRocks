@@ -154,7 +154,7 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
         ),
     )])
     .unwrap();
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control).unwrap();
+
     let admission = crate::testkit::package::package_admission();
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
@@ -162,14 +162,12 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
 
             version: PlanVersionId::try_new([29; 16]).unwrap(),
             fragment: fragment.clone(),
-            pruning: pruning.clone(),
             cuts: FragmentCuts::default(),
             result: None,
             parameters: parameters.clone(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
             layouts: BTreeMap::new(),
-            annotations: Box::default(),
         },
         admission,
         &Control,
@@ -182,7 +180,6 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &BTreeMap::from([(fragment.id(), pruning)]),
         &BTreeMap::from([(fragment.id(), admission)]),
         &Control,
     )

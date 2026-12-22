@@ -1158,13 +1158,8 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
     .unwrap();
     let plan = plan.finish_observed(&Unbounded).unwrap();
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &Unbounded).unwrap(),
-        );
         // Include the original scan carrier and the additional physical
         // references to its relation and columns in this fixture invoice.
         let source_bytes = (64usize << 20)
@@ -1184,15 +1179,9 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
         );
     }
     let scans = BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]);
-    let mut packages = extract_fragment_packages(
-        &plan,
-        &scans,
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &Unbounded,
-    )
-    .unwrap();
+    let mut packages =
+        extract_fragment_packages(&plan, &scans, &BTreeMap::new(), &admissions, &Unbounded)
+            .unwrap();
     let package = packages.remove(&PRODUCER).unwrap();
     let bytes = encode_fragment_package(&package, &Unbounded)
         .expect("v2 bytes")

@@ -625,13 +625,8 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
     .unwrap();
     let plan = plan.finish_observed(&Unbounded).unwrap();
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &Unbounded).unwrap(),
-        );
         admissions.insert(
             id,
             FragmentPackageAdmission {
@@ -649,7 +644,6 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, draft)]),
-        &pruning,
         &admissions,
         &Unbounded,
     )

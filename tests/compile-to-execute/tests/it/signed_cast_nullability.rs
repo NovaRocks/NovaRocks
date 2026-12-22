@@ -70,20 +70,9 @@ fn source_packages(
     source: &SqlAuthoredPhysicalPlan,
 ) -> BTreeMap<novarocks_physical_plan::FragmentId, Arc<novarocks_physical_plan::FragmentPackage>> {
     use novarocks_physical_plan::{
-        FragmentPackageAdmission, FrozenFragmentPruning, PlanLimits, PropertyProofProjectionLimits,
+        FragmentPackageAdmission, PlanLimits, PropertyProofProjectionLimits,
         extract_fragment_packages,
     };
-    let pruning = source
-        .plan()
-        .fragments()
-        .keys()
-        .map(|&id| {
-            (
-                id,
-                FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
-            )
-        })
-        .collect();
     let admissions = source
         .plan()
         .fragments()
@@ -107,7 +96,6 @@ fn source_packages(
         source.plan(),
         &frozen_reads_with_explicit_source_shape(source, false, true),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &Control,
     )

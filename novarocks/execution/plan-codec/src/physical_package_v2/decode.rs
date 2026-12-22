@@ -74,10 +74,7 @@ use crate::{
         SchemaCodecError, decode_schemas_with_factory_in, prepare_schemas_decode_observed_in,
         prepare_schemas_decode_with_creator_in,
     },
-    physical_semantics_v2::{
-        SemanticsCodecError, decode_frozen_pruning_observed,
-        prepare_semantic_parameters_decode_observed_in,
-    },
+    physical_semantics_v2::{SemanticsCodecError, prepare_semantic_parameters_decode_observed_in},
     physical_type_v2::{
         PackageTypeProjectionFacts, TypeCodecError, decode_package_type_table_observed,
         decode_package_type_table_with_creator_in, decode_package_type_table_with_factory_in,
@@ -759,10 +756,6 @@ fn decode_fragment_package_factory_core<
     let calls_wire = required(
         wire_package.calls.as_ref(),
         "package frozen calls are absent",
-    )?;
-    let pruning_wire = required(
-        wire_package.pruning.as_ref(),
-        "package frozen pruning is absent",
     )?;
     let parameters_wire = required(
         wire_package.parameters.as_ref(),
@@ -1592,14 +1585,6 @@ fn decode_fragment_package_factory_core<
     let fragment = fragment
         .with_calls_in(calls, &mut |_| Ok(()), work)
         .map_err(SemanticsCodecError::from)?;
-    let (pruning, _) = decode_frozen_pruning_observed(
-        fragment.id(),
-        pruning_wire,
-        invoice,
-        None,
-        &mut |_| Ok(()),
-        work,
-    )?;
 
     // L9: the original checked Package constructor on this same scope.
     let mut original_host = None;
@@ -1609,13 +1594,11 @@ fn decode_fragment_package_factory_core<
             constants: pools,
             version: metadata.version,
             fragment,
-            pruning,
             cuts,
             result,
             parameters,
             scans,
             writes,
-            annotations: metadata.annotations,
             layouts,
         },
         plan_limits,
