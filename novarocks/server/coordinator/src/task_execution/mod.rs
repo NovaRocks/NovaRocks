@@ -22,7 +22,7 @@
 //! The enclosing supervisor retains the original joins and node cleanup
 //! requests so it can finish outstanding work if the writer fails.
 //!
-// Design: ADR-0368 (docs/adr/ADR-0368-run-each-logical-execution-with-one-writer.md)
+// Design: ADR-0369 (docs/adr/ADR-0369-run-each-logical-execution-with-one-writer.md)
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)
 
 pub(crate) mod activation;

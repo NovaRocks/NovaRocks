@@ -28,7 +28,7 @@ date: 2026-12-18
 provenance:
   - "discussion: 2026-12-17 participation creation, liveness and final information"
 related:
-  - "ADR-0368-run-each-logical-execution-with-one-writer.md"
+  - "ADR-0369-run-each-logical-execution-with-one-writer.md"
 code-anchors:
   - "idl/novarocks/service.proto (ApplyTaskOperationsRequest, GetFinalNodeExecutionInfo)"
   - "novarocks/coordination/attempt/src/core/sends.rs (Core::create, Core::close_part)"
@@ -74,7 +74,7 @@ FE 根据冻结图确定实际参与的 BE。一次查询执行在一个 Worker 
 5. **分开整图与局部撤回。** 局部关闭只撤回对应目的端的需求。整图条件满足可停止按需尾部。正常 Release 要求原建立已确认、计算成功、严格边完成必要消费、原 Root 读取完成并封口。扫描交付进度用于发送和重放，源关闭与末批的顺序见 [ADR-0271](ADR-0271-iceberg-change-window-facts-and-complete-enumeration.md) 第 5 条。结果取尽与许可结算沿 ADR-0335。追踪到期逐节点保留关闭、替换及未知，本地登记都释放。实际资源仍按 ADR-0340 的归属退出，析构进入既有 Task 生命周期线程池。
 6. **独立选定信息。** 延续 ADR-0308 与 ADR-0312 的原语句统计和诊断窗口。每个参与只在有需求、有 RF、关闭已确认且相关 Task 最终计数齐备时发一次共享 GetFinalNodeExecutionInfo，允许状态流已经退出。按同一截止点限制封存等待，慢读取不改变成功结论。EXPLAIN ANALYZE 生成结果后把原读取的退出等待移交给清理方，避免结果发布与终页统计互等。不能证明完整的汇总字段从原始 JSON 省略，终页重放不变。失败和取消立即定稿。历史详情仍保留时，原参与可以在本次清理期限内补入迟到的停止计数。
 7. **期限由本地时钟解释。** 创建和头单次最多 15 秒，轻操作 5 秒，沿用方法级调用预算。参照 Trino 的远端错误、失联和任务历史窗口，默认连续无进展与清理重试各 60 秒，BE 无订阅放弃期 120 秒，终态信息保留期 300 秒。配套部署要求较长的重试窗口加最长单次调用小于放弃期，放弃期又小于保留期，以容纳最后一次在途调用。保留期覆盖合法重放跨度，读取与重放不延长它。诊断过期不能抹去仍活跃参与的接管历史。
-8. **一次输入推进相关决定。** 三个核心只接收显式时间和被动事实。按受影响的 Task、参与和交换边推进。宿主承接完整决定、原件、等待与退出，[按实际邮箱和批次处理回报](ADR-0368-run-each-logical-execution-with-one-writer.md)。连接背压和真实资源约束继续生效，纯决策不再按 CPU 步数切分。BE 入口明确报告等待队列暂满时，FE 在原操作期限内退避并重发原件。这次拒绝只能证明本次尚未接管，不能消除先前的未知结果。载荷超限、未分类容量错误和 Worker 资源拒绝仍按原失败处理。
+8. **一次输入推进相关决定。** 三个核心只接收显式时间和被动事实。按受影响的 Task、参与和交换边推进。宿主承接完整决定、原件、等待与退出，[按实际邮箱和批次处理回报](ADR-0369-run-each-logical-execution-with-one-writer.md)。连接背压和真实资源约束继续生效，纯决策不再按 CPU 步数切分。BE 入口明确报告等待队列暂满时，FE 在原操作期限内退避并重发原件。这次拒绝只能证明本次尚未接管，不能消除先前的未知结果。载荷超限、未分类容量错误和 Worker 资源拒绝仍按原失败处理。
 
 ## 接受的妥协（诚实记录）
 

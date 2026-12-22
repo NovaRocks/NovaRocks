@@ -13,7 +13,7 @@ date: 2026-12-21
 provenance:
   - "discussion: 2026-12-21 FE connection ownership, runtime placement and cleanup after attempt failure"
 related:
-  - "ADR-0368-run-each-logical-execution-with-one-writer.md"
+  - "ADR-0369-run-each-logical-execution-with-one-writer.md"
 code-anchors:
   - "novarocks/rpc/coordinator/src/data_runtime/dial.rs (WorkerCalls::reserve_dial)"
   - "novarocks/rpc/coordinator/src/data_runtime/dial_owner.rs (DialOwner::drain_until)"
@@ -38,7 +38,7 @@ code-anchors:
 | 连接池的槽位和代次 | 对端进程、端点、用途及可发布的当前代。单次拨号结果可给多个等待者 |
 | FE 角色的 DialOwner | 保管拨号作业的真实退出。业务客户端仅持登记能力 |
 | 原发送作业 | 一次本地启动、提交事实和逐操作结果。操作 ID 与发送代合起来定位回报 |
-| [FE 写者和外层监督](ADR-0368-run-each-logical-execution-with-one-writer.md) | 创建头已派发的节点、冻结的失效 Abort、已选的 Release 和原期限 |
+| [FE 写者和外层监督](ADR-0369-run-each-logical-execution-with-one-writer.md) | 创建头已派发的节点、冻结的失效 Abort、已选的 Release 和原期限 |
 | Worker | 接管创建、安装工作和按节点首次关闭。接管与物理退出分别观察 |
 
 ## 考虑过的选项

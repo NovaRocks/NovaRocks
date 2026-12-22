@@ -5,16 +5,16 @@ domain: [pipeline-execution, distributed-query-lifecycle, crate-boundary]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0320, ADR-0340, ADR-0368]
+partially-superseded-by: [ADR-0320, ADR-0340, ADR-0369]
 partially-superseded-by-scope:
-  ADR-0368: "Only the transition to common runtime supervision for FE work in rule 7. Keep Worker credentials, launch restrictions and physical exit requirements."
+  ADR-0369: "Only the transition to common runtime supervision for FE work in rule 7. Keep Worker credentials, launch restrictions and physical exit requirements."
   ADR-0340: "Rule 6 permits transfer of join responsibility and isolates lost exit evidence by query. Preserve work credentials and physical retirement."
   ADR-0320: "Connector background file reads as Task exit descendants."
 date: 2026-11-06
 provenance:
   - "discussion: 2026-11-06 accepted work credentials, credentialed execution entries and actual-exit boundaries"
 related:
-  - "ADR-0368-run-each-logical-execution-with-one-writer.md"
+  - "ADR-0369-run-each-logical-execution-with-one-writer.md"
   - "ADR-0211-deterministic-control-runtime-and-task-ownership.md"
   - "ADR-0216-execution-vocabulary-participation-task-and-handles.md"
   - "ADR-0194-strict-clippy-ci-baseline.md"

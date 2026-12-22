@@ -22,7 +22,7 @@ date: 2026-12-16
 provenance:
   - "discussion: 2026-12-16 query failure isolation, local termination limits and worker observation"
 related:
-  - "ADR-0368-run-each-logical-execution-with-one-writer.md"
+  - "ADR-0369-run-each-logical-execution-with-one-writer.md"
 code-anchors:
   - "novarocks/query/statements/src/cancellation/decision.rs (StatementDecision, PublicationOperation)"
   - "novarocks/query/statements/src/session_control/statement_action/detached.rs (cut_if_due, detach_residual)"
@@ -69,7 +69,7 @@ code-anchors:
 
 能归属到原语句、逻辑执行、Task、参与或 Root 作业的错误、panic 和退出未决，只交给该项的原接收者。已定结论保持原样。单项失败不能关闭其他完成槽、改变角色的就绪条件或触发全局取消。真实的共享服务退出仍由角色监督者处理。
 
-FE 共享语句监督根（区别于[单段执行的监督层](ADR-0368-run-each-logical-execution-with-one-writer.md)）自身的 poll、析构或 join 报告 panic，BE 控制任务 panic、共享队列损坏或 Root 工作线程在作业边界以外 panic，均由进程停止入口记录 `shared_corruption` 并终止进程。已确认的关闭取消单独处理。启动配置错误和分配器 OOM 沿各自原有路径处理。
+FE 共享语句监督根（区别于[单段执行的监督层](ADR-0369-run-each-logical-execution-with-one-writer.md)）自身的 poll、析构或 join 报告 panic，BE 控制任务 panic、共享队列损坏或 Root 工作线程在作业边界以外 panic，均由进程停止入口记录 `shared_corruption` 并终止进程。已确认的关闭取消单独处理。启动配置错误和分配器 OOM 沿各自原有路径处理。
 
 共享线程上的一次 poll、turn、cancel、回调和析构必须及时交还线程。可能长期阻塞的步骤带着原工作义务交给已有独立执行资源。资源已满时沿真实队列等待或拒绝，不能靠补线程绕过容量。
 
