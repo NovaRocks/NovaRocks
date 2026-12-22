@@ -622,26 +622,18 @@ fn left_outer_table_function_requires_nullable_function_results() {
 enum GroupedWriterFixture {
     SharedChannel,
     SingleStatisticsTarget,
-    MissingTarget,
+    ForeignTarget,
+    RepeatedTarget,
+    EmptyTarget,
     NonFinalInput,
     UnmappedFinalOutput,
-    WrongConstantType,
-    MissingGroupedUnpivot,
+    MissingTargets,
     DuplicateMapping,
-    NonLiteralScalar,
     MismatchedValueOutputType,
-    OverlappingOutputRoles,
-    UncoveredAuxiliaryOutput,
-    EmptyMapKey,
-    UnsortedMapKeys,
-    DuplicateMapKey,
     InputSchemaDrift,
     AggregateInputDrift,
     MultiArgumentBinding,
     GroupingRoleDrift,
-    PassthroughOriginDrift,
-    OutputLimitExceeded,
-    NestedLiteralBudgetExceeded,
 }
 
 fn writer_schema_role(ordinal: usize) -> WriterRelationFieldRole {
@@ -654,23 +646,6 @@ fn writer_schema_role(ordinal: usize) -> WriterRelationFieldRole {
     }
 }
 
-// These are explicit finite test-source admission ceilings, not production
-// defaults or a replacement for the mandatory special-consumer gate.
-fn grouped_constant_policy() -> novarocks_constant_types::ConstantPolicy {
-    novarocks_constant_types::ConstantPolicy {
-        max_rows: 3,
-        max_array_nodes: 4096,
-        max_logical_elements: 1_000_000,
-        max_retained_buffer_bytes: 16_777_216,
-        max_type_depth: 64,
-        max_type_nodes: 4096,
-        max_dictionary_depth: 16,
-        max_metadata_bytes: 1_048_576,
-        max_library_validation_work: 67_108_864,
-        max_library_validation_bytes: 67_108_864,
-    }
-}
-#[derive(Default)]
 struct GroupedConstantControl;
 impl novarocks_scalar_types::PureCompileControl for GroupedConstantControl {
     fn checkpoint(
@@ -682,106 +657,12 @@ impl novarocks_scalar_types::PureCompileControl for GroupedConstantControl {
         Ok(())
     }
 }
-fn grouped_collection_pools(
-    fixture: GroupedWriterFixture,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> ConstantPools {
-    use arrow_array::{
-        Array,
-        builder::{Int32Builder, ListBuilder, MapBuilder, StringBuilder},
-    };
-    use arrow_schema::Field;
-    use std::sync::Arc;
-    let mut lists = ListBuilder::new(Int32Builder::new()).with_field(Arc::new(Field::new(
-        "item",
-        DataType::Int32,
-        false,
-    )));
-    // The first row is deliberately unused; selected rows are nonzero ordinals.
-    for row in 0..3 {
-        let n = if row == 1 && matches!(fixture, GroupedWriterFixture::NestedLiteralBudgetExceeded)
-        {
-            PlanLimits::FROZEN.unpivot_collection_items + 1
-        } else {
-            1
-        };
-        for _ in 0..n {
-            lists
-                .values()
-                .append_value(if row == 0 { 99 } else { row + 10 });
-        }
-        lists.append(true);
-    }
-    let lists = lists.finish();
-    let mut maps = MapBuilder::new(None, StringBuilder::new(), StringBuilder::new())
-        .with_keys_field(Arc::new(Field::new("key", DataType::Utf8, false)))
-        .with_values_field(Arc::new(Field::new("value", DataType::Utf8, false)));
-    for row in 0..3 {
-        let pairs: &[(&str, &str)] = match (row, fixture) {
-            (0, _) => &[("unused", "prefix")],
-            (1, GroupedWriterFixture::EmptyMapKey) => &[("", "value")],
-            (1, GroupedWriterFixture::UnsortedMapKeys) => &[("zeta", "first"), ("alpha", "second")],
-            (1, GroupedWriterFixture::DuplicateMapKey) => &[("same", "first"), ("same", "second")],
-            _ => &[],
-        };
-        for (key, value) in pairs {
-            maps.keys().append_value(key);
-            maps.values().append_value(value);
-        }
-        maps.append(true).unwrap();
-    }
-    let maps = maps.finish();
-    let mut pools = ConstantPools::empty();
-    for (id, data) in [(0, lists.to_data()), (u32::MAX, maps.to_data())] {
-        let source = ty(data.data_type().clone(), false);
-        let field = Arc::new(source.try_to_field("grouped_collection_source").unwrap());
-        let pool = novarocks_constant_types::ConstantPool::try_new(
-            field,
-            source,
-            data,
-            grouped_constant_policy(),
-            novarocks_scalar_types::CompilePhase::Validate,
-            control,
-        )
-        .unwrap();
-        pools.insert(ConstantPoolId::new(id), pool).unwrap();
-    }
-    pools
-}
-fn grouped_reference(pool: u32, target: usize) -> ConstantReference {
-    ConstantReference {
-        pool: ConstantPoolId::new(pool),
-        ordinal: u32::try_from(target + 1).unwrap(),
-    }
-}
 fn grouped_writer_fragment(
     fixture: GroupedWriterFixture,
-    fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
 ) -> Result<Fragment, PlanConstructionError> {
-    grouped_writer_fragment_with_sources(fixture, fixture_constants).map(|(fragment, _)| fragment)
-}
-// This helper exercises structure first, then the original mandatory observed
-// constant consumer. It is not a complete FragmentPackage or runtime fixture.
-fn grouped_writer_fragment_with_sources(
-    fixture: GroupedWriterFixture,
-    fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
-) -> Result<(Fragment, ConstantPools), PlanConstructionError> {
-    use std::sync::Arc;
-
-    use arrow_schema::{Field, Fields};
-
+    let control = GroupedConstantControl;
     const WRITE_RELATION_COLUMN_COUNT: usize = 4;
     const WRITE_RELATION_TARGET_INDEX: usize = 1;
-    const ROOT_WRITE_RESULT_TARGET_INDEX: usize = 1;
-    const ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX: usize = 4;
-    const ROOT_WRITE_RESULT_BLOB_TYPE_INDEX: usize = 5;
-    const ROOT_WRITE_RESULT_BODY_INDEX: usize = 6;
-    const ROOT_WRITE_RESULT_PROPERTIES_INDEX: usize = 7;
-    const WRITER_MULTIPLEX_SCHEMA_REVISION: u32 = 1;
-    const ROOT_WRITE_RESULT_SCHEMA_REVISION: u32 = 2;
-
-    let control = GroupedConstantControl;
-    let mut pools = grouped_collection_pools(fixture, &control);
     let mut builder = FragmentBuilder::new(FragmentId::new(103));
     let input = builder.reserve_node_id().unwrap();
     let finish = builder.reserve_node_id().unwrap();
@@ -835,30 +716,26 @@ fn grouped_writer_fragment_with_sources(
         })
         .unwrap();
 
-    let input_item = Arc::new(Field::new("item", DataType::Int32, false));
-    let property_entries = Arc::new(Field::new(
-        "entries",
-        DataType::Struct(Fields::from(vec![
-            Field::new("key", DataType::Utf8, false),
-            Field::new("value", DataType::Utf8, false),
-        ])),
-        false,
-    ));
     let root_fields = [
         ("kind", DataType::Int8, false),
         ("write_target_ordinal", DataType::Int32, true),
         ("row_count", DataType::Int64, true),
         ("commit_fragment", DataType::Binary, true),
-        ("input_fields", DataType::List(input_item), true),
-        ("blob_type", DataType::Utf8, true),
-        ("body", DataType::Binary, true),
-        ("properties", DataType::Map(property_entries, false), true),
         ("requested", DataType::Int64, true),
         ("matched", DataType::Int64, true),
         ("insufficient_keys", DataType::Int64, true),
         (
             "insufficient_fingerprint",
             DataType::FixedSizeBinary(16),
+            true,
+        ),
+        (
+            "statistics_0",
+            if matches!(fixture, GroupedWriterFixture::MismatchedValueOutputType) {
+                DataType::Utf8
+            } else {
+                DataType::Binary
+            },
             true,
         ),
     ];
@@ -874,11 +751,7 @@ fn grouped_writer_fragment_with_sources(
                         writer_node: finish,
                         kind: match writer_schema_role(ordinal) {
                             WriterRelationFieldRole::TargetOrdinal => {
-                                if matches!(fixture, GroupedWriterFixture::PassthroughOriginDrift) {
-                                    WriterDerivedKind::AffectedRows
-                                } else {
-                                    WriterDerivedKind::WriteTargetOrdinal
-                                }
+                                WriterDerivedKind::WriteTargetOrdinal
                             }
                             WriterRelationFieldRole::RowCount => WriterDerivedKind::AffectedRows,
                             WriterRelationFieldRole::CommitFragment => {
@@ -900,15 +773,6 @@ fn grouped_writer_fragment_with_sources(
             }
         })
         .collect::<Vec<_>>();
-    let grouping_output = builder
-        .add_value(
-            ty(DataType::Int32, false),
-            ValueOrigin::WriterDerived {
-                writer_node: finish,
-                kind: WriterDerivedKind::GroupingKey,
-            },
-        )
-        .unwrap();
     let shared_final_output = builder
         .add_value(
             ty(DataType::Binary, true),
@@ -981,151 +845,36 @@ fn grouped_writer_fragment_with_sources(
             .unwrap();
         final_aggregates.push(extra);
     }
-    let mut mappings = Vec::new();
-    for target in 0..if matches!(
-        fixture,
-        GroupedWriterFixture::MissingTarget | GroupedWriterFixture::SingleStatisticsTarget
-    ) {
-        1
-    } else {
-        2
-    } {
-        let scalar_constant = if matches!(fixture, GroupedWriterFixture::NonLiteralScalar) {
-            // A valid, closed, non-literal scalar isolates the grouped-Unpivot
-            // constant-only law without borrowing this node's own output.
-            let ty = output_fields[ROOT_WRITE_RESULT_BLOB_TYPE_INDEX].ty.clone();
-            let literal = builder
-                .define(
-                    finish,
-                    ty.clone(),
-                    fixture_constants.utf8("statistics", &ty),
-                )
-                .unwrap();
-            builder
-                .define(
-                    finish,
-                    ty,
-                    ExprKind::Cast {
-                        cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
-                        expr: literal,
-                        target: DataType::Utf8,
-                    },
-                )
-                .unwrap()
-        } else if matches!(fixture, GroupedWriterFixture::MismatchedValueOutputType) {
-            builder
-                .define(
-                    finish,
-                    (ty(DataType::Binary, false)).clone(),
-                    fixture_constants.binary(
-                        &(format!("target-{target}-statistics").into_bytes()),
-                        &(ty(DataType::Binary, false)),
-                    ),
-                )
-                .unwrap()
-        } else {
-            builder
-                .define(
-                    finish,
-                    (ty(DataType::Utf8, false)).clone(),
-                    fixture_constants.utf8(
-                        &(format!("target-{target}-statistics")),
-                        &(ty(DataType::Utf8, false)),
-                    ),
-                )
-                .unwrap()
-        };
-        let scalar_constant = builder.root_definition(
-            finish,
-            scalar_constant,
-            novarocks_scalar_types::EvaluationDemand::Value,
-            novarocks_expression_types::RootScope::Port(0),
-        );
-        let mut constants = vec![
-            if matches!(fixture, GroupedWriterFixture::WrongConstantType) {
-                UnpivotConstant::Utf8Map(grouped_reference(u32::MAX, target))
-            } else {
-                UnpivotConstant::Int32List(grouped_reference(0, target))
-            },
-            UnpivotConstant::Scalar(scalar_constant),
-            UnpivotConstant::Utf8Map(grouped_reference(u32::MAX, target)),
-        ];
-        if matches!(fixture, GroupedWriterFixture::UncoveredAuxiliaryOutput) {
-            constants.pop();
+    let mut statistics_targets = vec![WriterStatisticsTarget {
+        write_target_ordinal: write_target_ordinal(0),
+        final_outputs: Box::from([shared_final_output]),
+    }];
+    match fixture {
+        GroupedWriterFixture::MissingTargets => statistics_targets.clear(),
+        GroupedWriterFixture::EmptyTarget => statistics_targets[0].final_outputs = Box::default(),
+        GroupedWriterFixture::SingleStatisticsTarget => {}
+        GroupedWriterFixture::ForeignTarget => {
+            statistics_targets[0].write_target_ordinal = write_target_ordinal(2)
         }
-        mappings.push(WriterGroupedUnpivotMapping {
-            write_target_ordinal: write_target_ordinal(u32::try_from(target).unwrap()),
-            input: if matches!(fixture, GroupedWriterFixture::NonFinalInput) {
-                shared_state_input
-            } else {
-                shared_final_output
-            },
-            constants: constants.into_boxed_slice(),
-        });
-    }
-    if matches!(fixture, GroupedWriterFixture::DuplicateMapping) {
-        let mut repeated = mappings[0].clone();
-        for constant in &mut repeated.constants {
-            if let UnpivotConstant::Scalar(root) = constant {
-                let definition = builder.construction_unit(finish).unwrap().roots()
-                    [root.get() as usize]
-                    .definition;
-                *root = builder.root_definition(
-                    finish,
-                    definition,
-                    novarocks_scalar_types::EvaluationDemand::Value,
-                    novarocks_expression_types::RootScope::Port(0),
-                );
-            }
+        GroupedWriterFixture::NonFinalInput => {
+            statistics_targets[0].final_outputs[0] = shared_state_input
         }
-        mappings.insert(1, repeated);
+        GroupedWriterFixture::DuplicateMapping => {
+            statistics_targets[0].final_outputs =
+                Box::from([shared_final_output, shared_final_output])
+        }
+        _ => statistics_targets.push(WriterStatisticsTarget {
+            write_target_ordinal: write_target_ordinal(
+                if matches!(fixture, GroupedWriterFixture::RepeatedTarget) {
+                    0
+                } else {
+                    1
+                },
+            ),
+            final_outputs: Box::from([shared_final_output]),
+        }),
     }
-    let value_output = if matches!(fixture, GroupedWriterFixture::MismatchedValueOutputType) {
-        output_fields[ROOT_WRITE_RESULT_BLOB_TYPE_INDEX].value
-    } else {
-        output_fields[ROOT_WRITE_RESULT_BODY_INDEX].value
-    };
-    let mut literal_outputs = if matches!(fixture, GroupedWriterFixture::MismatchedValueOutputType)
-    {
-        vec![
-            output_fields[ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX].value,
-            output_fields[ROOT_WRITE_RESULT_BODY_INDEX].value,
-            output_fields[ROOT_WRITE_RESULT_PROPERTIES_INDEX].value,
-        ]
-    } else {
-        vec![
-            output_fields[ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX].value,
-            output_fields[ROOT_WRITE_RESULT_BLOB_TYPE_INDEX].value,
-            output_fields[ROOT_WRITE_RESULT_PROPERTIES_INDEX].value,
-        ]
-    };
-    if matches!(fixture, GroupedWriterFixture::OverlappingOutputRoles) {
-        literal_outputs[0] = value_output;
-    } else if matches!(fixture, GroupedWriterFixture::UncoveredAuxiliaryOutput) {
-        literal_outputs.pop();
-    }
-    let grouped_unpivot = WriterGroupedUnpivotSpec {
-        statistics_target_ordinals: if matches!(
-            fixture,
-            GroupedWriterFixture::SingleStatisticsTarget
-        ) {
-            Box::from([write_target_ordinal(0)])
-        } else {
-            Box::from([write_target_ordinal(0), write_target_ordinal(1)])
-        },
-        grouping_input: input_fields[WRITE_RELATION_TARGET_INDEX].value,
-        grouping_output,
-        passthrough_output: output_fields[ROOT_WRITE_RESULT_TARGET_INDEX].value,
-        value_output,
-        literal_outputs: literal_outputs.into_boxed_slice(),
-        mappings: mappings.into_boxed_slice(),
-        max_output_rows: if matches!(fixture, GroupedWriterFixture::OutputLimitExceeded) {
-            MAX_UNPIVOT_OUTPUT_ROWS + 1
-        } else {
-            4096
-        },
-        max_output_bytes: 64 * 1024,
-    };
+
     let mut finish_input_fields = input_fields.clone();
     if matches!(fixture, GroupedWriterFixture::InputSchemaDrift) {
         finish_input_fields.swap(0, 1);
@@ -1173,11 +922,7 @@ fn grouped_writer_fragment_with_sources(
                     fields: output_fields.into_boxed_slice(),
                 },
                 final_aggregates: final_aggregates.into_boxed_slice(),
-                grouped_unpivot: if matches!(fixture, GroupedWriterFixture::MissingGroupedUnpivot) {
-                    None
-                } else {
-                    Some(grouped_unpivot)
-                },
+                statistics_targets: statistics_targets.into_boxed_slice(),
             }),
         })
         .unwrap();
@@ -1191,373 +936,81 @@ fn grouped_writer_fragment_with_sources(
         crate::tests::original_call_requests::with_original_relational_requests(fragment, &control);
     let fragment = crate::testkit::unit_fixture::with_immutable_relation_claims(fragment);
     crate::validate_fragment_definition(&fragment)?;
-    for (id, pool) in fixture_constants.for_fragment(&fragment).entries() {
-        pools.insert(*id, pool.clone()).unwrap();
-    }
-    crate::constants::validate_fragment_constants_observed(
-        &fragment,
-        &pools,
-        true,
-        PlanLimits::FROZEN,
-        &control,
-    )?;
-    Ok((fragment, pools))
+    Ok(fragment)
 }
 
 #[test]
-fn writer_grouped_unpivot_allows_a_write_target_without_statistics() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let fragment = grouped_writer_fragment(
-        GroupedWriterFixture::SingleStatisticsTarget,
-        &mut fixture_constants,
-    )
-    .unwrap();
-    let NodeKind::TableFinish(finish) = &fragment.nodes()[&fragment.root()].kind else {
-        panic!("expected a table finish node");
-    };
-    let unpivot = finish.grouped_unpivot.as_ref().unwrap();
-    assert_eq!(
-        finish.expected_target_ordinals.as_ref(),
-        [write_target_ordinal(0), write_target_ordinal(1)]
-    );
-    assert_eq!(
-        unpivot.statistics_target_ordinals.as_ref(),
-        [write_target_ordinal(0)]
-    );
-    assert_eq!(unpivot.mappings.len(), 1);
-}
-
-#[test]
-fn writer_grouped_unpivot_keeps_target_local_mappings_for_a_shared_aggregate_channel() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, pools) = grouped_writer_fragment_with_sources(
-        GroupedWriterFixture::SharedChannel,
-        &mut fixture_constants,
-    )
-    .unwrap();
-    let NodeKind::TableFinish(finish) = &fragment.nodes()[&fragment.root()].kind else {
-        panic!("expected a table finish node");
-    };
-    let unpivot = finish.grouped_unpivot.as_ref().unwrap();
-    assert_eq!(finish.final_aggregates.len(), 1);
-    assert_eq!(unpivot.mappings.len(), 2);
-    assert_eq!(
-        unpivot.mappings[0].write_target_ordinal,
-        write_target_ordinal(0)
-    );
-    assert_eq!(
-        unpivot.mappings[1].write_target_ordinal,
-        write_target_ordinal(1)
-    );
-    assert_eq!(unpivot.mappings[0].input, unpivot.mappings[1].input);
-    assert_ne!(unpivot.mappings[0].constants, unpivot.mappings[1].constants);
-    assert!(fragment.values()[&unpivot.passthrough_output].ty.nullable());
-    assert!(!fragment.values()[&unpivot.grouping_output].ty.nullable());
-
-    let control = GroupedConstantControl;
-    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
-        &control,
-        novarocks_scalar_types::CompilePhase::Validate,
-    )
-    .unwrap();
-    for (target, expected) in [11, 12].into_iter().enumerate() {
-        let UnpivotConstant::Int32List(reference) = unpivot.mappings[target].constants[0] else {
-            panic!("selected list source");
+fn writer_targets_share_a_final_output_and_may_omit_a_target_without_statistics() {
+    for (fixture, count) in [
+        (GroupedWriterFixture::SharedChannel, 2),
+        (GroupedWriterFixture::SingleStatisticsTarget, 1),
+    ] {
+        let fragment = grouped_writer_fragment(fixture).unwrap();
+        let NodeKind::TableFinish(finish) = &fragment.nodes()[&fragment.root()].kind else {
+            panic!()
         };
-        assert_eq!(reference, grouped_reference(0, target));
-        let selected = pools.resolve_source_observed(reference, &mut work).unwrap();
-        work.flush().unwrap();
-        let view = selected
-            .int32_list_observed(novarocks_scalar_types::CompilePhase::Validate, &control)
-            .unwrap()
-            .unwrap();
-        work.flush().unwrap();
-        assert_eq!(view.len(), 1);
-        assert_eq!(view.item_observed(0, &mut work).unwrap(), Some(expected));
-        assert_eq!(selected.ordinal(), u32::try_from(target + 1).unwrap());
-        assert!(!selected.value_type().nullable());
-        let UnpivotConstant::Utf8Map(reference) = unpivot.mappings[target].constants[2] else {
-            panic!("selected map source");
-        };
-        assert_eq!(reference, grouped_reference(u32::MAX, target));
-        let selected = pools.resolve_source_observed(reference, &mut work).unwrap();
-        work.flush().unwrap();
-        let view = selected
-            .utf8_map_observed(novarocks_scalar_types::CompilePhase::Validate, &control)
-            .unwrap()
-            .unwrap();
-        work.flush().unwrap();
-        assert!(view.is_empty());
+        assert_eq!(finish.expected_target_ordinals.len(), 2);
+        assert_eq!(finish.statistics_targets.len(), count);
+        assert_eq!(finish.final_aggregates.len(), 1);
+        for (i, target) in finish.statistics_targets.iter().enumerate() {
+            assert_eq!(target.write_target_ordinal, write_target_ordinal(i as u32));
+            assert_eq!(&*target.final_outputs, &[finish.final_aggregates[0].output]);
+        }
     }
-    work.finish().unwrap();
 }
 
 #[test]
-fn writer_grouped_unpivot_requires_every_expected_target() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error =
-        grouped_writer_fragment(GroupedWriterFixture::MissingTarget, &mut fixture_constants)
-            .unwrap_err()
-            .to_string();
-    assert!(error.contains("writer grouped Unpivot mappings do not cover every statistics target"));
+fn writer_statistics_targets_require_order_exact_coverage_and_compatible_types() {
+    use GroupedWriterFixture::*;
+    for (fixture, expected) in [
+        (ForeignTarget, "not a write target"),
+        (RepeatedTarget, "strictly increasing"),
+        (EmptyTarget, "has no final outputs"),
+        (NonFinalInput, "not a final aggregate output"),
+        (
+            UnmappedFinalOutput,
+            "do not cover every final aggregate output",
+        ),
+        (MissingTargets, "do not cover every final aggregate output"),
+        (DuplicateMapping, "repeats a final aggregate output"),
+        (MismatchedValueOutputType, "aggregate type differs"),
+    ] {
+        let error = grouped_writer_fragment(fixture).unwrap_err().to_string();
+        assert!(error.contains(expected), "{expected}: {error}");
+    }
 }
 
 #[test]
-fn writer_grouped_unpivot_cannot_expand_an_intermediate_input_as_a_final_result() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error =
-        grouped_writer_fragment(GroupedWriterFixture::NonFinalInput, &mut fixture_constants)
-            .unwrap_err()
-            .to_string();
-    assert!(error.contains("writer grouped Unpivot mapping input is not a final aggregate output"));
-}
-
-#[test]
-fn writer_grouped_unpivot_cannot_drop_a_declared_final_aggregate_output() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::UnmappedFinalOutput,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains("writer grouped Unpivot mappings do not cover every final aggregate output")
-    );
-}
-
-#[test]
-fn writer_grouped_unpivot_constants_must_match_the_root_relation_field_types() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::WrongConstantType,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("writer grouped Unpivot constant type differs from its literal output"));
-}
-
-#[test]
-fn writer_final_aggregates_require_a_grouped_unpivot_contract() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::MissingGroupedUnpivot,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains(
-        "table finish final aggregates and grouped Unpivot must be both absent or both present"
-    ));
-}
-
-#[test]
-fn writer_grouped_unpivot_rejects_a_duplicate_target_input_pair() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::DuplicateMapping,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("writer grouped Unpivot repeats a target and aggregate output mapping"));
-}
-
-#[test]
-fn writer_grouped_unpivot_scalar_constants_must_be_literals() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::NonLiteralScalar,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("writer grouped Unpivot constant type differs from its literal output"));
-}
-
-#[test]
-fn writer_grouped_unpivot_value_output_type_must_match_the_final_aggregate() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::MismatchedValueOutputType,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("writer grouped Unpivot aggregate type differs from its value output"));
-}
-
-#[test]
-fn writer_grouped_unpivot_value_and_literal_roles_cannot_overlap() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::OverlappingOutputRoles,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains(
-        "writer grouped Unpivot roles do not exactly cover distinct auxiliary finish fields"
-    ));
-}
-
-#[test]
-fn writer_grouped_unpivot_roles_must_cover_every_auxiliary_output() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::UncoveredAuxiliaryOutput,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains(
-        "writer grouped Unpivot roles do not exactly cover distinct auxiliary finish fields"
-    ));
-}
-
-#[test]
-fn writer_grouped_unpivot_map_keys_must_be_non_empty() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(GroupedWriterFixture::EmptyMapKey, &mut fixture_constants)
-        .unwrap_err();
-    assert_eq!(
-        error,
-        PlanConstructionError::Constants(ConstantReferenceError::InvalidConsumer(
-            "unpivot map keys must be non-empty and strictly increasing",
-        ))
-    );
-}
-
-#[test]
-fn writer_grouped_unpivot_map_keys_must_be_strictly_ordered() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::UnsortedMapKeys,
-        &mut fixture_constants,
-    )
-    .unwrap_err();
-    assert_eq!(
-        error,
-        PlanConstructionError::Constants(ConstantReferenceError::InvalidConsumer(
-            "unpivot map keys must be non-empty and strictly increasing",
-        ))
-    );
-}
-
-#[test]
-fn writer_grouped_unpivot_map_keys_must_be_unique() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::DuplicateMapKey,
-        &mut fixture_constants,
-    )
-    .unwrap_err();
-    assert_eq!(
-        error,
-        PlanConstructionError::Constants(ConstantReferenceError::InvalidConsumer(
-            "unpivot map keys must be non-empty and strictly increasing",
-        ))
-    );
+fn writer_target_ordinal_requires_the_original_role() {
+    assert!(grouped_writer_fragment(GroupedWriterFixture::GroupingRoleDrift).is_err());
 }
 
 #[test]
 fn table_finish_input_schema_must_equal_its_exact_child_port() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::InputSchemaDrift,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
+    let error = grouped_writer_fragment(GroupedWriterFixture::InputSchemaDrift)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("table finish input schema differs from its exact child output"));
 }
 
 #[test]
 fn table_finish_aggregate_input_must_come_from_its_exact_child_port() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::AggregateInputDrift,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
+    let error = grouped_writer_fragment(GroupedWriterFixture::AggregateInputDrift)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("table finish aggregate input is absent from its exact child output"));
 }
 
 #[test]
 fn writer_aggregate_single_input_carrier_rejects_multi_argument_bindings() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::MultiArgumentBinding,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
+    let error = grouped_writer_fragment(GroupedWriterFixture::MultiArgumentBinding)
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("writer aggregate carrier supports exactly one logical argument"));
 }
 
 #[test]
-fn writer_grouped_unpivot_grouping_input_must_have_the_target_ordinal_role() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::GroupingRoleDrift,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(
-        error.contains(
-            "writer grouped Unpivot grouping input is not the finish target ordinal field"
-        )
-    );
-}
-
-#[test]
-fn writer_grouped_unpivot_passthrough_must_be_owned_as_the_target_ordinal() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::PassthroughOriginDrift,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains(
-        "writer grouped Unpivot passthrough output is not this finish node's target ordinal"
-    ));
-}
-
-#[test]
-fn writer_grouped_unpivot_rejects_output_bounds_above_the_contract_maximum() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::OutputLimitExceeded,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("unpivot row/byte bounds are zero or exceed the contract maximum"));
-}
-
-#[test]
-fn writer_grouped_unpivot_rejects_nested_literal_collections_above_the_budget() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
-    let error = grouped_writer_fragment(
-        GroupedWriterFixture::NestedLiteralBudgetExceeded,
-        &mut fixture_constants,
-    )
-    .unwrap_err();
-    assert_eq!(
-        error,
-        PlanConstructionError::Constants(ConstantReferenceError::Control(
-            novarocks_scalar_types::CompileControlError::ResourceExhausted,
-        ))
-    );
-}
-
-#[test]
-fn writer_grouped_unpivot_source_gate_preserves_each_original_control_and_ordinary_tail() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
+fn writer_statistics_validation_keeps_each_original_control_and_ordinary_failure() {
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::sync::Mutex;
     struct Control {
@@ -1580,70 +1033,60 @@ fn writer_grouped_unpivot_source_gate_preserves_each_original_control_and_ordina
             }
         }
     }
-    let (fragment, pools) = grouped_writer_fragment_with_sources(
-        GroupedWriterFixture::SharedChannel,
-        &mut fixture_constants,
-    )
-    .unwrap();
+    let fragment = grouped_writer_fragment(GroupedWriterFixture::SharedChannel).unwrap();
     let mut parts = fragment.clone().into_parts();
     let NodeKind::TableFinish(finish) = &mut parts.nodes.get_mut(&fragment.root()).unwrap().kind
     else {
         unreachable!()
     };
-    let UnpivotConstant::Int32List(reference) =
-        &mut finish.grouped_unpivot.as_mut().unwrap().mappings[0].constants[0]
-    else {
-        unreachable!()
-    };
-    reference.pool = ConstantPoolId::new(42);
+    finish.statistics_targets[0].final_outputs[0] = finish.final_aggregates[0].input;
     let missing: Fragment = parts.into();
     for (source, ordinary) in [(&fragment, false), (&missing, true)] {
         let baseline = Control {
             trace: Mutex::default(),
             refusal: None,
         };
-        let result = crate::constants::validate_fragment_constants_observed(
-            source,
-            &pools,
-            true,
-            PlanLimits::FROZEN,
-            &baseline,
-        );
-        if ordinary {
-            assert_eq!(
-                result,
-                Err(ConstantReferenceError::Table(
-                    novarocks_constant_types::ConstantTableError::MissingPool(ConstantPoolId::new(
-                        42
-                    ))
-                ))
+        let validate = |control: &Control| -> Result<(), FragmentPropertyError> {
+            let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+                control,
+                CompilePhase::Validate,
+            )?;
+            let result = crate::validation::validate_fragment_construction_after_admission_in(
+                source,
+                PlanLimits::FROZEN,
+                &mut novarocks_scalar_types::ControlResourceCounter::default(),
+                &mut |_| Ok(()),
+                &mut work,
             );
+            if !matches!(result, Err(FragmentPropertyError::Control(_))) {
+                work.finish()?;
+            }
+            result
+        };
+        if ordinary {
+            assert!(matches!(
+                validate(&baseline),
+                Err(FragmentPropertyError::Structure(_))
+            ));
         } else {
-            result.unwrap();
+            validate(&baseline).unwrap();
         }
-        let trace = baseline.trace.lock().unwrap().clone();
-        assert!(trace.len() >= 2);
+        let trace = baseline.trace.into_inner().unwrap();
+        assert!(!trace.is_empty());
         for at in 0..trace.len() {
             for cause in [
                 CompileControlError::Cancelled,
                 CompileControlError::DeadlineExceeded,
                 CompileControlError::ResourceExhausted,
             ] {
-                let refusal = Control {
+                let interrupted = Control {
                     trace: Mutex::default(),
                     refusal: Some((at, cause.clone())),
                 };
-                assert_eq!(
-                    crate::constants::validate_fragment_constants_observed(
-                        source,
-                        &pools,
-                        true,
-                        PlanLimits::FROZEN,
-                        &refusal
-                    ),
-                    Err(ConstantReferenceError::Control(cause))
+                assert!(
+                    matches!(validate(&interrupted),Err(FragmentPropertyError::Control(found)) if found==cause)
                 );
-                assert_eq!(*refusal.trace.lock().unwrap(), trace[..=at]);
+                assert_eq!(interrupted.trace.into_inner().unwrap(), trace[..=at]);
             }
         }
     }
@@ -1651,7 +1094,6 @@ fn writer_grouped_unpivot_source_gate_preserves_each_original_control_and_ordina
 
 #[test]
 fn package_parameter_closure_includes_writer_final_state_calls() {
-    let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, CompileControlError, CompilePhase,
         FunctionInstanceState, FunctionNullBehavior, ObservableEffects, PureCompileControl,
@@ -1665,9 +1107,7 @@ fn package_parameter_closure_includes_writer_final_state_calls() {
             Ok(())
         }
     }
-    let fragment =
-        grouped_writer_fragment(GroupedWriterFixture::SharedChannel, &mut fixture_constants)
-            .unwrap();
+    let fragment = grouped_writer_fragment(GroupedWriterFixture::SharedChannel).unwrap();
     let reference = SemanticParameterRef {
         id: SemanticParameterId::new(u32::MAX),
         expected_key: SemanticParameterKey::TimeZone,

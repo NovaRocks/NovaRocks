@@ -20,7 +20,6 @@
 use crate::testkit::writer::*;
 use crate::writer::admit_writer_family;
 use crate::{FragmentCompileError, validate_fragment_connectors};
-use novarocks_connector_types::*;
 use novarocks_iceberg_functions::{
     ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,
     ICEBERG_THETA_STATE_FORMAT_IDENTITY, IcebergFunctionBundle,
@@ -118,8 +117,7 @@ fn a_writer_family_node_below_its_fragment_root_is_refused() {
 /// Writer statistics shapes the compiled path does not own are refused by
 /// name before any channel exists: a non-Partial writer call, a partial call
 /// over a value outside its target input, more than one logical argument, a
-/// non-Final finish call, and a grouped Unpivot mapping for a target that is
-/// not one of the finish's statistics targets.
+/// and a non-Final finish call.
 #[test]
 fn unsupported_writer_statistics_shapes_are_refused_by_name() {
     let fixture = statistics_fixture(
@@ -194,16 +192,17 @@ fn unsupported_writer_statistics_shapes_are_refused_by_name() {
         ),
         "writer final aggregate over a value outside its auxiliary writer channels"
     );
-    assert_eq!(
-        refuse(
-            &|spec| {
-                spec.grouped_unpivot.as_mut().unwrap().mappings[1].write_target_ordinal =
-                    WriteTargetOrdinal::try_new(5).unwrap()
-            },
-            &mut control
-        ),
-        "writer grouped Unpivot mapping for a target outside the finish's statistics targets"
-    );
+    let mut invalid = finish.clone();
+    let NodeKind::TableFinish(spec) = &mut invalid.kind else {
+        unreachable!()
+    };
+    spec.input_schema.fields[1].role = novarocks_physical_plan::WriterRelationFieldRole::RowCount;
+    assert!(matches!(
+        admit_writer_family(&fixture.finish, &invalid, None, dop, &mut control),
+        Err(FragmentCompileError::Invalid(
+            "writer target ordinal must be non-null Int32 at position 1"
+        ))
+    ));
     control.finish().unwrap();
 }
 

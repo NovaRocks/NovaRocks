@@ -237,7 +237,6 @@ fn finish_window(
         &fragment,
         &pools,
         true,
-        PlanLimits::FROZEN,
         &WindowConstantControl,
     ) {
         let mut errors = crate::validation::ValidationContext::new();

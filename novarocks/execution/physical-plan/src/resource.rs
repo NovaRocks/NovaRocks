@@ -35,7 +35,7 @@ use crate::{
     AggregateBinding, BoundFunction, BoundTableFunction, ConnectorReadReference, ExprKind,
     Fragment, FragmentCuts, FragmentSink, FunctionArgumentType, NodeKind, PhysicalPlan, Relation,
     RuntimeFilter, RuntimeFilterCoverage, RuntimeFilterCoverageNode, RuntimeFilterDomain, SortMode,
-    UnpivotConstant, ValidationError, ValueType, WriterFinishSpec, WriterRelationSchema,
+    ValidationError, ValueType, WriterFinishSpec, WriterRelationSchema,
 };
 
 pub const MAX_FRAGMENT_DYNAMIC_ITEMS: usize = 4 * 1024 * 1024;
@@ -160,40 +160,6 @@ impl CutResourcePreflight {
     ) -> Result<(), CompileControlError> {
         add_constant_pool_usage(pools, &mut self.usage, work)
     }
-    pub(crate) fn add_unpivot_sources_observed(
-        &mut self,
-        fragment: &Fragment,
-        pools: &crate::ConstantPools,
-        limits: crate::PlanLimits,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), crate::ConstantReferenceError> {
-        add_unpivot_source_usage(
-            fragment,
-            pools,
-            limits,
-            &mut self.usage,
-            crate::constants::ConstantValidationMode::Plain,
-            work,
-        )
-    }
-
-    pub(crate) fn add_unpivot_sources_in(
-        &mut self,
-        fragment: &Fragment,
-        pools: &crate::ConstantPools,
-        limits: crate::PlanLimits,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), crate::ConstantReferenceError> {
-        add_unpivot_source_usage(
-            fragment,
-            pools,
-            limits,
-            &mut self.usage,
-            crate::constants::ConstantValidationMode::Caller,
-            work,
-        )
-    }
-
     pub(crate) fn add_items(&mut self, count: usize) {
         self.usage.add_items(count);
     }
@@ -577,65 +543,8 @@ pub(crate) fn validate_plan_resources_observed(
     errors: &mut ValidationContext,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), crate::ConstantReferenceError> {
-    validate_plan_resources_core(
-        plan,
-        errors,
-        crate::constants::ConstantValidationMode::Plain,
-        work,
-    )
-}
-
-pub(crate) fn validate_plan_resources_in(
-    plan: &PhysicalPlan,
-    errors: &mut ValidationContext,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), crate::ConstantReferenceError> {
-    validate_plan_resources_core(
-        plan,
-        errors,
-        crate::constants::ConstantValidationMode::Caller,
-        work,
-    )
-}
-
-fn validate_plan_resources_core(
-    plan: &PhysicalPlan,
-    errors: &mut ValidationContext,
-    mode: crate::constants::ConstantValidationMode,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), crate::ConstantReferenceError> {
     let mut usage = plan_usage(plan, errors);
     add_constant_pool_usage(plan.constants(), &mut usage, work)?;
-    for fragment in plan.fragments().values() {
-        // Reuse the original fragment author for its baseline. Only selected
-        // consumer expansion is added to the already counted plan baseline;
-        // checked retained backing remains counted once by the pool author.
-        work.flush()?;
-        let mut fragment_usage = fragment_usage(fragment, errors);
-        work.flush()?;
-        let before = fragment_usage;
-        add_unpivot_source_usage(
-            fragment,
-            plan.constants(),
-            crate::PlanLimits::FROZEN,
-            &mut fragment_usage,
-            mode,
-            work,
-        )?;
-        validate_usage(
-            "constants.fragment.resources",
-            fragment_usage,
-            MAX_FRAGMENT_DYNAMIC_ITEMS,
-            MAX_FRAGMENT_DYNAMIC_BYTES,
-            errors,
-        );
-        usage.add_items(fragment_usage.items.saturating_sub(before.items));
-        usage.add_bytes(fragment_usage.bytes.saturating_sub(before.bytes));
-        work.step()?;
-        if usage.exhausted() {
-            break;
-        }
-    }
     validate_usage(
         "resources",
         usage,
@@ -644,85 +553,6 @@ fn validate_plan_resources_core(
         errors,
     );
     Ok(())
-}
-
-fn add_unpivot_source_usage(
-    fragment: &Fragment,
-    pools: &crate::ConstantPools,
-    limits: crate::PlanLimits,
-    usage: &mut ResourceUsage,
-    mode: crate::constants::ConstantValidationMode,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), crate::ConstantReferenceError> {
-    if usage.exhausted() {
-        return Ok(());
-    }
-    let resource =
-        || crate::ConstantReferenceError::Control(CompileControlError::ResourceExhausted);
-    let mut previous = None;
-    let mut node_items = 0_usize;
-    let mut node_bytes = 0_u64;
-    crate::constants::visit_unpivot_constants_observed(
-        fragment,
-        work,
-        |node, constant, output, work| {
-            if crate::constants::collection_reference(constant).is_none() {
-                return Ok(());
-            }
-            if previous != Some(node) {
-                previous = Some(node);
-                node_items = 0;
-                node_bytes = 0;
-            }
-            let item_bound = limits
-                .unpivot_collection_items
-                .checked_sub(node_items)
-                .ok_or_else(resource)?
-                .min(
-                    usage
-                        .max_items
-                        .checked_sub(usage.items)
-                        .ok_or_else(resource)?,
-                );
-            let byte_bound = (crate::MAX_UNPIVOT_LITERAL_BYTES as u64)
-                .checked_sub(node_bytes)
-                .ok_or_else(resource)?
-                .min(
-                    u64::try_from(
-                        usage
-                            .max_bytes
-                            .checked_sub(usage.bytes)
-                            .ok_or_else(resource)?,
-                    )
-                    .map_err(|_| resource())?,
-                );
-            let selected = match mode {
-                crate::constants::ConstantValidationMode::Plain => {
-                    crate::constants::unpivot_collection_usage_observed(
-                        pools, constant, output, item_bound, byte_bound, work,
-                    )?
-                }
-                crate::constants::ConstantValidationMode::Caller => {
-                    crate::constants::unpivot_collection_usage_in(
-                        pools, constant, output, item_bound, byte_bound, work,
-                    )?
-                }
-            };
-            node_items = node_items
-                .checked_add(selected.items)
-                .ok_or_else(resource)?;
-            node_bytes = node_bytes
-                .checked_add(selected.payload_bytes)
-                .ok_or_else(resource)?;
-            // Preserve the original per-occurrence expansion invoice, even for
-            // repeated addresses or alias pool keys. This conservative request
-            // bound is separate from once-per-backing retained pool storage.
-            usage.add_items(selected.items);
-            usage.add_bytes(usize::try_from(selected.payload_bytes).map_err(|_| resource())?);
-            work.step()?;
-            Ok(())
-        },
-    )
 }
 
 fn plan_usage_core<P: TypeValidationPolicy>(
@@ -1577,24 +1407,9 @@ fn add_writer_finish_usage_core<P: TypeValidationPolicy>(
             policy,
         )?;
     }
-    if let Some(grouped) = &spec.grouped_unpivot {
-        usage.add_item_counts([
-            grouped.statistics_target_ordinals.len(),
-            grouped.literal_outputs.len(),
-            grouped.mappings.len(),
-        ]);
-        for mapping in &grouped.mappings {
-            if usage.exhausted() {
-                return Ok(());
-            }
-            usage.add_items(mapping.constants.len());
-            for constant in &mapping.constants {
-                if usage.exhausted() {
-                    return Ok(());
-                }
-                add_unpivot_constant_usage(constant, usage);
-            }
-        }
+    usage.add_items(spec.statistics_targets.len());
+    for target in &spec.statistics_targets {
+        usage.add_items(target.final_outputs.len());
     }
     Ok(())
 }
@@ -1621,12 +1436,6 @@ fn add_writer_schema_usage_core<P: TypeValidationPolicy>(
         )?;
     }
     Ok(())
-}
-
-fn add_unpivot_constant_usage(_constant: &UnpivotConstant, _usage: &mut ResourceUsage) {
-    // All payloads are selected addresses or expression IDs. The sole pool
-    // resource author accounts retained checked backing once by identity;
-    // observed constant publication accounts repeated consumer work/limits.
 }
 
 fn add_relation_usage_core<P: TypeValidationPolicy>(

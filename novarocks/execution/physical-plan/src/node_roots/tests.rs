@@ -83,7 +83,7 @@ fn source(kind: NodeKind, inputs: usize, values: BTreeMap<ValueId, ValueDef>) ->
         calls: FrozenFragmentCalls::unpublished_empty(fragment),
     })
 }
-type Projection = (RootOrdinal, EvaluationDemand, RootScope, bool);
+type Projection = (RootOrdinal, EvaluationDemand, RootScope);
 fn projected(fragment: &Fragment) -> Result<Vec<Projection>, CompileControlError> {
     let mut actual = Vec::new();
     let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
@@ -91,19 +91,19 @@ fn projected(fragment: &Fragment) -> Result<Vec<Projection>, CompileControlError
         novarocks_scalar_types::CompilePhase::Validate,
     )?;
     visit_node_roots(&fragment.nodes()[&id()], &mut work, |root, _work| {
-        actual.push((root.root, root.demand, root.scope, root.constant_only));
+        actual.push((root.root, root.demand, root.scope));
         Ok(())
     })?;
     work.finish()?;
     Ok(actual)
 }
-fn check(kind: NodeKind, inputs: usize, expected: &[(u32, EvaluationDemand, RootScope, bool)]) {
+fn check(kind: NodeKind, inputs: usize, expected: &[(u32, EvaluationDemand, RootScope)]) {
     let source = source(kind, inputs, BTreeMap::new());
     assert_eq!(
         projected(&source).unwrap(),
         expected
             .iter()
-            .map(|(root, demand, scope, constant)| (r(*root), *demand, *scope, *constant))
+            .map(|(root, demand, scope)| (r(*root), *demand, *scope))
             .collect::<Vec<_>>()
     );
 }
@@ -154,9 +154,9 @@ fn filter_and_project_fields_preserve_order_and_repeated_root_references() {
         },
         1,
         &[
-            (9, TruthOnly, Port(0), false),
-            (9, TruthOnly, Port(0), false),
-            (2, TruthOnly, Port(0), false),
+            (9, TruthOnly, Port(0)),
+            (9, TruthOnly, Port(0)),
+            (2, TruthOnly, Port(0)),
         ],
     );
     check(
@@ -164,7 +164,7 @@ fn filter_and_project_fields_preserve_order_and_repeated_root_references() {
             expressions: Box::new([(r(8), v(0)), (r(2), v(1))]),
         },
         1,
-        &[(8, Value, Port(0), false), (2, Value, Port(0), false)],
+        &[(8, Value, Port(0)), (2, Value, Port(0))],
     );
 }
 #[test]
@@ -172,12 +172,12 @@ fn aggregate_and_grouped_topn_keep_group_argument_and_order_fields() {
     use EvaluationDemand::*;
     use RootScope::*;
     let expected = [
-        (0, Value, Port(0), false),
-        (1, Value, Port(0), false),
-        (2, Value, Port(0), false),
-        (3, Value, Port(0), false),
-        (4, Value, Port(0), false),
-        (5, Value, Port(0), false),
+        (0, Value, Port(0)),
+        (1, Value, Port(0)),
+        (2, Value, Port(0)),
+        (3, Value, Port(0)),
+        (4, Value, Port(0)),
+        (5, Value, Port(0)),
     ];
     check(
         NodeKind::Aggregate {
@@ -188,7 +188,7 @@ fn aggregate_and_grouped_topn_keep_group_argument_and_order_fields() {
         1,
         &expected,
     );
-    let mut top = vec![(7, Value, Port(0), false), (8, Value, Port(0), false)];
+    let mut top = vec![(7, Value, Port(0)), (8, Value, Port(0))];
     top.extend(expected);
     check(
         NodeKind::TopN {
@@ -214,7 +214,7 @@ fn aggregate_and_grouped_topn_keep_group_argument_and_order_fields() {
             reduction: TopNReduction::Rows,
         },
         1,
-        &[(8, Value, Port(0), false)],
+        &[(8, Value, Port(0))],
     );
 }
 fn hash(condition: HashJoinCondition<Box<[JoinKey]>, RootOrdinal>, kind: JoinKind) -> NodeKind {
@@ -253,11 +253,11 @@ fn ordinary_hash_join_keys_keep_each_side_and_residual_truth_scope() {
         ),
         2,
         &[
-            (9, Value, Port(0), false),
-            (3, Value, Port(1), false),
-            (2, Value, Port(0), false),
-            (8, Value, Port(1), false),
-            (5, TruthOnly, AllPorts, false),
+            (9, Value, Port(0)),
+            (3, Value, Port(1)),
+            (2, Value, Port(0)),
+            (8, Value, Port(1)),
+            (5, TruthOnly, AllPorts),
         ],
     );
     check(
@@ -297,11 +297,11 @@ fn naa_value_keys_scope_keys_and_eligibility_keep_separate_order_and_value_deman
         ),
         2,
         &[
-            (9, Value, Port(0), false),
-            (2, Value, Port(1), false),
-            (7, Value, Port(0), false),
-            (3, Value, Port(1), false),
-            (5, Value, AllPorts, false),
+            (9, Value, Port(0)),
+            (2, Value, Port(1)),
+            (7, Value, Port(0)),
+            (3, Value, Port(1)),
+            (5, Value, AllPorts),
         ],
     );
 }
@@ -323,7 +323,7 @@ fn nested_loop_predicate_keeps_original_join_kind_demand_and_optional_absence() 
                 null_extended: Box::default(),
             },
             2,
-            &[(3, demand, AllPorts, false)],
+            &[(3, demand, AllPorts)],
         );
     }
     check(
@@ -347,7 +347,7 @@ fn sort_order_and_both_partition_modes_keep_original_port_and_field_order() {
             mode: SortMode::Global,
         },
         1,
-        &[(9, Value, Port(0), false), (3, Value, Port(0), false)],
+        &[(9, Value, Port(0)), (3, Value, Port(0))],
     );
     for mode in [
         SortMode::Analytic {
@@ -366,10 +366,10 @@ fn sort_order_and_both_partition_modes_keep_original_port_and_field_order() {
             },
             1,
             &[
-                (9, Value, Port(0), false),
-                (3, Value, Port(0), false),
-                (2, Value, Port(0), false),
-                (7, Value, Port(0), false),
+                (9, Value, Port(0)),
+                (3, Value, Port(0)),
+                (2, Value, Port(0)),
+                (7, Value, Port(0)),
             ],
         );
     }
@@ -407,12 +407,12 @@ fn window_partitions_order_and_real_call_arguments_keep_scalar_roots_only() {
         }),
         1,
         &[
-            (9, Value, Port(0), false),
-            (3, Value, Port(0), false),
-            (2, Value, Port(0), false),
-            (7, Value, Port(0), false),
-            (5, Value, Port(0), false),
-            (8, Value, Port(0), false),
+            (9, Value, Port(0)),
+            (3, Value, Port(0)),
+            (2, Value, Port(0)),
+            (7, Value, Port(0)),
+            (5, Value, Port(0)),
+            (8, Value, Port(0)),
         ],
     );
 }
@@ -431,9 +431,9 @@ fn values_keep_actual_row_and_cell_order_including_empty_outer_rows() {
         },
         0,
         &[
-            (9, Value, AllPorts, false),
-            (3, Value, AllPorts, false),
-            (2, Value, AllPorts, false),
+            (9, Value, AllPorts),
+            (3, Value, AllPorts),
+            (2, Value, AllPorts),
         ],
     );
 }
@@ -442,9 +442,9 @@ fn series_start_stop_and_optional_step_keep_order_without_input_ports() {
     use EvaluationDemand::*;
     use RootScope::*;
     for step in [None, Some(r(7))] {
-        let mut expected = vec![(9, Value, AllPorts, false), (3, Value, AllPorts, false)];
+        let mut expected = vec![(9, Value, AllPorts), (3, Value, AllPorts)];
         if step.is_some() {
-            expected.push((7, Value, AllPorts, false));
+            expected.push((7, Value, AllPorts));
         }
         check(
             NodeKind::GenerateSeries {
@@ -477,7 +477,7 @@ fn table_function_arguments_keep_zero_port_and_one_port_scopes() {
                 left_outer: false,
             },
             inputs,
-            &[(9, Value, scope, false), (3, Value, scope, false)],
+            &[(9, Value, scope), (3, Value, scope)],
         );
     }
 }
@@ -510,72 +510,10 @@ fn change_events_keep_optional_predicates_and_assignment_holes_in_actual_order()
         },
         1,
         &[
-            (9, Value, Port(0), false),
-            (3, TruthOnly, Port(0), false),
-            (7, Value, Port(0), false),
+            (9, Value, Port(0)),
+            (3, TruthOnly, Port(0)),
+            (7, Value, Port(0)),
         ],
-    );
-}
-#[test]
-fn finish_unpivot_scalars_use_the_actual_writer_results_port() {
-    use EvaluationDemand::*;
-    use RootScope::*;
-    let address = ConstantReference {
-        pool: ConstantPoolId::new(77),
-        ordinal: 3,
-    };
-    let mappings = [
-        (v(1), Box::default()),
-        (
-            v(2),
-            vec![
-                UnpivotConstant::Int32List(address),
-                UnpivotConstant::Scalar(r(9)),
-                UnpivotConstant::Utf8Map(address),
-                UnpivotConstant::Scalar(r(4)),
-            ]
-            .into_boxed_slice(),
-        ),
-    ]
-    .into_iter()
-    .map(|(input, constants)| WriterGroupedUnpivotMapping {
-        write_target_ordinal: WriteTargetOrdinal::try_new(0).unwrap(),
-        input,
-        constants,
-    })
-    .collect();
-    check(
-        NodeKind::TableFinish(WriterFinishSpec {
-            count_mode: FinishCountMode::WriterReported,
-            inputs: FinishInputs {
-                writer_results: 3,
-                summaries: Default::default(),
-            },
-            summaries: Default::default(),
-            expected_target_ordinals: Box::default(),
-            input_schema: WriterRelationSchema {
-                revision: 1,
-                fields: Box::default(),
-            },
-            output_schema: WriterRelationSchema {
-                revision: 1,
-                fields: Box::default(),
-            },
-            final_aggregates: Box::default(),
-            grouped_unpivot: Some(WriterGroupedUnpivotSpec {
-                statistics_target_ordinals: Box::default(),
-                grouping_input: v(0),
-                grouping_output: v(1),
-                passthrough_output: v(2),
-                value_output: v(3),
-                literal_outputs: Box::default(),
-                mappings,
-                max_output_rows: 64,
-                max_output_bytes: 1024,
-            }),
-        }),
-        4,
-        &[(9, Value, Port(3), true), (4, Value, Port(3), true)],
     );
 }
 fn scan_relation() -> (Relation, ConnectorColumnReference) {
@@ -637,7 +575,7 @@ fn scan() -> Fragment {
 fn scan_residual_fields_do_not_enumerate_connector_guarantees() {
     assert_eq!(
         projected(&scan()).unwrap(),
-        vec![(r(9), EvaluationDemand::TruthOnly, RootScope::Port(0), false)]
+        vec![(r(9), EvaluationDemand::TruthOnly, RootScope::Port(0))]
     );
 }
 

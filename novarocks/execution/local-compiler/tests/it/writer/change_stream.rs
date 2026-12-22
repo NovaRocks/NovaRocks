@@ -820,7 +820,7 @@ fn packages_with_content(
                 fields: output.clone(),
             },
             final_aggregates: Box::default(),
-            grouped_unpivot: None,
+            statistics_targets: Box::default(),
         }),
         Distribution::Singleton,
         required,

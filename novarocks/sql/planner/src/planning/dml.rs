@@ -5067,7 +5067,7 @@ mod tests {
                 .is_empty()
         );
         assert!(auxiliary.final_plan().calls().is_empty());
-        assert!(auxiliary.final_plan().unpivot().is_none());
+        assert!(auxiliary.final_plan().statistics_targets().is_empty());
     }
 
     #[test]
@@ -5147,15 +5147,7 @@ mod tests {
         }
         assert_eq!(auxiliary.schema().auxiliary_channels().len(), 1);
         assert_eq!(auxiliary.final_plan().calls().len(), 1);
-        assert_eq!(
-            auxiliary
-                .final_plan()
-                .unpivot()
-                .expect("artifact unpivot")
-                .mappings()
-                .len(),
-            2
-        );
+        assert_eq!(auxiliary.final_plan().statistics_targets().len(), 2);
     }
     #[test]
     fn actual_dml_output_interning_preserves_control_categories() {

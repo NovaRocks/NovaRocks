@@ -23,6 +23,7 @@
 //! contract nor Execution receives a Connector session or artifact descriptor.
 //!
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
+//! Design: ADR-0367 (docs/adr/ADR-0367-deliver-statistics-in-manifest-order.md)
 
 use crate::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -30,21 +31,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use arrow::datatypes::{DataType, Schema};
 use novarocks_connector_api::connector::StatisticsRequiredAggregation;
 use novarocks_connector_api::connector::write_stack::{
-    ROOT_WRITE_RESULT_BODY_INDEX, ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX,
-    ROOT_WRITE_RESULT_PROPERTIES_INDEX, ROOT_WRITE_RESULT_TARGET_INDEX, RootWriteResultSchema,
-    WRITE_RELATION_TARGET_INDEX, WriterAuxiliaryChannel, WriterMultiplexSchema,
-    root_write_result_column_id, write_relation_column_id,
+    WriterAuxiliaryChannel, WriterMultiplexSchema,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 
-use crate::analysis::{ExprKind, LiteralValue, TypedExpr, UnpivotConstant};
+use crate::analysis::{ExprKind, TypedExpr};
 use crate::binding::SqlFunctionBinding;
 use crate::compiler::SqlFunctionCatalog;
 use novarocks_functions::ResolvedFunctionBinding;
-
-const MAX_UNPIVOT_OUTPUT_ROWS: usize = 4_096;
-const STATISTICS_UNPIVOT_BATCH_TARGET_BYTES: usize =
-    novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 
 #[derive(Clone, Debug)]
 pub struct WriterPartialAggregateCall {
@@ -98,78 +92,32 @@ impl WriterFinalAggregateCall {
 }
 
 #[derive(Clone, Debug)]
-pub struct WriteUnpivotMapping {
-    pub(crate) target: WriteTargetOrdinal,
-    pub(crate) input_value_slot_id: u32,
-    pub(crate) literals: Vec<UnpivotConstant>,
-}
-
-impl WriteUnpivotMapping {
-    pub const fn target(&self) -> WriteTargetOrdinal {
-        self.target
-    }
-    pub const fn input_value_slot_id(&self) -> u32 {
-        self.input_value_slot_id
-    }
-    pub fn constants(&self) -> &[UnpivotConstant] {
-        &self.literals
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct WriterUnpivotPlan {
-    pub(crate) grouping_input_slot_id: u32,
-    pub(crate) passthrough_output_slot_id: u32,
-    pub(crate) value_output_slot_id: u32,
-    pub(crate) literal_output_slot_ids: Vec<u32>,
-    pub(crate) mappings: Vec<WriteUnpivotMapping>,
-    pub(crate) max_output_rows: usize,
-    pub(crate) max_output_bytes: usize,
-}
-
-impl WriterUnpivotPlan {
-    pub const fn grouping_input_slot_id(&self) -> u32 {
-        self.grouping_input_slot_id
-    }
-    pub const fn passthrough_output_slot_id(&self) -> u32 {
-        self.passthrough_output_slot_id
-    }
-    pub const fn value_output_slot_id(&self) -> u32 {
-        self.value_output_slot_id
-    }
-    pub fn literal_output_slot_ids(&self) -> &[u32] {
-        &self.literal_output_slot_ids
-    }
-    pub fn mappings(&self) -> &[WriteUnpivotMapping] {
-        &self.mappings
-    }
-    pub const fn max_output_rows(&self) -> usize {
-        self.max_output_rows
-    }
-    pub const fn max_output_bytes(&self) -> usize {
-        self.max_output_bytes
-    }
+pub struct WriterStatisticsTargetPlan {
+    pub target: WriteTargetOrdinal,
+    pub final_output_slots: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
 pub struct WriterFinalAggregatePlan {
     pub(crate) calls: Vec<WriterFinalAggregateCall>,
-    pub(crate) unpivot: Option<WriterUnpivotPlan>,
+    statistics_targets: Vec<WriterStatisticsTargetPlan>,
+    pub(crate) statistics_slots: Vec<u32>,
 }
 
 impl WriterFinalAggregatePlan {
     pub const fn empty() -> Self {
         Self {
             calls: Vec::new(),
-            unpivot: None,
+            statistics_targets: Vec::new(),
+            statistics_slots: Vec::new(),
         }
     }
 
     pub fn calls(&self) -> &[WriterFinalAggregateCall] {
         &self.calls
     }
-    pub const fn unpivot(&self) -> Option<&WriterUnpivotPlan> {
-        self.unpivot.as_ref()
+    pub fn statistics_targets(&self) -> &[WriterStatisticsTargetPlan] {
+        &self.statistics_targets
     }
 }
 
@@ -321,10 +269,11 @@ pub fn plan_writer_statistics(
     let mut channels = Vec::new();
     let mut partial_by_target = BTreeMap::new();
     let mut final_calls = Vec::new();
-    let mut mappings = Vec::new();
+    let mut statistics_targets = Vec::new();
     let mut shared_channels = HashMap::<(SqlFunctionBinding, usize), (u32, u32)>::new();
 
     for target in targets {
+        let mut final_output_slots = Vec::with_capacity(target.requirements.len());
         let mut partial_calls = Vec::with_capacity(target.requirements.len());
         let mut occurrence_by_signature = HashMap::<SqlFunctionBinding, usize>::new();
         for requirement in target.requirements {
@@ -469,22 +418,12 @@ pub fn plan_writer_statistics(
                 source,
                 intermediate_slot_id,
             });
-            mappings.push(WriteUnpivotMapping {
+            final_output_slots.push(final_output_slot_id);
+        }
+        if !final_output_slots.is_empty() {
+            statistics_targets.push(WriterStatisticsTargetPlan {
                 target: target.target,
-                input_value_slot_id: final_output_slot_id,
-                literals: vec![
-                    UnpivotConstant::Int32List(requirement.artifact().input_fields().to_vec()),
-                    UnpivotConstant::Scalar(TypedExpr {
-                        kind: ExprKind::Literal(LiteralValue::String(
-                            requirement.artifact().blob_type().to_string(),
-                        )),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Utf8,
-                            false,
-                        ),
-                    }),
-                    UnpivotConstant::Utf8Map(Vec::new()),
-                ],
+                final_output_slots,
             });
         }
         partial_by_target.insert(
@@ -496,28 +435,27 @@ pub fn plan_writer_statistics(
     }
 
     let schema = WriterMultiplexSchema::try_new(channels).map_err(|error| error.to_string())?;
-    let unpivot = WriterUnpivotPlan {
-        grouping_input_slot_id: write_relation_column_id(WRITE_RELATION_TARGET_INDEX),
-        passthrough_output_slot_id: root_write_result_column_id(ROOT_WRITE_RESULT_TARGET_INDEX),
-        value_output_slot_id: root_write_result_column_id(ROOT_WRITE_RESULT_BODY_INDEX),
-        literal_output_slot_ids: vec![
-            root_write_result_column_id(ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX),
-            root_write_result_column_id(
-                novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_BLOB_TYPE_INDEX,
-            ),
-            root_write_result_column_id(ROOT_WRITE_RESULT_PROPERTIES_INDEX),
-        ],
-        mappings,
-        max_output_rows: MAX_UNPIVOT_OUTPUT_ROWS,
-        max_output_bytes: STATISTICS_UNPIVOT_BATCH_TARGET_BYTES,
-    };
-    validate_plan(&schema, &partial_by_target, &final_calls, &unpivot)?;
+    let width = statistics_targets
+        .iter()
+        .map(|t| t.final_output_slots.len())
+        .max()
+        .unwrap_or(0);
+    let statistics_slots = (0..width)
+        .map(|_| allocate_slot(&mut next_slot))
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_plan(
+        &schema,
+        &partial_by_target,
+        &final_calls,
+        &statistics_targets,
+    )?;
     Ok(WriterAuxiliaryPlan {
         schema,
         partial_by_target,
         final_plan: WriterFinalAggregatePlan {
             calls: final_calls,
-            unpivot: Some(unpivot),
+            statistics_targets,
+            statistics_slots,
         },
     })
 }
@@ -570,7 +508,7 @@ fn validate_plan(
     schema: &WriterMultiplexSchema,
     partial_by_target: &BTreeMap<WriteTargetOrdinal, WriterPartialAggregatePlan>,
     final_calls: &[WriterFinalAggregateCall],
-    unpivot: &WriterUnpivotPlan,
+    statistics_targets: &[WriterStatisticsTargetPlan],
 ) -> Result<(), String> {
     let channels = schema
         .auxiliary_channels()
@@ -607,37 +545,12 @@ fn validate_plan(
         .iter()
         .map(|call| call.final_output_slot_id)
         .collect::<BTreeSet<_>>();
-    let mapping_slots = unpivot
-        .mappings
+    let selected = statistics_targets
         .iter()
-        .map(|mapping| mapping.input_value_slot_id)
+        .flat_map(|t| t.final_output_slots.iter().copied())
         .collect::<BTreeSet<_>>();
-    if final_slots.len() != final_calls.len() || mapping_slots != final_slots {
-        return Err(
-            "write Unpivot mappings do not reference only final aggregate outputs".to_string(),
-        );
-    }
-    let root = RootWriteResultSchema::new().arrow_schema();
-    for mapping in &unpivot.mappings {
-        if mapping.literals.len() != unpivot.literal_output_slot_ids.len() {
-            return Err("write Unpivot literal arity mismatch".to_string());
-        }
-        for (literal, output_slot) in mapping
-            .literals
-            .iter()
-            .zip(&unpivot.literal_output_slot_ids)
-        {
-            let index = RootWriteResultSchema::new()
-                .slot_ids()
-                .iter()
-                .position(|slot| slot == output_slot)
-                .ok_or_else(|| "write Unpivot literal output is not a Root slot".to_string())?;
-            if literal.data_type() != *root.field(index).data_type() {
-                return Err(
-                    "write Unpivot literal type differs from its Root output slot".to_string(),
-                );
-            }
-        }
+    if final_slots.len() != final_calls.len() || selected != final_slots {
+        return Err("write statistics targets must cover the final aggregate outputs".to_string());
     }
     Ok(())
 }

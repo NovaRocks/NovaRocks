@@ -540,13 +540,12 @@ fn wide_collect_true_source() -> (
 
 #[test]
 fn wide_collect_true_actual_theta_plan_freezes_with_production_limits() {
-    use novarocks_physical_plan::{UnpivotConstant, extract_fragment_packages};
+    use novarocks_physical_plan::extract_fragment_packages;
     use novarocks_plan_codec::physical_package_v2::{
         PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits, decode_fragment_package,
         encode_fragment_package,
     };
     use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
-    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     use prost::Message;
     use std::collections::BTreeMap;
 
@@ -565,41 +564,17 @@ fn wide_collect_true_actual_theta_plan_freezes_with_production_limits() {
                 NodeKind::TableFinish(finish) => {
                     finishes += 1;
                     assert_eq!(finish.final_aggregates.len(), 1024);
-                    let unpivot = finish
-                        .grouped_unpivot
-                        .as_ref()
-                        .expect("real statistics tail");
-                    assert_eq!(unpivot.mappings.len(), 1024);
+                    assert_eq!(finish.statistics_targets.len(), 1);
+                    let selection = &finish.statistics_targets[0];
                     assert_eq!(
-                        unpivot.statistics_target_ordinals.as_ref(),
-                        &[WriteTargetOrdinal::try_new(0).unwrap()]
+                        selection.write_target_ordinal,
+                        WriteTargetOrdinal::try_new(0).unwrap()
                     );
-                    let mut work =
-                        CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-                    for (i, mapping) in unpivot.mappings.iter().enumerate() {
-                        assert_eq!(mapping.write_target_ordinal.get(), 0);
-                        assert_eq!(mapping.constants.len(), 3);
-                        let UnpivotConstant::Int32List(reference) = &mapping.constants[0] else {
-                            panic!(
-                                "collect1024 artifact field IDs lost their typed collection source"
-                            );
-                        };
-                        let source = owner
-                            .plan()
-                            .constants()
-                            .resolve_source_observed(*reference, &mut work)
-                            .unwrap();
-                        let values = source
-                            .int32_list_observed(CompilePhase::Validate, &control)
-                            .unwrap()
-                            .unwrap();
-                        assert_eq!(values.len(), 1);
-                        assert_eq!(
-                            values.item_observed(0, &mut work).unwrap(),
-                            Some(i32::try_from(i + 1).unwrap())
-                        );
+                    assert_eq!(selection.final_outputs.len(), 1024);
+                    for (id, call) in selection.final_outputs.iter().zip(&finish.final_aggregates) {
+                        assert_eq!(*id, call.output);
                     }
-                    work.finish().unwrap();
+                    assert_eq!(finish.output_schema.fields.len(), 1032);
                 }
                 _ => {}
             }
@@ -660,10 +635,17 @@ fn wide_collect_true_actual_theta_plan_freezes_with_production_limits() {
                 NodeKind::TableFinish(finish) => {
                     decoded_finishes += 1;
                     assert_eq!(finish.final_aggregates.len(), 1024);
+                    assert_eq!(finish.statistics_targets.len(), 1);
+                    let selection = &finish.statistics_targets[0];
                     assert_eq!(
-                        finish.grouped_unpivot.as_ref().unwrap().mappings.len(),
-                        1024
+                        selection.write_target_ordinal,
+                        WriteTargetOrdinal::try_new(0).unwrap()
                     );
+                    assert_eq!(selection.final_outputs.len(), 1024);
+                    for (id, call) in selection.final_outputs.iter().zip(&finish.final_aggregates) {
+                        assert_eq!(*id, call.output);
+                    }
+                    assert_eq!(finish.output_schema.fields.len(), 1032);
                 }
                 _ => {}
             }

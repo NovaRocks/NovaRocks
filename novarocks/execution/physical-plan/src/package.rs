@@ -259,7 +259,6 @@ impl FragmentPackage {
                     &input.fragment,
                     &input.constants,
                     true,
-                    profile.plan_limits,
                     *control,
                 )
             }
@@ -268,7 +267,6 @@ impl FragmentPackage {
                     &input.fragment,
                     &input.constants,
                     true,
-                    profile.plan_limits,
                     work,
                 )
             }

@@ -47,7 +47,7 @@ pub(crate) struct PlannedChannels {
     /// field order. Its output slots are its multiplex relation's.
     pub writer_projections: BTreeMap<NodeId, Arc<[SlotId]>>,
     /// Fresh internal slots of each TableFinish's statistics: the grouped
-    /// Unpivot's grouping output followed by one final output per call.
+    /// Grouping output followed by one final output per call.
     /// Empty without statistics.
     pub finish_statistics: BTreeMap<NodeId, Arc<[SlotId]>>,
     /// Each join's planned channels. A join whose physical output is not

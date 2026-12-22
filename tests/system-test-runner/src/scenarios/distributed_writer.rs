@@ -2028,7 +2028,7 @@ impl WideRecords {
             fragment > 16 * 1024 * 1024
                 && ipc > fragment
                 && record > 32 * 1024 * 1024
-                && record == fragment + 48,
+                && record == fragment + 36,
             "real WriterResults/Root lengths did not cross the approved boundaries"
         );
         let extents = self

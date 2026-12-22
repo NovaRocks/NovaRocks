@@ -285,7 +285,6 @@ pub(crate) enum ExecutionReason {
     FinishRelation = 280,
     FinishCoverage = 281,
     FinishFinalGroups = 282,
-    FinishRootArtifact = 283,
     FinishBinding = 284,
     FinishArrow = 285,
     FinishArrowMemory = 286,
@@ -304,13 +303,6 @@ pub(crate) enum ExecutionReason {
     WriterArrowOffset = 299,
     WriterArrowUnexpected = 300,
 
-    UnpivotIpcMemory = 303,
-    UnpivotIpcOffset = 304,
-    UnpivotIpcUnexpected = 305,
-    UnpivotIpcShape = 306,
-    UnpivotContract = 307,
-
-    UnpivotLiteralOffset = 309,
     #[cfg(test)]
     RepeatConfiguration = 310,
     #[cfg(test)]
@@ -642,8 +634,6 @@ pub(crate) enum ExecutionReason {
     CompletionWorkUnresolved = 640,
     TaskExecutionOwnerRetired = 641,
     ReceiverConstructionClosed = 642,
-    UnpivotExtension = 616,
-    UnpivotExtensionAllocation = 617,
     DriverStartRuntimeMetadata = 646,
     DriverStartInitialFailurePublication = 647,
     DriverStartInitialFailureCaptureDrop = 648,

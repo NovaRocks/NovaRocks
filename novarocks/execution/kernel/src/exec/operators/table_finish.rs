@@ -28,7 +28,7 @@
 //! complete or it does not exist. On abort the buffered fragments are released
 //! immediately rather than held until the driver is dropped.
 //!
-//! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
+//! Design: ADR-0367 (docs/adr/ADR-0367-deliver-statistics-in-manifest-order.md)
 
 pub(crate) mod logical_input;
 
@@ -62,9 +62,9 @@ use arrow::datatypes::{Field, Schema};
 use arrow::record_batch::RecordBatch;
 
 use novarocks_connector_api::connector::write_stack::{
-    RootRowKind, RootWriteResultRowShape, WriteRowCountAccumulator, WriterRowKind,
-    row_count_from_wire, row_count_to_wire, target_ordinal_from_wire, target_ordinal_to_wire,
-    validate_artifact_draft_nested_values, validate_root_write_result_row,
+    ROOT_WRITE_RESULT_PREFIX_COLUMNS, RootRowKind, RootWriteResultRowShape,
+    WriteRowCountAccumulator, WriterRowKind, row_count_from_wire, row_count_to_wire,
+    target_ordinal_from_wire, target_ordinal_to_wire, validate_root_write_result_row,
     validate_writer_multiplex_row,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
@@ -76,7 +76,7 @@ use crate::exec::node::table_finish::TableFinishRuntimeBinding;
 #[cfg(test)]
 use crate::exec::node::table_write_relation::WriterMultiplexRelationSchema;
 use crate::exec::node::table_write_relation::{
-    ConnectorCommitFragmentCarrierValidator, RootWriteResultRelationSchema,
+    ConnectorCommitFragmentCarrierValidator, FragmentBatchLayout, RootWriteResultRelationSchema,
     RootWriteResultRelationTemplate, WriterMultiplexRelationTemplate, WriterRelationPreparation,
     fragment_batch_prefix,
 };
@@ -127,7 +127,7 @@ impl FinishCoverageCalls {
 
 /// The slot facts a finish's statistics are checked against: each final
 /// call's intermediate input and final output channel, in call order, and
-/// each grouped Unpivot mapping's target and the final output it reads.
+/// each target and the final outputs it selects.
 /// Coverage, completeness and channel mapping are judged from these alone,
 /// identically for every statistics owner.
 #[derive(Clone, Debug, Default)]
@@ -152,8 +152,7 @@ impl FinishStatisticsCoverage {
 }
 
 /// The compiled owner of a finish's statistics supplies the
-/// final aggregate over every `AGGREGATE_PARTIAL` row and the grouped Unpivot
-/// of each batch that aggregate emits.
+/// final aggregate and manifests for the rows it emits.
 pub(crate) trait FinishStatisticsFactory: Send + Sync {
     /// The final aggregate. It takes the finish's filtered `AGGREGATE_PARTIAL`
     /// rows and emits each target group's final values once.
@@ -163,33 +162,31 @@ pub(crate) trait FinishStatisticsFactory: Send + Sync {
         factory: &dyn InputConstructionFactory,
     ) -> ExecutionResult<Box<dyn Operator>>;
 
-    /// The grouped Unpivot of one final aggregate batch, emitting Root
-    /// artifact rows.
-    fn grouped_unpivot(
+    /// Select one statistics row per target from this final batch.
+    fn statistics_rows(
         &self,
         control: &RuntimeKernelControl,
         final_chunk: Chunk,
-        writer_schema: &crate::exec::chunk::ChunkSchema,
         root_schema: crate::exec::chunk::ChunkSchemaRef,
 
         factory: Arc<dyn InputConstructionFactory>,
-    ) -> ExecutionResult<Box<dyn GroupedUnpivotSource>>;
+    ) -> ExecutionResult<Box<dyn StatisticsRowsSource>>;
 }
 
 /// The Root artifact rows of one final aggregate batch, one target at a time.
-pub(crate) trait GroupedUnpivotSource: Operator {
+pub(crate) trait StatisticsRowsSource: Operator {
     fn visit_targets(
         &self,
         visit: &mut dyn FnMut(u32) -> ExecutionResult<()>,
     ) -> ExecutionResult<()>;
 }
-pub(crate) trait GroupedUnpivotKernel: SourceKernel + OperatorLifecycle {
+pub(crate) trait StatisticsRowsKernel: SourceKernel + OperatorLifecycle {
     fn visit_targets(
         &self,
         visit: &mut dyn FnMut(u32) -> ExecutionResult<()>,
     ) -> ExecutionResult<()>;
 }
-impl<K: GroupedUnpivotKernel> GroupedUnpivotSource for Source<K> {
+impl<K: StatisticsRowsKernel> StatisticsRowsSource for Source<K> {
     fn visit_targets(
         &self,
         visit: &mut dyn FnMut(u32) -> ExecutionResult<()>,
@@ -204,7 +201,7 @@ struct GroupedOutput {
 }
 impl GroupedOutput {
     fn new(
-        operator: Box<dyn GroupedUnpivotSource>,
+        operator: Box<dyn StatisticsRowsSource>,
         observable: Arc<Observable>,
         failures: Arc<RuntimeErrorState>,
     ) -> ExecutionResult<Self> {
@@ -397,7 +394,7 @@ impl TableFinishOperatorFactory {
             construction: None,
             aggregate_coverage: HashMap::new(),
             final_groups_seen: HashSet::new(),
-            grouped_unpivot: None,
+            statistics_rows: None,
             prefix_output: None,
             phase: FinishPhase::Consuming,
 
@@ -484,32 +481,28 @@ impl PrefixOutputCursor {
 
     fn pull(&mut self) -> ExecutionResult<Option<Chunk>> {
         if let Some(row_count_rows) = self.row_count_rows.take() {
-            let root_arrow = self.root_schema.arrow_schema_ref();
-            let batch = RecordBatch::try_new(
-                root_arrow,
-                vec![
-                    Arc::new(Int8Array::from(vec![RootRowKind::RowCount.to_wire()])) as ArrayRef,
-                    new_null_array(self.root_schema.arrow_schema_ref().field(1).data_type(), 1),
-                    Arc::new(Int64Array::from(vec![Some(row_count_rows)])),
-                    new_null_array(self.root_schema.arrow_schema_ref().field(3).data_type(), 1),
-                    new_null_array(self.root_schema.arrow_schema_ref().field(4).data_type(), 1),
-                    new_null_array(self.root_schema.arrow_schema_ref().field(5).data_type(), 1),
-                    new_null_array(self.root_schema.arrow_schema_ref().field(6).data_type(), 1),
-                    new_null_array(self.root_schema.arrow_schema_ref().field(7).data_type(), 1),
-                    new_null_array(self.root_schema.arrow_schema_ref().field(8).data_type(), 1),
-                    new_null_array(self.root_schema.arrow_schema_ref().field(9).data_type(), 1),
-                    new_null_array(self.root_schema.arrow_schema_ref().field(10).data_type(), 1),
-                    new_null_array(self.root_schema.arrow_schema_ref().field(11).data_type(), 1),
-                ],
-            )
-            .map_err(|error| finish_arrow(FinishArrowOperation::RowCount, error))?;
+            let schema = self.root_schema.arrow_schema_ref();
+            let mut columns = Vec::<ArrayRef>::with_capacity(schema.fields().len());
+            columns.push(Arc::new(Int8Array::from(vec![
+                RootRowKind::RowCount.to_wire(),
+            ])));
+            columns.push(new_null_array(schema.field(1).data_type(), 1));
+            columns.push(Arc::new(Int64Array::from(vec![Some(row_count_rows)])));
+            columns.extend(
+                schema.fields()[3..ROOT_WRITE_RESULT_PREFIX_COLUMNS]
+                    .iter()
+                    .map(|field| new_null_array(field.data_type(), 1)),
+            );
+            self.pad_statistics(&mut columns, 1);
+            let batch = RecordBatch::try_new(schema, columns)
+                .map_err(|error| finish_arrow(FinishArrowOperation::RowCount, error))?;
             return self.track_batch(batch).map(Some);
         }
         if let Some(verification) = self.delete_verification.take() {
             let (counts, fingerprint) = verification.into_wire();
             let schema = self.root_schema.arrow_schema_ref();
             let mut columns: Vec<ArrayRef> = Vec::with_capacity(schema.fields().len());
-            columns.extend((0..8).map(|ordinal| {
+            columns.extend((0..4).map(|ordinal| {
                 if ordinal == 0 {
                     Arc::new(Int8Array::from(vec![
                         RootRowKind::DeleteVerification.to_wire(),
@@ -528,6 +521,7 @@ impl PrefixOutputCursor {
                 arrow::buffer::Buffer::from_vec(fingerprint.to_vec()),
                 None,
             )));
+            self.pad_statistics(&mut columns, 1);
             let batch = RecordBatch::try_new(schema, columns)
                 .map_err(|error| finish_arrow(FinishArrowOperation::DeleteVerification, error))?;
             return self.track_batch(batch).map(Some);
@@ -538,7 +532,7 @@ impl PrefixOutputCursor {
 
         let schema = self.root_schema.arrow_schema_ref();
         let (rows, payload) = fragment_batch_prefix(
-            schema.as_ref(),
+            FragmentBatchLayout::Finish(schema.as_ref()),
             self.fragments.iter().map(|fragment| fragment.bytes.len()),
             ROOT_FRAGMENT_BATCH_TARGET_BYTES,
             |error| finish_arrow(FinishArrowOperation::Fragment, error),
@@ -569,51 +563,27 @@ impl PrefixOutputCursor {
             payloads.append_value(&fragment.bytes);
         }
         let root_arrow = self.root_schema.arrow_schema_ref();
-        RecordBatch::try_new(
-            root_arrow,
-            vec![
-                Arc::new(Int8Array::from(kinds)) as ArrayRef,
-                Arc::new(Int32Array::from(ordinals)),
-                new_null_array(
-                    self.root_schema.arrow_schema_ref().field(2).data_type(),
-                    rows,
-                ),
-                Arc::new(payloads.finish()),
-                new_null_array(
-                    self.root_schema.arrow_schema_ref().field(4).data_type(),
-                    rows,
-                ),
-                new_null_array(
-                    self.root_schema.arrow_schema_ref().field(5).data_type(),
-                    rows,
-                ),
-                new_null_array(
-                    self.root_schema.arrow_schema_ref().field(6).data_type(),
-                    rows,
-                ),
-                new_null_array(
-                    self.root_schema.arrow_schema_ref().field(7).data_type(),
-                    rows,
-                ),
-                new_null_array(
-                    self.root_schema.arrow_schema_ref().field(8).data_type(),
-                    rows,
-                ),
-                new_null_array(
-                    self.root_schema.arrow_schema_ref().field(9).data_type(),
-                    rows,
-                ),
-                new_null_array(
-                    self.root_schema.arrow_schema_ref().field(10).data_type(),
-                    rows,
-                ),
-                new_null_array(
-                    self.root_schema.arrow_schema_ref().field(11).data_type(),
-                    rows,
-                ),
-            ],
-        )
-        .map_err(|error| finish_arrow(FinishArrowOperation::Fragment, error))
+        let mut columns = Vec::<ArrayRef>::with_capacity(root_arrow.fields().len());
+        columns.push(Arc::new(Int8Array::from(kinds)));
+        columns.push(Arc::new(Int32Array::from(ordinals)));
+        columns.push(new_null_array(root_arrow.field(2).data_type(), rows));
+        columns.push(Arc::new(payloads.finish()));
+        columns.extend(
+            root_arrow.fields()[4..ROOT_WRITE_RESULT_PREFIX_COLUMNS]
+                .iter()
+                .map(|field| new_null_array(field.data_type(), rows)),
+        );
+        self.pad_statistics(&mut columns, rows);
+        RecordBatch::try_new(root_arrow, columns)
+            .map_err(|error| finish_arrow(FinishArrowOperation::Fragment, error))
+    }
+
+    fn pad_statistics(&self, columns: &mut Vec<ArrayRef>, rows: usize) {
+        debug_assert_eq!(columns.len(), ROOT_WRITE_RESULT_PREFIX_COLUMNS);
+        let width = self.root_schema.slots().len();
+        if width > columns.len() {
+            columns.resize(width, new_null_array(&DataType::Binary, rows));
+        }
     }
 
     fn track_batch(&self, batch: RecordBatch) -> ExecutionResult<Chunk> {
@@ -646,7 +616,7 @@ struct TableFinishOperator {
     construction: Option<Arc<dyn InputConstructionFactory>>,
     aggregate_coverage: HashMap<u32, Vec<bool>>,
     final_groups_seen: HashSet<u32>,
-    grouped_unpivot: Option<GroupedOutput>,
+    statistics_rows: Option<GroupedOutput>,
     prefix_output: Option<PrefixOutputCursor>,
     phase: FinishPhase,
 
@@ -695,12 +665,12 @@ impl TableFinishOperator {
     }
 
     #[cfg(test)]
-    fn install_grouped_unpivot(
+    fn install_statistics_rows(
         &mut self,
-        driver: impl GroupedUnpivotKernel + 'static,
+        driver: impl StatisticsRowsKernel + 'static,
         failures: Arc<RuntimeErrorState>,
     ) {
-        self.grouped_unpivot = Some(
+        self.statistics_rows = Some(
             GroupedOutput::new(
                 Box::new(Source::new(driver)),
                 self.source_observable.clone(),
@@ -710,9 +680,9 @@ impl TableFinishOperator {
         );
     }
 
-    fn install_grouped_unpivot_source(
+    fn install_statistics_rows_source(
         &mut self,
-        driver: Box<dyn GroupedUnpivotSource>,
+        driver: Box<dyn StatisticsRowsSource>,
     ) -> ExecutionResult<()> {
         let failures = self.runtime_error.as_ref().cloned().ok_or_else(|| {
             finish_contract(
@@ -720,7 +690,7 @@ impl TableFinishOperator {
                 "table finish grouped output has no original runtime failure binding",
             )
         })?;
-        self.grouped_unpivot = Some(GroupedOutput::new(
+        self.statistics_rows = Some(GroupedOutput::new(
             driver,
             self.source_observable.clone(),
             failures,
@@ -732,7 +702,7 @@ impl TableFinishOperator {
         self.input = None;
         self.fragments.clear();
         self.prefix_output = None;
-        if let Some(grouped) = self.grouped_unpivot.as_mut() {
+        if let Some(grouped) = self.statistics_rows.as_mut() {
             grouped.child.cancel();
         }
         if self.phase != FinishPhase::Failed {
@@ -882,7 +852,7 @@ impl TableFinishOperator {
             } else {
                 Err(finish_contract(
                     FinishContractSite::Coverage,
-                    "table finish final aggregates are missing grouped Unpivot",
+                    "table finish final aggregates are missing statistics selection",
                 ))
             };
         };
@@ -900,7 +870,7 @@ impl TableFinishOperator {
                 .ok_or_else(|| {
                     finish_contract(
                         FinishContractSite::Coverage,
-                        "table finish grouped Unpivot references an unknown final output",
+                        "table finish statistics selection references an unknown final output",
                     )
                 })?;
             if !self
@@ -957,15 +927,14 @@ impl TableFinishOperator {
         Ok(())
     }
 
-    fn start_grouped_unpivot(&mut self, final_chunk: Chunk) -> ExecutionResult<()> {
-        let driver: Box<dyn GroupedUnpivotSource> =
+    fn start_statistics_rows(&mut self, final_chunk: Chunk) -> ExecutionResult<()> {
+        let driver: Box<dyn StatisticsRowsSource> =
             match self.statistics.as_ref() {
-                Some(statistics) => statistics.grouped_unpivot(
+                Some(statistics) => statistics.statistics_rows(
                     self.grouped_control.as_ref().ok_or(
                         crate::exec::pipeline::operator::ConstructionFailure::MissingOwner,
                     )?,
                     final_chunk,
-                    self.writer_schema.schema()?.chunk_schema(),
                     Arc::clone(self.prepared_root_schema()?.chunk_schema()),
                     Arc::clone(self.construction.as_ref().ok_or(
                         crate::exec::pipeline::operator::ConstructionFailure::MissingOwner,
@@ -983,7 +952,7 @@ impl TableFinishOperator {
             }
             Ok(())
         })?;
-        self.install_grouped_unpivot_source(driver)
+        self.install_statistics_rows_source(driver)
     }
 
     fn validate_final_groups_complete(&self) -> ExecutionResult<()> {
@@ -1051,396 +1020,6 @@ impl TableFinishOperator {
     }
 }
 
-/// Validate one grouped Unpivot artifact batch and lift it onto the Root
-/// relation: every row is an `ARTIFACT_DRAFT` of its target, with the
-/// relation's own carriers.
-enum RootArtifactStep {
-    Work,
-    IdScratch(usize),
-    PairScratch(usize),
-    Columns,
-    KindWrapper,
-    ListWrapper,
-    MapWrapper,
-}
-
-#[cfg(test)]
-pub(crate) fn root_artifact_chunk(
-    artifact: Chunk,
-    root_schema: &crate::exec::chunk::ChunkSchemaRef,
-) -> ExecutionResult<Option<Chunk>> {
-    // The explicit legacy adapter shares the exact validation/column body.
-    root_artifact_chunk_core(
-        artifact,
-        root_schema,
-        |_| Ok(()),
-        |ordinal, rows| {
-            Ok(new_null_array(
-                root_schema.arrow_schema_ref().field(ordinal).data_type(),
-                rows,
-            ))
-        },
-        |_, columns, rows| {
-            let batch = RecordBatch::try_new(root_schema.arrow_schema_ref(), columns)
-                .map_err(|error| finish_arrow(FinishArrowOperation::Artifact, error))?;
-            let output = Chunk::try_new_with_chunk_schema(batch, Arc::clone(root_schema))?;
-
-            assert_eq!(output.len(), rows);
-            Ok(Some(output))
-        },
-    )
-}
-
-pub(crate) fn root_artifact_chunk_with_construction(
-    artifact: Chunk,
-    root_schema: &crate::exec::chunk::ChunkSchemaRef,
-
-    factory: &dyn InputConstructionFactory,
-    control: &dyn novarocks_functions::KernelEvaluationControl,
-) -> ExecutionResult<Option<Chunk>> {
-    use crate::exec::pipeline::operator::ConstructionFailure;
-    use novarocks_functions::KernelFailure;
-    use std::alloc::Layout;
-    if artifact.is_empty() {
-        return Ok(None);
-    }
-    if !artifact.chunk_schema().is_typed() || !root_schema.is_typed() {
-        return Err(ConstructionFailure::MissingOwner.into());
-    }
-    // The protocol explicitly widens NULL promises on these existing value
-    // roles. It does not infer a domain from the source Arrow carrier.
-    for ordinal in [1, 4, 5, 6, 7] {
-        let expected = root_schema.slots().get(ordinal).ok_or_else(|| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "Root artifact declaration is absent",
-            )
-        })?;
-        let source = artifact
-            .chunk_schema()
-            .slot(expected.slot_id())
-            .ok_or_else(|| {
-                finish_contract(
-                    FinishContractSite::RootArtifact,
-                    "artifact source declaration is absent",
-                )
-            })?;
-        let source = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
-            source.typed_binding().clone(),
-        )
-        .map_err(ExecutionFailure::from_domain)?;
-        let expected = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
-            expected.typed_binding().clone(),
-        )
-        .map_err(ExecutionFailure::from_domain)?;
-        if !source.fits_physical_binding_observed(&expected, || control.checkpoint(1))? {
-            return Err(finish_contract(
-                FinishContractSite::RootArtifact,
-                "artifact source differs from its complete Root declaration",
-            ));
-        }
-    }
-    let owner = factory.begin_typed_construction(root_schema)?;
-    let temporary = factory.begin_typed_construction(root_schema)?;
-    root_artifact_chunk_core(
-        artifact,
-        root_schema,
-        |step| {
-            let arc = |payload| {
-                novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
-                    .map_err(ConstructionFailure::Resource)
-            };
-            match step {
-                RootArtifactStep::Work => temporary.observe(
-                    0,
-                    &[],
-                    crate::exec::chunk::ArrayNormalizationStep::InspectConstructionWork {
-                        units: 1,
-                    },
-                )?,
-                RootArtifactStep::IdScratch(count) => temporary.request(
-                    Layout::array::<Option<i32>>(count)
-                        .map_err(|_| KernelFailure::ResourceExhausted)?,
-                )?,
-                RootArtifactStep::PairScratch(count) => temporary.request(
-                    Layout::array::<(Option<&str>, Option<&str>)>(count)
-                        .map_err(|_| KernelFailure::ResourceExhausted)?,
-                )?,
-                RootArtifactStep::Columns => owner.request(
-                    Layout::array::<ArrayRef>(
-                        novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_COLUMN_COUNT,
-                    )
-                    .map_err(|_| KernelFailure::ResourceExhausted)?,
-                )?,
-                RootArtifactStep::KindWrapper => {
-control.checkpoint(0)?;
-                    owner.request(arc(Layout::new::<Int8Array>())?)?;
-                }
-                RootArtifactStep::ListWrapper => {
-                    owner.request(arc(Layout::new::<arrow::array::ListArray>())?)?
-                }
-                RootArtifactStep::MapWrapper => {
-                    owner.request(
-                        Layout::array::<ArrayRef>(2)
-                            .map_err(|_| KernelFailure::ResourceExhausted)?,
-                    )?;
-                    owner.request(arc(Layout::new::<arrow::array::MapArray>())?)?;
-                }
-            }
-            Ok(())
-        },
-        |ordinal, rows| {
-            super::compiled_writer_statistics::grouped_null_array(
-                root_schema.slots()[ordinal].typed_binding().layout(),
-                rows,
-                owner.as_ref(),
-                control,
-            )
-        },
-        |artifact, columns, rows| {
-            let storage = artifact.source_storage_lifetime_observed::<ConstructionFailure>(
-                owner.storage_lifetime(),
-                |layout| owner.request(layout),
-            )?;
-            let output = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-                Arc::clone(root_schema),
-                columns,
-                rows,
-                storage,
-                |step| owner.observe(0, &[], step),
-            )?;
-
-            Ok(Some(output))
-        },
-    )
-}
-
-fn root_artifact_chunk_core(
-    artifact: Chunk,
-    root_schema: &crate::exec::chunk::ChunkSchemaRef,
-    mut before: impl FnMut(RootArtifactStep) -> ExecutionResult<()>,
-    mut null_array: impl FnMut(usize, usize) -> ExecutionResult<ArrayRef>,
-    construct: impl FnOnce(Chunk, Vec<ArrayRef>, usize) -> ExecutionResult<Option<Chunk>>,
-) -> ExecutionResult<Option<Chunk>> {
-    let rows = artifact.len();
-    if rows == 0 {
-        return Ok(None);
-    }
-    let slot = |index: usize| root_schema.slot_ids()[index];
-    let target = artifact.column_by_slot_id(slot(1))?;
-    let input_fields = artifact.column_by_slot_id(slot(4))?;
-    let blob_type = artifact.column_by_slot_id(slot(5))?;
-    let body = artifact.column_by_slot_id(slot(6))?;
-    let properties = artifact.column_by_slot_id(slot(7))?;
-    let input_lists = input_fields
-        .as_any()
-        .downcast_ref::<arrow::array::ListArray>()
-        .ok_or_else(|| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "table finish artifact input_fields is not List<Int32>",
-            )
-        })?;
-    let blob_types = blob_type
-        .as_any()
-        .downcast_ref::<arrow::array::StringArray>()
-        .ok_or_else(|| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "table finish artifact blob_type is not Utf8",
-            )
-        })?;
-    let bodies = body
-        .as_any()
-        .downcast_ref::<arrow::array::BinaryArray>()
-        .ok_or_else(|| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "table finish artifact body is not Binary",
-            )
-        })?;
-    let maps = properties
-        .as_any()
-        .downcast_ref::<arrow::array::MapArray>()
-        .ok_or_else(|| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "table finish artifact properties is not Map<Utf8,Utf8>",
-            )
-        })?;
-    let targets = target
-        .as_any()
-        .downcast_ref::<Int32Array>()
-        .ok_or_else(|| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "table finish artifact target is not Int32",
-            )
-        })?;
-    for row in 0..rows {
-        before(RootArtifactStep::Work)?;
-        let ids = input_lists
-            .values()
-            .as_any()
-            .downcast_ref::<Int32Array>()
-            .ok_or_else(|| {
-                finish_contract(
-                    FinishContractSite::RootArtifact,
-                    "table finish artifact input_fields values are not Int32",
-                )
-            })?;
-        let begin = usize::try_from(input_lists.value_offsets()[row]).map_err(|_| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "table finish artifact input_fields offset is negative",
-            )
-        })?;
-        let end = usize::try_from(input_lists.value_offsets()[row + 1]).map_err(|_| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "table finish artifact input_fields offset is negative",
-            )
-        })?;
-        before(RootArtifactStep::IdScratch(end - begin))?;
-        let ids = (begin..end)
-            .map(|index| (!ids.is_null(index)).then(|| ids.value(index)))
-            .collect::<Vec<_>>();
-        let entries = maps.entries();
-        let keys = entries
-            .column(0)
-            .as_any()
-            .downcast_ref::<arrow::array::StringArray>()
-            .ok_or_else(|| {
-                finish_contract(
-                    FinishContractSite::RootArtifact,
-                    "table finish artifact property keys are not Utf8",
-                )
-            })?;
-        let values = entries
-            .column(1)
-            .as_any()
-            .downcast_ref::<arrow::array::StringArray>()
-            .ok_or_else(|| {
-                finish_contract(
-                    FinishContractSite::RootArtifact,
-                    "table finish artifact property values are not Utf8",
-                )
-            })?;
-        let begin = usize::try_from(maps.value_offsets()[row]).map_err(|_| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "table finish artifact properties offset is negative",
-            )
-        })?;
-        let end = usize::try_from(maps.value_offsets()[row + 1]).map_err(|_| {
-            finish_contract(
-                FinishContractSite::RootArtifact,
-                "table finish artifact properties offset is negative",
-            )
-        })?;
-        before(RootArtifactStep::PairScratch(end - begin))?;
-        let pairs = (begin..end)
-            .map(|index| {
-                (
-                    (!keys.is_null(index)).then(|| keys.value(index)),
-                    (!values.is_null(index)).then(|| values.value(index)),
-                )
-            })
-            .collect::<Vec<_>>();
-        validate_artifact_draft_nested_values(&ids, &pairs).map_err(finish_connector)?;
-        validate_root_write_result_row(
-            RootRowKind::ArtifactDraft,
-            RootWriteResultRowShape {
-                target: (!targets.is_null(row)).then(|| targets.value(row)),
-                input_fields_len: (!input_lists.is_null(row)).then_some(ids.len()),
-                blob_type_len: (!blob_types.is_null(row)).then(|| blob_types.value(row).len()),
-                body_len: (!bodies.is_null(row)).then(|| bodies.value(row).len()),
-                properties_len: (!maps.is_null(row)).then_some(pairs.len()),
-                ..RootWriteResultRowShape::default()
-            },
-        )
-        .map_err(finish_connector)?;
-    }
-    let root_arrow = root_schema.arrow_schema_ref();
-    // The reused upstream nested arrays name the upstream layout's child
-    // fields. Rebind them to the Root layout's own fields (buffers are shared,
-    // nothing is copied) so the Root output carries only metadata owners its
-    // own layout provides; a bounded root producer refuses any other owner.
-    before(RootArtifactStep::ListWrapper)?;
-    let input_fields = rebind_list(input_lists, root_arrow.field(4).data_type())?;
-    before(RootArtifactStep::MapWrapper)?;
-    let properties = rebind_map(maps, root_arrow.field(7).data_type())?;
-    before(RootArtifactStep::Columns)?;
-    before(RootArtifactStep::KindWrapper)?;
-    let null_two = null_array(2, rows)?;
-    let null_three = null_array(3, rows)?;
-    let columns = vec![
-        Arc::new(Int8Array::from(vec![
-            RootRowKind::ArtifactDraft.to_wire();
-            rows
-        ])) as ArrayRef,
-        target,
-        null_two,
-        null_three,
-        input_fields,
-        blob_type,
-        body,
-        properties,
-        null_array(8, rows)?,
-        null_array(9, rows)?,
-        null_array(10, rows)?,
-        null_array(11, rows)?,
-    ];
-    construct(artifact, columns, rows)
-}
-
-fn rebind_list(list: &arrow::array::ListArray, root: &DataType) -> ExecutionResult<ArrayRef> {
-    let DataType::List(item) = root else {
-        return Err(finish_contract(
-            FinishContractSite::RootArtifact,
-            "table finish Root input_fields is not a List",
-        ));
-    };
-    arrow::array::ListArray::try_new(
-        Arc::clone(item),
-        list.offsets().clone(),
-        Arc::clone(list.values()),
-        list.nulls().cloned(),
-    )
-    .map(|list| Arc::new(list) as ArrayRef)
-    .map_err(|error| finish_arrow(FinishArrowOperation::List, error))
-}
-
-fn rebind_map(map: &arrow::array::MapArray, root: &DataType) -> ExecutionResult<ArrayRef> {
-    let DataType::Map(entries, sorted) = root else {
-        return Err(finish_contract(
-            FinishContractSite::RootArtifact,
-            "table finish Root properties is not a Map",
-        ));
-    };
-    let DataType::Struct(fields) = entries.data_type() else {
-        return Err(finish_contract(
-            FinishContractSite::RootArtifact,
-            "table finish Root property entries are not a Struct",
-        ));
-    };
-    let rebound = arrow::array::StructArray::try_new(
-        fields.clone(),
-        map.entries().columns().to_vec(),
-        map.entries().nulls().cloned(),
-    )
-    .map_err(|error| finish_arrow(FinishArrowOperation::Map, error))?;
-    arrow::array::MapArray::try_new(
-        Arc::clone(entries),
-        map.offsets().clone(),
-        rebound,
-        map.nulls().cloned(),
-        *sorted,
-    )
-    .map(|map| Arc::new(map) as ArrayRef)
-    .map_err(|error| finish_arrow(FinishArrowOperation::Map, error))
-}
-
 impl OperatorLifecycle for TableFinishOperator {
     fn creates_typed_storage(&self) -> bool {
         self.writer_schema.is_compiled()
@@ -1468,7 +1047,7 @@ impl OperatorLifecycle for TableFinishOperator {
             self.phase = FinishPhase::Failed;
             return Err(finish_contract(
                 FinishContractSite::Coverage,
-                "table finish final aggregate and grouped Unpivot must be both empty or both present",
+                "table finish final aggregate and statistics selection must be both empty or both present",
             ));
         }
         if self.channel_to_call.iter().any(Option::is_none)
@@ -1554,7 +1133,7 @@ impl OperatorLifecycle for TableFinishOperator {
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         let aggregate = self.begin_aggregate_exit();
         let grouped = self
-            .grouped_unpivot
+            .statistics_rows
             .as_mut()
             .map(|grouped| grouped.child.begin_exit())
             .unwrap_or(Ok(()));
@@ -1569,7 +1148,7 @@ impl OperatorLifecycle for TableFinishOperator {
         if let Some(aggregate) = self.aggregate.as_mut() {
             aggregate.visit_exits(visit);
         }
-        if let Some(grouped) = self.grouped_unpivot.as_mut() {
+        if let Some(grouped) = self.statistics_rows.as_mut() {
             grouped.child.visit_exits(visit);
         }
     }
@@ -1578,7 +1157,7 @@ impl OperatorLifecycle for TableFinishOperator {
         self.sync_metrics();
         let aggregate = self.close_aggregate();
         let grouped = self
-            .grouped_unpivot
+            .statistics_rows
             .as_mut()
             .map(|grouped| grouped.child.close())
             .unwrap_or(Ok(()));
@@ -1641,7 +1220,7 @@ impl TransformKernel for TableFinishOperator {
             }
             if (matches!(control, ControlStep::Runnable) || aggregate.runnable())
                 && (self.phase == FinishPhase::Consuming
-                    || self.prefix_output.is_none() && self.grouped_unpivot.is_none())
+                    || self.prefix_output.is_none() && self.statistics_rows.is_none())
             {
                 return Ok(ControlStep::Runnable);
             }
@@ -1845,10 +1424,10 @@ impl TableFinishOperator {
             }
             return Ok(self.result(output, NextStep::Runnable));
         }
-        if let Some(grouped) = self.grouped_unpivot.as_mut() {
+        if let Some(grouped) = self.statistics_rows.as_mut() {
             let result = grouped.step(ctx)?;
             let next = if matches!(result.next, NextStep::Finished) {
-                self.grouped_unpivot = None;
+                self.statistics_rows = None;
                 NextStep::Runnable
             } else {
                 result.next
@@ -1874,7 +1453,7 @@ impl TableFinishOperator {
                     );
                 }
                 if let Some(output) = output {
-                    self.start_grouped_unpivot(output)?;
+                    self.start_statistics_rows(output)?;
                     return Ok(self.result(None, NextStep::Runnable));
                 }
             }

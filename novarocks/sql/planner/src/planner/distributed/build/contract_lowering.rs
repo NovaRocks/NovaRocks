@@ -93,14 +93,12 @@ use {
         RuntimeFilterNullSemantics, RuntimeFilterOrderKey, RuntimeFilterPolicy,
         RuntimeFilterProducer, RuntimeFilterProducerProgress, RuntimeFilterProducerTarget,
         RuntimeFilterReduction, RuntimeFilterWitnessId, SetOperationKind, SortDirection, SortExpr,
-        SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase,
-        UnpivotConstant as ContractUnpivotConstant, ValidationErrorCategory, ValidationErrors,
-        ValueId, ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
+        SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase, ValidationErrorCategory,
+        ValidationErrors, ValueId, ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
         WindowBound as ContractWindowBound, WindowCallSpec, WindowFrame as ContractWindowFrame,
         WindowFrameExclusion, WindowFrameUnits, WindowSpec, WriterAggregateCall, WriterDerivedKind,
-        WriterFinishSpec, WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
-        WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
-        WriterTargetField,
+        WriterFinishSpec, WriterRelationField, WriterRelationFieldRole, WriterRelationSchema,
+        WriterStatisticsTarget, WriterTarget, WriterTargetField,
     },
 };
 
@@ -5159,18 +5157,22 @@ impl<'a> ContractLoweringVisitor<'a> {
         };
 
         let finish = self.fragment_mut().reserve_node_id()?;
-        let root_schema = RootWriteResultSchema::new();
+        let plan = auxiliary.final_plan();
+        let root_schema = RootWriteResultSchema::new(plan.statistics_slots.len());
+        let mut root_slots = root_schema.prefix_slot_ids().to_vec();
+        root_slots.extend_from_slice(&plan.statistics_slots);
+        let arrow_schema = root_schema.arrow_schema();
         let relation = self.writer_relation_schema(
             finish,
             root_schema.contract_version(),
-            root_schema.arrow_schema().fields(),
-            &root_schema.slot_ids(),
+            arrow_schema.fields(),
+            &root_slots,
             None,
         )?;
         let LoweredWriterRelation {
             schema: output_schema,
             output,
-            values_by_slot: output_slots,
+            ..
         } = relation;
         if output_schema.revision != ROOT_WRITE_RESULT_SCHEMA_REVISION {
             return Err(invalid_write(
@@ -5239,111 +5241,20 @@ impl<'a> ContractLoweringVisitor<'a> {
                 })
             })
             .collect::<Result<Vec<_>, ContractLoweringError>>()?;
-        let grouped_unpivot = auxiliary
-            .final_plan()
-            .unpivot()
-            .map(
-                |unpivot| -> Result<WriterGroupedUnpivotSpec, ContractLoweringError> {
-                    let grouping_input = input_slots
-                        .get(&unpivot.grouping_input_slot_id())
-                        .copied()
-                        .ok_or_else(|| {
-                            invalid_write("writer grouping input slot is unknown".into())
-                        })?;
-                    let grouping_output = self.fragment_mut().add_value(
-                        ValueType::new(DataType::Int32, false),
-                        ValueOrigin::WriterDerived {
-                            writer_node: finish,
-                            kind: WriterDerivedKind::GroupingKey,
-                        },
-                    )?;
-                    let passthrough_output = output_slots
-                        .get(&unpivot.passthrough_output_slot_id())
-                        .copied()
-                        .ok_or_else(|| {
-                            invalid_write("writer passthrough output slot is unknown".into())
-                        })?;
-                    let value_output = output_slots
-                        .get(&unpivot.value_output_slot_id())
-                        .copied()
-                        .ok_or_else(|| {
-                        invalid_write("writer value output slot is unknown".into())
-                    })?;
-                    let literal_outputs = unpivot
-                        .literal_output_slot_ids()
-                        .iter()
-                        .map(|slot| {
-                            output_slots.get(slot).copied().ok_or_else(|| {
-                                invalid_write("writer literal output slot is unknown".into())
-                            })
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let mappings = unpivot
-                        .mappings()
-                        .iter()
-                        .map(|mapping| {
-                            let input = final_values_by_slot
-                                .get(&mapping.input_value_slot_id())
-                                .copied()
-                                .ok_or_else(|| {
-                                    invalid_write("writer Unpivot input slot is unknown".into())
-                                })?;
-                            let constants = mapping
-                                .constants()
-                                .iter()
-                                .map(|constant| match constant {
-                                    crate::analysis::UnpivotConstant::Scalar(expression) => {
-                                        let definition = self.lower_expression(
-                                            finish,
-                                            expression,
-                                            &BTreeMap::new(),
-                                        )?;
-                                        Ok(ContractUnpivotConstant::Scalar(self.root_definition(
-                                            finish,
-                                            definition,
-                                            EvaluationDemand::Value,
-                                            RootScope::Port(0),
-                                        )?))
-                                    }
-                                    crate::analysis::UnpivotConstant::Int32List(_)
-                                    | crate::analysis::UnpivotConstant::Utf8Map(_) => {
-                                        self.author_unpivot_collection(constant)
-                                    }
-                                })
-                                .collect::<Result<Vec<_>, ContractLoweringError>>()?;
-                            Ok(WriterGroupedUnpivotMapping {
-                                write_target_ordinal: mapping.target(),
-                                input,
-                                constants: constants.into_boxed_slice(),
-                            })
-                        })
-                        .collect::<Result<Vec<_>, ContractLoweringError>>()?;
-                    let statistics_target_ordinals = unpivot
-                        .mappings()
-                        .iter()
-                        .map(|mapping| mapping.target())
-                        .collect::<BTreeSet<_>>()
-                        .into_iter()
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice();
-                    Ok(WriterGroupedUnpivotSpec {
-                        statistics_target_ordinals,
-                        grouping_input,
-                        grouping_output,
-                        passthrough_output,
-                        value_output,
-                        literal_outputs: literal_outputs.into_boxed_slice(),
-                        mappings: mappings.into_boxed_slice(),
-                        max_output_rows: u64::try_from(unpivot.max_output_rows()).map_err(
-                            |_| invalid_write("writer Unpivot row bound is outside u64".into()),
-                        )?,
-                        max_output_bytes: u64::try_from(unpivot.max_output_bytes()).map_err(
-                            |_| invalid_write("writer Unpivot byte bound is outside u64".into()),
-                        )?,
-                    })
-                },
-            )
-            .transpose()?;
+        let mut statistics_targets = Vec::with_capacity(plan.statistics_targets().len());
+        for target in plan.statistics_targets() {
+            let mut final_outputs = Vec::with_capacity(target.final_output_slots.len());
+            for slot in &target.final_output_slots {
+                self.work.step()?;
+                final_outputs.push(*final_values_by_slot.get(slot).ok_or_else(|| {
+                    invalid_write("statistics target refers to an unknown final output".into())
+                })?);
+            }
+            statistics_targets.push(WriterStatisticsTarget {
+                write_target_ordinal: target.target,
+                final_outputs: final_outputs.into_boxed_slice(),
+            });
+        }
         let mut finish_inputs = vec![finish_input];
         let mut summary_inputs = novarocks_physical_plan::PerKind {
             write_counts: None,
@@ -5385,11 +5296,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 input_schema,
                 output_schema,
                 final_aggregates: final_aggregates.into_boxed_slice(),
-                grouped_unpivot,
+                statistics_targets: statistics_targets.into_boxed_slice(),
             }),
         )?;
-        let fields = root_schema
-            .arrow_schema()
+        let fields = arrow_schema
             .fields()
             .iter()
             .zip(output.iter())
@@ -10769,59 +10679,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         ty: &ValueType,
     ) -> Result<novarocks_physical_plan::ConstantReference, ContractLoweringError> {
         self.constant_emission.register(value, ty, &mut self.work)
-    }
-
-    fn author_unpivot_collection(
-        &mut self,
-        constant: &crate::analysis::UnpivotConstant,
-    ) -> Result<ContractUnpivotConstant, ContractLoweringError> {
-        // This is the actual SQL literal source type, not the joined output
-        // type. Its non-NULL row can feed an output widened by scalar NULLs.
-        self.work.flush()?;
-        let ty = ValueType::new(constant.data_type(), constant.nullable());
-        let field = std::sync::Arc::new(ty.try_to_field("unpivot_literal")?);
-        self.work.flush()?;
-        let value = match constant {
-            crate::analysis::UnpivotConstant::Int32List(values) => {
-                novarocks_constant_types::ConstantValue::from_int32_list(
-                    field,
-                    ty.clone(),
-                    values,
-                    self.constant_policy,
-                    CompilePhase::Validate,
-                    self.control,
-                )?
-            }
-            crate::analysis::UnpivotConstant::Utf8Map(entries) => {
-                novarocks_constant_types::ConstantValue::from_utf8_map(
-                    field,
-                    ty.clone(),
-                    entries,
-                    self.constant_policy,
-                    CompilePhase::Validate,
-                    self.control,
-                )?
-            }
-            crate::analysis::UnpivotConstant::Scalar(_) => {
-                return Err(ContractLoweringError::InvalidLiteral {
-                    kind: "Unpivot collection",
-                    detail: "scalar source requires expression lowering".into(),
-                });
-            }
-        };
-        self.work.flush()?;
-        let reference = self.register_constant_source(&value, &ty)?;
-        Ok(match constant {
-            crate::analysis::UnpivotConstant::Int32List(_) => {
-                ContractUnpivotConstant::Int32List(reference)
-            }
-            crate::analysis::UnpivotConstant::Utf8Map(_) => {
-                ContractUnpivotConstant::Utf8Map(reference)
-            }
-            crate::analysis::UnpivotConstant::Scalar(_) => {
-                unreachable!("scalar source rejected before pool registration")
-            }
-        })
     }
 
     fn author_utf8_expression(

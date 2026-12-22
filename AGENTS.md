@@ -312,6 +312,9 @@ SQL client
   首次 capture 的完整 binding 原样交给 attempt；没有后台 job、串行 worker 或 permit 移交。
   计算沿共享 `statement_computation.rs`，Ready 在 payload 移交前保留原 statement retention；
   publication 与 residual 继续保管同原 Session，空表无统计产物时不发布 Puffin。
+  ANALYZE 按要求清单的原序号交付。写入共用聚合通道时，每个目标按本目标的有序列表选取最终列，
+  Root 记录携带目标和目标内序号。FE 从原清单恢复产物身份，见
+  [ADR-0367](docs/adr/ADR-0367-deliver-statistics-in-manifest-order.md)。
   scoped CPU 作者在 `query_execution/internal_result_cpu/scoped_statistics.rs`，准备访问保管在
   `query_execution/statistics/preparation.rs`。普通业务拒绝、actual quiescence 与 raw health 分别保留，
   不能用其中一项代替另一项；这些源码入口不证明整族或分布式验收完成。

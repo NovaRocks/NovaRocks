@@ -528,7 +528,6 @@ impl ConnectorWriteSession {
         next_rows.add(row_count)?;
         let expected = &self.statistics_expected;
         let mut observed = std::collections::BTreeSet::new();
-        let mut next_property_bytes = accumulated.statistics_property_bytes;
         for artifact in &statistics {
             let key = (artifact.target(), artifact.draft().identity().clone());
             if !expected.contains(&key)
@@ -540,27 +539,6 @@ impl ConnectorWriteSession {
                     "write session accumulated an unknown or duplicate statistics artifact",
                 ));
             }
-            let property_bytes =
-                artifact
-                    .draft()
-                    .properties()
-                    .iter()
-                    .try_fold(0usize, |total, (key, value)| {
-                        total
-                            .checked_add(key.len())
-                            .and_then(|sum| sum.checked_add(value.len()))
-                    });
-            next_property_bytes = property_bytes
-                .and_then(|bytes| next_property_bytes.checked_add(bytes))
-                .filter(|bytes| {
-                    *bytes <= novarocks_connector_types::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES
-                })
-                .ok_or_else(|| {
-                    ConnectorError::new(
-                        ConnectorErrorKind::ResourceExhausted,
-                        "write session statistics property bytes exceeded their limit",
-                    )
-                })?;
         }
         // All FE-side checks have passed. Provisional fragment arrivals
         // remain insufficient for publication until this original barrier.
@@ -607,7 +585,6 @@ impl ConnectorWriteSession {
         }
         accumulated.rows = next_rows;
         accumulated.has_fragments |= !empty;
-        accumulated.statistics_property_bytes = next_property_bytes;
         accumulated.statistics_identities.extend(observed);
         accumulated.statistics.extend(statistics);
         if production.current.take().is_some() {

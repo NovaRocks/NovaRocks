@@ -305,7 +305,7 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
         .clone();
     let relation = |builder: &mut FragmentBuilder, owner: NodeId, root: bool| {
         let schema = if root {
-            root_write_result_schema()
+            root_write_result_schema(0)
         } else {
             writer_output_schema()
         };
@@ -538,7 +538,7 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
                     fields: outputs.clone(),
                 },
                 final_aggregates: Box::default(),
-                grouped_unpivot: None,
+                statistics_targets: Box::default(),
             }),
         })
         .unwrap();

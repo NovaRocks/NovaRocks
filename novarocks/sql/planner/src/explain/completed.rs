@@ -29,7 +29,7 @@ use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_physical_plan::{
     AnnotationSubject, Edge, Fragment, FragmentCutDerivation, FragmentId, FragmentSink, NodeId,
     NodeKind, PhysicalNode, PhysicalPlan, PlanAnnotation, PlanVersionId, SortExpr, ValueId,
-    WriteTargetOrdinal, WriterGroupedUnpivotSpec,
+    WriteTargetOrdinal, WriterStatisticsTarget,
 };
 use sha2::{Digest, Sha256};
 
@@ -1497,7 +1497,6 @@ fn writer_derived_kind(kind: novarocks_physical_plan::WriterDerivedKind) -> &'st
         WriterDerivedKind::ChangeEvent => "change-event",
         WriterDerivedKind::RelationAuxiliary => "relation-auxiliary",
         WriterDerivedKind::WriteTargetOrdinal => "write-target-ordinal",
-        WriterDerivedKind::GroupingKey => "grouping-key",
         WriterDerivedKind::ProjectedInput => "projected-input",
     }
 }
@@ -3178,7 +3177,7 @@ condition,
             format_writer_aggregates(&target.partial_aggregates)
         )),
         NodeKind::TableFinish(spec) => lines.push(format_args!(
-            "{pad}  targets=[{}], count-mode={}, writer-results-input={}, summary-inputs={:?}, input-schema={}, output-schema={}, final-aggregates=[{}], grouped-unpivot={}",
+            "{pad}  targets=[{}], count-mode={}, writer-results-input={}, summary-inputs={:?}, input-schema={}, output-schema={}, final-aggregates=[{}], statistics-targets=[{}]",
             joined(&spec.expected_target_ordinals, ", ", |ordinal: &WriteTargetOrdinal, formatter: &mut fmt::Formatter<'_>| ordinal.get().fmt(formatter)),
             finish_count_mode_name(spec.count_mode),
             spec.inputs.writer_results,
@@ -3186,7 +3185,7 @@ condition,
             format_writer_schema(&spec.input_schema),
             format_writer_schema(&spec.output_schema),
             format_writer_aggregates(&spec.final_aggregates),
-            GroupedUnpivotDisplay { plan, fragment_id, fragment, node: node.id, value: spec.grouped_unpivot.as_ref() }
+            joined(&spec.statistics_targets,", ", |target:&WriterStatisticsTarget, formatter:&mut fmt::Formatter<'_>|write!(formatter,"target={} outputs=[{}]", target.write_target_ordinal.get(),format_value_ids(&target.final_outputs)))
         )),
     }
 }
@@ -3491,117 +3490,6 @@ fn format_writer_schema(
     schema: &novarocks_physical_plan::WriterRelationSchema,
 ) -> WriterSchemaDisplay<'_> {
     WriterSchemaDisplay(schema)
-}
-
-struct UnpivotConstantsDisplay<'a> {
-    plan: &'a PhysicalPlan,
-    fragment_id: FragmentId,
-    fragment: &'a Fragment,
-    node: NodeId,
-    constants: &'a [novarocks_physical_plan::UnpivotConstant],
-}
-
-impl fmt::Display for UnpivotConstantsDisplay<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        joined(
-            self.constants,
-            ", ",
-            |constant: &novarocks_physical_plan::UnpivotConstant,
-             output: &mut fmt::Formatter<'_>| {
-                match constant {
-                    novarocks_physical_plan::UnpivotConstant::Scalar(expression) => format_root(
-                        self.plan,
-                        self.fragment_id,
-                        self.fragment,
-                        self.node,
-                        *expression,
-                    )
-                    .fmt(output),
-                    novarocks_physical_plan::UnpivotConstant::Int32List(reference) => write!(
-                        output,
-                        "int32-constant-reference(pool={}, ordinal={})",
-                        reference.pool.get(),
-                        reference.ordinal,
-                    ),
-                    novarocks_physical_plan::UnpivotConstant::Utf8Map(reference) => write!(
-                        output,
-                        "utf8-map-constant-reference(pool={}, ordinal={})",
-                        reference.pool.get(),
-                        reference.ordinal,
-                    ),
-                }
-            },
-        )
-        .fmt(formatter)
-    }
-}
-
-fn format_unpivot_constants<'a>(
-    plan: &'a PhysicalPlan,
-    fragment_id: FragmentId,
-    fragment: &'a Fragment,
-    node: NodeId,
-    constants: &'a [novarocks_physical_plan::UnpivotConstant],
-) -> UnpivotConstantsDisplay<'a> {
-    UnpivotConstantsDisplay {
-        plan,
-        fragment_id,
-        fragment,
-        node,
-        constants,
-    }
-}
-
-struct GroupedUnpivotDisplay<'a> {
-    plan: &'a PhysicalPlan,
-    fragment_id: FragmentId,
-    fragment: &'a Fragment,
-    node: NodeId,
-    value: Option<&'a WriterGroupedUnpivotSpec>,
-}
-
-impl fmt::Display for GroupedUnpivotDisplay<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some(unpivot) = self.value else {
-            return formatter.write_str("none");
-        };
-        write!(
-            formatter,
-            "targets=[{}] group=v{}->v{} passthrough=v{} value=v{} literal-outputs=[{}] mappings={} limits={{rows={}, bytes={}}}",
-            joined(
-                &unpivot.statistics_target_ordinals,
-                ", ",
-                |ordinal: &WriteTargetOrdinal, output: &mut fmt::Formatter<'_>| ordinal
-                    .get()
-                    .fmt(output)
-            ),
-            unpivot.grouping_input.get(),
-            unpivot.grouping_output.get(),
-            unpivot.passthrough_output.get(),
-            unpivot.value_output.get(),
-            format_value_ids(&unpivot.literal_outputs),
-            joined(
-                &unpivot.mappings,
-                "; ",
-                |mapping: &novarocks_physical_plan::WriterGroupedUnpivotMapping,
-                 output: &mut fmt::Formatter<'_>| write!(
-                    output,
-                    "target={} v{}:[{}]",
-                    mapping.write_target_ordinal.get(),
-                    mapping.input.get(),
-                    format_unpivot_constants(
-                        self.plan,
-                        self.fragment_id,
-                        self.fragment,
-                        self.node,
-                        &mapping.constants
-                    )
-                )
-            ),
-            unpivot.max_output_rows,
-            unpivot.max_output_bytes
-        )
-    }
 }
 
 fn format_hex(bytes: &[u8]) -> Hex<'_> {

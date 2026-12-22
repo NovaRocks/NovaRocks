@@ -172,7 +172,7 @@ fn root_positive_source_live_and_expired_weak_and_foreign_field() {
 }
 
 #[test]
-fn root_positive_source_statistics_nested_types_keep_actual_field_loans() {
+fn root_positive_source_list_and_map_keep_actual_field_loans() {
     use super::super::root_schema_backing::{RootFieldSource, RootSchemaSource};
     let item = MaterializedMetadataMap::new_for_original_reserve()
         .into_field(Field::new("item", DataType::Int32, false))
@@ -193,20 +193,20 @@ fn root_positive_source_statistics_nested_types_keep_actual_field_loans() {
     let roots = [
         MaterializedMetadataMap::new_for_original_reserve()
             .into_field(Field::new(
-                "input_fields",
+                "ids",
                 DataType::List(item.field().clone()),
                 false,
             ))
             .into_shared(),
         MaterializedMetadataMap::new_for_original_reserve()
-            .into_field(Field::new("blob_type", DataType::Utf8, false))
+            .into_field(Field::new("label", DataType::Utf8, false))
             .into_shared(),
         MaterializedMetadataMap::new_for_original_reserve()
-            .into_field(Field::new("body", DataType::Binary, false))
+            .into_field(Field::new("payload", DataType::Binary, false))
             .into_shared(),
         MaterializedMetadataMap::new_for_original_reserve()
             .into_field(Field::new(
-                "properties",
+                "tags",
                 DataType::Map(entries.field().clone(), false),
                 false,
             ))

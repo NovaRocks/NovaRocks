@@ -406,14 +406,36 @@ fn finish_package_roundtrips_byte_identically_with_its_exact_table_finish() {
     assert_eq!(encode(&decoded).unwrap(), bytes);
 }
 
-// The receiver publishes through the caller-scope Package constructor with
-// its host admission. Each nested field's logical metadata lookup is charged
-// against that retained-source invoice; the charge must stay linear in it.
-// With a source-sized key length, two nested fields under the 2 GiB receiver
-// invoice overflowed the work meter and the finish package was refused.
+// Nested metadata lookups must be charged to the original fields, not a
+// source-sized key for each field in the admitted package.
 #[test]
 fn caller_scope_package_admission_charges_nested_field_lookups_linearly() {
-    let package = writer_finish_package();
+    use arrow::{
+        array::{Array, Int64Array, StructArray},
+        datatypes::Field,
+    };
+    use novarocks_scalar_types::FunctionValueType;
+    use std::sync::Arc;
+    let values = Arc::new(Int64Array::from(vec![7]));
+    let row = StructArray::new(
+        ["first", "second"]
+            .map(|name| Arc::new(Field::new(name, values.data_type().clone(), false)))
+            .to_vec()
+            .into(),
+        vec![values.clone(), values],
+        None,
+    );
+    let field = Arc::new(Field::new("pair", row.data_type().clone(), true));
+    let pool = p::ConstantPool::try_new(
+        field.clone(),
+        FunctionValueType::try_from_field(&field).unwrap(),
+        row.to_data(),
+        novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
+        CompilePhase::Validate,
+        &Control::default(),
+    )
+    .unwrap();
+    let package = values_package_with_pool(1, 1, pool);
     let nested: usize = package
         .fragment()
         .values()

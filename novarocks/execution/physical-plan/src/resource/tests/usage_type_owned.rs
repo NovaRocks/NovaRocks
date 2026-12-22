@@ -506,7 +506,7 @@ fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools, usiz
                         binding: aggregate,
                         output: ValueId::new(0),
                     }]),
-                    grouped_unpivot: None,
+                    statistics_targets: Box::default(),
                 }),
             ),
         );

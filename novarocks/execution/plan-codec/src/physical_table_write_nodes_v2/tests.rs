@@ -412,32 +412,7 @@ fn writer() -> p::PhysicalNode {
         },
     })
 }
-fn group() -> p::WriterGroupedUnpivotSpec {
-    p::WriterGroupedUnpivotSpec {
-        statistics_target_ordinals: Box::from([
-            WriteTargetOrdinal::try_new(4095).unwrap(),
-            WriteTargetOrdinal::try_new(0).unwrap(),
-            WriteTargetOrdinal::try_new(4095).unwrap(),
-        ]),
-        grouping_input: p::ValueId::new(0),
-        grouping_output: p::ValueId::new(u32::MAX),
-        passthrough_output: p::ValueId::new(7),
-        value_output: p::ValueId::new(7),
-        literal_outputs: Box::from([p::ValueId::new(0), p::ValueId::new(u32::MAX)]),
-        mappings: Box::from([p::WriterGroupedUnpivotMapping {
-            write_target_ordinal: WriteTargetOrdinal::try_new(4095).unwrap(),
-            input: p::ValueId::new(0),
-            constants: Box::from([
-                p::UnpivotConstant::Scalar(novarocks_expression_types::RootOrdinal::new(0)),
-                p::UnpivotConstant::Int32List(reference(0, 1)),
-                p::UnpivotConstant::Utf8Map(reference(7, 1)),
-            ]),
-        }]),
-        max_output_rows: u64::MAX,
-        max_output_bytes: 0,
-    }
-}
-fn finisher(grouped: bool) -> p::PhysicalNode {
+fn finisher(with_statistics: bool) -> p::PhysicalNode {
     header(p::NodeKind::TableFinish(p::WriterFinishSpec {
         count_mode: novarocks_physical_plan::FinishCountMode::WriterReported,
         inputs: novarocks_physical_plan::FinishInputs {
@@ -453,7 +428,20 @@ fn finisher(grouped: bool) -> p::PhysicalNode {
         input_schema: relation_schema(),
         output_schema: relation_schema(),
         final_aggregates: writer_calls(),
-        grouped_unpivot: grouped.then(group),
+        statistics_targets: if with_statistics {
+            Box::from([
+                p::WriterStatisticsTarget {
+                    write_target_ordinal: WriteTargetOrdinal::try_new(0).unwrap(),
+                    final_outputs: Box::from([p::ValueId::new(7), p::ValueId::new(0)]),
+                },
+                p::WriterStatisticsTarget {
+                    write_target_ordinal: WriteTargetOrdinal::try_new(4095).unwrap(),
+                    final_outputs: Box::from([p::ValueId::new(0)]),
+                },
+            ])
+        } else {
+            Box::default()
+        },
     }))
 }
 fn target(n: &mut p::PhysicalNode) -> &mut p::WriterTarget {
@@ -566,44 +554,7 @@ fn expected_calls() -> Vec<wire::WriterAggregateCall> {
         },
     ]
 }
-fn expected_group() -> wire::WriterGroupedUnpivot {
-    wire::WriterGroupedUnpivot {
-        statistics_target_ordinals: vec![4095, 0, 4095],
-        grouping_input_value_id: Some(0),
-        grouping_output_value_id: Some(u32::MAX),
-        passthrough_output_value_id: Some(7),
-        value_output_id: Some(7),
-        literal_output_ids: vec![0, u32::MAX],
-        mappings: vec![wire::WriterGroupedUnpivotMapping {
-            write_target_ordinal: 4095,
-            input_value_id: Some(0),
-            constants: vec![
-                wire::UnpivotConstant {
-                    kind: Some(wire::unpivot_constant::Kind::ScalarRoot(0)),
-                },
-                wire::UnpivotConstant {
-                    kind: Some(wire::unpivot_constant::Kind::Int32List(
-                        wire::ConstantReference {
-                            pool_id: Some(0),
-                            row_ordinal: 1,
-                        },
-                    )),
-                },
-                wire::UnpivotConstant {
-                    kind: Some(wire::unpivot_constant::Kind::Utf8Map(
-                        wire::ConstantReference {
-                            pool_id: Some(7),
-                            row_ordinal: 1,
-                        },
-                    )),
-                },
-            ],
-        }],
-        max_output_rows: u64::MAX,
-        max_output_bytes: 0,
-    }
-}
-fn expected(writer: bool, grouped: bool) -> wire::PhysicalNode {
+fn expected(writer: bool, with_statistics: bool) -> wire::PhysicalNode {
     wire::PhysicalNode {
         expressions: None,
         id: u32::MAX,
@@ -654,7 +605,20 @@ fn expected(writer: bool, grouped: bool) -> wire::PhysicalNode {
                 input_schema: Some(expected_schema()),
                 output_schema: Some(expected_schema()),
                 final_aggregates: expected_calls(),
-                grouped_unpivot: grouped.then(expected_group),
+                statistics_targets: if with_statistics {
+                    vec![
+                        wire::WriterStatisticsTarget {
+                            write_target_ordinal: 0,
+                            final_output_value_ids: vec![7, 0],
+                        },
+                        wire::WriterStatisticsTarget {
+                            write_target_ordinal: 4095,
+                            final_output_value_ids: vec![0],
+                        },
+                    ]
+                } else {
+                    Vec::new()
+                },
             })
         }),
     }
@@ -1198,7 +1162,7 @@ fn table_writer_full_header_fields_payload_and_all_distribution_forms_have_hand_
     }
 }
 #[test]
-fn table_finish_schemas_grouped_presence_constants_ordinals_and_raw_bounds_are_complete() {
+fn table_finish_preserves_schemas_targets_and_manifest_order() {
     let c = Control::default();
     let f = Fixture::new();
     for present in [false, true] {
@@ -1217,21 +1181,6 @@ fn table_finish_schemas_grouped_presence_constants_ordinals_and_raw_bounds_are_c
                 .unwrap()
                 .0;
             assert_eq!(owned, n);
-            if present {
-                let g = match &owned.kind {
-                    p::NodeKind::TableFinish(t) => t.grouped_unpivot.as_ref().unwrap(),
-                    _ => panic!(),
-                };
-                assert_eq!(
-                    g.mappings[0].constants[1],
-                    p::UnpivotConstant::Int32List(reference(0, 1))
-                );
-                assert_eq!(
-                    g.mappings[0].constants[2],
-                    p::UnpivotConstant::Utf8Map(reference(7, 1))
-                );
-                assert!(std::ptr::eq(e.pools(), r.pools()));
-            }
         });
     }
 }
@@ -1363,14 +1312,8 @@ fn table_write_prepare_refuses_missing_fields_unknown_roles_types_tokens_ordinal
                                 5 => t.output_schema.as_mut().unwrap().fields[0].value_id = None,
                                 6 => t.final_aggregates[0].aggregate_binding_id = None,
                                 7 => t.expected_target_ordinals[0] = u32::MAX,
-                                8 => {
-                                    t.grouped_unpivot.as_mut().unwrap().mappings[0].constants[0]
-                                        .kind = None
-                                }
-                                9 => {
-                                    t.grouped_unpivot.as_mut().unwrap().grouping_input_value_id =
-                                        None
-                                }
+                                8 => t.statistics_targets[0].write_target_ordinal = u32::MAX,
+                                9 => t.statistics_targets[0].final_output_value_ids[1] = 12345,
                                 _ => unreachable!(),
                             }
                         }
@@ -1731,7 +1674,7 @@ fn table_write_each_actual_small_prepare_emit_and_ordinary_tail_prefix_keeps_thr
     }
 }
 #[test]
-fn table_write_wide_real_fields_and_group_constants_sample_quantum_and_numeric_primary() {
+fn table_write_wide_fields_and_manifest_references_observe_control_and_limits() {
     let f = Fixture::new();
     let c = Control::default();
     let mut n = writer();
@@ -1745,11 +1688,8 @@ fn table_write_wide_real_fields_and_group_constants_sample_quantum_and_numeric_p
     let ids = Ids::new(&n);
     f.with(&n,&c,|v,e,r,a|{c.arm(None);let (wire,_) =encode_table_write_node(&n,v,e,ids.view(),SOURCE,limits()).unwrap();let baseline=c.trace();assert!(baseline.iter().any(|(_,u)|*u==256));for at in [0,baseline.len()/2,baseline.len()-1]{for cause in CAUSES{c.arm(Some((at,cause.clone())));assert!(matches!(encode_table_write_node(&n,v,e,ids.view(),SOURCE,limits()),Err(Error::Control(actual)) if actual==cause));assert_eq!(c.trace(),baseline[..=at]);}}c.arm(None);let owned=decode_table_write_node(&wire,r,a,SOURCE,limits()).unwrap().0;assert_eq!(owned,n);let mut tiny=limits();tiny.node.max_allocation_requests=0;c.arm(None);assert!(matches!(prepare_table_write_node_encode(&n,v,e,ids.view(),SOURCE,tiny),Err(Error::Control(CompileControlError::ResourceExhausted))));let numeric_prefix=c.trace();for cause in CAUSES{c.arm(Some((numeric_prefix.len(),cause)));assert!(matches!(prepare_table_write_node_encode(&n,v,e,ids.view(),SOURCE,tiny),Err(Error::Control(CompileControlError::ResourceExhausted))));assert_eq!(c.trace(),numeric_prefix);} });
     let mut n = finisher(true);
-    let g = finish_spec(&mut n).grouped_unpivot.as_mut().unwrap();
-    g.mappings[0].constants = (0..320)
-        .map(|_| p::UnpivotConstant::Scalar(novarocks_expression_types::RootOrdinal::new(0)))
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
+    finish_spec(&mut n).statistics_targets[0].final_outputs =
+        vec![p::ValueId::new(0); 320].into_boxed_slice();
     let ids = Ids::new(&n);
     f.with(&n, &c, |v, e, r, a| {
         c.arm(None);
@@ -1762,8 +1702,7 @@ fn table_write_wide_real_fields_and_group_constants_sample_quantum_and_numeric_p
             .0;
         assert_eq!(owned, n);
     });
-    // The new containing family, not only its shared schema/Grouped child,
-    // owns all 320 actual WriterAggregateCall occurrences and addresses.
+    // Cover all 320 actual WriterAggregateCall occurrences and addresses.
     let mut n = writer();
     target(&mut n).partial_aggregates = (0..320)
         .map(|i| p::WriterAggregateCall {

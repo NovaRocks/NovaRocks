@@ -55,8 +55,8 @@ use crate::connector::{ConnectorError, ConnectorErrorKind};
 
 pub const WRITE_RELATION_COLUMN_COUNT: usize = 4;
 pub const WRITER_MULTIPLEX_SCHEMA_VERSION: u32 = 1;
-pub const ROOT_WRITE_RESULT_SCHEMA_VERSION: u32 = 2;
-pub const ROOT_WRITE_RESULT_COLUMN_COUNT: usize = 12;
+pub const ROOT_WRITE_RESULT_SCHEMA_VERSION: u32 = 3;
+pub const ROOT_WRITE_RESULT_PREFIX_COLUMNS: usize = 8;
 /// The typed tail is intentionally wide, but still bounded before allocations
 /// at every plan boundary.
 pub const MAX_WRITER_AUXILIARY_CHANNELS: usize = 4_096;
@@ -99,33 +99,25 @@ pub const ROOT_WRITE_RESULT_KIND_COLUMN: &str = "kind";
 pub const ROOT_WRITE_RESULT_TARGET_COLUMN: &str = "write_target_ordinal";
 pub const ROOT_WRITE_RESULT_ROW_COUNT_COLUMN: &str = "row_count";
 pub const ROOT_WRITE_RESULT_FRAGMENT_COLUMN: &str = "commit_fragment";
-pub const ROOT_WRITE_RESULT_INPUT_FIELDS_COLUMN: &str = "input_fields";
-pub const ROOT_WRITE_RESULT_BLOB_TYPE_COLUMN: &str = "blob_type";
-pub const ROOT_WRITE_RESULT_BODY_COLUMN: &str = "body";
-pub const ROOT_WRITE_RESULT_PROPERTIES_COLUMN: &str = "properties";
 
 pub const ROOT_WRITE_RESULT_KIND_INDEX: usize = 0;
 pub const ROOT_WRITE_RESULT_TARGET_INDEX: usize = 1;
 pub const ROOT_WRITE_RESULT_ROW_COUNT_INDEX: usize = 2;
 pub const ROOT_WRITE_RESULT_FRAGMENT_INDEX: usize = 3;
-pub const ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX: usize = 4;
-pub const ROOT_WRITE_RESULT_BLOB_TYPE_INDEX: usize = 5;
-pub const ROOT_WRITE_RESULT_BODY_INDEX: usize = 6;
-pub const ROOT_WRITE_RESULT_PROPERTIES_INDEX: usize = 7;
 pub const ROOT_WRITE_RESULT_REQUESTED_COLUMN: &str = "requested";
 pub const ROOT_WRITE_RESULT_MATCHED_COLUMN: &str = "matched";
 pub const ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_COLUMN: &str = "insufficient_keys";
 pub const ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_COLUMN: &str = "insufficient_fingerprint";
-pub const ROOT_WRITE_RESULT_REQUESTED_INDEX: usize = 8;
-pub const ROOT_WRITE_RESULT_MATCHED_INDEX: usize = 9;
-pub const ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_INDEX: usize = 10;
-pub const ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_INDEX: usize = 11;
+pub const ROOT_WRITE_RESULT_REQUESTED_INDEX: usize = 4;
+pub const ROOT_WRITE_RESULT_MATCHED_INDEX: usize = 5;
+pub const ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_INDEX: usize = 6;
+pub const ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_INDEX: usize = 7;
 
 /// Root-result ids occupy a disjoint reserved range immediately below the
 /// writer prefix. Auxiliary ids are planner-owned and must not collide with
 /// the writer prefix in their own relation.
 pub const ROOT_WRITE_RESULT_FIRST_COLUMN_ID: u32 =
-    WRITE_RELATION_FIRST_COLUMN_ID - ROOT_WRITE_RESULT_COLUMN_COUNT as u32;
+    WRITE_RELATION_FIRST_COLUMN_ID - ROOT_WRITE_RESULT_PREFIX_COLUMNS as u32;
 
 pub const fn root_write_result_column_id(index: usize) -> u32 {
     ROOT_WRITE_RESULT_FIRST_COLUMN_ID + index as u32
@@ -603,32 +595,73 @@ impl PartialEq for WriterMultiplexSchema {
 
 impl Eq for WriterMultiplexSchema {}
 
-/// The fixed Root-to-FE write result relation.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct RootWriteResultSchema;
+/// The fixed write result prefix and one optional Binary column per manifest position.
+/// Design: ADR-0367 (statistics delivery in manifest order).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RootWriteResultSchema {
+    statistics_columns: usize,
+}
 
 impl RootWriteResultSchema {
-    pub const fn new() -> Self {
-        Self
+    pub const fn new(statistics_columns: usize) -> Self {
+        Self { statistics_columns }
     }
-
+    pub const fn statistics_columns(self) -> usize {
+        self.statistics_columns
+    }
     pub const fn contract_version(&self) -> u32 {
         ROOT_WRITE_RESULT_SCHEMA_VERSION
     }
-
     pub fn arrow_schema(&self) -> SchemaRef {
-        root_write_result_schema()
+        root_write_result_schema(self.statistics_columns)
     }
-
-    pub fn slot_ids(&self) -> [u32; ROOT_WRITE_RESULT_COLUMN_COUNT] {
+    pub fn prefix_slot_ids(&self) -> [u32; ROOT_WRITE_RESULT_PREFIX_COLUMNS] {
         std::array::from_fn(root_write_result_column_id)
     }
 
+    /// Compare the schema without allocating, including the decimal column names.
+    pub fn matches_arrow_schema(&self, actual: &Schema) -> bool {
+        let Some((prefix, statistics)) = actual
+            .fields()
+            .split_at_checked(ROOT_WRITE_RESULT_PREFIX_COLUMNS)
+        else {
+            return false;
+        };
+        actual.metadata().is_empty()
+            && statistics.len() == self.statistics_columns
+            && prefix
+                .iter()
+                .zip(root_column_descriptors())
+                .all(|(field, (name, ty, nullable))| {
+                    field.name() == name
+                        && field.is_nullable() == nullable
+                        && field.metadata().is_empty()
+                        && field.data_type() == &ty
+                })
+            && statistics.iter().enumerate().all(|(i, field)| {
+                field.is_nullable()
+                    && field.metadata().is_empty()
+                    && field.data_type() == &DataType::Binary
+                    && field
+                        .name()
+                        .strip_prefix("statistics_")
+                        .is_some_and(|digits| {
+                            !digits.starts_with('+')
+                                && (digits == "0" || !digits.starts_with('0'))
+                                && digits.parse::<usize>() == Ok(i)
+                        })
+            })
+    }
     pub fn validate_exact_arrow_schema(&self, actual: &Schema) -> Result<(), ConnectorError> {
-        validate_root_write_result_schema(actual)
+        if self.matches_arrow_schema(actual) {
+            Ok(())
+        } else {
+            Err(corrupt(
+                "root write result Arrow schema does not match its layout",
+            ))
+        }
     }
 }
-
 fn corrupt(message: &'static str) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::CorruptData, message)
 }
@@ -681,8 +714,7 @@ pub enum RootRowKind {
     RowCount,
     /// One staged connector artifact, tagged with its logical target.
     PreparedFragment,
-    /// One generic artifact draft produced by ordinary expressions and
-    /// Unpivot. Execution assigns no connector or statistics meaning to it.
+    /// One target's final aggregates in manifest order.
     ArtifactDraft,
     /// Checked deletion verification, only when frozen by the plan.
     DeleteVerification,
@@ -817,150 +849,38 @@ pub fn root_output_schema() -> SchemaRef {
     relation_schema(true)
 }
 
-/// Fixed Root result relation for row counts, prepared fragments, artifact
-/// drafts and optional delete verification. Prefix-only helpers remain
-/// separate from this exact result shape.
-enum RootColumnShape {
-    Scalar(DataType),
-    InputFields,
-    Properties,
-}
-fn root_column_descriptors()
--> [(&'static str, RootColumnShape, bool); ROOT_WRITE_RESULT_COLUMN_COUNT] {
+fn root_column_descriptors() -> [(&'static str, DataType, bool); ROOT_WRITE_RESULT_PREFIX_COLUMNS] {
     [
-        (
-            ROOT_WRITE_RESULT_KIND_COLUMN,
-            RootColumnShape::Scalar(DataType::Int8),
-            false,
-        ),
-        (
-            ROOT_WRITE_RESULT_TARGET_COLUMN,
-            RootColumnShape::Scalar(DataType::Int32),
-            true,
-        ),
-        (
-            ROOT_WRITE_RESULT_ROW_COUNT_COLUMN,
-            RootColumnShape::Scalar(DataType::Int64),
-            true,
-        ),
-        (
-            ROOT_WRITE_RESULT_FRAGMENT_COLUMN,
-            RootColumnShape::Scalar(DataType::Binary),
-            true,
-        ),
-        (
-            ROOT_WRITE_RESULT_INPUT_FIELDS_COLUMN,
-            RootColumnShape::InputFields,
-            true,
-        ),
-        (
-            ROOT_WRITE_RESULT_BLOB_TYPE_COLUMN,
-            RootColumnShape::Scalar(DataType::Utf8),
-            true,
-        ),
-        (
-            ROOT_WRITE_RESULT_BODY_COLUMN,
-            RootColumnShape::Scalar(DataType::Binary),
-            true,
-        ),
-        (
-            ROOT_WRITE_RESULT_PROPERTIES_COLUMN,
-            RootColumnShape::Properties,
-            true,
-        ),
-        (
-            ROOT_WRITE_RESULT_REQUESTED_COLUMN,
-            RootColumnShape::Scalar(DataType::Int64),
-            true,
-        ),
-        (
-            ROOT_WRITE_RESULT_MATCHED_COLUMN,
-            RootColumnShape::Scalar(DataType::Int64),
-            true,
-        ),
+        (ROOT_WRITE_RESULT_KIND_COLUMN, DataType::Int8, false),
+        (ROOT_WRITE_RESULT_TARGET_COLUMN, DataType::Int32, true),
+        (ROOT_WRITE_RESULT_ROW_COUNT_COLUMN, DataType::Int64, true),
+        (ROOT_WRITE_RESULT_FRAGMENT_COLUMN, DataType::Binary, true),
+        (ROOT_WRITE_RESULT_REQUESTED_COLUMN, DataType::Int64, true),
+        (ROOT_WRITE_RESULT_MATCHED_COLUMN, DataType::Int64, true),
         (
             ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_COLUMN,
-            RootColumnShape::Scalar(DataType::Int64),
+            DataType::Int64,
             true,
         ),
         (
             ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_COLUMN,
-            RootColumnShape::Scalar(DataType::FixedSizeBinary(16)),
+            DataType::FixedSizeBinary(16),
             true,
         ),
     ]
 }
-impl RootColumnShape {
-    fn data_type(self) -> DataType {
-        match self {
-            Self::Scalar(ty) => ty,
-            Self::InputFields => {
-                DataType::List(Arc::new(Field::new("item", DataType::Int32, false)))
-            }
-            Self::Properties => DataType::Map(
-                Arc::new(Field::new(
-                    "entries",
-                    DataType::Struct(Fields::from(vec![
-                        Field::new("key", DataType::Utf8, false),
-                        Field::new("value", DataType::Utf8, false),
-                    ])),
-                    false,
-                )),
-                false,
-            ),
-        }
-    }
-    fn matches(&self, actual: &DataType) -> bool {
-        fn field_matches(field: &Field, name: &str, ty: &DataType) -> bool {
-            field.name() == name
-                && !field.is_nullable()
-                && field.metadata().is_empty()
-                && field.data_type() == ty
-        }
-        match (self, actual) {
-            (Self::Scalar(expected), actual) => expected == actual,
-            (Self::InputFields, DataType::List(item)) => {
-                field_matches(item, "item", &DataType::Int32)
-            }
-            (Self::Properties, DataType::Map(entries, false)) => {
-                entries.name() == "entries"
-                    && !entries.is_nullable()
-                    && entries.metadata().is_empty()
-                    && matches!(entries.data_type(),DataType::Struct(fields) if fields.len()==2 && field_matches(&fields[0],"key",&DataType::Utf8) && field_matches(&fields[1],"value",&DataType::Utf8))
-            }
-            _ => false,
-        }
-    }
-}
-/// Borrow the fixed purposes without creating another expected Arrow schema.
-pub fn validate_root_write_result_schema(actual: &Schema) -> Result<(), ConnectorError> {
-    if !actual.metadata().is_empty() || actual.fields().len() != ROOT_WRITE_RESULT_COLUMN_COUNT {
-        return Err(corrupt(
-            "root write result Arrow schema does not match the fixed contract",
-        ));
-    }
-    for (field, (name, shape, nullable)) in actual.fields().iter().zip(root_column_descriptors()) {
-        if field.name() != name
-            || field.is_nullable() != nullable
-            || !field.metadata().is_empty()
-            || !shape.matches(field.data_type())
-        {
-            return Err(corrupt(
-                "root write result Arrow schema does not match the fixed contract",
-            ));
-        }
-    }
-    Ok(())
-}
-pub fn root_write_result_schema() -> SchemaRef {
+pub fn root_write_result_schema(statistics_columns: usize) -> SchemaRef {
     Arc::new(Schema::new(
         root_column_descriptors()
             .into_iter()
-            .map(|(name, shape, nullable)| Field::new(name, shape.data_type(), nullable))
+            .map(|(name, ty, nullable)| Field::new(name, ty, nullable))
+            .chain(
+                (0..statistics_columns)
+                    .map(|i| Field::new(format!("statistics_{i}"), DataType::Binary, true)),
+            )
             .collect::<Vec<_>>(),
     ))
 }
-
 /// Check one writer row's payload against its kind.
 pub fn validate_writer_row(
     kind: WriterRowKind,
@@ -1041,31 +961,25 @@ pub fn validate_root_row(
     ))
 }
 
-/// Null/non-null shape of one fixed Root result row.
+/// Null/non-null shape of one Root result record.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RootWriteResultRowShape {
     pub target: Option<i32>,
     pub row_count: Option<i64>,
     pub fragment_len: Option<usize>,
-    pub input_fields_len: Option<usize>,
-    pub blob_type_len: Option<usize>,
     pub body_len: Option<usize>,
-    pub properties_len: Option<usize>,
     pub requested: Option<i64>,
     pub matched: Option<i64>,
     pub insufficient_keys: Option<i64>,
     pub insufficient_fingerprint_len: Option<usize>,
 }
 
-/// Validate the exact mutually-exclusive shape of a fixed Root result row.
+/// Validate the exact mutually-exclusive shape of a Root result record.
 pub fn validate_root_write_result_row(
     kind: RootRowKind,
     shape: RootWriteResultRowShape,
 ) -> Result<(), ConnectorError> {
-    let artifact_all_null = shape.input_fields_len.is_none()
-        && shape.blob_type_len.is_none()
-        && shape.body_len.is_none()
-        && shape.properties_len.is_none();
+    let artifact_all_null = shape.body_len.is_none();
     let verification_all_null = shape.requested.is_none()
         && shape.matched.is_none()
         && shape.insufficient_keys.is_none()
@@ -1093,10 +1007,7 @@ pub fn validate_root_write_result_row(
                 .is_some_and(|target| target_ordinal_from_wire(target).is_ok())
                 && shape.row_count.is_none()
                 && shape.fragment_len.is_none()
-                && shape.input_fields_len.is_some_and(|length| length > 0)
-                && shape.blob_type_len.is_some_and(|length| length > 0)
                 && shape.body_len.is_some()
-                && shape.properties_len.is_some()
                 && verification_all_null
         }
         RootRowKind::DeleteVerification => {
@@ -1117,34 +1028,6 @@ pub fn validate_root_write_result_row(
             "root write result row payload does not match its row kind",
         ))
     }
-}
-
-/// Validate nested artifact values that Arrow nullability cannot prove after
-/// an untrusted IPC boundary. Input ids and property keys are unique, and map
-/// keys/values are non-null exactly as declared by the fixed Root schema.
-pub fn validate_artifact_draft_nested_values(
-    input_fields: &[Option<i32>],
-    properties: &[(Option<&str>, Option<&str>)],
-) -> Result<(), ConnectorError> {
-    if input_fields.is_empty() {
-        return Err(corrupt("artifact draft input_fields is empty"));
-    }
-    let mut seen_fields = HashSet::with_capacity(input_fields.len());
-    for field_id in input_fields {
-        let field_id = field_id.ok_or_else(|| corrupt("artifact draft field id is null"))?;
-        if !seen_fields.insert(field_id) {
-            return Err(corrupt("artifact draft contains a duplicate field id"));
-        }
-    }
-    let mut seen_keys = HashSet::with_capacity(properties.len());
-    for (key, value) in properties {
-        let key = key.ok_or_else(|| corrupt("artifact draft property key is null"))?;
-        let _ = value.ok_or_else(|| corrupt("artifact draft property value is null"))?;
-        if !seen_keys.insert(key) {
-            return Err(corrupt("artifact draft contains a duplicate property key"));
-        }
-    }
-    Ok(())
 }
 
 /// Stream-level validation that closes the `ROW_COUNT exactly once` invariant.
@@ -1194,10 +1077,7 @@ mod tests {
     use std::io::Cursor;
 
     use arrow_array::RecordBatch;
-    use arrow_array::builder::{
-        Int32Builder, ListBuilder, MapBuilder, MapFieldNames, StringBuilder,
-    };
-    use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int32Array, Int64Array, StringArray};
+    use arrow_array::{ArrayRef, BinaryArray, Int8Array, Int32Array, Int64Array};
     use arrow_ipc::reader::StreamReader;
     use arrow_ipc::writer::StreamWriter;
 
@@ -1659,35 +1539,26 @@ mod tests {
     }
 
     #[test]
-    fn root_write_result_schema_is_the_exact_fixed_contract() {
-        let contract = RootWriteResultSchema::new();
+    fn root_write_result_schema_preserves_prefix_and_manifest_order() {
+        let contract = RootWriteResultSchema::new(3);
         let schema = contract.arrow_schema();
-        assert_eq!(
-            contract.contract_version(),
-            ROOT_WRITE_RESULT_SCHEMA_VERSION
-        );
-        assert_eq!(schema.fields().len(), ROOT_WRITE_RESULT_COLUMN_COUNT);
-        assert_eq!(
-            schema
-                .field(ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX)
-                .data_type(),
-            &DataType::List(Arc::new(Field::new("item", DataType::Int32, false)))
-        );
-        let DataType::Map(entries, false) =
-            schema.field(ROOT_WRITE_RESULT_PROPERTIES_INDEX).data_type()
-        else {
-            panic!("properties must be an unordered Arrow map");
-        };
-        assert!(!entries.is_nullable());
-        let DataType::Struct(properties) = entries.data_type() else {
-            panic!("properties entries must be a struct");
-        };
-        assert!(!properties[0].is_nullable(), "map key is non-null");
-        assert!(!properties[1].is_nullable(), "map value is non-null");
+        assert_eq!(contract.contract_version(), 3);
+        assert_eq!(schema.fields().len(), 11);
+        assert_eq!(root_write_result_schema(0).fields().len(), 8);
+        for (i, name) in ["statistics_0", "statistics_1", "statistics_2"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                schema.field(8 + i),
+                &Field::new(name, DataType::Binary, true)
+            );
+        }
+        assert!(!RootWriteResultSchema::new(2).matches_arrow_schema(&schema));
         assert!(contract.validate_exact_arrow_schema(&schema).is_ok());
         assert!(
             contract
-                .slot_ids()
+                .prefix_slot_ids()
                 .iter()
                 .all(|id| *id < WRITE_RELATION_FIRST_COLUMN_ID)
         );
@@ -1733,10 +1604,7 @@ mod tests {
                 RootRowKind::ArtifactDraft,
                 RootWriteResultRowShape {
                     target: Some(1),
-                    input_fields_len: Some(2),
-                    blob_type_len: Some(5),
                     body_len: Some(0),
-                    properties_len: Some(0),
                     ..shape()
                 }
             )
@@ -1747,10 +1615,6 @@ mod tests {
                 RootRowKind::ArtifactDraft,
                 RootWriteResultRowShape {
                     target: Some(1),
-                    input_fields_len: Some(0),
-                    blob_type_len: Some(5),
-                    body_len: Some(0),
-                    properties_len: Some(0),
                     ..shape()
                 }
             )
@@ -1804,61 +1668,19 @@ mod tests {
     }
 
     #[test]
-    fn artifact_nested_values_reject_nulls_and_duplicates() {
-        assert!(
-            validate_artifact_draft_nested_values(&[Some(1), Some(2)], &[(Some("ndv"), Some("7"))])
-                .is_ok()
-        );
-        assert!(validate_artifact_draft_nested_values(&[Some(1), None], &[]).is_err());
-        assert!(validate_artifact_draft_nested_values(&[Some(1), Some(1)], &[]).is_err());
-        assert!(validate_artifact_draft_nested_values(&[Some(1)], &[(None, Some("7"))]).is_err());
-        assert!(validate_artifact_draft_nested_values(&[Some(1)], &[(Some("ndv"), None)]).is_err());
-        assert!(
-            validate_artifact_draft_nested_values(
-                &[Some(1)],
-                &[(Some("ndv"), Some("7")), (Some("ndv"), Some("8"))]
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
     fn root_artifact_row_uses_standard_builders_and_survives_ipc() {
-        let schema = root_write_result_schema();
-        let mut input_fields = ListBuilder::new(Int32Builder::new())
-            .with_field(Arc::new(Field::new("item", DataType::Int32, false)));
-        input_fields.values().append_value(11);
-        input_fields.values().append_value(12);
-        input_fields.append(true);
-
-        let mut properties = MapBuilder::new(
-            Some(MapFieldNames {
-                entry: "entries".to_string(),
-                key: "key".to_string(),
-                value: "value".to_string(),
-            }),
-            StringBuilder::new(),
-            StringBuilder::new(),
-        )
-        .with_keys_field(Arc::new(Field::new("key", DataType::Utf8, false)))
-        .with_values_field(Arc::new(Field::new("value", DataType::Utf8, false)));
-        properties.keys().append_value("ndv");
-        properties.values().append_value("2");
-        properties.append(true).expect("map row");
-
+        let schema = root_write_result_schema(2);
         let columns: Vec<ArrayRef> = vec![
             Arc::new(Int8Array::from(vec![Some(RootRowKind::ARTIFACT_DRAFT)])),
             Arc::new(Int32Array::from(vec![Some(0)])),
             Arc::new(Int64Array::from(vec![None])),
             Arc::new(BinaryArray::from(vec![None::<&[u8]>])),
-            Arc::new(input_fields.finish()),
-            Arc::new(StringArray::from(vec![Some("example-v1")])),
-            Arc::new(BinaryArray::from(vec![Some(b"body".as_slice())])),
-            Arc::new(properties.finish()),
             arrow_array::new_null_array(&DataType::Int64, 1),
             arrow_array::new_null_array(&DataType::Int64, 1),
             arrow_array::new_null_array(&DataType::Int64, 1),
             arrow_array::new_null_array(&DataType::FixedSizeBinary(16), 1),
+            Arc::new(BinaryArray::from(vec![Some(b"body".as_slice())])),
+            arrow_array::new_null_array(&DataType::Binary, 1),
         ];
         let batch = RecordBatch::try_new(Arc::clone(&schema), columns).expect("artifact batch");
 
@@ -1937,30 +1759,28 @@ mod tests {
 mod borrowed_root_descriptor_tests {
     use super::*;
     #[test]
-    fn borrowed_root_purposes_match_original_author_and_reject_nested_role_or_metadata_storage() {
-        let original = root_write_result_schema();
-        validate_root_write_result_schema(&original).unwrap();
+    fn borrowed_root_schema_rejects_changed_purposes_or_metadata() {
+        let contract = RootWriteResultSchema::new(1);
+        let original = contract.arrow_schema();
+        contract.validate_exact_arrow_schema(&original).unwrap();
         let mut fields = original.fields().iter().cloned().collect::<Vec<_>>();
-        fields[4] = Arc::new(Field::new(
-            ROOT_WRITE_RESULT_INPUT_FIELDS_COLUMN,
-            DataType::List(Arc::new(Field::new("element", DataType::Int32, false))),
-            true,
-        ));
-        assert!(validate_root_write_result_schema(&Schema::new(fields)).is_err());
+        for name in ["statistics_1", "statistics_00", "statistics_+0"] {
+            fields[8] = Arc::new(Field::new(name, DataType::Binary, true));
+            assert!(!contract.matches_arrow_schema(&Schema::new(fields.clone())));
+        }
         let mut attrs = std::collections::HashMap::with_capacity(1);
         attrs.insert("opaque".to_owned(), "value".to_owned());
         attrs.clear();
         assert!(attrs.capacity() > 0);
         let cleared = Schema::new(original.fields().clone()).with_metadata(attrs);
         assert!(cleared.metadata().as_arc().is_none());
-        validate_root_write_result_schema(&cleared).unwrap();
+        contract.validate_exact_arrow_schema(&cleared).unwrap();
         assert!(
-            validate_root_write_result_schema(
-                &Schema::new(original.fields().clone()).with_metadata(
+            contract
+                .validate_exact_arrow_schema(&Schema::new(original.fields().clone()).with_metadata(
                     std::collections::HashMap::from([("opaque".to_owned(), "value".to_owned())]),
-                )
-            )
-            .is_err()
+                ))
+                .is_err()
         );
     }
 }
@@ -1999,19 +1819,14 @@ mod deletion_verification_tests {
         }
     }
     #[test]
-    fn verification_has_its_own_exact_nullable_root_tail() {
-        let schema = root_write_result_schema();
-        assert_eq!(RootWriteResultSchema::new().contract_version(), 2);
-        assert_eq!(schema.fields().len(), 12);
+    fn verification_has_its_own_exact_nullable_prefix_fields() {
+        let schema = root_write_result_schema(0);
+        assert_eq!(schema.fields().len(), 8);
         for (index, name, ty) in [
-            (8, "requested", DataType::Int64),
-            (9, "matched", DataType::Int64),
-            (10, "insufficient_keys", DataType::Int64),
-            (
-                11,
-                "insufficient_fingerprint",
-                DataType::FixedSizeBinary(16),
-            ),
+            (4, "requested", DataType::Int64),
+            (5, "matched", DataType::Int64),
+            (6, "insufficient_keys", DataType::Int64),
+            (7, "insufficient_fingerprint", DataType::FixedSizeBinary(16)),
         ] {
             let field = schema.field(index);
             assert_eq!(field.name(), name);

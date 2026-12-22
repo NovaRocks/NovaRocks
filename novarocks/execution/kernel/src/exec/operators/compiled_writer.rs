@@ -34,7 +34,7 @@
 //! Writer statistics run the program's prepared writer calls: the writer's
 //! partial operator feeds the existing sparse `AGGREGATE_PARTIAL` packer, and
 //! the finish's compiled statistics owner replaces the plan-tree final
-//! aggregate and grouped Unpivot behind the finish's own coverage checks.
+//! aggregate and target selection behind the finish's own coverage checks.
 
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,

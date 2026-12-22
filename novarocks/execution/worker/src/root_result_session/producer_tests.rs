@@ -1832,24 +1832,14 @@ async fn statistics_record_can_cross_segments_and_cancel_releases_its_original_b
 /// Fixed Root write result rows: (target, fragment) pairs plus an optional
 /// ROW_COUNT, with the schema decoded through the layout like a BE task.
 fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
-    use arrow::array::{Int8Array, ListArray, MapArray, StructArray};
-    use arrow::buffer::OffsetBuffer;
+    use arrow::array::Int8Array;
     use novarocks_connector_api::connector::write_stack::root_write_result_schema;
-    let schema = root_write_result_schema();
+    let schema = root_write_result_schema(0);
     let slots = (1..=schema.fields().len())
         .map(|value| u32::try_from(value).unwrap())
         .collect::<Vec<_>>();
     let chunk_schema = decoded_fixture_schema(&schema, &slots);
     let decoded_schema = chunk_schema.arrow_schema_ref();
-    let DataType::List(item) = decoded_schema.field(4).data_type() else {
-        panic!("list");
-    };
-    let DataType::Map(entries, false) = decoded_schema.field(7).data_type() else {
-        panic!("map");
-    };
-    let DataType::Struct(entry_fields) = entries.data_type() else {
-        panic!("entries");
-    };
     let rows = fragments.len() + usize::from(summary.is_some());
     let mut kinds = vec![2_i8; fragments.len()];
     let mut targets = fragments
@@ -1867,32 +1857,15 @@ fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
         counts.push(Some(count));
         bodies.push(None);
     }
-    let none_strings = || Arc::new(StringArray::from(vec![None::<&str>; rows])) as ArrayRef;
-    let empty = || Arc::new(StringArray::from(Vec::<&str>::new())) as ArrayRef;
     let columns: Vec<ArrayRef> = vec![
         Arc::new(Int8Array::from(kinds)),
         Arc::new(Int32Array::from(targets)),
         Arc::new(Int64Array::from(counts)),
         Arc::new(BinaryArray::from(bodies)),
-        Arc::new(ListArray::new(
-            item.clone(),
-            OffsetBuffer::from_lengths(vec![0; rows]),
-            Arc::new(Int32Array::from(Vec::<i32>::new())),
-            Some(vec![false; rows].into()),
-        )),
-        none_strings(),
-        Arc::new(BinaryArray::from(vec![None::<&[u8]>; rows])),
-        Arc::new(MapArray::new(
-            entries.clone(),
-            OffsetBuffer::from_lengths(vec![0; rows]),
-            StructArray::new(entry_fields.clone(), vec![empty(), empty()], None),
-            Some(vec![false; rows].into()),
-            false,
-        )),
-        arrow::array::new_null_array(decoded_schema.field(8).data_type(), rows),
-        arrow::array::new_null_array(decoded_schema.field(9).data_type(), rows),
-        arrow::array::new_null_array(decoded_schema.field(10).data_type(), rows),
-        arrow::array::new_null_array(decoded_schema.field(11).data_type(), rows),
+        arrow::array::new_null_array(decoded_schema.field(4).data_type(), rows),
+        arrow::array::new_null_array(decoded_schema.field(5).data_type(), rows),
+        arrow::array::new_null_array(decoded_schema.field(6).data_type(), rows),
+        arrow::array::new_null_array(decoded_schema.field(7).data_type(), rows),
     ];
     let batch = RecordBatch::try_new(chunk_schema.arrow_schema_ref(), columns).unwrap();
     Chunk::try_new_with_chunk_schema(batch, chunk_schema).unwrap()

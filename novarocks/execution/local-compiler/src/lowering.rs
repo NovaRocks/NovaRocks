@@ -1972,7 +1972,6 @@ fn lower_with_creation<
                 )?;
                 work.flush()?;
                 let lowered = crate::writer::lower_finish_with_creation(
-                    package,
                     node,
                     id,
                     crate::writer::FinishLoweringInput {
@@ -1984,7 +1983,6 @@ fn lower_with_creation<
                         }),
                         slots: &planned.slots,
                         statistics_slots,
-                        expressions: expressions.roots(source)?,
                     },
                     work.control(),
                     creation,

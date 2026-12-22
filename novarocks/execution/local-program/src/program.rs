@@ -137,16 +137,6 @@ impl std::ops::Deref for ProjectExpressionSlots {
 }
 
 #[derive(Clone, Debug)]
-pub enum UnpivotConstant {
-    Scalar {
-        expr_id: ProgramRootRef,
-        nullable: bool,
-    },
-    Int32List(Vec<i32>),
-    Utf8Map(Vec<(Arc<str>, Arc<str>)>),
-}
-
-#[derive(Clone, Debug)]
 pub struct ChangeEventOutputExpr {
     pub write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
     pub output_slot_id: SlotId,
@@ -425,29 +415,23 @@ pub struct WriterFinalAggregateCall {
 }
 
 #[derive(Clone, Debug)]
-pub struct WriterGroupedUnpivotMapping {
-    pub grouping_key: u32,
-    pub input_value_slot_id: SlotId,
-    pub constants: Vec<UnpivotConstant>,
+pub struct WriterStatisticsTarget {
+    pub write_target_ordinal: u32,
+    pub final_output_slots: Vec<SlotId>,
 }
 
 #[derive(Clone, Debug)]
-pub struct WriterGroupedUnpivotPlan {
+pub struct WriterStatisticsPlan {
     pub grouping_input_slot_id: SlotId,
     pub grouping_output_slot_id: SlotId,
-    pub passthrough_output_slot_id: SlotId,
-    pub value_output_slot_id: SlotId,
-    pub literal_output_slot_ids: Vec<SlotId>,
-    pub mappings: Vec<WriterGroupedUnpivotMapping>,
-    pub max_output_rows: usize,
-    pub max_output_bytes: usize,
+    pub targets: Vec<WriterStatisticsTarget>,
 }
 
 #[derive(Clone, Debug)]
 pub struct WriterFinalAggregatePlan {
     pub prepared: Option<crate::PreparedWriterAggregateCalls>,
     pub calls: Vec<WriterFinalAggregateCall>,
-    pub unpivot: Option<WriterGroupedUnpivotPlan>,
+    pub statistics: Option<WriterStatisticsPlan>,
 }
 
 #[derive(Clone, Debug)]
@@ -992,24 +976,7 @@ impl ProgramNodeKind {
                     visit(Some(binding.expr_id), Value)?;
                 }
             }
-            Self::TableFinish {
-                final_aggregates, ..
-            } => {
-                if let Some(unpivot) = &final_aggregates.unpivot {
-                    for mapping in &unpivot.mappings {
-                        visit(None, Value)?;
-                        for value in &mapping.constants {
-                            visit(
-                                match value {
-                                    UnpivotConstant::Scalar { expr_id, .. } => Some(*expr_id),
-                                    _ => None,
-                                },
-                                Value,
-                            )?;
-                        }
-                    }
-                }
-            }
+            Self::TableFinish { .. } => {}
             Self::ChangeEventExpand { events, .. } => {
                 for event in events {
                     visit(None, Value)?;
@@ -2556,7 +2523,6 @@ fn validate_shape(
             input_roles,
             summary_layouts,
             expected_targets,
-            final_aggregates,
             ..
         } => {
             let mut unique_targets = BTreeSet::new();
@@ -2589,10 +2555,7 @@ fn validate_shape(
             }
             let bad = !roles_valid
                 || expected_targets.is_empty()
-                || unique_targets.len() != expected_targets.len()
-                || final_aggregates.unpivot.as_ref().is_some_and(|unpivot| {
-                    unpivot.max_output_rows == 0 || unpivot.max_output_bytes == 0
-                });
+                || unique_targets.len() != expected_targets.len();
             work.step()?;
             if bad {
                 return Err(LocalProgramError::InvalidNodeShape.into());

@@ -21,6 +21,8 @@
 //! artifact identities. SQL then plans only ordinary scan/aggregate/exchange/
 //! result operators. This module retains the frozen expectations and
 //! validates the Root result stream before the connector session may finish.
+//!
+//! Design: ADR-0367 (docs/adr/ADR-0367-deliver-statistics-in-manifest-order.md)
 
 pub(crate) mod completion;
 pub(crate) mod preparation;

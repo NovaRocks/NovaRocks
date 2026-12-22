@@ -123,8 +123,8 @@ use novarocks_functions::selected_copy::null_array_buffer_capacity;
 
 use crate::exec::chunk::{Chunk, record_batch_additional_bytes, record_batch_bytes};
 use crate::exec::node::table_write_relation::{
-    ConnectorCommitFragmentEncoder, WriterMultiplexRelationTemplate, WriterRelationPreparation,
-    fragment_batch_prefix, validate_fragment_extent,
+    ConnectorCommitFragmentEncoder, FragmentBatchLayout, WriterMultiplexRelationTemplate,
+    WriterRelationPreparation, fragment_batch_prefix, validate_fragment_extent,
 };
 #[cfg(novarocks_dev_controls)]
 use crate::exec::node::table_write_relation::{
@@ -1176,7 +1176,7 @@ impl TableWriterOperator {
         let schema = self.relation.schema()?.chunk_schema().arrow_schema_ref();
         let completion = self.writer_completion.as_ref().expect("writer completion");
         let (rows, payload) = fragment_batch_prefix(
-            schema.as_ref(),
+            FragmentBatchLayout::Writer(schema.as_ref()),
             completion
                 .fragments
                 .iter()
@@ -4008,12 +4008,22 @@ pub(crate) mod tests {
         let half = limit / 2;
         let lengths = [half, half, 2];
         assert_eq!(
-            fragment_batch_prefix(&schema, lengths.into_iter(), usize::MAX, writer_arrow).unwrap(),
+            fragment_batch_prefix(
+                FragmentBatchLayout::Writer(&schema),
+                lengths.into_iter(),
+                usize::MAX,
+                writer_arrow
+            )
+            .unwrap(),
             (2, limit - 1),
         );
-        let failure =
-            fragment_batch_prefix(&schema, [limit + 1].into_iter(), usize::MAX, writer_arrow)
-                .unwrap_err();
+        let failure = fragment_batch_prefix(
+            FragmentBatchLayout::Writer(&schema),
+            [limit + 1].into_iter(),
+            usize::MAX,
+            writer_arrow,
+        )
+        .unwrap_err();
         let fact = failure.failure_fact();
         assert_eq!(fact.class(), FailureClass::Representation);
         assert_eq!(

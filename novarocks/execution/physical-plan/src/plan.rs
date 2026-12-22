@@ -38,13 +38,12 @@ pub enum WriterDerivedKind {
     ChangeEvent,
     RelationAuxiliary,
     WriteTargetOrdinal,
-    GroupingKey,
     /// A writer-private value produced by one checked input projection.
     ProjectedInput,
 }
 
 pub const WRITER_MULTIPLEX_SCHEMA_REVISION: u32 = 1;
-pub const ROOT_WRITE_RESULT_SCHEMA_REVISION: u32 = 2;
+pub const ROOT_WRITE_RESULT_SCHEMA_REVISION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ValueOrigin {
@@ -640,41 +639,11 @@ pub struct WriterAggregateCall {
     pub output: ValueId,
 }
 
+/// Final aggregate outputs in this target's original manifest order.
 #[derive(Clone, Debug, PartialEq)]
-pub enum UnpivotConstant {
-    Scalar(RootOrdinal),
-    /// Selected rows in the enclosing plan's original checked constant pools.
-    /// These addresses do not authorize a logical domain or reconstruct data.
-    Int32List(crate::ConstantReference),
-    Utf8Map(crate::ConstantReference),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct WriterGroupedUnpivotMapping {
-    /// Exact writer target whose final aggregate group selects this mapping.
+pub struct WriterStatisticsTarget {
     pub write_target_ordinal: WriteTargetOrdinal,
-    pub input: ValueId,
-    pub constants: Box<[UnpivotConstant]>,
-}
-
-/// Writer-statistics expansion after target-grouped final aggregation.
-///
-/// This is distinct from an ordinary relational Unpivot: the grouping key
-/// selects a target-local mapping set before expansion. Without that key,
-/// constants belonging to different write targets would be cross-expanded.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WriterGroupedUnpivotSpec {
-    /// Exact subset of write targets that requested statistics expansion.
-    /// Targets absent here still participate in the write and final summary.
-    pub statistics_target_ordinals: Box<[WriteTargetOrdinal]>,
-    pub grouping_input: ValueId,
-    pub grouping_output: ValueId,
-    pub passthrough_output: ValueId,
-    pub value_output: ValueId,
-    pub literal_outputs: Box<[ValueId]>,
-    pub mappings: Box<[WriterGroupedUnpivotMapping]>,
-    pub max_output_rows: u64,
-    pub max_output_bytes: u64,
+    pub final_outputs: Box<[ValueId]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -686,7 +655,7 @@ pub struct WriterFinishSpec {
     pub input_schema: WriterRelationSchema,
     pub output_schema: WriterRelationSchema,
     pub final_aggregates: Box<[WriterAggregateCall]>,
-    pub grouped_unpivot: Option<WriterGroupedUnpivotSpec>,
+    pub statistics_targets: Box<[WriterStatisticsTarget]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1213,18 +1182,8 @@ impl NodeKind {
                     );
                 }
             }
-            Self::TableFinish(spec) => {
-                if let Some(unpivot) = &spec.grouped_unpivot {
-                    for mapping in &unpivot.mappings {
-                        for constant in &mapping.constants {
-                            if let UnpivotConstant::Scalar(expression) = constant {
-                                output.push(*expression);
-                            }
-                        }
-                    }
-                }
-            }
-            Self::SystemRelation { .. }
+            Self::TableFinish(_)
+            | Self::SystemRelation { .. }
             | Self::Limit { .. }
             | Self::SetOp { .. }
             | Self::Repeat { .. }

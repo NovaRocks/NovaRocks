@@ -72,9 +72,6 @@ pub const MAX_RUNTIME_FILTER_ARTIFACT_BYTES: u64 = 1 << 30;
 pub const MAX_RUNTIME_FILTER_DEADLINE_MS: u64 = 86_400_000;
 pub const MAX_RUNTIME_FILTER_RETRIES: u32 = 100;
 pub const MAX_ARTIFACT_REFERENCE_BYTES: u32 = 16 * 1024 * 1024;
-pub const MAX_UNPIVOT_LITERAL_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_UNPIVOT_OUTPUT_ROWS: u64 = 1 << 30;
-pub const MAX_UNPIVOT_OUTPUT_BYTES: u64 = 1 << 30;
 pub const MAX_PARTITION_COUNT: u32 = 1 << 20;
 pub const MAX_PIPELINE_DOP: u32 = 1 << 20;
 
@@ -797,10 +794,4 @@ fn value_binding_is_primitive(
             ),
             _ => false,
         }
-}
-
-fn value_has_plain_string_map_semantics(value: &crate::ValueType) -> bool {
-    use novarocks_scalar_types::ValueKind;
-    matches!(value.value_type().kind(),ValueKind::Map{key,value}
-        if matches!(key.kind(),ValueKind::String) && matches!(value.kind(),ValueKind::String))
 }

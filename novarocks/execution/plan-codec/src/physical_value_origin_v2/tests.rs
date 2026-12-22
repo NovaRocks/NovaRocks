@@ -377,10 +377,9 @@ fn value_origin_all_four_aggregate_phases_and_seven_writer_kinds_are_exact() {
         physical::WriterDerivedKind::ChangeEvent,
         physical::WriterDerivedKind::RelationAuxiliary,
         physical::WriterDerivedKind::WriteTargetOrdinal,
-        physical::WriterDerivedKind::GroupingKey,
         physical::WriterDerivedKind::ProjectedInput,
     ];
-    for (at, kind) in kinds.into_iter().enumerate() {
+    for (at, kind) in [1, 2, 3, 4, 5, 6, 8].into_iter().zip(kinds) {
         let source = physical::ValueOrigin::WriterDerived {
             writer_node: physical::NodeId::new(0),
             kind,
@@ -388,7 +387,7 @@ fn value_origin_all_four_aggregate_phases_and_seven_writer_kinds_are_exact() {
         let expected = wrap(wire::value_origin::Kind::WriterDerived(
             wire::WriterDerivedOrigin {
                 writer_node_id: Some(0),
-                kind: (at + 1) as i32,
+                kind: at,
             },
         ));
         assert_eq!(

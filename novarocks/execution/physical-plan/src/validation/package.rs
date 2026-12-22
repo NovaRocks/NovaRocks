@@ -45,14 +45,7 @@ pub(crate) fn validate_package(
     semantic_items: usize,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
-    validate_package_core(
-        input,
-        limits,
-        semantic_items,
-        crate::constants::ConstantValidationMode::Plain,
-        None,
-        work,
-    )
+    validate_package_core(input, limits, semantic_items, None, work)
 }
 
 pub(crate) fn validate_package_in(
@@ -70,7 +63,6 @@ pub(crate) fn validate_package_in(
         input,
         limits,
         semantic_items,
-        crate::constants::ConstantValidationMode::Caller,
         Some((resources, admit, source_retained_bytes)),
         work,
     )
@@ -88,7 +80,6 @@ fn validate_package_core(
     input: &FragmentPackageInput,
     limits: PlanLimits,
     semantic_items: usize,
-    mode: crate::constants::ConstantValidationMode,
     mut scratch: Option<PackageScratch<'_>>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
@@ -124,20 +115,6 @@ fn validate_package_core(
     usage
         .add_constants_observed(&input.constants, work)
         .map_err(crate::FragmentPackageError::Control)?;
-    let unpivot = match mode {
-        crate::constants::ConstantValidationMode::Plain => {
-            usage.add_unpivot_sources_observed(fragment, &input.constants, limits, work)
-        }
-        crate::constants::ConstantValidationMode::Caller => {
-            usage.add_unpivot_sources_in(fragment, &input.constants, limits, work)
-        }
-    };
-    unpivot.map_err(|error| match error {
-        crate::ConstantReferenceError::Control(cause) => {
-            crate::FragmentPackageError::Control(cause)
-        }
-        error => crate::FragmentPackageError::Constant(error),
-    })?;
     // Unit-owned control representation is counted by add_fragment above.
     usage.add_items(semantic_items);
     usage.add_items(input.scans.len());

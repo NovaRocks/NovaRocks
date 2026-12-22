@@ -47,4 +47,24 @@ DROP TABLE ice_rest.nr_reordered_${uuid0}.analyzed;
 
 -- query 8
 -- @skip_result_check=true
+CREATE TABLE ice_rest.nr_reordered_${uuid0}.collected (b BIGINT, c BIGINT) WITH (statistics_collect_on_write = true);
+
+-- query 9
+-- @skip_result_check=true
+ALTER TABLE ice_rest.nr_reordered_${uuid0}.collected ADD COLUMN a BIGINT FIRST;
+
+-- query 10
+-- @skip_result_check=true
+INSERT INTO ice_rest.nr_reordered_${uuid0}.collected
+SELECT n % 3, n % 10, n FROM TABLE(sequence(1, 100)) AS numbers(n);
+
+-- query 11
+SHOW STATS FOR ice_rest.nr_reordered_${uuid0}.collected;
+
+-- query 12
+-- @skip_result_check=true
+DROP TABLE ice_rest.nr_reordered_${uuid0}.collected;
+
+-- query 13
+-- @skip_result_check=true
 DROP SCHEMA ice_rest.nr_reordered_${uuid0};

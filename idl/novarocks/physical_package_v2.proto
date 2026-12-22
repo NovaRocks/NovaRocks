@@ -373,7 +373,8 @@ enum WriterDerivedKind {
   WRITER_DERIVED_KIND_CHANGE_EVENT = 4;
   WRITER_DERIVED_KIND_RELATION_AUXILIARY = 5;
   WRITER_DERIVED_KIND_WRITE_TARGET_ORDINAL = 6;
-  WRITER_DERIVED_KIND_GROUPING_KEY = 7;
+  reserved 7;
+  reserved "WRITER_DERIVED_KIND_GROUPING_KEY";
   WRITER_DERIVED_KIND_PROJECTED_INPUT = 8;
 }
 message ExpressionDefinition {
@@ -903,17 +904,6 @@ message GroupingOutput {
   optional uint32 output_value_id = 1;
   repeated uint32 argument_value_ids = 2;
 }
-// Real existing constant variants. Special list/map constants use the same
-// typed IPC pool without inventing a scalar ExprId or losing their exact kind.
-message UnpivotConstant {
-  reserved 1;
-  reserved "scalar_expr_id";
-  oneof kind {
-    uint32 scalar_root = 4;
-    novarocks.call_request.ConstantReference int32_list = 2;
-    novarocks.call_request.ConstantReference utf8_map = 3;
-  }
-}
 message GenerateSeriesNode {
   reserved 1, 2, 3;
   reserved "start_expr_id", "stop_expr_id", "step_expr_id";
@@ -1088,33 +1078,23 @@ message WriterFinish {
   WriterRelationSchema input_schema = 2;
   WriterRelationSchema output_schema = 3;
   repeated WriterAggregateCall final_aggregates = 4;
-  WriterGroupedUnpivot grouped_unpivot = 5;
+  reserved 5;
+  reserved "grouped_unpivot";
   FinishCountMode count_mode = 6;
   optional uint32 writer_results_input = 7;
   reserved 8, 9;
   reserved "logical_summary_input", "logical_summary";
   repeated SummaryFinishInput summaries = 10;
+  repeated WriterStatisticsTarget statistics_targets = 11;
 }
 message SummaryFinishInput {
   SummaryKind kind = 1;
   optional uint32 input = 2;
   SummaryColumns columns = 3;
 }
-message WriterGroupedUnpivot {
-  repeated uint32 statistics_target_ordinals = 1;
-  optional uint32 grouping_input_value_id = 2;
-  optional uint32 grouping_output_value_id = 3;
-  optional uint32 passthrough_output_value_id = 4;
-  optional uint32 value_output_id = 5;
-  repeated uint32 literal_output_ids = 6;
-  repeated WriterGroupedUnpivotMapping mappings = 7;
-  uint64 max_output_rows = 8;
-  uint64 max_output_bytes = 9;
-}
-message WriterGroupedUnpivotMapping {
+message WriterStatisticsTarget {
   uint32 write_target_ordinal = 1;
-  optional uint32 input_value_id = 2;
-  repeated UnpivotConstant constants = 3;
+  repeated uint32 final_output_value_ids = 2; // Manifest order.
 }
 message FragmentSink {
   oneof kind {

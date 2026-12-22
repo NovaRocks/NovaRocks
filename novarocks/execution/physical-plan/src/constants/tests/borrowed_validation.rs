@@ -18,7 +18,6 @@
 //! Observe the internal borrowed reference walk and each pending control checkpoint.
 
 use super::*;
-use crate::PlanLimits;
 
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -112,7 +111,7 @@ fn borrowed_fragment_scalar_sparse_source_and_closed_ordinary_errors_keep_every_
         ],
     );
     every_prefix(
-        |w| validate_fragment_constants_in(&fragment, &pools, true, PlanLimits::FROZEN, w),
+        |w| validate_fragment_constants_in(&fragment, &pools, true, w),
         Ok(()),
     );
     let c = BorrowedControl::new(None);
@@ -155,17 +154,17 @@ fn borrowed_fragment_scalar_sparse_source_and_closed_ordinary_errors_keep_every_
     ] {
         let invalid = constant_fragment(202, &[(address, ty)]);
         every_prefix(
-            |w| validate_fragment_constants_in(&invalid, &pools, true, PlanLimits::FROZEN, w),
+            |w| validate_fragment_constants_in(&invalid, &pools, true, w),
             Err(expected),
         );
     }
     let one = constant_fragment(203, &[(reference(0, 1), backing.value_type().clone())]);
     every_prefix(
-        |w| validate_fragment_constants_in(&one, &pools, true, PlanLimits::FROZEN, w),
+        |w| validate_fragment_constants_in(&one, &pools, true, w),
         Err(ConstantReferenceError::UnusedPools),
     );
     every_prefix(
-        |w| validate_fragment_constants_in(&one, &pools, false, PlanLimits::FROZEN, w),
+        |w| validate_fragment_constants_in(&one, &pools, false, w),
         Ok(()),
     );
 }
