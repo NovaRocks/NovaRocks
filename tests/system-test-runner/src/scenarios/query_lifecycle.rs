@@ -177,7 +177,8 @@ impl DistributedBaseline {
                 let mut session =
                     SqlSession::new(peer.sql_user(), peer.runtime().fe_trino_port, deadline)?;
                 {
-                    let sql = "CALL test_control_probe.system.novarocks_imv_stateless_rebuild(\"table\" => 'ns.mv', level => 'package')";
+                    // Use a built-in catalog so catalog resolution reaches the test-control check.
+                    let sql = "CALL default_catalog.system.novarocks_imv_stateless_rebuild(\"table\" => 'ns.mv', level => 'package')";
                     let case = "binary CALL package";
                     context.action(format!("ordinary baseline CASE={case} starting"));
                     match session.execute_observed(sql, |phase, trace| {
