@@ -1154,7 +1154,7 @@ fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
                 0 => endpoint.node_id = Some(u32::MAX),
                 1 => endpoint.value_ids[0] = u32::MAX,
                 2 => endpoint.fragment_id = Some(u32::MAX),
-                _ => filter.consumers[0].apply_point = filter.producers[0].apply_point.clone(),
+                _ => filter.consumers[0].apply_point = filter.producers[0].apply_point,
             }
         }));
         assert!(

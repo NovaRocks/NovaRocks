@@ -174,11 +174,15 @@ fn invalid_input_or_totals_stop_before_emitting_the_record() {
 
 #[test]
 fn wide_row_yields_at_work_boundary_and_empty_batch_is_complete() {
-    let batch = batch(&vec![Some(b"".as_slice()); 4097]);
+    let width = 4 * STATISTICS_TURN_WORK + 1;
+    let batch = batch(&vec![Some(b"".as_slice()); width]);
     let (bytes, totals, turns) = encode(batch.clone(), 1 << 20);
-    assert_eq!(totals.rows, 4097);
-    assert_eq!(turns, 4097usize.div_ceil(STATISTICS_TURN_WORK));
-    for (ordinal, record) in bytes.chunks_exact(12).enumerate() {
+    assert_eq!(totals.rows, width);
+    assert_eq!(turns, width.div_ceil(STATISTICS_TURN_WORK));
+    let (records, tail) = bytes.as_chunks::<STATISTICS_HEADER_BYTES>();
+    assert!(tail.is_empty());
+    assert_eq!(records.len(), width);
+    for (ordinal, record) in records.iter().enumerate() {
         assert_eq!(
             StatisticsArtifactRecordView::parse(record)
                 .unwrap()

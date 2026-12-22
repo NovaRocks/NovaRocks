@@ -419,6 +419,13 @@ pub(crate) mod test_support {
         fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
             self.watches.lock().unwrap().remove(&stream);
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "The development-only loopback holds the sender's ExchangeCallActivity through the retry callback and reports exit on drop. See ADR-0218."
+            )
+        )]
         fn schedule_unit_retry(
             &self,
             delay: std::time::Duration,
