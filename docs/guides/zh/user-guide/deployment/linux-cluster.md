@@ -188,6 +188,8 @@ export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET
 tail -n 20 "$DATA/var/log/launcher.log"
 ```
 
+以下检查沿用默认授权。若启用[文件规则](../security/access.md#部署两层规则)，把系统插件与规则部署到每个角色，确保每个角色允许监控用户读取系统信息。固定管理身份也要有这项权限。Iceberg 声明保持一致，实例规则文件或取回凭据只需给 FE。预览不会访问远端。正式启动先检查规则，远端失败时先排查服务账号的网络和证书。不要用删除插件配置的方式恢复服务，缺省策略可能扩大权限。
+
 等本次 PID 的 NOVAROCKS_READY，检查 `server.log` 有无角色或监听错误。管理终端使用下列只读检查。FE 的 /v1/info 能通只证明入口可用。
 
 ```bash

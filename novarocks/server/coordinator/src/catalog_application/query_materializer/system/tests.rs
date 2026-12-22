@@ -186,3 +186,104 @@ fn absent_external_system_catalog_answers_exact_need_without_listing() {
     ));
     assert_eq!(application.calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn system_description_checks_original_columns_before_any_snapshot_or_listing() {
+    use crate::fixtures::functions::{Aggregate, Value, installed};
+    use novarocks_access_control::{
+        AccessError, AccessSubject, CatalogAction, StatementAccess, TableName,
+    };
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_sql::compiler::{SqlCompileError, SqlPreparedParameters, SqlSessionContext};
+    let service = crate::catalog_application::query_catalog::new_query_catalog_service();
+    let connector = materializer(&service);
+    let sealed = installed(&[&Aggregate, &Value]);
+    let session = SqlSessionContext {
+        current_catalog: Some("default_catalog".into()),
+        current_database: "db".into(),
+        sql_semantics: Default::default(),
+        optimizer_settings: Default::default(),
+    };
+    for (sql, catalog, schema, table, columns) in [
+        (
+            "SELECT count(*) FROM system.runtime.queries",
+            "system",
+            "runtime",
+            "queries",
+            vec![],
+        ),
+        (
+            "SELECT table_name FROM information_schema.columns WHERE column_name = 'id'",
+            "default_catalog",
+            "information_schema",
+            "columns",
+            vec!["table_name", "column_name"],
+        ),
+        (
+            "SELECT name FROM system.metadata.materialized_views WHERE definition IS NOT NULL",
+            "system",
+            "metadata",
+            "materialized_views",
+            vec!["name", "definition"],
+        ),
+    ] {
+        let query = query(sql);
+        let parameters = SqlPreparedParameters::describe_query(&query);
+        let mut preparation = SqlCapturedCatalogPreparation::try_new_description(
+            query,
+            &parameters,
+            &session,
+            SqlCompileControl::unbounded(),
+            Default::default(),
+        )
+        .unwrap();
+        while !preparation.needs().is_empty() {
+            let facts = preparation
+                .needs()
+                .iter()
+                .map(|need| connector.resolve_relation_fact(need).unwrap())
+                .collect();
+            preparation = preparation.continue_catalog(facts).unwrap();
+        }
+        let description = preparation
+            .describe(
+                &parameters,
+                &session,
+                sealed.metadata(),
+                crate::application::test_constant_policy(),
+                None,
+                None,
+            )
+            .unwrap();
+        let [read] = description.relation_access.as_slice() else {
+            panic!("one declaration access")
+        };
+        let policy = Arc::new(TestPolicy::default());
+        policy.decide(|_, _| Err(AccessError::Denied("no inventory access".into())));
+        let access = StatementAccess {
+            subject: AccessSubject::new("reader", vec![]).unwrap(),
+            policy: policy.clone(),
+        };
+        let stop = novarocks_resource_api::stop::StopSource::new();
+        let result =
+            crate::query_execution::completion_facts::check_select(&stop.view(), &access, read)
+                .await;
+        assert!(
+            matches!(result,Err(SqlCompileError::Analyze(error)) if error.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::PermissionDenied && error.span() == Some(read.span))
+        );
+        assert_eq!(
+            policy.calls(),
+            [(
+                access.subject,
+                Call::Catalog(
+                    catalog.into(),
+                    CatalogAction::SelectFromColumns {
+                        table: TableName::new(schema, table),
+                        branch: None,
+                        columns: columns.into_iter().map(str::to_owned).collect(),
+                    }
+                )
+            )]
+        );
+    }
+}

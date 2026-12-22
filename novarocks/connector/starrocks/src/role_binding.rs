@@ -170,8 +170,14 @@ impl novarocks_connector_api::connector::ConnectorCatalogControlFactory
             .and_then(|binding| binding.with_catalog_properties(catalog_properties))
             .map_err(ConnectorMaterializationError::from)?;
             context.check_active()?;
-            ConnectorControlRoleBinding::try_new(properties, Arc::new(control), None, None)
-                .map_err(ConnectorMaterializationError::from)
+            ConnectorControlRoleBinding::try_new(
+                std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
+                properties,
+                Arc::new(control),
+                None,
+                None,
+            )
+            .map_err(ConnectorMaterializationError::from)
         })
     }
 }

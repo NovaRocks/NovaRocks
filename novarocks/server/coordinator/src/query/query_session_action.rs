@@ -339,6 +339,7 @@ impl CoordinatorQuerySession {
         let preparation = if needs_properties {
             QueryFamilyPreparation::Declared(QuerySessionPreparation::new(
                 QuerySessionPreparationInput {
+                    access: self.access.clone(),
                     source: Arc::clone(&source),
                     parameters,
                     statement: family,

@@ -937,6 +937,47 @@ fn authentication_preflight_rejects_fixed_candidates_before_role_side_effects() 
 
 #[test]
 fn both_roles_await_one_cancellable_jwks_fetch_before_listening() {
+    check_startup_fetch("JWKS", |dir, address| {
+        let file = dir.join("config.properties");
+        let original = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(
+            &file,
+            format!(
+                "{original}http-server.process-forwarded=ACCEPT\n\
+             http-server.authentication.type=JWT\n\
+             http-server.authentication.jwt.key-file=http://{address}/keys\n"
+            ),
+        )
+        .unwrap();
+    });
+}
+
+#[test]
+fn both_roles_preview_rules_offline_and_await_one_cancellable_initial_fetch() {
+    check_startup_fetch("access control", |dir, address| {
+        let source = dir.join("access-control.properties");
+        let rules =
+            format!("access-control.name=file\nsecurity.config-file=http://{address}/keys\n");
+        let preview = [
+            "run",
+            "--etc-dir",
+            dir.to_str().unwrap(),
+            "--print-config",
+            "--format=json",
+        ];
+        std::fs::write(&source, format!("{rules}security.json-pointer=invalid\n")).unwrap();
+        for args in [&preview[..], &preview[..3]] {
+            let out = run_binary(args);
+            assert!(!out.status.success());
+            assert!(!String::from_utf8_lossy(&out.stdout).contains(READY));
+        }
+        std::fs::write(source, rules).unwrap();
+        let out = run_binary(&preview);
+        assert!(out.status.success(), "{out:?}");
+    });
+}
+
+fn check_startup_fetch(service: &str, configure: impl Fn(&Path, std::net::SocketAddr)) {
     use std::fs::{read_to_string, write};
     let _lock = lock_server_binary_smoke();
     for hang in [false, true] {
@@ -948,18 +989,11 @@ fn both_roles_await_one_cancellable_jwks_fetch_before_listening() {
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             listener.set_nonblocking(true).unwrap();
-            let file = dir.join("config.properties");
-            let original = read_to_string(&file).unwrap();
-            let address = listener.local_addr().unwrap();
-            write(
-                &file,
-                format!(
-                    "{original}http-server.process-forwarded=ACCEPT\n\
-                     http-server.authentication.type=JWT\n\
-                     http-server.authentication.jwt.key-file=http://{address}/keys\n"
-                ),
-            )
-            .unwrap();
+            configure(dir, listener.local_addr().unwrap());
+            assert_eq!(
+                listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
             let marker = dir.join("fetch");
             let log = dir.join("process.log");
             std::thread::scope(|scope| {
@@ -997,7 +1031,7 @@ fn both_roles_await_one_cancellable_jwks_fetch_before_listening() {
                     let mut command = ManagedCommand::new(env!("CARGO_BIN_EXE_novarocks"));
                     command.args(["run", "--etc-dir"]).arg(dir);
                     let mut child = ManagedProcess::spawn(
-                        format!("cancel {role} initial JWKS"),
+                        format!("cancel {role} initial {service}"),
                         command,
                         ReadyMarker::FileContains {
                             path: marker.clone(),

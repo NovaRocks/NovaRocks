@@ -467,8 +467,11 @@ impl AnalyzerScope {
         span: Span,
     ) -> Result<(ColumnId, FunctionValueType), AnalyzeError> {
         self.check_table_changes_name_collision(qualifier, name, span)?;
-        self.resolve_value_type(qualifier, name)
-            .map_err(|message| AnalyzeError::unknown_column(message, span))
+        let resolved = self
+            .resolve_value_type(qualifier, name)
+            .map_err(|message| AnalyzeError::unknown_column(message, span))?;
+        self.factory.borrow_mut().access.reference(resolved.0, span);
+        Ok(resolved)
     }
 
     /// A table_changes relation permits same-name result occurrences. Bind the

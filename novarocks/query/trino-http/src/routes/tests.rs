@@ -149,6 +149,14 @@ impl QuerySessionFactory for RefuseWorkFactory {
     fn cancel_all(&self, _: QueryCancellationReason) {}
 }
 pub(crate) fn auth() -> Arc<dyn novarocks_http_access::Authenticator> {
+    auth_with_policy(Arc::new(
+        novarocks_access_control_rules::DefaultSystemAccessControl,
+    ))
+}
+
+fn auth_with_policy(
+    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
+) -> Arc<dyn novarocks_http_access::Authenticator> {
     use novarocks_http_security::{
         PreparedAuthentication,
         config::{AuthenticationConfig, Mapping},
@@ -165,6 +173,7 @@ pub(crate) fn auth() -> Arc<dyn novarocks_http_access::Authenticator> {
         groups: None,
     })
     .unwrap()
+    .with_access_control(policy)
     .start(1)
     .unwrap()
 }
@@ -925,6 +934,379 @@ async fn submitting_with_password_freezes_groups_before_the_first_claim() {
             .identity();
         assert!(identity.credentials_verified() && identity.secure);
         assert_eq!(identity.groups(), [expected]);
+    }
+    registry.finalize().await;
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn independent_query_requests_recheck_the_owner_after_authorization_waits() {
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_query::identity::StatementIdentity;
+    use novarocks_query::query_control::{
+        ClientQueryConclusion, ClientQueryHistoryConfig, QueryApplicationControl,
+    };
+    let control = QueryControlService::new(Arc::new(
+        QueryApplicationControl::with_client_query_history(
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            ClientQueryHistoryConfig {
+                max_history: 0,
+                min_expire_age: Duration::from_secs(60),
+            },
+        ),
+    ));
+    let opened = Arc::new(AtomicUsize::new(0));
+    let registry = TrinoQueryRegistry::new(
+        tokio::runtime::Handle::current(),
+        Arc::new(RefuseWorkFactory(opened.clone())),
+        control,
+        Duration::from_secs(60),
+    );
+    let control = registry.control();
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let policy = Arc::new(TestPolicy::default());
+    let router = access
+        .finish(routes(registry.clone(), QueryTextLimit::default(), access))
+        .layer(Extension(auth_with_policy(policy.clone())));
+    let post = || {
+        control
+            .register_client_query(
+                control.mint_client_query_id(),
+                StatementIdentity::declared("alice").unwrap(),
+                None,
+                None,
+                ClientQueryTime::now(),
+            )
+            .unwrap()
+    };
+    let request = |method: Method, target: &str| {
+        let suffix = if method == Method::PUT { "/killed" } else { "" };
+        router.clone().oneshot(
+            Request::builder()
+                .method(method)
+                .uri(format!("/v1/query/{target}{suffix}"))
+                .header(HOST, "localhost")
+                .header("x-trino-user", "bob")
+                .body(Body::from("stop"))
+                .unwrap(),
+        )
+    };
+    let view = Call::System(SystemAction::ViewQueryOwnedBy("alice".into()));
+    let kill = Call::System(SystemAction::KillQueryOwnedBy("alice".into()));
+    for (method, call, retained, expired) in [
+        (Method::GET, view.clone(), StatusCode::OK, StatusCode::GONE),
+        (Method::HEAD, view, StatusCode::OK, StatusCode::GONE),
+        (
+            Method::DELETE,
+            kill.clone(),
+            StatusCode::NO_CONTENT,
+            StatusCode::NO_CONTENT,
+        ),
+        (Method::PUT, kill, StatusCode::CONFLICT, StatusCode::GONE),
+    ] {
+        for (evict, status) in [(false, retained), (true, expired)] {
+            let target = post();
+            let id = target.id().as_str();
+            let (entered, release) = policy.suspend(call.clone());
+            let (response, ()) = tokio::join!(request(method.clone(), id), async {
+                entered.await.unwrap();
+                let other = post();
+                for item in [&target, &other] {
+                    assert_eq!(
+                        control.settle_client_query(
+                            item,
+                            ClientQueryConclusion::Finished,
+                            ClientQueryTime::now()
+                        ),
+                        Some(ClientQueryConclusion::Finished)
+                    );
+                }
+                if evict {
+                    control.evict_client_query_history(
+                        std::time::Instant::now() + Duration::from_secs(61),
+                    );
+                }
+                release.send(Ok(())).unwrap();
+            });
+            assert_eq!(response.unwrap().status(), status);
+        }
+    }
+    let target = post();
+    let id = target.id().as_str();
+    policy.decide(|_, call| match call {
+        Call::System(SystemAction::KillQueryOwnedBy(_)) => Err(AccessError::Denied("kill".into())),
+        _ => Ok(()),
+    });
+    assert_eq!(
+        request(Method::GET, id).await.unwrap().status(),
+        StatusCode::OK
+    );
+    for method in [Method::PUT, Method::DELETE] {
+        assert_eq!(
+            request(method, id).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    policy.decide(|_, call| match call {
+        Call::System(SystemAction::SetUser { .. }) => Ok(()),
+        _ => Err(AccessError::SourceUnavailable("offline".into())),
+    });
+    for method in [Method::GET, Method::PUT, Method::DELETE] {
+        assert_eq!(
+            request(method, id).await.unwrap().status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+    assert!(control.client_query_cancellation(&target).is_none());
+    policy.decide(|_, call| match call {
+        Call::System(SystemAction::ViewQueryOwnedBy(_)) => Err(AccessError::Denied("view".into())),
+        _ => Ok(()),
+    });
+    assert_eq!(
+        request(Method::GET, id).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        request(Method::PUT, id).await.unwrap().status(),
+        StatusCode::ACCEPTED
+    );
+    let Some(novarocks_query::query_control::ClientQueryCancellation::Management(receipt)) =
+        control.client_query_cancellation(&target)
+    else {
+        panic!("expected original management cancellation")
+    };
+    assert_eq!(receipt.user(), "bob");
+    assert_eq!(receipt.message(), Some("stop"));
+    control.settle_client_query(
+        &target,
+        ClientQueryConclusion::Finished,
+        ClientQueryTime::now(),
+    );
+    assert_eq!(
+        request(Method::GET, id).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+    registry.finalize().await;
+}
+
+#[tokio::test]
+async fn execute_is_decided_once_at_claim_and_terminal_replay_uses_the_original_slug() {
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    let fixture = crate::fixtures::Fixture::new(false, true, Duration::from_secs(60));
+    let registry = &fixture.registry;
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let policy = Arc::new(TestPolicy::default());
+    let router = access
+        .finish(routes(registry.clone(), QueryTextLimit::default(), access))
+        .layer(Extension(auth_with_policy(policy.clone())));
+    let set = |allow: bool| {
+        policy.decide(move |_, call| match call {
+            Call::System(SystemAction::ExecuteQuery(_)) if !allow => {
+                Err(AccessError::Denied("execute".into()))
+            }
+            _ => Ok(()),
+        })
+    };
+    for (index, case) in ["deny", "allow", "cancel", "id", "slug", "offline"]
+        .into_iter()
+        .enumerate()
+    {
+        set(case != "allow");
+        let submit = Request::post(STATEMENT)
+            .header(HOST, "localhost")
+            .header("x-trino-user", "root")
+            .body(Body::from("PREPARE p FROM SELECT 17"))
+            .unwrap();
+        let page = json(router.clone().oneshot(submit).await.unwrap()).await;
+        let (id, slug, token) = endpoint(&page);
+        let cursor = format!("/v1/statement/executing/{id}/{slug}/{token}");
+        let call = Call::System(SystemAction::ExecuteQuery(id.clone()));
+        let count = || policy.calls().iter().filter(|(_, c)| c == &call).count();
+        let continuation = |method| {
+            router.clone().oneshot(
+                Request::builder()
+                    .uri(cursor.as_str())
+                    .method(method)
+                    .header(HOST, "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        let _ = continuation(Method::HEAD).await.unwrap();
+        assert_eq!(count(), 0);
+        let before = policy.calls().len();
+        set(case == "allow");
+        if case == "cancel" {
+            assert_eq!(
+                continuation(Method::DELETE).await.unwrap().status(),
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(count(), 0);
+            continue;
+        }
+        if matches!(case, "id" | "slug" | "offline") {
+            let (entered, mut release) = policy.suspend(call.clone());
+            let (response, ()) = tokio::join!(continuation(Method::GET), async {
+                entered.await.unwrap();
+                if case == "offline" {
+                    release
+                        .send(Err(AccessError::SourceUnavailable("offline".into())))
+                        .unwrap();
+                } else {
+                    let cancel = if case == "id" {
+                        let request = Request::delete(format!("/v1/query/{id}"))
+                            .header(HOST, "localhost")
+                            .header("x-trino-user", "root")
+                            .body(Body::empty())
+                            .unwrap();
+                        router.clone().oneshot(request).await.unwrap()
+                    } else {
+                        continuation(Method::DELETE).await.unwrap()
+                    };
+                    assert_eq!(cancel.status(), StatusCode::NO_CONTENT);
+                    release.closed().await;
+                }
+            });
+            let response = response.unwrap();
+            if case == "offline" {
+                let failed = json(response).await;
+                assert_ne!(failed["error"]["errorCode"], 4);
+                assert!(failed["error"].is_object());
+            }
+            assert_eq!(count(), 1);
+            continue;
+        }
+        let terminal = json(continuation(Method::GET).await.unwrap()).await;
+        assert_eq!(terminal.get("nextUri"), None);
+        if case == "deny" {
+            assert_eq!(terminal["error"]["errorCode"], 4);
+            assert_eq!(terminal["error"]["errorName"], "PERMISSION_DENIED");
+            assert_eq!(terminal["error"]["errorType"], "USER_ERROR");
+        } else {
+            assert_eq!(terminal["updateType"], "PREPARE");
+        }
+        set(case != "allow");
+        let replay = json(continuation(Method::GET).await.unwrap()).await;
+        assert_eq!(terminal, replay);
+        assert_eq!(count(), 1);
+        assert_eq!(policy.calls().len(), before + 1);
+        assert_eq!(
+            registry
+                .control()
+                .client_query_history_status()
+                .unwrap()
+                .rows,
+            index + 1
+        );
+    }
+    registry.finalize().await;
+}
+
+#[tokio::test]
+async fn authenticated_and_declared_callers_share_only_effective_user_query_rights() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_http_security::{PreparedAuthentication, config::*};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("passwords");
+    std::fs::write(
+        &path,
+        "alice:$2y$10$BqTb8hScP5DfcpmHo5PeyugxHz5Ky/qf3wrpD7SNm8sWuA3VlGqsa\n",
+    )
+    .unwrap();
+    let policy = Arc::new(TestPolicy::default());
+    let role = PreparedAuthentication::prepare(AuthenticationConfig {
+        https_methods: vec![novarocks_http_access::Method::Password],
+        allow_insecure_http: true,
+        management_user: None,
+        management_https: false,
+        insecure_mapping: Mapping::Identity,
+        password_mapping: Mapping::Identity,
+        jwt: None,
+        groups: None,
+        passwords: vec![
+            PasswordFile {
+                path,
+                refresh: Duration::from_secs(60),
+                cache_size: 1,
+            }
+            .into(),
+        ],
+    })
+    .unwrap()
+    .with_access_control(policy.clone())
+    .start(1)
+    .unwrap();
+    let auth: Arc<dyn novarocks_http_access::Authenticator> = role.clone();
+    let registry = registry(Arc::new(AtomicUsize::new(0)));
+    let access = HttpAccess::primary(HttpRole::Coordinator, ForwardedPolicy::Reject);
+    let router = access
+        .finish(routes(registry.clone(), QueryTextLimit::default(), access))
+        .layer(Extension(auth));
+    let submit = async |user: &str| {
+        let request = Request::post(STATEMENT)
+            .header(HOST, "localhost")
+            .header("x-trino-user", user)
+            .body(Body::from("SELECT 1"))
+            .unwrap();
+        let page = json(router.clone().oneshot(request).await.unwrap()).await;
+        page["id"].as_str().unwrap().to_owned()
+    };
+    let own = submit("alice").await;
+    for secure in [false, true] {
+        let id = submit("bob").await;
+        let request = async |method: Method, target: &str| {
+            let suffix = if method == Method::PUT { "/killed" } else { "" };
+            let mut request = Request::builder()
+                .method(method)
+                .uri(format!("/v1/query/{target}{suffix}"))
+                .header(HOST, "localhost")
+                .header("x-trino-user", "alice");
+            if secure {
+                request = request
+                    .header(
+                        "authorization",
+                        format!("Basic {}", STANDARD.encode("alice:user123")),
+                    )
+                    .extension(novarocks_http_access::ConnectionFacts {
+                        peer: "127.0.0.1:4141".parse().unwrap(),
+                        tls: true,
+                    });
+            }
+            router
+                .clone()
+                .oneshot(request.body(Body::from("stop")).unwrap())
+                .await
+                .unwrap()
+                .status()
+        };
+        policy.decide(|_, call| match call {
+            Call::System(SystemAction::KillQueryOwnedBy(_)) => {
+                Err(AccessError::Denied("kill".into()))
+            }
+            _ => Ok(()),
+        });
+        assert_eq!(request(Method::GET, &id).await, StatusCode::OK);
+        assert_eq!(request(Method::PUT, &id).await, StatusCode::FORBIDDEN);
+        assert_eq!(request(Method::DELETE, &id).await, StatusCode::FORBIDDEN);
+        policy.decide(|_, call| match call {
+            Call::System(SystemAction::ViewQueryOwnedBy(_)) => {
+                Err(AccessError::Denied("view".into()))
+            }
+            _ => Ok(()),
+        });
+        assert_eq!(request(Method::GET, &own).await, StatusCode::OK);
+        assert_eq!(request(Method::GET, &id).await, StatusCode::FORBIDDEN);
+        assert_eq!(request(Method::PUT, &id).await, StatusCode::ACCEPTED);
+        let other = submit("bob").await;
+        assert_eq!(
+            request(Method::DELETE, &other).await,
+            StatusCode::NO_CONTENT
+        );
     }
     registry.finalize().await;
     role.shutdown().await;

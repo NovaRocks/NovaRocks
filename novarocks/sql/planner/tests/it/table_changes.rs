@@ -103,8 +103,32 @@ fn finish_description(
             column("_change_type", DataType::Utf8),
             column("_change_type", DataType::Utf8),
             column("_change_ordinal", DataType::Int32),
+            column("_change_version_id", DataType::Int64),
+            column(
+                "_change_timestamp",
+                DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None),
+            ),
+            column("order_id", DataType::Int64),
         ],
     )?;
+    let access = fact.relation_access();
+    assert_eq!(
+        access.relation,
+        TableIdentity::new("ice", "fixture", "events")
+    );
+    assert_eq!(access.span, needs[0].span());
+    assert_eq!(
+        access.columns,
+        [
+            "order_id",
+            "_change_type",
+            "_change_ordinal",
+            "_change_version_id",
+            "_change_timestamp"
+        ]
+        .map(String::from)
+        .into()
+    );
     SqlCompiler::finish(
         compilation,
         SqlFactBatch::TableChanges(Box::new([fact])),
@@ -116,7 +140,7 @@ fn finish_description(
 fn table_changes_has_no_statistics_request_and_binds_duplicate_columns_by_occurrence() {
     let control = SqlCompileControl::unbounded();
     let sql = "SELECT ordinal, event_type, business_type FROM
-        TABLE(system.table_changes('fixture', 'events', 1, 2)) AS e(business_type, event_type, ordinal)";
+        TABLE(system.table_changes('fixture', 'events', 1, 2)) AS e(business_type, event_type, ordinal, version_id, change_time, id)";
     let SqlCompileProgress::Incomplete(compilation) = finish_description(sql, &control).unwrap()
     else {
         panic!("expected connector read request");
@@ -138,6 +162,23 @@ fn table_changes_has_no_statistics_request_and_binds_duplicate_columns_by_occurr
     positions.sort_unstable();
     assert_eq!(positions, [0, 1, 2]);
     assert!(need.predicates().is_empty());
+}
+
+#[test]
+fn table_changes_authorizes_full_endpoint_before_ordinal_projection() {
+    let control = SqlCompileControl::unbounded();
+    let SqlCompileProgress::Incomplete(compilation) = finish_description(
+        "SELECT _change_ordinal FROM TABLE(ice.system.table_changes('fixture', 'events', 1, 2))",
+        &control,
+    )
+    .unwrap() else {
+        panic!("expected a projected read")
+    };
+    let SqlNeedBatch::ConnectorReads(needs) = compilation.needs() else {
+        panic!("expected a projected read")
+    };
+    assert_eq!(needs[0].columns().len(), 1);
+    assert_eq!(needs[0].columns()[0].relation_column_index(), Some(2));
 }
 
 #[test]

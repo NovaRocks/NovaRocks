@@ -37,7 +37,7 @@ use novarocks_query::{
     protocol_delivery::GovernedCompletionStatementResult,
     query_control::{
         ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientQueryHistoryConfig, ClientQueryState,
-        ClientQueryTime, KillClientQueryError, QueryApplicationControl,
+        KillClientQueryError, QueryApplicationControl,
     },
     session_control::{QueryControlService, SessionIdentity},
     session_effects::SessionEffects,
@@ -1195,16 +1195,14 @@ async fn registered_management_kill_keeps_one_query_backing_and_replays_original
             .as_ptr(),
     );
     let (requester, owner) = fixture.management_requester();
-    fixture
-        .state
-        .control
-        .kill_client_query(
-            requester.token(),
-            entry.id.as_str(),
-            Some("stop from management"),
-            ClientQueryTime::now(),
-        )
-        .unwrap();
+    crate::fixtures::kill(
+        &fixture.state.control,
+        requester.token(),
+        entry.id.as_str(),
+        Some("stop from management"),
+    )
+    .await
+    .unwrap();
     drop(owner);
     drop(requester);
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -1278,16 +1276,14 @@ async fn management_kill_accepted_during_work_wins_late_delete() {
     let page = get(&fixture.registry, &entry, 0).await;
     let next = next(&page);
     let (requester, owner) = fixture.management_requester();
-    fixture
-        .state
-        .control
-        .kill_client_query(
-            requester.token(),
-            entry.id.as_str(),
-            None,
-            ClientQueryTime::now(),
-        )
-        .unwrap();
+    crate::fixtures::kill(
+        &fixture.state.control,
+        requester.token(),
+        entry.id.as_str(),
+        None,
+    )
+    .await
+    .unwrap();
     drop(owner);
     drop(requester);
     fixture.registry.cancel(&entry).await;

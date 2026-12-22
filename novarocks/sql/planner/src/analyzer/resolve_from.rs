@@ -415,6 +415,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     .map(|part| part.value.as_str())
                     .unwrap_or(&source.declaration.table),
                 Some(source.kind),
+                node.name.span,
             );
         }
         let name = &node.name;
@@ -514,6 +515,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 db_lower,
                 table_def.planner,
                 metadata_ty,
+                name.span,
+                format!("{tbl_lower}${}", metadata.value.to_lowercase()),
                 alias.map(|a| a.name.value.clone()),
             );
         }
@@ -591,6 +594,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 metadata.relation.namespace,
                 table.planner,
                 metadata.kind,
+                name.span,
+                tbl_lower,
                 Some(qualifier),
             );
         }
@@ -607,7 +612,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     version.span,
                 ));
             }
-            return self.analyze_system_table(declaration.clone(), alias, &tbl, None);
+            return self.analyze_system_table(declaration.clone(), alias, &tbl, None, name.span);
         }
 
         let resolved_table = if let Some(version) = version {
@@ -664,6 +669,41 @@ impl<'a> super::AnalyzerContext<'a> {
             &resolved_table.catalog.columns,
             self.control,
         )?;
+        // Authorize the SQL relation and public columns, never a private
+        // materialized storage layout or its helper fields.
+        let mut identity = resolved_table.catalog.identity.clone();
+        if mv_view_columns.is_some() {
+            identity.namespace.clone_from(&db_lower);
+            identity.table.clone_from(&tbl_lower);
+        }
+        let occurrence = self.factory.borrow_mut().access.bind(
+            identity,
+            name.span,
+            column_ids
+                .iter()
+                .zip(&resolved_table.catalog.columns)
+                .map(|(&id, column)| (id, column.name.as_str())),
+        );
+        if source.mv_read_selection() == crate::planner::table::SqlMvReadSelection::Branch
+            && let Some(crate::planning::catalog::SqlTimeTravelSelection::NamedReference(branch)) =
+                source.mv_read_selection_key()
+        {
+            self.factory
+                .borrow_mut()
+                .access
+                .set_branch(occurrence, branch);
+        }
+        if (self.purpose == super::QueryAnalysisPurpose::WriteSource
+            || self
+                .prepared_parameters
+                .is_some_and(|parameters| parameters.is_description()))
+            && name.span == novarocks_sql_parser::SYNTHETIC
+        {
+            self.factory
+                .borrow_mut()
+                .access
+                .generated_target(occurrence);
+        }
         if let Some(ordinals) = &mv_view_columns {
             let mut physical = vec![None; table_def.columns.len()];
             for (ordinal, column) in ordinals.iter().zip(column_ids) {
@@ -698,6 +738,13 @@ impl<'a> super::AnalyzerContext<'a> {
                 &resolved_table.catalog.hidden_columns,
                 self.control,
             )?;
+            self.factory.borrow_mut().access.extend(
+                occurrence,
+                meta_ids
+                    .iter()
+                    .zip(&resolved_table.catalog.hidden_columns)
+                    .map(|(&id, column)| (id, column.name.as_str())),
+            );
             self.describe_table_origin(&meta_ids, &resolved_table.catalog.identity);
             column_ids.extend(meta_ids);
         }
@@ -742,6 +789,8 @@ impl<'a> super::AnalyzerContext<'a> {
         database: String,
         table: TableDef,
         metadata_table_type: MetadataTableKind,
+        span: novarocks_sql_parser::Span,
+        relation_name: String,
         alias: Option<String>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         let mut scope = self.new_scope();
@@ -752,8 +801,20 @@ impl<'a> super::AnalyzerContext<'a> {
             .iter()
             .map(|column| scope.add_table_column(Some(qualifier), column, self.control))
             .collect::<Result<Vec<_>, AnalyzeError>>()?;
+        let crate::planner::table::ScanSource::Sql(source) = &table.source;
+        self.factory.borrow_mut().access.bind(
+            novarocks_catalog_types::naming::TableIdentity::new(
+                &source.table.catalog,
+                &database,
+                &relation_name,
+            ),
+            span,
+            column_ids
+                .iter()
+                .zip(&table.columns)
+                .map(|(&id, column)| (id, column.name.as_str())),
+        );
         if self.factory.borrow().prepared_description.is_some() {
-            let crate::planner::table::ScanSource::Sql(source) = &table.source;
             let origin = novarocks_catalog_types::naming::TableIdentity::new(
                 &source.table.catalog,
                 &database,
@@ -855,6 +916,7 @@ impl<'a> super::AnalyzerContext<'a> {
         alias: Option<RelationAlias<'_>>,
         qualifier: &str,
         statement_relation: Option<StatementSystemRelation>,
+        span: novarocks_sql_parser::Span,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         let alias_name =
             alias.map_or_else(|| qualifier.to_owned(), |alias| alias.name.value.clone());
@@ -880,6 +942,20 @@ impl<'a> super::AnalyzerContext<'a> {
                 is_internal: false,
             });
             required_columns.push(ordinal);
+        }
+        if statement_relation.is_none() {
+            let origin = novarocks_catalog_types::naming::TableIdentity::new(
+                declaration.binding.catalog_name(),
+                &declaration.schema,
+                &declaration.table,
+            );
+            self.factory.borrow_mut().access.bind(
+                origin,
+                span,
+                output_columns
+                    .iter()
+                    .map(|field| (field.column_id, field.name.as_str())),
+            );
         }
         if let Some(alias) = alias {
             crate::analysis::schema::apply_column_aliases(

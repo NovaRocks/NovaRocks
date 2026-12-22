@@ -31,6 +31,7 @@ use base64::{
     engine::{DecodePaddingMode, GeneralPurpose},
 };
 use http::HeaderMap;
+use novarocks_access_control::{AccessError, AccessSubject, SystemAccessControl, SystemAction};
 use novarocks_http_access::{
     AuthenticationError as Error, Authenticator, Challenges, IdentityUse, Method, RequestIdentity,
 };
@@ -39,7 +40,7 @@ use ring::hmac;
 use std::{fmt, sync::Arc};
 
 #[derive(Clone)]
-pub struct PreparedAuthentication(Arc<Prepared>);
+pub struct PreparedAuthentication(Arc<Prepared>, Arc<dyn SystemAccessControl>);
 
 struct Prepared {
     methods: Vec<Method>,
@@ -135,19 +136,27 @@ impl PreparedAuthentication {
                 Snapshot::prepare(file.refresh, move || load_groups(&file)).map_err(|e| (Groups, e))
             })
             .transpose()?;
-        Ok(Self(Arc::new(Prepared {
-            methods: config.https_methods,
-            allow_http: config.allow_insecure_http,
-            fixed: config.management_user,
-            fixed_https: config.management_https,
-            insecure_mapping: UserMapping::prepare(config.insecure_mapping)
-                .map_err(|e| (InsecureMapping, e))?,
-            password_mapping: UserMapping::prepare(config.password_mapping)
-                .map_err(|e| (PasswordMapping, e))?,
-            passwords,
-            jwt,
-            groups,
-        })))
+        Ok(Self(
+            Arc::new(Prepared {
+                methods: config.https_methods,
+                allow_http: config.allow_insecure_http,
+                fixed: config.management_user,
+                fixed_https: config.management_https,
+                insecure_mapping: UserMapping::prepare(config.insecure_mapping)
+                    .map_err(|e| (InsecureMapping, e))?,
+                password_mapping: UserMapping::prepare(config.password_mapping)
+                    .map_err(|e| (PasswordMapping, e))?,
+                passwords,
+                jwt,
+                groups,
+            }),
+            Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
+        ))
+    }
+
+    pub fn with_access_control(mut self, policy: Arc<dyn SystemAccessControl>) -> Self {
+        self.1 = policy;
+        self
     }
 
     /// The role owns this future before any listener or periodic work exists.
@@ -200,6 +209,7 @@ impl PreparedAuthentication {
             .collect();
         Ok(Arc::new(RoleAuthentication {
             config: self.0.clone(),
+            policy: self.1.clone(),
             passwords,
             permits,
             pool,
@@ -218,6 +228,7 @@ enum PasswordAuthenticator {
 // Design: ADR-0334 (docs/adr/ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md)
 pub struct RoleAuthentication {
     config: Arc<Prepared>,
+    policy: Arc<dyn SystemAccessControl>,
     files: Arc<FileTasks>,
     pool: Option<ComputePool>,
     passwords: Vec<PasswordAuthenticator>,
@@ -300,6 +311,7 @@ impl RoleAuthentication {
         &self,
         headers: &HeaderMap,
         secure: bool,
+        purpose: IdentityUse,
         method: Method,
         principal: &str,
         mapped_user: String,
@@ -323,20 +335,59 @@ impl RoleAuthentication {
         }
         let user = requested.unwrap_or(&mapped_user);
         let original = original.unwrap_or(user);
-        if original != mapped_user || user != original {
-            return Err(Error::PermissionDenied);
-        }
-        let groups = match &self.config.groups {
-            None => vec![],
-            Some(file) => file
-                .current(&self.files)
-                .await?
-                .get(user)
+        let group_snapshot = match &self.config.groups {
+            None => None,
+            Some(file) => Some(file.current(&self.files).await?),
+        };
+        let subject = |name: &str| {
+            let groups = group_snapshot
+                .as_ref()
+                .and_then(|g| g.get(name))
                 .into_iter()
                 .flatten()
                 .cloned()
-                .collect(),
+                .collect();
+            AccessSubject::new(name, groups).map_err(|_| Error::PermissionDenied)
         };
+        let check = async |actor: &AccessSubject, action: SystemAction| {
+            self.policy
+                .check_system(actor, &action)
+                .await
+                .map_err(|e| match e {
+                    AccessError::Denied(_) => Error::PermissionDenied,
+                    AccessError::SourceUnavailable(_) | AccessError::NotSupported(_) => {
+                        Error::Unavailable
+                    }
+                })
+        };
+        let mapped = subject(&mapped_user)?;
+        let set = |name: &str| SystemAction::SetUser {
+            principal: principal.into(),
+            user: name.into(),
+        };
+        check(&mapped, set(original)).await?;
+        if original != mapped_user {
+            check(&mapped, SystemAction::Impersonate(original.into())).await?;
+        }
+        if original != user {
+            let actor = subject(original)?;
+            check(&actor, set(user)).await?;
+            check(&actor, SystemAction::Impersonate(user.into())).await?;
+        }
+        let effective = subject(user)?;
+        match purpose {
+            IdentityUse::Statement => {}
+            IdentityUse::ManagementRead => {
+                check(&effective, SystemAction::ReadSystemInformation).await?
+            }
+            IdentityUse::ManagementWrite => {
+                if !secure || !matches!(method, Method::Password | Method::Jwt) {
+                    return Err(Error::PermissionDenied);
+                }
+                check(&effective, SystemAction::WriteSystemInformation).await?;
+            }
+        }
+        let groups = effective.groups().to_vec();
         Ok(RequestIdentity {
             principal: principal.into(),
             original_user: original.into(),
@@ -351,6 +402,10 @@ impl RoleAuthentication {
 
 #[async_trait::async_trait]
 impl Authenticator for RoleAuthentication {
+    fn access_control(&self) -> Arc<dyn SystemAccessControl> {
+        Arc::clone(&self.policy)
+    }
+
     async fn authenticate(
         &self,
         headers: &HeaderMap,
@@ -358,12 +413,22 @@ impl Authenticator for RoleAuthentication {
         purpose: IdentityUse,
     ) -> Result<RequestIdentity, Error> {
         let config = &self.config;
+        if purpose == IdentityUse::ManagementWrite && !secure {
+            return Err(Error::PermissionDenied);
+        }
         if purpose == IdentityUse::ManagementRead
             && (!secure || config.fixed_https)
             && let Some(user) = &config.fixed
         {
             return self
-                .authorize(headers, secure, Method::FixedManagement, user, user.clone())
+                .authorize(
+                    headers,
+                    secure,
+                    purpose,
+                    Method::FixedManagement,
+                    user,
+                    user.clone(),
+                )
                 .await;
         }
         let methods = if secure {
@@ -424,7 +489,7 @@ impl Authenticator for RoleAuthentication {
             };
             if let Some(mapped) = mapped {
                 return self
-                    .authorize(headers, secure, method, principal, mapped)
+                    .authorize(headers, secure, purpose, method, principal, mapped)
                     .await;
             }
         }

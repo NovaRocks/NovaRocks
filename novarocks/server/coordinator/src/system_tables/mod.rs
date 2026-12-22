@@ -20,6 +20,8 @@ mod batch;
 mod construction;
 mod discovery_storage;
 pub(crate) use discovery_storage::DiscoveryStorage;
+mod listing_access;
+pub(crate) use listing_access::ListingAccess;
 mod metadata_type;
 mod pinned_catalog;
 mod provider;

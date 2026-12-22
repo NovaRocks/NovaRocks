@@ -39,6 +39,7 @@ fn descriptors_are_the_frozen_analyze_contract() {
             "sql.analyze.table_reference_schema_not_found",
             "sql.analyze.table_reference_not_found",
             "sql.analyze.unknown_column",
+            "sql.analyze.permission_denied",
             "sql.analyze.unknown_function",
             "sql.analyze.operator_not_found",
             "sql.analyze.unknown_type",

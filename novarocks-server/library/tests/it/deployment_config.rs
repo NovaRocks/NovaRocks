@@ -438,8 +438,8 @@ fn explicit_security_plugin_replaces_default_path_even_when_missing() {
     let default = fixture.write("access-control.properties", "access-control.name=file\n");
     let denied = fixture.refuses(
         "fe",
-        DiagnosticKind::UnsupportedPlugin(Impact::Security),
-        None,
+        DiagnosticKind::MissingValue,
+        Some("security.config-file"),
     );
     assert_eq!(denied.source.path, default.canonicalize().unwrap());
 
@@ -452,8 +452,8 @@ fn explicit_security_plugin_replaces_default_path_even_when_missing() {
     assert_eq!(missing.source.path, file.canonicalize().unwrap());
     let denied = fixture.refuses(
         "fe",
-        DiagnosticKind::UnsupportedPlugin(Impact::Security),
-        None,
+        DiagnosticKind::MissingValue,
+        Some("security.config-file"),
     );
     assert_eq!(denied.source.path, file.canonicalize().unwrap());
 }

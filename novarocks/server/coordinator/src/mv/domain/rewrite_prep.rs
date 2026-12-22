@@ -62,6 +62,16 @@ pub(crate) fn admitted_runtime(
 // reads, including ineligible names and aliases for the same public UUID.
 const MAX_REWRITE_NAMES: usize = 16;
 
+fn discover_candidates(
+    restricted: bool,
+    snapshot: impl FnOnce() -> Vec<RewriteHit>,
+) -> Vec<RewriteHit> {
+    if restricted {
+        return Vec::new();
+    }
+    snapshot()
+}
+
 fn visible_names(
     hits: Vec<RewriteHit>,
     mut admit: impl FnMut(&CatalogName) -> Option<ConnectorControlRuntimeId>,
@@ -135,9 +145,10 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
             }
         }
     }
-    let visible = visible_names(index.snapshot_hits(&requested_physical), |catalog| {
-        admitted_runtime(application, catalog)
+    let hits = discover_candidates(catalog_facts.restrict_mv_data(), || {
+        index.snapshot_hits(&requested_physical)
     });
+    let visible = visible_names(hits, |catalog| admitted_runtime(application, catalog));
     let visible_count = visible.len();
     let mut space = AnswerSpace {
         remaining: need.definition_budget(),
@@ -964,3 +975,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "rewrite_prep/tests.rs"]
+mod access_tests;

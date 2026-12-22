@@ -45,6 +45,8 @@ use novarocks_connector_types::{
 #[derive(Clone)]
 // Design: ADR-0130 (docs/adr/ADR-0130-connector-role-binding-generation-ownership.md)
 pub struct ConnectorControlHost {
+    access_control: Arc<dyn novarocks_access_control::SystemAccessControl>,
+    restrict_materialized_views: bool,
     generations: CatalogGenerationOwner<ControlGeneration>,
     /// Serializes lifecycle mutations without storing any generation facts.
     /// `CatalogGenerationOwner` remains the sole routing and retention owner.
@@ -182,11 +184,59 @@ impl ConnectorControlHost {
             },
         );
         Self {
+            access_control: Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
+            restrict_materialized_views: false,
             generations,
             lifecycle: Arc::new(Mutex::new(())),
             compatibility,
             role_factories: Arc::new(role_factories),
         }
+    }
+
+    /// Bind the ordered system policies to this host's published FE generations.
+    /// The resolver clones the policy while the generation is pinned. No catalog
+    /// lock or generation pin is held while a policy waits for its source.
+    pub fn with_system_policies(
+        mut self,
+        policies: Vec<Arc<dyn novarocks_access_control::SystemAccessControl>>,
+        restrict_materialized_views: bool,
+    ) -> Result<Self, String> {
+        use novarocks_access_control::AccessError;
+        let generations = self.generations.clone();
+        self.access_control = Arc::new(novarocks_access_control_rules::AccessControlManager::new(
+            policies,
+            move |name| {
+                use novarocks_catalog_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
+                if matches!(name, DEFAULT_CATALOG | SYSTEM_CATALOG) {
+                    return Ok(None);
+                }
+                let unavailable = || {
+                    AccessError::SourceUnavailable(format!(
+                        "Access control for catalog {name} is unavailable"
+                    ))
+                };
+                let catalog = CatalogName::parse(name).map_err(|_| unavailable())?;
+                let generation = generations
+                    .acquire_current(&catalog)
+                    .map_err(|_| unavailable())?;
+                let binding = generation
+                    .runtime()
+                    .role_binding
+                    .as_ref()
+                    .ok_or_else(unavailable)?;
+                Ok(Some(binding.access_control().clone()))
+            },
+        )?);
+        self.restrict_materialized_views = restrict_materialized_views;
+        Ok(self)
+    }
+
+    pub fn access_control(&self) -> Arc<dyn novarocks_access_control::SystemAccessControl> {
+        self.access_control.clone()
+    }
+
+    pub fn restrict_materialized_views(&self) -> bool {
+        self.restrict_materialized_views
     }
 
     /// Resolve the one factory selected for a connector during composition.
@@ -1237,6 +1287,7 @@ pub(crate) mod tests {
                 .with_catalog_properties(properties.clone())
                 .unwrap();
             let binding = ConnectorControlRoleBinding::try_new(
+                std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
                 NormalizedCatalogProperties::try_new(properties).unwrap(),
                 Arc::new(control),
                 None,

@@ -125,6 +125,10 @@ impl AnalyzerContext<'_> {
             identity: &view.identity,
         };
         self.view_stack.push(view, span)?;
+        self.factory
+            .borrow_mut()
+            .access
+            .enter_view(&view.identity, span);
         let result = self.analyze_isolated_view_body(
             &query,
             &catalog,
@@ -191,7 +195,12 @@ impl AnalyzerContext<'_> {
             }
         }
         work.finish().map_err(AnalyzeError::control)?;
-        let passthrough = passthrough_columns.iter().all(|passthrough| *passthrough);
+        // Different public view names can project the same input symbol.
+        // Give repeated outputs their own identity so selecting one name
+        // never authorizes (or implicitly selects) its sibling.
+        let mut exposed = std::collections::HashSet::new();
+        let passthrough = passthrough_columns.iter().all(|passthrough| *passthrough)
+            && source.iter().all(|field| exposed.insert(field.column_id));
         if passthrough {
             for (field, declared) in resolved
                 .output_columns
@@ -202,6 +211,7 @@ impl AnalyzerContext<'_> {
                 field.field_name = Some(declared.name.to_string());
             }
         } else {
+            exposed.clear();
             let inner_alias = "__stored_view_body".to_string();
             let input_columns = resolved.output_columns.clone();
             let mut projection = Vec::with_capacity(view.columns.len());
@@ -258,8 +268,15 @@ impl AnalyzerContext<'_> {
                     )?
                 };
                 let value_type = expression.value_type.clone();
-                let id = if passthrough {
+                let id = if passthrough && exposed.insert(field.column_id) {
                     field.column_id
+                } else if passthrough {
+                    let id = self.alloc_column_id(None, field.name.clone(), value_type.clone());
+                    self.factory
+                        .borrow_mut()
+                        .transfer_value_provenance(field.column_id, id)
+                        .map_err(AnalyzeError::internal)?;
+                    id
                 } else {
                     let id = self.alloc_column_id(None, field.name.clone(), value_type.clone());
                     let logical = self.logical_output_type(None, &expression, &self.new_scope())?;
@@ -352,6 +369,10 @@ impl AnalyzerContext<'_> {
             quoted_files: format!("{}$files", identity.table),
             used: Cell::new(false),
         };
+        self.factory
+            .borrow_mut()
+            .access
+            .enter_view(&view.identity, span);
         let resolved = self
             .analyze_isolated_view_body(
                 &query,
@@ -457,6 +478,15 @@ impl AnalyzerContext<'_> {
             .map_or(relation_name, |alias| alias.name.value.as_str())
             .to_string();
         let mut fields = resolved.output_columns.clone();
+        self.factory
+            .borrow_mut()
+            .access
+            .expose_view(fields.iter().map(|field| {
+                (
+                    field.column_id,
+                    field.field_name.as_deref().unwrap_or(&field.name),
+                )
+            }));
         if let Some(alias) = alias {
             crate::analysis::schema::apply_column_aliases(&mut fields, alias.columns, alias.span)?;
         }

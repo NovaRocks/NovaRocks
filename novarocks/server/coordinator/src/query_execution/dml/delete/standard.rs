@@ -160,7 +160,8 @@ pub(super) async fn describe_predicate_delete(
         &mutation,
         target_binding.metadata(),
         target_binding.planning_pin(),
-    )?;
+    )?
+    .with_mutation_target(&target.table, Some(target_ref.to_owned()));
     Ok((query, overlay))
 }
 
@@ -232,7 +233,13 @@ pub(super) async fn prepare_delete_statement_async(
         &mutation,
         target_binding.metadata(),
         target_binding.planning_pin(),
-    )?;
+    )?
+    .with_mutation_target(
+        &target.table,
+        stmt.target
+            .branch_is_explicit()
+            .then(|| target_ref.to_owned()),
+    );
     Ok(super::PreparedDeleteWrite {
         state: state.clone(),
         target: target.clone(),

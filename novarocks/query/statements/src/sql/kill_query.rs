@@ -226,6 +226,7 @@ pub fn control_error(error: KillClientQueryError, query_id: &str) -> QueryServic
             .service_error(None, format!("Target query not found: {query_id}")),
         KillClientQueryError::NotRunning => KillQuerySqlError::NotRunning
             .service_error(None, format!("Target query is not running: {query_id}")),
+        KillClientQueryError::Authorization(error) => error.into(),
         KillClientQueryError::PermissionDenied => KillQuerySqlError::PermissionDenied
             .service_error(None, format!("Access Denied: Cannot kill query {query_id}")),
         KillClientQueryError::UnknownRequester => QueryServiceError::new(

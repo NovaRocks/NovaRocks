@@ -90,6 +90,36 @@ pub(super) struct MetadataPreparation {
 }
 
 impl MaintenanceCommandExecutor {
+    pub(crate) async fn check_table_procedure(
+        access: &novarocks_access_control::StatementAccess,
+        catalog: &str,
+        table: novarocks_access_control::TableName,
+        statement: &TrinoTableExecute,
+        kind: TableProcedureKind,
+    ) -> novarocks_access_control::AccessResult {
+        use novarocks_access_control::CatalogAction;
+        access
+            .check_catalog(
+                catalog,
+                CatalogAction::ExecuteTableProcedure {
+                    table: table.clone(),
+                    procedure: statement.procedure_name.value.to_lowercase(),
+                },
+            )
+            .await?;
+        // WHERE is rejected by the original binder for every supported procedure.
+        let branch = statement.table.branch.as_ref().map(|id| id.value.clone());
+        access
+            .check_select_from_columns(catalog, table.clone(), branch.clone(), Default::default())
+            .await?;
+        if kind == TableProcedureKind::AddFiles {
+            access
+                .check_catalog(catalog, CatalogAction::InsertIntoTable { table, branch })
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Called in the original statement's preparation, with its own constant
     /// interpreter on the admitted CPU and the already-frozen request facts.
     pub(crate) fn prepare_trino_table_execute(

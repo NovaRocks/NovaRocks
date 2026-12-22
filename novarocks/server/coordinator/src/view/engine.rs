@@ -38,8 +38,8 @@ use novarocks_query::persisted_query_definition::{
     PersistedQueryDefinition, PersistedQueryDialect,
 };
 use novarocks_query::view::{
-    CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition,
-    ViewDefinitionAnalysisRequest, ViewEngine, ViewTarget,
+    CreateExternalViewRequest, ResolvedExternalView, ViewDefinitionAnalysisRequest, ViewEngine,
+    ViewTarget,
 };
 #[cfg(test)]
 use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewService, ViewStatementResult};
@@ -62,6 +62,16 @@ impl ViewService for EmptyViewService {
         _command: ViewCommand<'_>,
         _context: ViewRequestContext<'_>,
     ) -> Result<ViewStatementResult, novarocks_query::api::CommandError> {
+        Err("view service is not injected".to_string().into())
+    }
+
+    fn publish_create(
+        &self,
+        _engine: &dyn novarocks_query::view::ViewEngine,
+        _prepared: novarocks_query::view::PreparedViewCreation,
+        _source: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
         Err("view service is not injected".to_string().into())
     }
 
@@ -245,7 +255,7 @@ impl ViewEngine for CoordinatorViewEngine {
         &self,
         request: ViewDefinitionAnalysisRequest<'_>,
         context: &ConnectorRequestContext,
-    ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError> {
+    ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
         let catalog_service_snapshot =
             crate::catalog_application::query_catalog::catalog_service_snapshot(self);
         let connector =
@@ -299,13 +309,13 @@ impl ViewEngine for CoordinatorViewEngine {
         }
         connector.seal_catalog_observations();
         preparation
-            .analyze_view_definition(
+            .analyze_view_definition_with_access(
                 self.function_catalog(),
                 Arc::clone(self.kernel.sealed_functions()),
                 self.kernel.constant_policy(),
                 request.statement_session,
             )
-            .map(|columns| columns.into_vec())
+            .map(|(columns, reads)| (columns.into_vec(), reads))
     }
 }
 
@@ -376,7 +386,8 @@ mod tests {
             &self,
             _request: ViewDefinitionAnalysisRequest<'_>,
             _context: &ConnectorRequestContext,
-        ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError> {
+        ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError>
+        {
             unreachable!("empty view service must not access the engine")
         }
     }
@@ -390,7 +401,7 @@ mod tests {
         };
         let request = CreateExternalViewRequest {
             target: target.clone(),
-            columns: vec![ViewColumnDefinition {
+            columns: vec![novarocks_query::view::ViewColumnDefinition {
                 name: "sale_count".into(),
                 value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,

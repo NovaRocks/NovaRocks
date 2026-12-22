@@ -116,9 +116,8 @@ impl ColumnProperties {
     }
 }
 
-type CaptureFuture = Pin<
-    Box<dyn Future<Output = Result<StatisticsTargetCapture, StatisticsApplicationError>> + Send>,
->;
+type CaptureFuture =
+    Pin<Box<dyn Future<Output = Result<StatisticsTargetCapture, QueryServiceError>> + Send>>;
 
 /// Role-local execution capability. It creates one original per-statement
 /// Source; it has no job repository, queue or query permit transfer.
@@ -227,7 +226,7 @@ struct StatementStatisticsAction {
     cpu: Option<Arc<dyn StatisticsCpuPort>>,
     wake: Arc<StatisticsWake>,
     capture: Option<CaptureFuture>,
-    captured: Option<Result<StatisticsTargetCapture, StatisticsApplicationError>>,
+    captured: Option<Result<StatisticsTargetCapture, QueryServiceError>>,
     state: Option<StatisticsState>,
     delivered: bool,
     io_close_failure: Option<WorkError>,
@@ -292,7 +291,7 @@ impl StatementStatisticsAction {
             let source = input.clone();
             let cpu = self.cpu.as_ref().unwrap().clone();
             self.capture = Some(Box::pin(async move {
-                source
+                let captured = source
                     .resolver
                     .capture_table_object_async(
                         &source.target,
@@ -301,6 +300,21 @@ impl StatementStatisticsAction {
                         cpu,
                     )
                     .await
+                    .map_err(|error| error.to_query_service_error())?;
+                let access = source
+                    .resolver
+                    .statement_access(&source.context)
+                    .map_err(|error| error.to_query_service_error())?;
+                tokio::select! {
+                    biased;
+                    reason = source.execution.cancellation().cancelled() => {
+                        Err(novarocks_query::session_outcome::cancellation_error(reason))
+                    }
+                    checked = source.target.check_analyze(&access, captured.binding.authorization_columns.clone()) => {
+                        checked?;
+                        Ok(captured)
+                    }
+                }
             }));
         }
         if let Some(capture) = self.capture.as_mut() {
@@ -308,7 +322,7 @@ impl StatementStatisticsAction {
             drop(self.capture.take());
         }
         if let Some(Err(error)) = &self.captured {
-            return Poll::Ready(Err(error.to_query_service_error()));
+            return Poll::Ready(Err(error.clone()));
         }
         owner.scope().check().map_err(scope_failure)?;
         if let Some(properties) = self.properties.as_mut() {
@@ -348,11 +362,7 @@ impl StatementStatisticsAction {
             .execution
             .for_statement_retention(capacity)
             .map_err(scope_failure)?;
-        let captured = self
-            .captured
-            .take()
-            .unwrap()
-            .map_err(|e| e.to_query_service_error())?;
+        let captured = self.captured.take().unwrap()?;
         let relation = crate::query_execution::statistics::StatisticsRelationIdentity::try_new(
             &input.target.catalog,
             &input.target.namespace,

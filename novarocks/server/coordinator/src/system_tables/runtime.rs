@@ -119,7 +119,7 @@ impl CoordinatorRuntimeMetadata {
         &self,
         batches: &mut Batches<'_>,
         request: &SystemTableRequest<'_>,
-        principal: &str,
+        access: &novarocks_access_control::StatementAccess,
     ) -> Result<(), SystemTableError> {
         let now = ClientQueryTime::now();
         let columns = ClientQueryColumns {
@@ -127,39 +127,35 @@ impl CoordinatorRuntimeMetadata {
             source: request.requires(3),
             query: request.requires(4),
         };
-        if let Some(SystemTableKeyValues::Values(ids)) = request.key_constraint.values_for(0) {
-            for id in ids {
-                request
-                    .context
-                    .original_operation_control()
-                    .check_active()?;
-                if let Some(row) = self
-                    .queries
-                    .observe_client_query(principal, id, columns, now)
-                {
-                    emit_query(batches, request, &row).await?;
-                }
-            }
-        } else {
-            let mut previous = None;
-            loop {
-                request
-                    .context
-                    .original_operation_control()
-                    .check_active()?;
-                let Some(row) = self.queries.next_client_query(
-                    principal,
-                    previous.as_ref().map(
-                        |value: &novarocks_query::query_control::ClientQueryText| value.as_str(),
-                    ),
+        let ids = match request.key_constraint.values_for(0) {
+            Some(SystemTableKeyValues::Values(ids)) => Some(ids),
+            Some(SystemTableKeyValues::None) => return Ok(()),
+            _ => None,
+        };
+        let mut previous = None;
+        loop {
+            request
+                .context
+                .original_operation_control()
+                .check_active()?;
+            let (rows, next) = super::ListingAccess::new(access, request.context)
+                .wait(self.queries.visible_client_queries(
+                    access,
+                    ids,
+                    previous.as_deref(),
+                    request.batch_target_rows,
                     columns,
                     now,
-                ) else {
-                    break;
-                };
+                ))
+                .await?;
+            for row in rows {
                 emit_query(batches, request, &row).await?;
-                previous = Some(row.query_id);
             }
+            // An invisible batch may still have a successor.
+            if next.is_none() {
+                break;
+            }
+            previous = next;
         }
         Ok(())
     }

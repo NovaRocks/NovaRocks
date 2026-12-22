@@ -135,24 +135,49 @@ impl ViewEngine for FakeViewEngine {
         &self,
         request: crate::view::ViewDefinitionAnalysisRequest<'_>,
         _context: &ConnectorRequestContext,
-    ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError> {
+    ) -> Result<crate::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
         *self.analyzed_count.lock().unwrap() += 1;
         if self.analyze_local_sql {
-            return declarations::analyze_local_definition(request);
+            return declarations::analyze_local_definition(request)
+                .map(|columns| (columns, vec![]));
         }
         let width = match request.query.body.as_ref() {
             SetExpr::Select(select) => select.projection.len(),
             _ => 1,
         };
-        Ok((0..width)
-            .map(|index| ViewColumnDefinition {
-                name: format!("c{}", index + 1).into(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(
-                    arrow::datatypes::DataType::Int64,
-                    true,
-                ),
-            })
-            .collect())
+        Ok((
+            (0..width)
+                .map(|index| ViewColumnDefinition {
+                    name: format!("c{}", index + 1).into(),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
+                        arrow::datatypes::DataType::Int64,
+                        true,
+                    ),
+                })
+                .collect(),
+            vec![],
+        ))
+    }
+}
+
+fn execute_view(
+    service: &QueryViewService,
+    engine: &dyn ViewEngine,
+    source: &str,
+    command: ViewCommand<'_>,
+    context: ViewRequestContext<'_>,
+) -> Result<ViewStatementResult, CommandError> {
+    match service.execute_command(engine, command, context)? {
+        ViewStatementResult::PreparedCreate(prepared) => {
+            service.publish_create(
+                engine,
+                *prepared,
+                source,
+                context.connector_context.unwrap(),
+            )?;
+            Ok(ViewStatementResult::Ok)
+        }
+        other => Ok(other),
     }
 }
 
@@ -192,9 +217,14 @@ fn admitted_trino_view_preserves_the_actual_definition_and_comment() {
     let command = ViewCommand::trino_create(source, &statement).unwrap();
     let service = QueryViewService::new();
     assert!(matches!(
-        service
-            .execute_command(&engine, command, context(Some("ice"), "base"))
-            .unwrap(),
+        execute_view(
+            &service,
+            &engine,
+            source,
+            command,
+            context(Some("ice"), "base")
+        )
+        .unwrap(),
         ViewStatementResult::Ok
     ));
     let calls = engine.created.lock().unwrap();
@@ -233,7 +263,7 @@ impl ViewServiceTestExt for QueryViewService {
         let Some(command) = view_command(sql, &statement)? else {
             return Ok(None);
         };
-        self.execute_command(engine, command, context)
+        execute_view(self, engine, sql, command, context)
             .map(Some)
             .map_err(|error| error.to_string())
     }
@@ -263,9 +293,14 @@ fn execute_refused_view_command(source: &str, error: CommandError) -> CommandErr
         mutation_error: Some(error),
         ..Default::default()
     };
-    QueryViewService::new()
-        .execute_command(&engine, command, context(Some("ice"), "db"))
-        .unwrap_err()
+    execute_view(
+        &QueryViewService::new(),
+        &engine,
+        source,
+        command,
+        context(Some("ice"), "db"),
+    )
+    .unwrap_err()
 }
 
 #[derive(Debug)]

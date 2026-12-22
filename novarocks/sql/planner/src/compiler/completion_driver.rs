@@ -45,7 +45,7 @@ use super::table_sequence::{
     TableSequenceArgumentFact, TableSequenceOccurrence, TableSequencePass,
 };
 use super::{
-    SqlAnalyzeOutput, SqlAnalyzeRequest, SqlAnalyzedQuery, SqlCompileControl, SqlCompileError,
+    SqlAnalyzeRequest, SqlAnalyzedQuery, SqlBoundQuery, SqlCompileControl, SqlCompileError,
     SqlCompileIntent, SqlCompiler, SqlFunctionCatalog, SqlPlannerTableSnapshot,
     SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
 };
@@ -74,6 +74,7 @@ pub struct SqlFinalPlanCompileRequest {
     control: SqlCompileControl,
     dop_domain: PipelineDopDomain,
     limits: CompletionLimits,
+    require_relation_access: bool,
     catalog_qualifications: super::CatalogQualifications,
 }
 
@@ -123,8 +124,16 @@ impl SqlFinalPlanCompileRequest {
             control,
             dop_domain,
             limits,
+            require_relation_access: false,
             catalog_qualifications: super::CatalogQualifications::default(),
         }
+    }
+
+    /// The coordinator requires a decision for every original relation,
+    /// including when the incoming session has no identity.
+    pub fn require_relation_access(mut self) -> Self {
+        self.require_relation_access = true;
+        self
     }
 
     pub fn with_catalog_qualifications(
@@ -165,6 +174,7 @@ impl SqlFinalPlanCompileRequest {
             control,
             dop_domain,
             limits,
+            require_relation_access,
             catalog_qualifications,
         } = self;
         control.check()?;
@@ -217,6 +227,7 @@ impl SqlFinalPlanCompileRequest {
             root_session_admitted,
             consumer_has_default_computation_semantics,
             statement_relation,
+            require_relation_access,
             catalog_qualifications,
         };
 
@@ -298,12 +309,13 @@ struct FinalPlanCommon {
     prepared_parameters: Option<Arc<super::SqlPreparedParameters>>,
     root_session_admitted: bool,
     consumer_has_default_computation_semantics: bool,
+    require_relation_access: bool,
     catalog_qualifications: super::CatalogQualifications,
 }
 
-pub(crate) struct SqlMaterializedViewCompletionState {
+pub(crate) struct SqlPostAnalysisState<A = SqlAnalyzedQuery> {
     catalog: SqlCatalogCompletionState,
-    analyzed: SqlAnalyzedQuery,
+    analyzed: A,
     next_need_ordinal: u32,
 }
 
@@ -452,7 +464,7 @@ impl FinalizedConnectorReadSet {
 }
 
 pub(super) fn resume_materialized_view(
-    state: SqlMaterializedViewCompletionState,
+    state: SqlPostAnalysisState,
     facts: Box<[MaterializedViewFact]>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
@@ -466,7 +478,7 @@ pub(super) fn resume_materialized_view(
             MaterializedViewOutcome::Missing { .. } => {}
         }
     }
-    let SqlMaterializedViewCompletionState {
+    let SqlPostAnalysisState {
         catalog,
         mut analyzed,
         next_need_ordinal,
@@ -494,6 +506,50 @@ pub(super) fn resume_materialized_view(
     statistics_or_optimize_step(catalog.common, analyzed, next_need_ordinal, control)
 }
 
+fn authorize_step(
+    catalog: SqlCatalogCompletionState,
+    mut analyzed: SqlBoundQuery,
+    ordinal: u32,
+    control: &SqlCompileControl,
+) -> Result<CompilerStep, SqlCompileError> {
+    control.check()?;
+    let relations = analyzed.take_relation_access();
+    if relations.is_empty()
+        || (!catalog.common.require_relation_access
+            && analyzed.session.sql_semantics.statement_session().is_none())
+    {
+        return rewrite_or_statistics_step(catalog, analyzed.plan()?, ordinal, control);
+    }
+    let next_need_ordinal = ordinal.checked_add(1).ok_or_else(|| {
+        SqlCompileError::InvalidRequest("Relation access completion ordinal overflow".into())
+    })?;
+    Ok(CompilerStep::need(
+        SqlNeedBatch::RelationAccess {
+            id: CompileNeedId::new(ordinal),
+            relations: relations.into_boxed_slice(),
+        },
+        CompilerContinuation::RelationAccess(Box::new(SqlPostAnalysisState {
+            catalog,
+            analyzed,
+            next_need_ordinal,
+        })),
+    ))
+}
+
+pub(super) fn resume_relation_access(
+    mut state: SqlPostAnalysisState<SqlBoundQuery>,
+    control: &SqlCompileControl,
+) -> Result<CompilerStep, SqlCompileError> {
+    control.check()?;
+    state.analyzed.control = control.clone();
+    rewrite_or_statistics_step(
+        state.catalog,
+        state.analyzed.plan()?,
+        state.next_need_ordinal,
+        control,
+    )
+}
+
 fn rewrite_or_statistics_step(
     catalog: SqlCatalogCompletionState,
     analyzed: SqlAnalyzedQuery,
@@ -512,7 +568,7 @@ fn rewrite_or_statistics_step(
             })?;
             return Ok(CompilerStep::need(
                 SqlNeedBatch::MaterializedViews(Box::from([need])),
-                CompilerContinuation::materialized_view(SqlMaterializedViewCompletionState {
+                CompilerContinuation::materialized_view(SqlPostAnalysisState {
                     catalog,
                     analyzed,
                     next_need_ordinal,
@@ -627,7 +683,7 @@ fn analyze_catalog_relations(
         let analyzed = analyzed.ok_or_else(|| {
             SqlCompileError::InvalidRequest("Catalog analysis did not publish a plan".into())
         })?;
-        return rewrite_or_statistics_step(state, analyzed, next_need_ordinal, control);
+        return authorize_step(state, analyzed, next_need_ordinal, control);
     }
     let needs = TableSequencePass::needs(&occurrences);
     Ok(CompilerStep::need(
@@ -651,14 +707,14 @@ pub(super) fn resume_table_sequence(
             SqlCompileError::InvalidRequest("Table sequence analysis still needs arguments".into())
         })?;
     pass.check_consumed()?;
-    rewrite_or_statistics_step(state.catalog, analyzed, state.next_need_ordinal, control)
+    authorize_step(state.catalog, analyzed, state.next_need_ordinal, control)
 }
 
 fn analyze_with_completed_catalog(
     state: &SqlCatalogCompletionState,
     pass: &TableSequencePass,
     control: &SqlCompileControl,
-) -> Result<Option<SqlAnalyzedQuery>, SqlCompileError> {
+) -> Result<Option<SqlBoundQuery>, SqlCompileError> {
     let fact_catalog = state.catalog.completed_catalog()?;
     analyze_with_catalog(
         &state.common,
@@ -675,7 +731,7 @@ fn analyze_with_catalog(
     catalog: &dyn crate::catalog::PlannerTableProvider,
     table_sequence: Option<&TableSequencePass>,
     control: &SqlCompileControl,
-) -> Result<Option<SqlAnalyzedQuery>, SqlCompileError> {
+) -> Result<Option<SqlBoundQuery>, SqlCompileError> {
     let catalog = SqlPlannerTableSnapshot::new(catalog);
     let query = Box::new(query);
     let mut statement = match (&common.statement_relation, &common.materialized_source) {
@@ -718,17 +774,11 @@ fn analyze_with_catalog(
         control.clone(),
     );
     request.table_sequence = table_sequence;
-    let analyzed = SqlCompiler::analyze_with_table_sequence(request);
+    let analyzed = SqlCompiler::bind_query(request);
     if !matches!(analyzed, Ok(None)) {
         control.observe_final_plan(super::SqlFinalPlanEvent::AnalysisFinished);
     }
-    match analyzed? {
-        None => Ok(None),
-        Some(SqlAnalyzeOutput::Pending(analyzed)) => Ok(Some(analyzed)),
-        Some(SqlAnalyzeOutput::Complete(_)) => Err(SqlCompileError::InvalidRequest(
-            "final physical-plan analysis terminated before optimization".to_string(),
-        )),
-    }
+    analyzed
 }
 
 fn statistics_or_optimize_step(
@@ -953,6 +1003,7 @@ impl SqlCompiler {
             prepared_parameters: None,
             root_session_admitted: true,
             consumer_has_default_computation_semantics: false,
+            require_relation_access: false,
             catalog_qualifications: super::CatalogQualifications::default(),
         };
         control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);

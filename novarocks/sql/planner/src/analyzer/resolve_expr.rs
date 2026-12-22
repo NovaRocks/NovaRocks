@@ -786,6 +786,10 @@ impl<'a> super::AnalyzerContext<'a> {
             scope.check_table_changes_name_collision(Some(qualifier), col_name, parts[1].span)?;
             if let Ok((column_id, value_type)) = scope.resolve_value_type(Some(qualifier), col_name)
             {
+                self.factory
+                    .borrow_mut()
+                    .access
+                    .reference(column_id, parts[1].span);
                 let mut current = build_column_ref(
                     column_id,
                     value_type,
@@ -808,6 +812,10 @@ impl<'a> super::AnalyzerContext<'a> {
             scope.check_table_changes_name_collision(Some(qualifier), col_name, parts[2].span)?;
             if let Ok((column_id, value_type)) = scope.resolve_value_type(Some(qualifier), col_name)
             {
+                self.factory
+                    .borrow_mut()
+                    .access
+                    .reference(column_id, parts[2].span);
                 let mut current = build_column_ref(
                     column_id,
                     value_type,
@@ -832,6 +840,10 @@ impl<'a> super::AnalyzerContext<'a> {
             let (column_id, value_type) = scope
                 .resolve_value_type(None, base_name)
                 .map_err(|message| AnalyzeError::unknown_column(message, parts[0].span))?;
+            self.factory
+                .borrow_mut()
+                .access
+                .reference(column_id, parts[0].span);
             build_column_ref(column_id, value_type, None, base_name)
         };
         for field in &parts[1..] {

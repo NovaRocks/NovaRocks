@@ -322,15 +322,21 @@ impl Fixture {
         (entry, json)
     }
     pub(crate) fn observe(&self, query: &str, query_text: bool) -> Option<ClientQueryObservation> {
-        self.state.control.observe_client_query(
-            "root",
-            query,
+        futures::FutureExt::now_or_never(self.state.control.visible_client_queries(
+            &access("root"),
+            Some(&std::collections::BTreeSet::from([query.to_owned()])),
+            None,
+            1,
             ClientQueryColumns {
                 query: query_text,
                 ..Default::default()
             },
             ClientQueryTime::now(),
-        )
+        ))
+        .unwrap()
+        .unwrap()
+        .0
+        .pop()
     }
     pub(crate) fn management_requester(
         &self,
@@ -496,6 +502,8 @@ impl QuerySessionFactory for Factory {
         request: StatementSessionRequest,
     ) -> Result<Arc<dyn QuerySession>, StatementSessionError> {
         let admission = request.admission();
+        let access = request.access();
+        let execution_authorization = request.execution_authorization();
         let (id, principal, value, claim) = request.into_parts_with_client_query_claim();
         let input = SessionSqlState::from_session_value(
             value,
@@ -516,6 +524,8 @@ impl QuerySessionFactory for Factory {
         let token = lease.token();
         self.0.opened.fetch_add(1, Ordering::AcqRel);
         Ok(Arc::new(Session {
+            access,
+            execution_authorization,
             state: Arc::clone(&self.0),
             lease: Mutex::new(Some(lease)),
             token,
@@ -528,6 +538,8 @@ impl QuerySessionFactory for Factory {
     }
 }
 struct Session {
+    access: novarocks_access_control::StatementAccess,
+    execution_authorization: novarocks_query::session::StatementExecutionAuthorization,
     state: Arc<FixtureState>,
     lease: Mutex<Option<QuerySessionLease>>,
     token: SessionToken,
@@ -541,6 +553,9 @@ impl QuerySession for Session {
         sql: &str,
     ) -> Result<QuerySessionStatement, QueryServiceError> {
         use novarocks_query::session::{StatementAdmission, StatementOutputShape};
+        self.execution_authorization
+            .check(&self.access, self.input.property_inputs())
+            .await?;
         let (kind, shape) = match self.state.mode {
             OutputMode::Completion if sql == "PREPARE p FROM SELECT 17" => {
                 (StatementKind::Prepare, StatementOutputShape::Empty)
@@ -745,6 +760,7 @@ impl QuerySession for Session {
         ))
     }
     fn cancel_current(&self, reason: QueryCancellationReason) {
+        self.execution_authorization.stop();
         self.state
             .control
             .cancel_session_statement(self.token, reason);
@@ -867,4 +883,37 @@ pub(crate) fn local_memory_limit_error(
             phase: TaskFailurePhase::Execution,
         },
     ))
+}
+
+pub(crate) fn access(user: &str) -> novarocks_access_control::StatementAccess {
+    novarocks_access_control::StatementAccess {
+        subject: novarocks_access_control::AccessSubject::new(user, vec![]).unwrap(),
+        policy: Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
+    }
+}
+
+pub(crate) async fn kill(
+    control: &QueryControlService,
+    requester: SessionToken,
+    id: &str,
+    message: Option<&str>,
+) -> Result<
+    Arc<novarocks_query::query_control::ManagementCancellationReceipt>,
+    novarocks_query::query_control::KillClientQueryError,
+> {
+    use novarocks_query::query_control::{KillClientQueryError, ManagementCancellationRequest};
+    let checked = control
+        .authorize_query_cancellation(
+            &access("root"),
+            id,
+            ManagementCancellationRequest::SqlKill {
+                requester,
+                message: message.map(Box::from),
+            },
+            ClientQueryTime::now(),
+        )
+        .await?;
+    control
+        .cancel_authorized_query(checked, ClientQueryTime::now())?
+        .ok_or(KillClientQueryError::NotRunning)
 }
