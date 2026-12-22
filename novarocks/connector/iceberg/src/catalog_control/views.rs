@@ -512,6 +512,7 @@ pub(crate) fn materialize_view_metadata(
     let columns = declaration_projection::columns(schema, creation)?;
     let version_identity = version_identity::observed(metadata, version, schema, creation)?;
     ConnectorViewMetadataValue::try_new(
+        novarocks_connector_types::ViewExecutionMode::Invoker,
         request.view,
         ConnectorViewDefinition {
             dialect: ConnectorViewDialect::Trino,
@@ -699,6 +700,25 @@ impl ConnectorViewMetadata for IcebergMetadata {
             document
                 .classify(&request.context)
                 .map(connector_object_kind)
+        })
+        .transpose()
+    }
+
+    fn identify_view(
+        &self,
+        request: ConnectorViewRequest,
+    ) -> Result<Option<(ConnectorObjectKind, [u8; 16])>, ConnectorError> {
+        ensure_request(self, &request.view.catalog_name, &request.context)?;
+        load_view_document_for_request(
+            self.runtime(),
+            &request.view.namespace,
+            &request.view.view,
+            &request.context,
+        )?
+        .map(|document| {
+            let identity = document.identify()?;
+            request.context.check_active()?;
+            Ok((connector_object_kind(identity.kind), identity.version.uuid))
         })
         .transpose()
     }

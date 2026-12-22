@@ -115,6 +115,7 @@ struct TableChangesCall {
 /// Immutable SQL occurrence retained across topology replanning.
 #[derive(Clone, Eq, PartialEq)]
 pub struct TableChangesInvocation {
+    pub(crate) subject: super::CheckSubject,
     catalog: LocalConnectorBindingKey,
     syntax: Arc<ast::TableFunctionInvocation>,
     stored_view: Option<TableIdentity>,
@@ -281,18 +282,21 @@ impl TableChangesFact {
 
     /// The endpoint declaration includes the four event positions. A same-name
     /// business field still has its own position in the execution schema.
-    pub fn relation_access(&self) -> super::RelationAccess {
-        super::RelationAccess {
-            relation: self.table.catalog.identity.clone(),
-            branch: None,
+    pub fn relation_access(&self) -> super::AccessRecord {
+        super::AccessRecord {
+            context: super::CheckContext::default(),
             span: self.need.span(),
-            columns: self
-                .table
-                .catalog
-                .columns
-                .iter()
-                .map(|field| field.name.clone())
-                .collect(),
+            target: super::AccessTarget::Relation(super::RelationRead {
+                relation: self.table.catalog.identity.clone(),
+                branch: None,
+                columns: self
+                    .table
+                    .catalog
+                    .columns
+                    .iter()
+                    .map(|field| field.name.clone())
+                    .collect(),
+            }),
         }
     }
 
@@ -479,6 +483,7 @@ pub(super) fn prepare_calls(
                 call: Arc::new(TableChangesCall {
                     id,
                     invocation: TableChangesInvocation {
+                        subject: super::CheckSubject::Statement,
                         catalog: binding.clone(),
                         syntax: Arc::new(invocation.clone()),
                         stored_view: self.stored_view.cloned(),

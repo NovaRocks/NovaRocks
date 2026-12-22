@@ -75,6 +75,16 @@ impl ViewService for EmptyViewService {
         Err("view service is not injected".to_string().into())
     }
 
+    fn publish_transfer(
+        &self,
+        _engine: &dyn ViewEngine,
+        _prepared: novarocks_query::view::PreparedViewTransfer,
+        _source: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        Err("view service is not injected".to_string().into())
+    }
+
     fn drop_database(&self, _catalog: &str, _database: &str) -> Result<(), String> {
         Ok(())
     }
@@ -130,6 +140,102 @@ impl ViewExecutionContext for CoordinatorViewEngine {
 }
 
 impl ViewEngine for CoordinatorViewEngine {
+    fn observe_view(
+        &self,
+        target: &ViewTarget,
+        purpose: novarocks_query::view::ViewObservation,
+        context: &ConnectorRequestContext,
+    ) -> Result<Option<novarocks_query::view::ViewObject>, novarocks_query::api::CommandError> {
+        use crate::connector::mutation::command_error_from_connector as command_error;
+        use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
+        use novarocks_connector_types::{ConnectorObjectKind, ConnectorTableIdentity};
+        use novarocks_query::view::{ViewObject, ViewObservation};
+
+        let pin =
+            crate::connector::metadata_binding_typed(self.connector_control(), &target.catalog)
+                .map_err(command_error)?;
+        let context = crate::connector::context_for_planning_pin_typed(&pin, context.clone())
+            .map_err(command_error)?;
+        let binding = pin.binding();
+        let views = binding.view_metadata().ok_or_else(|| {
+            command_error(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "connector control generation does not declare view metadata",
+            ))
+        })?;
+        let catalog_name = binding.descriptor().catalog_name.clone();
+        let request = ConnectorViewRequest {
+            view: ConnectorViewIdentity {
+                catalog_name: catalog_name.clone(),
+                namespace: target.database.as_str().into(),
+                view: target.view.as_str().into(),
+            },
+            context: context.clone(),
+        };
+        let observed = match purpose {
+            ViewObservation::Transfer => views
+                .identify_view(request)
+                .map_err(command_error)?
+                .map(|(kind, uuid)| (kind, Some(uuid))),
+            ViewObservation::CreateIfAbsent => views
+                .classify_view(request)
+                .map_err(command_error)?
+                .map(|kind| (kind, None)),
+        };
+        if let Some((kind, uuid)) = observed {
+            return Ok(Some(match kind {
+                ConnectorObjectKind::View => ViewObject::View { uuid },
+                ConnectorObjectKind::MaterializedView { .. } => ViewObject::MaterializedView,
+                ConnectorObjectKind::Table => ViewObject::Table,
+            }));
+        }
+        if matches!(purpose, ViewObservation::Transfer) {
+            return Ok(None);
+        }
+        let exists = binding
+            .metadata()
+            .table_exists(ConnectorTableRequest {
+                table: ConnectorTableIdentity {
+                    catalog_name,
+                    namespace: target.database.as_str().into(),
+                    table: target.view.as_str().into(),
+                },
+                resolution: ConnectorTableResolution::StrictBaseTable,
+                context,
+            })
+            .map_err(command_error)?;
+        Ok(exists.then_some(ViewObject::Table))
+    }
+
+    fn set_view_owner(
+        &self,
+        target: &ViewTarget,
+        expected_uuid: [u8; 16],
+        owner: &str,
+        context: &ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| {
+            novarocks_query::api::CommandError::from_failure_cause(
+                novarocks_failure_types::SharedFailureCause::new(error),
+            )
+        })?;
+        crate::connector::mutation::execute_catalog_mutation_for_command(
+            self.connector_control(),
+            &catalog_name,
+            ConnectorCatalogMutationOperation::SetViewOwner {
+                view: ConnectorViewIdentity {
+                    catalog_name: catalog_name.clone(),
+                    namespace: target.database.as_str().into(),
+                    view: target.view.as_str().into(),
+                },
+                expected_uuid,
+                owner: owner.into(),
+            },
+            context.clone(),
+        )
+        .map(|_| ())
+    }
+
     fn create_external_view(
         &self,
         request: CreateExternalViewRequest,
@@ -153,6 +259,7 @@ impl ViewEngine for CoordinatorViewEngine {
             self.connector_control(),
             &catalog_name,
             ConnectorCatalogMutationOperation::CreateView {
+                execution_mode: request.execution_mode,
                 view: ConnectorViewIdentity {
                     catalog_name: catalog_name.clone(),
                     namespace: Arc::from(request.target.database),
@@ -337,6 +444,7 @@ fn resolved_external_view(
         &view.definition.default_namespace,
     )?;
     Ok(ResolvedExternalView {
+        execution_mode: view.execution_mode,
         definition,
         comment: view.comment.map(|comment| comment.to_string()),
         properties: view
@@ -357,6 +465,26 @@ mod tests {
     struct FakeViewEngine;
 
     impl ViewEngine for FakeViewEngine {
+        fn observe_view(
+            &self,
+            _target: &ViewTarget,
+            _purpose: novarocks_query::view::ViewObservation,
+            _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+        ) -> Result<Option<novarocks_query::view::ViewObject>, novarocks_query::api::CommandError>
+        {
+            unreachable!("unexpected view observation")
+        }
+
+        fn set_view_owner(
+            &self,
+            _target: &ViewTarget,
+            _expected_uuid: [u8; 16],
+            _owner: &str,
+            _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+        ) -> Result<(), novarocks_query::api::CommandError> {
+            unreachable!("unexpected view transfer")
+        }
+
         fn create_external_view(
             &self,
             _request: CreateExternalViewRequest,
@@ -400,6 +528,7 @@ mod tests {
             view: "daily_sales".to_string(),
         };
         let request = CreateExternalViewRequest {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             target: target.clone(),
             columns: vec![novarocks_query::view::ViewColumnDefinition {
                 name: "sale_count".into(),
@@ -421,6 +550,7 @@ mod tests {
             properties: vec![],
         };
         let resolved = ResolvedExternalView {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             definition: request.definition.clone(),
             comment: request.comment.clone(),
             properties: HashMap::new(),

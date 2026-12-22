@@ -103,6 +103,7 @@ struct StoredViewCatalog(SqlViewDefinition);
 impl StoredViewCatalog {
     fn new(sql: &str, value_type: FunctionValueType) -> Self {
         Self(SqlViewDefinition {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             identity: TableIdentity::new("iceberg", DATABASE, "v"),
             origin: SqlViewOrigin::Iceberg {
                 uuid: [7; 16],

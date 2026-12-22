@@ -125,6 +125,7 @@ pub(crate) fn create_external_view(
             publication: crate::view::ViewPublication::External {
                 span: statement.span,
                 request: CreateExternalViewRequest {
+                    execution_mode: statement.execution_mode,
                     target,
                     columns,
                     definition,

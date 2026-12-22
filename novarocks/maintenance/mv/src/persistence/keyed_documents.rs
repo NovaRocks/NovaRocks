@@ -1443,6 +1443,7 @@ mod view_document_tests {
             },
             storage_catalog_present: true,
             metadata: Ok(ConnectorViewMetadataValue {
+                execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
                 identity,
                 definition: ConnectorViewDefinition {
                     dialect: ConnectorViewDialect::Trino,

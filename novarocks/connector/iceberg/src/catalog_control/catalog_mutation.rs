@@ -172,6 +172,12 @@ impl ConnectorCatalogMutation for IcebergMetadata {
         &self,
         request: ConnectorCatalogMutationRequest,
     ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
+        if matches!(
+            request.operation,
+            ConnectorCatalogMutationOperation::SetViewOwner { .. }
+        ) {
+            return Err(unsupported("View authorization is not supported"));
+        }
         if let Err(error) = ConnectorCatalogMutation::admit(self, &request) {
             return Ok(known_uncommitted(error));
         }
@@ -249,6 +255,12 @@ impl ConnectorCatalogMutation for IcebergMetadata {
             return async_existing::execute_async(self, request, receiving);
         }
         Box::pin(async move {
+            if matches!(
+                request.operation,
+                ConnectorCatalogMutationOperation::SetViewOwner { .. }
+            ) {
+                return Err(unsupported("View authorization is not supported"));
+            }
             if let Err(error) = ConnectorCatalogMutation::admit(self, &request) {
                 return Ok(known_uncommitted(error));
             }
@@ -330,6 +342,13 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
                 }
                 CreateOrReplacePolicy::ReplaceIfExists => CatalogOperation::ReplaceView,
             },
+            CatalogAdmissionTarget::Table(CatalogTableName::new(
+                view.namespace.clone(),
+                view.view.clone(),
+            )),
+        ),
+        Mutation::SetViewOwner { view, .. } => (
+            CatalogOperation::ReplaceView,
             CatalogAdmissionTarget::Table(CatalogTableName::new(
                 view.namespace.clone(),
                 view.view.clone(),
@@ -3184,7 +3203,8 @@ fn mutation_evidence(
                 before_uuid,
             }
         }
-        ConnectorCatalogMutationOperation::CreateView { view, .. }
+        ConnectorCatalogMutationOperation::SetViewOwner { view, .. }
+        | ConnectorCatalogMutationOperation::CreateView { view, .. }
         | ConnectorCatalogMutationOperation::DropView { view, .. } => {
             IcebergMutationEvidenceTarget::View {
                 namespace: view.namespace.to_string(),
@@ -4019,6 +4039,7 @@ mod tests {
         ] {
             operations.push((
                 ConnectorCatalogMutationOperation::CreateView {
+                    execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
                     view: view.clone(),
                     definition: ConnectorViewDefinition {
                         dialect: ConnectorViewDialect::Trino,
@@ -4754,6 +4775,7 @@ mod tests {
                 }
             } else {
                 ConnectorCatalogMutationOperation::CreateView {
+                    execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
                     view,
                     definition: novarocks_connector_types::ConnectorViewDefinition {
                         dialect: novarocks_connector_types::ConnectorViewDialect::Trino,

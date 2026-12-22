@@ -349,20 +349,25 @@ impl QueryLocalTableOverlay {
 
     pub(crate) fn mutation_access(
         &self,
-        read: &novarocks_sql::compiler::RelationAccess,
-    ) -> Option<novarocks_sql::compiler::RelationAccess> {
+        read: &novarocks_sql::compiler::AccessRecord,
+    ) -> Option<novarocks_sql::compiler::AccessRecord> {
         let (target, branch) = self.mutation_target.as_ref()?;
+        let fields = read.relation()?;
         if read.span != novarocks_sql_parser::SYNTHETIC
-            || read.relation.catalog != self.catalog
-            || read.relation.namespace != self.namespace
-            || read.relation.table != self.table
+            || fields.relation.catalog != self.catalog
+            || fields.relation.namespace != self.namespace
+            || fields.relation.table != self.table
         {
             return None;
         }
-        let mut original = read.clone();
+        let mut original = fields.clone();
         original.relation.table.clone_from(target);
         original.branch.clone_from(branch);
-        Some(original)
+        Some(novarocks_sql::compiler::AccessRecord {
+            target: novarocks_sql::compiler::AccessTarget::Relation(original),
+            context: read.context.clone(),
+            span: read.span,
+        })
     }
 
     fn key(&self) -> (String, String, String) {
@@ -1780,8 +1785,8 @@ mod tests {
                             checked = true;
                             assert_eq!(calls.load(Ordering::SeqCst), 1);
                             if sql.contains("$partitions") {
-                                assert_eq!(relations[0].relation.table, "orders$partitions");
-                                assert_eq!(relations[1].relation.table, "orders$files");
+                                assert_eq!(relations[0].relation().unwrap().relation.table, "orders$partitions");
+                                assert_eq!(relations[1].relation().unwrap().relation.table, "orders$files");
                                 let mut files = std::collections::BTreeSet::from([
                                     "content".to_owned(),
                                     "record_count".to_owned(),
@@ -1790,18 +1795,18 @@ mod tests {
                                 if partitioned {
                                     files.insert("partition".into());
                                 }
-                                assert_eq!(relations[1].columns, files);
+                                assert_eq!(relations[1].relation().unwrap().columns, files);
                                 if sql.contains("count(*)") {
-                                    assert!(relations[0].columns.is_empty());
+                                    assert!(relations[0].relation().unwrap().columns.is_empty());
                                 }
                                 if sql.contains("JOIN") {
-                                    assert_eq!(relations[0].columns, ["file_count".into(), "total_size".into()].into());
-                                    assert_eq!(relations[2].relation.table, "orders$files");
-                                    assert_eq!(relations[2].columns, ["file_size_in_bytes".into()].into());
+                                    assert_eq!(relations[0].relation().unwrap().columns, ["file_count".into(), "total_size".into()].into());
+                                    assert_eq!(relations[2].relation().unwrap().relation.table, "orders$files");
+                                    assert_eq!(relations[2].relation().unwrap().columns, ["file_size_in_bytes".into()].into());
                                 }
                             } else {
                                 assert_eq!(relations.len(), 1);
-                                assert_eq!(relations[0].relation.table, "orders$files");
+                                assert_eq!(relations[0].relation().unwrap().relation.table, "orders$files");
                                 let column = if sql.contains("WHERE") {
                                     Some("record_count")
                                 } else if sql.contains("partition.p") {
@@ -1809,7 +1814,7 @@ mod tests {
                                 } else {
                                     None
                                 };
-                                assert_eq!(relations[0].columns, column.into_iter().map(str::to_owned).collect());
+                                assert_eq!(relations[0].relation().unwrap().columns, column.into_iter().map(str::to_owned).collect());
                             }
                             SqlFactBatch::RelationAccess(*id)
                         }

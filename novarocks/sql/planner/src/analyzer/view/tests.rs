@@ -132,6 +132,7 @@ impl PlannerTableProvider for Catalog {
 }
 fn declaration(sql: &str, published: &str, ty: FunctionValueType) -> SqlViewDefinition {
     SqlViewDefinition {
+        execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
         identity: TableIdentity::new("caller", "db", "v"),
         origin: crate::catalog::SqlViewOrigin::Session,
         dialect: crate::catalog::SqlViewDialect::Trino,

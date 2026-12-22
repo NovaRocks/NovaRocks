@@ -688,13 +688,8 @@ struct DescriptionWrite {
     result_field: ResultField,
 }
 
-pub(crate) type DescriptionCpuResult = Result<
-    (
-        OwnedLocalResult,
-        Vec<novarocks_sql::compiler::RelationAccess>,
-    ),
-    QueryServiceError,
->;
+pub(crate) type DescriptionCpuResult =
+    Result<(OwnedLocalResult, Vec<novarocks_sql::compiler::AccessRecord>), QueryServiceError>;
 
 impl DescriptionCpuInput {
     pub(crate) fn run(self) -> DescriptionCpuResult {

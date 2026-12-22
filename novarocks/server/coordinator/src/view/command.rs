@@ -66,6 +66,9 @@ impl ViewCommandExecutor {
                 ViewStatementResult::PreparedCreate(prepared) => {
                     Ok(ViewExecution::Create(prepared))
                 }
+                ViewStatementResult::PreparedTransfer(_) => {
+                    Err("View transfer is not supported".to_string().into())
+                }
                 ViewStatementResult::Ok => {
                     Ok(ViewExecution::Complete(Box::new(StatementResult::Ok)))
                 }

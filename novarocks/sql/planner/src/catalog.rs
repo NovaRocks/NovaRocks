@@ -83,6 +83,11 @@ pub struct QuotedMetadataTable {
 /// must return the neutral schema and planner binding from one authoritative
 /// resolution.
 pub trait PlannerTableProvider {
+    /// The coordinator resolves owner groups once per statement.
+    fn view_owner(&self, _owner: &str) -> Option<&novarocks_access_control::AccessSubject> {
+        None
+    }
+
     fn resolve_table_changes(
         &self,
         invocation: &ast::TableFunctionInvocation,

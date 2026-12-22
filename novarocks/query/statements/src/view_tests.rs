@@ -56,6 +56,7 @@ impl FakeViewEngine {
         self.views.lock().unwrap().insert(
             target,
             ResolvedExternalView {
+                execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
                 definition,
                 comment: None,
                 properties: HashMap::new(),
@@ -65,6 +66,25 @@ impl FakeViewEngine {
 }
 
 impl ViewEngine for FakeViewEngine {
+    fn observe_view(
+        &self,
+        _target: &ViewTarget,
+        _purpose: crate::view::ViewObservation,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<Option<crate::view::ViewObject>, crate::api::CommandError> {
+        unreachable!("unexpected view observation")
+    }
+
+    fn set_view_owner(
+        &self,
+        _target: &ViewTarget,
+        _expected_uuid: [u8; 16],
+        _owner: &str,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<(), crate::api::CommandError> {
+        unreachable!("unexpected view transfer")
+    }
+
     fn create_external_view(
         &self,
         request: CreateExternalViewRequest,
@@ -91,6 +111,7 @@ impl ViewEngine for FakeViewEngine {
         views.insert(
             request.target.clone(),
             ResolvedExternalView {
+                execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
                 definition: request.definition.clone(),
                 comment: request.comment.clone(),
                 properties: request.properties.iter().cloned().collect(),
@@ -743,6 +764,7 @@ fn iceberg_show_create_escapes_comment_and_preserves_original_body() {
     engine.views.lock().unwrap().insert(
         target,
         ResolvedExternalView {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             definition: PersistedQueryDefinition::new(
                 "SELECT /* raw body */\n 1 AS a",
                 PersistedQueryDialect::Trino,

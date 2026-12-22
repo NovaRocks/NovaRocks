@@ -19,7 +19,7 @@
 
 use super::*;
 use novarocks_access_control::{CatalogAction, StatementAccess};
-use novarocks_sql::compiler::RelationAccess;
+use novarocks_sql::compiler::AccessRecord;
 
 #[cfg(test)]
 mod tests;
@@ -96,7 +96,7 @@ async fn authorize_description<T>(
     access: &StatementAccess,
     catalog: &str,
     span: novarocks_sql_parser::Span,
-    describe: impl Future<Output = Result<(T, RelationAccess), SqlCompileError>>,
+    describe: impl Future<Output = Result<(T, AccessRecord), SqlCompileError>>,
 ) -> Result<T, SqlCompileError> {
     wait_for_access(
         stop,
@@ -111,7 +111,7 @@ async fn authorize_description<T>(
     )
     .await?;
     let (fact, read) = describe.await?;
-    check_select(stop, access, &read).await?;
+    check_access_record(stop, access, &read).await?;
     Ok(fact)
 }
 

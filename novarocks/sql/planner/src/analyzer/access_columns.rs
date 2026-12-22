@@ -25,13 +25,59 @@ use novarocks_sql_parser::{SYNTHETIC, Span};
 
 use crate::column_id::ColumnId;
 
-/// One bound relation occurrence. COUNT(*) still reads the relation.
+/// Equal usernames can represent different group snapshots.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
+pub enum CheckSubject {
+    #[default]
+    Statement,
+    Owner(novarocks_access_control::AccessSubject),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CheckContext {
+    pub subject: CheckSubject,
+    pub delegated: bool,
+}
+
+/// An original SQL occurrence, retained in authorization order.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RelationAccess {
-    pub relation: TableIdentity,
+pub struct AccessRecord {
     pub span: Span,
+    pub target: AccessTarget,
+    pub context: CheckContext,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessTarget {
+    Relation(RelationRead),
+    Function {
+        catalog: String,
+        schema: String,
+        function: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationRead {
+    pub relation: TableIdentity,
     pub columns: Names,
     pub branch: Option<String>,
+}
+
+impl AccessRecord {
+    pub fn relation(&self) -> Option<&RelationRead> {
+        match &self.target {
+            AccessTarget::Relation(read) => Some(read),
+            AccessTarget::Function { .. } => None,
+        }
+    }
+
+    fn bound_relation_mut(&mut self) -> &mut RelationRead {
+        let AccessTarget::Relation(read) = &mut self.target else {
+            unreachable!("only relations bind column origins")
+        };
+        read
+    }
 }
 
 /// Analysis shares the column factory across scopes, including isolated view
@@ -39,7 +85,7 @@ pub struct RelationAccess {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AccessColumns {
     origins: HashMap<ColumnId, (usize, String)>,
-    reads: Vec<RelationAccess>,
+    reads: Vec<AccessRecord>,
     generated_targets: Vec<usize>,
     views: Vec<usize>,
 }
@@ -52,16 +98,19 @@ impl AccessColumns {
         columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
     ) -> usize {
         let index = self.reads.len();
-        self.reads.push(RelationAccess {
-            relation,
+        self.reads.push(AccessRecord {
+            context: CheckContext::default(),
             // Stored definitions have their own coordinates. Diagnostics on
             // their dependencies point to the outer SQL reference.
             span: self
                 .views
                 .first()
                 .map_or(span, |&outer| self.reads[outer].span),
-            columns: Names::new(),
-            branch: None,
+            target: AccessTarget::Relation(RelationRead {
+                relation,
+                columns: Names::new(),
+                branch: None,
+            }),
         });
         self.extend(index, columns);
         index
@@ -91,7 +140,7 @@ impl AccessColumns {
     }
 
     pub(super) fn set_branch(&mut self, occurrence: usize, branch: &str) {
-        self.reads[occurrence].branch = Some(branch.to_owned());
+        self.reads[occurrence].bound_relation_mut().branch = Some(branch.to_owned());
     }
 
     /// DML composes a synthetic target scan with original expressions.
@@ -114,14 +163,17 @@ impl AccessColumns {
 
     pub(super) fn user_reference(&mut self, id: ColumnId) {
         if let Some((index, name)) = self.origins.get(&id) {
-            self.reads[*index].columns.insert(name.clone());
+            self.reads[*index]
+                .bound_relation_mut()
+                .columns
+                .insert(name.clone());
         }
     }
 
-    pub(crate) fn take(&mut self) -> Vec<RelationAccess> {
+    pub(crate) fn take(&mut self) -> Vec<AccessRecord> {
         let mut state = std::mem::take(self);
         for index in state.generated_targets.into_iter().rev() {
-            if state.reads[index].columns.is_empty() {
+            if state.reads[index].bound_relation_mut().columns.is_empty() {
                 state.reads.remove(index);
             }
         }

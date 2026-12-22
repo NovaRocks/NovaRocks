@@ -328,6 +328,7 @@ pub enum TrinoStatementPreparation {
     Call(ast::TrinoCall),
     KillQuery(Box<KillQueryCall>),
     CreateView(ast::TrinoCreateView),
+    SetViewAuthorization(ast::TrinoSetAuthorization),
     DropView(ast::TrinoDropView),
     ShowCreateView(ast::TrinoShowCreate),
     ShowCreateMaterializedView(ast::TrinoShowCreate),

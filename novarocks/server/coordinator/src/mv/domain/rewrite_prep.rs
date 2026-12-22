@@ -593,6 +593,7 @@ mod tests {
 
     fn stored_view() -> SqlViewDefinition {
         SqlViewDefinition {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             identity: novarocks_catalog_types::naming::TableIdentity::new(
                 "ice",
                 "sales",

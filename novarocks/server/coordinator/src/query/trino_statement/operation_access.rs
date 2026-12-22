@@ -320,6 +320,10 @@ impl<'a> CommandAccess<'a> {
                 }
                 Ok(())
             }
+            Prep::SetViewAuthorization(_) => Err(QueryServiceError::new(
+                QueryServiceErrorKind::Unsupported,
+                "ALTER VIEW SET AUTHORIZATION is not supported",
+            )),
             Prep::CreateView(node) => self.view(&node.name, Action::CreateView).await,
             Prep::DropView(node) => self.view(&node.name, Action::DropView).await,
             Prep::ShowCreateView(node) | Prep::ShowCreateMaterializedView(node) => {

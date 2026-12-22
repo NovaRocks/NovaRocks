@@ -159,6 +159,7 @@ pub fn exact_profile(
 
 pub fn view_definition(need: &CatalogRelationNeed, sql: &str) -> Arc<SqlViewDefinition> {
     Arc::new(SqlViewDefinition {
+        execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
         identity: need.relation().clone(),
         origin: crate::catalog::SqlViewOrigin::Session,
         dialect: crate::catalog::SqlViewDialect::Trino,

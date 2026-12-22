@@ -470,6 +470,7 @@ fn preparation_plan(
         }
         Prep::Call(_) => CommandPlan::local(Call, UndeterminedCall),
         Prep::KillQuery(_) => CommandPlan::local(Call, Empty),
+        Prep::SetViewAuthorization(_) => local(SetViewAuthorization),
         Prep::CreateView(_) => local(CreateView),
         Prep::DropView(_) => local(DropView),
         Prep::ShowCreateView(_) => CommandPlan::local(ShowCreateView, ResultSet),
@@ -965,6 +966,15 @@ impl CoordinatorQuerySession {
                     .execute_trino_call(node, CommandEntry { statement, input })
                     .await;
             }
+            Prep::SetViewAuthorization(node) => {
+                return Err(
+                    novarocks_query::sql::trino_admission::unsupported_statement(
+                        &source,
+                        node.span,
+                        "ALTER VIEW SET AUTHORIZATION",
+                    ),
+                );
+            }
             Prep::CreateView(node) => {
                 return self
                     .execute_trino_view(
@@ -1413,7 +1423,7 @@ impl CoordinatorQuerySession {
                 // INVOKER views use ordinary SELECT on the bound definition, from
                 // the same analysis that produced the declaration for publication.
                 for read in &prepared.reads {
-                    crate::query_execution::completion_facts::check_select(
+                    crate::query_execution::completion_facts::check_access_record(
                         input.command.connector_context().stop(),
                         &access,
                         read,

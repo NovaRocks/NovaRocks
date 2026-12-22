@@ -322,7 +322,7 @@ impl SqlCapturedCatalogPreparation {
     ) -> Result<
         (
             Box<[crate::catalog::SqlViewColumn]>,
-            Vec<super::RelationAccess>,
+            Vec<super::AccessRecord>,
         ),
         SqlCompileError,
     > {

@@ -113,12 +113,12 @@ fn finish_description(
     )?;
     let access = fact.relation_access();
     assert_eq!(
-        access.relation,
+        access.relation().unwrap().relation,
         TableIdentity::new("ice", "fixture", "events")
     );
     assert_eq!(access.span, needs[0].span());
     assert_eq!(
-        access.columns,
+        access.relation().unwrap().columns,
         [
             "order_id",
             "_change_type",

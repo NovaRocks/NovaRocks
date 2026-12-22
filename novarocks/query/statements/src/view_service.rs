@@ -200,6 +200,7 @@ impl QueryViewService {
             connector_context,
         )?;
         let declaration = Arc::new(novarocks_sql::planning::catalog::SqlViewDefinition {
+            execution_mode: create_view.execution_mode,
             identity,
             origin: novarocks_sql::planning::catalog::SqlViewOrigin::Session,
             dialect: novarocks_sql::planning::catalog::SqlViewDialect::Trino,
@@ -263,6 +264,10 @@ impl ViewService for QueryViewService {
         context: ViewRequestContext<'_>,
     ) -> Result<ViewStatementResult, crate::api::CommandError> {
         match command {
+            ViewCommand::SetAuthorization { .. } => Err(crate::api::CommandError::new(
+                crate::api::CommandErrorKind::Unsupported,
+                "View transfer is not supported",
+            )),
             ViewCommand::Create(create_view) => self.handle_create(engine, create_view, context),
             ViewCommand::Drop { source, node } => self.handle_drop(engine, source, node, context),
             ViewCommand::ShowCreate { name } => {
@@ -290,6 +295,19 @@ impl ViewService for QueryViewService {
                 crate::view_iceberg::publish_external_view(engine, request, source, span, context)
             }
         }
+    }
+
+    fn publish_transfer(
+        &self,
+        _engine: &dyn ViewEngine,
+        _prepared: crate::view::PreparedViewTransfer,
+        _source: &str,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<(), crate::api::CommandError> {
+        Err(crate::api::CommandError::new(
+            crate::api::CommandErrorKind::Unsupported,
+            "View transfer is not supported",
+        ))
     }
 
     fn drop_database(&self, catalog: &str, database: &str) -> Result<(), String> {

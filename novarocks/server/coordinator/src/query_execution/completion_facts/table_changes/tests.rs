@@ -74,26 +74,31 @@ async fn reused_description_still_checks_every_endpoint_name_for_each_caller() {
     let stop = StopSource::new().view();
     let policy = Arc::new(TestPolicy::default());
     let span = Span::new(21, 54);
-    let read = RelationAccess {
-        relation: TableIdentity::new("ice", "db", "events"),
-        branch: None,
+    let read = AccessRecord {
+        context: Default::default(),
         span,
-        columns: [
-            "id",
-            "_change_type",
-            "_change_version_id",
-            "_change_timestamp",
-            "_change_ordinal",
-        ]
-        .map(String::from)
-        .into(),
+        target: novarocks_sql::compiler::AccessTarget::Relation(
+            novarocks_sql::compiler::RelationRead {
+                relation: TableIdentity::new("ice", "db", "events"),
+                branch: None,
+                columns: [
+                    "id",
+                    "_change_type",
+                    "_change_version_id",
+                    "_change_timestamp",
+                    "_change_ordinal",
+                ]
+                .map(String::from)
+                .into(),
+            },
+        ),
     };
     let select = Call::Catalog(
         "ice".into(),
         CatalogAction::SelectFromColumns {
             table: TableName::new("db", "events"),
             branch: None,
-            columns: read.columns.clone(),
+            columns: read.relation().unwrap().columns.clone(),
         },
     );
     policy.decide(|subject, call| {

@@ -446,22 +446,69 @@ async fn wait_for_access(
     }
 }
 
-pub(crate) async fn check_select(
+pub(crate) async fn check_access_record(
     stop: &novarocks_resource_api::stop::StopToken,
     access: &novarocks_access_control::StatementAccess,
-    read: &novarocks_sql::compiler::RelationAccess,
+    read: &novarocks_sql::compiler::AccessRecord,
 ) -> Result<(), SqlCompileError> {
-    use novarocks_access_control::TableName;
-    wait_for_access(
-        stop,
-        read.span,
-        access.check_select_from_columns(
-            &read.relation.catalog,
-            TableName::new(&read.relation.namespace, &read.relation.table),
-            read.branch.clone(),
-            read.columns.clone(),
-        ),
-    )
+    use novarocks_access_control::{AccessError, CatalogAction, TableName};
+    use novarocks_sql::compiler::{AccessTarget, CheckSubject};
+    let subject = match &read.context.subject {
+        CheckSubject::Statement => &access.subject,
+        CheckSubject::Owner(owner) => owner,
+    };
+    let delegated = read.context.delegated;
+    let (catalog, action) = match &read.target {
+        AccessTarget::Relation(target) => {
+            let table = TableName::new(&target.relation.namespace, &target.relation.table);
+            let branch = target.branch.clone();
+            let columns = target.columns.clone();
+            (
+                &target.relation.catalog,
+                if delegated {
+                    CatalogAction::CreateViewWithSelectFromColumns {
+                        table,
+                        branch,
+                        columns,
+                    }
+                } else {
+                    CatalogAction::SelectFromColumns {
+                        table,
+                        branch,
+                        columns,
+                    }
+                },
+            )
+        }
+        AccessTarget::Function {
+            catalog,
+            schema,
+            function,
+        } => {
+            let schema = schema.clone();
+            let function = function.clone();
+            (
+                catalog,
+                if delegated {
+                    CatalogAction::CreateViewWithExecuteFunction { schema, function }
+                } else {
+                    CatalogAction::ExecuteFunction { schema, function }
+                },
+            )
+        }
+    };
+    wait_for_access(stop, read.span, async {
+        access
+            .policy
+            .check_catalog(subject, catalog, &action)
+            .await
+            .map_err(|error| match error {
+                AccessError::Denied(message) if delegated => AccessError::Denied(format!(
+                    "View owner does not have sufficient privileges: {message}"
+                )),
+                other => other,
+            })
+    })
     .await
 }
 
@@ -469,7 +516,7 @@ pub(crate) async fn check_select(
 impl CatalogFactPort for CoordinatorCatalogFacts {
     async fn check_relation_access(
         &self,
-        relations: &[novarocks_sql::compiler::RelationAccess],
+        relations: &[novarocks_sql::compiler::AccessRecord],
     ) -> Result<(), SqlCompileError> {
         if relations.is_empty() {
             return Ok(());
@@ -481,7 +528,7 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
                 .query_local_overlays
                 .iter()
                 .find_map(|overlay| overlay.mutation_access(read));
-            check_select(
+            check_access_record(
                 self.scope.connector_context.stop(),
                 &access,
                 target.as_ref().unwrap_or(read),
@@ -490,9 +537,12 @@ impl CatalogFactPort for CoordinatorCatalogFacts {
         }
         if self.restrict_mv_data() {
             for read in relations {
+                let Some(target) = read.relation() else {
+                    continue;
+                };
                 if crate::catalog_application::query_catalog::relation::is_mv_data_read(
                     &self.scope.bindings,
-                    &read.relation,
+                    &target.relation,
                 )
                 .await?
                 {

@@ -44,7 +44,7 @@ impl PlannerTableProvider for WithFile {
     }
 }
 
-fn reads(sql: &str) -> Vec<RelationAccess> {
+fn reads(sql: &str) -> Vec<AccessRecord> {
     let query = parse_query(sql).unwrap();
     let (_, _, mut factory) = analyze(
         sql_catalog![Identity, Value, Aggregate, Numeric, Collection],
@@ -65,13 +65,19 @@ fn wildcard_keeps_visible_names_and_count_keeps_the_empty_read() {
     for sql in ["SELECT * FROM t1", "SELECT a.* FROM t1 a", "TABLE t1"] {
         let result = reads(sql);
         assert_eq!(result.len(), 1);
-        assert_eq!(result[0].columns, names(&["k1", "k2", "v1"]));
+        assert_eq!(
+            result[0].relation().unwrap().columns,
+            names(&["k1", "k2", "v1"])
+        );
     }
     let result = reads("SELECT count(*) FROM t1");
     assert_eq!(result.len(), 1);
-    assert!(result[0].columns.is_empty());
+    assert!(result[0].relation().unwrap().columns.is_empty());
     assert_eq!(
-        reads("SELECT a.y FROM t1 AS a(x,y,z)")[0].columns,
+        reads("SELECT a.y FROM t1 AS a(x,y,z)")[0]
+            .relation()
+            .unwrap()
+            .columns,
         names(&["k2"])
     );
 }
@@ -82,12 +88,12 @@ fn references_survive_pruning_join_and_nested_scopes() {
         "WITH a AS (SELECT k1, v1 FROM t1) SELECT k1 FROM a JOIN t2 USING(k1) WHERE t2.k2 > 5 GROUP BY k1",
     );
     assert_eq!(result.len(), 2);
-    assert_eq!(result[0].columns, names(&["k1", "v1"]));
-    assert_eq!(result[1].columns, names(&["k1", "k2"]));
+    assert_eq!(result[0].relation().unwrap().columns, names(&["k1", "v1"]));
+    assert_eq!(result[1].relation().unwrap().columns, names(&["k1", "k2"]));
     let result = reads("SELECT 1 FROM (SELECT k1 FROM t1 WHERE false AND k2 > 5) a");
-    assert_eq!(result[0].columns, names(&["k1", "k2"]));
+    assert_eq!(result[0].relation().unwrap().columns, names(&["k1", "k2"]));
     let result = reads("SELECT a.details.id FROM iv_orders AS a");
-    assert_eq!(result[0].columns, names(&["details"]));
+    assert_eq!(result[0].relation().unwrap().columns, names(&["details"]));
 }
 
 #[test]
@@ -97,27 +103,30 @@ fn file_is_a_separate_explicit_column_in_all_clauses() {
         "SELECT 1 FROM t1 WHERE _file IS NOT NULL",
         "SELECT 1 FROM t1 t ORDER BY t._file",
     ] {
-        assert_eq!(reads(sql)[0].columns, names(&["_file"]));
+        assert_eq!(reads(sql)[0].relation().unwrap().columns, names(&["_file"]));
     }
 }
 
 #[test]
 fn same_table_keeps_occurrences_and_generated_mutation_fields_are_private() {
     let result = reads("SELECT a.k2, b.v1 FROM t1 a JOIN t1 b ON a.k1 = b.k1");
-    assert_eq!(result[0].relation, result[1].relation);
+    assert_eq!(
+        result[0].relation().unwrap().relation,
+        result[1].relation().unwrap().relation
+    );
     assert_ne!(result[0].span, result[1].span);
-    assert_eq!(result[0].columns, names(&["k1", "k2"]));
-    assert_eq!(result[1].columns, names(&["k1", "v1"]));
+    assert_eq!(result[0].relation().unwrap().columns, names(&["k1", "k2"]));
+    assert_eq!(result[1].relation().unwrap().columns, names(&["k1", "v1"]));
 
     let mut access = AccessColumns::default();
     let target = access.bind(
-        result[0].relation.clone(),
+        result[0].relation().unwrap().relation.clone(),
         SYNTHETIC,
         [(ColumnId(1), "_file"), (ColumnId(2), "k1")],
     );
     access.generated_target(target);
     access.bind(
-        result[1].relation.clone(),
+        result[1].relation().unwrap().relation.clone(),
         result[1].span,
         [(ColumnId(3), "k2")],
     );
@@ -127,8 +136,8 @@ fn same_table_keeps_occurrences_and_generated_mutation_fields_are_private() {
     assert_eq!(access.clone().take().len(), 1);
     access.reference(ColumnId(2), result[0].span);
     let reads = access.take();
-    assert_eq!(reads[0].columns, names(&["k1"]));
-    assert_eq!(reads[1].columns, names(&["k2"]));
+    assert_eq!(reads[0].relation().unwrap().columns, names(&["k1"]));
+    assert_eq!(reads[1].relation().unwrap().columns, names(&["k2"]));
 }
 
 #[test]
@@ -140,18 +149,21 @@ fn partitions_and_its_files_definition_both_require_access() {
     let reads = factory.access.take();
     assert_eq!(reads.len(), 2);
     assert_eq!(
-        reads[1].relation,
+        reads[1].relation().unwrap().relation,
         TableIdentity::new("ice", "db", "orders$files")
     );
     assert_eq!(
-        reads[1].columns,
+        reads[1].relation().unwrap().columns,
         names(&["content", "record_count", "file_size_in_bytes"])
     );
     assert_eq!(
-        reads[0].relation,
+        reads[0].relation().unwrap().relation,
         TableIdentity::new("ice", "db", "orders$partitions")
     );
-    assert_eq!(reads[0].columns, names(&["record_count"]));
+    assert_eq!(
+        reads[0].relation().unwrap().columns,
+        names(&["record_count"])
+    );
 }
 
 #[test]
@@ -197,9 +209,12 @@ fn mutation_scan_keeps_only_source_references_and_explicit_target_uses() {
     .unwrap();
     let result = factory.access.take();
     assert_eq!(result.len(), 2);
-    assert_eq!(result[0].relation, result[1].relation);
-    assert_eq!(result[0].columns, names(&["k1"]));
-    assert_eq!(result[1].columns, names(&["v1", "k2"]));
+    assert_eq!(
+        result[0].relation().unwrap().relation,
+        result[1].relation().unwrap().relation
+    );
+    assert_eq!(result[0].relation().unwrap().columns, names(&["k1"]));
+    assert_eq!(result[1].relation().unwrap().columns, names(&["v1", "k2"]));
 }
 
 #[test]
@@ -225,6 +240,7 @@ fn invoker_view_names_do_not_collapse_same_value_outputs() {
         }
     }
     let view = View(SqlViewDefinition {
+        execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
         identity: TableIdentity::new("ice", "db", "v"),
         origin: SqlViewOrigin::Session,
         dialect: SqlViewDialect::Trino,
@@ -247,9 +263,12 @@ fn invoker_view_names_do_not_collapse_same_value_outputs() {
         let (_, _, mut factory) = analyze(sql_catalog![Value], &query, &view, "db").unwrap();
         let reads = factory.access.take();
         assert_eq!(reads.len(), 2);
-        assert_eq!(reads[0].columns, names(&[column]));
+        assert_eq!(reads[0].relation().unwrap().columns, names(&[column]));
         assert_eq!(reads[0].span, reads[1].span);
-        assert_eq!(reads[1].relation, TableIdentity::new("ice", "saved", "t1"));
-        assert_eq!(reads[1].columns, names(&["k1", "k2"]));
+        assert_eq!(
+            reads[1].relation().unwrap().relation,
+            TableIdentity::new("ice", "saved", "t1")
+        );
+        assert_eq!(reads[1].relation().unwrap().columns, names(&["k1", "k2"]));
     }
 }

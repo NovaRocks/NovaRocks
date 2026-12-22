@@ -968,6 +968,25 @@ async fn mv_rows_keep_definition_storage_fields_and_only_observe_projected_fresh
 
 struct ViewEngine;
 impl novarocks_query::view::ViewEngine for ViewEngine {
+    fn observe_view(
+        &self,
+        _target: &novarocks_query::view::ViewTarget,
+        _purpose: novarocks_query::view::ViewObservation,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<Option<novarocks_query::view::ViewObject>, novarocks_query::api::CommandError> {
+        unreachable!("unexpected view observation")
+    }
+
+    fn set_view_owner(
+        &self,
+        _target: &novarocks_query::view::ViewTarget,
+        _expected_uuid: [u8; 16],
+        _owner: &str,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        unreachable!("unexpected view transfer")
+    }
+
     fn create_external_view(
         &self,
         _request: novarocks_query::view::CreateExternalViewRequest,
