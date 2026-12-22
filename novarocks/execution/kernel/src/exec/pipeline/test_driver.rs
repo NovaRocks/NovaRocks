@@ -49,11 +49,18 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         Self::with_control(operator, state.error_state())
     }
     pub(crate) fn with_control(operator: &'a mut O, control: Arc<RuntimeErrorState>) -> Self {
+        Self::with_pages(operator, control, WorkPages::ENGINE)
+    }
+    pub(crate) fn with_pages(
+        operator: &'a mut O,
+        control: Arc<RuntimeErrorState>,
+        pages: WorkPages,
+    ) -> Self {
         let next = operator.initial_step();
         Self {
             operator,
             control,
-            turn: DriverTurn::with_pages(std::num::NonZeroU64::MIN, WorkPages::ENGINE),
+            turn: DriverTurn::with_pages(std::num::NonZeroU64::MIN, pages),
             next,
             failure: None,
         }

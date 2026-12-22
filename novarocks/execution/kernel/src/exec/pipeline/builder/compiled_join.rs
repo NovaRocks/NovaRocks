@@ -138,6 +138,7 @@ pub(super) fn build_hash_join(
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
+    prompt: bool,
 ) -> ExecutionResult<PipelineBuildResult> {
     // A refused node, or a refused runtime-filter producer, builds no driver.
     let plan = Arc::new(CompiledHashJoinPlan::try_new(program, id)?);
@@ -158,8 +159,17 @@ pub(super) fn build_hash_join(
     let consumers = super::compiled_runtime_filter_consumers(
         "Join", "join", program, id, &bindings, ctx, error,
     )?;
-    let probe_build = build_node(program, probe, ctx, error, ordered)?;
-    let build_build = build_node(program, build, ctx, error, ordered)?;
+    let prompt = prompt
+        && !matches!(
+            program.graph().nodes()[id.index()].kind(),
+            ProgramNodeKind::Join {
+                join_type: novarocks_local_program::JoinType::RightSemi
+                    | novarocks_local_program::JoinType::RightAnti,
+                ..
+            }
+        );
+    let probe_build = build_node(program, probe, ctx, error, ordered, prompt)?;
+    let build_build = build_node(program, build, ctx, error, ordered, false)?;
     let producers = compiled_join_producers(program, id, &plan, ctx, build_build.pipeline.dop)?;
     let mut probe_build = probe_build;
     if let Some(consumers) = consumers {
@@ -189,9 +199,10 @@ pub(super) fn build_nested_loop_join(
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
+    prompt: bool,
 ) -> ExecutionResult<PipelineBuildResult> {
-    let probe_build = build_node(program, probe, ctx, error, ordered)?;
-    let build_build = build_node(program, build, ctx, error, ordered)?;
+    let probe_build = build_node(program, probe, ctx, error, ordered, prompt)?;
+    let build_build = build_node(program, build, ctx, error, ordered, false)?;
     assemble(
         program,
         id,

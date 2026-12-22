@@ -227,3 +227,83 @@ fn filter_factory_preserves_actual_roots_from_distinct_unit_table_entries() {
         );
     }
 }
+
+// Observe the private filter's output before another input or EOS is available.
+#[test]
+fn sparse_inputs_share_a_prefix_unless_finite_demand_needs_it_now() {
+    use crate::exec::{
+        chunk::typed_fixture,
+        pipeline::{
+            operator::input_construction::try_runtime_input_construction_factory, pipeline,
+            test_driver::TestDriver,
+        },
+    };
+    use crate::runtime::layout_probe::LayoutProbe;
+    let ty = FunctionValueType::new(DataType::Boolean, true);
+    let layout = StaticLayout::try_new_typed_for_compile(
+        Arc::new(Schema::new(vec![ty.try_to_field("predicate").unwrap()])),
+        Arc::from([novarocks_local_program::SlotId::new(17)]),
+        vec![(ty.typed_binding().clone(), None)],
+        ValueTypeStorageLifetime::pure(),
+        |_| Ok(()),
+        &HarnessControl,
+    )
+    .unwrap();
+    for prompt in [false, true] {
+        let state = RuntimeState::default().with_test_query_memory();
+        let factory = FilterOperatorFactory {
+            name: "filter".into(),
+            prompt,
+            roots: vec![(predicate_unit(&layout, &ty), RootOrdinal::new(0))],
+            node: ProgramNodeId::new(1),
+            error: state.error_state(),
+        };
+        let mut filter = Transform::hydrating(factory.create_kernel());
+        filter.set_construction_factory(
+            try_runtime_input_construction_factory(
+                pipeline::representation_construction_profile().unwrap(),
+                LayoutProbe::new("filter"),
+                state.error_state(),
+            )
+            .unwrap(),
+        );
+        filter.bind_runtime_state(&state).unwrap();
+        filter.prepare().unwrap();
+        let mut driver = TestDriver::new(&mut filter, &state);
+        let mut batches = Vec::new();
+        for values in [
+            vec![Some(true)],
+            vec![None, Some(false)],
+            vec![Some(true), None, Some(true)],
+        ] {
+            let len = values.len();
+            let input = typed_fixture::columns(
+                &["predicate"],
+                &[novarocks_local_program::SlotId::new(17)],
+                std::slice::from_ref(&ty),
+                vec![Arc::new(BooleanArray::from(values))],
+                len,
+            );
+            batches.extend(driver.input_and_collect(input).unwrap());
+        }
+        assert_eq!(driver.operator().kernel_for_test().body.evaluations, 3);
+        assert_eq!(batches.len(), if prompt { 2 } else { 0 });
+        driver.signal_eos().unwrap();
+        batches.extend(driver.collect_until_finished().unwrap());
+        assert_eq!(
+            batches.iter().map(Chunk::len).collect::<Vec<_>>(),
+            if prompt { vec![1, 2] } else { vec![3] }
+        );
+        assert_eq!(driver.operator().kernel_for_test().body.evaluations, 3);
+        for batch in batches {
+            assert!(
+                batch.columns()[0]
+                    .as_any()
+                    .downcast_ref::<BooleanArray>()
+                    .unwrap()
+                    .iter()
+                    .all(|v| v == Some(true))
+            );
+        }
+    }
+}

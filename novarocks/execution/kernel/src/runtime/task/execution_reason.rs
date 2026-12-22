@@ -47,7 +47,7 @@ pub(crate) enum ExecutionReason {
     )]
     SourceColumnCount = 20,
     ReceiverUnexpectedRootGrant = 21,
-    FilterArrow = 24,
+    // 24 was the Arrow record-batch filter failure.
     #[expect(
         dead_code,
         reason = "Stable Execution failure reason slot retained after its producer retired; never renumber or reuse."

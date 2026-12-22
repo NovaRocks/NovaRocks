@@ -62,6 +62,11 @@ fn compact_source_retains_exact_roster_through_chunk_slice() {
     let mut chunk = Chunk::default();
     chunk.set_position_shard_source(original.authenticate(source).unwrap());
     let slice = chunk.slice(0, 0);
+    assert_eq!(slice.position_shard_source(), chunk.position_shard_source());
+    assert_ne!(
+        slice.position_shard_source(),
+        Some(&roster().authenticate(source).unwrap())
+    );
     drop(chunk);
     assert!(roster().bind(slice.position_shard_source()).is_err());
     let admitted = original.bind(slice.position_shard_source()).unwrap();
