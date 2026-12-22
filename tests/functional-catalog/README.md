@@ -189,6 +189,7 @@ Catalog and schema enumeration, metadata visibility, and inspection
 
 **System secondary**
 
+- `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 
@@ -246,9 +247,15 @@ View definition, replacement, resolution, and removal
 - `sql-case:iceberg-rest/iceberg_rest_view_replace`
 - `sql-case:sort/canonical_view_retention`
 
+**System primary**
+
+- `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 **System secondary**
 
 - `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `collection.array`
 
@@ -653,6 +660,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 
 **System secondary**
 
+- `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
@@ -858,6 +866,7 @@ Iceberg REST catalog integration and request behavior
 
 **System secondary**
 
+- `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
@@ -2025,6 +2034,10 @@ SQL parsing, syntax boundaries, and unsupported command forms
 
 - `sql-case:sql-reject/metadata_admission`
 
+**System secondary**
+
+- `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 ### `state.lifecycle`
 
 Coordinator state lifecycle and restart behavior
@@ -2107,6 +2120,7 @@ Table function binding, output rows, and use as a relation
 **System primary**
 
 - `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 **System secondary**
 
@@ -2219,6 +2233,8 @@ Compatibility with Trino clients and independent Trino oracles
 **System secondary**
 
 - `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `trino.protocol`
 
