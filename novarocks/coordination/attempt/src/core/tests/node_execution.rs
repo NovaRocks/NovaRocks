@@ -29,29 +29,14 @@ fn delayed_start_keeps_original_source_bootstrap_and_duplicate_checks() {
         )
         .is_err()
     );
-    let step = core
-        .handle(core.now, claim(core.sources.actor), AttemptInput::Bootstrap)
-        .unwrap();
+    let step = core.turn(core.now, AttemptInput::Bootstrap).unwrap();
     assert!(step.effects.is_empty());
-    let step = core
-        .handle(
-            core.now,
-            claim(core.sources.actor),
-            AttemptInput::StartProtocol,
-        )
-        .unwrap();
+    let step = core.turn(core.now, AttemptInput::StartProtocol).unwrap();
     assert_eq!(
         step.selection,
         InputSelection::Prefer(core.sources.publication)
     );
-    assert!(
-        core.handle(
-            core.now,
-            claim(core.sources.actor),
-            AttemptInput::StartProtocol
-        )
-        .is_err()
-    );
+    assert!(core.turn(core.now, AttemptInput::StartProtocol).is_err());
 }
 #[test]
 fn admission_epochs_must_cover_every_original_process() {
@@ -74,9 +59,7 @@ fn older_header_confirmation_survives_newer_unsent_without_a_second_activation()
     assert!(batch.items().is_empty());
     submit(&mut core, first, lost(header));
     let due = core.next_deadline().unwrap();
-    let step2 = core
-        .handle(due, claim(core.sources.actor), AttemptInput::Timer)
-        .unwrap();
+    let step2 = core.turn(due, AttemptInput::Timer).unwrap();
     let (second, replay) = batches(&step2).next().unwrap();
     assert_ne!(first, second);
     assert_eq!(
@@ -95,9 +78,8 @@ fn older_header_confirmation_survives_newer_unsent_without_a_second_activation()
     );
     assert_eq!(batches(&step3).count(), 1);
     let step4 = core
-        .handle(
+        .turn(
             due,
-            claim(core.sources.transport),
             AttemptInput::Executor(ExecutorFact::Withdrawn {
                 effect: second,
                 outcome: WithdrawalOutcome::DefinitelyUnsent,
@@ -149,9 +131,8 @@ fn creation_replay_after_confirmed_replacement_does_not_reopen_counter_observati
     );
     let observation = MembershipObservation::ExactReplacement(other);
     let observed = core
-        .handle(
+        .turn(
             core.now,
-            claim(core.sources.membership),
             AttemptInput::Membership(MembershipView {
                 revision: 1,
                 processes: [(p, observation)].into_iter().collect(),
@@ -169,9 +150,8 @@ fn creation_replay_after_confirmed_replacement_does_not_reopen_counter_observati
             _ => None,
         })
         .unwrap();
-    core.handle(
+    core.turn(
         core.now,
-        claim(core.sources.process),
         AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
             request,
             node_execution: p,
@@ -183,11 +163,7 @@ fn creation_replay_after_confirmed_replacement_does_not_reopen_counter_observati
     let remote_node_execution = core.execution.remote_node_execution(p).unwrap();
     assert!(remote_node_execution.observation_lost && remote_node_execution.counts.is_empty());
     let retry = core
-        .handle(
-            core.next_deadline().unwrap(),
-            claim(core.sources.actor),
-            AttemptInput::Timer,
-        )
+        .turn(core.next_deadline().unwrap(), AttemptInput::Timer)
         .unwrap();
     let (_, replay) = batches(&retry).next().unwrap();
     assert_eq!(
@@ -226,11 +202,7 @@ fn replay_identity_refusal_rechecks_the_process_within_the_original_header_deadl
         submit(&mut core, send, lost(op));
     }
     let retry = core
-        .handle(
-            core.next_deadline().unwrap(),
-            claim(core.sources.actor),
-            AttemptInput::Timer,
-        )
+        .turn(core.next_deadline().unwrap(), AttemptInput::Timer)
         .unwrap();
     let (retry_send, _) = batches(&retry).next().unwrap();
     let rejected = submit(
@@ -252,9 +224,8 @@ fn replay_identity_refusal_rechecks_the_process_within_the_original_header_deadl
                 _ => None,
             })
             .unwrap();
-        core.handle(
+        core.turn(
             core.now,
-            claim(core.sources.process),
             AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
                 request,
                 node_execution: p,
@@ -269,9 +240,8 @@ fn replay_identity_refusal_rechecks_the_process_within_the_original_header_deadl
     assert_eq!(core.terminal.next_deadline(), Some(batch.deadline));
     let observation = MembershipObservation::ExactReplacement(other);
     let step = core
-        .handle(
+        .turn(
             core.now,
-            claim(core.sources.membership),
             AttemptInput::Membership(MembershipView {
                 revision: 1,
                 processes: [(p, observation)].into_iter().collect(),
@@ -352,23 +322,14 @@ fn delayed_original_start_after_stop_never_reopens_business_or_replaces_its_fail
             failure: failure.clone(),
         },
     };
-    let step = core
-        .handle(core.now, claim(core.sources.owner), AttemptInput::Port(msg))
-        .unwrap();
+    let step = core.turn(core.now, AttemptInput::Port(msg)).unwrap();
     assert!(step.stop_producing);
-    let first = core
-        .handle(
-            core.now,
-            claim(core.sources.actor),
-            AttemptInput::StartProtocol,
-        )
-        .unwrap();
+    let first = core.turn(core.now, AttemptInput::StartProtocol).unwrap();
     assert!(first.stop_producing);
     assert_eq!(batches(&first).count(), 0);
     let step = core
-        .handle(
+        .turn(
             core.now,
-            claim(core.sources.publication),
             AttemptInput::Executor(ExecutorFact::PublicationApplied {
                 effect: first.effects[0].id,
                 result: Ok(PublicationApplied::ProtocolBatch { published: true }),
@@ -520,12 +481,7 @@ fn membership_accepts_only_its_frozen_source() {
         )
         .is_err()
     );
-    core.handle(
-        core.now,
-        claim(core.sources.membership),
-        AttemptInput::Membership(view),
-    )
-    .unwrap();
+    core.turn(core.now, AttemptInput::Membership(view)).unwrap();
 }
 
 #[test]
@@ -543,13 +499,7 @@ fn only_supervised_cleanup_takes_over_abort_even_with_an_existing_stop() {
             failure: crate::test_support::logical_failure("original stop"),
         },
     };
-    let step = core
-        .handle(
-            core.now,
-            claim(core.sources.owner),
-            AttemptInput::Port(stop),
-        )
-        .unwrap();
+    let step = core.turn(core.now, AttemptInput::Port(stop)).unwrap();
     assert!(batches(&step).next().is_none());
     let end = core.now.saturating_add(Duration::from_secs(2));
     for (mode, count) in [
@@ -566,9 +516,7 @@ fn only_supervised_cleanup_takes_over_abort_even_with_an_existing_stop() {
                 retain_diagnostics: false,
             },
         };
-        let step = core
-            .handle(core.now, claim(core.sources.owner), AttemptInput::Port(msg))
-            .unwrap();
+        let step = core.turn(core.now, AttemptInput::Port(msg)).unwrap();
         assert_eq!(batches(&step).count(), count);
         assert!(
             batches(&step)
@@ -592,13 +540,7 @@ fn failed_activation_before_start_reports_absence_and_waits_for_real_exit() {
             retain_diagnostics: false,
         },
     };
-    let step = core
-        .handle(
-            core.now,
-            claim(core.sources.owner),
-            AttemptInput::Port(cleanup),
-        )
-        .unwrap();
+    let step = core.turn(core.now, AttemptInput::Port(cleanup)).unwrap();
     assert!(step.stop_producing && !core.started);
     assert!(batches(&step).next().is_none());
     assert!(
@@ -616,9 +558,8 @@ fn failed_activation_before_start_reports_absence_and_waits_for_real_exit() {
         AttemptConvergenceClosure::Evidence(rows) if rows.len()==core.headers.len()&&rows.iter().all(|(_,e)|*e==Evidence::NeverEstablished))))));
     assert!(core.next_deadline().is_none());
     let exit = core
-        .handle(
+        .turn(
             end,
-            claim(core.sources.actor),
             AttemptInput::Executor(ExecutorFact::LocalConvergenceExited),
         )
         .unwrap();

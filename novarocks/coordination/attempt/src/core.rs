@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One accepted input updates the affected protocol owners. Only real external
+//! An ordered prefix updates the affected protocol owners. Only real external
 //! dependencies (including publication) may delay the next protocol action.
 mod observations;
 mod sends;
@@ -144,6 +144,7 @@ pub struct Core {
     observation_losses: Vec<subscriptions::SubscriptionExhaustion>,
     diagnostic_failure: Option<AttemptFailure>,
     failure: Option<AttemptFailure>,
+    wake: TerminalWake,
     backend_tail: Option<AttemptInputId>,
 }
 impl Core {
@@ -343,6 +344,7 @@ impl Core {
             observation_losses: Vec::new(),
             diagnostic_failure: None,
             failure: None,
+            wake: TerminalWake::Continuation,
             backend_tail: None,
         })
     }
@@ -379,6 +381,9 @@ impl Core {
         if self.closed_business {
             self.diagnostic_failure.get_or_insert(failure);
         } else {
+            // Preserve every decision in arrival order. A later definite
+            // result can settle an earlier, still uncertain creation.
+            self.terminal.record_original_failure(failure.clone());
             self.failure.get_or_insert(failure);
         }
     }

@@ -34,32 +34,6 @@ impl AttemptCore for Core {
         input: AttemptInput,
     ) -> Result<AttemptStep, Error> {
         self.verify_source(claim.source, &input)?;
-        self.execution.set_now(now)?;
-        self.now = now;
-        if self.lifecycle_diagnostics
-            && self.lifecycle_snapshot.is_none()
-            && self.convergence.end.is_some_and(|end| now >= end)
-        {
-            self.lifecycle_snapshot =
-                Some(Arc::new(self.execution.diagnostic_sources.snapshot(now)));
-        }
-        let cancelling = self.terminal.stop_reason().is_some()
-            || matches!(&input,AttemptInput::Port(msg) if matches!(msg.body,Command::Stop{..}));
-        self.execution
-            .with_diagnostics(|c, s| c.before_input(now, cancelling, s));
-        let mut root_control_processed = None;
-        let mut wake = TerminalWake::Round;
-        if matches!(
-            &input,
-            AttemptInput::Executor(
-                ExecutorFact::Operation(_)
-                    | ExecutorFact::Observations(_)
-                    | ExecutorFact::SubscriptionProgress(_)
-                    | ExecutorFact::ReadProgress(_)
-            ) | AttemptInput::Membership(_)
-        ) {
-            self.execution.signal_dynamic_feedback_progress();
-        }
         // A timer or owner input may win its own class while earlier
         // Backend receipts are already waiting. Drain that finite cut
         // before deciding convergence, without waiting for later arrivals.
@@ -76,6 +50,74 @@ impl AttemptCore for Core {
         if claim.source == self.sources.backend_source && self.backend_tail == Some(claim.input) {
             self.backend_tail = None;
         }
+        let processed = matches!(&input, AttemptInput::Port(msg)
+            if matches!(msg.body, Command::SealRequest { .. } | Command::TerminalControlDemand { .. }))
+            .then_some(claim.input);
+        self.apply(now, input)?;
+        self.drive_inner(processed)
+    }
+    fn next_deadline(&self) -> Option<Time> {
+        if self.publishing.is_some()
+            || self.backend_tail.is_some()
+            || self.terminal.waiting_for_process()
+        {
+            return None;
+        }
+        [
+            self.dispatch.next_deadline(),
+            self.subscriptions.next_deadline(),
+            self.execution.diagnostics().deadline(),
+            self.convergence.end.filter(|_| {
+                !self.convergence.reported || self.lifecycle_diagnostics || self.failure_counters
+            }),
+            self.terminal.next_deadline(),
+            self.execution
+                .result_terminal_control_recovery_deadline()
+                .filter(|_| !self.closed_business),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}
+impl Core {
+    /// Apply one fact in receive order without scheduling new work.
+    pub fn apply(&mut self, now: Time, input: AttemptInput) -> Result<(), Error> {
+        if matches!(&input, AttemptInput::Port(msg) if msg.activation != self.activation) {
+            return Err(schedule("foreign logical activation"));
+        }
+        self.execution.set_now(now)?;
+        self.now = now;
+        if self.lifecycle_diagnostics
+            && self.lifecycle_snapshot.is_none()
+            && self.convergence.end.is_some_and(|end| now >= end)
+        {
+            self.lifecycle_snapshot =
+                Some(Arc::new(self.execution.diagnostic_sources.snapshot(now)));
+        }
+        let cancelling = self.terminal.stop_reason().is_some()
+            || matches!(&input,AttemptInput::Port(msg) if matches!(msg.body,Command::Stop{..}));
+        self.execution
+            .with_diagnostics(|c, s| c.before_input(now, cancelling, s));
+        if matches!(
+            &input,
+            AttemptInput::Executor(
+                ExecutorFact::Operation(_)
+                    | ExecutorFact::Observations(_)
+                    | ExecutorFact::SubscriptionProgress(_)
+                    | ExecutorFact::ReadProgress(_)
+            ) | AttemptInput::Membership(_)
+        ) {
+            self.execution.signal_dynamic_feedback_progress();
+        }
+        self.wake = match (&input, self.wake) {
+            (AttemptInput::Port(msg), _) if matches!(msg.body, Command::Stop { .. }) => {
+                TerminalWake::Cancellation
+            }
+            (_, TerminalWake::Cancellation) => TerminalWake::Cancellation,
+            (AttemptInput::Executor(ExecutorFact::ProcessSnapshot { .. }), previous) => previous,
+            _ => TerminalWake::Round,
+        };
         match input {
             AttemptInput::Bootstrap => {}
             AttemptInput::StartProtocol => {
@@ -86,16 +128,19 @@ impl AttemptCore for Core {
             }
             AttemptInput::Timer => {}
             AttemptInput::Port(msg) => {
-                if matches!(
-                    msg.body,
-                    Command::SealRequest { .. } | Command::TerminalControlDemand { .. }
-                ) {
-                    root_control_processed = Some(claim.input);
-                }
-                if matches!(msg.body, Command::Stop { .. }) {
-                    wake = TerminalWake::Cancellation;
+                let seal = matches!(msg.body, Command::SealRequest { .. });
+                if seal || matches!(msg.body, Command::TerminalControlDemand { .. }) {
+                    self.flush_observation_losses();
                 }
                 self.command(msg)?;
+                // A later sibling may abort in this very prefix. Decide the
+                // seal against exactly the facts preceding its request.
+                if seal {
+                    if !self.closed_business {
+                        self.execution.propagate_demand()?;
+                    }
+                    self.evaluate_root()?;
+                }
             }
             AttemptInput::Membership(view) => {
                 for (p, observation) in view.processes {
@@ -124,24 +169,48 @@ impl AttemptCore for Core {
                 }
             }
             AttemptInput::Executor(fact) => {
-                if matches!(fact, ExecutorFact::ProcessSnapshot { .. }) {
-                    wake = TerminalWake::Continuation;
-                }
                 if let Err(err) = self.executor(fact) {
                     self.fail(protocol(err));
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Decide once after all currently available facts have been applied.
+    pub fn drive(&mut self, now: Time) -> Result<AttemptStep, Error> {
+        if self.next_deadline().is_some_and(|deadline| now >= deadline) {
+            self.apply(now, AttemptInput::Timer)?;
+        } else {
+            self.execution.set_now(now)?;
+            self.now = now;
+        }
+        self.drive_inner(None)
+    }
+
+    fn flush_observation_losses(&mut self) {
+        if let Err(err) = self.settle_observation_losses() {
+            self.fail(protocol(err));
+        }
+    }
+
+    fn drive_inner(
+        &mut self,
+        root_control_processed: Option<AttemptInputId>,
+    ) -> Result<AttemptStep, Error> {
+        let wake = self.wake;
+        // A publication may suspend terminal selection across a drive.
+        // Only selection can consume a pending cancellation.
+        if wake != TerminalWake::Cancellation {
+            self.wake = TerminalWake::Continuation;
+        }
         let mut round_result = None;
         if self.started && self.backend_tail.is_none() {
-            if let Err(err) = self.settle_observation_losses() {
-                self.fail(protocol(err));
-            }
+            self.flush_observation_losses();
             if let Err(err) = self.advance(wake) {
                 self.fail(protocol(err));
             }
             if let Some(failure) = self.failure.take() {
-                self.terminal.record_original_failure(failure.clone())?;
                 round_result = Some(Err(failure));
                 if self.publishing.is_none() {
                     self.select_terminal(wake)?;
@@ -192,48 +261,18 @@ impl AttemptCore for Core {
             round_result,
         })
     }
-    fn next_deadline(&self) -> Option<Time> {
-        if self.publishing.is_some()
-            || self.backend_tail.is_some()
-            || self.terminal.waiting_for_process()
-        {
-            return None;
-        }
-        [
-            self.dispatch.next_deadline(),
-            self.subscriptions.next_deadline(),
-            self.execution.diagnostics().deadline(),
-            self.convergence.end.filter(|_| {
-                !self.convergence.reported || self.lifecycle_diagnostics || self.failure_counters
-            }),
-            self.terminal.next_deadline(),
-            self.execution
-                .result_terminal_control_recovery_deadline()
-                .filter(|_| !self.closed_business),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
-    }
-}
-impl Core {
     fn verify_source(&self, actual: AttemptSourceId, input: &AttemptInput) -> Result<(), Error> {
         use ExecutorFact as F;
         let s = self.sources;
         let expected = match input {
             AttemptInput::Bootstrap | AttemptInput::StartProtocol | AttemptInput::Timer => s.actor,
             AttemptInput::Membership(_) => s.membership,
-            AttemptInput::Port(msg) => {
-                if msg.activation != self.activation {
-                    return Err(schedule("foreign logical activation"));
+            AttemptInput::Port(msg) => match msg.body {
+                Command::SealRequest { .. } | Command::TerminalControlDemand { .. } => {
+                    s.observation
                 }
-                match msg.body {
-                    Command::SealRequest { .. } | Command::TerminalControlDemand { .. } => {
-                        s.observation
-                    }
-                    _ => s.owner,
-                }
-            }
+                _ => s.owner,
+            },
             AttemptInput::Executor(f) => match f {
                 F::Operation(_) | F::LateClosure { .. } => s.backend_source,
                 F::Observations(_) => s.observation,
@@ -620,6 +659,7 @@ impl Core {
                 .observation()
                 .map(|original| self.original_horizon(original)),
         };
+        self.wake = TerminalWake::Continuation;
         match self.terminal.poll(self.now, facts, Some(token))? {
             TerminalDirective::Selected(terminal) => {
                 self.stop_business(matches!(terminal, AttemptTerminal::Completed))?;
@@ -665,9 +705,6 @@ impl Core {
         self.evaluate_root()?;
         if self.publish()? {
             return Ok(());
-        }
-        if let Some(failure) = self.failure.as_ref() {
-            self.terminal.record_original_failure(failure.clone())?;
         }
         self.select_terminal(wake)?;
         if self.execution.normal_drain_started()

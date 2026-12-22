@@ -162,12 +162,9 @@ impl TerminalController {
     }
     /// Only the first pending failure wins, except exact pre-ready Unknown
     /// may refine to a definite original failure. No string/class inference.
-    pub(crate) fn record_original_failure(
-        &mut self,
-        failure: AttemptFailure,
-    ) -> Result<bool, TaskExecutionError> {
+    pub(crate) fn record_original_failure(&mut self, failure: AttemptFailure) -> bool {
         if self.selected.is_some() {
-            return Ok(false);
+            return false;
         }
         let (observation, allows_task) = match &failure {
             AttemptFailure::TaskProtocol(error) => {
@@ -206,7 +203,7 @@ impl TerminalController {
         let replace =
             self.pending.is_none() || (self.observation().is_some() && observation.is_none());
         if !replace {
-            return Ok(false);
+            return false;
         }
         self.phase = match observation {
             Some(_) => ObservationPhase::Process,
@@ -218,7 +215,7 @@ impl TerminalController {
             observation,
             allows_task,
         });
-        Ok(true)
+        true
     }
     fn horizon(
         &self,

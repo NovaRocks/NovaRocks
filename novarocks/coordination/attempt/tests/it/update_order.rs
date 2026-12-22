@@ -52,14 +52,13 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
             TaskStatus::created(identity).with_installed(),
         ))),
     );
-    let step = run.turn(
-        run.sources.backend_source,
-        AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
+    let step = run.turn(AttemptInput::Executor(ExecutorFact::Operation(
+        OperationObservation {
             reply_contract_violation: false,
             generation: send,
             reply,
-        })),
-    );
+        },
+    )));
     assert_eq!(
         step.selection,
         InputSelection::Prefer(run.sources.publication)
@@ -69,13 +68,10 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
         .iter()
         .find(|e| matches!(e.body, EffectBody::Publish(Publication::ProtocolBatch(_))))
         .unwrap();
-    let before = run.turn(
-        run.sources.publication,
-        AttemptInput::Executor(ExecutorFact::PublicationApplied {
-            effect: send,
-            result: Ok(PublicationApplied::ProtocolBatch { published: true }),
-        }),
-    );
+    let before = run.turn(AttemptInput::Executor(ExecutorFact::PublicationApplied {
+        effect: send,
+        result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+    }));
     assert_eq!(
         before.selection,
         InputSelection::Prefer(run.sources.publication)
@@ -84,13 +80,10 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
         before.effects.is_empty(),
         "a foreign ACK cannot advance the cut"
     );
-    let applied = run.turn(
-        run.sources.publication,
-        AttemptInput::Executor(ExecutorFact::PublicationApplied {
-            effect: cut.id,
-            result: Ok(PublicationApplied::ProtocolBatch { published: true }),
-        }),
-    );
+    let applied = run.turn(AttemptInput::Executor(ExecutorFact::PublicationApplied {
+        effect: cut.id,
+        result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+    }));
     assert_eq!(
         applied.selection,
         InputSelection::Prefer(run.sources.backend_source)

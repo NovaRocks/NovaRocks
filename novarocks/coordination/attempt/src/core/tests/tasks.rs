@@ -177,9 +177,8 @@ fn missing_item_records_unknown_and_does_not_issue_any_later_create() {
         .node_execution_on_backend(batch.backend)
         .unwrap();
     let result = core
-        .handle(
+        .turn(
             core.now,
-            claim(core.sources.backend_source),
             AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
                 generation: send,
                 reply_contract_violation: true,
@@ -211,9 +210,7 @@ fn current_unsent_retracts_a_contributor_only_without_prior_unknown() {
         let send = if unknown {
             submit(&mut core, send, lost(item));
             let due = core.next_deadline().unwrap();
-            let step = core
-                .handle(due, claim(core.sources.actor), AttemptInput::Timer)
-                .unwrap();
+            let step = core.turn(due, AttemptInput::Timer).unwrap();
             let (retry, b) = batches(&step).next().unwrap();
             assert_eq!(b.items()[0].operation_id(), item.operation_id());
             retry
@@ -338,11 +335,7 @@ fn busy_first_batch_preserves_the_original_deadline_and_prior_uncertainty() {
             submit(&mut core, send, lost(header));
             submit(&mut core, send, lost(item));
             let step = core
-                .handle(
-                    core.next_deadline().unwrap(),
-                    claim(core.sources.actor),
-                    AttemptInput::Timer,
-                )
+                .turn(core.next_deadline().unwrap(), AttemptInput::Timer)
                 .unwrap();
             send = batches(&step).next().unwrap().0;
         }
@@ -367,9 +360,7 @@ fn busy_first_batch_preserves_the_original_deadline_and_prior_uncertainty() {
         );
         let due = core.next_deadline().unwrap();
         assert!(due > core.now && due < batch.deadline);
-        let replay = core
-            .handle(due, claim(core.sources.actor), AttemptInput::Timer)
-            .unwrap();
+        let replay = core.turn(due, AttemptInput::Timer).unwrap();
         let (next, retried) = batches(&replay).next().unwrap();
         assert_ne!(next, send);
         assert_eq!(retried.deadline, batch.deadline);
@@ -391,9 +382,8 @@ fn unused_first_batch_replays_the_same_header_and_creates_together() {
         .node_execution_on_backend(batch.backend)
         .unwrap();
     let step = core
-        .handle(
+        .turn(
             core.now,
-            claim(core.sources.transport),
             AttemptInput::Executor(ExecutorFact::Withdrawn {
                 effect: first,
                 outcome: WithdrawalOutcome::DefinitelyUnsent,
@@ -409,11 +399,7 @@ fn unused_first_batch_replays_the_same_header_and_creates_together() {
     );
     assert!(batches(&step).next().is_none());
     let retry = core
-        .handle(
-            core.next_deadline().unwrap(),
-            claim(core.sources.actor),
-            AttemptInput::Timer,
-        )
+        .turn(core.next_deadline().unwrap(), AttemptInput::Timer)
         .unwrap();
     let (second, replay) = batches(&retry).next().unwrap();
     assert_ne!(first, second);

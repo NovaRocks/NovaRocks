@@ -104,22 +104,15 @@ pub(super) fn claim(source: AttemptSourceId) -> AttemptInputClaim {
 }
 pub(super) fn boot(start: AttemptStart) -> (Core, AttemptStep) {
     let mut core = Core::new(start, crate::test_support::test_budget().price).unwrap();
-    let step = core
-        .handle(
-            core.now,
-            claim(core.sources.actor),
-            AttemptInput::StartProtocol,
-        )
-        .unwrap();
+    let step = core.turn(core.now, AttemptInput::StartProtocol).unwrap();
     assert_eq!(
         step.selection,
         InputSelection::Prefer(core.sources.publication)
     );
     assert_eq!(step.effects.len(), 1);
     let step = core
-        .handle(
+        .turn(
             core.now,
-            claim(core.sources.publication),
             AttemptInput::Executor(ExecutorFact::PublicationApplied {
                 effect: step.effects[0].id,
                 result: Ok(PublicationApplied::ProtocolBatch { published: true }),
@@ -178,9 +171,8 @@ pub(super) fn batches(step: &AttemptStep) -> impl Iterator<Item = (Action, &Disp
     })
 }
 pub(super) fn submit(core: &mut Core, generation: Action, reply: OperationReply) -> AttemptStep {
-    core.handle(
+    core.turn(
         core.now,
-        claim(core.sources.backend_source),
         AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
             reply_contract_violation: false,
             generation,
@@ -188,4 +180,11 @@ pub(super) fn submit(core: &mut Core, generation: Action, reply: OperationReply)
         })),
     )
     .unwrap()
+}
+
+impl Core {
+    pub(super) fn turn(&mut self, now: Time, input: AttemptInput) -> Result<AttemptStep, Error> {
+        self.apply(now, input)?;
+        self.drive(now)
+    }
 }

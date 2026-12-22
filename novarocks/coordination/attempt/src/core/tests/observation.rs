@@ -112,9 +112,7 @@ fn late_status_publication_allows_prior_cleanup_receipts_to_retire() {
     )
     .unwrap();
     observe(&mut core, p, ObservationFact::Status(status)).unwrap();
-    let step = core
-        .handle(core.now, claim(core.sources.actor), AttemptInput::Timer)
-        .unwrap();
+    let step = core.turn(core.now, AttemptInput::Timer).unwrap();
     let cut = step
         .effects
         .iter()
@@ -126,9 +124,8 @@ fn late_status_publication_allows_prior_cleanup_receipts_to_retire() {
         InputSelection::Prefer(core.sources.publication)
     );
     let step = core
-        .handle(
+        .turn(
             core.now,
-            claim(core.sources.process),
             AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
                 request,
                 node_execution: p,
@@ -143,9 +140,8 @@ fn late_status_publication_allows_prior_cleanup_receipts_to_retire() {
         InputSelection::Prefer(core.sources.publication)
     );
     assert_eq!(core.publishing.unwrap().0, cut);
-    core.handle(
+    core.turn(
         core.now,
-        claim(core.sources.publication),
         AttemptInput::Executor(ExecutorFact::PublicationApplied {
             effect: cut,
             result: Ok(PublicationApplied::ProtocolBatch { published: true }),
@@ -249,9 +245,7 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
             retain_diagnostics: true,
         },
     };
-    let step = core
-        .handle(core.now, claim(core.sources.owner), AttemptInput::Port(msg))
-        .unwrap();
+    let step = core.turn(core.now, AttemptInput::Port(msg)).unwrap();
     assert!(!step.stop_producing);
     assert!(!core.root.sealed());
     assert!(!core.execution.normal_drain_started());
@@ -329,9 +323,8 @@ fn diagnostic_snapshot_keeps_early_data_and_excludes_late_data_until_actual_exit
     let (foreign, _) = core.issue().unwrap();
     for (id, expected) in [(foreign, false), (original, true), (original, false)] {
         let step = core
-            .handle(
+            .turn(
                 core.now,
-                claim(core.sources.publication),
                 AttemptInput::Executor(ExecutorFact::PublicationApplied {
                     effect: id,
                     result: Ok(PublicationApplied::Diagnostics),
@@ -434,9 +427,8 @@ fn lifecycle_snapshot_does_not_report_local_exit_until_original_info_read_exits(
     core.drive_convergence().unwrap();
     assert!(!core.convergence.local_reported);
     let step = core
-        .handle(
+        .turn(
             core.now,
-            claim(core.sources.actor),
             AttemptInput::Executor(ExecutorFact::ActualExit { effect }),
         )
         .unwrap();
@@ -603,10 +595,8 @@ fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
     let (mut core, node_execution, _) = active();
     let opened = core.now;
     let generation = id(1);
-    let source = core.sources.subscription;
-    core.handle(
+    core.turn(
         opened,
-        claim(source),
         AttemptInput::Executor(ExecutorFact::SubscriptionProgress(
             SubscriptionPhaseSnapshot {
                 node_execution,
@@ -633,17 +623,14 @@ fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
     // Servicing their read replies must not acknowledge this RootStatus.
     let (root, _) = core.issue().unwrap();
     core.publishing = Some((root, PublicationApplied::RootStatus));
-    let waiting = core
-        .handle(due, claim(core.sources.actor), AttemptInput::Timer)
-        .unwrap();
+    let waiting = core.turn(due, AttemptInput::Timer).unwrap();
     assert_eq!(
         waiting.selection,
         InputSelection::Prefer(core.sources.publication)
     );
     let step = core
-        .handle(
+        .turn(
             due,
-            claim(source),
             AttemptInput::Executor(ExecutorFact::ReadState(ReadStateSnapshot {
                 request,
                 node_execution,
@@ -668,9 +655,8 @@ fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
     assert!(core.subscriptions.next_deadline().unwrap() > due);
     assert!(step.effects.is_empty());
     assert_eq!(core.publishing.unwrap().0, root);
-    core.handle(
+    core.turn(
         due,
-        claim(core.sources.publication),
         AttemptInput::Executor(ExecutorFact::PublicationApplied {
             effect: root,
             result: Ok(PublicationApplied::RootStatus),
