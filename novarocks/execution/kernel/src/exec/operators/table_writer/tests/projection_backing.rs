@@ -463,7 +463,6 @@ fn task_state(limit: u64) -> (Arc<RuntimeState>, TableWriterPhysicalContextTempl
         query_options: None,
         query_id: Some(id),
         task_key: Some(key),
-        instance_ordinal: Some(0),
         runtime_filter_session: None,
         execution_runtime: Some(runtime),
         query_memory: Some(binding),
