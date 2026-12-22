@@ -28,14 +28,12 @@ fn collect_connector_test_needs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
     offer_predicates: bool,
-    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>), SqlCompileError> {
     collect_connector_needs(
         plan,
         next_need_ordinal,
         offer_predicates,
-        row_mutation_match,
         &crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(sql_catalog![Identity]),
             control,
@@ -154,14 +152,9 @@ fn connector_completion_keeps_source_uuid_and_rejects_same_carrier_root_forgery(
         let value_type =
             ValueType::try_with_logical_type(DataType::FixedSizeBinary(16), true, logical).unwrap();
         let plan = connector_type_scan(value_type.clone(), 1);
-        let (_, needs) = collect_connector_test_needs(
-            plan.clone(),
-            7,
-            false,
-            None,
-            &SqlCompileControl::unbounded(),
-        )
-        .unwrap();
+        let (_, needs) =
+            collect_connector_test_needs(plan.clone(), 7, false, &SqlCompileControl::unbounded())
+                .unwrap();
         assert_eq!(needs[0].columns()[0].engine_type(), &value_type);
         let mut forged = plan;
         forged.output_columns[0].value_type =
@@ -176,7 +169,7 @@ fn connector_completion_keeps_source_uuid_and_rejects_same_carrier_root_forgery(
             )
             .unwrap();
         assert!(matches!(
-            collect_connector_test_needs(forged, 7, false, None, &SqlCompileControl::unbounded()),
+            collect_connector_test_needs(forged, 7, false, &SqlCompileControl::unbounded()),
             Err(SqlCompileError::Compilation(_))
         ));
     }
@@ -209,7 +202,7 @@ fn connector_completion_controls_actual_work_and_never_returns_partial_needs() {
         failure: None,
         fail_at: usize::MAX,
     };
-    let (_, needs) = collect_connector_test_needs(plan.clone(), 0, false, None, &owner).unwrap();
+    let (_, needs) = collect_connector_test_needs(plan.clone(), 0, false, &owner).unwrap();
     assert_eq!(needs[0].columns().len(), 320);
     let observations = owner.observations.lock().unwrap().clone();
     assert_eq!(observations[0], 0);
@@ -228,7 +221,7 @@ fn connector_completion_controls_actual_work_and_never_returns_partial_needs() {
                 failure: Some(error.clone()),
                 fail_at,
             };
-            let result = collect_connector_test_needs(plan.clone(), 0, false, None, &owner);
+            let result = collect_connector_test_needs(plan.clone(), 0, false, &owner);
             assert!(
                 matches!(result, Err(actual) if actual == SqlCompileError::from(error.clone()))
             );
@@ -314,7 +307,7 @@ fn connector_completion_controls_interior_of_one_nested_column_comparison() {
             observations: Default::default(),
         };
         assert!(
-            matches!(collect_connector_test_needs(plan.clone(), 0, false, None, &owner),
+            matches!(collect_connector_test_needs(plan.clone(), 0, false, &owner),
             Err(actual) if actual == SqlCompileError::from(failure))
         );
         let observations = owner.observations.lock().unwrap();
@@ -323,8 +316,7 @@ fn connector_completion_controls_interior_of_one_nested_column_comparison() {
         assert!(observations[1..].iter().all(|units| *units == 256));
     }
     let (_, needs) =
-        collect_connector_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded())
-            .unwrap();
+        collect_connector_test_needs(plan, 0, false, &SqlCompileControl::unbounded()).unwrap();
     assert_eq!(needs.len(), 1);
     assert_eq!(needs[0].columns().len(), 1);
 }
@@ -356,7 +348,6 @@ fn connector_completion_uses_complete_types_without_source_attribute_identity() 
             connector_type_scan(same, 1),
             0,
             false,
-            None,
             &SqlCompileControl::unbounded(),
         )
         .unwrap();
@@ -385,7 +376,7 @@ fn connector_completion_uses_complete_types_without_source_attribute_identity() 
             _ => unreachable!(),
         }
         assert!(matches!(
-            collect_connector_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded()),
+            collect_connector_test_needs(plan, 0, false, &SqlCompileControl::unbounded()),
             Err(SqlCompileError::Compilation(_))
         ));
     }

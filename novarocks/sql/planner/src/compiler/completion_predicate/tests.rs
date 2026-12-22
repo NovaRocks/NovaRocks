@@ -26,14 +26,6 @@ fn offered(
     scan: &PlanScanNode,
     columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
 ) -> Box<[ConnectorReadPredicateNeed]> {
-    offered_for(scan, columns, false)
-}
-
-fn offered_for(
-    scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
-    mutation: bool,
-) -> Box<[ConnectorReadPredicateNeed]> {
     let control = crate::compiler::SqlCompileControl::unbounded();
     let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &control,
@@ -44,7 +36,7 @@ fn offered_for(
         functions: Some(sql_catalog![Numeric, Text, Value]),
         control: &control,
     };
-    let result = lower_connector_predicates(scan, columns, mutation, &effects, &mut work).unwrap();
+    let result = lower_connector_predicates(scan, columns, &effects, &mut work).unwrap();
     work.finish().unwrap();
     result
 }
@@ -73,7 +65,7 @@ fn connector_signed_literal_widening_keeps_exact_value_and_rejects_narrowing() {
         };
         let expression = &select.projection[0].expr;
         assert_eq!(
-            lower_literal(expression, ConnectorValueType::BigInt, None).unwrap(),
+            read_endpoint(expression, ConnectorValueType::BigInt, None).unwrap(),
             expected,
             "{sql}"
         );
@@ -230,13 +222,6 @@ fn connector_offers_exact_text_and_binary_from_canonical_views() {
                 kind,
                 value_type: value_type.clone(),
             };
-            if matches!(literal.kind, ExprKind::Constant(_)) {
-                assert!(
-                    lower_row_mutation_literal(&literal, ConnectorValueType::Varchar, None)
-                        .unwrap()
-                        .is_none()
-                );
-            }
             scan.predicates = vec![comparison(BinOp::Eq, column.clone(), literal)];
             let needs = offered(&scan, &columns);
             let [need] = needs.as_ref() else {
@@ -682,24 +667,22 @@ fn mutation_necessary_domain_keeps_every_match_and_does_not_authorize_mismatched
         pair(3, 4),
         DecimalOverflowPolicy::OutputNull,
     ));
-    for mutation in [true, false] {
-        let offers = offered_for(&s, &map, mutation);
-        assert_eq!(offers.len(), 1);
-        assert!(!offers[0].exact_eligible());
-        let domain = offers[0].constraint().summary();
-        let accepts = |k, v| {
-            domain
-                .domain_for(&k)
-                .unwrap()
-                .values()
-                .contains_value(&ConnectorValue::Integer(v))
-                .unwrap()
-        };
-        for (d, q) in [(1, 2), (3, 4), (1, 4)] {
-            assert!(accepts(0, d) && accepts(1, q));
-        }
-        assert!(!accepts(0, 2));
+    let offers = offered(&s, &map);
+    assert_eq!(offers.len(), 1);
+    assert!(!offers[0].exact_eligible());
+    let domain = offers[0].constraint().summary();
+    let accepts = |k, v| {
+        domain
+            .domain_for(&k)
+            .unwrap()
+            .values()
+            .contains_value(&ConnectorValue::Integer(v))
+            .unwrap()
+    };
+    for (d, q) in [(1, 2), (3, 4), (1, 4)] {
+        assert!(accepts(0, d) && accepts(1, q));
     }
+    assert!(!accepts(0, 2));
 }
 
 #[test]
@@ -743,15 +726,13 @@ fn long_text_domains_reach_negotiation_individually_and_in_a_conjunction() {
             .push(comparison(BinOp::Gt, probe.clone(), text("!".into())));
         let mut map = other_key(&mut s);
         map.get_mut(&ColumnId(1)).unwrap().value_type = ConnectorValueType::Varchar;
-        for mutation in [false, true] {
-            let combined = offered_for(&s, &map, mutation);
-            assert_eq!(
-                combined
-                    .iter()
-                    .map(|p| p.occurrence().get())
-                    .collect::<Vec<_>>(),
-                vec![0, 1, 2]
-            );
-        }
+        let combined = offered(&s, &map);
+        assert_eq!(
+            combined
+                .iter()
+                .map(|p| p.occurrence().get())
+                .collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
     }
 }

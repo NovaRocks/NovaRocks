@@ -20,20 +20,15 @@ use super::*;
 // The production change-stream compiler keeps the target's connector occurrence for registration.
 #[test]
 fn empty_row_mutation_producers_still_request_the_target_occurrence() {
-    check_mutation_connector_reads(false, true);
+    check_mutation_connector_reads(false);
 }
 
 #[test]
 fn row_mutation_target_offers_folded_bigint_predicate() {
-    check_mutation_connector_reads(true, true);
+    check_mutation_connector_reads(true);
 }
 
-#[test]
-fn ordinary_read_offers_folded_bigint_predicate() {
-    check_mutation_connector_reads(true, false);
-}
-
-fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool) {
+fn check_mutation_connector_reads(folded_delete: bool) {
     use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use novarocks_connector_api::connector::ConnectorMutationRouteInput;
     use novarocks_connector_api::connector::write_stack::{
@@ -288,8 +283,7 @@ fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool)
         }]);
         let (_, needs) = begin_final_dml_change_stream(
             DmlChangeStreamCompileRequest {
-                optimize_request: SqlOptimizeRequest::new(analyzed, &statistics, control)
-                    .with_row_mutation_match(row_mutation_match.then_some(id)),
+                optimize_request: SqlOptimizeRequest::new(analyzed, &statistics, control),
                 kind,
                 routes,
                 statistics_targets,
