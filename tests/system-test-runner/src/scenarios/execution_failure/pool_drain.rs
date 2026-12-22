@@ -143,9 +143,9 @@ pub(super) fn await_dispatch(
 }
 
 pub(super) fn loads() -> Vec<Load> {
-    // At 24 MiB the first Root refunds can retire the growth before the
-    // remote Unit arrives. Keep one additional pair of 512 KiB rows live.
-    let held_rows = ROWS + 2;
+    // At 24 and 25 MiB the initial Root refunds can end the growth wait
+    // before the remote Unit arrives. Hold 26 MiB across the directory resize.
+    let held_rows = 52;
     let sql = |first: &str, second: &str| {
         format!(
             "WITH SESSION novarocks_pipeline_dop = 1 SELECT row_no AS k, rpad('x',64,'x') AS payload FROM {first}.ns.input UNION ALL (SELECT row_no+{KEYS}, rpad('x',64,'x') FROM {second}.ns.input LIMIT 262145) UNION ALL (SELECT row_no+{}, rpad('x',64,'x') FROM memory_c.ns.input LIMIT 262145)",
