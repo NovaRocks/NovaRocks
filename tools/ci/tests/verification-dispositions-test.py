@@ -126,21 +126,21 @@ class Disposition(unittest.TestCase):
                                'additional_failures':[{'class':'error','phase':'case_cleanup'}]}
         self.assertIsNone(policy.match(observation))
 
-    def test_direct_compose_rejects_failed_oracles_in_dev_and_formal_admission(self):
+    def test_direct_compose_rejects_failed_oracles_in_dev_and_full(self):
         policy = self.parse(self.entry())
         observation = self.observation()
         observation.record_complete = observation.terminated = True
         observation.cleanup = 'ok'
         observation.detail = {'oracle':{'executed':[]}}
-        attempt = Attempt('a','run',[observation],current=True,formal=True,
+        attempt = Attempt('a','run',[observation],current=True,
                           source={'commit':'a'*40,'dirty':False})
         scope = Scope('sql-suite:s',(observation.unit,),initial_state='isolated')
-        for layer in ('dev','admission'):
+        for layer in ('dev','full'):
             with self.subTest(layer=layer):
                 observation.detail['oracle']['executed'] = []
                 baseline = compose({'run_id': 'run'},layer,[attempt],[scope],policy)
-                self.assertEqual(baseline['scopes'][0]['verdict'],'known_failure')
-                self.assertTrue(baseline['layer_ok'])
+                self.assertEqual(baseline['scopes'][0]['verdict'],'known_failure' if layer == 'dev' else 'failed')
+                self.assertEqual(baseline['layer_ok'], layer == 'dev')
                 observation.detail['oracle']['executed'] = [{'step':2,'kind':'expected_error','outcome':'fail'}]
                 actual = compose({'run_id': 'run'},layer,[attempt],[scope],policy)
                 self.assertEqual(actual['scopes'][0]['verdict'],'failed')

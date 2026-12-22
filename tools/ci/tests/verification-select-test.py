@@ -75,7 +75,7 @@ class Selection(unittest.TestCase):
                 self.assertNotIn(item['name'],self.names(chosen,'stages'))
                 deferred=chosen['deferred_stages']
                 self.assertEqual(len(deferred),1)
-                self.assertEqual(deferred[0]['deferred']['backstop'],'admission')
+                self.assertEqual(deferred[0]['deferred']['backstop'],'manual CI')
                 self.assertTrue(deferred[0]['deferred']['reason'])
                 self.assertTrue(chosen['doctest'])
                 self.assertTrue(chosen['rust_filterset'])

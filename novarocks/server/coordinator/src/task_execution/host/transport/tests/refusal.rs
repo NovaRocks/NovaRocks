@@ -592,6 +592,7 @@ impl PortOwner {
 /// physical reply stays attached to this send even after the retry position
 /// has been installed. Exercise the real gate, exit custody and receipt table.
 #[test]
+#[ignore = "Loom model runs in full verification"]
 fn loom_ready_withdrawal_and_late_original_report_retirement() {
     use crate::task_execution::host::{
         port::abort::{AbortReceiptSlot, AbortReceiptTable},

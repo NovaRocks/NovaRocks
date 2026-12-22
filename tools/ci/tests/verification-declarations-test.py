@@ -20,6 +20,8 @@ import copy
 from pathlib import Path
 import sys
 import unittest
+import tempfile
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification.declarations import native_selector_requests, validate_declarations
 
@@ -51,12 +53,37 @@ class Declarations(unittest.TestCase):
         results = {request['key']: selected or source for request in requests}
         return validate_declarations(meta, source, BINDINGS, results)
 
+    def test_each_native_runner_must_list_its_declarations(self):
+        from verification import cli
+        programs = ("novarocks-sql-test", "novarocks-system-tests")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            receipt = {name: {"path":str(root/name)} for name in programs}
+            for failing in programs:
+                for name in programs:
+                    script = root/name
+                    script.write_text("#!/bin/sh\n" + ("exit 7" if name == failing else "echo '{}'") + "\n")
+                    script.chmod(0o755)
+                with mock.patch.object(cli.run, "prepared_inventory", return_value={"receipt":receipt}):
+                    with self.assertRaisesRegex(ValueError, failing + " declaration failed"):
+                        cli.declarations(root, root)
+
     def test_native_exact_ignored_coverage(self):
         result = self.validate()
         self.assertTrue(result['ok'], result['errors'])
         self.assertEqual(result['native_ignored'], 1)
         self.assertEqual(result['coverage'][0]['unit'], 'rust-test:native-binary::heavy')
         self.assertEqual(result['coverage'][0]['class'], 'heavy')
+
+    def test_loom_needs_exact_manual_ownership(self):
+        rule = dict(filter="test(=heavy)", reason="model", mode="loom", class_="manual")
+        rule["class"] = rule.pop("class_")
+        self.assertEqual(self.validate(metadata([rule]))['coverage'][0]['mode'], 'loom')
+        for selected in (native({'regular': (False, 'mismatch')}),
+                         native({'heavy': (True, 'matches'), 'other': (True, 'matches')})):
+            self.assertFalse(self.validate(metadata([rule]), selected=selected)['ok'])
+        for bad in (dict(rule, mode="miri"), {**rule, 'class': 'heavy', 'requires': ['fixture']}):
+            self.assertFalse(self.validate(metadata([bad]))['ok'])
 
     def test_filters_are_delegated_to_native_parser(self):
         meta = metadata()

@@ -90,7 +90,7 @@ ci_record_sql_suite() {
   local log_path="$4"
   local rel_log
   rel_log="$(ci_rel_log "$log_path")"
-  CI_SQL_ROWS="${CI_SQL_ROWS}| ${suite} | ${suite_status} | ${duration}s | ${rel_log} |
+  CI_SQL_ROWS="${CI_SQL_ROWS}| ${suite} | ${suite_status} | ${duration}s | ${rel_log} | ${5:-unknown} |
 "
   ci_record_sql_case_timings "$log_path"
 }
@@ -206,7 +206,20 @@ ci_render_summary() {
   duration=$((finished_epoch - CI_STARTED_EPOCH))
 
   {
-    printf "# NovaRocks Local Full CI Summary\n\n"
+    if [ -n "${CI_FROM_RUN_DIR:-}" ]; then
+      printf "# SQL-only reclassification\n\n"
+      printf -- "- Original directory: %s\n- Original commit: %s\n- Original scope: %s\n" "$CI_FROM_RUN_DIR" "$CI_ORIGINAL_COMMIT" "${CI_ORIGINAL_SCOPE:-unknown}"
+      printf -- "- Classification policy: default SQL (%s)\n" "$DISPOSITIONS_FILE"
+    else
+      printf "# NovaRocks manual verification\n\n"
+      printf -- "- Scope: %s\n- Collect all: %s\n" "${CI_SCOPE:-partial}" "${CI_COLLECT_ALL:-false}"
+      if [ "${CARGO_ONLY:-false}" != true ]; then
+        printf -- "- SQL: %s, %s BE, profile %s; System: %s BE\n" "${SQL_CLUSTER_MODE:-unknown}" "${SQL_CLUSTER_SIZE:-unknown}" "${SQL_CLUSTER_LAUNCH_PROFILE:-native}" "${SYSTEM_SCENARIO_CLUSTER_SIZE:-unknown}"
+      fi
+      if [ "${CI_SCOPE:-}" = full ]; then
+        printf -- "- INCOMPLETE: explicit SQL selection\n- INCOMPLETE: explicit System selection\n"
+      fi
+    fi
     printf -- "- Status: %s\n" "$status"
     printf -- "- Started at: %s\n" "$CI_STARTED_AT"
     printf -- "- Finished at: %s\n" "$finished_at"
@@ -219,33 +232,35 @@ ci_render_summary() {
     printf -- "- SQL config: %s\n" "${CI_SQL_CONFIG:-unknown}"
     printf -- "- Trino port: %s\n\n" "${CI_TRINO_PORT:-unknown}"
 
-    printf "## Stages\n\n"
-    printf "| Stage | Status | Duration | Log |\n"
-    printf "| --- | --- | --- | --- |\n"
-    if [ -n "$CI_STAGE_ROWS" ]; then
-      printf "%s" "$CI_STAGE_ROWS"
-    fi
-    printf "\n"
-
-    if [ -n "$CI_BLOCKED_ROWS" ]; then
-      printf "## Blocked prerequisites\n\n"
-      printf "| Reason | Log |\n"
-      printf "| --- | --- |\n"
-      printf "%s" "$CI_BLOCKED_ROWS"
+    if [ -z "${CI_FROM_RUN_DIR:-}" ]; then
+      printf "## Stages\n\n"
+      printf "| Stage | Status | Duration | Log |\n"
+      printf "| --- | --- | --- | --- |\n"
+      if [ -n "$CI_STAGE_ROWS" ]; then
+        printf "%s" "$CI_STAGE_ROWS"
+      fi
       printf "\n"
-    fi
 
-    printf "## System Scenarios\n\n"
-    printf "| Scenario | Status | Duration | Log | Artifact |\n"
-    printf "| --- | --- | --- | --- | --- |\n"
-    if [ -n "$CI_SYSTEM_ROWS" ]; then
-      printf "%s" "$CI_SYSTEM_ROWS"
-    fi
-    printf "\n"
+      if [ -n "$CI_BLOCKED_ROWS" ]; then
+        printf "## Blocked prerequisites\n\n"
+        printf "| Reason | Log |\n"
+        printf "| --- | --- |\n"
+        printf "%s" "$CI_BLOCKED_ROWS"
+        printf "\n"
+      fi
 
+      printf "## System Scenarios\n\n"
+      printf "| Scenario | Status | Duration | Log | Artifact |\n"
+      printf "| --- | --- | --- | --- | --- |\n"
+      if [ -n "$CI_SYSTEM_ROWS" ]; then
+        printf "%s" "$CI_SYSTEM_ROWS"
+      fi
+      printf "\n"
+
+    fi
     printf "## SQL Suites\n\n"
-    printf "| Suite | Status | Duration | Log |\n"
-    printf "| --- | --- | --- | --- |\n"
+    printf "| Suite | Status | Duration | Log | Native exit |\n"
+    printf "| --- | --- | --- | --- | --- |\n"
     if [ -n "$CI_SQL_ROWS" ]; then
       printf "%s" "$CI_SQL_ROWS"
     fi

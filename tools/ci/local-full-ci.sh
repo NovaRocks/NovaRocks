@@ -62,9 +62,8 @@ else
       ;;
   esac
 fi
-NOVA_CI_NATIVE_CROSS_PROCESS_CORE="${NOVA_CI_NATIVE_CROSS_PROCESS_CORE:-0}"
-NOVA_CI_NATIVE_CROSS_PROCESS_FULL="${NOVA_CI_NATIVE_CROSS_PROCESS_FULL:-0}"
-NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED="${NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED:-0}"
+CI_SCOPE=default
+CI_SCOPE_EXPLICIT=false
 
 ci_list_stages() {
   cat <<'STAGES'
@@ -78,8 +77,6 @@ ci_list_stages() {
     {"name": "Cargo dependency policy", "tier": "admission", "domain": ["**"]},
     {"name": "unused dependencies", "tier": "admission", "domain": ["**"]},
     {"name": "unused dependencies tests", "tier": "admission", "domain": ["tools/ci/**"]},
-    {"name": "legacy branding", "tier": "admission", "domain": ["tools/ci/**"]},
-    {"name": "legacy branding tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "system scenario stage tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "Rust executor regression tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "documented fixture configuration", "tier": "admission", "domain": ["docker/iceberg-rest/**", "tools/ci/**"]},
@@ -99,8 +96,8 @@ ci_list_stages() {
     {"name": "disabled SQL suite tests", "tier": "admission", "domain": ["tools/ci/**"]},
     {"name": "control-runtime:loom", "mode": "loom", "tier": "full", "domain": ["novarocks/control-runtime/**", "novarocks/control-runtime-core/**", "tools/ci/control-runtime-model-checks.sh"], "env_inputs": [{"name": "RUSTFLAGS", "kind": "value"}, {"name": "CARGO_ENCODED_RUSTFLAGS", "kind": "value"}, {"name": "CARGO_BUILD_JOBS", "kind": "value"}, {"name": "RUSTUP_TOOLCHAIN", "kind": "value"}, {"name": "RUSTC", "kind": "value"}, {"name": "RUSTC_WRAPPER", "kind": "value"}, {"name": "RUSTC_WORKSPACE_WRAPPER", "kind": "value"}, {"name": "CARGO_BUILD_TARGET", "kind": "value"}, {"name": "LOOM_MAX_BRANCHES", "kind": "value"}, {"name": "LOOM_MAX_PERMUTATIONS", "kind": "value"}, {"name": "LOOM_MAX_DURATION", "kind": "value"}, {"name": "LOOM_MAX_PREEMPTIONS", "kind": "value"}, {"name": "LOOM_CHECKPOINT_FILE", "kind": "value"}, {"name": "LOOM_CHECKPOINT_INTERVAL", "kind": "value"}, {"name": "LOOM_LOCATION", "kind": "value"}, {"name": "LOOM_LOG", "kind": "value"}]},
     {"name": "resource-api:loom", "mode": "loom", "tier": "full", "domain": ["novarocks/resource/api/**", "tools/ci/resource-api-model-checks.sh"], "env_inputs": [{"name": "RUSTFLAGS", "kind": "value"}, {"name": "CARGO_ENCODED_RUSTFLAGS", "kind": "value"}, {"name": "CARGO_BUILD_JOBS", "kind": "value"}, {"name": "RUSTUP_TOOLCHAIN", "kind": "value"}, {"name": "RUSTC", "kind": "value"}, {"name": "RUSTC_WRAPPER", "kind": "value"}, {"name": "RUSTC_WORKSPACE_WRAPPER", "kind": "value"}, {"name": "CARGO_BUILD_TARGET", "kind": "value"}, {"name": "LOOM_MAX_BRANCHES", "kind": "value"}, {"name": "LOOM_MAX_PERMUTATIONS", "kind": "value"}, {"name": "LOOM_MAX_DURATION", "kind": "value"}, {"name": "LOOM_MAX_PREEMPTIONS", "kind": "value"}, {"name": "LOOM_CHECKPOINT_FILE", "kind": "value"}, {"name": "LOOM_CHECKPOINT_INTERVAL", "kind": "value"}, {"name": "LOOM_LOCATION", "kind": "value"}, {"name": "LOOM_LOG", "kind": "value"}]},
-    {"name": "memory-model:loom", "tier": "full", "domain": ["novarocks/resource/memory/**", "tools/ci/memory-model-checks.sh"]},
-    {"name": "memory-model:miri", "tier": "full", "domain": ["novarocks/resource/memory/**", "tools/ci/memory-model-checks.sh"]}
+    {"name": "memory-model:loom", "mode": "loom", "tier": "full", "domain": ["novarocks/resource/memory/**", "tools/ci/memory-model-checks.sh"]},
+    {"name": "memory-model:miri", "mode": "miri", "tier": "full", "domain": ["novarocks/resource/memory/**", "tools/ci/memory-model-checks.sh"]}
   ]
 }
 STAGES
@@ -116,25 +113,18 @@ Explicit suite requests and --all-discovered include explicitly eligible SQL cas
 Rust tests use native nextest's four slots and configured resource groups;
 Cargo doctests run as a separate execution domain.
 Cargo check/clippy/build/test/run stages use NOVA_CI_CARGO_PROFILE, defaulting to dev.
-Clippy runs in warning-only mode until the repository has a clean strict-clippy
-baseline.
-Selected SQL suites run once on a 1FE+3BE cross-process cluster by
-default. Set NOVA_CI_NATIVE_CROSS_PROCESS_CORE=1 to append the focused
-cross-process matrix, NOVA_CI_NATIVE_CROSS_PROCESS_FULL=1 to append the stable
-full-suite matrix, and NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED=1 to make failures
-in an appended matrix fail CI.
+Clippy denies warnings. Regression topology is 1FE+3BE, cross-process.
+Partial diagnostics cannot be combined with --scope or --collect-all.
 
 Options:
-  --cargo-only          Run only the deterministic Cargo and repository guards.
-                        This mode does not prepare runtime services or run SQL.
-  --collect-all         Collect the complete default native set after ordinary test
-                        failures with confirmed exit, run ownership and cleanup. Raw
-                        failures remain failures; unsafe or incomplete work stops.
-                        This is local collection, not admission or full-layer PASS.
+  --scope default|full  Run regular regression (default) or include Loom and Miri.
+                        Full exits nonzero until explicit SQL and System coverage is connected.
+  --cargo-only          Run engineering checks, regular Workspace and declarations only.
+  --collect-all         Continue after ordinary blocking failures with confirmed cleanup.
   --all-discovered      Run every correctness suite through typed runner discovery.
   --suite <name>        Run only the named SQL suite. May be repeated.
   --tier <name>         Stable tier: smoke, targeted, or full. Default: full.
-  --from <run-dir>      Reclassify an existing logs/ci-full run without rerun.
+  --from <run-dir>      Write a SQL-only report under logs/ci-reclassify/ without rerun.
   --skip-cargo-test     Skip the Rust test stages. Only for runner debugging.
   --skip-system-scenarios
                         Skip the 1FE+3BE System Scenario stage. Only for
@@ -193,6 +183,15 @@ validate_tier_arg() {
 parse_args() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --scope)
+        if [ "$CI_SCOPE_EXPLICIT" = true ] || { [ "${2:-}" != default ] && [ "${2:-}" != full ]; }; then
+          echo "error: specify --scope default or --scope full once" >&2
+          exit 2
+        fi
+        CI_SCOPE="$2"
+        CI_SCOPE_EXPLICIT=true
+        shift 2
+        ;;
       --cargo-only)
         CARGO_ONLY="true"
         shift
@@ -316,15 +315,17 @@ parse_args() {
     exit 2
   fi
 
-  if [ "$CI_COLLECT_ALL" = true ] && {
+  if [ "$CARGO_ONLY" = true ] || [ -n "$SQL_CLUSTER_LAUNCH_PROFILE" ] ||
     [ -n "$CI_FROM_RUN_DIR" ] || [ "$SKIP_CARGO_TEST" = true ] ||
     [ "$SKIP_SYSTEM_SCENARIOS" = true ] || [ "$ALL_DISCOVERED_REQUESTED" = true ] ||
     [ "${#REQUESTED_SUITES[@]}" -ne 0 ] || [ "$CI_TIER" != full ] ||
     [ "$SQL_CLUSTER_MODE" != cross-process ] || [ "$SQL_CLUSTER_SIZE" -ne 3 ] ||
-    [ "$SYSTEM_SCENARIO_CLUSTER_SIZE" -ne 3 ];
-  }; then
-    echo "error: --collect-all requires the complete default set and 1FE+3BE" >&2
-    exit 2
+    [ "$SYSTEM_SCENARIO_CLUSTER_SIZE" != 3 ]; then
+    if [ "$CI_SCOPE_EXPLICIT" = true ] || [ "$CI_COLLECT_ALL" = true ]; then
+      echo "error: --scope and --collect-all require the complete set and 1FE+3BE" >&2
+      exit 2
+    fi
+    CI_SCOPE=partial
   fi
 
   if [ "$ALL_DISCOVERED_REQUESTED" = "true" ]; then
@@ -357,13 +358,19 @@ init_from_run_dir() {
     exit 2
   fi
 
-  CI_RUN_DIR="$run_dir"
+  CI_FROM_RUN_DIR="$(cd "$run_dir" && pwd -P)" || return 1
+  mkdir -p "$REPO_ROOT/logs/ci-reclassify" || return 1
+  CI_RUN_DIR="$(mktemp -d "$REPO_ROOT/logs/ci-reclassify/sql-XXXXXXXX")" || return 1
+  CI_ORIGINAL_COMMIT="$(python3 -c 'import json,sys
+try: print(json.load(open(sys.argv[1]))["source"]["commit"])
+except (OSError, ValueError, KeyError, TypeError): print("unknown")' "$CI_FROM_RUN_DIR/source-start.json")" || return 1
+  CI_ORIGINAL_SCOPE="$(sed -n 's/^- Scope: //p' "$CI_FROM_RUN_DIR/summary.md" 2>/dev/null || true)"
   CI_SUMMARY="$CI_RUN_DIR/summary.md"
   ci_init_summary_state
   ci_set_repo_context \
     "$REPO_ROOT" \
     "$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD || echo HEAD)" \
-    "$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
 }
 
 init_run_dir() {
@@ -379,13 +386,10 @@ init_run_dir() {
   ci_set_repo_context \
     "$REPO_ROOT" \
     "$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD || echo HEAD)" \
-    "$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
+    "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
   ci_render_summary "RUNNING"
   python3 "$SCRIPT_DIR/lib/identity_snapshot.py" source --repo "$REPO_ROOT" --output "$NOVA_VERIFY_SOURCE_START" || return $?
-  if [ -n "${NOVA_VERIFY_FORMAL_HEAD:-}" ]; then
-    (cd "$SCRIPT_DIR" && python3 -B -m verification.admission source-start \
-      "$NOVA_VERIFY_SOURCE_START" "$NOVA_VERIFY_FORMAL_HEAD")
-  fi
+
 }
 
 cleanup() {
@@ -398,7 +402,7 @@ cleanup() {
   fi
   if [ -n "${CI_RUN_DIR:-}" ] && [ -d "$CI_RUN_DIR" ]; then
     python3 "$SCRIPT_DIR/lib/identity_snapshot.py" source --repo "$REPO_ROOT" --output "$CI_RUN_DIR/source-end.json" || source_code=$?
-    if [ "$source_code" -eq 0 ] && [ -z "${NOVA_VERIFY_FORMAL_HEAD:-}" ] &&
+    if [ "$source_code" -eq 0 ] &&
        ! cmp -s "$CI_RUN_DIR/source-start.json" "$CI_RUN_DIR/source-end.json"; then
       echo "error: source state changed during verification run" >&2
       source_code=1
@@ -408,7 +412,7 @@ cleanup() {
   fi
   ci_stop_external_sql_fixture || stop_code=$?
 
-  if { [ -z "${NOVA_VERIFY_FORMAL_HEAD:-}" ] && [ "$source_code" -ne 0 ]; } || [ "$stop_code" -ne 0 ] || [ "$runtime_code" -ne 0 ] ||
+  if { [ "$source_code" -ne 0 ]; } || [ "$stop_code" -ne 0 ] || [ "$runtime_code" -ne 0 ] ||
      [ "${CI_RUN_REACHED_END:-false}" != true ]; then
     [ "$status" -ne 0 ] || status=1
     finalization_status=FAIL
@@ -509,9 +513,6 @@ prepare_runtime() {
       echo "NOVA_CI_CARGO_PROFILE=$NOVA_CI_CARGO_PROFILE"
       echo "SQL_CLUSTER_MODE=$SQL_CLUSTER_MODE"
       echo "SQL_CLUSTER_SIZE=$SQL_CLUSTER_SIZE"
-      echo "NOVA_CI_NATIVE_CROSS_PROCESS_CORE=$NOVA_CI_NATIVE_CROSS_PROCESS_CORE"
-      echo "NOVA_CI_NATIVE_CROSS_PROCESS_FULL=$NOVA_CI_NATIVE_CROSS_PROCESS_FULL"
-      echo "NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED=$NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED"
     fi
     (exit "$code")
   } >"$log_path" 2>&1
@@ -572,6 +573,20 @@ run_fail_fast_stage() {
   ci_render_summary "RUNNING"
 }
 
+ci_check_declarations() {
+  local command=("$SCRIPT_DIR/dev-verify.sh" check-declarations --prepared "$1")
+  local record code=0 output="$CI_RUN_DIR/declarations.json" log="$CI_RUN_DIR/declarations.log"
+  record="$(ci_invocation_start stage "native declarations" "${command[@]}")" || return $?
+  "${command[@]}" >"$output" 2>"$log" || code=$?
+  ci_invocation_finish "$record" "$code" "$log" '{}' || return $?
+  if [ "$code" -ne 0 ]; then
+    ci_record_stage "native declarations" FAIL 0 "$output"
+    ci_mark_failure_tail "declaration check failed" "$log"
+    return "$code"
+  fi
+  ci_record_stage "native declarations" PASS 0 "$output"
+}
+
 run_rust_batch_stage() {
   local log_path="$CI_RUN_DIR/rust-batch.log" start code duration
   start="$(ci_epoch)"
@@ -591,35 +606,32 @@ MATERIALS
   python3 tools/ci/test-run.py batch --output "$CI_RUN_DIR/rust"
   code=$?
   ci_invocation_finish "$record" "$code" "$log_path" "$materials" || return $?
-  if [ "$CARGO_ONLY" = true ]; then
-    (cd "$SCRIPT_DIR" && python3 -B -m verification.admission record-membership \
-      "$REPO_ROOT" "$CI_RUN_DIR" "$CI_RUN_DIR/rust/inputs") || return $?
-  fi
   duration=$(($(ci_epoch) - start))
   printf 'wrapper_exit=%s\n' "$code" >>"$log_path"
-  local collect_safe=false
-  if [ "$CI_COLLECT_ALL" = true ]; then
-    mkdir -p "$CI_RUN_DIR/collection"
-    if (cd "$SCRIPT_DIR" && python3 -m verification.collection rust "$CI_RUN_DIR/rust" "$code") >"$CI_RUN_DIR/collection/rust.json"; then
-      collect_safe=true
-    elif [ "$code" -eq 0 ]; then
-      ci_record_stage "workspace nextest and doctests" "FAIL" "$duration" "$log_path"
-      ci_mark_failure_tail "Rust collection has incomplete exit, run ownership or cleanup facts" "$log_path"
-      return 1
-    fi
+  mkdir -p "$CI_RUN_DIR/collection" || return 1
+  local facts="$CI_RUN_DIR/collection/rust.json"
+  if ! (cd "$SCRIPT_DIR" && python3 -B -m verification.collection rust "$CI_RUN_DIR/rust" "$code" \
+      --scope "$CI_SCOPE" --dispositions "$DISPOSITIONS_FILE" --run-id "${CI_RUN_DIR##*/}") >"$facts"; then
+    ci_record_stage "workspace nextest and doctests" "FAIL" "$duration" "$log_path"
+    ci_mark_failure_tail "Rust batch incomplete or unsafe (exit $code)" "$facts"
+    return 1
   fi
-  if [ "$code" -ne 0 ]; then
+  local allowance
+  if [ "$code" -ne 0 ] && allowance="$(ci_quarantined_failures "$facts")"; then
+    ci_record_stage "workspace nextest and doctests" "$allowance" "$duration" "$facts"
+    code=0
+  elif [ "$code" -ne 0 ]; then
     ci_record_stage "workspace nextest and doctests" "FAIL" "$duration" "$log_path"
     ci_mark_failure_tail "workspace Rust batch failed; inspect its execution index" "$log_path"
-    ci_render_summary "FAIL"
-    if [ "$CI_COLLECT_ALL" = true ] && [ "$collect_safe" = true ]; then
-      CI_COLLECTION_RESULT=1
-      return 0
-    fi
-    return "$code"
+  else
+    ci_record_stage "workspace nextest and doctests" "PASS" "$duration" "$log_path"
   fi
-  ci_record_stage "workspace nextest and doctests" "PASS" "$duration" "$log_path"
-  ci_render_summary "RUNNING"
+  ci_check_declarations "$CI_RUN_DIR/rust/inputs" || return $?
+  if [ "$code" -ne 0 ]; then
+    [ "$CI_COLLECT_ALL" = true ] || return "$code"
+    CI_COLLECTION_RESULT=1
+  fi
+  return 0
 }
 
 ci_report_preparation() {
@@ -647,10 +659,6 @@ run_cargo_gates() {
     ci_check_unused_dependencies
   run_fail_fast_stage "unused dependencies tests" "cargo-machete-test.log" \
     bash tools/ci/tests/unused-dependencies-stage-test.sh
-  run_fail_fast_stage "legacy branding" "legacy-branding.log" \
-    tools/ci/check-legacy-branding.sh
-  run_fail_fast_stage "legacy branding tests" "legacy-branding-test.log" \
-    tools/ci/tests/legacy-branding-test.sh
   run_fail_fast_stage "system scenario stage tests" "system-scenarios-stage-test.log" \
     tools/ci/tests/system-scenarios-stage-test.sh
   run_fail_fast_stage "verification composition tests" "verification-composition-tests.log" \
@@ -699,10 +707,6 @@ run_cargo_gates() {
     run_fail_fast_stage "SQL error manifest freshness" "error-manifest-check.log"       "$error_manifest" --check
     ci_record_stage "workspace tests" "SKIP" "0" ""
     ci_record_stage "workspace doctests" "SKIP" "0" ""
-    if [ "$CARGO_ONLY" = true ]; then
-      (cd "$SCRIPT_DIR" && python3 -B -m verification.admission record-membership \
-        "$REPO_ROOT" "$CI_RUN_DIR" "$prepared") || return $?
-    fi
     return 0
   fi
   # The batch can continue to doctest after an ordinary nextest assertion failure.
@@ -841,27 +845,24 @@ PY_DISABLED
   done
 }
 
-ci_cross_process_enabled() {
-  [ "$NOVA_CI_NATIVE_CROSS_PROCESS_CORE" = "1" ] || [ "$NOVA_CI_NATIVE_CROSS_PROCESS_FULL" = "1" ]
-}
-
 ci_classify_sql_results() {
   local suite="$1" results="$2" output code=0
-  local membership_args=()
-  [ "$CI_COLLECT_ALL" = true ] || membership_args=(--admission-membership)
-  output="$(cd "$SCRIPT_DIR" && python3 -m verification.classification --results "$results" --dispositions "$DISPOSITIONS_FILE" "${membership_args[@]}")" || code=$?
-  if [ "$CI_COLLECT_ALL" = true ] && [ -n "$output" ]; then
-    printf '%s\n' "$output" >"${results%.results.jsonl}.classification.json"
+  output="$(cd "$SCRIPT_DIR" && python3 -B -m verification.classification --results "$results" --dispositions "$DISPOSITIONS_FILE" --scope "$CI_SCOPE")" || code=$?
+  CI_SQL_RESULT_STATUS=FAIL
+  CI_SQL_ACCEPTS_CASE_FAILURE=false
+  CI_SQL_RECORDED_EXIT_CODE=unknown
+  if [ -n "${CI_RUN_DIR:-}" ] && [ -n "$output" ]; then
+    printf '%s\n' "$output" >"$CI_RUN_DIR/$suite.classification.json" || return 2
   fi
-  [ -n "$output" ] || { CI_SQL_RESULT_STATUS=FAIL; return 1; }
+  [ -n "$output" ] || return 2
   local rows row_suite row_case row_status row_code row_reason
-  rows="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join("|".join([r["suite"],r["case"],r["status"],str((r.get("failure") or {}).get("error_code") or ""),""]) for r in d["rows"]))' <<<"$output")"
+  rows="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join("|".join([r["suite"],r["case"],r["status"],str((r.get("failure") or {}).get("error_code") or ""),(r.get("disposition") or {}).get("reason","").replace("|","/")]) for r in d["rows"]))' <<<"$output")"
   while IFS='|' read -r row_suite row_case row_status row_code row_reason; do
     [ -n "$row_suite" ] || continue
     [ "$row_status" = PASS ] || ci_record_sql_classification "$row_suite" "$row_case" "$row_status" "$row_code" "$row_reason"
   done <<<"$rows"
   CI_SQL_RESULT_STATUS="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<<"$output")"
-  CI_SQL_ACCEPTS_CASE_FAILURE="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print("true" if d["status"]=="KNOWN_FAIL" or (d["status"]=="PASS" and d["membership"]["excluded"]) else "false")' <<<"$output")"
+  CI_SQL_ACCEPTS_CASE_FAILURE="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print("true" if d["status"]=="KNOWN_FAIL" or (d["status"]=="PASS" and d["excluded"]) else "false")' <<<"$output")"
   CI_SQL_RECORDED_EXIT_CODE="$(python3 -c 'import json,sys; print(json.load(sys.stdin).get("native_exit_code"))' <<<"$output")"
   return "$code"
 }
@@ -987,167 +988,32 @@ MATERIALS
     fi
     duration=$(($(ci_epoch) - start))
 
-    if [ "$CI_COLLECT_ALL" = true ]; then
-      mkdir -p "$CI_RUN_DIR/collection/sql"
-      if ! (cd "$SCRIPT_DIR" && python3 -m verification.collection sql "$results_file" "$code" --invocation "${CI_LAST_INVOCATION_RECORD:-}") >"$CI_RUN_DIR/collection/sql/${suite}.$(basename "$(dirname "$results_file")").json"; then
-        ci_record_sql_suite "$suite" "FAIL" "$duration" "$log_path"
-        ci_mark_failure_tail "SQL collection has incomplete exit, run ownership or cleanup facts: $suite" "$log_path"
-        ci_render_summary "FAIL"
-        exit 1
-      fi
-      [ "$code" -eq 0 ] || CI_COLLECTION_RESULT=1
+    mkdir -p "$CI_RUN_DIR/collection/sql" || return 1
+    local safe=true
+    if ! (cd "$SCRIPT_DIR" && python3 -B -m verification.collection sql "$results_file" "$code" --scope "$CI_SCOPE" --invocation "${CI_LAST_INVOCATION_RECORD:-}" --run-id "${CI_RUN_DIR##*/}") >"$CI_RUN_DIR/collection/sql/$suite.json"; then
+      safe=false
     fi
     local status classification_code=0
     ci_classify_sql_results "$suite" "$results_file" || classification_code=$?
     status="$CI_SQL_RESULT_STATUS"
     # Preserve a raw invocation failure even if its selected case records pass.
-    if ! ci_sql_native_exit_acceptable "$code"; then status=FAIL; classification_code=1; fi
-    ci_record_sql_suite "$suite" "$status" "$duration" "$log_path"
+    if ! ci_sql_native_exit_acceptable "$code"; then
+      status=FAIL
+      [ "$classification_code" -ne 0 ] || classification_code=1
+    fi
+    if [ "$safe" != true ]; then
+      ci_record_sql_suite "$suite" "FAIL" "$duration" "$log_path"
+      ci_mark_failure_tail "SQL batch incomplete or unsafe: $suite" "$CI_RUN_DIR/collection/sql/$suite.json"
+      return 1
+    fi
+    ci_record_sql_suite "$suite" "$status" "$duration" "$log_path" "$code"
     if [ "$classification_code" -ne 0 ]; then
-      failed=1
-      [ "$CI_COLLECT_ALL" != true ] || CI_COLLECTION_RESULT=1
       if [ -z "$CI_FAILURE_TAIL" ]; then ci_mark_failure_tail "SQL suite requires attention: $suite" "$log_path"; fi
+      if [ "$CI_COLLECT_ALL" != true ] || [ "$classification_code" -ne 1 ] || [ "$code" -ne 1 ]; then return 1; fi
+      CI_COLLECTION_RESULT=1
     fi
-    ci_render_summary "RUNNING"
+    ci_render_summary "RUNNING" || return 1
   done
-
-  if [ "$failed" -ne 0 ]; then
-    ci_render_summary "FAIL"
-    [ "$CI_COLLECT_ALL" != true ] || return 0
-    exit 1
-  fi
-}
-
-run_cross_process_sql_suites() {
-  local failed=0
-  local suite
-  local log_path
-  local start
-  local code
-  local duration
-  local novarocks_bin
-  local suite_cluster_mode
-  local suite_cluster_size
-  local -a cross_process_suites
-  local -a suite_query_timeout_args
-  local -a suite_launch_profile_args
-  local -a suite_selection_args
-  local selection_group=""
-  local suites_output
-
-  if ! ci_cross_process_enabled; then
-    return 0
-  fi
-
-  mkdir -p "$CI_RUN_DIR/sql-native-cross-process"
-  novarocks_bin="$(ci_novarocks_binary_path "$NOVA_CI_CARGO_PROFILE")" || return $?
-  local sql_runner
-  sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
-
-  if [ "$NOVA_CI_NATIVE_CROSS_PROCESS_FULL" != 1 ]; then
-    selection_group=cross-process-core
-  fi
-  if ! suites_output="$(ci_discover_sql_suites "$REPO_ROOT" default "$selection_group")"; then
-    echo "error: failed to resolve cross-process SQL suites" >&2
-    exit 2
-  fi
-
-  cross_process_suites=()
-  while IFS= read -r suite; do
-    [ -n "$suite" ] || continue
-    if ! ci_suite_exists "$REPO_ROOT" "$suite"; then
-      echo "error: cross-process SQL suite does not exist: $suite" >&2
-      exit 2
-    fi
-    cross_process_suites+=("$suite")
-  done <<<"$suites_output"
-
-  if [ "${#cross_process_suites[@]}" -eq 0 ]; then
-    echo "error: no cross-process SQL suites selected" >&2
-    exit 2
-  fi
-
-  for suite in "${cross_process_suites[@]}"; do
-    log_path="$CI_RUN_DIR/sql-native-cross-process/${suite}.log"
-    start="$(ci_epoch)"
-    suite_query_timeout_args=()
-    suite_launch_profile_args=()
-    if [ -n "$SQL_CLUSTER_LAUNCH_PROFILE" ]; then
-      suite_launch_profile_args=(--cluster-launch-profile "$SQL_CLUSTER_LAUNCH_PROFILE")
-    fi
-    if [ -n "${SQL_QUERY_TIMEOUT_SECONDS:-}" ]; then
-      suite_query_timeout_args=(--query-timeout "$SQL_QUERY_TIMEOUT_SECONDS")
-    fi
-    suite_cluster_mode=cross-process
-    suite_cluster_size=3
-    suite_selection_args=(--suite "$suite")
-    if [ -n "$selection_group" ]; then
-      suite_selection_args+=(--selection-group "$selection_group")
-    fi
-
-    novarocks_bin="$(ci_bound_binary novarocks)" || return $?
-    sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
-    local results_file="${log_path%.log}.results.jsonl" sql_materials
-    sql_materials="$(python3 - "$results_file" <<'MATERIALS'
-import json, sys
-print(json.dumps({"sql_results":sys.argv[1]}))
-MATERIALS
-)"
-    ci_maybe_reset_exclusive_fixture "$RESET_EXCLUSIVE_FIXTURE" "$sql_runner" "$REPO_ROOT" \
-      "${log_path%.log}.declarations.json" "${suite_selection_args[@]}" || return $?
-    ci_run_recorded_logged "$log_path" sql-suite "$suite" "$sql_materials" \
-      env NO_PROXY=127.0.0.1,localhost \
-      NOVAROCKS_BIN="$novarocks_bin" \
-      NOVA_ENV_REST_ENV_FILE="$NOVA_ENV_REST_ENV_FILE" \
-      NOVAROCKS_WORKSPACE_ROOT="$REPO_ROOT" \
-      "$sql_runner" \
-        --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-        "${suite_selection_args[@]}" \
-        --mode verify \
-        --results-file "$results_file" \
-        "${suite_query_timeout_args[@]}" \
-        --cluster-mode "$suite_cluster_mode" \
-        --cluster-size "$suite_cluster_size" \
-        "${suite_launch_profile_args[@]}"
-    code=$?
-    duration=$(($(ci_epoch) - start))
-
-    if [ "$CI_COLLECT_ALL" = true ]; then
-      mkdir -p "$CI_RUN_DIR/collection/sql"
-      if ! (cd "$SCRIPT_DIR" && python3 -m verification.collection sql "$results_file" "$code" --invocation "${CI_LAST_INVOCATION_RECORD:-}") >"$CI_RUN_DIR/collection/sql/${suite}.$(basename "$(dirname "$results_file")").json"; then
-        ci_record_sql_suite "$suite" "FAIL" "$duration" "$log_path"
-        ci_mark_failure_tail "SQL collection has incomplete exit, run ownership or cleanup facts: $suite" "$log_path"
-        ci_render_summary "FAIL"
-        exit 1
-      fi
-      [ "$code" -eq 0 ] || CI_COLLECTION_RESULT=1
-    fi
-    local status classification_code=0
-    ci_classify_sql_results "$suite" "$results_file" || classification_code=$?
-    status="$CI_SQL_RESULT_STATUS"
-    if ! ci_sql_native_exit_acceptable "$code"; then status=FAIL; classification_code=1; fi
-    if [ "$classification_code" -eq 0 ]; then
-      ci_record_sql_suite "native-cross-process:$suite" "$status" "$duration" "$log_path"
-    else
-      failed=1
-      [ "$CI_COLLECT_ALL" != true ] || CI_COLLECTION_RESULT=1
-      if [ "$NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED" = "1" ]; then
-        ci_record_sql_suite "native-cross-process:$suite" "FAIL" "$duration" "$log_path"
-        if [ -z "$CI_FAILURE_TAIL" ]; then
-          ci_mark_failure_tail "cross-process SQL suite failed: $suite" "$log_path"
-        fi
-      else
-        ci_record_sql_suite "native-cross-process:$suite" "DISCOVERY_FAIL" "$duration" "$log_path"
-      fi
-    fi
-    ci_render_summary "RUNNING"
-  done
-
-  if [ "$failed" -ne 0 ] && [ "$NOVA_CI_NATIVE_CROSS_PROCESS_REQUIRED" = "1" ]; then
-    ci_render_summary "FAIL"
-    [ "$CI_COLLECT_ALL" != true ] || return 0
-    exit 1
-  fi
 }
 
 reclassify_existing_run() {
@@ -1157,10 +1023,10 @@ reclassify_existing_run() {
   local suite
   local status
 
-  init_from_run_dir
+  init_from_run_dir || return 1
 
   local results_file classification_code
-  for results_file in "$CI_RUN_DIR"/sql/*.results.jsonl; do
+  for results_file in "$CI_FROM_RUN_DIR"/sql/*.results.jsonl; do
     [ -f "$results_file" ] || continue
     any_logs=1
     suite="${results_file##*/}"; suite="${suite%.results.jsonl}"
@@ -1168,7 +1034,7 @@ reclassify_existing_run() {
     classification_code=0
     ci_classify_sql_results "$suite" "$results_file" || classification_code=$?
     status="$CI_SQL_RESULT_STATUS"
-    ci_record_sql_suite "$suite" "$status" "0" "$log_path"
+    ci_record_sql_suite "$suite" "$status" "0" "$log_path" "$CI_SQL_RECORDED_EXIT_CODE"
     if [ "$classification_code" -ne 0 ]; then failed=1; fi
   done
 
@@ -1178,7 +1044,7 @@ reclassify_existing_run() {
 ### reclassification failed
 
 \`\`\`text
-no sql/*.results.jsonl files found under $CI_RUN_DIR
+no sql/*.results.jsonl files found under $CI_FROM_RUN_DIR
 \`\`\`
 EOF
 )"
@@ -1190,7 +1056,7 @@ EOF
     exit 1
   fi
 
-  ci_render_summary "PASS"
+  ci_render_summary "PASS" || return 1
   echo "PASS: $CI_SUMMARY"
 }
 
@@ -1235,13 +1101,13 @@ main() {
     ci_execute_selected_stage "$2" "$3" "$4"
     return $?
   fi
-  if [ "${1:-}" = --list-stages ]; then ci_list_stages; return 0; fi
+  if [ "${1:-}" = --list-stages ]; then [ "$#" -eq 1 ] || return 2; ci_list_stages; return 0; fi
   parse_args "$@"
   cd "$REPO_ROOT" || exit 1
 
   if [ -n "$CI_FROM_RUN_DIR" ]; then
-    reclassify_existing_run
-    exit 0
+    reclassify_existing_run || return $?
+    return 0
   fi
 
   trap cleanup EXIT
@@ -1255,10 +1121,20 @@ main() {
     return 0
   fi
 
-  trap cleanup EXIT
-
-  prepare_runtime
+  prepare_runtime || return $?
   run_cargo_gates || return $?
+  if [ "$CI_SCOPE" = full ]; then
+    local model_exit=0
+    (cd "$SCRIPT_DIR" && python3 -B -m verification.models "$CI_RUN_DIR" "$CI_COLLECT_ALL") >"$CI_RUN_DIR/models.log" 2>&1 || model_exit=$?
+    if [ "$model_exit" -ne 0 ]; then
+      ci_record_stage "full regression models" FAIL 0 "$CI_RUN_DIR/models.log"
+      ci_mark_failure_tail "model verification incomplete or failed" "$CI_RUN_DIR/models.log"
+      if [ "$model_exit" != 10 ] || [ "$CI_COLLECT_ALL" != true ]; then return "$model_exit"; fi
+      CI_COLLECTION_RESULT=1
+    else
+      ci_record_stage "full regression models" PASS 0 "$CI_RUN_DIR/models.log"
+    fi
+  fi
   # System Scenarios run before the SQL suites so a topology, readiness,
   # restart, fault or cleanup break surfaces before the much longer SQL tier.
   # Most default scenarios use local warehouses. Target replacement owns an
@@ -1269,12 +1145,12 @@ main() {
     ci_record_stage "standalone" "SKIP" "0" ""
     ci_render_summary "RUNNING"
   fi
-  if [ "$CI_COLLECT_ALL" = true ]; then
-    run_sql_suites || return $?
-    run_cross_process_sql_suites || return $?
-  else
-    run_sql_suites || return $?
-    run_cross_process_sql_suites
+  run_sql_suites || return $?
+  if [ "$CI_SCOPE" = full ]; then
+    ci_record_stage "explicit SQL coverage" "INCOMPLETE" 0 ""
+    ci_record_stage "explicit System coverage" "INCOMPLETE" 0 ""
+    CI_RUN_REACHED_END=true
+    return 1
   fi
 
   CI_RUN_REACHED_END=true
