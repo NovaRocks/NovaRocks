@@ -1141,6 +1141,9 @@ fn worker_renews_during_drain_and_joins_announcements_before_listener_shutdown()
                 Err(e) => panic!("worker did not announce: {e}"),
             }
         };
+        // On macOS the accepted socket inherits the listener's nonblocking
+        // mode. Wait for the request headers under the read timeout below.
+        stream.set_nonblocking(false).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
