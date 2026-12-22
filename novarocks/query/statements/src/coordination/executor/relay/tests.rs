@@ -1141,3 +1141,20 @@ async fn receipt_before_or_simultaneous_with_prefetch_reply_retries_once_with_pr
         assert!(pump.await.unwrap().is_none());
     }
 }
+
+#[test]
+fn stop_signal_is_visible_before_any_delivery_join() {
+    let (mut state, _reply) = pending();
+    let (stop, seen) = watch::channel(false);
+    state.attempt = Some(Attempt {
+        source: None,
+        stop,
+        started: true,
+        cut: None,
+        rejected_ack: None,
+        rejected_consumer: None,
+    });
+    state.signal_stop();
+    assert!(state.stopped && *seen.borrow());
+    assert_eq!(state.pending.len(), 1);
+}

@@ -18,6 +18,7 @@
 //! Ordered Root reads and original consumer receipts. Authorization comes
 //! exclusively from the logical owner; transport outcomes do not choose retry.
 
+use super::ExecutorStep;
 use super::{
     backend::BackendExecutor,
     consumer::{ConsumerExecutor, protocol, report},
@@ -67,6 +68,14 @@ struct State {
     pending: BTreeMap<LogicalRequestToken, Pending>,
     stopped: bool,
     supervision: Option<QueryExecutionError>,
+}
+impl State {
+    fn signal_stop(&mut self) {
+        self.stopped = true;
+        if let Some(attempt) = &self.attempt {
+            attempt.stop.send_replace(true);
+        }
+    }
 }
 pub struct RelayExecutor {
     scope: WorkScope,
@@ -137,71 +146,76 @@ impl RelayExecutor {
         }
         self.lock().attempt.as_mut().and_then(|a| a.cut.take())
     }
-    pub fn execute(&self, effect: RelayEffect) -> LogicalFuture<'_, RelayFact> {
-        Box::pin(async move {
-            match effect {
-                RelayEffect::Reply {
-                    source,
-                    token,
+    pub fn execute(self: &Arc<Self>, effect: RelayEffect) -> LogicalFuture<'_, RelayFact> {
+        Box::pin(async move { self.start(effect).finish().await })
+    }
+
+    pub fn start(self: &Arc<Self>, effect: RelayEffect) -> ExecutorStep<'static, RelayFact> {
+        match effect {
+            RelayEffect::Reply {
+                source,
+                token,
+                activation,
+                response,
+            } => ExecutorStep::Done(match self.reply(source, token, activation, response) {
+                Ok(()) => RelayFact::Applied,
+                Err(error) => RelayFact::Failed {
                     activation,
-                    response,
-                } => match self.reply(source, token, activation, response) {
-                    Ok(()) => RelayFact::Applied,
-                    Err(error) => RelayFact::Failed {
-                        activation,
-                        all_deliveries_settled: self.consumer.deliveries_settled(activation),
-                        failure: report(error),
-                    },
+                    all_deliveries_settled: self.consumer.deliveries_settled(activation),
+                    failure: report(error),
                 },
-                RelayEffect::Stop { activation } => {
-                    if activation != self.consumer.activation {
-                        return RelayFact::Failed {
-                            activation,
-                            all_deliveries_settled: false,
-                            failure: report(protocol("relay stop has another activation")),
-                        };
-                    }
-                    self.consumer.retire_pending_end(activation);
-                    {
-                        let mut state = self.lock();
-                        state.stopped = true;
-                        if let Some(a) = &state.attempt {
-                            a.stop.send_replace(true);
-                        }
-                    }
-                    match self.consumer.settle_deliveries(activation).await {
+            }),
+            RelayEffect::Stop { activation } => {
+                if activation != self.consumer.activation {
+                    return ExecutorStep::Done(RelayFact::Failed {
+                        activation,
+                        all_deliveries_settled: false,
+                        failure: report(protocol("relay stop has another activation")),
+                    });
+                }
+                self.consumer.retire_pending_end(activation);
+                self.lock().signal_stop();
+
+                let owner = Arc::clone(self);
+                ExecutorStep::Wait(Box::pin(async move {
+                    match owner.consumer.settle_deliveries(activation).await {
                         Ok(()) => RelayFact::Stopped {
                             activation,
-                            all_deliveries_settled: self.consumer.deliveries_settled(activation),
+                            all_deliveries_settled: owner.consumer.deliveries_settled(activation),
                         },
                         Err(error) => RelayFact::Failed {
                             activation,
-                            all_deliveries_settled: self.consumer.deliveries_settled(activation),
+                            all_deliveries_settled: owner.consumer.deliveries_settled(activation),
                             failure: report(error),
                         },
                     }
-                }
-                RelayEffect::Start { activation } => match self.start(activation).await {
-                    Ok(Some(end)) => RelayFact::EndRelayed {
-                        activation,
-                        root: self
-                            .backend
-                            .retained_read_root(activation)
-                            .expect("same original completed relay root"),
-                        end,
-                    },
-                    Ok(None) => RelayFact::Stopped {
-                        activation,
-                        all_deliveries_settled: true,
-                    },
-                    Err(error) => RelayFact::Failed {
-                        activation,
-                        all_deliveries_settled: self.consumer.deliveries_settled(activation),
-                        failure: error,
-                    },
-                },
+                }))
             }
-        })
+            RelayEffect::Start { activation } => {
+                let owner = Arc::clone(self);
+                ExecutorStep::Wait(Box::pin(async move {
+                    match owner.run(activation).await {
+                        Ok(Some(end)) => RelayFact::EndRelayed {
+                            activation,
+                            root: owner
+                                .backend
+                                .retained_read_root(activation)
+                                .expect("same original completed relay root"),
+                            end,
+                        },
+                        Ok(None) => RelayFact::Stopped {
+                            activation,
+                            all_deliveries_settled: true,
+                        },
+                        Err(error) => RelayFact::Failed {
+                            activation,
+                            all_deliveries_settled: owner.consumer.deliveries_settled(activation),
+                            failure: error,
+                        },
+                    }
+                }))
+            }
+        }
     }
     fn reply(
         &self,
@@ -220,7 +234,7 @@ impl RelayExecutor {
     ) -> Result<RelayResponse, QueryExecutionError> {
         relay_request(&self.state, source, activation, request).await
     }
-    async fn start(
+    async fn run(
         &self,
         activation: AttemptActivationIdentity,
     ) -> Result<Option<RootResultEnd>, novarocks_logical_execution::input::FailureReport> {

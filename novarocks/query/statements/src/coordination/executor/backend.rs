@@ -18,6 +18,7 @@
 //! Backend actions retain the original tickets, owners and borrowed-future causes.
 //! The FE carrier supplies work credentials and observes actual work joins.
 
+use super::ExecutorStep;
 use crate::api::{
     AttemptStartupOutcome, BackendRowsAttemptRuntime, BoundedRootReadPort, LogicalFuture,
     QueryExecutionError, QueryExecutionErrorKind,
@@ -555,6 +556,114 @@ impl BackendExecutor {
         }
         None
     }
+    /// The writer starts the protocol and registers Ready on the attempt
+    /// after this executor has recorded the matching application ownership.
+    pub fn start(self: &Arc<Self>, effect: BackendEffect) -> ExecutorStep<'static, BackendFact> {
+        match effect {
+            BackendEffect::ActivateAttempt { .. }
+            | BackendEffect::FinishResources { .. }
+            | BackendEffect::AbandonResources { .. }
+            | BackendEffect::RetirePreparation => {
+                let owner = Arc::clone(self);
+                ExecutorStep::Wait(Box::pin(async move { owner.execute(effect).await }))
+            }
+            BackendEffect::SealRootRead { activation, .. } => {
+                let fact = catch_unwind(AssertUnwindSafe(|| self.apply(effect))).unwrap_or_else(
+                    |payload| {
+                        self.causes(activation.execution(), 24)
+                            .retain(payload, false);
+                        failed(activation.execution(), panic_error("Action panicked"))
+                    },
+                );
+                ExecutorStep::Done(fact)
+            }
+            _ => ExecutorStep::Done(self.apply(effect)),
+        }
+    }
+
+    fn apply(&self, effect: BackendEffect) -> BackendFact {
+        match effect {
+            BackendEffect::RecordTerminalCut {
+                activation,
+                cut,
+                remote_deadline,
+            } => {
+                match self.lock().record_terminal_cut(
+                    self.initial_activation,
+                    activation,
+                    cut,
+                    remote_deadline,
+                ) {
+                    Ok(()) => BackendFact::Applied,
+                    Err(error) => failed(activation.execution(), error),
+                }
+            }
+            BackendEffect::RecordStreamingSuccess { activation } => {
+                let mut storage = self.lock();
+                match storage.active_mut(activation) {
+                    Some(active) => {
+                        active.streamed_success = true;
+                        BackendFact::Applied
+                    }
+                    None => failed(
+                        activation.execution(),
+                        protocol("streaming success has no original active owner"),
+                    ),
+                }
+            }
+            BackendEffect::RecordComputationReady { cut } => {
+                let token = crate::api::ComputationReadyToken::from_runtime_cut(cut);
+                {
+                    let mut storage = self.lock();
+                    if cut.activation != self.initial_activation
+                        || storage.prepared.schedule.root() != cut.root
+                    {
+                        return failed(
+                            cut.activation.execution(),
+                            protocol("computation cut has another original root"),
+                        );
+                    }
+                    let Some(active) = storage.active_mut(cut.activation) else {
+                        return failed(
+                            cut.activation.execution(),
+                            protocol("computation cut has no exact original activation"),
+                        );
+                    };
+                    if active
+                        .computation_ready
+                        .is_some_and(|original| original != token)
+                    {
+                        return failed(
+                            cut.activation.execution(),
+                            protocol("computation readiness differs from its original frozen cut"),
+                        );
+                    }
+                    active.computation_ready = Some(token);
+                    let terminal = active
+                        .terminal_cut
+                        .get_or_insert((cut.cut, cut.convergence_deadline));
+                    terminal.1 = terminal.1.min(cut.convergence_deadline);
+                }
+                BackendFact::Applied
+            }
+            BackendEffect::RunAttempt { activation } => match self.register_run(activation) {
+                BackendFact::Applied => BackendFact::RunCompleted { activation },
+                result => result,
+            },
+            BackendEffect::SealRootRead { activation, sealed } => {
+                match self.begin_seal(activation, sealed, None) {
+                    Poll::Ready(port) => self.complete_seal(activation, sealed, port),
+                    Poll::Pending => unreachable!("a writer does not register a concurrent waiter"),
+                }
+            }
+            BackendEffect::ActivateAttempt { .. }
+            | BackendEffect::FinishResources { .. }
+            | BackendEffect::AbandonResources { .. }
+            | BackendEffect::RetirePreparation => {
+                unreachable!("waiting action routed as a synchronous action")
+            }
+        }
+    }
     pub fn execute(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact> {
         let (execution, kind, run) = match &effect {
             BackendEffect::ActivateAttempt { activation, .. } => {
@@ -623,69 +732,13 @@ impl BackendExecutor {
                 | BackendEffect::AbandonResources { activation } => {
                     self.finish_resources(activation).await
                 }
-                BackendEffect::RecordTerminalCut {
-                    activation,
-                    cut,
-                    remote_deadline,
-                } => {
-                    match self.lock().record_terminal_cut(
-                        self.initial_activation,
-                        activation,
-                        cut,
-                        remote_deadline,
-                    ) {
-                        Ok(()) => BackendFact::Applied,
-                        Err(error) => failed(activation.execution(), error),
-                    }
-                }
-                BackendEffect::RecordStreamingSuccess { activation } => {
-                    let mut storage = self.lock();
-                    match storage.active_mut(activation) {
-                        Some(active) => {
-                            active.streamed_success = true;
-                            BackendFact::Applied
-                        }
-                        None => failed(
-                            activation.execution(),
-                            protocol("streaming success has no original active owner"),
-                        ),
-                    }
-                }
                 BackendEffect::RecordComputationReady { cut } => {
-                    let token = crate::api::ComputationReadyToken::from_runtime_cut(cut);
+                    if let failure @ BackendFact::Failed { .. } =
+                        self.apply(BackendEffect::RecordComputationReady { cut })
                     {
-                        let mut storage = self.lock();
-                        if cut.activation != self.initial_activation
-                            || storage.prepared.schedule.root() != cut.root
-                        {
-                            return failed(
-                                cut.activation.execution(),
-                                protocol("computation cut has another original root"),
-                            );
-                        }
-                        let Some(active) = storage.active_mut(cut.activation) else {
-                            return failed(
-                                cut.activation.execution(),
-                                protocol("computation cut has no exact original activation"),
-                            );
-                        };
-                        if active
-                            .computation_ready
-                            .is_some_and(|original| original != token)
-                        {
-                            return failed(
-                                cut.activation.execution(),
-                                protocol(
-                                    "computation readiness differs from its original frozen cut",
-                                ),
-                            );
-                        }
-                        active.computation_ready = Some(token);
-                        let terminal = active
-                            .terminal_cut
-                            .get_or_insert((cut.cut, cut.convergence_deadline));
-                        terminal.1 = terminal.1.min(cut.convergence_deadline);
+                        return failure;
                     }
+                    let token = crate::api::ComputationReadyToken::from_runtime_cut(cut);
                     let causes = self.causes(cut.activation.execution(), 25);
                     let installed = &self.installed;
                     let future =
@@ -712,6 +765,8 @@ impl BackendExecutor {
                         ),
                     }
                 }
+                immediate @ (BackendEffect::RecordTerminalCut { .. }
+                | BackendEffect::RecordStreamingSuccess { .. }) => self.apply(immediate),
                 BackendEffect::RetirePreparation => {
                     let mut body = self.body.lock().await;
                     let Some(session) = body.session.as_mut() else {
@@ -895,7 +950,7 @@ impl BackendExecutor {
         BackendFact::AttemptActivated { activation, root }
     }
 
-    async fn run(&self, activation: AttemptActivationIdentity) -> BackendFact {
+    fn register_run(&self, activation: AttemptActivationIdentity) -> BackendFact {
         let exited = {
             let mut storage = self.lock();
             let Some(active) = storage.active_mut(activation) else {
@@ -914,7 +969,16 @@ impl BackendExecutor {
             active.resources_exited
         };
         if exited {
-            return BackendFact::RunCompleted { activation };
+            BackendFact::RunCompleted { activation }
+        } else {
+            BackendFact::Applied
+        }
+    }
+
+    async fn run(&self, activation: AttemptActivationIdentity) -> BackendFact {
+        match self.register_run(activation) {
+            BackendFact::Applied => {}
+            result => return result,
         }
         let causes = self.causes(activation.execution(), 1);
         let installed = &self.installed;
@@ -965,44 +1029,64 @@ impl BackendExecutor {
         sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
     ) -> BackendFact {
         let port = std::future::poll_fn(|cx| {
-            let waiter = cx.waker().clone();
-            let mut previous = None;
-            let result = {
-                let mut storage = self.lock();
-                let Some(original) = storage
-                    .active_mut(activation)
-                    .and_then(|active| active.read.as_mut())
-                else {
-                    return Poll::Ready(Err(protocol(
-                        "original read close has no exact retained port",
-                    )));
-                };
-                if original.root != sealed.task()
-                    || sealed.task().query_execution_id() != activation.execution()
-                {
-                    return Poll::Ready(Err(protocol("original read close has a foreign root")));
-                }
-                if original.closing {
-                    previous = original.close_waiter.replace(waiter);
-                    Poll::Pending
-                } else if original.sealed {
-                    Poll::Ready(Ok(None))
-                } else if original.attempted {
-                    Poll::Ready(Err(original.failure.clone().unwrap_or_else(|| {
-                        protocol("original read close remains unproven")
-                    })))
-                } else {
-                    // Never repeat a possibly partial opaque callback after refusal or
-                    // panic. The original action's custody retains its raw outcome.
-                    original.attempted = true;
-                    original.closing = true;
-                    Poll::Ready(Ok(Some(original.port.clone())))
-                }
-            };
-            drop(previous);
-            result
+            self.begin_seal(activation, sealed, Some(cx.waker().clone()))
         })
         .await;
+        self.complete_seal(activation, sealed, port)
+    }
+
+    fn begin_seal(
+        &self,
+        activation: AttemptActivationIdentity,
+        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
+        waiter: Option<Waker>,
+    ) -> Poll<Result<Option<Arc<dyn BoundedRootReadPort>>, QueryExecutionError>> {
+        let mut previous = None;
+        let result = {
+            let mut storage = self.lock();
+            let Some(original) = storage
+                .active_mut(activation)
+                .and_then(|active| active.read.as_mut())
+            else {
+                return Poll::Ready(Err(protocol(
+                    "original read close has no exact retained port",
+                )));
+            };
+            if original.root != sealed.task()
+                || sealed.task().query_execution_id() != activation.execution()
+            {
+                return Poll::Ready(Err(protocol("original read close has a foreign root")));
+            }
+            if original.closing {
+                let Some(waiter) = waiter else {
+                    return Poll::Ready(Err(protocol("original read close is still in progress")));
+                };
+                previous = original.close_waiter.replace(waiter);
+                Poll::Pending
+            } else if original.sealed {
+                Poll::Ready(Ok(None))
+            } else if original.attempted {
+                Poll::Ready(Err(original.failure.clone().unwrap_or_else(|| {
+                    protocol("original read close remains unproven")
+                })))
+            } else {
+                // Never repeat a possibly partial opaque callback after refusal or
+                // panic. The original action's custody retains its raw outcome.
+                original.attempted = true;
+                original.closing = true;
+                Poll::Ready(Ok(Some(original.port.clone())))
+            }
+        };
+        drop(previous);
+        result
+    }
+
+    fn complete_seal(
+        &self,
+        activation: AttemptActivationIdentity,
+        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
+        port: Result<Option<Arc<dyn BoundedRootReadPort>>, QueryExecutionError>,
+    ) -> BackendFact {
         let port = match port {
             Ok(Some(port)) => port,
             Ok(None) => return BackendFact::Applied,

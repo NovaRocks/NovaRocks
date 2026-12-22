@@ -752,27 +752,45 @@ impl ConsumerObservationPort for LogicalAttemptBindingCell {
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
         Box::pin(async move {
             let row = self.bound()?.observation(activation)?;
-            let cut = row.wait_registered_cut().await?;
-            let mut state = row.state.lock().unwrap_or_else(|e| e.into_inner());
-            let original = ReadyConvergencePublished {
-                cut,
+            row.wait_registered_cut().await?;
+            self.publish_registered_convergence(
+                activation,
                 all_node_executions_closed,
                 remote_tracking_ended,
                 local_resources_exited,
-            };
-            if state
-                .convergence
-                .is_some_and(|previous| previous != original)
-            {
-                return Err(binding_error(
-                    "original convergence publication cannot be replaced",
-                ));
-            }
-            state.convergence = Some(original);
-            drop(state);
-            row.changed.notify_waiters();
-            Ok(())
+            )
         })
+    }
+    fn publish_registered_convergence(
+        &self,
+        activation: AttemptActivationIdentity,
+        all_node_executions_closed: bool,
+        remote_tracking_ended: bool,
+        local_resources_exited: bool,
+    ) -> Result<(), QueryExecutionError> {
+        let row = self.bound()?.observation(activation)?;
+        let mut state = row.state.lock().unwrap_or_else(|e| e.into_inner());
+        let cut = state
+            .registered_cut
+            .ok_or_else(|| binding_error("convergence has no registered computation cut"))?;
+        let original = ReadyConvergencePublished {
+            cut,
+            all_node_executions_closed,
+            remote_tracking_ended,
+            local_resources_exited,
+        };
+        if state
+            .convergence
+            .is_some_and(|previous| previous != original)
+        {
+            return Err(binding_error(
+                "original convergence publication cannot be replaced",
+            ));
+        }
+        state.convergence = Some(original);
+        drop(state);
+        row.changed.notify_waiters();
+        Ok(())
     }
 }
 

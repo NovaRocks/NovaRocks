@@ -1839,3 +1839,99 @@ async fn ordinary_completion_reply_waker_panic_preserves_actual_raw_payload_and_
     scope.wait_released().await;
     assert_eq!(actual.control.snapshot().root_responsibilities, 0);
 }
+
+#[tokio::test]
+async fn writer_hands_off_end_before_polling_its_receipt_and_never_repeats_it() {
+    let owner = Arc::new(client());
+    let activation = activation(1);
+    assert!(matches!(
+        owner.start(ConsumerEffect::ExposeOutput { activation }),
+        ExecutorStep::Done(ConsumerFact::OutputExposed)
+    ));
+    let mut output = owner.take_exposed_output().unwrap();
+    let ExecutorStep::Wait(schema) = owner.start(ConsumerEffect::WriteSchema { activation }) else {
+        panic!("schema receipt must be awaited")
+    };
+    output.begin_schema().unwrap().complete();
+    assert!(matches!(schema.await, ConsumerFact::SchemaWritten));
+    owner.record_end(activation, end()).unwrap();
+    let ExecutorStep::Wait(slot) = owner.start(ConsumerEffect::ReserveEndSlot { activation })
+    else {
+        panic!("slot reservation must be awaited")
+    };
+    assert!(matches!(slot.await, ConsumerFact::EndSlotReady));
+    let ExecutorStep::Wait(receipt) = owner.start(ConsumerEffect::EnqueueEnd { activation }) else {
+        panic!("End must have a receipt")
+    };
+    assert_eq!(
+        owner.lock().client_end_publication,
+        ClientEndPublication::HandedOff
+    );
+    let failure = protocol("supervision after End");
+    owner.begin_supervised_failure(failure.clone());
+    assert!(
+        matches!(owner.start(ConsumerEffect::EnqueueEnd { activation }),ExecutorStep::Done(ConsumerFact::Failed(error)) if error == failure)
+    );
+    let ResultDelivery::End(original) = output.next().await.unwrap().unwrap() else {
+        panic!("the original End must survive")
+    };
+    assert_eq!(original.root_output_rows(), Some(end().output_rows));
+    original.complete();
+    assert!(matches!(receipt.await, ConsumerFact::EndSettled));
+    assert_eq!(
+        owner.lock().client_end_publication,
+        ClientEndPublication::HandedOff
+    );
+}
+
+#[test]
+fn consumer_publications_are_immediate_except_diagnostics() {
+    let activation = activation(1);
+    let source = LogicalSourceId::new(NonZeroU64::MIN);
+    let token = LogicalRequestToken::new(NonZeroU64::MIN);
+    let now = MonotonicInstant::ORIGIN;
+    let cut = AttemptComputationCut {
+        activation,
+        root: root(activation),
+        cut: now,
+        diagnostic_deadline: now,
+        convergence_deadline: now,
+        end: end(),
+    };
+    for effect in [
+        ConsumerEffect::PublishCompletion,
+        ConsumerEffect::PublishAttemptFailure {
+            activation,
+            error: protocol("attempt failed"),
+        },
+        ConsumerEffect::InternalReply {
+            source,
+            token,
+            activation,
+            response: InternalResponse::Applied,
+        },
+        ConsumerEffect::PublishReady { source, token, cut },
+        ConsumerEffect::PublishFailure(protocol("query failed")),
+    ] {
+        let owner = Arc::new(client());
+        assert!(matches!(owner.start(effect.clone()), ExecutorStep::Done(_)));
+        let failure = protocol("supervised");
+        owner.begin_supervised_failure(failure.clone());
+        assert!(
+            matches!(owner.start(effect), ExecutorStep::Done(ConsumerFact::Failed(error)) if error == failure)
+        );
+    }
+    let owner = Arc::new(client());
+    let failure = protocol("supervised");
+    owner.begin_supervised_failure(failure.clone());
+    assert!(matches!(
+        owner.start(ConsumerEffect::PublishDiagnostics {
+            activation,
+            deadline: now
+        }),
+        ExecutorStep::Wait(_)
+    ));
+    assert!(
+        matches!(owner.start(ConsumerEffect::PublishConvergence { activation, all_node_executions_closed: false, remote_tracking_ended: true, local_resources_exited: false }), ExecutorStep::Done(ConsumerFact::Failed(error)) if error != failure)
+    );
+}

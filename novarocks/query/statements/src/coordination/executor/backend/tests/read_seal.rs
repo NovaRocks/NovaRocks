@@ -685,3 +685,101 @@ async fn original_ack_join_survives_cancelled_wait_while_original_resource_clean
     // does not certify an actual FA/AP Scope exit from the no-I/O port above.
     original.fixture.take().unwrap().close(true).await;
 }
+
+#[tokio::test]
+async fn writer_records_run_ready_and_seal_without_calling_installed_ports() {
+    use novarocks_coordination_types::AttemptComputationCut;
+    use novarocks_execution_types::root_result::RootResultEnd;
+    let f = Fixture::new(0);
+    let activation = f.backend.initial_activation;
+    for effect in [
+        BackendEffect::ActivateAttempt { activation },
+        BackendEffect::FinishResources { activation },
+        BackendEffect::AbandonResources { activation },
+        BackendEffect::RetirePreparation,
+    ] {
+        assert!(matches!(f.backend.start(effect), ExecutorStep::Wait(_)));
+    }
+    assert!(
+        matches!(f.backend.start(BackendEffect::RunAttempt { activation }), ExecutorStep::Done(BackendFact::RunCompleted { activation: actual }) if actual == activation)
+    );
+    let cut = MonotonicInstant::ORIGIN;
+    let deadline = MonotonicInstant::from_origin(Duration::from_secs(1));
+    for effect in [
+        BackendEffect::RecordTerminalCut {
+            activation,
+            cut,
+            remote_deadline: deadline,
+        },
+        BackendEffect::RecordStreamingSuccess { activation },
+        BackendEffect::RecordComputationReady {
+            cut: AttemptComputationCut {
+                activation,
+                root: f.probe.root,
+                cut,
+                diagnostic_deadline: deadline,
+                convergence_deadline: deadline,
+                end: RootResultEnd {
+                    sequence: std::num::NonZeroU64::MIN,
+                    output_rows: 0,
+                },
+            },
+        },
+        f.effect(),
+    ] {
+        assert!(matches!(
+            f.backend.start(effect),
+            ExecutorStep::Done(BackendFact::Applied)
+        ));
+    }
+    assert!(
+        f.backend
+            .original_computation_ready(activation)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(f.probe.calls.load(Ordering::SeqCst), 1);
+    drop(f.backend.take_rows(activation).unwrap());
+    f.close(true).await;
+}
+
+#[tokio::test]
+async fn writer_joins_relay_start_and_stop_and_replies_in_place() {
+    use crate::coordination::executor::RelayExecutor;
+    use novarocks_logical_execution::{
+        LogicalRequestToken, LogicalSourceId,
+        effect::{RelayEffect, RelayResponse},
+    };
+    let f = Fixture::new(0);
+    let consumer = consumer_owner_for_join_fixture();
+    let activation = consumer.activation;
+    let relay = Arc::new(RelayExecutor::new(
+        f.work.owner.scope(),
+        f.backend.clone(),
+        consumer,
+    ));
+    assert!(matches!(
+        relay.start(RelayEffect::Start { activation }),
+        ExecutorStep::Wait(_)
+    ));
+    assert!(matches!(
+        relay.start(RelayEffect::Reply {
+            source: LogicalSourceId::new(std::num::NonZeroU64::MIN),
+            token: LogicalRequestToken::new(std::num::NonZeroU64::MIN),
+            activation,
+            response: RelayResponse::Applied
+        }),
+        ExecutorStep::Done(_)
+    ));
+    let ExecutorStep::Wait(stopped) = relay.start(RelayEffect::Stop { activation }) else {
+        panic!("delivery joins must remain asynchronous")
+    };
+    let _ = stopped.await;
+    drop(relay);
+    drop(f.backend.take_rows(f.backend.initial_activation).unwrap());
+    assert!(matches!(
+        f.backend.start(f.effect()),
+        ExecutorStep::Done(BackendFact::Applied)
+    ));
+    f.close(true).await;
+}
