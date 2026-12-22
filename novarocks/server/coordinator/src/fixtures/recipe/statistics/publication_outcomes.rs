@@ -359,6 +359,11 @@ pub(super) async fn publish_outcome(run: &mut ActualStatisticsRun, case: Publica
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn actual_statistics_publication_commits_before_original_backend_cleanup_exits() {
+    run_actual_statistics_case(StatisticsRecipeCase::PublicationWhileCleanupPending).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn actual_statistics_committed_publication_keeps_original_finalization_failure() {
     run_actual_statistics_case(StatisticsRecipeCase::PublicationOutcome(
         PublicationOutcomeCase::CommittedFinalizationFailed,
