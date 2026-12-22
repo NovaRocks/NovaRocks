@@ -19,11 +19,11 @@ use novarocks_execution_types::OperationResult;
 use novarocks_execution_types::{FrozenBytes, OperationEnvelope, OperationKind, OperationOutcome};
 use novarocks_proto::novarocks;
 use novarocks_proto::novarocks as wire;
+use novarocks_rpc_codec::resource_preflight::check_operation_reply;
 use novarocks_rpc_codec::{
     FieldPath,
     operation::{wire_size::*, *},
 };
-use novarocks_rpc_codec::{domain::MAX_DOMAIN_UPDATES, resource_preflight::check_operation_reply};
 use prost::Message;
 #[test]
 fn bare_reply_capacity_refusals_match_prost_in_the_batch() {
@@ -205,24 +205,15 @@ fn grouping_target_does_not_reject_large_operations() {
     }
 }
 #[test]
-fn split_receipt_keeps_all_nodes_in_one_domain() {
-    use novarocks_execution_types::task_execution::operation::TaskDomainReceipt;
+fn split_receipt_has_one_exact_node_and_full_wire_bound() {
+    use novarocks_execution_types::TaskDomainReceipt;
     use novarocks_rpc_codec::FieldPath;
-
-    let domain = wire::TaskDomainReceipt {
-        receipt: Some(wire::task_domain_receipt::Receipt::SplitAssignment(
-            wire::TaskSplitAssignmentReceipt {
-                nodes: (0..1_025)
-                    .map(|plan_node_id| wire::TaskSplitPlanNodeReceipt {
-                        plan_node_id,
-                        accepted_through_sequence: 1,
-                        ..Default::default()
-                    })
-                    .collect(),
-            },
-        )),
-        progression: wire::AcceptedDomainProgression::Apply as i32,
-    };
+    let domain = wire::update_task_ack::Receipt::SplitAssignment(wire::TaskSplitPlanNodeReceipt {
+        plan_node_id: 7,
+        accepted_through_sequence: u64::MAX,
+        no_more_splits: true,
+        no_demand: false,
+    });
     let reply = wire::ApplyTaskOperationsResponse {
         header_receipt: None,
         receipts: vec![wire::TaskOperationReceipt {
@@ -230,7 +221,7 @@ fn split_receipt_keeps_all_nodes_in_one_domain() {
                 wire::TaskOperationVerdict {
                     ack: Some(wire::task_operation_verdict::Ack::UpdateTask(
                         wire::UpdateTaskAck {
-                            accepted_domains: vec![domain.clone()],
+                            receipt: Some(domain.clone()),
                             ..Default::default()
                         },
                     )),
@@ -257,16 +248,20 @@ fn split_receipt_keeps_all_nodes_in_one_domain() {
     )
     .unwrap();
     assert!(
-        matches!(decoded, TaskDomainReceipt::SplitAssignment { nodes, .. } if nodes.len() == 1_025)
+        matches!(decoded, TaskDomainReceipt::SplitAssignment(node) if node.node().get()==7 && node.watermark().accepted_through().unwrap().get()==u64::MAX)
     );
 }
 
 #[test]
-fn repeated_singular_ack_messages_share_the_original_domain_bound() {
+fn repeated_update_bodies_are_rejected_before_prost_merges_the_members() {
     // Two occurrences of the same oneof message are merged by prost.
     // Each is below the bound; the actual decoded union exceeds it.
     let ack = wire::UpdateTaskAck {
-        accepted_domains: vec![wire::TaskDomainReceipt::default(); MAX_DOMAIN_UPDATES / 2 + 1],
+        receipt: Some(wire::update_task_ack::Receipt::OpenExchangeEdges(
+            wire::OpenExchangeEdgesReceipt {
+                opened_edge_ids: vec![1, 2],
+            },
+        )),
         ..Default::default()
     }
     .encode_to_vec();
@@ -292,15 +287,12 @@ fn repeated_singular_ack_messages_share_the_original_domain_bound() {
     let Some(wire::task_operation_verdict::Ack::UpdateTask(ack)) = &verdict.ack else {
         panic!("update");
     };
-    assert_eq!(ack.accepted_domains.len(), MAX_DOMAIN_UPDATES + 2);
     assert!(
-        check_operation_reply(
-            &raw,
-            1,
-            novarocks_rpc_codec::TransportBudget::DEFAULT
-                .message_limits()
-                .ordinary_response_max_bytes
-        )
-        .is_err()
+        matches!(&ack.receipt,Some(wire::update_task_ack::Receipt::OpenExchangeEdges(o)) if o.opened_edge_ids==[1,2,1,2])
     );
+    assert!(check_operation_reply(&raw, 1, raw.len()).is_err());
+    let single = message(1, &message(2, &message(6, &ack.encode_to_vec())));
+    check_operation_reply(&single, 1, single.len()).unwrap();
+    assert!(check_operation_reply(&single, 1, single.len() - 1).is_err());
+    assert!(check_operation_reply(&raw, 1, raw.len() - 1).is_err());
 }

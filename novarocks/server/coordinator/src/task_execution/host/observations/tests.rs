@@ -2779,7 +2779,11 @@ fn ordered_protocol_fixture(
     start.sources = sources;
 
     let activation = start.activation.identity;
-    let mut core = <Core as AttemptCore>::new(start).unwrap();
+    let mut core = <Core as AttemptCore>::new(
+        start,
+        crate::task_execution::manifest_projection::price_task,
+    )
+    .unwrap();
     let actual = crate::task_execution::host::adapter::tests::confirmed_streams(
         &mut core,
         sources,

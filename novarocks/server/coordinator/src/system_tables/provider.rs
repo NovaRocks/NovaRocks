@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::ListingAccess;
 use super::construction::RowStage;
 
 #[path = "metadata_provider.rs"]
@@ -105,17 +106,22 @@ pub(super) struct Batches<'a> {
     provider: &'a CoordinatorSystemTableProvider,
     request: &'a SystemTableRequest<'a>,
     rows: usize,
+    access: novarocks_access_control::StatementAccess,
 }
 impl<'a> Batches<'a> {
     fn new(
         provider: &'a CoordinatorSystemTableProvider,
         request: &'a SystemTableRequest<'a>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, SystemTableError> {
+        Ok(Self {
+            access: provider.source.access()?,
             provider,
             request,
             rows: 0,
-        }
+        })
+    }
+    fn listing(&self) -> ListingAccess<'_> {
+        ListingAccess::new(&self.access, self.request.context)
     }
     async fn push<const N: usize>(
         &mut self,
@@ -173,7 +179,7 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
             .check_active()?;
         self.source
             .begin_snapshot(Arc::clone(&request.declaration), &request.required_columns)?;
-        let mut batches = Batches::new(self, request);
+        let mut batches = Batches::new(self, request)?;
         if request.key_constraint.is_none() {
             return batches.finish().await;
         }
@@ -382,14 +388,10 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                         .nodes(&mut batches, request, observation.capacity)
                         .await?;
                 } else {
-                    let principal = observation.principal.ok_or_else(|| {
-                        SystemTableError::Internal(
-                            "runtime queries require an admitted observer".into(),
-                        )
-                    })?;
+                    let access = batches.access.clone();
                     observation
                         .metadata
-                        .queries(&mut batches, request, principal)
+                        .queries(&mut batches, request, &access)
                         .await?;
                 }
             }

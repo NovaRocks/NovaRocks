@@ -2,11 +2,11 @@
 
 use super::{CommandEntry, CoordinatorQuerySession};
 use crate::query::{
-    RoutedExecutionError, StatementResult, TypedCommandWorker, execute_prepared_dml_statement,
+    RoutedExecutionError, StatementResult, TypedCommandWorker, execute_synchronous_stage,
     internal_error,
 };
 use novarocks_query::{
-    query_control::ClientQueryTime,
+    query_control::{ClientQueryTime, KillClientQueryError, ManagementCancellationRequest},
     session_error::QueryServiceError,
     sql::kill_query::{KillQueryCall, control_error},
 };
@@ -49,31 +49,76 @@ impl CoordinatorQuerySession {
             .expect("original kill_query command owns its Work");
         let control = self.service.query_control.clone();
         let parameters = input.request.execution().prepared_parameters().cloned();
-        let worker = Box::pin(execute_prepared_dml_statement(
-            self.service.dispatch_executor.clone(),
-            input.cancellation.clone(),
-            root,
-            Some(window),
-            statement.take_control_timing(),
-            move || {
-                call.evaluate(
-                    &source,
-                    &mut context.constant_port_with_parameters(parameters.as_deref()),
-                )
-                .map_err(RoutedExecutionError::Application)
-            },
-            move |arguments| {
-                let (query_id, message) = arguments
+        let timing = statement.take_control_timing();
+        let executor = self.service.dispatch_executor.clone();
+        let cancellation = input.cancellation.clone();
+        let access = self.access.clone();
+        let worker: TypedCommandWorker = Box::pin(async move {
+            // Both authorization waits are outside the dispatch worker and
+            // independently interruptible by the original statement.
+            let procedure = novarocks_access_control::CatalogAction::ExecuteProcedure {
+                schema: "runtime".into(),
+                procedure: "kill_query".into(),
+            };
+            let allowed = tokio::select! {
+                biased;
+                reason = cancellation.cancelled() => Err(novarocks_query::session_outcome::cancellation_error(reason)),
+                allowed = access.check_catalog("system", procedure) => allowed.map_err(QueryServiceError::from),
+            };
+            if let Err(error) = allowed {
+                return Ok((Err(RoutedExecutionError::Application(error)), root));
+            }
+            let (prepared, root, window) = execute_synchronous_stage(
+                executor.clone(),
+                cancellation.clone(),
+                root,
+                Some(window),
+                timing,
+                move || {
+                    call.evaluate(
+                        &source,
+                        &mut context.constant_port_with_parameters(parameters.as_deref()),
+                    )
+                    .map_err(RoutedExecutionError::Application)
+                },
+            )
+            .await?;
+            let arguments = match prepared {
+                Ok(arguments) => arguments,
+                Err(error) => return Ok((Err(error), root)),
+            };
+            let (query_id, message) = match arguments.borrow() {
+                Ok(values) => values,
+                Err(error) => return Ok((Err(RoutedExecutionError::Application(error)), root)),
+            };
+            let request = ManagementCancellationRequest::SqlKill {
+                requester: token.session(),
+                message: message.map(Box::from),
+            };
+            let authorization = tokio::select! {
+                biased;
+                reason = cancellation.cancelled() => Err(novarocks_query::session_outcome::cancellation_error(reason)),
+                result = control.authorize_query_cancellation(&access, query_id, request, ClientQueryTime::now()) => result.map_err(|error|control_error(error, query_id)),
+            };
+            let checked = match authorization {
+                Ok(checked) => checked,
+                Err(error) => return Ok((Err(RoutedExecutionError::Application(error)), root)),
+            };
+            execute_synchronous_stage(executor, cancellation, root, window, None, move || {
+                let (query_id, _) = arguments
                     .borrow()
                     .map_err(RoutedExecutionError::Application)?;
                 control
-                    .kill_client_query(token.session(), query_id, message, ClientQueryTime::now())
+                    .cancel_authorized_query(checked, ClientQueryTime::now())
+                    .and_then(|receipt| receipt.ok_or(KillClientQueryError::NotRunning))
                     .map_err(|error| {
                         RoutedExecutionError::Application(control_error(error, query_id))
                     })?;
                 Ok(StatementResult::Ok)
-            },
-        )) as TypedCommandWorker;
+            })
+            .await
+            .map(|(result, owner, _)| (result, owner))
+        });
         self.finish_command_worker(statement, input.cancellation, worker)
             .await
     }

@@ -56,10 +56,13 @@ pub enum AuthenticationError {
 pub enum IdentityUse {
     Statement,
     ManagementRead,
+    ManagementWrite,
 }
 
 #[async_trait::async_trait]
 pub trait Authenticator: Send + Sync {
+    fn access_control(&self) -> std::sync::Arc<dyn novarocks_access_control::SystemAccessControl>;
+
     async fn authenticate(
         &self,
         headers: &HeaderMap,

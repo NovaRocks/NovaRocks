@@ -40,7 +40,7 @@ use novarocks_local_compiler::{
     validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
-use novarocks_physical_plan::{EdgeId, FragmentSink};
+use novarocks_physical_plan::FragmentSink;
 use novarocks_plan_codec::host_projection_v2::ProjectionFailure;
 use novarocks_plan_codec::physical_package_v2::{
     PackageDecodeError, PackageDecodeLimits, decode_fragment_package_with_factory,
@@ -171,7 +171,6 @@ enum CompiledProgramOutput {
 #[derive(Debug)]
 struct ValidatedRpcProgram {
     program: LocalProgram,
-    multicast_edges: Box<[EdgeId]>,
     multicast_observation_node: Option<PlanNodeId>,
 }
 impl CompiledTaskProgram {
@@ -186,13 +185,6 @@ impl CompiledTaskProgram {
         match &self.output {
             CompiledProgramOutput::Compiled(source) => &source.program,
             CompiledProgramOutput::Direct(program) => program,
-        }
-    }
-
-    pub(crate) fn multicast_edges(&self) -> &[EdgeId] {
-        match &self.output {
-            CompiledProgramOutput::Compiled(source) => &source.multicast_edges,
-            CompiledProgramOutput::Direct(_) => &[],
         }
     }
 
@@ -216,13 +208,11 @@ impl CompiledTaskProgram {
     fn compiled(
         program: LocalProgram,
         runtime_filters: CompiledRuntimeFilterEndpoints,
-        multicast_edges: Box<[EdgeId]>,
         multicast_observation_node: Option<PlanNodeId>,
     ) -> Self {
         Self {
             output: CompiledProgramOutput::Compiled(ValidatedRpcProgram {
                 program,
-                multicast_edges,
                 multicast_observation_node,
             }),
             runtime_filters,
@@ -507,23 +497,6 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             } else {
                 None
             };
-        let multicast_edges = match (use_compiled_hosts, package.fragment().sink()) {
-            (true, FragmentSink::Multicast { edges }) => {
-                let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)
-                    .map_err(CompiledPackageError::Control)?;
-                let mut physical_edges = Vec::new();
-                physical_edges.try_reserve_exact(edges.len()).map_err(|_| {
-                    CompiledPackageError::Control(CompileControlError::ResourceExhausted)
-                })?;
-                for edge in edges {
-                    physical_edges.push(*edge);
-                    work.step().map_err(CompiledPackageError::Control)?;
-                }
-                work.finish().map_err(CompiledPackageError::Control)?;
-                physical_edges.into_boxed_slice()
-            }
-            _ => Box::default(),
-        };
         // The compiled RootResult algorithm gathers its terminal pipeline to
         // one driver; this width is independent of the task pipeline DOP.
         let root_sink_dop = matches!(package.fragment().sink(), FragmentSink::RootResult(_))
@@ -604,12 +577,7 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             observation.emit_limits(&original, &program);
         }
         Ok(if use_compiled_hosts {
-            CompiledTaskProgram::compiled(
-                program,
-                runtime_filters,
-                multicast_edges,
-                multicast_observation_node,
-            )
+            CompiledTaskProgram::compiled(program, runtime_filters, multicast_observation_node)
         } else {
             CompiledTaskProgram::direct(program, runtime_filters)
         })

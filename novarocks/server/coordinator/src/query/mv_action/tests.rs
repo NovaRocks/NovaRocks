@@ -539,3 +539,69 @@ async fn cluster_memory_after_launch_preserves_committed_effect_without_restarti
         run(Shortage::ClusterMemory(reason)).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restricted_refresh_checks_the_caller_before_refusing_computation() {
+    use crate::query::trino_statement::tests::{execute, request};
+    use novarocks_access_control::{AccessError, CatalogAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_query::session::QuerySession;
+    let policy = Arc::new(TestPolicy::default());
+    let host = Arc::new(
+        novarocks_catalog::ConnectorControlHost::new()
+            .with_system_policies(vec![policy.clone()], true)
+            .unwrap(),
+    );
+    crate::server::with_statement_service_and_control(
+        novarocks_workload_control::WorkloadConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 1,
+        },
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        host.clone(),
+        async |mut service, workload, _| {
+            service.topology = crate::query::tests::ready_statement_topology();
+            for denied in [true, false] {
+                policy.decide(move |_, call| match call {
+                    Call::Catalog(_, CatalogAction::RefreshMaterializedView(_)) if denied => {
+                        Err(AccessError::Denied("refresh denied".into()))
+                    }
+                    _ => Ok(()),
+                });
+                for sql in [
+                    "REFRESH MATERIALIZED VIEW default_catalog.db.mv",
+                    "EXPLAIN REFRESH MATERIALIZED VIEW default_catalog.db.mv",
+                ] {
+                    let session = service
+                        .open_coordinator_statement_session(request(&service, &host))
+                        .unwrap();
+                    let result = execute(&session, sql).await;
+                    session.close();
+                    workload.wait_until_no_root_responsibilities().await;
+                    let error = result.unwrap_err();
+                    assert_eq!(workload.snapshot().admitted_queries, 0);
+                    if denied {
+                        assert_eq!(
+                            error.kind(),
+                            QueryServiceErrorKind::PermissionDenied,
+                            "{sql}: {error:?}"
+                        );
+                    } else {
+                        assert_eq!(
+                            error.user_error().unwrap().code().as_str(),
+                            "sql.analyze.unsupported_query_shape",
+                            "{sql}: {error:?}"
+                        );
+                        assert!(
+                            error
+                                .to_string()
+                                .contains(crate::mv::domain::iceberg_guard::MV_DATA_UNAVAILABLE),
+                            "{sql}: {error:?}"
+                        );
+                    }
+                }
+            }
+        },
+    )
+    .await;
+}

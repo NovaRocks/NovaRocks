@@ -32,20 +32,11 @@ use std::sync::{
 
 pub(crate) struct SupervisedSplitSource {
     cell: Option<Arc<SourceCell>>,
-    #[cfg(novarocks_dev_controls)]
-    early_close: Option<ContentTargetEarlyClose>,
 }
 
-#[cfg(novarocks_dev_controls)]
-pub(crate) struct ContentTargetEarlyClose {
-    pub(crate) execution: novarocks_rpc_codec::lifecycle::QueryExecutionId,
-    pub(crate) scan: super::ScanNodeKey,
-    pub(crate) fault: crate::mv::test_controls::ContentTargetEnumerationClose,
-}
 struct SourceCell {
     source: Mutex<Option<Box<dyn ConnectorSplitSource>>>,
     closed: AtomicBool,
-    requested: AtomicBool,
     poisoned: AtomicBool,
     retired: AtomicBool,
     _plan_node_id: i32,
@@ -112,12 +103,9 @@ impl SupervisedSplitSource {
         responsibility: ConnectorBlockingIoResponsibility,
     ) -> Self {
         Self {
-            #[cfg(novarocks_dev_controls)]
-            early_close: None,
             cell: Some(Arc::new(SourceCell {
                 source: Mutex::new(Some(source)),
                 closed: AtomicBool::new(false),
-                requested: AtomicBool::new(false),
                 poisoned: AtomicBool::new(false),
                 retired: AtomicBool::new(false),
                 _plan_node_id: plan_node_id,
@@ -128,26 +116,15 @@ impl SupervisedSplitSource {
     #[cfg(test)]
     pub(crate) fn fixture(source: Box<dyn ConnectorSplitSource>) -> Self {
         Self {
-            #[cfg(novarocks_dev_controls)]
-            early_close: None,
             cell: Some(Arc::new(SourceCell {
                 source: Mutex::new(Some(source)),
                 closed: AtomicBool::new(false),
-                requested: AtomicBool::new(false),
                 poisoned: AtomicBool::new(false),
                 retired: AtomicBool::new(false),
                 _plan_node_id: 0,
                 owner: SourceOwner::Fixture,
             })),
         }
-    }
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn with_content_target_early_close(
-        mut self,
-        early_close: Option<ContentTargetEarlyClose>,
-    ) -> Self {
-        self.early_close = early_close;
-        self
     }
 
     fn cell(&self) -> &Arc<SourceCell> {
@@ -171,10 +148,12 @@ impl SupervisedSplitSource {
         if self.cell().retired.load(Ordering::Acquire) {
             return Ok(());
         }
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.close())) {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => result.record_error(error),
-            Err(original) => result.record_panic(original),
+        if !self.closed() {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.close())) {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => result.record_error(error),
+                Err(original) => result.record_panic(original),
+            }
         }
         let cell = self.cell();
         let mut source = cell.borrow_original()?;
@@ -192,35 +171,9 @@ impl SupervisedSplitSource {
         cell.retired.store(true, Ordering::Release);
         Ok(())
     }
-}
-impl SupervisedSplitSource {
-    fn stop_before_batch(&mut self) -> Result<bool, ConnectorError> {
-        if self.cell().closed.load(Ordering::Acquire)
-            || self.cell().requested.load(Ordering::Acquire)
-        {
-            return Ok(true);
-        }
-        #[cfg(novarocks_dev_controls)]
-        if let Some(early_close) = self.early_close.take()
-            && early_close.fault.is_active()
-        {
-            self.close()?;
-            let token = early_close.fault.record_hit().map_err(|error| {
-                ConnectorError::new(
-                    ConnectorErrorKind::Internal,
-                    format!("Record original MV content target close injection: {error}"),
-                )
-            })?;
-            tracing::info!(
-                marker = novarocks_observation_markers::MV_CONTENT_TARGET_ENUMERATION_CLOSED,
-                execution_id = ?early_close.execution,
-                scan = %early_close.scan,
-                token = %token,
-                "MV content target enumeration closed before its first batch"
-            );
-            return Ok(true);
-        }
-        Ok(false)
+
+    pub(super) fn closed(&self) -> bool {
+        self.cell().closed.load(Ordering::Acquire)
     }
 }
 
@@ -248,8 +201,8 @@ impl ConnectorSplitSource for SupervisedSplitSource {
         max_size: usize,
         dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
     ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
-        if self.stop_before_batch()? {
-            return Ok(ConnectorSplitBatch::closed());
+        if self.closed() {
+            return Ok(ConnectorSplitBatch::finished());
         }
         self.cell()
             .borrow()?
@@ -265,8 +218,8 @@ impl ConnectorSplitSource for SupervisedSplitSource {
         max_size: usize,
         dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
     ) -> std::task::Poll<Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError>> {
-        if self.stop_before_batch()? {
-            return std::task::Poll::Ready(Ok(ConnectorSplitBatch::closed()));
+        if self.closed() {
+            return std::task::Poll::Ready(Ok(ConnectorSplitBatch::finished()));
         }
         self.cell()
             .borrow()?
@@ -276,9 +229,7 @@ impl ConnectorSplitSource for SupervisedSplitSource {
             .poll_next_batch(cx, max_size, dynamic_filter)
     }
     fn is_finished(&self) -> bool {
-        if self.cell().closed.load(Ordering::Acquire)
-            || self.cell().requested.load(Ordering::Acquire)
-        {
+        if self.closed() {
             return true;
         }
         self.cell()
@@ -307,7 +258,6 @@ impl Drop for SupervisedSplitSource {
             // No detached cleanup. An invalid whole-source owner Drop cannot
             // claim that the still-owned Connector/credential backing exited.
             // Original finite Work custody remains charged and stops drain.
-            cell.requested.store(true, Ordering::Release);
             std::mem::forget(cell);
         }
     }

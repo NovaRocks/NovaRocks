@@ -417,7 +417,7 @@ fn try_run_two_phase(
         SOURCE_FINST,
         PARTIAL_FINSTS
             .iter()
-            .map(|instance| destination(*instance, SOURCE_FINST, 0, 1))
+            .map(|instance| destination(&fixture, *instance, 0, 1))
             .collect(),
         &transmitter,
     );
@@ -440,8 +440,8 @@ fn try_run_two_phase(
                 .iter()
                 .map(|last| {
                     destination(
+                        &fixture,
                         *last,
-                        instance,
                         u32::try_from(ordinal).unwrap(),
                         u32::try_from(PARTIAL_FINSTS.len()).unwrap(),
                     )
@@ -465,12 +465,13 @@ fn try_run_two_phase(
         results.push(int64_rows(&output.take_chunks()));
     }
     let sent = |partial: UniqueId, index: usize| {
-        finals
-            .get(index)
-            .map_or(0, |last| transmitter.rows(partial, *last))
+        finals.get(index).map_or(0, |last| {
+            transmitter.rows(fixture.task(partial), fixture.task(*last))
+        })
     };
     Ok(TwoPhaseRun {
-        partial_inputs: PARTIAL_FINSTS.map(|instance| transmitter.rows(SOURCE_FINST, instance)),
+        partial_inputs: PARTIAL_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(SOURCE_FINST), fixture.task(instance))),
         partial_outputs: PARTIAL_FINSTS.map(|instance| [sent(instance, 0), sent(instance, 1)]),
         results,
     })
@@ -1119,7 +1120,7 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 .node_ids()
                 .map(
                     |node| crate::runtime::task::io::exchange_receiver::ExchangeReceiverKey {
-                        task_key: final_instance,
+                        task: fixture.task(final_instance),
                         node_id: node,
                     },
                 )
@@ -1143,8 +1144,8 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                     &partial,
                     instance,
                     vec![destination(
+                        &fixture,
                         final_instance,
-                        instance,
                         ordinal as u32,
                         PARTIAL_FINSTS.len() as u32,
                     )],
@@ -1179,7 +1180,7 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 for (ordinal, source) in PARTIAL_FINSTS.into_iter().enumerate() {
                     let stream = fixture.stream(
                         source,
-                        key.task_key,
+                        final_instance,
                         key.node_id,
                         u32::try_from(ordinal).unwrap(),
                     );

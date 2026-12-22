@@ -30,7 +30,6 @@ use novarocks_coordination_types::AttemptFailureClass;
 use std::collections::BTreeSet;
 use std::fmt;
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -877,23 +876,6 @@ struct AttemptTicket;
 pub enum RuntimeSplitPlacement {
     SingleUnit,
     Spread,
-}
-
-/// rpc-owned work cardinality for one exact sealed scan occurrence.
-///
-/// This is an input to Query Application scheduling, not a placement result.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackendScanWork {
-    /// The exact static work set is empty. The containing fragment still
-    /// retains one Task so its non-scan operators and exchange obligations
-    /// have an execution owner.
-    Empty,
-    RuntimeSplits {
-        placement: RuntimeSplitPlacement,
-    },
-    FrozenUnits {
-        count: NonZeroUsize,
-    },
 }
 
 /// Move-only request for one exact physical execution attempt.
@@ -1918,7 +1900,9 @@ mod tests {
 
     /// Scheduling facts naming exactly these scans, with one fragment per
     /// scan. Nothing here schedules; the cover is what is under test.
-    fn scheduling_over(scans: &[(PlanScanIdentity, BackendScanWork)]) -> ExecutionSchedulingFacts {
+    fn scheduling_over(
+        scans: &[(PlanScanIdentity, RuntimeSplitPlacement)],
+    ) -> ExecutionSchedulingFacts {
         ExecutionSchedulingFacts {
             topological_fragment_order: vec![1],
             execution_anchor_fragment_id: 1,
@@ -1928,7 +1912,7 @@ mod tests {
                 placement: novarocks_physical_plan::StagePlacementPolicy::Singleton,
                 scans: scans
                     .iter()
-                    .map(|&(scan, work)| ScanSchedulingFacts { scan, work })
+                    .map(|&(scan, placement)| ScanSchedulingFacts { scan, placement })
                     .collect(),
             }],
             edges: Vec::new(),
@@ -1950,12 +1934,7 @@ mod tests {
             Err(BackendExecutionContractError::MissingScanWorkFact)
         ));
 
-        let fact = (
-            expected_scan,
-            BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::Spread,
-            },
-        );
+        let fact = (expected_scan, RuntimeSplitPlacement::Spread);
         let (duplicate, _) = session.issue_attempt(exact).unwrap();
         assert!(matches!(
             duplicate.bind(
@@ -1968,9 +1947,7 @@ mod tests {
         let foreign_description = scan_description();
         let foreign = (
             foreign_description.scan_identities()[0],
-            BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::SingleUnit,
-            },
+            RuntimeSplitPlacement::SingleUnit,
         );
         let (foreign_request, _) = session.issue_attempt(exact).unwrap();
         assert!(matches!(

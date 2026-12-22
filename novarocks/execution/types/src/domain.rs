@@ -356,6 +356,26 @@ pub enum SplitOffer {
 }
 
 impl SplitOffer {
+    /// Derive a range only after inspecting every sequence in order.
+    pub fn from_sequences(mut sequences: impl Iterator<Item = u64>, no_more: bool) -> Option<Self> {
+        let Some(raw) = sequences.next() else {
+            return no_more.then_some(Self::Seal);
+        };
+        let first = SplitSequence::new(raw).ok()?;
+        let mut last = first;
+        for value in sequences {
+            if last.get().checked_add(1) != Some(value) {
+                return None;
+            }
+            last = SplitSequence::new(value).ok()?;
+        }
+        Some(Self::Batch {
+            first,
+            last,
+            no_more,
+        })
+    }
+
     /// One contiguous batch, or `None` if its range descends.
     pub const fn batch(first: SplitSequence, last: SplitSequence, no_more: bool) -> Option<Self> {
         if last.get() < first.get() {
@@ -445,18 +465,21 @@ impl SplitWatermark {
     }
 
     /// The next sequence this plan node will accept.
-    pub const fn next_expected(self) -> u64 {
+    pub const fn next_expected(self) -> Option<u64> {
         match self.accepted_through {
-            Some(sequence) => sequence.get() + 1,
-            None => 1,
+            Some(sequence) => sequence.get().checked_add(1),
+            None => Some(1),
         }
     }
 
-    /// Classifies one contiguous batch against the accepted watermark.
-    ///
-    /// `first` and `last` are the batch's lowest and highest sequences; the
-    /// codec already proved the batch is contiguous and strictly increasing.
-    /// Content is deliberately not an input: see the type documentation.
+    /// Number of input items already present in this scan's continuous prefix.
+    pub fn duplicate_count(self, offer: SplitOffer) -> u64 {
+        let (Some(through), Some((first, last))) = (self.accepted_through, offer.range()) else {
+            return 0;
+        };
+        through.min(last).get().saturating_sub(first.get() - 1)
+    }
+
     pub fn classify_batch(
         self,
         first: SplitSequence,
@@ -466,21 +489,21 @@ impl SplitWatermark {
         if last < first {
             return DomainProgression::Conflict(DomainConflict::NotMonotonic);
         }
-        let next_expected = self.next_expected();
-        if last.get() < next_expected {
-            // Every sequence in this batch is at or below the watermark, so it
-            // enqueues nothing.
-            return DomainProgression::Idempotent;
+        if self.accepted_through.is_some_and(|through| last <= through) {
+            return if no_more {
+                self.classify_no_more(Some(last))
+            } else {
+                DomainProgression::Idempotent
+            };
         }
         if self.no_more {
             return DomainProgression::Conflict(DomainConflict::AfterSeal);
         }
-        if first.get() > next_expected {
+        if self.next_expected().is_some_and(|next| first.get() > next) {
             return DomainProgression::Conflict(DomainConflict::Gap);
         }
         // A batch straddling the watermark applies its new suffix; the
         // duplicate prefix is ignored rather than compared.
-        let _ = no_more;
         DomainProgression::Apply
     }
 
@@ -544,18 +567,6 @@ impl SplitWatermark {
 
     /// Classifies one offer, including a re-offered range that newly seals the
     /// node and a standalone marker that names no range at all.
-    ///
-    /// [`Self::classify_batch`] answers about the range alone, so a range the
-    /// node already accepted is a duplicate whatever else the batch carries.
-    /// But the sender gives every task of a plan node the terminal marker,
-    /// including tasks whose splits all arrived in an earlier batch, and that
-    /// final message is a re-offered range plus a seal. Judging it by the
-    /// range alone rejects it as a regression and the scan waits forever for
-    /// a terminal it was already told about.
-    ///
-    /// [`SplitOffer::Seal`] is the same ending without a range: it seals
-    /// whatever was accepted, so it goes to [`Self::classify_no_more`] with no
-    /// `through` rather than being judged against a range it never named.
     pub fn classify_offer(self, offer: SplitOffer) -> DomainProgression {
         let SplitOffer::Batch {
             first,
@@ -565,10 +576,6 @@ impl SplitWatermark {
         else {
             return self.classify_no_more(None);
         };
-        let already_accepted = last.get() < self.next_expected();
-        if no_more && already_accepted && !self.no_more_splits() {
-            return self.classify_no_more(Some(last));
-        }
         self.classify_batch(first, last, no_more)
     }
 
@@ -580,10 +587,6 @@ impl SplitWatermark {
             // leaves the accepted watermark untouched.
             return self.apply_no_more();
         };
-        if last.get() < self.next_expected() {
-            // The range was already accepted; only the seal is new.
-            return self.apply_no_more();
-        }
         self.apply_batch(last, no_more)
     }
 
@@ -707,46 +710,6 @@ impl fmt::Display for ExchangeEdgeId {
     }
 }
 
-/// Whether a producer may send on one edge.
-///
-/// The only legal move is `Closed -> Open`. This release provides no close,
-/// reconfigure, or dynamic membership operation.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub enum EdgeSendPermission {
-    /// The edge exists but the producer must not send on it. A closed sink
-    /// only produces bounded backpressure; it never buffers without bound.
-    #[default]
-    Closed,
-    /// Every frozen destination of this edge acknowledged its creation, so
-    /// the producer may send.
-    Open,
-}
-
-/// Version of an edge-open decision.
-///
-/// One version means one exact edge set, never a reconfiguration of an
-/// already-open edge. A producer whose edges become decided at different
-/// moments therefore needs one version per decision: reusing a version for a
-/// second edge set is [`DomainConflict::SameTokenDifferentContent`], not an
-/// increment.
-#[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct EdgeOpenVersion(std::num::NonZeroU32);
-
-impl EdgeOpenVersion {
-    /// The first version a producer's edge-open domain can publish.
-    pub const FIRST: Self = Self(std::num::NonZeroU32::new(1).expect("one is nonzero"));
-
-    pub fn new(value: u32) -> Result<Self, ZeroExchangeEdgeId> {
-        std::num::NonZeroU32::new(value)
-            .map(Self)
-            .ok_or(ZeroExchangeEdgeId)
-    }
-
-    pub const fn get(self) -> u32 {
-        self.0.get()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::{
@@ -774,7 +737,7 @@ mod tests {
     #[test]
     fn split_watermark_follows_the_per_plan_node_delivery_contract() {
         let empty = SplitWatermark::empty();
-        assert_eq!(empty.next_expected(), 1);
+        assert_eq!(empty.next_expected(), Some(1));
         assert_eq!(
             empty.classify_batch(sequence(1), sequence(3), false),
             DomainProgression::Apply
@@ -786,7 +749,7 @@ mod tests {
 
         let accepted = empty.apply_batch(sequence(3), false);
         assert_eq!(accepted.accepted_through(), Some(sequence(3)));
-        assert_eq!(accepted.next_expected(), 4);
+        assert_eq!(accepted.next_expected(), Some(4));
         assert_eq!(
             accepted.classify_batch(sequence(1), sequence(3), false),
             DomainProgression::Idempotent,

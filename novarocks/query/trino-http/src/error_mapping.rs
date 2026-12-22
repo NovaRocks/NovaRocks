@@ -1101,6 +1101,7 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.admit.kill_query_target_not_running" => NotSupported,
         "sql.admit.kill_query_permission_denied" => PermissionDenied,
         "sql.analyze.unknown_column" => ColumnNotFound,
+        "sql.analyze.permission_denied" => PermissionDenied,
         "sql.analyze.unknown_function" => FunctionNotFound,
         "sql.analyze.operator_not_found" => OperatorNotFound,
         "sql.analyze.ambiguous_function_call" => AmbiguousFunctionCall,

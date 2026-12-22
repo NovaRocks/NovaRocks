@@ -25,6 +25,7 @@ partially-supersedes:
   - id: ADR-0203
     scope: "The dual MySQL/Trino client-family transition, MySQL connection-index references and incomplete command-result projection; explicit Trino facts, root framing, page replay/acknowledgement, settlement, session effects and listener security remain active"
     link: "ADR-0203-client-result-presentation-and-trino-paged-delivery.md"
+related: [ADR-0362]
 date: 2026-11-05
 provenance:
   - "discussion: 2026-11-23 TRC-7 accepted query registration, terminal observations, and targeted cancellation"

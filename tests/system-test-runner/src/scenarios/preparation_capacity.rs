@@ -527,7 +527,7 @@ fn fifo_capacity(
     let closure = release_session(&canceled)?;
     let identities = vec![raw_create_identity(&first), raw_create_identity(&queued)];
     ensure!(
-        closure.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
+        closure.0 == proto::TaskOperationOutcome::Accepted,
         "Release failed to seal a running and queued preparation"
     );
     let after_release = await_snapshot(context, 2, 1, 1)?;
@@ -573,7 +573,7 @@ fn byte_capacity(
     let closure = release_session(&session)?;
     let identities = accepted.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        closure.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
+        closure.0 == proto::TaskOperationOutcome::Accepted,
         "Release failed to seal accepted identities"
     );
     let canceled = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
@@ -597,7 +597,7 @@ fn finish(
     let closure = release_session(session)?;
     let identities = creates.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        closure.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
+        closure.0 == proto::TaskOperationOutcome::Accepted,
         "receiver was not closed"
     );
     observe_all_canceled_and_stopped(context, session, &identities)?;

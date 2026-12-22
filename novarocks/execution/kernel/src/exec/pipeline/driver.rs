@@ -4534,7 +4534,6 @@ mod terminal_signal_tests {
             None,
             None,
             None,
-            None,
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
                 Arc::new(owner.view(TaskFailurePhase::Execution)),
             )),
@@ -5615,7 +5614,7 @@ mod root_quantum_retirement_tests {
         let source = UniqueId::new(42_101, 1);
         let task_key = UniqueId::new(42_101, 2);
         let key = ExchangeReceiverKey {
-            task_key,
+            task: fixture.task(task_key),
             node_id: 7,
         };
         let factory = fixture.creation(task_key);
@@ -5675,7 +5674,6 @@ mod root_quantum_retirement_tests {
                     None,
                     None,
                     Some(task_key),
-                    state.instance_ordinal(),
                     Some(fixture.runtime.clone()),
                     state.error_state(),
                 )

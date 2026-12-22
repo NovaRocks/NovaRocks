@@ -41,7 +41,6 @@ fn create_receipt(operation: TaskOperationId, status: TaskStatus) -> OperationRe
             detail: None,
             acknowledgement: Some(AckPayload::Create(Box::new(CreateTaskReceipt::new(
                 status.identity(),
-                Vec::new(),
                 status,
             )))),
         }),

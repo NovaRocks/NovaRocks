@@ -24,7 +24,7 @@ pub use crate::rpc::task_transport::wire::{
     AckAddress, AckPayloadProjection, AckTerminationDiagnostic, AcknowledgementProjection,
     CoveredEventValidationError, EncodedMethodBatch, EncodedMethodRequest, SentOperation,
     decode_covered_status_event, encode_apply_batch, encode_header,
-    encode_node_execution_operation, encode_operation, encode_task_domains, project_ack_payload,
+    encode_node_execution_operation, encode_operation, project_ack_payload,
     project_acknowledgement, project_apply_response, validate_covered_event_node_execution,
 };
 pub use crate::runtime_filter::feedback::TaskRuntimeFilterFeedback;

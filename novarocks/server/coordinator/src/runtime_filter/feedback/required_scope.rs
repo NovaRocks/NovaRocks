@@ -24,15 +24,13 @@ use futures::task::AtomicWaker;
 use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
 
-use crate::query_execution::attempt_initialization::{
-    AttemptScopePresence, ScopeEmptyIssuer, ScopePresence,
-};
+use crate::query_execution::attempt_initialization::{AttemptScopePresence, ScopePresence};
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 
 use super::TerminalFeedback;
 
 enum Observation {
-    Pending(ScopeEmptyIssuer),
+    Pending,
     Resolved(ScopePresence),
     Closed,
 }
@@ -43,24 +41,22 @@ pub(super) struct RequiredScopeFeedback {
 }
 
 impl RequiredScopeFeedback {
-    pub(super) fn new(issuer: ScopeEmptyIssuer) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            observation: Mutex::new(Observation::Pending(issuer)),
+            observation: Mutex::new(Observation::Pending),
             wake: AtomicWaker::new(),
         }
     }
 
     pub(super) fn observe(&self, present: bool) {
         let mut observation = self.observation.lock().expect("required scope feedback");
-        let Observation::Pending(issuer) =
-            std::mem::replace(&mut *observation, Observation::Closed)
-        else {
+        if !matches!(*observation, Observation::Pending) {
             return;
-        };
+        }
         *observation = Observation::Resolved(if present {
             ScopePresence::Present
         } else {
-            ScopePresence::Empty(issuer.authorize_empty())
+            ScopePresence::Empty
         });
         drop(observation);
         self.wake.wake();
@@ -79,13 +75,8 @@ impl AttemptScopePresence for RequiredScopeFeedback {
     ) -> Poll<Result<ScopePresence, DistributedQueryError>> {
         self.wake.register(cx.waker());
         match &*self.observation.lock().expect("required scope feedback") {
-            Observation::Pending(_) => Poll::Pending,
-            Observation::Resolved(ScopePresence::Present) => {
-                Poll::Ready(Ok(ScopePresence::Present))
-            }
-            Observation::Resolved(ScopePresence::Empty(proof)) => {
-                Poll::Ready(Ok(ScopePresence::Empty(proof.clone())))
-            }
+            Observation::Pending => Poll::Pending,
+            Observation::Resolved(value) => Poll::Ready(Ok(*value)),
             Observation::Closed => Poll::Ready(Err(DistributedQueryError::new(
                 DistributedQueryErrorKind::Failed,
                 "required aggregate group scope closed before split opening",

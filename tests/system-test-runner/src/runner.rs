@@ -14,6 +14,104 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+/// The system read-only policy denies even authenticated metrics probes.
+/// Obtain the expected roster from each just-launched role, independent of
+/// the coordinator's own SQL view of active workers.
+pub(crate) fn read_only_topology(
+    fe: &novarocks_cluster_harness::process_resources::ProcessLaunchIdentity,
+    workers: &[novarocks_cluster_harness::process_resources::ProcessLaunchIdentity],
+    deadline: Instant,
+) -> Result<bool> {
+    use crate::actors::sql::{SqlSession, StatementFailure, TrinoValue};
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut expected = BTreeMap::new();
+    let mut port = None;
+    for (index, launch) in std::iter::once(fe).chain(workers).enumerate() {
+        let ready = launch.ready.as_ref().context("missing original READY")?;
+        let http = ready.http_port.context("missing public HTTP port")?;
+        let get = |path: &str| {
+            client
+                .get(format!("http://127.0.0.1:{http}{path}"))
+                .timeout(deadline.saturating_duration_since(Instant::now()))
+        };
+        let info: serde_json::Value = get("/v1/info").send()?.error_for_status()?.json()?;
+        if info["starting"] == true {
+            return Ok(false);
+        }
+        anyhow::ensure!(
+            info["starting"] == false
+                && info["state"] == "ACTIVE"
+                && info["nodeId"] == ready.installation_node_id
+                && info["coordinator"] == (index == 0)
+                && info["environment"] == ready.environment,
+            "public node info differs from launch {}",
+            launch.role
+        );
+        let version = info["nodeVersion"]["version"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("missing public version")?;
+        anyhow::ensure!(
+            expected
+                .insert(
+                    ready.installation_node_id.clone(),
+                    (version.to_owned(), index == 0)
+                )
+                .is_none(),
+            "duplicate READY node"
+        );
+        let denied = |path: &str| -> Result<()> {
+            let status = get(path)
+                .header("X-Trino-User", "novarocks-test")
+                .send()?
+                .status();
+            anyhow::ensure!(
+                status == reqwest::StatusCode::FORBIDDEN,
+                "{} {path} returned {status}",
+                launch.role
+            );
+            Ok(())
+        };
+        denied("/metrics")?;
+        if index == 0 {
+            port = Some(http);
+            denied("/novarocks/v1/workers")?;
+        }
+    }
+    let mut sql = SqlSession::new("novarocks-test", port.context("no coordinator")?, deadline)?;
+    let result = match sql
+        .execute("SELECT node_id, node_version, coordinator, state FROM system.runtime.nodes")
+    {
+        Ok(result) => result,
+        Err(StatementFailure::Trino(error)) if error.error_name == "SERVER_STARTING_UP" => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    for row in result.rows {
+        let [
+            TrinoValue::Text(id),
+            TrinoValue::Text(version),
+            TrinoValue::Boolean(coordinator),
+            TrinoValue::Text(state),
+        ] = row.as_slice()
+        else {
+            bail!("unexpected runtime.nodes row");
+        };
+        anyhow::ensure!(
+            expected.remove(id) == Some((version.clone(), *coordinator)),
+            "SQL node {id} disagrees with public node info"
+        );
+        if state != "active" {
+            return Ok(false);
+        }
+    }
+    Ok(expected.is_empty())
+}
+
 pub fn run(cli: Cli, build: crate::build_information::BuildInformation) -> Result<()> {
     run_dispatch(cli, build)
 }
@@ -536,6 +634,7 @@ fn run_one_inner(
         }
     };
 
+    let public_readiness = launch_config.config_overlay.read_only_topology.is_some();
     let cluster_options = CrossProcessClusterOptions {
         binary: config.binary.clone(),
         role_template_dir: launch_config
@@ -634,7 +733,11 @@ fn run_one_inner(
         launch_profile: config.launch_profile,
         build: config.build,
     });
-    context.action("cluster launched and topology barrier passed");
+    context.action(if public_readiness {
+        "public information and SQL topology verified with management denied"
+    } else {
+        "cluster launched and topology barrier passed"
+    });
     let name = context.name();
     let audit = name.starts_with("task-creation/")
         || name.starts_with("rpc-ingress/")

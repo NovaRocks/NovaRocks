@@ -19,7 +19,7 @@
 //! domain admission refuses execution. Both retain actual raw disposal.
 
 use super::*;
-use novarocks_execution_types::{NodeExecutionState, ReleaseNodeExecution, ReleaseOutcome};
+use novarocks_execution_types::{NodeExecutionState, ReleaseNodeExecution};
 
 pub(super) fn release_original_context(
     scene: &Scenario<TaskResources>,
@@ -40,13 +40,13 @@ pub(super) fn release_original_context(
         .await
     });
     let release = match release {
-        Ok(Ok(delivery)) => delivery,
+        Ok(Ok(crate::WorkerCloseDelivery::Hosted(delivery))) => delivery,
         original => {
             return Err(Box::new(("the original Release did not answer", original)));
         }
     };
     if release.operation() != release_operation
-        || !matches!(release.body(),NodeExecutionReplyBody::Release{node_execution:p,release:ReleaseOutcome::Released,state:NodeExecutionState::Releasing,termination_cause:None} if *p==node_execution)
+        || !matches!(release.body(),NodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==NodeExecutionState::Releasing && ack.receipt.node_execution()==node_execution && ack.receipt.termination_cause().is_none())
     {
         return Err(Box::new((
             "original release did not close the participant",
@@ -66,10 +66,10 @@ pub(super) fn release_original_context(
         .await
     });
     let replay = match replay {
-        Ok(Ok(delivery)) => delivery,
+        Ok(Ok(crate::WorkerCloseDelivery::Hosted(delivery))) => delivery,
         original => return Err(Box::new(("the Release replay did not answer", original))),
     };
-    if !matches!(replay.body(),NodeExecutionReplyBody::Release{node_execution:p,release:ReleaseOutcome::AlreadyTerminal,termination_cause:None,..} if *p==node_execution)
+    if !matches!(replay.body(),NodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.node_execution()==node_execution && ack.receipt.termination_cause().is_none())
     {
         return Err(Box::new((
             "release replay changed the original close",

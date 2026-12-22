@@ -35,12 +35,10 @@ use std::sync::Arc;
 use crate::task_execution::descriptor::TaskDescriptor;
 use crate::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, DomainProgression, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId,
-    SplitOffer, SplitWatermark, TaskDomainKind,
+    CredentialEpoch, DomainProgression, DomainVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
+    SplitWatermark, TaskDomainKind,
 };
-use crate::task_execution::identity::{
-    IdentityMismatch, NodeExecutionRef, TaskIdentity, TaskOperationId,
-};
+use crate::task_execution::identity::{NodeExecutionRef, TaskIdentity, TaskOperationId};
 use crate::task_execution::status::{AbortCause, CancelReason, TaskStatus};
 use crate::task_execution::task_stop::FinalTaskInfoKey;
 use crate::task_execution::transition::NodeExecutionState;
@@ -317,26 +315,31 @@ pub enum OperationOutcome {
     ReplyCapacityExceeded,
 }
 
+/// Actual result of applying one Task update to the installed runtime.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TaskDomainApplication {
+    Split {
+        watermark: SplitWatermark,
+        no_demand: bool,
+    },
+    Applied,
+}
+
 /// The split receipt of one plan node.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct PlanNodeSplitReceipt {
     node: PlanNodeId,
     watermark: SplitWatermark,
-    queued_splits: Option<u64>,
+    no_demand: bool,
 }
 
 impl PlanNodeSplitReceipt {
-    pub const fn new(node: PlanNodeId, watermark: SplitWatermark) -> Self {
+    pub const fn new(node: PlanNodeId, watermark: SplitWatermark, no_demand: bool) -> Self {
         Self {
             node,
             watermark,
-            queued_splits: None,
+            no_demand,
         }
-    }
-
-    pub const fn with_queued_splits(mut self, value: u64) -> Self {
-        self.queued_splits = Some(value);
-        self
     }
 
     pub const fn node(self) -> PlanNodeId {
@@ -347,51 +350,34 @@ impl PlanNodeSplitReceipt {
         self.watermark
     }
 
-    pub const fn queued_splits(self) -> Option<u64> {
-        self.queued_splits
+    pub const fn no_demand(self) -> bool {
+        self.no_demand
     }
 }
 
 /// The receipt of one task-scoped domain.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TaskDomainReceipt {
-    /// One receipt entry per plan node the request covered. There is no
-    /// task-global split sequence.
-    SplitAssignment {
-        nodes: Vec<PlanNodeSplitReceipt>,
-        progression: DomainProgression,
-    },
+    SplitAssignment(PlanNodeSplitReceipt),
     TaskDynamicFilter {
-        accepted_version: Option<DomainVersion>,
+        accepted_version: DomainVersion,
         progression: DomainProgression,
     },
     OpenExchangeEdges {
-        accepted_version: EdgeOpenVersion,
         opened: Vec<ExchangeEdgeId>,
-        progression: DomainProgression,
     },
     CloseExchangeDestination {
-        accepted_version: DomainVersion,
-        progression: DomainProgression,
+        destinations: Vec<(ExchangeEdgeId, TaskIdentity)>,
     },
 }
 
 impl TaskDomainReceipt {
     pub const fn kind(&self) -> TaskDomainKind {
         match self {
-            Self::SplitAssignment { .. } => TaskDomainKind::SplitAssignment,
+            Self::SplitAssignment(_) => TaskDomainKind::SplitAssignment,
             Self::TaskDynamicFilter { .. } => TaskDomainKind::TaskDynamicFilter,
             Self::OpenExchangeEdges { .. } => TaskDomainKind::OpenExchangeEdges,
             Self::CloseExchangeDestination { .. } => TaskDomainKind::CloseExchangeDestination,
-        }
-    }
-
-    pub const fn progression(&self) -> DomainProgression {
-        match self {
-            Self::SplitAssignment { progression, .. }
-            | Self::TaskDynamicFilter { progression, .. }
-            | Self::OpenExchangeEdges { progression, .. }
-            | Self::CloseExchangeDestination { progression, .. } => *progression,
         }
     }
 }
@@ -430,48 +416,23 @@ impl NodeExecutionDomainReceipt {
 ///
 /// The acknowledgement proves Worker accepted this exact identity and owns
 /// its bounded preparation and eventual terminal record. Installation is a
-/// later versioned status fact; the initial domain receipts are absent until
-/// that fact, and the current snapshot closes the Create/observe race.
+/// later versioned status fact. The snapshot closes the Create/observe race.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CreateTaskReceipt {
     identity: TaskIdentity,
-    domains: Arc<Vec<TaskDomainReceipt>>,
     current_status: TaskStatus,
 }
 
 impl CreateTaskReceipt {
-    pub fn new(
-        identity: TaskIdentity,
-        domains: Vec<TaskDomainReceipt>,
-        current_status: TaskStatus,
-    ) -> Self {
+    pub fn new(identity: TaskIdentity, current_status: TaskStatus) -> Self {
         Self {
             identity,
-            domains: Arc::new(domains),
-            current_status,
-        }
-    }
-
-    /// Share the original bounded receipt vector without traversing its
-    /// members in a single protocol actor step.
-    pub fn from_shared(
-        identity: TaskIdentity,
-        domains: Arc<Vec<TaskDomainReceipt>>,
-        current_status: TaskStatus,
-    ) -> Self {
-        Self {
-            identity,
-            domains,
             current_status,
         }
     }
 
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
-    }
-
-    pub fn domains(&self) -> &[TaskDomainReceipt] {
-        &self.domains
     }
 
     pub const fn current_status(&self) -> &TaskStatus {
@@ -483,26 +444,27 @@ impl CreateTaskReceipt {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct UpdateTaskReceipt {
     identity: TaskIdentity,
-    domains: Vec<TaskDomainReceipt>,
+    receipt: TaskDomainReceipt,
 }
 
 impl UpdateTaskReceipt {
-    pub const fn new(identity: TaskIdentity, domains: Vec<TaskDomainReceipt>) -> Self {
-        Self { identity, domains }
+    pub const fn new(identity: TaskIdentity, receipt: TaskDomainReceipt) -> Self {
+        Self { identity, receipt }
     }
 
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
     }
 
-    pub fn domains(&self) -> &[TaskDomainReceipt] {
-        &self.domains
+    pub fn receipt(&self) -> &TaskDomainReceipt {
+        &self.receipt
     }
 }
 
 /// The acknowledgement of a node execution operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NodeExecutionReceipt {
+    termination_cause: Option<AbortCause>,
     node_execution: NodeExecutionRef,
     state: NodeExecutionState,
     domains: Vec<NodeExecutionDomainReceipt>,
@@ -514,9 +476,17 @@ impl NodeExecutionReceipt {
             node_execution,
             state,
             domains: Vec::new(),
+            termination_cause: None,
         }
     }
 
+    pub const fn with_termination_cause(mut self, cause: Option<AbortCause>) -> Self {
+        self.termination_cause = cause;
+        self
+    }
+    pub const fn termination_cause(&self) -> Option<AbortCause> {
+        self.termination_cause
+    }
     pub fn with_domains(mut self, domains: Vec<NodeExecutionDomainReceipt>) -> Self {
         self.domains = domains;
         self
@@ -533,16 +503,6 @@ impl NodeExecutionReceipt {
     pub fn domains(&self) -> &[NodeExecutionDomainReceipt] {
         &self.domains
     }
-}
-
-/// How a release request was answered.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ReleaseOutcome {
-    /// Admission closed and the Worker took responsibility for cleanup.
-    Released,
-    /// The node execution was already terminal. The receipt reports the original
-    /// cause.
-    AlreadyTerminal,
 }
 
 /// One split-domain offer for one plan node: a contiguous batch, or the
@@ -600,15 +560,11 @@ pub enum TaskDomainUpdate {
     /// Grants send permission on edges the descriptor already froze. It can
     /// neither add a destination nor widen an inbound authorization.
     OpenExchangeEdges {
-        version: EdgeOpenVersion,
         edges: Vec<ExchangeEdgeId>,
     },
-    /// Withdraws one frozen destination's send need without changing its
-    /// edge's other destinations or claiming that the receiver has stopped.
+    /// Withdraws frozen destinations without claiming the receivers have stopped.
     CloseExchangeDestination {
-        version: DomainVersion,
-        edge: ExchangeEdgeId,
-        destination: TaskIdentity,
+        destinations: Vec<(ExchangeEdgeId, TaskIdentity)>,
     },
 }
 
@@ -693,11 +649,8 @@ pub enum NodeExecutionDomainUpdate {
 /// Why a request is not a legal value.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RequestError {
-    /// A create request's node execution reference does not address the same query
-    /// and backend process as its descriptor.
-    NodeExecutionMismatch(IdentityMismatch),
-    /// An update carrying no domain change at all.
-    EmptyUpdate,
+    /// A withdrawal with no destinations.
+    EmptyDestinationSet,
     /// An edge-open naming no edge.
     EmptyEdgeSet,
 }
@@ -705,8 +658,7 @@ pub enum RequestError {
 impl fmt::Display for RequestError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NodeExecutionMismatch(mismatch) => write!(formatter, "create request {mismatch}"),
-            Self::EmptyUpdate => formatter.write_str("update request carries no domain change"),
+            Self::EmptyDestinationSet => formatter.write_str("withdrawal names no destination"),
             Self::EmptyEdgeSet => formatter.write_str("edge-open request names no edge"),
         }
     }
@@ -718,8 +670,7 @@ impl crate::failure::FailureProjection for RequestError {
     fn failure_fact(&self) -> crate::failure::FailureFact {
         use crate::failure::{FailureClass, FailureFact, FailureReason, domain};
         let code = match self {
-            Self::NodeExecutionMismatch(_) => 1032,
-            Self::EmptyUpdate => 1033,
+            Self::EmptyDestinationSet => 1033,
             Self::EmptyEdgeSet => 1034,
         };
         FailureFact::new(
@@ -737,54 +688,33 @@ impl crate::failure::FailureProjection for RequestError {
 #[derive(Clone, Debug)]
 pub struct CreateTask {
     envelope: OperationEnvelope,
-    node_execution: NodeExecutionRef,
     descriptor: TaskDescriptor,
-    initial_domains: Vec<TaskDomainUpdate>,
 }
 
 impl CreateTask {
-    /// Set the remaining call budget without changing the original operation identity.
     pub fn with_max_wait(mut self, wait: MaxWait) -> Self {
         self.envelope.max_wait = wait;
         self
     }
 
-    pub fn try_new(
-        operation_id: TaskOperationId,
-        node_execution: NodeExecutionRef,
-        descriptor: TaskDescriptor,
-        initial_domains: Vec<TaskDomainUpdate>,
-    ) -> Result<Self, RequestError> {
-        descriptor
-            .identity()
-            .verify_node_execution(node_execution)
-            .map_err(RequestError::NodeExecutionMismatch)?;
-        Ok(Self {
+    pub fn new(operation_id: TaskOperationId, descriptor: TaskDescriptor) -> Self {
+        Self {
             envelope: OperationEnvelope::with_default_wait(operation_id, OperationKind::CreateTask),
-            node_execution,
             descriptor,
-            initial_domains,
-        })
+        }
     }
 
     pub const fn envelope(&self) -> OperationEnvelope {
         self.envelope
     }
-
-    pub fn identity(&self) -> TaskIdentity {
+    pub const fn identity(&self) -> TaskIdentity {
         self.descriptor.identity()
     }
-
     pub const fn node_execution(&self) -> NodeExecutionRef {
-        self.node_execution
+        self.descriptor.node_execution()
     }
-
     pub const fn descriptor(&self) -> &TaskDescriptor {
         &self.descriptor
-    }
-
-    pub fn initial_domains(&self) -> &[TaskDomainUpdate] {
-        &self.initial_domains
     }
 }
 
@@ -796,7 +726,7 @@ impl CreateTask {
 pub struct UpdateTask {
     envelope: OperationEnvelope,
     identity: TaskIdentity,
-    domains: Vec<TaskDomainUpdate>,
+    domain: TaskDomainUpdate,
 }
 
 impl UpdateTask {
@@ -806,29 +736,30 @@ impl UpdateTask {
         self
     }
 
-    /// Transfer the original domain vector without cloning its rich members.
-    pub fn into_parts(self) -> (OperationEnvelope, TaskIdentity, Vec<TaskDomainUpdate>) {
-        (self.envelope, self.identity, self.domains)
+    /// Transfer the original update without cloning its rich members.
+    pub fn into_parts(self) -> (OperationEnvelope, TaskIdentity, TaskDomainUpdate) {
+        (self.envelope, self.identity, self.domain)
     }
     pub fn try_new(
         operation_id: TaskOperationId,
         identity: TaskIdentity,
-        domains: Vec<TaskDomainUpdate>,
+        domain: TaskDomainUpdate,
     ) -> Result<Self, RequestError> {
-        if domains.is_empty() {
-            return Err(RequestError::EmptyUpdate);
-        }
-        for domain in &domains {
-            if let TaskDomainUpdate::OpenExchangeEdges { edges, .. } = domain
-                && edges.is_empty()
-            {
+        match &domain {
+            TaskDomainUpdate::OpenExchangeEdges { edges } if edges.is_empty() => {
                 return Err(RequestError::EmptyEdgeSet);
             }
+            TaskDomainUpdate::CloseExchangeDestination { destinations }
+                if destinations.is_empty() =>
+            {
+                return Err(RequestError::EmptyDestinationSet);
+            }
+            _ => {}
         }
         Ok(Self {
             envelope: OperationEnvelope::with_default_wait(operation_id, OperationKind::UpdateTask),
             identity,
-            domains,
+            domain,
         })
     }
 
@@ -840,8 +771,8 @@ impl UpdateTask {
         self.identity
     }
 
-    pub fn domains(&self) -> &[TaskDomainUpdate] {
-        &self.domains
+    pub fn domain(&self) -> &TaskDomainUpdate {
+        &self.domain
     }
 }
 
@@ -874,7 +805,6 @@ pub fn operation_identity_fingerprint(identity: &OperationIdentity) -> ContentFi
 pub struct CreationHeaderIdentity {
     identity: ContentFingerprint,
     catalog_binding: ContentFingerprint,
-    requires_task_catalogs: bool,
     initial_runtime_filter: ContentFingerprint,
     query_options: ContentFingerprint,
     credential_domain_id: CredentialDomainId,
@@ -895,21 +825,11 @@ impl CreationHeaderIdentity {
         Self {
             identity,
             catalog_binding,
-            requires_task_catalogs: false,
             initial_runtime_filter,
             query_options,
             credential_domain_id,
             credential_epoch,
         }
-    }
-
-    pub const fn with_required_task_catalogs(mut self, required: bool) -> Self {
-        self.requires_task_catalogs = required;
-        self
-    }
-
-    pub const fn requires_task_catalogs(self) -> bool {
-        self.requires_task_catalogs
     }
 
     pub const fn identity(self) -> ContentFingerprint {
@@ -944,7 +864,6 @@ pub struct NodeExecutionCreationHeader {
     envelope: OperationEnvelope,
     node_execution: NodeExecutionRef,
     catalog_binding: Arc<dyn CodecOwnedContent>,
-    requires_task_catalogs: bool,
     initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     query_options: Arc<dyn CodecOwnedContent>,
     initial_credential: CredentialUpdate,
@@ -960,7 +879,6 @@ pub struct NodeExecutionCreationHeaderParts {
     pub envelope: OperationEnvelope,
     pub node_execution: NodeExecutionRef,
     pub catalog_binding: Arc<dyn CodecOwnedContent>,
-    pub requires_task_catalogs: bool,
     pub initial_runtime_filter: Arc<dyn CodecOwnedContent>,
     pub query_options: Arc<dyn CodecOwnedContent>,
     pub initial_credential: CredentialUpdate,
@@ -980,7 +898,6 @@ impl NodeExecutionCreationHeader {
             envelope,
             node_execution,
             catalog_binding,
-            requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
@@ -991,7 +908,6 @@ impl NodeExecutionCreationHeader {
             envelope,
             node_execution,
             catalog_binding,
-            requires_task_catalogs,
             initial_runtime_filter,
             query_options,
             initial_credential,
@@ -1015,17 +931,11 @@ impl NodeExecutionCreationHeader {
             ),
             node_execution,
             catalog_binding,
-            requires_task_catalogs: false,
             initial_runtime_filter,
             query_options,
             initial_credential,
             query_deadline: None,
         }
-    }
-
-    pub fn with_required_task_catalogs(mut self, required: bool) -> Self {
-        self.requires_task_catalogs = required;
-        self
     }
 
     pub fn with_query_deadline(mut self, deadline: Option<std::time::Instant>) -> Self {
@@ -1071,7 +981,6 @@ impl NodeExecutionCreationHeader {
         CreationHeaderIdentity {
             identity: operation_identity_fingerprint(&self.identity),
             catalog_binding: self.catalog_binding.fingerprint(),
-            requires_task_catalogs: self.requires_task_catalogs,
             initial_runtime_filter: self.initial_runtime_filter.fingerprint(),
             query_options: self.query_options.fingerprint(),
             credential_domain_id: self.initial_credential.credential_domain_id(),
@@ -1328,7 +1237,7 @@ mod tests {
         MaxWait, MaxWaitError, OperationEnvelope, OperationKind, PlanNodeSplitReceipt,
         ResultByteLimit, ResultByteLimitError, TaskDomainReceipt,
     };
-    use crate::{DomainProgression, PlanNodeId, SplitSequence, SplitWatermark, TaskDomainKind};
+    use crate::{PlanNodeId, SplitSequence, SplitWatermark, TaskDomainKind};
     use std::time::Duration;
 
     #[test]
@@ -1354,13 +1263,11 @@ mod tests {
         let node = PlanNodeId::new(4).expect("plan node");
         let watermark =
             SplitWatermark::empty().apply_batch(SplitSequence::new(9).expect("sequence"), true);
-        let receipt = PlanNodeSplitReceipt::new(node, watermark).with_queued_splits(3);
-        let domain = TaskDomainReceipt::SplitAssignment {
-            nodes: vec![receipt],
-            progression: DomainProgression::Apply,
-        };
+        let receipt = PlanNodeSplitReceipt::new(node, watermark, false);
+        let domain = TaskDomainReceipt::SplitAssignment(receipt);
         assert_eq!(domain.kind(), TaskDomainKind::SplitAssignment);
-        assert_eq!(domain.progression(), DomainProgression::Apply);
+        assert_eq!(receipt.watermark(), watermark);
+        assert!(!receipt.no_demand());
     }
 }
 
@@ -1458,17 +1365,10 @@ impl<T> OperationResult<T> {
 mod request_failure_projection_tests {
     use super::*;
     use crate::failure::{FailureClass, FailureProjection, domain};
-    use crate::identity::IdentityField;
     #[test]
     fn request_shapes_keep_distinct_owner_reasons_without_task_acceptance() {
         for (error, code) in [
-            (
-                RequestError::NodeExecutionMismatch(IdentityMismatch::new(
-                    IdentityField::BackendProcess,
-                )),
-                1032,
-            ),
-            (RequestError::EmptyUpdate, 1033),
+            (RequestError::EmptyDestinationSet, 1033),
             (RequestError::EmptyEdgeSet, 1034),
         ] {
             let fact = error.failure_fact();

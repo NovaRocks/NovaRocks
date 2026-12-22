@@ -362,6 +362,17 @@ impl AttemptFactBank {
         else {
             return None;
         };
+        if let Some(AttemptConvergenceClosure::RemoteTrackingEnded {
+            exact_node_executions,
+            resolved,
+        }) = closure.as_deref()
+        {
+            let unconfirmed: Vec<_> = exact_node_executions
+                .iter()
+                .filter(|p| !resolved.contains_key(*p))
+                .collect();
+            tracing::warn!(activation=?message.activation, ?unconfirmed, "Worker closure deadline expired");
+        }
         let row = self.observation.get().cloned();
         let statement = (*local_exited || closure.is_some())
             .then(|| {
@@ -558,7 +569,7 @@ impl AttemptFactBank {
     }
     /// The original AP failure job owns this distinct readiness position.
     /// Its wait never consumes the LP failure observer's changed() permit.
-    pub(crate) async fn publish_owner_lost(
+    pub(crate) async fn publish_supervisor(
         self: &Arc<Self>,
         runtime: &ActorRuntime<CoordinatorActor>,
         session: &mut novarocks_control_runtime::publication::FailurePublicationSession<
@@ -570,7 +581,11 @@ impl AttemptFactBank {
             Some(FactError::ForeignActivation)
         } else if !session.registration().same_registration(&self.attempt) {
             Some(FactError::WrongSource)
-        } else if !matches!(message.body, AttemptToLogicalBody::AttemptLost { .. }) {
+        } else if !matches!(
+            message.body,
+            AttemptToLogicalBody::AttemptLost { .. }
+                | AttemptToLogicalBody::SupervisorSettled { .. }
+        ) {
             Some(FactError::WrongMessage)
         } else {
             None
@@ -601,6 +616,16 @@ impl AttemptFactBank {
                 }
             };
             let result = if state.failed {
+                // The failed logical owner has no remaining governance
+                // decision here. Preserve its original loss publication.
+                if matches!(
+                    original.as_ref().unwrap().body,
+                    AttemptToLogicalBody::SupervisorSettled { .. }
+                ) {
+                    self.owner_failure_waiting
+                        .store(false, std::sync::atomic::Ordering::Release);
+                    return Ok(());
+                }
                 let proof = match runtime.failure_proof_for(&self.logical) {
                     Ok(proof) => proof,
                     Err(error) => {
@@ -1014,7 +1039,11 @@ impl FactPositionLoanObligation {
             Some(FactError::WrongRole)
         } else if !session.registration().same_registration(&self.bank.attempt) {
             Some(FactError::WrongSource)
-        } else if !matches!(message.body, AttemptToLogicalBody::AttemptLost { .. }) {
+        } else if !matches!(
+            message.body,
+            AttemptToLogicalBody::AttemptLost { .. }
+                | AttemptToLogicalBody::SupervisorSettled { .. }
+        ) {
             Some(FactError::WrongMessage)
         } else if self.bank.lock().closing {
             Some(FactError::Closed)

@@ -51,14 +51,7 @@ struct Group {
 fn group(key: i64, count: usize) -> Group {
     let key = Some((71000, key));
     let runtime = Arc::new(RuntimeState::default());
-    let ctx = Arc::new(TaskContext::new(
-        None,
-        runtime.clone(),
-        key,
-        None,
-        None,
-        None,
-    ));
+    let ctx = Arc::new(TaskContext::new(None, runtime.clone(), key, None, None));
     let completion = DriverGroupCompletion::new(count, runtime.error_state());
     let pending = Arc::new(AtomicBool::new(false));
     let wakes: Vec<_> = (0..count).map(|_| Arc::new(Observable::new())).collect();

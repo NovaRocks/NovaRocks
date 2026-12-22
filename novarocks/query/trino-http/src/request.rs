@@ -82,6 +82,7 @@ pub(crate) enum StatementBody {
 
 #[derive(Debug)]
 pub(crate) struct ParsedStatementRequest {
+    pub(crate) access: novarocks_access_control::StatementAccess,
     sql: Option<ClientQueryText>,
     identity: std::sync::Arc<novarocks_query::identity::StatementIdentity>,
     catalog: Option<String>,
@@ -164,13 +165,20 @@ impl ParsedStatementRequest {
     ) -> Result<Self, RequestRejection> {
         let identity = novarocks_query::identity::StatementIdentity::declared(admitted_user)
             .map_err(RequestRejection::malformed)?;
-        Self::parse_with_identity(headers, body, identity, limit)
+        Self::parse_with_identity(
+            headers,
+            body,
+            identity,
+            std::sync::Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
+            limit,
+        )
     }
 
     pub(crate) fn parse_with_identity(
         headers: &HeaderMap,
         body: StatementBody,
         identity: std::sync::Arc<novarocks_query::identity::StatementIdentity>,
+        policy: std::sync::Arc<dyn novarocks_access_control::SystemAccessControl>,
         limit: QueryTextLimit,
     ) -> Result<Self, RequestRejection> {
         let (sql, query_text_too_large) = match body {
@@ -296,6 +304,10 @@ impl ParsedStatementRequest {
         Ok(Self {
             prepared,
             sql: sql.map(ClientQueryText::new),
+            access: novarocks_access_control::StatementAccess {
+                subject: identity.effective.clone(),
+                policy,
+            },
             identity,
             catalog,
             schema,

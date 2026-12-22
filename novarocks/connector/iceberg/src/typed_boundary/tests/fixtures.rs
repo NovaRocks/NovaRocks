@@ -21,7 +21,7 @@ use crate::iceberg::spec::{DataContentType, DataFile, DataFileBuilder, Datum};
 use crate::typed_read::{IcebergReadSplit, IcebergRuntimeRelation};
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadConstraint, ConnectorReadDynamicFilterSnapshot, ConnectorSplitOpenRequest,
-    ConnectorSplitSource, SplitEnumeration, adapter::ReadRuntimeAdapter,
+    ConnectorSplitSource, adapter::ReadRuntimeAdapter,
 };
 use novarocks_connector_types::{Bound, ConnectorValue, Domain, Range, ValueSet};
 
@@ -155,14 +155,7 @@ impl Selection {
             columns,
             ConnectorReadConstraint::of_summary(offer),
         );
-        (
-            if matches!(self, Self::Empty | Self::Gap) {
-                request.with_enumeration_coverage()
-            } else {
-                request
-            },
-            filter,
-        )
+        (request, filter)
     }
 
     pub(crate) fn check(
@@ -173,23 +166,18 @@ impl Selection {
         location: &str,
         snapshot: i64,
     ) {
-        use SplitPruningBasis::{
-            DynamicFilter as D, StaticPredicate as S, UnsatisfiablePredicate as U,
-        };
-        let (kept, removed): (&[&str], &[(&str, SplitPruningBasis)]) = match self {
-            Self::Extremes | Self::Combined => (&["L", "H"], &[("M", S)]),
-            Self::Dynamic => (&["L"], &[("M", S), ("H", D)]),
-            Self::Middle => (&["M"], &[("L", S), ("H", S)]),
-            Self::All | Self::EveryFile => (&["L", "M", "H"], &[]),
-            Self::Gap => (&[], &[("L", S), ("M", S), ("H", S)]),
-            Self::Empty => (&[], &[("L", U), ("M", U), ("H", U)]),
+        let kept: &[&str] = match self {
+            Self::Extremes | Self::Combined => &["L", "H"],
+            Self::Dynamic => &["L"],
+            Self::Middle => &["M"],
+            Self::All | Self::EveryFile => &["L", "M", "H"],
+            Self::Gap | Self::Empty => &[],
         };
         let mut actual = Vec::new();
-        let receipt = loop {
+        loop {
             let batch = source.next_batch(1, filter).unwrap();
             let end = batch.no_more_splits();
-            let (splits, state) = batch.into_parts();
-            for split in splits {
+            for split in batch.into_splits() {
                 let IcebergReadSplit::Data(data) = adapter.split(&split).unwrap() else {
                     panic!("expected data split")
                 };
@@ -201,12 +189,9 @@ impl Selection {
                 actual.push((data.path().to_owned(), data.start(), data.length()));
             }
             if end {
-                let SplitEnumeration::NaturalEnd(ledger) = state else {
-                    panic!("expected natural end")
-                };
-                break ledger;
+                break;
             }
-        };
+        }
         let path = |name: &str| format!("{location}/data/{name}.parquet");
         let mut expected = Vec::new();
         for &file in kept {
@@ -219,21 +204,6 @@ impl Selection {
         actual.sort();
         expected.sort();
         assert_eq!(actual, expected, "{self:?}");
-        let mut ledger = SplitPruningLedger::default();
-        for &(file, basis) in removed {
-            crate::typed_read::split_enumerator::record_pruned_path(
-                &mut ledger,
-                basis,
-                &path(file),
-            )
-            .unwrap();
-        }
-        assert_eq!(
-            receipt.entries().collect::<Vec<_>>(),
-            ledger.entries().collect::<Vec<_>>(),
-            "{self:?}"
-        );
-        assert!(receipt.complete_file_inventory(), "{self:?}");
         assert_eq!(
             source.profile_snapshot().files_pruned,
             u64::from(matches!(self, Self::Dynamic))

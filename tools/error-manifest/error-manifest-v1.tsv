@@ -107,6 +107,7 @@ sql.analyze.missing_column_name	Analyze
 sql.analyze.missing_order_by	Analyze
 sql.analyze.numeric_out_of_range	Analyze
 sql.analyze.operator_not_found	Analyze
+sql.analyze.permission_denied	Analyze
 sql.analyze.table_reference_catalog_not_found	Analyze
 sql.analyze.table_reference_not_found	Analyze
 sql.analyze.table_reference_schema_not_found	Analyze

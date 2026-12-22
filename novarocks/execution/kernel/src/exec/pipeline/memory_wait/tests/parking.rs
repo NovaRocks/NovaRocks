@@ -51,14 +51,7 @@ fn sole_memory_publication_between_freeze_and_park_is_delivered() {
 
     let shared = Arc::new(ExecutorShared::new());
     let dispatcher = EventDispatcher::new();
-    let context = Arc::new(TaskContext::new(
-        None,
-        state.clone(),
-        Some(key),
-        None,
-        None,
-        None,
-    ));
+    let context = Arc::new(TaskContext::new(None, state.clone(), Some(key), None, None));
     let scheduler = context.event_scheduler();
     scheduler.attach_executor(shared.clone(), &dispatcher);
     let runner = DriverRunner::new(
@@ -105,14 +98,7 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
         let driver = memory_driver(1, state.clone(), key, source.clone(), Some(&profile));
         let schedule = driver.schedule_state();
         let completion = DriverGroupCompletion::new(1, state.error_state());
-        let context = Arc::new(TaskContext::new(
-            None,
-            state.clone(),
-            Some(key),
-            None,
-            None,
-            None,
-        ));
+        let context = Arc::new(TaskContext::new(None, state.clone(), Some(key), None, None));
         assert!(executor.submit(vec![DriverRunner::new(
             driver,
             completion.clone(),
@@ -131,7 +117,6 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
             None,
             next_state.clone(),
             Some(next_key),
-            None,
             None,
             None,
         ));
@@ -218,15 +203,8 @@ impl PressureTask {
         let binding =
             QueryMemoryBinding::for_worker_context(execution, &manager, task.clone()).unwrap();
         let state = Arc::new(
-            RuntimeState::for_local_execution(
-                None,
-                None,
-                Some(id),
-                None,
-                None,
-                Some(runtime.clone()),
-            )
-            .with_query_memory(Some(binding)),
+            RuntimeState::for_local_execution(None, None, Some(id), None, Some(runtime.clone()))
+                .with_query_memory(Some(binding)),
         );
         Self {
             runtime,
@@ -241,7 +219,6 @@ impl PressureTask {
             None,
             self.state.clone(),
             Some(KEY),
-            None,
             None,
             None,
         ))

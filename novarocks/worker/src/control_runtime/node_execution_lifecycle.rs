@@ -286,6 +286,7 @@ impl NodeExecutionLifecycle {
             let ticket = self.outgoing.as_ref().expect("original lifecycle fact");
             let command = match ticket.value() {
                 WorkerAction::NodeExecution(NodeExecutionEffect::RetainNodeExecution {
+                    decision,
                     node_execution,
                     close_epoch,
                     inventory,
@@ -294,15 +295,18 @@ impl NodeExecutionLifecycle {
                     // same ticket remains owned until Root consumes the fact.
                     self.compact_inventory.get_or_insert(*inventory);
                     ControlInput::ExecutionRetired {
+                        decision: Some(*decision),
                         node_execution: *node_execution,
                         retirement: *close_epoch,
                     }
                 }
                 WorkerAction::NodeExecution(NodeExecutionEffect::Expired {
+                    decision,
                     node_execution,
                     close_epoch,
                 }) if *node_execution == self.node_execution => {
                     ControlInput::NodeExecutionExpired {
+                        decision: Some(*decision),
                         node_execution: *node_execution,
                         retirement: *close_epoch,
                     }

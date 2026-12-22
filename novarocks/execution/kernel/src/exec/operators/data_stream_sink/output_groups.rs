@@ -92,7 +92,7 @@ pub(super) struct RoutedStream {
 
 pub(super) struct OutputGroups {
     pub(super) streams: Vec<RoutedStream>,
-    pub(super) by_destination: Vec<Option<usize>>,
+    pub(super) by_destination: Vec<usize>,
     pub(super) broadcast: bool,
     pub(super) has_aliased_destinations: bool,
     pub(super) shared: Vec<Mutex<Option<OutputBatchBuilder>>>,
@@ -111,10 +111,6 @@ impl OutputGroups {
         let mut distinct = BTreeMap::new();
         let mut physical = Vec::with_capacity(destinations.len());
         for (index, destination) in destinations.iter().enumerate() {
-            if super::DataStreamSinkOperator::is_pseudo_destination(destination) {
-                physical.push(None);
-                continue;
-            }
             let stream = identity(destination)?;
             let first = *distinct.entry(stream).or_insert(index);
             if destination != &destinations[first] {
@@ -122,7 +118,7 @@ impl OutputGroups {
                     "exchange stream has conflicting destination metadata",
                 ));
             }
-            physical.push(Some(stream));
+            physical.push(stream);
         }
         let streams: Vec<_> = distinct
             .into_iter()
@@ -131,19 +127,17 @@ impl OutputGroups {
                 destination,
             })
             .collect();
-        let has_aliased_destinations = physical.iter().flatten().count() != streams.len();
+        let has_aliased_destinations = physical.len() != streams.len();
         let by_destination = physical
             .into_iter()
             .map(|stream| {
-                stream.map(|stream| {
-                    if broadcast {
-                        0
-                    } else {
-                        streams
-                            .binary_search_by_key(&stream, |route| route.stream)
-                            .expect("physical destination belongs to the frozen stream roster")
-                    }
-                })
+                if broadcast {
+                    0
+                } else {
+                    streams
+                        .binary_search_by_key(&stream, |route| route.stream)
+                        .expect("physical destination belongs to the frozen stream roster")
+                }
             })
             .collect();
         let groups = if broadcast && !streams.is_empty() {

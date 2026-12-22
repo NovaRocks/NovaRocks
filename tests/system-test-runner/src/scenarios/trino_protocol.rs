@@ -1876,7 +1876,7 @@ fn same_worker_finished(context: &mut ScenarioContext, index: usize, process: &s
         proto::TaskState::Finished,
     )?;
     ensure!(
-        next.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+        next.release(context)? == proto::TaskOperationOutcome::Accepted,
         "fresh same-worker NodeExecution did not release"
     );
     Ok(())

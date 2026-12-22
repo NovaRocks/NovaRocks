@@ -1910,8 +1910,11 @@ pub(super) fn parked(
     context: &mut ScenarioContext,
     candidate: &ExchangeFaultCandidate,
 ) -> Result<Option<Park>> {
-    let task_key = candidate.target.stream().destination_task_key();
-    let identity = format!("task_key={:?}", Some((task_key.high(), task_key.low())));
+    let task = candidate.target.stream().destination();
+    let identity = format!(
+        "task={task} attempt={} ",
+        task.query_execution_id().attempt_id().get()
+    );
     let source = format!(
         "source_name=\"EXCHANGE_SOURCE (id={})\"",
         candidate.target.stream().destination_node().get()
@@ -2062,13 +2065,8 @@ fn require_unknown_route_refusal(
         backend,
     );
     let stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
-        novarocks_execution_types::ExchangeSource::new(
-            source,
-            novarocks_cluster_types::UniqueId::new(21, 22),
-            0,
-        ),
+        novarocks_execution_types::ExchangeSource::new(source, 0),
         destination,
-        novarocks_cluster_types::UniqueId::new(11, 12),
         novarocks_execution_types::FragmentNodeId::new(0),
     )?;
     use novarocks_execution_types::ordered_retained_stream::exchange::{
@@ -2079,8 +2077,6 @@ fn require_unknown_route_refusal(
     let exchange = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
         stream,
         sender_count: 1,
-        sender_id: 0,
-        backend_number: 0,
         units: vec![codec::DecodedExchangeUnit {
             range: ExchangeUnitRange {
                 sequence,
@@ -2208,8 +2204,11 @@ fn require_wake(
     candidate: &ExchangeFaultCandidate,
     park: &Park,
 ) -> Result<()> {
-    let task_key = candidate.target.stream().destination_task_key();
-    let identity = format!("task_key={:?}", Some((task_key.high(), task_key.low())));
+    let task = candidate.target.stream().destination();
+    let identity = format!(
+        "task={task} attempt={} ",
+        task.query_execution_id().attempt_id().get()
+    );
     let text = context
         .handle()
         .be_stdout_contents(candidate.backend_index, usize::MAX)?;
@@ -2844,7 +2843,7 @@ impl ExchangeFlow {
             result,
             session.release(context).and_then(|outcome| {
                 ensure!(
-                    outcome == proto::ReleaseNodeExecutionOutcome::Released,
+                    outcome == proto::TaskOperationOutcome::Accepted,
                     "independent Task release {outcome:?}"
                 );
                 Ok(())

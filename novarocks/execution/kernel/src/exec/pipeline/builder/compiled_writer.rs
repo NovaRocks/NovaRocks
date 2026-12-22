@@ -225,16 +225,7 @@ fn build_logical_finish(
         }
         let handle = receiver
             .receiver_port
-            .receiver_pin(
-                crate::runtime::task::io::ExchangeReceiverKey {
-                    task_key: novarocks_cluster_types::UniqueId::new(
-                        receiver.key.task_key_hi,
-                        receiver.key.task_key_lo,
-                    ),
-                    node_id: receiver.key.node_id,
-                },
-                receiver.expected_senders,
-            )
+            .receiver_pin(receiver.key, receiver.expected_senders)
             .map_err(|cause| cause.into_execution())?;
         summaries.insert(
             kind,

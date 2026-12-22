@@ -21,8 +21,15 @@ use std::fmt;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SystemTableError {
     Connector(ConnectorError),
+    Access(novarocks_access_control::AccessError),
     InvalidRequest(String),
     Internal(String),
+}
+
+impl From<novarocks_access_control::AccessError> for SystemTableError {
+    fn from(error: novarocks_access_control::AccessError) -> Self {
+        Self::Access(error)
+    }
 }
 
 impl From<ConnectorError> for SystemTableError {
@@ -34,6 +41,7 @@ impl fmt::Display for SystemTableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Connector(error) => error.fmt(f),
+            Self::Access(error) => error.fmt(f),
             Self::InvalidRequest(message) | Self::Internal(message) => f.write_str(message),
         }
     }
@@ -42,6 +50,7 @@ impl std::error::Error for SystemTableError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Connector(error) => Some(error),
+            Self::Access(error) => Some(error),
             _ => None,
         }
     }

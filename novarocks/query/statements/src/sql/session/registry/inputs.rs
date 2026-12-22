@@ -44,6 +44,48 @@ pub struct VisibleSessionProperty<'a> {
 }
 
 impl SessionPropertyInputs {
+    pub async fn check_access(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+    ) -> novarocks_access_control::AccessResult {
+        for value in self
+            .system
+            .values()
+            .chain(self.catalogs.values().flat_map(|values| values.values()))
+        {
+            value.check_access(access).await?;
+        }
+        Ok(())
+    }
+
+    /// Only the assignments validated in this WITH SESSION phase require
+    /// decisions. Already checked header properties are inherited unchanged.
+    pub async fn check_query_properties<'a>(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        properties: impl Iterator<Item = &'a novarocks_sql_parser::ast::SessionProperty>,
+    ) -> Result<(), QueryServiceError> {
+        for property in properties {
+            let parts = super::sql_entry::sql_parts(&property.name);
+            let value = match parts.as_slice() {
+                [name] => self.system.get(name),
+                [catalog, name] => self
+                    .catalogs
+                    .get(catalog)
+                    .and_then(|values| values.get(name)),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                QueryServiceError::new(
+                    crate::session_error::QueryServiceErrorKind::Internal,
+                    "Validated session assignment was not staged",
+                )
+            })?;
+            value.check_access(access).await?;
+        }
+        Ok(())
+    }
+
     /// This mutates only the owner's prepared inputs. The application commits
     /// the whole staged state once, after CPU exit and cancellation checks.
     pub fn insert(&mut self, mut value: ValidatedSessionProperty) {

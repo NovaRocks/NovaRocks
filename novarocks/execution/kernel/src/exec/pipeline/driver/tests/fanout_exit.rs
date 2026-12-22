@@ -134,9 +134,7 @@ fn state() -> (Arc<Port>, Arc<RuntimeState>) {
     let failures = Arc::new(RuntimeErrorState::for_task(Arc::new(control)));
     (
         port,
-        Arc::new(RuntimeState::new(
-            None, None, None, None, None, None, failures,
-        )),
+        Arc::new(RuntimeState::new(None, None, None, None, None, failures)),
     )
 }
 struct Resource {

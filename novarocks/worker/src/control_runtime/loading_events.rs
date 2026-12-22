@@ -342,18 +342,13 @@ impl LoadingEvents {
     }
     fn outcome(&self, outcome: LoaderOutcome) -> LoadingEventOutcome {
         match outcome {
-            LoaderOutcome::Loaded {
-                result,
-                shape,
-                initial_domains,
-            } => {
+            LoaderOutcome::Loaded { result, shape } => {
                 if self.send(
                     LOADED,
                     NodeExecutionInput::LoadedTask {
                         task: self.0.task,
                         result: *result,
                         shape,
-                        initial_domains,
                     },
                 ) {
                     LoadingEventOutcome::Loaded
@@ -778,38 +773,20 @@ mod tests {
         task_publication::commit_task_projection,
     };
     use crate::task_proposal_ingress::RetiredCut;
-    use novarocks_cluster_types::UniqueId;
     use novarocks_control_runtime::actor_turn::{ActorTurnError, InputPhase};
     use novarocks_control_runtime_core::{
         identity::{ActorId, InputId, Tick},
         mailbox::InputClass,
     };
     use novarocks_execution_types::{
-        AbortCause, CreateTask, CreationContent, ExchangeTopology, FrozenBytes, TaskCreationInput,
-        TaskDescriptor,
+        AbortCause, CreateTask, ExchangeTopology, FrozenBytes, TaskCreationInput, TaskDescriptor,
     };
     use novarocks_worker_decisions::node_execution::NodeExecutionCommand;
     use novarocks_worker_decisions::{creation::PayloadId, node_execution::NodeExecutionEffect};
-    use std::{any::Any, num::NonZeroUsize, sync::atomic::AtomicUsize};
+    use std::{num::NonZeroUsize, sync::atomic::AtomicUsize};
 
-    #[derive(Debug)]
     struct Input {
-        getters: Arc<AtomicUsize>,
         drops: Arc<AtomicUsize>,
-        panic: bool,
-    }
-    impl CreationContent for Input {
-        fn encoded_len(&self) -> usize {
-            1
-        }
-        fn retained_bytes(&self) -> usize {
-            self.getters.fetch_add(1, Ordering::SeqCst);
-            assert!(!self.panic, "original loader getter panic");
-            1
-        }
-        fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-            self
-        }
     }
     impl Drop for Input {
         fn drop(&mut self) {
@@ -828,29 +805,24 @@ mod tests {
         let mut f = Fixture::with_policy();
         let identity = task(f.identity, 1);
         let mut host = f.adopt_task_host(identity);
-        let descriptor = TaskDescriptor::try_new(
+        let descriptor = TaskDescriptor::new(
             identity,
-            UniqueId::new(1, 1),
+            f.identity.coordinator_process_id(),
             NonZeroUsize::new(1).unwrap(),
-            vec![],
             ExchangeTopology::default(),
-        )
-        .unwrap();
-        let request =
-            Arc::new(CreateTask::try_new(operation(1), f.identity, descriptor, vec![]).unwrap());
+        );
+        let request = Arc::new(CreateTask::new(operation(1), descriptor));
         let getters = Arc::new(AtomicUsize::new(0));
         let drops = Arc::new(AtomicUsize::new(0));
         let payload = TaskCreatePayload {
             id: PayloadId(1),
             request,
-            input: TaskCreationInput::new(
-                FrozenBytes::freeze(bytes::Bytes::from_static(b"plan")),
-                Box::new(Input {
-                    getters: getters.clone(),
+            input: TaskCreationInput::new(FrozenBytes::freeze_encoded_with_custody(
+                b"plan".to_vec(),
+                Input {
                     drops: drops.clone(),
-                    panic,
-                }),
-            ),
+                },
+            )),
             ingress_retained_bytes: 1,
         };
         let job = host
@@ -866,6 +838,11 @@ mod tests {
         );
         let loader = host.loader().unwrap();
         assert_eq!(job.queue_key(), (loader.scope_id(), loader.work_id().work));
+        let calls = getters.clone();
+        host.loader().unwrap().on_measure(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            assert!(!panic, "original loader measurement panic");
+        });
         (f, host, job, getters, drops)
     }
     fn world(f: &mut Fixture, command: NodeExecutionInput) -> Vec<WorkerAction> {
@@ -1276,7 +1253,6 @@ mod tests {
             &preparation.effect,
             WorkerAction::NodeExecution(NodeExecutionEffect::EnqueuePreparation {
                 task,
-                initial_pending: true,
                 ..
             }) if *task == host.port().identity()
         ));
@@ -1295,10 +1271,7 @@ mod tests {
                 .is_none()
         );
         assert!(host.causal().observe_effects_exited(loaded.cut).unwrap());
-        // The same real LoadedTask carried no initial domains. Consume its
-        // Core-authored plan through this component's neutral receiver; the
-        // original preparation stays dormant until that actual plan arrives.
-        assert_eq!(initial_effects.len(), 2);
+        assert_eq!(initial_effects.len(), 1);
         let reply = initial_effects
             .iter()
             .find_map(|effect| match effect {
@@ -1310,21 +1283,6 @@ mod tests {
         assert!(
             matches!(reply.body.as_ref(),novarocks_worker_decisions::node_execution::NodeExecutionReplyBody::Create{outcome:novarocks_execution_types::OperationOutcome::Accepted, receipt} if receipt.identity()==host.port().identity())
         );
-        let WorkerAction::NodeExecution(NodeExecutionEffect::InitialPreparationReady {
-            task,
-            progressions,
-            refusal,
-        }) = initial_effects
-            .iter()
-            .find(|effect| !matches!(effect, WorkerAction::Reply(_)))
-            .unwrap()
-        else {
-            panic!("the original empty initial journal supplies its preparation plan");
-        };
-        assert_eq!(*task, host.port().identity());
-        assert!(progressions.is_empty());
-        assert!(refusal.is_none());
-        let initial_plan = progressions.clone();
         host.port().ingress().consume_cut(loaded.cut, 0).unwrap();
         let missing_return = host
             .causal()
@@ -1353,7 +1311,6 @@ mod tests {
         commit_exit(&mut f, &mut host);
         assert!(matches!(
             job.run(move |_, input, _| {
-                assert!(initial_plan.is_empty());
                 drop(input);
             }),
             PreparationOutcome::Returned(())

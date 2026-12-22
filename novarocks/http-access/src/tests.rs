@@ -91,6 +91,11 @@ fn app(access: HttpAccess, calls: Arc<AtomicUsize>) -> Router {
     struct TestAuth(bool);
     #[async_trait::async_trait]
     impl Authenticator for TestAuth {
+        fn access_control(
+            &self,
+        ) -> std::sync::Arc<dyn novarocks_access_control::SystemAccessControl> {
+            std::sync::Arc::new(novarocks_access_control_testkit::TestPolicy::default())
+        }
         async fn authenticate(
             &self,
             headers: &HeaderMap,

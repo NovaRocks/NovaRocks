@@ -46,7 +46,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution_types::QueryExecutionId;
+use novarocks_execution_types::{
+    DomainConflict, DomainProgression, QueryExecutionId, SplitOffer, SplitSequence, SplitWatermark,
+};
 
 use crate::runtime::observable::Observable;
 
@@ -65,33 +67,6 @@ pub trait ScheduledSplitFacts: Send + Sync + 'static {
 
     /// Retained-byte estimate charged against the queue's ceiling.
     fn retained_size_in_bytes(&self) -> u64;
-}
-
-/// The protocol evidence required to classify a retransmission before a role
-/// attempts connector-specific recovery. It intentionally carries no payload:
-/// a sequence at or below the accepted watermark is a duplicate regardless of
-/// its payload, so it must not be decoded merely to compare content.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SplitSequenceEvidence {
-    sequence_id: u64,
-    plan_node_id: i32,
-}
-
-impl SplitSequenceEvidence {
-    pub const fn new(sequence_id: u64, plan_node_id: i32) -> Self {
-        Self {
-            sequence_id,
-            plan_node_id,
-        }
-    }
-
-    pub const fn sequence_id(&self) -> u64 {
-        self.sequence_id
-    }
-
-    pub const fn plan_node_id(&self) -> i32 {
-        self.plan_node_id
-    }
 }
 
 /// Why one split offer was rejected.
@@ -267,42 +242,15 @@ impl Default for SplitQueueConfig {
     }
 }
 
-/// What one accepted offer changed.
-///
-/// `max_accepted_sequence` and `no_more_splits` are exactly the per-plan-node
-/// acknowledgement the sender needs to decide what to retransmit.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// The committed prefix, including any earlier receipt lost in transit.
+/// A normal stop can leave either data or just the seal outstanding.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SplitOfferOutcome {
-    /// Sequences newly enqueued by this offer, in offer order.
-    pub enqueued: Vec<u64>,
-    /// Sequences at or below the accepted watermark; they enqueued nothing.
-    pub duplicate_sequences: Vec<u64>,
-    /// The highest sequence this plan node has accepted.
-    pub max_accepted_sequence: Option<u64>,
-    /// Whether this plan node has seen its terminal marker.
-    pub no_more_splits: bool,
-}
-
-/// The result of a sequence-only preflight. Roles use this to avoid decoding
-/// duplicates and to preserve queue-state rejection priority.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct SplitSequencePreflight {
-    duplicate_sequences: Vec<u64>,
-    new_sequences: Vec<u64>,
-}
-
-impl SplitSequencePreflight {
-    pub fn duplicate_sequences(&self) -> &[u64] {
-        &self.duplicate_sequences
-    }
-
-    pub fn new_sequences(&self) -> &[u64] {
-        &self.new_sequences
-    }
-
-    pub fn is_duplicate(&self, sequence_id: u64) -> bool {
-        self.duplicate_sequences.binary_search(&sequence_id).is_ok()
-    }
+    pub watermark: SplitWatermark,
+    pub enqueued: usize,
+    pub duplicates: usize,
+    pub no_demand: bool,
+    pub newly_sealed: bool,
 }
 
 /// Observable depth of one plan-node queue.
@@ -339,19 +287,18 @@ pub enum SplitPoll<S> {
 struct SplitQueueState<S> {
     pending: VecDeque<S>,
     dequeued_through: Option<u64>,
-    max_accepted_sequence: Option<u64>,
+    watermark: SplitWatermark,
     queued_bytes: u64,
     duplicate_splits_skipped: u64,
-    no_more_splits: bool,
-    closed: bool,
+    closed: Option<QueueClose>,
     #[cfg(novarocks_dev_controls)]
     consumption_gate: Option<Arc<TestSplitConsumptionGate>>,
 }
 
-/// What the classification pass decided about one offered split.
-enum SplitDecision {
-    Enqueue { retained: u64 },
-    Duplicate,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum QueueClose {
+    Stopped,
+    NoDemand,
 }
 
 /// A finite test owner may pause consumption without stopping split delivery.
@@ -409,11 +356,10 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
             state: Mutex::new(SplitQueueState {
                 pending: VecDeque::new(),
                 dequeued_through: None,
-                max_accepted_sequence: None,
+                watermark: SplitWatermark::empty(),
                 queued_bytes: 0,
                 duplicate_splits_skipped: 0,
-                no_more_splits: false,
-                closed: false,
+                closed: None,
                 #[cfg(novarocks_dev_controls)]
                 consumption_gate: None,
             }),
@@ -435,167 +381,163 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
         Arc::clone(&self.observable)
     }
 
-    /// Classify sequence evidence without recovering connector data or mutating
-    /// the queue. The caller must still submit every newly decoded split
-    /// through [`Self::offer_splits`], which performs the atomic commit and
-    /// budget checks.
-    pub fn preflight_sequences(
-        &self,
-        plan_node_id: i32,
-        splits: &[SplitSequenceEvidence],
-    ) -> Result<SplitSequencePreflight, SplitQueueError> {
-        if plan_node_id != self.plan_node_id {
-            return Err(self.error(
-                SplitQueueErrorKind::PlanNodeMismatch,
-                None,
-                format!(
-                    "assignment for plan node {plan_node_id} reached the queue of plan node {}",
-                    self.plan_node_id
-                ),
-            ));
-        }
-        let state = self.state.lock().expect("split queue lock");
-        if state.closed {
-            return Err(self.error(
-                SplitQueueErrorKind::Closed,
-                None,
-                "the queue is closed and accepts no further split",
-            ));
-        }
-        let mut previous = None;
-        let mut outcome = SplitSequencePreflight::default();
-        for split in splits {
-            let sequence_id = split.sequence_id();
-            if split.plan_node_id() != self.plan_node_id {
-                return Err(self.error(
-                    SplitQueueErrorKind::PlanNodeMismatch,
-                    Some(sequence_id),
-                    "scheduled split belongs to another plan node",
-                ));
-            }
-            if let Some(previous) = previous
-                && sequence_id <= previous
-            {
-                return Err(self.error(
-                    SplitQueueErrorKind::SequenceConflict,
-                    Some(sequence_id),
-                    "offered sequences must strictly increase within one batch",
-                ));
-            }
-            previous = Some(sequence_id);
-            if state
-                .max_accepted_sequence
-                .is_some_and(|watermark| sequence_id <= watermark)
-            {
-                outcome.duplicate_sequences.push(sequence_id);
-            } else {
-                if state.no_more_splits {
-                    return Err(self.error(
-                        SplitQueueErrorKind::AfterNoMoreSplits,
-                        Some(sequence_id),
-                        "plan node already saw its terminal marker",
-                    ));
-                }
-                outcome.new_sequences.push(sequence_id);
-            }
-        }
-        Ok(outcome)
-    }
-
-    /// Accept one plan node's batch.
-    ///
-    /// The whole batch is classified before anything is committed, so a
-    /// rejected offer leaves the queue byte-for-byte as it was.
+    /// Offer already decoded local input under the same commit as a remote batch.
     pub fn offer_splits(
         &self,
         plan_node_id: i32,
         splits: Vec<S>,
         no_more_splits: bool,
     ) -> Result<SplitOfferOutcome, SplitQueueError> {
-        self.offer_splits_checked(plan_node_id, splits, no_more_splits, || Ok(()))?
-    }
-
-    /// The caller can reject publication after the last reservation. The
-    /// outer error reports queue validation, the inner error is the caller's
-    /// original failure. The check runs under the queue lock and cannot
-    /// wait for consumption, reenter this queue or invoke stop callbacks.
-    pub fn offer_splits_checked<E>(
-        &self,
-        plan_node_id: i32,
-        splits: Vec<S>,
-        no_more_splits: bool,
-        before_commit: impl FnOnce() -> Result<(), E>,
-    ) -> Result<Result<SplitOfferOutcome, E>, SplitQueueError> {
-        if plan_node_id != self.plan_node_id {
+        if plan_node_id != self.plan_node_id
+            || splits.iter().any(|s| s.plan_node_id() != plan_node_id)
+        {
             return Err(self.error(
                 SplitQueueErrorKind::PlanNodeMismatch,
                 None,
-                format!(
-                    "assignment for plan node {plan_node_id} reached the queue of plan node {}",
-                    self.plan_node_id
-                ),
+                "assignment names another scan",
             ));
         }
+        let offer = SplitOffer::from_sequences(
+            splits.iter().map(ScheduledSplitFacts::sequence_id),
+            no_more_splits,
+        )
+        .ok_or_else(|| {
+            self.error(
+                SplitQueueErrorKind::SequenceConflict,
+                None,
+                "expected contiguous nonzero sequences or a seal",
+            )
+        })?;
+        self.offer_with(
+            offer,
+            |skip| Ok(splits.into_iter().skip(skip).collect()),
+            || Ok(()),
+        )?
+    }
 
-        let notify = self.observable.defer_notify();
-        let mut state = self.state.lock().expect("split queue lock");
-        if state.closed {
+    fn classify(
+        &self,
+        state: &SplitQueueState<S>,
+        offer: SplitOffer,
+    ) -> Result<(SplitOfferOutcome, bool), SplitQueueError> {
+        let progression = state.watermark.classify_offer(offer);
+        let end = offer.range().map(|(_, last)| last.get());
+        if let DomainProgression::Conflict(reason) = progression {
+            return Err(self.error(
+                if reason == DomainConflict::AfterSeal {
+                    SplitQueueErrorKind::AfterNoMoreSplits
+                } else {
+                    SplitQueueErrorKind::SequenceConflict
+                },
+                end,
+                reason.to_string(),
+            ));
+        }
+        let pending = progression == DomainProgression::Apply;
+        if pending && state.closed == Some(QueueClose::Stopped) {
             return Err(self.error(
                 SplitQueueErrorKind::Closed,
-                None,
-                "the queue is closed and accepts no further split",
+                end,
+                "scan stopped before accepting this update",
             ));
         }
+        Ok((
+            SplitOfferOutcome {
+                watermark: state.watermark,
+                enqueued: 0,
+                duplicates: usize::try_from(state.watermark.duplicate_count(offer)).map_err(
+                    |_| {
+                        self.error(
+                            SplitQueueErrorKind::SequenceConflict,
+                            end,
+                            "prefix exceeds the addressable batch",
+                        )
+                    },
+                )?,
+                no_demand: pending && state.closed == Some(QueueClose::NoDemand),
+                newly_sealed: false,
+            },
+            pending,
+        ))
+    }
 
-        let mut decisions = Vec::with_capacity(splits.len());
-        let mut added_queued_bytes: u128 = 0;
-        let mut previous: Option<u64> = None;
-
-        for split in &splits {
-            let sequence_id = split.sequence_id();
-            if split.plan_node_id() != self.plan_node_id {
-                return Err(self.error(
-                    SplitQueueErrorKind::PlanNodeMismatch,
-                    Some(sequence_id),
-                    "scheduled split belongs to another plan node",
-                ));
+    /// Decode only the new suffix outside the queue lock. Recheck demand at
+    /// commit because a consumer may finish during Connector work.
+    pub fn offer_with<E>(
+        &self,
+        offer: SplitOffer,
+        decode: impl FnOnce(usize) -> Result<Vec<S>, E>,
+        before_commit: impl FnOnce() -> Result<(), E>,
+    ) -> Result<Result<SplitOfferOutcome, E>, SplitQueueError> {
+        let skip = {
+            let mut state = self.state.lock().expect("split queue lock");
+            let (current, pending) = self.classify(&state, offer)?;
+            if current.no_demand || !pending {
+                if let Err(error) = before_commit() {
+                    return Ok(Err(error));
+                }
+                state.duplicate_splits_skipped = state
+                    .duplicate_splits_skipped
+                    .saturating_add(current.duplicates as u64);
+                return Ok(Ok(current));
             }
-            // The wire contract already requires strictly increasing sequences
-            // inside one assignment; re-checking keeps that guarantee for every
-            // caller of this generic entry point.
-            if let Some(previous) = previous
-                && sequence_id <= previous
+            current.duplicates
+        };
+        let decoded = if offer
+            .range()
+            .is_some_and(|(first, last)| last.get() - first.get() + 1 > skip as u64)
+        {
+            match decode(skip) {
+                Ok(v) => v,
+                Err(error) => return Ok(Err(error)),
+            }
+        } else {
+            Vec::new()
+        };
+        let notify = self.observable.defer_notify();
+        let mut state = self.state.lock().expect("split queue lock");
+        let (mut outcome, _) = self.classify(&state, offer)?;
+        if outcome.no_demand {
+            if let Err(error) = before_commit() {
+                return Ok(Err(error));
+            }
+            return Ok(Ok(outcome));
+        }
+        let skip_decoded = outcome.duplicates - skip;
+        let suffix = decoded.get(skip_decoded..).ok_or_else(|| {
+            self.error(
+                SplitQueueErrorKind::SequenceConflict,
+                None,
+                "decoded suffix too short",
+            )
+        })?;
+        let fresh = suffix.len();
+        let mut added_queued_bytes = 0u128;
+        let mut through = state
+            .watermark
+            .accepted_through()
+            .map_or(0, SplitSequence::get);
+        for split in suffix {
+            if split.plan_node_id() != self.plan_node_id
+                || through.checked_add(1) != Some(split.sequence_id())
             {
                 return Err(self.error(
                     SplitQueueErrorKind::SequenceConflict,
-                    Some(sequence_id),
-                    "offered sequences must strictly increase within one batch",
+                    Some(split.sequence_id()),
+                    "decoded split does not match the offered scan and sequence",
                 ));
             }
-            previous = Some(sequence_id);
-
-            if state
-                .max_accepted_sequence
-                .is_some_and(|watermark| sequence_id <= watermark)
-            {
-                // Duplicate classification intentionally ignores payload. The
-                // receiver records only a monotonically advancing watermark,
-                // so retransmission never retains or compares connector bytes.
-                decisions.push(SplitDecision::Duplicate);
-            } else {
-                if state.no_more_splits {
-                    return Err(self.error(
-                        SplitQueueErrorKind::AfterNoMoreSplits,
-                        Some(sequence_id),
-                        "plan node already saw its terminal marker",
-                    ));
-                }
-                let retained = split.retained_size_in_bytes();
-                added_queued_bytes += u128::from(retained);
-                decisions.push(SplitDecision::Enqueue { retained });
-            }
+            through = split.sequence_id();
+            added_queued_bytes += u128::from(split.retained_size_in_bytes());
         }
-
+        let committed = state.watermark.apply_offer(offer);
+        if committed.accepted_through().map_or(0, SplitSequence::get) != through {
+            return Err(self.error(
+                SplitQueueErrorKind::SequenceConflict,
+                Some(through),
+                "decoded suffix does not cover the offered range",
+            ));
+        }
         let projected_queued = u128::from(state.queued_bytes) + added_queued_bytes;
         if projected_queued > u128::from(u64::MAX) {
             let mut error = self.error(
@@ -619,10 +561,6 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
             });
             return Err(error);
         }
-        let fresh = decisions
-            .iter()
-            .filter(|decision| matches!(decision, SplitDecision::Enqueue { .. }))
-            .count();
         let previous_capacity = state.pending.capacity();
         state.pending.try_reserve(fresh).map_err(|error| {
             self.error(
@@ -631,40 +569,20 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
                 format!("cannot reserve split queue: {error}"),
             )
         })?;
-        let mut outcome = SplitOfferOutcome {
-            enqueued: Vec::with_capacity(fresh),
-            duplicate_sequences: Vec::with_capacity(splits.len() - fresh),
-            ..Default::default()
-        };
         if let Err(error) = before_commit() {
             state.pending.shrink_to(previous_capacity);
             return Ok(Err(error));
         }
-        for (split, decision) in splits.into_iter().zip(decisions) {
-            let sequence_id = split.sequence_id();
-            match decision {
-                SplitDecision::Enqueue { retained } => {
-                    state.max_accepted_sequence = Some(sequence_id);
-                    state.queued_bytes += retained;
-                    state.pending.push_back(split);
-                    outcome.enqueued.push(sequence_id);
-                }
-                SplitDecision::Duplicate => outcome.duplicate_sequences.push(sequence_id),
-            }
-        }
+        state.pending.extend(decoded.into_iter().skip(skip_decoded));
+        state.queued_bytes = projected_queued as u64;
         state.duplicate_splits_skipped = state
             .duplicate_splits_skipped
-            .saturating_add(outcome.duplicate_sequences.len() as u64);
-
-        // The terminal marker is idempotent: only the first transition wakes.
-        let marked_terminal = no_more_splits && !state.no_more_splits;
-        if marked_terminal {
-            state.no_more_splits = true;
-        }
-        outcome.max_accepted_sequence = state.max_accepted_sequence;
-        outcome.no_more_splits = state.no_more_splits;
-
-        if !outcome.enqueued.is_empty() || marked_terminal {
+            .saturating_add(outcome.duplicates as u64);
+        outcome.enqueued = fresh;
+        outcome.newly_sealed = committed.no_more_splits() && !state.watermark.no_more_splits();
+        state.watermark = committed;
+        outcome.watermark = committed;
+        if fresh > 0 || outcome.newly_sealed {
             notify.arm();
         }
         #[cfg(novarocks_dev_controls)]
@@ -696,7 +614,7 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
         &self,
     ) -> Result<Arc<TestSplitConsumptionGate>, TestConsumptionGateFailure> {
         let mut state = self.state.lock().expect("split queue lock");
-        if state.closed {
+        if state.closed.is_some() {
             return Err(TestConsumptionGateFailure::Closed {
                 plan_node_id: self.plan_node_id,
             });
@@ -722,7 +640,7 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
     pub fn poll(&self) -> SplitPoll<S> {
         let notify = self.observable.defer_notify();
         let mut state = self.state.lock().expect("split queue lock");
-        if state.closed {
+        if state.closed.is_some() {
             return SplitPoll::Exhausted;
         }
         #[cfg(novarocks_dev_controls)]
@@ -740,14 +658,14 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
             // Popping the last split of a terminated plan node is itself a
             // state change siblings must observe, otherwise a driver parked on
             // "blocked" would never learn that the queue is now exhausted.
-            if state.pending.is_empty() && state.no_more_splits {
+            if state.pending.is_empty() && state.watermark.no_more_splits() {
                 notify.arm();
             }
             #[cfg(novarocks_dev_controls)]
             self.observe(QueueEvent::Dequeue, state);
             return SplitPoll::Ready(split);
         }
-        if state.no_more_splits {
+        if state.watermark.no_more_splits() {
             return SplitPoll::Exhausted;
         }
         SplitPoll::Blocked
@@ -758,12 +676,21 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
     /// This is also the cancellation path. It is idempotent, drops any split
     /// still queued (nothing will run it), and leaves no waiter parked.
     pub fn close(&self) {
+        self.close_with(QueueClose::Stopped)
+    }
+
+    /// The consumer has its result and needs no further input.
+    pub fn finish_demand(&self) {
+        self.close_with(QueueClose::NoDemand)
+    }
+
+    fn close_with(&self, reason: QueueClose) {
         let notify = self.observable.defer_notify();
         let mut state = self.state.lock().expect("split queue lock");
-        if state.closed {
+        if state.closed.is_some() {
             return;
         }
-        state.closed = true;
+        state.closed = Some(reason);
         #[cfg(novarocks_dev_controls)]
         let gate = state.consumption_gate.take();
         state.pending.clear();
@@ -783,7 +710,7 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
     /// a source operator can combine both the same way.
     pub fn has_more(&self) -> bool {
         let state = self.state.lock().expect("split queue lock");
-        !state.closed && !state.no_more_splits
+        !state.closed.is_some() && !state.watermark.no_more_splits()
     }
 
     pub fn queue_empty(&self) -> bool {
@@ -794,32 +721,17 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
     /// Whether the queue can never produce another split.
     pub fn is_exhausted(&self) -> bool {
         let state = self.state.lock().expect("split queue lock");
-        state.closed || (state.no_more_splits && state.pending.is_empty())
+        state.closed.is_some() || (state.watermark.no_more_splits() && state.pending.is_empty())
     }
 
     pub fn no_more_splits(&self) -> bool {
         let state = self.state.lock().expect("split queue lock");
-        state.no_more_splits
+        state.watermark.no_more_splits()
     }
 
     pub fn is_closed(&self) -> bool {
         let state = self.state.lock().expect("split queue lock");
-        state.closed
-    }
-
-    /// Record duplicates classified by a role before connector decoding.
-    ///
-    /// `preflight_sequences` intentionally leaves queue state unchanged, so a
-    /// role calls this only after the matching offer has committed. Duplicates
-    /// discovered again during that commit are accounted for by
-    /// [`Self::offer_splits`].
-    pub fn record_preflight_duplicate_splits(&self, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let mut state = self.state.lock().expect("split queue lock");
-        state.duplicate_splits_skipped =
-            state.duplicate_splits_skipped.saturating_add(count as u64);
+        state.closed.is_some()
     }
 
     pub fn progress(
@@ -850,9 +762,9 @@ impl<S: ScheduledSplitFacts> SplitQueue<S> {
             dequeued_through: state.dequeued_through,
             queued_bytes: state.queued_bytes,
             duplicate_splits_skipped: state.duplicate_splits_skipped,
-            max_accepted_sequence: state.max_accepted_sequence,
-            no_more_splits: state.no_more_splits,
-            closed: state.closed,
+            max_accepted_sequence: state.watermark.accepted_through().map(SplitSequence::get),
+            no_more_splits: state.watermark.no_more_splits(),
+            closed: state.closed.is_some(),
         }
     }
 
@@ -911,16 +823,23 @@ impl fmt::Display for SplitQueueKey {
 pub struct SplitQueues<S> {
     key: SplitQueueKey,
     config: SplitQueueConfig,
-    nodes: Mutex<HashMap<i32, Arc<SplitQueue<S>>>>,
+    nodes: std::collections::BTreeMap<i32, Arc<SplitQueue<S>>>,
     closed: AtomicBool,
 }
 
 impl<S: ScheduledSplitFacts> SplitQueues<S> {
-    fn new(key: SplitQueueKey, config: SplitQueueConfig) -> Arc<Self> {
+    fn new(
+        key: SplitQueueKey,
+        config: SplitQueueConfig,
+        members: impl IntoIterator<Item = i32>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             key,
             config,
-            nodes: Mutex::new(HashMap::new()),
+            nodes: members
+                .into_iter()
+                .map(|id| (id, SplitQueue::new(id, config)))
+                .collect(),
             closed: AtomicBool::new(false),
         })
     }
@@ -933,71 +852,25 @@ impl<S: ScheduledSplitFacts> SplitQueues<S> {
         self.config
     }
 
-    /// The queue for one plan node, created empty on first use.
-    ///
-    /// Both sides call this: the scan operator when it starts, possibly before
-    /// any split has arrived, and the split receiver when the first assignment
-    /// lands. After the attempt is closed this hands back a closed queue rather
-    /// than growing the map, so a late caller observes termination instead of a
-    /// queue that can never be served.
-    pub fn queue(&self, plan_node_id: i32) -> Arc<SplitQueue<S>> {
-        if self.closed.load(Ordering::Acquire) {
-            let queue = SplitQueue::new(plan_node_id, self.config);
-            queue.close();
-            return queue;
-        }
-        let mut nodes = self.nodes.lock().expect("task attempt split queues lock");
-        if self.closed.load(Ordering::Acquire) {
-            let queue = SplitQueue::new(plan_node_id, self.config);
-            queue.close();
-            return queue;
-        }
-        Arc::clone(
-            nodes
-                .entry(plan_node_id)
-                .or_insert_with(|| SplitQueue::new(plan_node_id, self.config)),
-        )
+    /// Look up the installed queue, including its final state after closure.
+    pub fn queue(&self, plan_node_id: i32) -> Option<Arc<SplitQueue<S>>> {
+        self.nodes.get(&plan_node_id).map(Arc::clone)
     }
 
-    /// The queue for one plan node, without creating it.
-    pub fn existing_queue(&self, plan_node_id: i32) -> Option<Arc<SplitQueue<S>>> {
-        let nodes = self.nodes.lock().expect("task attempt split queues lock");
-        nodes.get(&plan_node_id).map(Arc::clone)
-    }
-
-    pub fn plan_node_ids(&self) -> Vec<i32> {
-        let nodes = self.nodes.lock().expect("task attempt split queues lock");
-        let mut ids: Vec<i32> = nodes.keys().copied().collect();
-        ids.sort_unstable();
-        ids
+    pub fn queues(&self) -> impl Iterator<Item = (i32, &Arc<SplitQueue<S>>)> {
+        self.nodes.iter().map(|(&id, queue)| (id, queue))
     }
 
     pub fn stats(&self) -> Vec<(i32, SplitQueueStats)> {
-        let queues: Vec<(i32, Arc<SplitQueue<S>>)> = {
-            let nodes = self.nodes.lock().expect("task attempt split queues lock");
-            nodes
-                .iter()
-                .map(|(plan_node_id, queue)| (*plan_node_id, Arc::clone(queue)))
-                .collect()
-        };
-        let mut stats: Vec<(i32, SplitQueueStats)> = queues
-            .into_iter()
-            .map(|(plan_node_id, queue)| (plan_node_id, queue.stats()))
-            .collect();
-        stats.sort_unstable_by_key(|(plan_node_id, _)| *plan_node_id);
-        stats
+        self.nodes.iter().map(|(&id, q)| (id, q.stats())).collect()
     }
 
-    /// Close every queue of this attempt. Idempotent; each queue wakes once.
+    /// Close every queue of this attempt. Each original queue wakes once.
     pub fn close(&self) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        let queues: Vec<Arc<SplitQueue<S>>> = {
-            let mut nodes = self.nodes.lock().expect("task attempt split queues lock");
-            nodes.drain().map(|(_, queue)| queue).collect()
-        };
-        for queue in queues {
+        for queue in self.nodes.values() {
             queue.close();
         }
     }
@@ -1032,12 +905,13 @@ impl<S: ScheduledSplitFacts> SplitQueueRegistry<S> {
         &self,
         key: SplitQueueKey,
         config: SplitQueueConfig,
+        members: impl IntoIterator<Item = i32>,
     ) -> Arc<SplitQueues<S>> {
         let mut attempts = self.attempts.lock().expect("split queue registry lock");
         Arc::clone(
             attempts
                 .entry(key)
-                .or_insert_with(|| SplitQueues::new(key, config)),
+                .or_insert_with(|| SplitQueues::new(key, config, members)),
         )
     }
 

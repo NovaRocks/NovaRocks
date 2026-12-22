@@ -152,7 +152,11 @@ pub(crate) async fn describe_update(
         &signed,
         binding.metadata(),
         binding.planning_pin(),
-    )?;
+    )?
+    .with_mutation_target(
+        &target.table,
+        update.table.branch_is_explicit().then_some(reference),
+    );
     let assignments = super::async_preparation::describe_mutation_write_assignments(
         &query,
         &kind,

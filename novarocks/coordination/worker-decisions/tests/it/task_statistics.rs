@@ -725,22 +725,41 @@ fn dequeue_and_close_alone_publish_complete_versions() {
     let mut port = Port::default();
     activate(&mut core, &mut port);
     create(&mut core, &mut port, 1);
-    loaded(&mut core, &mut port, 1);
     core.handle(
         at(0),
-        NodeExecutionInput::Installed { task: task(1) },
+        NodeExecutionInput::LoadedTask {
+            task: task(1),
+            result: Ok(cost()),
+            shape: Default::default(),
+        },
         &mut port,
     )
     .unwrap();
     let mut progress = SplitProgress {
         plan_node_id: PlanNodeId::new(3).unwrap(),
-        received_through: Some(0),
+        received_through: Some(1),
         dequeued_through: None,
         queued_items: 1,
         queued_bytes: 100,
         window_bytes: 64,
         closed: false,
     };
+    core.handle(
+        at(0),
+        NodeExecutionInput::InstalledTask {
+            withdrawable_edges: Default::default(),
+            task: task(1),
+            split_progress: vec![SplitProgress {
+                received_through: None,
+                queued_items: 0,
+                queued_bytes: 0,
+                ..progress
+            }]
+            .into(),
+        },
+        &mut port,
+    )
+    .unwrap();
     for tick in 0..3 {
         let before = core.task(task(1)).unwrap().published.clone();
         core.handle(
@@ -758,7 +777,7 @@ fn dequeue_and_close_alone_publish_complete_versions() {
         let after = &core.task(task(1)).unwrap().published;
         assert!(after.version() > before.version());
         assert_eq!(&**after.split_progress(), &[progress]);
-        progress.dequeued_through = Some(0);
+        progress.dequeued_through = Some(1);
         progress.queued_items = 0;
         progress.queued_bytes = 0;
         progress.closed = tick == 1;
@@ -767,68 +786,53 @@ fn dequeue_and_close_alone_publish_complete_versions() {
 
 #[test]
 fn first_installed_version_carries_the_real_initial_queue_set() {
-    use novarocks_execution_types::{PlanNodeId, SplitOffer, SplitProgress, SplitSequence};
-    use novarocks_worker_decisions::{domain::TaskDomainInput, node_execution::TaskShape};
-    for (received_through, dequeued_through, queued_items) in
-        [(None, None, 0), (Some(1), None, 1), (Some(1), Some(1), 0)]
-    {
-        let mut core = core();
-        let mut port = Port::default();
-        activate(&mut core, &mut port);
-        create(&mut core, &mut port, 1);
-        let node = PlanNodeId::new(4).unwrap();
-        let initial_domains = received_through
+    use novarocks_execution_types::{PlanNodeId, SplitProgress};
+    use novarocks_worker_decisions::node_execution::TaskShape;
+    let mut core = core();
+    let mut port = Port::default();
+    activate(&mut core, &mut port);
+    create(&mut core, &mut port, 1);
+    let node = PlanNodeId::new(4).unwrap();
+    let step = core
+        .handle(
+            at(0),
+            NodeExecutionInput::LoadedTask {
+                task: task(1),
+                result: Ok(cost()),
+                shape: TaskShape::default(),
+            },
+            &mut port,
+        )
+        .unwrap();
+    assert!(
+        step.effects
             .iter()
-            .map(|_| TaskDomainInput::Split {
-                node,
-                offer: SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, false)
-                    .unwrap(),
-            })
-            .collect();
-        let step = core
-            .handle(
-                at(0),
-                NodeExecutionInput::LoadedTask {
-                    task: task(1),
-                    result: Ok(cost()),
-                    shape: TaskShape {
-                        split_nodes: [node].into(),
-                        ..Default::default()
-                    },
-                    initial_domains,
-                },
-                &mut port,
-            )
-            .unwrap();
-        assert!(step.effects.iter().any(|effect| matches!(
-            effect,
-            NodeExecutionEffect::InitialPreparationReady { refusal: None, .. }
-        )));
-        let initial = SplitProgress {
-            plan_node_id: node,
-            received_through,
-            dequeued_through,
-            queued_items,
-            queued_bytes: queued_items * 15,
-            window_bytes: 64,
-            closed: false,
-        };
-        assert!(!core.task(task(1)).unwrap().published.installed());
-        let step = core
-            .handle(
-                at(0),
-                NodeExecutionInput::InstalledTask {
-                    task: task(1),
-                    initial_queued: received_through.iter().map(|_| Some(1)).collect(),
-                    split_progress: vec![initial].into(),
-                },
-                &mut port,
-            )
-            .unwrap();
-        let published = &core.task(task(1)).unwrap().published;
-        assert_eq!(&**published.split_progress(), &[initial]);
-        assert!(step.effects.iter().any(|effect| matches!(effect,
-            NodeExecutionEffect::PublishTask { installed: true, snapshot, .. } if snapshot == published
-        )));
-    }
+            .any(|effect| matches!(effect, NodeExecutionEffect::EnqueuePreparation { .. }))
+    );
+    let initial = SplitProgress {
+        plan_node_id: node,
+        received_through: None,
+        dequeued_through: None,
+        queued_items: 0,
+        queued_bytes: 0,
+        window_bytes: 64,
+        closed: false,
+    };
+    assert!(!core.task(task(1)).unwrap().published.installed());
+    let step = core
+        .handle(
+            at(0),
+            NodeExecutionInput::InstalledTask {
+                withdrawable_edges: Default::default(),
+                task: task(1),
+                split_progress: vec![initial].into(),
+            },
+            &mut port,
+        )
+        .unwrap();
+    let published = &core.task(task(1)).unwrap().published;
+    assert_eq!(&**published.split_progress(), &[initial]);
+    assert!(step.effects.iter().any(|effect| matches!(effect,
+        NodeExecutionEffect::PublishTask { installed: true, snapshot, .. } if snapshot == published
+    )));
 }

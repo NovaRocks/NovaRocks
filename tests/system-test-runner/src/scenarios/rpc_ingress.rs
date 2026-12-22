@@ -224,7 +224,7 @@ impl Scenario for ApplyReplyCapacityRefusal {
             );
             ensure!(
                 outcome(release)? == proto::TaskOperationOutcome::Accepted
-                    && matches!(receipt_verdict(release)?.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) if ack.node_execution.as_ref()==Some(&node_execution) && ack.outcome==proto::ReleaseNodeExecutionOutcome::Released as i32),
+                    && matches!(receipt_verdict(release)?.ack.as_ref(),Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) if ack.node_execution.as_ref()==Some(&node_execution) && ack.state==proto::NodeExecutionState::Releasing as i32 && ack.termination_cause.is_none()),
                 "independent Release failed: {release:?}"
             );
             context.action("a bounded control response carried the exact Cancel refusal and the sibling Release acknowledgement");
@@ -232,7 +232,7 @@ impl Scenario for ApplyReplyCapacityRefusal {
         })();
         let release = session.release(context).and_then(|outcome| {
             ensure!(
-                outcome == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal,
+                outcome == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
                 "normal Release with the full receive limit did not settle: {outcome:?}"
             );
             Ok(())
@@ -614,7 +614,7 @@ impl Scenario for QueryMessageBounds {
         })();
         let cleanup = session.release(context).and_then(|reply| {
             ensure!(
-                reply == proto::ReleaseNodeExecutionOutcome::Released,
+                reply == proto::TaskOperationOutcome::Accepted,
                 "bounds probe did not release its original execution: {reply:?}"
             );
             Ok(())
@@ -1076,7 +1076,7 @@ impl Scenario for BlockingSaturationControl {
                 proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
                 "original timer NodeExecution",
             )?;
-            let Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) =
+            let Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) =
                 &receipt_verdict(&timer)?.ack
             else {
                 anyhow::bail!("timer NodeExecution omitted its typed NodeExecution receipt");
@@ -1085,7 +1085,6 @@ impl Scenario for BlockingSaturationControl {
                 ack.node_execution.as_ref() == Some(&expiring)
                     && ack.termination_cause
                         == Some(proto::NodeExecutionAbortCause::Abandoned as i32)
-                    && ack.outcome == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal as i32
                     && matches!(
                         proto::NodeExecutionState::try_from(ack.state),
                         Ok(proto::NodeExecutionState::Aborting
@@ -1158,15 +1157,15 @@ impl Scenario for BlockingSaturationControl {
                 proto::TaskOperationOutcome::Accepted,
                 "Release",
             )?;
-            let Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) =
+            let Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) =
                 &receipt_verdict(&receipt)?.ack
             else {
                 anyhow::bail!("Release control omitted its typed acknowledgement: {receipt:?}");
             };
             ensure!(
                 ack.node_execution.as_ref() == Some(&releasable)
-                    && proto::ReleaseNodeExecutionOutcome::try_from(ack.outcome)
-                        == Ok(proto::ReleaseNodeExecutionOutcome::Released)
+                    && ack.termination_cause.is_none()
+                    && ack.state == proto::NodeExecutionState::Releasing as i32
                     && matches!(
                         proto::NodeExecutionState::try_from(ack.state)?,
                         proto::NodeExecutionState::Releasing
@@ -1652,7 +1651,7 @@ impl Scenario for DisposalControl {
         let result = waiter.finish_after(pending.finish_after(primary));
         let cleanup = (|| -> Result<()> {
             ensure!(
-                session.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+                session.release(context)? == proto::TaskOperationOutcome::Accepted,
                 "original NodeExecution did not release"
             );
             super::result_delivery_support::await_idle(
@@ -1770,7 +1769,7 @@ impl Scenario for RegistryContentionControl {
             "sibling header replay did not retain the active sibling: {replay:?}"
         );
         ensure!(
-            sibling.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+            sibling.release(context)? == proto::TaskOperationOutcome::Accepted,
             "same-backend sibling did not actually release while the host action was held"
         );
         context.action("same-backend sibling replayed its original header and acknowledged closure during the held host action");
@@ -1788,7 +1787,7 @@ impl Scenario for RegistryContentionControl {
         await_installed(context, &held, &create)?;
         let identities = [identity];
         ensure!(
-            held.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+            held.release(context)? == proto::TaskOperationOutcome::Accepted,
             "held NodeExecution did not actually release after its host action exited"
         );
         observe_all_canceled_and_stopped(context, &held, &identities)?;
@@ -2329,8 +2328,8 @@ fn release_probe(
         "release held node",
     )?;
     ensure!(
-        matches!(&receipt_verdict(&receipt)?.ack,Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack))
-        if ack.node_execution.as_ref()==Some(&node) && ack.outcome==proto::ReleaseNodeExecutionOutcome::Released as i32),
+        matches!(&receipt_verdict(&receipt)?.ack,Some(proto::task_operation_verdict::Ack::NodeExecution(ack))
+        if ack.node_execution.as_ref()==Some(&node) && ack.state==proto::NodeExecutionState::Releasing as i32 && ack.termination_cause.is_none()),
         "unexpected release receipt {receipt:?}"
     );
     Ok(())

@@ -220,73 +220,211 @@ fn operation_identity_belongs_to_the_original_active_statement() {
     assert_eq!(fixture.control.statement_connector_identity(token), None);
 }
 
-struct Restricted;
-impl QueryAccess for Restricted {
-    fn can_view(&self, requester: &str, owner: &str) -> bool {
-        requester == owner || requester == "monitor"
-    }
-    fn can_kill(&self, requester: &str, owner: &str) -> bool {
-        requester == owner
+use futures::FutureExt;
+use novarocks_access_control::{AccessError, AccessSubject, StatementAccess, SystemAction};
+use novarocks_access_control_testkit::{Call, TestPolicy};
+
+fn access(user: &str, policy: Arc<TestPolicy>) -> StatementAccess {
+    StatementAccess {
+        subject: AccessSubject::new(user, vec![]).unwrap(),
+        policy,
     }
 }
 
-#[test]
-fn view_and_kill_decisions_are_independent_and_a_denied_target_stays_live() {
+fn unrestricted(user: &str) -> StatementAccess {
+    access(user, Arc::new(TestPolicy::default()))
+}
+
+fn restricted(user: &str) -> StatementAccess {
+    let policy = Arc::new(TestPolicy::default());
+    policy.decide(|subject, call| match call {
+        Call::System(SystemAction::ViewQueryOwnedBy(_)) if subject.user().as_ref() == "monitor" => {
+            Ok(())
+        }
+        _ => Err(AccessError::Denied("restricted".into())),
+    });
+    access(user, policy)
+}
+
+// Synchronous lifecycle fixtures use only policies with immediately ready futures.
+impl QueryControlService {
+    fn observe_client_query(
+        &self,
+        user: &str,
+        id: &str,
+        columns: ClientQueryColumns,
+        now: ClientQueryTime,
+    ) -> Option<ClientQueryObservation> {
+        self.visible_client_queries(
+            &unrestricted(user),
+            Some(&std::collections::BTreeSet::from([id.to_owned()])),
+            None,
+            1,
+            columns,
+            now,
+        )
+        .now_or_never()
+        .unwrap()
+        .unwrap()
+        .0
+        .pop()
+    }
+    fn next_client_query(
+        &self,
+        user: &str,
+        after: Option<&str>,
+        columns: ClientQueryColumns,
+        now: ClientQueryTime,
+    ) -> Option<ClientQueryObservation> {
+        self.visible_client_queries(&unrestricted(user), None, after, 1, columns, now)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+            .0
+            .pop()
+    }
+    fn observe_client_query_detail(
+        &self,
+        user: &str,
+        id: &str,
+        pruned: bool,
+        now: ClientQueryTime,
+    ) -> ClientQueryDetailLookup {
+        self.visible_query_detail(&unrestricted(user), id, pruned, now)
+            .now_or_never()
+            .unwrap()
+            .unwrap()
+    }
+    fn request_query_cancellation(
+        &self,
+        target: &str,
+        request: ManagementCancellationRequest,
+        now: ClientQueryTime,
+    ) -> Result<Option<Arc<ManagementCancellationReceipt>>, KillClientQueryError> {
+        let checked = self
+            .authorize_query_cancellation(&unrestricted("root"), target, request, now)
+            .now_or_never()
+            .unwrap()?;
+        self.cancel_authorized_query(checked, now)
+    }
+    fn kill_client_query(
+        &self,
+        requester: SessionToken,
+        target: &str,
+        message: Option<&str>,
+        now: ClientQueryTime,
+    ) -> Result<Arc<ManagementCancellationReceipt>, KillClientQueryError> {
+        self.request_query_cancellation(
+            target,
+            ManagementCancellationRequest::SqlKill {
+                requester,
+                message: message.map(Box::from),
+            },
+            now,
+        )?
+        .ok_or(KillClientQueryError::NotRunning)
+    }
+}
+
+#[tokio::test]
+async fn view_and_kill_are_independent_and_rechecked_after_a_live_query_finishes() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
-    fixture.control.lock().client_queries.access = Box::new(Restricted);
+    let service = &fixture.service;
     let target = fixture.post(None);
     let id = target.id().as_str();
-    let monitor = fixture.requester("monitor");
-    let check = |time| {
-        for pruned in [false, true] {
-            assert!(matches!(
-                fixture
-                    .service
-                    .observe_client_query_detail("guest", id, pruned, time),
-                ClientQueryDetailLookup::Forbidden
-            ));
-            assert!(matches!(
-                fixture
-                    .service
-                    .observe_client_query_detail("monitor", id, pruned, time),
-                ClientQueryDetailLookup::Found(_)
-            ));
-        }
-        for (user, visible) in [("guest", false), ("monitor", true), ("root", true)] {
-            let columns = ClientQueryColumns::default();
-            assert_eq!(
-                fixture
-                    .service
-                    .next_client_query(user, None, columns, time)
-                    .is_some(),
-                visible
-            );
-            assert_eq!(
-                fixture
-                    .service
-                    .observe_client_query(user, id, columns, time)
-                    .is_some(),
-                visible
-            );
-        }
-        assert_eq!(
-            fixture.service.kill_client_query(monitor, id, None, time),
-            Err(KillClientQueryError::PermissionDenied)
-        );
+    let policy = Arc::new(TestPolicy::default());
+    let monitor = access("monitor", policy.clone());
+    let owner = access("root", policy.clone());
+    let now = fixture.created;
+    let cancel = || ManagementCancellationRequest::Cancel {
+        user: "monitor".into(),
     };
-    check(fixture.at(1));
-    let lease = fixture.session(&target);
-    assert_eq!(fixture.observe(&target, 2).state, ClientQueryState::Queued);
-    drop(lease);
+    policy.decide(|_, _| Err(AccessError::Denied("restricted".into())));
+    assert!(matches!(
+        service
+            .visible_query_detail(&owner, id, false, now)
+            .await
+            .unwrap(),
+        ClientQueryDetailLookup::Found(_)
+    ));
     assert_eq!(
-        fixture.service.settle_client_query(
-            &target,
-            ClientQueryConclusion::Finished,
-            fixture.at(3)
-        ),
-        Some(ClientQueryConclusion::Finished)
+        service
+            .visible_client_queries(&owner, None, None, 10, ClientQueryColumns::default(), now)
+            .await
+            .unwrap()
+            .0
+            .len(),
+        1
     );
-    check(fixture.at(4));
+    assert!(policy.calls().is_empty());
+    assert!(matches!(
+        service
+            .authorize_query_cancellation(&monitor, id, cancel(), now)
+            .await,
+        Err(KillClientQueryError::PermissionDenied)
+    ));
+    assert!(service.client_query_cancellation(&target).is_none());
+    let (entered, release) =
+        policy.suspend(Call::System(SystemAction::ViewQueryOwnedBy("root".into())));
+    let (view, ()) = tokio::join!(
+        service.visible_query_detail(&monitor, id, false, now),
+        async {
+            entered.await.unwrap();
+            let other = fixture.post(None);
+            for item in [&other, &target] {
+                service.settle_client_query(item, ClientQueryConclusion::Finished, fixture.at(1));
+            }
+            release.send(Ok(())).unwrap();
+        }
+    );
+    let ClientQueryDetailLookup::Found(detail) = view.unwrap() else {
+        panic!("missing historical detail")
+    };
+    assert_eq!(detail.observation.state, ClientQueryState::Finished);
+    assert!(matches!(
+        service
+            .visible_query_detail(&monitor, id, true, now)
+            .await
+            .unwrap(),
+        ClientQueryDetailLookup::Forbidden
+    ));
+    policy.decide(|_, call| match call {
+        Call::System(SystemAction::KillQueryOwnedBy(_)) | Call::Owners(_) => Ok(()),
+        _ => Err(AccessError::Denied("restricted".into())),
+    });
+    let checked = service
+        .authorize_query_cancellation(&monitor, id, cancel(), now)
+        .await
+        .unwrap();
+    assert_eq!(
+        service.cancel_authorized_query(checked, now),
+        Err(KillClientQueryError::NotRunning)
+    );
+    let rows = service
+        .visible_client_queries(&monitor, None, None, 10, ClientQueryColumns::default(), now)
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        policy.calls().last().unwrap().1,
+        Call::Owners(["root".to_owned()].into())
+    );
+    policy.decide(|_, _| Err(AccessError::SourceUnavailable("offline".into())));
+    assert!(matches!(
+        service
+            .authorize_query_cancellation(&monitor, id, cancel(), now)
+            .await,
+        Err(KillClientQueryError::Authorization(
+            AccessError::SourceUnavailable(_)
+        ))
+    ));
+    assert!(matches!(
+        service
+            .visible_client_queries(&monitor, None, None, 10, ClientQueryColumns::default(), now)
+            .await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
 }
 
 #[test]
@@ -855,15 +993,22 @@ fn management_cancel_after_claim_prevents_session_installation_and_preserves_the
         max_history: 0,
         min_expire_age: Duration::from_millis(9),
     }));
-    fixture.control.lock().client_queries.access = Box::new(Restricted);
     let registration = fixture.post(None);
     let claim = fixture.claim(&registration);
     let cancel = |user: &str, at| {
-        fixture.service.request_query_cancellation(
-            registration.id().as_str(),
-            ManagementCancellationRequest::Cancel { user: user.into() },
-            fixture.at(at),
-        )
+        let checked = fixture
+            .service
+            .authorize_query_cancellation(
+                &restricted(user),
+                registration.id().as_str(),
+                ManagementCancellationRequest::Cancel { user: user.into() },
+                fixture.at(at),
+            )
+            .now_or_never()
+            .unwrap()?;
+        fixture
+            .service
+            .cancel_authorized_query(checked, fixture.at(at))
     };
     assert_eq!(
         cancel("another", 2),
@@ -908,19 +1053,26 @@ fn management_cancel_after_claim_prevents_session_installation_and_preserves_the
 #[test]
 fn management_kill_checks_the_original_work_and_cannot_override_sealed_success() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
-    fixture.control.lock().client_queries.access = Box::new(Restricted);
     let registration = fixture.post(None);
     let lease = fixture.session(&registration);
     let statement = fixture.begin(lease.token()).unwrap();
     let kill = |id: &ClientQueryId, user: &str, at| {
-        fixture.service.request_query_cancellation(
-            id.as_str(),
-            ManagementCancellationRequest::Kill {
-                user: user.into(),
-                message: "original message".into(),
-            },
-            fixture.at(at),
-        )
+        let checked = fixture
+            .service
+            .authorize_query_cancellation(
+                &restricted(user),
+                id.as_str(),
+                ManagementCancellationRequest::Kill {
+                    user: user.into(),
+                    message: "original message".into(),
+                },
+                fixture.at(at),
+            )
+            .now_or_never()
+            .unwrap()?;
+        fixture
+            .service
+            .cancel_authorized_query(checked, fixture.at(at))
     };
     assert_eq!(
         kill(registration.id(), "another", 2),
@@ -1378,4 +1530,101 @@ async fn cancellation_wakes_only_after_the_management_receipt_is_complete() {
     assert!(inspect.seen.load(Ordering::Acquire));
     assert!(work.as_mut().poll(&mut cx).is_ready());
     assert!(client.as_mut().poll(&mut cx).is_ready());
+}
+
+#[tokio::test]
+async fn filtered_query_page_keeps_the_scanned_cursor_and_skips_the_policy_for_own_rows() {
+    let fixture = Fixture::new(Some(ClientQueryHistoryConfig::default()));
+    let service = &fixture.service;
+    let mut ids = [
+        service.mint_client_query_id(),
+        service.mint_client_query_id(),
+        service.mint_client_query_id(),
+    ];
+    ids.sort();
+    let register = |index: usize, user: &str| {
+        service
+            .register_client_query(
+                ids[index].clone(),
+                crate::identity::StatementIdentity::declared(user).unwrap(),
+                None,
+                None,
+                fixture.created,
+            )
+            .unwrap()
+    };
+    let historical = register(0, "root");
+    let active = register(1, "root");
+    let own = register(2, "alice");
+    service.settle_client_query(&historical, ClientQueryConclusion::Finished, fixture.at(1));
+    let policy = Arc::new(TestPolicy::default());
+    policy.hide_query_owner("root");
+    let caller = access("alice", policy.clone());
+    let columns = ClientQueryColumns::default();
+    let ids = ids
+        .iter()
+        .map(|id| id.as_str().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    for points in [None, Some(&ids)] {
+        let before = policy.calls().len();
+        let (rows, cursor) = service
+            .visible_client_queries(&caller, points, None, 2, columns, fixture.at(2))
+            .await
+            .unwrap();
+        assert!(rows.is_empty());
+        assert_eq!(cursor.as_deref(), Some(active.id().as_str()));
+        let (rows, next) = service
+            .visible_client_queries(
+                &caller,
+                points,
+                cursor.as_deref(),
+                2,
+                columns,
+                fixture.at(2),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].query_id.as_str(), own.id().as_str());
+        assert!(next.is_none());
+        assert_eq!(policy.calls().len(), before + 1);
+        assert_eq!(
+            policy.calls()[before].1,
+            Call::Owners(["root".to_owned()].into())
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_authorized_kill_cannot_move_to_a_new_registration_for_the_same_id() {
+    let fixture = Fixture::new(None);
+    let original = fixture.post(None);
+    let service = &fixture.service;
+    let operator = unrestricted("operator");
+    let checked = service
+        .authorize_query_cancellation(
+            &operator,
+            original.id().as_str(),
+            ManagementCancellationRequest::Cancel {
+                user: "operator".into(),
+            },
+            fixture.at(1),
+        )
+        .await
+        .unwrap();
+    assert!(service.withdraw_client_query(&original));
+    let replacement = service
+        .register_client_query(
+            original.id().clone(),
+            crate::identity::StatementIdentity::declared("root").unwrap(),
+            None,
+            None,
+            fixture.at(2),
+        )
+        .unwrap();
+    assert_eq!(
+        service.cancel_authorized_query(checked, fixture.at(3)),
+        Err(KillClientQueryError::NotFound)
+    );
+    assert!(service.client_query_cancellation(&replacement).is_none());
 }

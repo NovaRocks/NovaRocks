@@ -478,6 +478,13 @@ pub struct QueryControlService {
     port: Arc<dyn QueryControlPort>,
 }
 
+/// A single checked request for the original registration. A target may finish
+/// or leave history while authorization or the final command stage waits.
+pub struct AuthorizedQueryCancellation {
+    target: ClientQueryText,
+    request: ManagementCancellationRequest,
+}
+
 impl QueryControlService {
     pub fn termination_timeout(&self) -> std::time::Duration {
         self.port.termination_timeout()
@@ -657,72 +664,132 @@ impl QueryControlService {
             .is_ok_and(|lifecycle| lifecycle.record_client_query_event(statement, event, time))
     }
 
-    pub fn kill_client_query(
+    pub async fn authorize_query_cancellation(
         &self,
-        requester: SessionToken,
-        target: &str,
-        message: Option<&str>,
-        now: ClientQueryTime,
-    ) -> Result<Arc<ManagementCancellationReceipt>, KillClientQueryError> {
-        self.request_query_cancellation(
-            target,
-            ManagementCancellationRequest::SqlKill {
-                requester,
-                message: message.map(Box::from),
-            },
-            now,
-        )?
-        .ok_or(KillClientQueryError::NotRunning)
-    }
-
-    /// A successful request without a receipt found an authorized live target
-    /// but did not win cancellation. A terminal target returns NotRunning.
-    pub fn request_query_cancellation(
-        &self,
+        access: &novarocks_access_control::StatementAccess,
         target: &str,
         request: ManagementCancellationRequest,
+        now: ClientQueryTime,
+    ) -> Result<AuthorizedQueryCancellation, KillClientQueryError> {
+        use novarocks_access_control::{AccessError, SystemAction};
+        if target.is_empty()
+            || !target
+                .bytes()
+                .all(|byte| byte == b'_' || byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        {
+            return Err(KillClientQueryError::InvalidId);
+        }
+        let lifecycle = self
+            .client_query_lifecycle()
+            .map_err(|_| KillClientQueryError::UnknownRequester)?;
+        let (target, owner) = lifecycle
+            .query_owner(target, now)
+            .ok_or(KillClientQueryError::NotFound)?;
+        if owner.as_str() != access.subject.user().as_ref() {
+            access
+                .check_system(SystemAction::KillQueryOwnedBy(owner.as_str().into()))
+                .await
+                .map_err(|e| match e {
+                    AccessError::Denied(_) => KillClientQueryError::PermissionDenied,
+                    other => KillClientQueryError::Authorization(other),
+                })?;
+        }
+        Ok(AuthorizedQueryCancellation { target, request })
+    }
+
+    pub fn cancel_authorized_query(
+        &self,
+        authorized: AuthorizedQueryCancellation,
         now: ClientQueryTime,
     ) -> Result<Option<Arc<ManagementCancellationReceipt>>, KillClientQueryError> {
         self.client_query_lifecycle()
             .map_err(|_| KillClientQueryError::UnknownRequester)?
-            .request_query_cancellation(target, request, now)
+            .request_query_cancellation(&authorized.target, authorized.request, now)
     }
 
-    pub fn observe_client_query(
+    pub async fn visible_query_detail(
         &self,
-        principal: &str,
-        id: &str,
-        columns: ClientQueryColumns,
-        now: ClientQueryTime,
-    ) -> Option<ClientQueryObservation> {
-        self.client_query_lifecycle()
-            .ok()?
-            .observe_client_query(principal, id, columns, now)
-    }
-
-    pub fn next_client_query(
-        &self,
-        principal: &str,
-        after: Option<&str>,
-        columns: ClientQueryColumns,
-        now: ClientQueryTime,
-    ) -> Option<ClientQueryObservation> {
-        self.client_query_lifecycle()
-            .ok()?
-            .next_client_query(principal, after, columns, now)
-    }
-
-    pub fn observe_client_query_detail(
-        &self,
-        principal: &str,
+        access: &novarocks_access_control::StatementAccess,
         id: &str,
         pruned: bool,
         now: ClientQueryTime,
-    ) -> ClientQueryDetailLookup {
-        self.client_query_lifecycle()
-            .map_or(ClientQueryDetailLookup::Missing, |lifecycle| {
-                lifecycle.observe_client_query_detail(principal, id, pruned, now)
-            })
+    ) -> novarocks_access_control::AccessResult<ClientQueryDetailLookup> {
+        use novarocks_access_control::{AccessError, SystemAction};
+        let lifecycle = self
+            .client_query_lifecycle()
+            .map_err(|_| AccessError::SourceUnavailable("Query control unavailable".into()))?;
+        let Some((target, owner)) = lifecycle.query_owner(id, now) else {
+            return Ok(ClientQueryDetailLookup::Missing);
+        };
+        if owner.as_str() != access.subject.user().as_ref() {
+            match access
+                .check_system(SystemAction::ViewQueryOwnedBy(owner.as_str().into()))
+                .await
+            {
+                Err(AccessError::Denied(_)) => return Ok(ClientQueryDetailLookup::Forbidden),
+                outcome => outcome?,
+            }
+        }
+        Ok(lifecycle.observe_client_query_detail(&target, pruned, ClientQueryTime::now()))
+    }
+
+    /// The cursor is the last scanned id, even if every row was filtered.
+    /// Never retain SQL or execution details while a policy decision is pending.
+    pub async fn visible_client_queries(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        ids: Option<&std::collections::BTreeSet<String>>,
+        after: Option<&str>,
+        limit: usize,
+        columns: ClientQueryColumns,
+        now: ClientQueryTime,
+    ) -> novarocks_access_control::AccessResult<(Vec<ClientQueryObservation>, Option<String>)> {
+        use novarocks_access_control::{AccessError, Names};
+        let lifecycle = self
+            .client_query_lifecycle()
+            .map_err(|_| AccessError::SourceUnavailable("Query control unavailable".into()))?;
+        let mut candidates = Vec::new();
+        if let Some(ids) = ids {
+            let start = after.map_or(std::ops::Bound::Unbounded, std::ops::Bound::Excluded);
+            candidates.extend(
+                ids.range::<str, _>((start, std::ops::Bound::Unbounded))
+                    .filter_map(|id| lifecycle.query_owner(id, now))
+                    .take(limit),
+            );
+        } else {
+            while candidates.len() < limit {
+                let previous = candidates.last().map(|(id, _)| id.as_str()).or(after);
+                let Some(row) = lifecycle.next_query_owner(previous, now) else {
+                    break;
+                };
+                candidates.push(row);
+            }
+        }
+        let cursor = candidates
+            .last()
+            .filter(|_| candidates.len() == limit)
+            .map(|(id, _)| id.as_str().to_owned());
+        let caller = access.subject.user().as_ref();
+        let owners = candidates
+            .iter()
+            .map(|(_, owner)| owner.as_str())
+            .filter(|&user| user != caller)
+            .map(str::to_owned)
+            .collect::<Names>();
+        let visible = if owners.is_empty() {
+            owners
+        } else {
+            access
+                .policy
+                .filter_view_query_owned_by(&access.subject, owners)
+                .await?
+        };
+        let rows = candidates
+            .into_iter()
+            .filter(|(_, owner)| owner.as_str() == caller || visible.contains(owner.as_str()))
+            .filter_map(|(target, _)| lifecycle.observe_client_query(&target, columns, now))
+            .collect();
+        Ok((rows, cursor))
     }
 
     pub fn subscribe_client_query_history(

@@ -523,7 +523,7 @@ async fn actual_split_call_cancellation_stops_its_own_ap_and_waits_for_the_origi
                             Some(original.request().identity()),
                         ),
                         Ok(D::UpdateTask(original)) => {
-                            ("UpdateTask", None, Some(original.request().identity()))
+                            ("UpdateTask", None, Some(original.identity()))
                         }
                         Ok(D::ReleaseNodeExecution(original)) => {
                             ("Release", Some(original.node_execution()), None)

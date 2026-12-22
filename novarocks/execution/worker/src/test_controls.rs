@@ -281,27 +281,54 @@ impl RpcHoldClaim {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReplayRequest {
+    task: TaskIdentity,
+    operation: novarocks_execution_types::TaskOperationId,
+    node: novarocks_execution_types::PlanNodeId,
+    offer: novarocks_execution_types::SplitOffer,
+    fingerprint: novarocks_execution_types::ContentFingerprint,
+}
+#[derive(Debug)]
+struct PendingReplay {
+    original: ReplayRequest,
+    // Closing this sender releases the original terminal event, including
+    // on rollback or a reconnect while the first response is in flight.
+    hold: tokio::sync::watch::Sender<Option<RpcFaultClaim>>,
+}
+
 pub struct RpcReplayTargetReservation {
     controls: Arc<RpcTestControls>,
-    identity: TaskIdentity,
-    operation: novarocks_execution_types::TaskOperationId,
-    cancellation: ControlCancellation,
+    original: ReplayRequest,
+    claim: Option<RpcFaultClaim>,
+    dropped: bool,
 }
 impl RpcReplayTargetReservation {
-    pub fn cancellation(&self) -> ControlCancellation {
-        self.cancellation.clone()
+    pub fn activate(&mut self, claim: RpcFaultClaim) -> Result<(), String> {
+        self.claim = Some(claim);
+        Ok(())
     }
-}
-impl Drop for RpcReplayTargetReservation {
-    fn drop(&mut self) {
+    pub fn acknowledgement_dropped(&mut self) {
         let mut pending = self
             .controls
             .replay_reservations
             .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let execution = self.identity.query_execution_id();
-        if pending.get(&execution) == Some(&(self.identity, self.operation)) {
-            pending.remove(&execution);
+            .unwrap_or_else(|e| e.into_inner());
+        let target = pending
+            .get_mut(&self.original.task.query_execution_id())
+            .expect("selected terminal delivery");
+        target.hold.send_replace(self.claim.take());
+        self.dropped = true;
+    }
+}
+impl Drop for RpcReplayTargetReservation {
+    fn drop(&mut self) {
+        if !self.dropped {
+            self.controls
+                .replay_reservations
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.original.task.query_execution_id());
         }
     }
 }
@@ -316,9 +343,7 @@ pub struct RpcTestControls {
     holds: Vec<HoldGrant>,
     held_once: Mutex<HashSet<usize>>,
     claimed: Mutex<HashMap<(QueryLifecycleFaultKind, QueryExecutionId), RpcFaultClaim>>,
-    replay_reservations: Mutex<
-        HashMap<QueryExecutionId, (TaskIdentity, novarocks_execution_types::TaskOperationId)>,
-    >,
+    replay_reservations: Mutex<HashMap<QueryExecutionId, PendingReplay>>,
     restart: Mutex<
         HashMap<
             novarocks_execution_types::task_execution::identity::NodeExecutionRef,
@@ -349,9 +374,45 @@ impl RpcTestControls {
         let execution = identity.query_execution_id();
         let process = identity.worker_process_id();
         let kind = QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop;
-        // A replay uses the original gate. It never reserves or claims another.
+        let novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent) = request.domain()
+        else {
+            return Ok(None);
+        };
+        if !intent.no_more_splits() || intent.offer().range().is_none() {
+            return Ok(None);
+        }
+        let original = ReplayRequest {
+            task: identity,
+            operation: request.envelope().operation_id(),
+            node: intent.node(),
+            offer: intent.offer(),
+            fingerprint: intent.payload().fingerprint(),
+        };
         let claimed = self.claimed.lock().map_err(|_| "Fault claim lock failed")?;
         if claimed.contains_key(&(kind, execution)) {
+            drop(claimed);
+            let matched = {
+                let mut pending = self
+                    .replay_reservations
+                    .lock()
+                    .map_err(|_| "Replay reservation lock failed")?;
+                if !pending
+                    .get(&execution)
+                    .is_some_and(|row| row.original == original && row.hold.borrow().is_some())
+                {
+                    return Ok(None);
+                }
+                pending.remove(&execution).unwrap()
+            };
+            let claim = matched
+                .hold
+                .borrow()
+                .clone()
+                .expect("selected ACK was dropped");
+            if !claim.cancellation().is_active() || claim.action_ended()? {
+                return Err("Replay arrived after the selected fault window".into());
+            }
+            claim.record_replay_exit(ReplayExit::Matched)?;
             return Ok(None);
         }
         for grant in self
@@ -393,30 +454,58 @@ impl RpcTestControls {
             {
                 continue;
             }
-            // Nonterminal updates cannot own the one terminal replay barrier.
-            if !request.domains().iter().any(|domain| {
-                matches!(domain,
-                novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent)
-                    if intent.no_more_splits() && intent.offer().range().is_some())
-            }) {
-                continue;
-            }
-            let mut reservations = self
+            let mut pending = self
                 .replay_reservations
                 .lock()
                 .map_err(|_| "Replay reservation lock failed")?;
-            if reservations.contains_key(&execution) {
-                return Err("the selected replay gate already has an in-flight reservation".into());
+            if pending.contains_key(&execution) {
+                return Ok(None);
             }
-            reservations.insert(execution, (identity, request.envelope().operation_id()));
+            pending.insert(
+                execution,
+                PendingReplay {
+                    original,
+                    hold: tokio::sync::watch::channel(None).0,
+                },
+            );
             return Ok(Some(RpcReplayTargetReservation {
                 controls: Arc::clone(self),
-                identity,
-                operation: request.envelope().operation_id(),
-                cancellation: grant.handle.cancellation(),
+                original,
+                claim: None,
+                dropped: false,
             }));
         }
         Ok(None)
+    }
+
+    /// Delay only the selected terminal status on the RPC stream. Dropping
+    /// the receiver (e.g. on disconnect) leaves the same selection intact.
+    pub fn terminal_status_hold(
+        &self,
+        task: TaskIdentity,
+    ) -> Option<impl std::future::Future<Output = Result<(), String>> + Send + use<>> {
+        let mut rx = self
+            .replay_reservations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&task.query_execution_id())
+            .filter(|row| row.original.task == task)?
+            .hold
+            .subscribe();
+        Some(async move {
+            let claim = loop {
+                if let Some(claim) = rx.borrow_and_update().clone() {
+                    break claim;
+                }
+                if rx.changed().await.is_err() {
+                    return Ok(());
+                }
+            };
+            tokio::select! {
+                _=rx.changed()=>Ok(()),
+                end=claim.wait_for_action_end()=>end,
+            }
+        })
     }
 
     pub fn claimed_task_update_replay(

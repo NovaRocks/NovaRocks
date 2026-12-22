@@ -332,7 +332,7 @@ SQL client
 
 - `novarocks/query/statements/src/cpu/bounded_worker.rs` 管理真实线程和队列。普通 Full 可取消等待。
   `novarocks/coordination/attempt/src/core/sends.rs` 将共享创建头随首次普通 Apply 发出。
-  `effect.rs::requires_control_progress` 决定控制推进，Update 仅非空纯关闭走控制。
+  `effect.rs::requires_control_progress` 决定控制推进，Task 更新一次只做一种业务，撤回目的端经控制路径独立推进。
   普通发送在原期限内等连接就绪，按原参与发送历史中止。`novarocks/rpc/coordinator/src/data_runtime/subscription.rs`
   为长订阅按需扩展连接，短观察独立。订阅依源修订号续接，见 ADR-0315、ADR-0328 和 ADR-0350。
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
@@ -410,7 +410,11 @@ SQL client
   `physical_type_v2.rs` 与 `physical_expression_v2.rs` 拥有对应 frozen vocabulary。
 
 - `idl/novarocks/{service.proto,execution_shared.proto,physical_package_v2.proto}`
-  `FrozenFragment` 仅携带 opaque package；旧计划树字段永久 reserved。
+  `CreateTaskRequest` 分开携带共享物理包与逐 Task 部署。接管与安装分别观察。
+  `novarocks/execution/worker/src/worker_task_execution/catalog_authority.rs` 在 Provider I/O 前核对实际编译出的目录子集。
+  `novarocks/server/coordinator/src/query_execution/split_assignment/round.rs` 按源关好再交末批。
+  `novarocks/execution/kernel/src/connector/scan_queue.rs` 以入队前缀、封口和需求回答重放。
+  `novarocks/coordination/attempt/src/port_projection.rs` 按实际节点回执判断关闭，失效重试沿原截止点，见 ADR-0360。
   `execution_shared.proto` 保留 RF 与类型共享消息的 `novarocks.plan` namespace；
   Rust `plan` 模块仍存在不代表存在 v1 decoder。
 

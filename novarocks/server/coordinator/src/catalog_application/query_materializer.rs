@@ -295,6 +295,7 @@ pub struct CatalogServiceMaterializer<'a> {
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
     query_local_overlays: HashMap<(String, String, String), QueryLocalTableOverlay>,
+    restrict_mv_data: bool,
     mv_storage_for_definition:
         Option<Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>>,
 }
@@ -310,6 +311,7 @@ pub struct QueryLocalTableOverlay {
     catalog: String,
     namespace: String,
     table: String,
+    mutation_target: Option<(String, Option<String>)>,
     key: QueryTableBindingKey,
     materialize:
         Arc<dyn Fn(SqlTableBindingId) -> Result<QueryTableBinding, String> + Send + Sync + 'static>,
@@ -332,9 +334,35 @@ impl QueryLocalTableOverlay {
             catalog: catalog.into(),
             namespace: namespace.into(),
             table: table.into(),
+            mutation_target: None,
             key,
             materialize: Arc::new(materialize),
         }
+    }
+
+    /// The signed match lookup may isolate the target under a generated name
+    /// and replace the branch selector with a snapshot. Retain its SQL identity.
+    pub(crate) fn with_mutation_target(mut self, table: &str, branch: Option<String>) -> Self {
+        self.mutation_target = Some((table.to_owned(), branch));
+        self
+    }
+
+    pub(crate) fn mutation_access(
+        &self,
+        read: &novarocks_sql::compiler::RelationAccess,
+    ) -> Option<novarocks_sql::compiler::RelationAccess> {
+        let (target, branch) = self.mutation_target.as_ref()?;
+        if read.span != novarocks_sql_parser::SYNTHETIC
+            || read.relation.catalog != self.catalog
+            || read.relation.namespace != self.namespace
+            || read.relation.table != self.table
+        {
+            return None;
+        }
+        let mut original = read.clone();
+        original.relation.table.clone_from(target);
+        original.branch.clone_from(branch);
+        Some(original)
     }
 
     fn key(&self) -> (String, String, String) {
@@ -347,6 +375,11 @@ impl QueryLocalTableOverlay {
 }
 
 impl<'a> CatalogServiceMaterializer<'a> {
+    pub(crate) fn with_mv_restriction(mut self, restricted: bool) -> Self {
+        self.restrict_mv_data = restricted;
+        self
+    }
+
     pub(crate) fn with_mv_storage_for_definition(
         mut self,
         storage: Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>,
@@ -380,6 +413,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
             local_views: None,
             system_relations: None,
             catalog_application: None,
+            restrict_mv_data: false,
             mv_storage_for_definition: None,
             query_local_overlays: overlays
                 .into_iter()
@@ -1668,14 +1702,17 @@ mod tests {
             )
             .unwrap();
         for partitioned in [true, false] {
+            let nested = partitioned.then_some(r#"SELECT f.partition.p FROM "orders$files" f"#);
             for sql in [
                 "SELECT * FROM \"orders$partitions\"",
                 "SELECT p.* FROM DB.\"ORDERS$partitions\" p",
                 "SELECT * FROM ICE.DB.\"ORDERS$partitions\"",
                 "WITH orders AS (SELECT 7 AS content) SELECT p.* FROM \"orders$partitions\" p",
                 "SELECT count(*) FROM \"orders$partitions\"",
+                "SELECT count(*) FROM \"orders$files\"",
+                "SELECT count(*) FROM \"orders$files\" WHERE record_count > 0",
                 "SELECT p.file_count FROM \"orders$partitions\" p JOIN ice.db.\"orders$files\" f ON p.total_size = f.file_size_in_bytes",
-            ] {
+            ].into_iter().chain(nested) {
                 let service =
                     crate::catalog_application::query_catalog::new_query_catalog_service();
                 let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
@@ -1693,8 +1730,8 @@ mod tests {
                 );
                 let control = SqlCompileControl::unbounded();
                 let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-                use crate::fixtures::functions::{Aggregate, Value, installed};
-                let sealed = installed(&[&Aggregate, &Value]);
+                use crate::fixtures::functions::{Aggregate, Collection, Value, installed};
+                let sealed = installed(&[&Aggregate, &Collection, &Value]);
                 let request = SqlFinalPlanCompileRequest::new(
                     novarocks_physical_plan::PlanVersionId::try_new([71; 16]).unwrap(),
                     SqlStatementInput::parsed_query(Box::new(query)),
@@ -1720,7 +1757,9 @@ mod tests {
                     },
                     DEFAULT_COMPLETION_LIMITS,
                 )
-                .with_catalog_qualifications(qualifications.clone());
+                .with_catalog_qualifications(qualifications.clone())
+                .require_relation_access();
+                let mut checked = false;
                 let mut progress =
                     SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap();
                 loop {
@@ -1736,10 +1775,49 @@ mod tests {
                             let resolved = catalog.resolve_metadata_table_typed(Some(&relation.catalog), &relation.namespace, &relation.table, kind).unwrap();
                             CatalogRelationFact::resolved(need, resolved).unwrap()
                         }).collect::<Vec<_>>().into_boxed_slice()),
+                        SqlNeedBatch::RelationAccess { id, relations } => {
+                            assert!(!checked);
+                            checked = true;
+                            assert_eq!(calls.load(Ordering::SeqCst), 1);
+                            if sql.contains("$partitions") {
+                                assert_eq!(relations[0].relation.table, "orders$partitions");
+                                assert_eq!(relations[1].relation.table, "orders$files");
+                                let mut files = std::collections::BTreeSet::from([
+                                    "content".to_owned(),
+                                    "record_count".to_owned(),
+                                    "file_size_in_bytes".to_owned(),
+                                ]);
+                                if partitioned {
+                                    files.insert("partition".into());
+                                }
+                                assert_eq!(relations[1].columns, files);
+                                if sql.contains("count(*)") {
+                                    assert!(relations[0].columns.is_empty());
+                                }
+                                if sql.contains("JOIN") {
+                                    assert_eq!(relations[0].columns, ["file_count".into(), "total_size".into()].into());
+                                    assert_eq!(relations[2].relation.table, "orders$files");
+                                    assert_eq!(relations[2].columns, ["file_size_in_bytes".into()].into());
+                                }
+                            } else {
+                                assert_eq!(relations.len(), 1);
+                                assert_eq!(relations[0].relation.table, "orders$files");
+                                let column = if sql.contains("WHERE") {
+                                    Some("record_count")
+                                } else if sql.contains("partition.p") {
+                                    Some("partition")
+                                } else {
+                                    None
+                                };
+                                assert_eq!(relations[0].columns, column.into_iter().map(str::to_owned).collect());
+                            }
+                            SqlFactBatch::RelationAccess(*id)
+                        }
                         SqlNeedBatch::Statistics(needs) => SqlFactBatch::Statistics(needs.iter().map(|need| StatisticsFact::try_new(need, need.metrics().to_vec(), novarocks_sql::planning::dml::DmlStatisticsEvidence::Missing {
                             binding: need.binding(), label: "ice.db.orders$files".into(), reason: "no statistics in metadata binding test".into(),
                         }).unwrap()).collect::<Vec<_>>().into_boxed_slice()),
                         SqlNeedBatch::ConnectorReads(needs) => {
+                            assert!(checked);
                             assert!(!needs.is_empty(), "{sql}");
                             if !sql.contains("JOIN") {
                                 assert_eq!(needs.len(), 1, "{sql}");

@@ -36,7 +36,7 @@ use novarocks_connector_api::connector::read_stack::{
     HostAddress, SchemaTableName, SplitWeight, SystemTableUnitHint,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_rpc_codec::connector_read::{MAX_PATH_BYTES, MAX_SPLITS_PER_ASSIGNMENT};
+use novarocks_rpc_codec::connector_read::MAX_PATH_BYTES;
 
 use crate::iceberg::spec::{
     FormatVersion, ManifestContentType, ManifestFile, PartitionSpec, Schema, TableMetadata,
@@ -993,7 +993,7 @@ impl ConnectorSplitEnumerator for SystemManifestSplitEnumerator {
             return Err(invalid("connector split batch size must be positive"));
         }
         if self.closed {
-            return Ok(ConnectorSplitBatch::closed());
+            return Ok(ConnectorSplitBatch::finished());
         }
         if self.exhausted {
             return Ok(ConnectorSplitBatch::finished());
@@ -1006,7 +1006,6 @@ impl ConnectorSplitEnumerator for SystemManifestSplitEnumerator {
             return Ok(ConnectorSplitBatch::finished());
         }
 
-        let max_size = max_size.min(MAX_SPLITS_PER_ASSIGNMENT);
         let mut produced = Vec::with_capacity(max_size.min(self.manifests.len()));
         while produced.len() < max_size {
             let Some(manifest) = self.manifests.pop_front() else {

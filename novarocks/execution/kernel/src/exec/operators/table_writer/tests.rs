@@ -98,7 +98,7 @@ fn test_runtime_state_with_partitioning_buffer(partitioning_buffer_bytes: usize)
         )
         .expect("test execution runtime"),
     );
-    RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
+    RuntimeState::for_local_execution(None, None, None, None, Some(runtime))
 }
 
 fn install_construction(operator: &mut dyn Operator, state: &RuntimeState) {
@@ -2971,7 +2971,6 @@ fn fragment_cancel_waits_for_writer_abort_and_releases_queued_memory() {
     let fragment = Arc::new(TaskContext::new(
         None,
         Arc::clone(&runtime_state),
-        None,
         None,
         None,
         None,

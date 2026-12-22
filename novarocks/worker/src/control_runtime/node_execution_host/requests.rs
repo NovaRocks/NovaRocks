@@ -1005,6 +1005,9 @@ impl NodeExecutionRequestCustody {
             NodeExecutionCommand::Abort { .. } => {
                 crate::control_runtime::request_observation::NodeExecutionObservationKind::Abort
             }
+            NodeExecutionCommand::Release => {
+                crate::control_runtime::request_observation::NodeExecutionObservationKind::Release
+            }
             _ => crate::control_runtime::request_observation::NodeExecutionObservationKind::Other,
         };
         let metadata = RequestMetadata {
@@ -1088,7 +1091,6 @@ impl NodeExecutionRequestCustody {
                 self.endpoint.metadata().operation,
                 self.protocol_observation_kind,
                 &body,
-                result,
             );
             if let Err((error, body)) =
                 self.runtime
@@ -1946,7 +1948,7 @@ impl NodeExecutionHostRecord {
         let task = original.identity();
         let operation = original.envelope().operation_id();
         let class = self.check_request_admission(RequestAdmissionKind::TaskUpdateInspection(
-            task_route::task_update_class(original.domains()),
+            task_route::task_update_class(original.domain()),
         ))?;
         let (mut custody, handle) = NodeExecutionRequestCustody::admit_with_endpoint(
             self,

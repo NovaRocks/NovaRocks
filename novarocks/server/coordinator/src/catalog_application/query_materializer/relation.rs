@@ -298,6 +298,13 @@ impl CatalogServiceMaterializer<'_> {
                         "view memo and its retained generation name another catalog".into(),
                     ));
                 }
+                if self.restrict_mv_data && view.is_materialized() {
+                    let binding = view
+                        .bind_mv_declaration(&self.bindings)
+                        .map_err(SqlCompileError::Compilation)?;
+                    let table = self.relation_table_for_need(need, binding, None)?;
+                    return CatalogRelationFact::resolved(need, table).map_err(fact_error);
+                }
                 self.view_fact(need, view.definition)
             }
             MemoizedQueryRelation::SelectionRefused(fact) => {

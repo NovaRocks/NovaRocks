@@ -425,7 +425,7 @@ impl TaskExecutionHost for UnroutedTaskExecutionHost {
         _descriptor: &TaskDescriptor,
         _domain: &TaskDomainUpdate,
         _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
         Err(HostRejection::from_domain(
             TaskFailureCategory::Internal,
             UnroutedBinding,
@@ -734,10 +734,6 @@ fn compose_worker_application_services(
     .map_err(|error| {
         WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error.to_string())
     })?;
-    // A declared test refinement uses the same actual execution Host as the
-    // Worker Node. This port cannot submit or reconstruct an UpdateTask.
-    #[cfg(novarocks_dev_controls)]
-    let test_update_host: Arc<dyn novarocks_worker::TaskExecutionHost> = execution_host.clone();
     let worker_node = WorkerNodeRuntime::start_prepared(novarocks_worker::WorkerNodeConfig {
         observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
         backend: worker_process_id,
@@ -767,7 +763,6 @@ fn compose_worker_application_services(
         task_execution_ingress
             .install_test_controls(
                 session.rpc_controls.clone(),
-                test_update_host,
                 session
                     .scope()
                     .grants_for(novarocks_dev_controls::ROLE_LIFECYCLE_DOMAIN)

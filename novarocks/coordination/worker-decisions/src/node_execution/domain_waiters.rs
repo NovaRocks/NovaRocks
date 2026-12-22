@@ -26,7 +26,7 @@ pub(super) enum TaskDomainWaiter {
     Request {
         request: NonZeroU64,
         payload: PayloadId,
-        updates: Vec<TaskDomainInput>,
+        update: TaskDomainInput,
     },
     Completed {
         request: NonZeroU64,
@@ -53,10 +53,7 @@ impl NodeExecutionCore {
     }
     pub(super) fn refresh_task_domain_waiter(&mut self, task: TaskIdentity) {
         if !self.pending_task_updates.contains_key(&task)
-            && self
-                .tasks
-                .get(&task)
-                .is_some_and(|record| record.initial_creation.is_none())
+            && self.tasks.contains_key(&task)
             && self.task_domain_waiters.contains_key(&task)
         {
             self.runnable_task_domains.insert(task);
@@ -102,11 +99,11 @@ impl NodeExecutionCore {
             TaskDomainWaiter::Request {
                 request,
                 payload,
-                updates,
+                update,
             } => {
-                // This request already consumed its original cut. Starting
-                // the journal never repeats task_request_cut/handle_request.
-                self.start_task_domain(request, task, payload, updates, step)?;
+                // This request already consumed its original cut. Applying
+                // the update never repeats task_request_cut/handle_request.
+                self.start_task_domain(request, task, payload, update, step)?;
             }
         }
         Ok(())

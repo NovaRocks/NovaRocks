@@ -588,12 +588,25 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, result: bool) -> Arc<L
 /// each sender and destination instance.
 struct RecordingTransmitter {
     unit: Arc<UnitLoopback>,
-    rows: Mutex<BTreeMap<(UniqueId, UniqueId), Vec<Row>>>,
-    recordings: Mutex<BTreeMap<(UniqueId, i32), Arc<PreparedUnitRecording>>>,
+    rows: Mutex<
+        BTreeMap<
+            (
+                novarocks_execution_types::TaskIdentity,
+                novarocks_execution_types::TaskIdentity,
+            ),
+            Vec<Row>,
+        >,
+    >,
+    recordings:
+        Mutex<BTreeMap<(novarocks_execution_types::TaskIdentity, i32), Arc<PreparedUnitRecording>>>,
 }
 
 impl RecordingTransmitter {
-    fn rows(&self, sender: UniqueId, destination: UniqueId) -> Vec<Row> {
+    fn rows(
+        &self,
+        sender: novarocks_execution_types::TaskIdentity,
+        destination: novarocks_execution_types::TaskIdentity,
+    ) -> Vec<Row> {
         self.rows
             .lock()
             .unwrap()
@@ -626,7 +639,7 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
         done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
     ) {
         let key = (
-            frame.receiver.stream.source().task_key(),
+            frame.receiver.stream.source().task(),
             frame.receiver.stream.destination_node().get(),
         );
         let recording = self
@@ -646,8 +659,8 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
             .lock()
             .unwrap()
             .entry((
-                frame.receiver.stream.source().task_key(),
-                frame.receiver.stream.destination_task_key(),
+                frame.receiver.stream.source().task(),
+                frame.receiver.stream.destination(),
             ))
             .or_default()
             .extend(carried);
@@ -745,7 +758,7 @@ fn register(
         bindings,
     } = materialize_compiled_exchange_receivers(
         program,
-        instance,
+        Some(fixture.task(instance)),
         &ExchangeInputAssignments::new(BTreeMap::from([(
             receiver,
             ExchangeInputAssignment::new(NonZeroUsize::new(sources.len()).unwrap()),
@@ -762,15 +775,13 @@ fn register(
     bindings
 }
 
-fn destination(instance: UniqueId, sender: UniqueId, ordinal: u32, count: u32) -> TaskDestination {
-    TaskDestination::new(
-        instance,
-        RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-        sender,
-        ordinal,
-        count,
-    )
-    .expect("destination")
+fn destination(
+    fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
+    instance: UniqueId,
+    ordinal: u32,
+    count: u32,
+) -> TaskDestination {
+    fixture.destination(instance, ordinal, count)
 }
 
 fn stream_sink(
@@ -786,17 +797,14 @@ fn stream_sink(
             .recordings
             .lock()
             .unwrap()
-            .insert((instance, node), Arc::new(recording))
+            .insert((fixture.task(instance), node), Arc::new(recording))
             .is_none(),
         "each source branch has one original recording declaration"
     );
     fixture
         .sink(
             program,
-            &TaskSinkAssignment::StreamDestinations {
-                destinations,
-                sender_id: None,
-            },
+            &TaskSinkAssignment::StreamDestinations { destinations },
             instance,
             Arc::clone(transmitter) as Arc<dyn ExchangeFrameTransmitter>,
             None,
@@ -887,7 +895,7 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
         SOURCE_FINST,
         PARTIAL_FINSTS
             .iter()
-            .map(|instance| destination(*instance, SOURCE_FINST, 0, 1))
+            .map(|instance| destination(&fixture, *instance, 0, 1))
             .collect(),
         &transmitter,
     );
@@ -907,8 +915,8 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
             &partial,
             instance,
             vec![destination(
+                &fixture,
                 FINAL_FINST,
-                instance,
                 u32::try_from(ordinal).unwrap(),
                 u32::try_from(PARTIAL_FINSTS.len()).unwrap(),
             )],
@@ -932,8 +940,10 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
     run(&fixture, &last, sink, final_bindings, FINAL_FINST);
 
     SplitRun {
-        partial_inputs: PARTIAL_FINSTS.map(|instance| transmitter.rows(SOURCE_FINST, instance)),
-        partial_outputs: PARTIAL_FINSTS.map(|instance| transmitter.rows(instance, FINAL_FINST)),
+        partial_inputs: PARTIAL_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(SOURCE_FINST), fixture.task(instance))),
+        partial_outputs: PARTIAL_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(instance), fixture.task(FINAL_FINST))),
         result: output.take_chunks().iter().flat_map(rows_of).collect(),
     }
 }

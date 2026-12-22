@@ -104,6 +104,7 @@ pub struct Core {
     caps: OperationWaitCaps,
     budget: Duration,
     limits: FrozenTransportLimits,
+    price: crate::dispatch::TaskPricing,
     next: u64,
     started: bool,
     running: bool,
@@ -165,7 +166,7 @@ impl Core {
         )
     }
 
-    fn from_start(start: AttemptStart) -> Result<Self, Error> {
+    fn from_start(start: AttemptStart, price: crate::dispatch::TaskPricing) -> Result<Self, Error> {
         let AttemptStart {
             activation,
             plan,
@@ -187,7 +188,6 @@ impl Core {
             transport,
             retry,
             pumps,
-            require_split_completion,
             require_all_task_terminals,
         } = plan;
         let graph = TaskGraph::from_frozen(graph)?;
@@ -222,11 +222,6 @@ impl Core {
         let split_source = split_sources.next();
         if split_sources.next().is_some() {
             return Err(schedule("more than one original split profile Source"));
-        }
-        if require_split_completion && split_source.is_none() {
-            return Err(schedule(
-                "required split completion has no original split pump",
-            ));
         }
         let mut dynamic_sources = pumps.iter().filter_map(|(source, kind)| {
             matches!(kind, crate::effect::PumpKind::DynamicFilters).then_some(*source)
@@ -277,9 +272,6 @@ impl Core {
         }
         execution.bind_diagnostic_collector(diagnostics);
         execution.bind_split_pump(split_source);
-        if require_split_completion {
-            execution.require_split_completion();
-        }
         execution.bind_dynamic_feedback(dynamic_source);
         let mut projected = BTreeMap::new();
         for (p, material) in headers {
@@ -311,6 +303,7 @@ impl Core {
             caps: wait_caps,
             budget: max_error_duration,
             limits: transport,
+            price,
             next: 0,
             started: false,
             running: false,

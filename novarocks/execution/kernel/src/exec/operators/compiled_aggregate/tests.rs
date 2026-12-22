@@ -982,7 +982,7 @@ impl AggregatePressure {
         );
         let (runtime, manager, pump) =
             component_worker_with_memory(test_execution_function_set(), manager);
-        let state = RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
+        let state = RuntimeState::for_local_execution(None, None, None, None, Some(runtime))
             .with_test_query_memory();
         let binding = state
             .query_memory()

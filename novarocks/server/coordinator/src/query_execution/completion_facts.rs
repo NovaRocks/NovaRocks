@@ -374,6 +374,10 @@ impl CoordinatorCatalogFacts {
         }
     }
 
+    pub(crate) fn restrict_mv_data(&self) -> bool {
+        self.owners.connector_control.restrict_materialized_views()
+    }
+
     fn materializer(
         &self,
     ) -> Result<
@@ -392,6 +396,7 @@ impl CoordinatorCatalogFacts {
             self.scope.query_local_overlays.clone(),
         )
         .with_catalog_application(self.owners.catalog_application.as_deref())
+        .with_mv_restriction(self.restrict_mv_data())
         .with_local_views(self.local_views.clone()?)
         .with_system_relations(self.owners.system_relations().clone()))
     }
@@ -412,8 +417,97 @@ impl CoordinatorCatalogFacts {
     }
 }
 
+fn statement_access(
+    owners: &CompletionFactOwners,
+    scope: &StatementFactScope,
+) -> Result<novarocks_access_control::StatementAccess, SqlCompileError> {
+    let novarocks_connector_types::OperationIdentity::Statement(subject) =
+        scope.connector_context.identity()
+    else {
+        return Err(SqlCompileError::InvalidRequest(
+            "Statement relation access requires an authenticated caller".into(),
+        ));
+    };
+    Ok(novarocks_access_control::StatementAccess {
+        subject: subject.clone(),
+        policy: owners.connector_control.access_control(),
+    })
+}
+
+async fn wait_for_access(
+    stop: &novarocks_resource_api::stop::StopToken,
+    span: novarocks_sql_parser::Span,
+    check: impl Future<Output = novarocks_access_control::AccessResult>,
+) -> Result<(), SqlCompileError> {
+    tokio::select! {
+        biased;
+        () = stop.stopped() => Err(SqlCompileError::Cancelled),
+        result = check => result.map_err(|error| SqlCompileError::access(error, span)),
+    }
+}
+
+pub(crate) async fn check_select(
+    stop: &novarocks_resource_api::stop::StopToken,
+    access: &novarocks_access_control::StatementAccess,
+    read: &novarocks_sql::compiler::RelationAccess,
+) -> Result<(), SqlCompileError> {
+    use novarocks_access_control::TableName;
+    wait_for_access(
+        stop,
+        read.span,
+        access.check_select_from_columns(
+            &read.relation.catalog,
+            TableName::new(&read.relation.namespace, &read.relation.table),
+            read.branch.clone(),
+            read.columns.clone(),
+        ),
+    )
+    .await
+}
+
 #[async_trait]
 impl CatalogFactPort for CoordinatorCatalogFacts {
+    async fn check_relation_access(
+        &self,
+        relations: &[novarocks_sql::compiler::RelationAccess],
+    ) -> Result<(), SqlCompileError> {
+        if relations.is_empty() {
+            return Ok(());
+        }
+        let access = statement_access(&self.owners, &self.scope)?;
+        for read in relations {
+            let target = self
+                .scope
+                .query_local_overlays
+                .iter()
+                .find_map(|overlay| overlay.mutation_access(read));
+            check_select(
+                self.scope.connector_context.stop(),
+                &access,
+                target.as_ref().unwrap_or(read),
+            )
+            .await?;
+        }
+        if self.restrict_mv_data() {
+            for read in relations {
+                if crate::catalog_application::query_catalog::relation::is_mv_data_read(
+                    &self.scope.bindings,
+                    &read.relation,
+                )
+                .await?
+                {
+                    return Err(SqlCompileError::access(
+                        novarocks_access_control::AccessError::NotSupported(
+                            crate::mv::domain::iceberg_guard::MV_DATA_UNAVAILABLE.into(),
+                        ),
+                        read.span,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn resolve_relations(
         &self,
         needs: &[CatalogRelationNeed],

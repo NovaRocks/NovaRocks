@@ -41,8 +41,6 @@ mod preparation_memory_control;
 mod prepared_exit_control;
 pub(crate) mod prepared_owner;
 mod project_materialization;
-#[cfg(novarocks_dev_controls)]
-mod task_update_replay_gate;
 mod type_materialization;
 
 #[cfg(test)]

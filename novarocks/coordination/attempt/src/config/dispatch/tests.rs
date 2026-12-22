@@ -15,13 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Control classification depends on the exact frozen Update domains.
+//! Control classification depends on the exact frozen update.
 
 use super::*;
 use crate::effect::{OperationIntent, TaskDomainIntent};
 use novarocks_execution_types::{
-    DomainVersion, EdgeOpenVersion, ExchangeEdgeId, OperationEnvelope, OperationKind,
-    OperationWaitCaps,
+    ExchangeEdgeId, OperationEnvelope, OperationKind, OperationWaitCaps,
 };
 #[test]
 fn only_nonempty_pure_closing_updates_are_control_progress() {
@@ -29,19 +28,18 @@ fn only_nonempty_pure_closing_updates_are_control_progress() {
     let identity = execution.graph().root_identity();
     let edge = ExchangeEdgeId::new(1).unwrap();
     let close = TaskDomainIntent::CloseExchangeDestination {
-        version: DomainVersion::FIRST,
-        edge,
-        destination: identity,
+        destinations: vec![(edge, identity)],
     };
-    let open = TaskDomainIntent::OpenExchangeEdges {
-        version: EdgeOpenVersion::FIRST,
-        edges: vec![edge],
-    };
-    for (updates, control) in [
-        (vec![], false),
-        (vec![open.clone()], false),
-        (vec![open, close.clone()], false),
-        (vec![close], true),
+    let open = TaskDomainIntent::OpenExchangeEdges { edges: vec![edge] };
+    for (domain, control) in [
+        (open, false),
+        (close, true),
+        (
+            TaskDomainIntent::CloseExchangeDestination {
+                destinations: Vec::new(),
+            },
+            false,
+        ),
     ] {
         let kind = OperationKind::UpdateTask;
         let op = OperationIntent::UpdateTask {
@@ -51,7 +49,7 @@ fn only_nonempty_pure_closing_updates_are_control_progress() {
                 OperationWaitCaps::DEFAULT.for_kind(kind),
             ),
             identity,
-            domains: updates.into(),
+            domain: domain.into(),
         };
         assert_eq!(op.requires_control_progress(), control);
         assert_eq!(

@@ -115,7 +115,10 @@ fn typed_size(id: &str) -> usize {
         operation::{NodeExecutionDomainReceipt, PlanNodeSplitReceipt, TaskDomainReceipt},
     };
     match id {
-        "novarocks.TaskDomainReceipt" => size_of::<TaskDomainReceipt>(),
+        "novarocks.UpdateTaskAck" => size_of::<TaskDomainReceipt>(),
+        "novarocks.CloseExchangeDestinationDomain" => {
+            size_of::<(novarocks_execution_types::ExchangeEdgeId, TaskIdentity)>()
+        }
         "novarocks.TaskSplitPlanNodeReceipt" => size_of::<PlanNodeSplitReceipt>(),
         "novarocks.NodeExecutionDomainReceipt" => size_of::<NodeExecutionDomainReceipt>(),
         // Decoding builds the ordered typed vector and freezes it in an Arc.
@@ -455,16 +458,13 @@ mod tests {
         let id = novarocks_execution_types::testkit::task_operation_id();
         for packed in [false, true] {
             let mut edges = Vec::new();
-            for value in 1..=crate::domain::MAX_OPEN_EDGES {
+            for value in 1..=4096 {
                 if !packed {
                     edges.push(0x08);
                 }
                 prost::encoding::encode_varint(value as u64, &mut edges);
             }
-            let mut open = if packed { message(1, &edges) } else { edges };
-            open.extend([0x10, 0x01]);
-            let mut domain = message(3, &open);
-            domain.extend([0x20, 0x01]);
+            let open = if packed { message(1, &edges) } else { edges };
             // Singular nested messages merge. Each original occurrence is
             // counted even though Prost retains only the final identity.
             let mut ack = message(1, &[]).repeat(1024);
@@ -472,7 +472,7 @@ mod tests {
                 1,
                 &crate::identity::encode_task_identity(identity).encode_to_vec(),
             ));
-            ack.extend(message(2, &domain));
+            ack.extend(message(4, &open));
             let mut verdict = wire::TaskOperationVerdict {
                 outcome: wire::TaskOperationOutcome::Accepted as i32,
                 ..Default::default()
@@ -523,7 +523,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(typed.identity(), identity);
-            assert_eq!(ack.accepted_domains.len(), 1);
+            assert!(ack.receipt.is_some());
         }
     }
 }

@@ -48,8 +48,6 @@ fn send_to_test_endpoint(
             .receiver
             .stream,
         sender_count: 2,
-        sender_id: 0,
-        backend_number: 0,
         units: vec![DecodedExchangeUnit {
             range: ExchangeUnitRange {
                 sequence: ExchangeUnitSequence::FIRST,

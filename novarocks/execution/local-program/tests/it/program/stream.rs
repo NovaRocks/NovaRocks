@@ -113,6 +113,7 @@ fn router_graph(projection: RouteProjection) -> Result<LocalProgramGraph, LocalP
     };
     let branch = |node, columns, role| {
         StaticStreamBranch::try_new(
+            novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
             node,
             DataStreamPartitionType::Unpartitioned,
             vec![],
@@ -260,6 +261,7 @@ fn program_summary_table_rejects_duplicate_kinds_and_all_current_node_authors() 
         ),
     ]);
     let branch = StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         21,
         DataStreamPartitionType::Unpartitioned,
         vec![],

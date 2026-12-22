@@ -220,7 +220,6 @@ impl AttemptCreationHeaderMaterial {
                     facts.initial_credential.clone(),
                     facts.identity.clone(),
                 )
-                .with_required_task_catalogs(facts.requires_task_catalogs)
                 .with_query_deadline(facts.query_deadline)
                 .with_max_wait(envelope.max_wait()),
             )

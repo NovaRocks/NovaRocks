@@ -225,7 +225,6 @@ impl CatalogCommandExecutor {
         current_catalog: Option<&str>,
         current_database: &str,
         connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-        request: &novarocks_query::admitted_query_context::RequestContext,
     ) -> Result<StatementResult, CommandError> {
         match command {
             CatalogSqlCommand::CreateCatalog(command) => {
@@ -274,19 +273,13 @@ impl CatalogCommandExecutor {
                 *if_exists,
                 connector_context,
             ),
-            CatalogSqlCommand::ShowCreateTable { name } => execute_show_create_table(
-                self,
-                name.clone(),
-                current_catalog,
-                current_database,
-                connector_context,
-                crate::query::local_command_producer(request)
-                    .map_err(crate::query::procedure_command_error)?,
-            ),
+
             CatalogSqlCommand::TruncateTable { .. } => {
                 Err(("TRUNCATE belongs to the DML lifecycle executor".to_string()).into())
             }
-            CatalogSqlCommand::CreateTable(_) | CatalogSqlCommand::AlterIcebergTable(_) => {
+            CatalogSqlCommand::ShowCreateTable { .. }
+            | CatalogSqlCommand::CreateTable(_)
+            | CatalogSqlCommand::AlterIcebergTable(_) => {
                 Err(("catalog command belongs to a dedicated semantic adapter".to_string()).into())
             }
         }
@@ -641,14 +634,20 @@ pub(crate) fn create_like_column(
     })
 }
 
-fn execute_show_create_table(
+pub(crate) struct TableDefinition {
+    pub(crate) catalog: String,
+    pub(crate) columns: novarocks_access_control::Columns,
+    pub(crate) output: StatementResult,
+}
+
+pub(crate) fn execute_show_create_table(
     executor: &CatalogCommandExecutor,
     table_name: ObjectName,
     current_catalog: Option<&str>,
     current_database: &str,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     producer: LocalResultProducer,
-) -> Result<StatementResult, CommandError> {
+) -> Result<TableDefinition, CommandError> {
     let target = crate::catalog_application::resolver::resolve_existing_table_target(
         executor,
         &table_name,
@@ -709,10 +708,28 @@ fn execute_show_create_table(
         &loaded,
         properties,
     )?;
-    producer
+    let output = producer
         .text_row(&[("Table", &target.table), ("Create Table", &ddl)])
         .map(|result| StatementResult::Local(result, None))
-        .map_err(crate::query::procedure_command_error)
+        .map_err(crate::query::procedure_command_error)?;
+    let names = loaded
+        .definition_facts
+        .columns()
+        .iter()
+        .map(|column| {
+            loaded
+                .schema()
+                .field(column.field_ordinal() as usize)
+                .name()
+                .clone()
+        })
+        .collect();
+    let table = novarocks_access_control::TableName::new(target.namespace, target.table);
+    Ok(TableDefinition {
+        catalog: target.catalog,
+        columns: [(table, names)].into(),
+        output,
+    })
 }
 
 #[cfg(test)]

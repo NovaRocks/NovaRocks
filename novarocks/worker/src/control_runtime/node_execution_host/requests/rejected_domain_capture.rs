@@ -359,7 +359,7 @@ impl NodeExecutionHostRecord {
                     .is_some_and(|permit| permit.id() == request.token)
         });
         if original.task_update_inspection != Some(task)
-            || original.class != task_route::task_update_class(raw.domains())
+            || original.class != task_route::task_update_class(raw.domain())
             || original.expected_task != Some(task)
             || task.verify_node_execution(node_execution).is_err()
             || raw.envelope().operation_id() != metadata.operation

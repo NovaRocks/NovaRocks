@@ -417,3 +417,81 @@ fn optimize_preparation_passes_the_bound_threshold_without_replacing_zero() {
         );
     }
 }
+
+#[tokio::test]
+async fn table_procedures_check_the_resolved_target_then_the_read_and_import_permissions() {
+    use novarocks_access_control::{
+        AccessError, AccessSubject, CatalogAction as Action, StatementAccess, TableName,
+    };
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    for procedure in [
+        "optimize",
+        "optimize_manifests",
+        "remove_orphan_files",
+        "expire_snapshots",
+        "create_tag",
+        "drop_tag",
+        "add_files",
+    ] {
+        let sql = format!("ALTER TABLE lake.ns.t EXECUTE {procedure}");
+        let TrinoStatement::TableExecute(node) = parse_statement(&sql).unwrap() else {
+            panic!("table procedure")
+        };
+        let kind = novarocks_query::sql::table_procedure::declared_table_procedure_kind(
+            &node.procedure_name,
+        )
+        .unwrap();
+        let name = || TableName::new("ns", "t");
+        let mut expected = vec![
+            Action::ExecuteTableProcedure {
+                table: name(),
+                procedure: procedure.into(),
+            },
+            Action::SelectFromColumns {
+                table: name(),
+                branch: None,
+                columns: Default::default(),
+            },
+        ];
+        if procedure == "add_files" {
+            expected.push(Action::InsertIntoTable {
+                table: name(),
+                branch: None,
+            })
+        }
+        let expected = expected
+            .into_iter()
+            .map(|action| Call::Catalog("lake".into(), action))
+            .collect::<Vec<_>>();
+        for index in 0..=expected.len() {
+            let denied = expected.get(index).cloned();
+            let policy = std::sync::Arc::new(TestPolicy::default());
+            policy.decide(move |_, call| {
+                if denied.as_ref() == Some(call) {
+                    Err(AccessError::Denied("procedure authorization".into()))
+                } else {
+                    Ok(())
+                }
+            });
+            let access = StatementAccess {
+                subject: AccessSubject::new("alice", vec![]).unwrap(),
+                policy: policy.clone(),
+            };
+            let result = MaintenanceCommandExecutor::check_table_procedure(
+                &access,
+                "lake",
+                name(),
+                &node,
+                kind,
+            )
+            .await;
+            assert_eq!(result.is_ok(), index == expected.len(), "{sql}");
+            let calls = policy
+                .calls()
+                .into_iter()
+                .map(|(_, call)| call)
+                .collect::<Vec<_>>();
+            assert_eq!(calls, expected[..(index + 1).min(expected.len())], "{sql}");
+        }
+    }
+}

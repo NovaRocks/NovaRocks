@@ -73,7 +73,6 @@ pub(super) fn start() -> AttemptStart {
             },
             retry: Default::default(),
             pumps: Box::new([]),
-            require_split_completion: false,
             require_all_task_terminals: false,
         },
         ids: IdSeed::new(1, 100),
@@ -104,7 +103,7 @@ pub(super) fn claim(source: AttemptSourceId) -> AttemptInputClaim {
     }
 }
 pub(super) fn boot(start: AttemptStart) -> (Core, AttemptStep) {
-    let mut core = Core::new(start).unwrap();
+    let mut core = Core::new(start, crate::test_support::test_budget().price).unwrap();
     let step = core
         .handle(
             core.now,

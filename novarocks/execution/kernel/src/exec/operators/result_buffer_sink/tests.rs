@@ -225,7 +225,7 @@ fn values_chunk(values: Vec<i32>) -> Chunk {
 }
 
 fn runtime_state() -> RuntimeState {
-    RuntimeState::for_local_execution(Some(QueryOptions::default()), None, None, None, None, None)
+    RuntimeState::for_local_execution(Some(QueryOptions::default()), None, None, None, None)
 }
 
 fn prepare_test_sink(operator: &mut dyn Operator) {

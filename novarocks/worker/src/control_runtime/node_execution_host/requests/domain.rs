@@ -28,8 +28,8 @@ use crate::control_runtime::{
     request_ready::RequestReadySlot,
 };
 use crate::{
-    TaskExecutionHost, task_domain_execution::apply_planned_task_domain_updates,
-    task_port::TaskRuntimePort, task_proposal_ingress::DiscardedProposal,
+    TaskExecutionHost, task_domain_execution::apply_change, task_port::TaskRuntimePort,
+    task_proposal_ingress::DiscardedProposal,
 };
 use novarocks_control_runtime::{
     actor_turn::{ActorRegistration, ActorRuntime, ActorTurnError, EffectTicket},
@@ -150,7 +150,7 @@ impl TaskCaptures {
 }
 enum Rich {
     Task {
-        updates: Option<ManuallyDrop<Vec<TaskDomainUpdate>>>,
+        update: Option<ManuallyDrop<TaskDomainUpdate>>,
         target: TaskCaptures,
     },
     NodeExecution {
@@ -228,12 +228,12 @@ impl DomainCustody {
         if let Some(error) = error {
             return Err((error, binding, original, target));
         }
-        let (_, task, updates) = original.into_parts();
+        let (_, task, update) = original.into_parts();
         Ok(Self::capture(
             binding,
             Some(task),
             Rich::Task {
-                updates: Some(ManuallyDrop::new(updates)),
+                update: Some(ManuallyDrop::new(update)),
                 target: TaskCaptures {
                     descriptor: target.descriptor.map(ManuallyDrop::new),
                     port: Some(ManuallyDrop::new(target.port)),
@@ -315,15 +315,10 @@ impl DomainCustody {
             state.rich.take().expect("original domain input")
         };
         let result = catch_unwind(AssertUnwindSafe(|| match &mut rich {
-            Rich::Task { updates, target } => Ok(NodeExecutionCommand::UpdateTask {
+            Rich::Task { update, target } => Ok(NodeExecutionCommand::UpdateTask {
                 task: target.port().identity(),
                 payload: self.0.binding.payload,
-                updates: updates
-                    .as_ref()
-                    .expect("original Task updates")
-                    .iter()
-                    .map(task_input)
-                    .collect(),
+                update: task_input(update.as_deref().expect("original Task update")),
             }),
             Rich::NodeExecution {
                 update,
@@ -438,29 +433,23 @@ impl DomainCustody {
             return Err((DomainHostError::WrongOwner, author));
         }
         let operation = match &ticket.effect {
-            WorkerAction::NodeExecution(NodeExecutionEffect::ApplyTaskDomains {
+            WorkerAction::NodeExecution(NodeExecutionEffect::ApplyTaskDomain {
                 request,
                 task,
                 payload,
-                progressions,
+                change,
             }) if state.request == Some(input_id(*request))
                 && state.task == Some(*task)
                 && *payload == self.0.binding.payload =>
             {
-                let Rich::Task { updates, .. } =
-                    state.rich.as_ref().expect("original Task rich input")
-                else {
-                    return Err((DomainHostError::WrongOwner, author));
-                };
-                if updates.as_ref().expect("original Task updates").len() != progressions.len()
-                    || !author.is_task(*task)
+                if !matches!(state.rich.as_ref(), Some(Rich::Task { .. })) || !author.is_task(*task)
                 {
                     return Err((DomainHostError::WrongPlan, author));
                 }
                 Operation::TaskApply {
                     request: input_id(*request),
                     task: *task,
-                    plan: progressions.clone(),
+                    plan: change.clone(),
                 }
             }
             WorkerAction::NodeExecution(NodeExecutionEffect::ApplyNodeExecutionDomain {
@@ -822,18 +811,11 @@ pub(super) fn task_input(update: &TaskDomainUpdate) -> TaskDomainInput {
             version: *version,
             fingerprint: payload.fingerprint(),
         },
-        TaskDomainUpdate::OpenExchangeEdges { version, edges } => TaskDomainInput::Open {
-            version: *version,
+        TaskDomainUpdate::OpenExchangeEdges { edges } => TaskDomainInput::Open {
             edges: edges.clone(),
         },
-        TaskDomainUpdate::CloseExchangeDestination {
-            version,
-            edge,
-            destination,
-        } => TaskDomainInput::Close {
-            version: *version,
-            edge: *edge,
-            destination: *destination,
+        TaskDomainUpdate::CloseExchangeDestination { destinations } => TaskDomainInput::Close {
+            destinations: destinations.clone(),
         },
     }
 }
@@ -979,7 +961,7 @@ enum Operation {
     TaskApply {
         request: InputId,
         task: TaskIdentity,
-        plan: Arc<Vec<DomainProgression>>,
+        plan: Arc<TaskDomainInput>,
     },
     NodeExecutionApply {
         request: InputId,
@@ -1116,7 +1098,7 @@ impl DomainHostJob {
                     task,
                     plan,
                 },
-                Rich::Task { updates, target },
+                Rich::Task { update, target },
             ) => {
                 // A Request admitted before retirement can still hold a descriptor
                 // after the original execution host has released its runtime.
@@ -1128,17 +1110,17 @@ impl DomainHostJob {
                     }));
                 }
                 let descriptor = target.descriptor().ok_or(DomainHostError::WrongPhase)?;
-                let result = match apply_planned_task_domain_updates(
+                let result = match apply_change(
                     target.host(),
                     descriptor,
-                    updates.as_ref().expect("original Task updates"),
+                    update.as_ref().expect("original Task update"),
                     plan,
                     self.owner.0.binding.operation,
                 ) {
-                    Ok(queued) => Ok(queued),
+                    Ok(applied) => Ok(applied),
                     Err(rejection) => {
                         let refusal = DomainRefusal {
-                            outcome: rejection.domain_failure_outcome(),
+                            outcome: crate::task_domain_execution::failure_outcome(&rejection),
                             failure: rejection.operation_failure(),
                         };
                         // This exact original source reaches the Task before
@@ -1149,7 +1131,7 @@ impl DomainHostJob {
                                 .port()
                                 .ingress()
                                 .submit(TaskConclusionProposal::Failed {
-                                    cause: rejection.into_host().into_failure(),
+                                    cause: rejection.into_failure(),
                                     phase: TaskFailurePhase::Execution,
                                 });
                         // Retirement can also win during the host call. Only a
@@ -1323,16 +1305,11 @@ impl Drop for DomainHostJob {
 
 fn dispose_on_host(rich: &mut Rich) {
     match rich {
-        Rich::Task { updates, target } => {
+        Rich::Task { update, target } => {
             // Stop at the first foreign destructor panic. Remaining captures
             // are independently wrapped, so unwind cannot cascade through them.
-            if let Some(updates) = updates.as_mut() {
-                while let Some(original) = updates.pop() {
-                    drop(original);
-                }
-            }
-            if let Some(empty) = updates.take() {
-                drop(ManuallyDrop::into_inner(empty));
+            if let Some(original) = update.take() {
+                drop(ManuallyDrop::into_inner(original));
             }
             if let Some(source) = target.refused_source.take() {
                 drop(ManuallyDrop::into_inner(source));

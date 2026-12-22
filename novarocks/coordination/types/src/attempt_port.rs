@@ -118,6 +118,8 @@ pub enum AttemptConvergenceClosure {
     RemoteTrackingEnded {
         // The same immutable frozen set, not a new per-progress graph copy.
         exact_node_executions: std::sync::Arc<[NodeExecutionRef]>,
+        /// Missing entries alone reached the deadline without a decision.
+        resolved: std::collections::BTreeMap<NodeExecutionRef, AttemptNodeExecutionConvergence>,
     },
 }
 

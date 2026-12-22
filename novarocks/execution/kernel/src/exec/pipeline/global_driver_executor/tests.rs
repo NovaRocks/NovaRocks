@@ -219,7 +219,6 @@ fn m03a_driver_polls_and_destroys_each_task_under_its_own_binding() {
             None,
             None,
             None,
-            None,
         ));
         let completion = DriverGroupCompletion::new(1, runtime.error_state());
         assert!(executor.submit(vec![DriverRunner::new(
@@ -286,7 +285,6 @@ fn stopped_observer_sees_driver_owned_backing_already_released() {
     let task_ctx = Arc::new(TaskContext::new(
         None,
         Arc::clone(&runtime_state),
-        None,
         None,
         None,
         None,
@@ -626,7 +624,6 @@ fn shutdown_does_not_publish_stopped_while_pending_finish_is_live() {
         Some((41_001, 41_002)),
         None,
         None,
-        None,
     ));
     let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
     executor.submit(vec![DriverRunner::new(
@@ -750,7 +747,6 @@ impl PendingHarness {
             Some(task_key),
             None,
             None,
-            None,
         ));
         let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
         assert!(executor.submit(vec![DriverRunner::new(
@@ -817,9 +813,7 @@ fn pending_finish_parks_on_its_watch_until_notified() {
     let control = Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
         Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution)),
     ));
-    let runtime = Arc::new(RuntimeState::new(
-        None, None, None, None, None, None, control,
-    ));
+    let runtime = Arc::new(RuntimeState::new(None, None, None, None, None, control));
     let harness = PendingHarness::submit_with_runtime(&executor, (51_001, 51_002), true, runtime);
 
     let settled = harness.wait_parked();
@@ -961,7 +955,6 @@ fn drop_transfers_a_blocked_worker_to_the_reaper_without_waiting() {
         Some((42_001, 42_002)),
         None,
         None,
-        None,
     ));
     let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
     executor.submit(vec![DriverRunner::new(
@@ -1019,20 +1012,12 @@ fn task_driver_and_zero_column_input_measurements_are_independent_of_profile() {
             None,
             None,
             None,
-            None,
             control.clone(),
         ));
         assert!(!runtime.should_report_exec_state());
         assert!(runtime.should_report_task_counters());
         let profile = profile_enabled.then(|| RuntimeProfile::new("Task"));
-        let ctx = Arc::new(TaskContext::new(
-            profile.clone(),
-            runtime,
-            None,
-            None,
-            None,
-            None,
-        ));
+        let ctx = Arc::new(TaskContext::new(profile.clone(), runtime, None, None, None));
         let batch = RecordBatch::try_new_with_options(
             Arc::new(Schema::empty()),
             vec![],
@@ -1102,14 +1087,12 @@ fn stopped_preparation_on_closed_executor_keeps_peer_receipt_until_actual_exit()
         None,
         None,
         None,
-        None,
         control.clone(),
     ));
     let fragment = Arc::new(TaskContext::new(
         None,
         state.clone(),
         Some((8801, 8802)),
-        None,
         None,
         None,
     ));
@@ -1170,7 +1153,6 @@ fn submission_after_shutdown_is_rejected_with_actual_stop() {
         Some((31_001, 31_002)),
         None,
         None,
-        None,
     ));
     let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
     let shared_owners_before_submit = Arc::strong_count(&executor.shared);
@@ -1225,7 +1207,6 @@ fn deferred_verdict_driver_panic_retires_through_the_failure_path() {
         None,
         None,
         None,
-        None,
         Arc::new(RuntimeErrorState::for_task(Arc::new(
             owner.view(TaskFailurePhase::Execution),
         ))),
@@ -1234,7 +1215,6 @@ fn deferred_verdict_driver_panic_retires_through_the_failure_path() {
         None,
         runtime_state.clone(),
         Some((33_041, 33_042)),
-        None,
         None,
         None,
     ));
@@ -1354,7 +1334,6 @@ fn driver_panic_waits_for_operator_cleanup_before_actual_stop() {
         Some((33_001, 33_002)),
         None,
         None,
-        None,
     ));
     let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
     let task = DriverRunner::new(
@@ -1420,7 +1399,6 @@ fn rejected_pending_finish_waits_for_actual_stop() {
         Some((32_001, 32_002)),
         None,
         None,
-        None,
     ));
     let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
     let task = DriverRunner::new(
@@ -1480,7 +1458,6 @@ fn closed_event_scheduler_retains_pending_finish_and_executor_lease() {
         None,
         Arc::clone(&runtime_state),
         Some((32_001, 32_002)),
-        None,
         None,
         None,
     ));
@@ -1562,7 +1539,6 @@ fn concurrent_rejected_drivers_share_one_cleanup_thread() {
                     None,
                     Arc::clone(&runtime_state),
                     Some((34_001, identity)),
-                    None,
                     None,
                     None,
                 ));

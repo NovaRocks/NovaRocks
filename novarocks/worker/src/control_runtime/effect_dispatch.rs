@@ -59,7 +59,7 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
                     ..
                 }
                 | WorkerAction::ControlReply(_)
-                | WorkerAction::ForwardAbort(_)
+                | WorkerAction::ForwardClose(_)
                 | WorkerAction::ControlRetention(_) => EffectRelease::Completed,
                 WorkerAction::Control { .. } => EffectRelease::Started,
                 _ => return None,
@@ -95,7 +95,6 @@ impl EffectLanePolicy<WorkerActor> for WorkerLanePolicy {
                 | NodeExecutionEffect::DisposeSource { task, .. }
                 | NodeExecutionEffect::EnqueuePreparation { task, .. }
                 | NodeExecutionEffect::DisposeLoadedInput { task, .. }
-                | NodeExecutionEffect::InitialPreparationReady { task, .. }
                 | NodeExecutionEffect::ApplyTaskClose { task, .. },
             ) => Some((LaneKey::Task(*task), EffectRelease::Started)),
             // A later RPC reply observes the same Task publication order.

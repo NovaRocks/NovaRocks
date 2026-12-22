@@ -163,6 +163,7 @@ impl StatementAdmissionPublisher {
 
 /// One client statement supplies its whole session, independent of a connection.
 pub struct StatementSessionRequest {
+    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
     client_query_id: ClientQueryId,
     identity: Arc<StatementIdentity>,
     session: SessionValue,
@@ -174,15 +175,35 @@ impl StatementSessionRequest {
         client_query_id: ClientQueryId,
         identity: Arc<StatementIdentity>,
         session: SessionValue,
+        policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
     ) -> Self {
         Self {
             client_query_id,
+            policy,
             identity,
             session,
             admission: StatementAdmissionPublisher::default(),
             client_query_claim: None,
         }
     }
+    pub fn execution_authorization(&self) -> StatementExecutionAuthorization {
+        StatementExecutionAuthorization {
+            id: self.client_query_id.clone(),
+            registration: self
+                .client_query_claim
+                .as_ref()
+                .map(|claim| claim.registration().clone()),
+            stopped: tokio::sync::watch::channel(false).0,
+        }
+    }
+
+    pub fn access(&self) -> novarocks_access_control::StatementAccess {
+        novarocks_access_control::StatementAccess {
+            subject: self.identity.effective.clone(),
+            policy: Arc::clone(&self.policy),
+        }
+    }
+
     pub fn with_client_query_claim(mut self, claim: ClientQueryClaim) -> Self {
         self.client_query_claim = Some(claim);
         self
@@ -207,6 +228,54 @@ impl StatementSessionRequest {
             self.session,
             self.client_query_claim,
         )
+    }
+}
+
+/// Original admission before a statement exists. Management cancellation
+/// targets the registration, while the protocol driver stops the session.
+#[derive(Clone)]
+pub struct StatementExecutionAuthorization {
+    id: ClientQueryId,
+    registration: Option<crate::query_control::ClientQueryRegistration>,
+    stopped: tokio::sync::watch::Sender<bool>,
+}
+
+impl StatementExecutionAuthorization {
+    pub fn stop(&self) {
+        // A claimed HTTP registration is single-use. Preserve a driver stop
+        // even when the execution future has not been polled yet.
+        if self.registration.is_some() {
+            self.stopped.send_replace(true);
+        }
+    }
+
+    pub async fn check(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        properties: &crate::sql::session::registry::SessionPropertyInputs,
+    ) -> Result<(), QueryServiceError> {
+        let mut stopped = self.stopped.subscribe();
+        let cancelled = async {
+            match &self.registration {
+                Some(query) => query.cancellation_requested().await,
+                None => std::future::pending::<()>().await,
+            }
+        };
+        let interrupted = || {
+            QueryServiceError::new(
+                crate::session_error::QueryServiceErrorKind::Interrupted,
+                "Query canceled during authorization",
+            )
+        };
+        tokio::select! {
+            biased;
+            _ = stopped.wait_for(|stopped| *stopped) => Err(interrupted()),
+            _ = cancelled => Err(interrupted()),
+            result = async {
+                access.check_system(novarocks_access_control::SystemAction::ExecuteQuery(self.id.as_str().into())).await?;
+                properties.check_access(access).await
+            } => result.map_err(QueryServiceError::from),
+        }
     }
 }
 

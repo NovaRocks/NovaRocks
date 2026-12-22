@@ -294,6 +294,7 @@ pub fn test_write_scan_runtime(
     let queues = novarocks_execution::connector::SplitQueueRegistry::new().open_attempt(
         novarocks_execution::connector::SplitQueueKey::new(execution_id, task_key),
         novarocks_execution::connector::SplitQueueConfig::default(),
+        [],
     );
     let session = novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
         "write-test",

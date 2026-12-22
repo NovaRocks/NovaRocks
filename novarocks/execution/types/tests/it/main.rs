@@ -16,3 +16,7 @@
 // under the License.
 
 mod operations;
+
+mod task_identity;
+
+mod descriptor;

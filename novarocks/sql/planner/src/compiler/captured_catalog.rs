@@ -302,6 +302,30 @@ impl SqlCapturedCatalogPreparation {
         policy: super::ConstantValidation,
         statement_session: Option<&crate::sql_mode::StatementSessionEnvironment>,
     ) -> Result<Box<[crate::catalog::SqlViewColumn]>, SqlCompileError> {
+        self.analyze_view_definition_with_access(
+            functions,
+            sealed_functions,
+            policy,
+            statement_session,
+        )
+        .map(|(columns, _)| columns)
+    }
+
+    /// Preserve all invoker reads until the statement owner has checked the
+    /// original definition, before exposing its declaration or publishing it.
+    pub fn analyze_view_definition_with_access(
+        self,
+        functions: &dyn super::SqlFunctionCatalog,
+        sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        policy: super::ConstantValidation,
+        statement_session: Option<&crate::sql_mode::StatementSessionEnvironment>,
+    ) -> Result<
+        (
+            Box<[crate::catalog::SqlViewColumn]>,
+            Vec<super::RelationAccess>,
+        ),
+        SqlCompileError,
+    > {
         let database = self.catalog.definition_database()?;
         self.control.check()?;
         let catalog = self.catalog.completed_catalog()?;
@@ -312,7 +336,7 @@ impl SqlCapturedCatalogPreparation {
         let query = self.catalog.query().clone();
         let functions = functions.snapshot_with_execution(std::sync::Arc::clone(&sealed_functions));
         let table_sequence = super::table_sequence::TableSequencePass::SchemaOnly(sealed_functions);
-        let (resolved, _, factory) =
+        let (resolved, _, mut factory) =
             crate::analyzer::analyze_with_write_assignments_and_sql_semantics(
                 &query,
                 &catalog,
@@ -354,7 +378,7 @@ impl SqlCapturedCatalogPreparation {
             });
         }
         work.finish()?;
-        Ok(columns.into_boxed_slice())
+        Ok((columns.into_boxed_slice(), factory.access.take()))
     }
 
     pub fn needs(&self) -> &[CatalogRelationNeed] {

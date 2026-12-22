@@ -397,6 +397,6 @@ message ScheduledSplit {
 // plan node and idempotent; no split may follow it.
 message SplitAssignment {
   int32 plan_node_id = 1;
-  repeated ScheduledSplit splits = 2;  // <= 4096.
+  repeated ScheduledSplit splits = 2;  // Consecutive sequences within the Apply byte budget.
   bool no_more_splits = 3;
 }

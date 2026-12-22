@@ -40,8 +40,7 @@ use novarocks_scalar_types::PureCompileControl;
 use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::artifact::submission::SubmissionPlanFacts;
 use crate::query_execution::artifact::{
-    PlacementAssignment, SubmissionAttachment, SubmissionEncodingView, SubmissionFragmentRole,
-    ValidatedSubmission,
+    SubmissionAttachment, SubmissionEncodingView, SubmissionFragmentRole, ValidatedSubmission,
 };
 use crate::query_execution::assembly;
 
@@ -138,23 +137,15 @@ pub(crate) fn encode_rpc_submission(
         let fragment_submissions = placements
             .iter()
             .map(|placement| {
-                let instance_ordinal = u32::try_from(placement.instance_index)
-                    .ok()
-                    .filter(|ordinal| i32::try_from(*ordinal).is_ok())
-                    .ok_or("submission instance ordinal exceeds the kernel's width")?;
-                Ok(ValidatedSubmission::new(
+                ValidatedSubmission::new(
                     placement.worker_index,
                     placement.task_key,
                     view.execution_id(),
                     Arc::clone(artifact),
-                    PlacementAssignment::new(
-                        instance_ordinal,
-                        pipeline_dop,
-                        placement.scan_ranges.clone(),
-                    ),
-                ))
+                    pipeline_dop,
+                )
             })
-            .collect::<Result<Vec<_>, String>>()?;
+            .collect::<Vec<_>>();
         submissions_by_fragment.insert(fragment_id, fragment_submissions);
     }
 

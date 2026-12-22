@@ -448,6 +448,14 @@ macro_rules! role_inputs {
 pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     owner: SERVER,
     properties: role_inputs! {
+    Plugin, "access-control.name", Both, Supported(Enum(&["default", "allow-all", "read-only", "file"])), Required,
+        "System access control implementation";
+    Plugin, "security.config-file", Both, Supported(NonEmptyText), Required,
+        "Authorization JSON file or URL", true;
+    Plugin, "security.json-pointer", Both, Supported(Text), Trino(""),
+        "JSON Pointer to the authorization rules";
+    Plugin, "security.refresh-period", Both, Supported(Duration), Unavailable,
+        "Authorization rules refresh interval";
     Plugin, "password-authenticator.name", Both, Supported(Enum(&["file", "ldap"])), Required,
         "PASSWORD authenticator implementation";
     Plugin, "ldap.url", Both, Supported(NonEmptyText), Required,
@@ -614,6 +622,10 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Sampled whole-query total memory, currently equal to user memory" => "Enforce combined query and revocable memory across execution processes";
     Server, "memory.heap-headroom-per-node", Be, Resource(ProtectionKey::HeapHeadroom.request()), Unavailable,
         "Reserve for untracked allocations" => "Reserve process headroom outside governed capacity";
+    Server, "exchange.max-response-size", Be, Supported(DataSize), Trino("16MB"),
+        "Preferred Exchange delivery size advertised by the receiving Worker";
+    Server, "exchange.http-client.max-response-content-length", Be, Supported(DataSize), Trino("64MB"),
+        "Maximum Exchange delivery protobuf length on the receiving Worker";
     Server, "exchange.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
         "Outstanding wire payload bytes per exchange receive instance";
     Server, "sink.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),

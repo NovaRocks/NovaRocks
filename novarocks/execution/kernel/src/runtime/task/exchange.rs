@@ -22,11 +22,10 @@ use std::sync::Arc;
 
 use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionFactory};
-use crate::runtime::exchange::{ExchangeColumnBinding, ExchangeKey};
+use crate::runtime::exchange::ExchangeColumnBinding;
 use crate::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
 };
-use novarocks_cluster_types::UniqueId;
 
 /// The receivers one compiled fragment instance registers before it runs,
 /// and the pipeline bindings its exchange sources pull from.
@@ -71,7 +70,7 @@ fn compiled_exchange_binding_refusal(
 
 pub(crate) fn materialize_compiled_exchange_receivers(
     program: &novarocks_local_program::LocalProgram,
-    task_key: UniqueId,
+    task: Option<novarocks_execution_types::TaskIdentity>,
     assignments: &ExchangeInputAssignments,
     receiver_port: Arc<dyn ExchangeReceiverPort>,
     creation: Option<&Arc<dyn InputConstructionFactory>>,
@@ -134,7 +133,13 @@ pub(crate) fn materialize_compiled_exchange_receivers(
             })?;
         let expected_senders = assignment.sender_count().get();
         let key = ExchangeReceiverKey {
-            task_key,
+            task: task.ok_or_else(|| {
+                compiled_exchange_binding_refusal(
+                    crate::exec::fragment::error::FragmentBindingTarget::ExchangeNode(receiver),
+                    crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
+                    "compiled exchange receiver requires a destination Task",
+                )
+            })?,
             node_id: receiver,
         };
         registrations.push({
@@ -158,11 +163,7 @@ pub(crate) fn materialize_compiled_exchange_receivers(
         bindings.insert(
             receiver,
             ExchangeBinding {
-                key: ExchangeKey {
-                    task_key_hi: task_key.high(),
-                    task_key_lo: task_key.low(),
-                    node_id: receiver,
-                },
+                key,
                 expected_senders,
                 receiver_port: Arc::clone(&receiver_port),
             },
@@ -208,7 +209,6 @@ mod tests {
     use crate::runtime::task::handle::compiled_prepare::tests::gather_receiver_program;
     use crate::runtime::task::instance::{ExchangeInputAssignment, ExchangeInputAssignments};
     use crate::runtime::task::io::UnavailableExchangeReceiverPort;
-    use novarocks_cluster_types::UniqueId;
 
     #[test]
     fn exchange_binding_takes_sender_count_from_instance_and_key_from_finst_id() {
@@ -226,9 +226,10 @@ mod tests {
             ExchangeInputAssignment::new(NonZeroUsize::new(3).unwrap()),
         )]));
         let creation = test_receiver_creation_factory();
+        let task = crate::runtime::exchange::test_task();
         let receivers = materialize_compiled_exchange_receivers(
             &program,
-            UniqueId::new(11, 22),
+            Some(task),
             &assignments,
             Arc::new(UnavailableExchangeReceiverPort),
             Some(&creation),
@@ -242,8 +243,7 @@ mod tests {
         assert_eq!(
             binding.key,
             ExchangeKey {
-                task_key_hi: 11,
-                task_key_lo: 22,
+                task,
                 node_id: node_id.get(),
             }
         );
@@ -251,7 +251,7 @@ mod tests {
             panic!("one compiled input has exactly one receiver registration")
         };
         assert_eq!(registration.expected_senders, 3);
-        assert_eq!(registration.key.task_key, UniqueId::new(11, 22));
+        assert_eq!(registration.key.task, task);
         assert_eq!(registration.key.node_id, node_id.get());
     }
 }

@@ -48,7 +48,6 @@ pub fn task_state(
         query_options: None,
         query_id: Some(task.query_execution_id().query_id()),
         task_key: None,
-        instance_ordinal: None,
 
         runtime_filter_session: None,
         execution_runtime: Some(runtime),

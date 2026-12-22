@@ -52,7 +52,10 @@ pub mod publication;
 
 /// The pure protocol surface frozen for host adapters and deterministic worlds.
 pub trait AttemptCore: Sized {
-    fn new(start: start::AttemptStart) -> Result<Self, failure::AttemptFailure>;
+    fn new(
+        start: start::AttemptStart,
+        price: dispatch::TaskPricing,
+    ) -> Result<Self, failure::AttemptFailure>;
     fn handle(
         &mut self,
         now: novarocks_coordination_types::MonotonicInstant,

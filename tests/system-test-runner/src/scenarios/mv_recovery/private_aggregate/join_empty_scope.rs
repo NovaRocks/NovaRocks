@@ -23,8 +23,7 @@ use super::distinct_fixture::{
 };
 use super::*;
 use novarocks_observation_markers::{
-    MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED,
-    MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED,
+    MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED, MV_AGGREGATE_SCOPE_SCAN_SKIPPED,
 };
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -283,11 +282,11 @@ pub(super) fn verify(
     );
     let execution = strict_replay_marker_field(resolution, "execution_id")
         .context("scope execution ID is missing")?;
-    let acknowledgements: Vec<_> = log
+    let skipped: Vec<_> = log
         .lines()
-        .filter(|line| line.contains(MV_AGGREGATE_SCOPE_SCAN_EMPTY_ACKNOWLEDGED))
+        .filter(|line| line.contains(MV_AGGREGATE_SCOPE_SCAN_SKIPPED))
         .collect();
-    let scans = acknowledgements
+    let scans = skipped
         .iter()
         .map(|line| {
             ensure!(strict_replay_marker_field(line, "execution_id") == Some(execution));
@@ -301,8 +300,8 @@ pub(super) fn verify(
         })
         .collect::<Result<BTreeSet<_>>>()?;
     ensure!(
-        acknowledgements.len() == 2 && scans.len() == 2,
-        "both original To leaves must take the unopened owned Empty path and receive all EOS acknowledgements: {acknowledgements:?}"
+        skipped.len() == 2 && scans.len() == 2,
+        "both original To leaves must skip opening after authorized Empty: {skipped:?}"
     );
 
     require_content_commit_count(t_start, proxy.mutation_counts("ns", &state), 1)?;
@@ -363,7 +362,7 @@ pub(super) fn verify(
         artifact.join("publication.json"),
         serde_json::to_vec_pretty(&json!({
             "left_state_result": publication, "right_uuid": right_uuid, "source_from": from, "source_to": to,
-            "plan": plan, "resolution": resolution, "empty_acknowledged_scan_keys": scans,
+            "plan": plan, "resolution": resolution, "unopened_scan_keys": scans,
             "left_cold_files": left_history, "left_appended_files": appended, "right_context_files": right_history,
             "left_reads": left_reads, "right_context_reads": right_context_reads,
             "query_id": completed.query_id, "pages": completed.pages, "update_count": completed.update_count,

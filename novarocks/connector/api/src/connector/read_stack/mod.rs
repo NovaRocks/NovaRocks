@@ -93,9 +93,6 @@ pub use session::{
     ConnectorCatalogSession, ConnectorSession, MAX_SESSION_PROPERTIES, SessionPropertyValue,
 };
 pub use split::{ConnectorSplit, HostAddress, STANDARD_SPLIT_WEIGHT_RAW, SplitWeight};
-pub use split_enumerator::{
-    ConnectorSplitBatch, ConnectorSplitEnumerator, PrunedSplitFiles, SplitEnumeration,
-    SplitPruningBasis, SplitPruningLedger, SplitSourceProfile,
-};
+pub use split_enumerator::{ConnectorSplitBatch, ConnectorSplitEnumerator, SplitSourceProfile};
 pub use system_table::{SystemTableColumn, SystemTableUnitHint};
 pub use work_memory::{ConnectorWorkDelivery, ConnectorWorkObservation};

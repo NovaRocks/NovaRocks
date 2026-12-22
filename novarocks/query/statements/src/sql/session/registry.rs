@@ -440,6 +440,28 @@ pub struct ValidatedSessionProperty {
     decoded: PropertyDomainValue,
 }
 impl ValidatedSessionProperty {
+    pub async fn check_access(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+    ) -> novarocks_access_control::AccessResult {
+        use novarocks_access_control::{CatalogAction, SystemAction};
+        match self.scope() {
+            SessionPropertyScope::System => {
+                access
+                    .check_system(SystemAction::SetSystemSessionProperty(self.name().into()))
+                    .await
+            }
+            SessionPropertyScope::Catalog { catalog, .. } => {
+                access
+                    .check_catalog(
+                        catalog,
+                        CatalogAction::SetCatalogSessionProperty(self.name().into()),
+                    )
+                    .await
+            }
+        }
+    }
+
     pub fn name(&self) -> &str {
         self.declaration.name()
     }

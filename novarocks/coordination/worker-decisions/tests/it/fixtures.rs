@@ -237,7 +237,6 @@ pub(crate) fn loaded(core: &mut NodeExecutionCore, port: &mut Port, n: u8) -> Lo
 pub(crate) fn semantics() -> novarocks_worker_decisions::control::HeaderFacts {
     use novarocks_execution_types::{ContentFingerprint, CredentialDomainId, CredentialEpoch};
     novarocks_worker_decisions::control::HeaderFacts {
-        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
         identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -409,7 +408,7 @@ pub(crate) fn assert_node_execution_acknowledgement(
     assert_eq!(ack.outcome, outcome);
     assert_eq!(ack.receipt.node_execution(), node_execution());
     assert_eq!(ack.receipt.state(), state);
-    assert_eq!(ack.termination_cause, cause);
+    assert_eq!(ack.receipt.termination_cause(), cause);
 }
 pub(crate) fn assert_domain_reply(
     replies: &[NodeExecutionRequestSettlement],
@@ -625,7 +624,6 @@ pub(crate) mod terminal {
     impl Model {
         pub(crate) fn new() -> Self {
             let semantics = HeaderFacts {
-                requires_task_catalogs: false,
                 catalog: ContentFingerprint::from_bytes([1; 16]),
                 shared_filter: ContentFingerprint::from_bytes([2; 16]),
                 identity: novarocks_execution_types::operation_identity_fingerprint(

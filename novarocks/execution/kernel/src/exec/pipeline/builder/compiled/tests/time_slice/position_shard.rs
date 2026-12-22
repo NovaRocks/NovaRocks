@@ -227,6 +227,7 @@ fn programs() -> [Arc<LocalProgram>; 2] {
     let root = ProgramNodeId::new(1);
     let sender_sink = StaticSinkProgram::try_data_stream(
         StaticStreamBranch::try_new(
+            novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
             RECEIVER as i32,
             DataStreamPartitionType::Unpartitioned,
             vec![],
@@ -354,7 +355,7 @@ fn delivered(programs: &[Arc<LocalProgram>; 2], slice: Duration) -> Vec<RecordBa
         &fixture,
         sender,
         SOURCE,
-        vec![destination(DESTINATION, SOURCE, 0, 1)],
+        vec![destination(&fixture, DESTINATION, 0, 1)],
         &transmitter,
     );
     try_run_with_scans(

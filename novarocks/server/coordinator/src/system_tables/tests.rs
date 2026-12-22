@@ -75,6 +75,11 @@ struct SnapshotInput {
     batches: Vec<MaterializedSystemTableBatch>,
 }
 struct Source {
+    policy: Arc<novarocks_access_control_testkit::TestPolicy>,
+    runtime: Option<(
+        CoordinatorRuntimeMetadata,
+        novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    )>,
     local: LocalViewSnapshot,
     calls: Mutex<Vec<String>>,
     schemas: Vec<String>,
@@ -95,6 +100,8 @@ struct Source {
 impl Source {
     fn new() -> Self {
         Self {
+            policy: Arc::default(),
+            runtime: None,
             local: QueryViewService::new().catalog_snapshot().unwrap(),
             calls: Mutex::new(vec![]),
             schemas: vec!["db".into(), "other".into()],
@@ -119,6 +126,22 @@ impl Source {
 }
 #[async_trait]
 impl StatementSystemTableSource for Source {
+    fn access(&self) -> Result<novarocks_access_control::StatementAccess, SystemTableError> {
+        let novarocks_connector_types::OperationIdentity::Statement(subject) =
+            novarocks_connector_types::testkit::statement_operation_identity()
+        else {
+            unreachable!()
+        };
+        Ok(novarocks_access_control::StatementAccess {
+            subject,
+            policy: self.policy.clone(),
+        })
+    }
+
+    fn runtime_metadata(&self) -> Option<RuntimeMetadataObservation<'_>> {
+        let (metadata, capacity) = self.runtime.as_ref()?;
+        Some(RuntimeMetadataObservation { metadata, capacity })
+    }
     fn catalog_names(&self) -> Result<super::MetadataNames, SystemTableError> {
         Ok(super::MetadataNames::fixture(vec![
             "ice".into(),
@@ -200,7 +223,21 @@ impl StatementSystemTableSource for Source {
             }
             return Err(error.clone().into());
         }
-        if name != "t_ok" {
+        if name == "view_sql" && projection.view_definition {
+            return Ok(Some(DiscoveredRelation {
+                identity: ConnectorTableIdentity {
+                    catalog_name: CatalogName::try_from_canonical(catalog).unwrap(),
+                    namespace: schema.into(),
+                    table: name.into(),
+                },
+                kind: DiscoveryRelationKind::View,
+                columns: Vec::new(),
+                view_definition: Some("SELECT /* original */ x FROM hidden_base".into()),
+                version: None,
+                retention: held(),
+            }));
+        }
+        if !matches!(name, "t_ok" | "t_second") {
             return Ok(None);
         }
         let requested = projection.columns.expect("column discovery");
@@ -960,14 +997,14 @@ impl novarocks_query::view::ViewEngine for ViewEngine {
         &self,
         _request: novarocks_query::view::ViewDefinitionAnalysisRequest<'_>,
         _context: &ConnectorRequestContext,
-    ) -> Result<
-        Vec<novarocks_query::view::ViewColumnDefinition>,
-        novarocks_sql::compiler::SqlCompileError,
-    > {
-        Ok(vec![novarocks_query::view::ViewColumnDefinition {
-            name: "x".into(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        }])
+    ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
+        Ok((
+            vec![novarocks_query::view::ViewColumnDefinition {
+                name: "x".into(),
+                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+            }],
+            vec![],
+        ))
     }
 }
 #[tokio::test]
@@ -981,7 +1018,7 @@ async fn default_catalog_reads_the_original_local_view_snapshot_without_table_li
         panic!("view");
     };
     let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement).unwrap();
-    service
+    let result = service
         .execute_command(
             &ViewEngine,
             command,
@@ -992,6 +1029,12 @@ async fn default_catalog_reads_the_original_local_view_snapshot_without_table_li
                 connector_context: Some(&context),
             },
         )
+        .unwrap();
+    let novarocks_query::view::ViewStatementResult::PreparedCreate(prepared) = result else {
+        panic!("CREATE VIEW preparation")
+    };
+    service
+        .publish_create(&ViewEngine, *prepared, sql, &context)
         .unwrap();
     let mut source = Source::new();
     source.local = service.catalog_snapshot().unwrap();
@@ -1409,5 +1452,213 @@ async fn state_dependency_failure_remains_typed_and_unavailable_dependencies_are
             assert!(result.unwrap().batches[0].column(0).is_null(0));
             assert_eq!(*source.calls.lock().unwrap(), ["inventory"]);
         }
+    }
+}
+
+#[tokio::test]
+async fn discovery_filters_each_scope_before_an_exact_probe_including_zero_column_reads() {
+    use novarocks_access_control::{AccessError, TableName};
+    use novarocks_access_control_testkit::Call;
+    for (binding, schema) in [
+        (SystemTableBinding::System, "jdbc"),
+        (
+            SystemTableBinding::Catalog("ice".into()),
+            "information_schema",
+        ),
+    ] {
+        for hidden in ["catalog", "schema", "table"] {
+            let source = Arc::new(Source::new());
+            match hidden {
+                "catalog" => source.policy.hide_catalog("ice"),
+                "schema" => source.policy.hide_schema("ice", "db"),
+                _ => source
+                    .policy
+                    .hide_table("ice", TableName::new("db", "t_ok")),
+            }
+            let result = snapshot(
+                source.clone(),
+                binding.clone(),
+                schema,
+                "columns",
+                vec![],
+                keys(&[(0, &["ice"]), (1, &["db"]), (2, &["t_ok"])]),
+                2,
+            )
+            .await
+            .unwrap();
+            assert!(result.batches.is_empty());
+            assert!(
+                !source
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.starts_with("discover:"))
+            );
+            let calls = source.policy.calls();
+            assert!(matches!(calls[0].1, Call::Catalogs(_)));
+            assert_eq!(
+                calls.len(),
+                match hidden {
+                    "catalog" => 1,
+                    "schema" => 2,
+                    _ => 3,
+                }
+            );
+        }
+        let source = Arc::new(Source::new());
+        source.policy.decide(|_, call| match call {
+            Call::Columns(_, _) => Err(AccessError::SourceUnavailable("policy offline".into())),
+            _ => Ok(()),
+        });
+        assert_eq!(
+            snapshot(
+                source,
+                binding,
+                schema,
+                "columns",
+                vec![],
+                keys(&[(0, &["ice"]), (1, &["db"]), (2, &["t_ok"])]),
+                2
+            )
+            .await
+            .unwrap_err(),
+            SystemTableError::Access(AccessError::SourceUnavailable("policy offline".into()))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_listed_view_keeps_original_sql_without_show_create_or_source_access() {
+    use novarocks_access_control::{AccessError, TableName};
+    use novarocks_access_control_testkit::Call;
+    let source = Arc::new(Source {
+        views: Ok(vec!["view_sql".into(), "hidden".into()]),
+        ..Source::new()
+    });
+    source
+        .policy
+        .hide_table("ice", TableName::new("db", "hidden"));
+    source
+        .policy
+        .hide_table("ice", TableName::new("db", "hidden_base"));
+    source.policy.decide(|_, call| match call {
+        Call::Catalog(_, _) => Err(AccessError::Denied("no direct access".into())),
+        _ => Ok(()),
+    });
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::Catalog("ice".into()),
+        "information_schema",
+        "views",
+        vec![2, 3],
+        keys(&[(1, &["db"])]),
+        2,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        rows(&result),
+        [vec![
+            Some("view_sql".into()),
+            Some("SELECT /* original */ x FROM hidden_base".into())
+        ]]
+    );
+    assert_eq!(
+        *source.calls.lock().unwrap(),
+        ["exists:db", "views:db", "discover:view_sql:Some(View)"]
+    );
+}
+
+#[tokio::test]
+async fn runtime_queries_checks_distinct_foreign_owners_for_id_filters_and_iteration() {
+    use crate::topology::{CoordinatorNodeIdentity, CoordinatorNodeManager};
+    use novarocks_access_control::AccessError;
+    use novarocks_access_control_testkit::Call;
+    use novarocks_query::{
+        identity::StatementIdentity,
+        query_control::{ClientQueryTime, QueryApplicationControl},
+        serving_admission::CoordinatorServingAdmission,
+        session_control::QueryControlService,
+    };
+    let (_control, _root, capacity, _window) =
+        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+    let control = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
+    let registrations = ["boss", "boss", "guest", "test-user"].map(|owner| {
+        control
+            .register_client_query(
+                control.mint_client_query_id(),
+                StatementIdentity::declared(owner).unwrap(),
+                None,
+                None,
+                ClientQueryTime::now(),
+            )
+            .unwrap()
+    });
+    let metadata = CoordinatorRuntimeMetadata::new(
+        Arc::new(CoordinatorNodeIdentity::new(
+            "coordinator".into(),
+            "01800000-0000-7000-8000-000000000001".parse().unwrap(),
+        )),
+        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
+        CoordinatorServingAdmission::new(),
+        Arc::new(CoordinatorNodeManager::new_transient_for_test(1)),
+        control.clone(),
+    );
+    let source = Arc::new(Source {
+        runtime: Some((metadata, capacity)),
+        ..Source::new()
+    });
+    source.policy.hide_query_owner("boss");
+    let ids = registrations
+        .each_ref()
+        .map(|registration| registration.id().as_str());
+    for filter in [SystemTableKeyConstraint::default(), keys(&[(0, &ids)])] {
+        let result = snapshot(
+            source.clone(),
+            SystemTableBinding::System,
+            "runtime",
+            "queries",
+            vec![0, 2],
+            filter,
+            8,
+        )
+        .await
+        .unwrap();
+        let mut visible = rows(&result);
+        visible.sort();
+        let mut expected = [
+            vec![Some(ids[2].into()), Some("guest".into())],
+            vec![Some(ids[3].into()), Some("test-user".into())],
+        ];
+        expected.sort();
+        assert_eq!(visible, expected);
+    }
+    let calls = source.policy.calls();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|(_, call)| *call == Call::Owners(["boss".into(), "guest".into()].into()))
+    );
+    source
+        .policy
+        .decide(|_, _| Err(AccessError::SourceUnavailable("VIEW unavailable".into())));
+    let result = snapshot(
+        source.clone(),
+        SystemTableBinding::System,
+        "runtime",
+        "queries",
+        vec![],
+        keys(&[(0, &[ids[0]])]),
+        2,
+    )
+    .await;
+    assert_eq!(
+        result.unwrap_err(),
+        SystemTableError::Access(AccessError::SourceUnavailable("VIEW unavailable".into()))
+    );
+    for registration in registrations {
+        assert!(control.withdraw_client_query(&registration));
     }
 }

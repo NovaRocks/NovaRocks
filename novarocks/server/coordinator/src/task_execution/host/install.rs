@@ -35,7 +35,6 @@ use super::{
 };
 use crate::{
     control_runtime::{CoordinatorAttemptRuntime, host::EffectExecutor},
-    query_execution::split_assignment_round::RoundSplitAssignmentPlan,
     rpc::{data_runtime::CoordinatorDataRuntime, task_result_transport::TaskResultTransport},
     task_execution::{
         manifest_projection::{
@@ -199,8 +198,6 @@ impl InstallAttemptHost<'_> {
             .split_plan_mut()
             .as_ref()
             .filter(|plan| plan.has_sources());
-        let require_split_completion =
-            split_plan.is_some_and(RoundSplitAssignmentPlan::requires_completion);
         let split_ref = split_plan.is_some().then(&mut pump_ref);
         let dynamic_ref = dynamic.is_some().then(pump_ref);
         let pumps = [
@@ -233,7 +230,6 @@ impl InstallAttemptHost<'_> {
                 ids,
                 initial_now,
                 lifecycle,
-                require_split_completion,
                 observe_dev_root,
                 observe_lifecycle_diagnostics: observe_lifecycle,
             },

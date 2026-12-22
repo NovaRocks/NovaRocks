@@ -47,7 +47,7 @@ SELECT json_value('{"a":1}', 'lax $.b' DEFAULT 'absent' ON EMPTY),
        json_value('{"a":"x"}', 'lax $.a' RETURNING INTEGER DEFAULT -1 ON ERROR);
 ```
 
-第一条得到 true、整数 1 和文本 `[1,2]`。第二条用 absent 表示没有匹配，用 −1 标记转换出错。默认值要避开业务值范围。迁移 `json_extract_scalar` 时可从 `JSON_VALUE` 开始，复核路径和错误处理，原函数名当前返回 `FUNCTION_NOT_FOUND`。
+第一条得到 true、整数 1 和文本 `[1,2]`。第二条用 absent 表示没有匹配，用 −1 标记转换出错。默认值要避开业务值范围。若已有查询使用 [`json_extract_scalar`](#json_extract_scalar)，改用 `JSON_VALUE` 时请复核路径语法与错误处理。
 
 ## 构造与空值
 
@@ -205,3 +205,43 @@ SELECT json_object('id': 1, 'v': NULL ABSENT ON NULL),
 结果分别是 `{"id":1}` 和 `[1,null,2]`。后一项若删去 NULL ON NULL 就只剩两个元素，原第 3 项的路径下标也随之变化。
 
 将明细转换为数组前先保留错误来源，再看[订单展开行数](collections.md#一张订单应当展开几行)。
+
+## JSON 文档和数组函数
+
+首个参数可以是 JSON 值或保存 JSON 文档的 VARCHAR。路径参数使用 JsonPath，数组下标从零开始。
+
+### `is_json_scalar`
+
+<!-- doc:function -->
+
+判断顶层值是否为标量。例如 `is_json_scalar('17')` 得到 true，`is_json_scalar('[17]')` 得到 false。
+
+### `json_array_contains`
+
+<!-- doc:function -->
+
+按元素类型查找布尔值、整数、浮点数或字符串。例如 `json_array_contains('[1,"x"]', 'x')` 得到 true。
+
+### `json_array_get`
+
+<!-- doc:function -->
+
+按下标取数组元素并返回 JSON，负下标从末尾计数。`json_format(json_array_get('[17,33]', -1))` 得到文本 `33`。下标越界时返回 SQL NULL。
+
+### `json_array_length`
+
+<!-- doc:function -->
+
+返回顶层数组的元素个数。`json_array_length('[1,[2,3]]')` 得到 2。
+
+### `json_extract_scalar`
+
+<!-- doc:function -->
+
+将路径所指的标量作为 VARCHAR 返回。`json_extract_scalar('{"a":[7]}', '$.a[0]')` 得到文本 `7`。
+
+### `json_size`
+
+<!-- doc:function -->
+
+返回指定路径下的数组元素数或对象成员数，标量的大小为零。`json_size('{"a":[7,8]}', '$.a')` 得到 2。
