@@ -202,6 +202,59 @@ impl PhysicalPropertySet {
         self.distribution.satisfies(&required.distribution)
             && self.ordering.satisfies(&required.ordering)
     }
+
+    /// Only partitioned joins can rebind comparisons to equivalent input columns.
+    /// Keep the delivered key sequence intact for extraction and for other consumers.
+    pub(crate) fn satisfies_in_group(
+        &self,
+        required: &Self,
+        group: Option<&super::memo::LogicalProperties>,
+    ) -> bool {
+        if self.satisfies(required) {
+            return true;
+        }
+        let (
+            DistributionSpec::HashPartitioned {
+                cols: actual,
+                source,
+            },
+            DistributionSpec::HashPartitioned {
+                cols: wanted,
+                source: requested @ (HashSource::ShuffleJoin | HashSource::VariantJoin),
+            },
+            Some(group),
+        ) = (&self.distribution, &required.distribution, group)
+        else {
+            return false;
+        };
+        let output_type = |id| {
+            group
+                .output_columns
+                .iter()
+                .find(|col| col.column_id == id)
+                .map(|col| &col.value_type)
+        };
+        source.hash_compatible(*requested)
+            && actual.len() == wanted.len()
+            && self.ordering.satisfies(&required.ordering)
+            && actual.iter().zip(wanted).all(|(&a, &b)| {
+                if a == b {
+                    return true;
+                }
+                if !group
+                    .equivalence_classes
+                    .class_containing(a)
+                    .is_some_and(|class| class.contains(b))
+                {
+                    return false;
+                }
+                let (Some(left), Some(right)) = (output_type(a), output_type(b)) else {
+                    return false;
+                };
+                left.data_type() == right.data_type()
+                    && left.value_type().kind() == right.value_type().kind()
+            })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Hash, Eq, PartialEq)]

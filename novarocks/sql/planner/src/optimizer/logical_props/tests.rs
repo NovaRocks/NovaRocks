@@ -326,49 +326,58 @@ fn physical_hash_join_derivation_skips_null_safe_hash_key() {
 }
 
 #[test]
-fn physical_hash_join_derivation_keeps_strict_hash_key() {
-    let mut memo = Memo::new();
-    let left = scan_group(&mut memo, 1, "lk");
-    let right = scan_group(&mut memo, 2, "rk");
-    memo.groups[left].logical_props = Some(LogicalProperties::new(vec![output(1, "lk")], 10.0));
-    memo.groups[right].logical_props = Some(LogicalProperties::new(vec![output(2, "rk")], 10.0));
-    let left_key = col(&mut memo.scalars, 1);
-    let right_key = col(&mut memo.scalars, 2);
-    let join = memo.new_group(MExpr {
-        id: memo.next_expr_id(),
-        op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-            join_type: JoinKind::Inner,
-            build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-            distribution: JoinDistribution::Broadcast,
-            condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-                keys: vec![PhysicalHashJoinEqCondition {
-                    facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
-                    left: left_key,
-                    right: right_key,
-                    null_safe: false,
-                    match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-                }],
-                residual: None,
-            },
-        }),
-        children: vec![left, right],
-    });
-    let props = derive_for_group(
-        &memo,
-        join,
-        vec![output(1, "lk"), output(2, "rk")],
-        10.0,
-        Confidence::Estimated,
-        std::collections::HashMap::new(),
-    );
-    let class = props
-        .equivalence_classes
-        .class_containing(ColumnId(1))
-        .expect("strict hash join key equivalence class");
-    assert_eq!(
-        class.iter().collect::<Vec<_>>(),
-        vec![ColumnId(1), ColumnId(2)]
-    );
+fn physical_hash_join_derivation_keeps_only_substitutable_hash_keys() {
+    use novarocks_scalar_types::JoinKeyMatch;
+    for (ty, match_relation, expected) in [
+        (DataType::Int64, JoinKeyMatch::Grouping, true),
+        (DataType::Float64, JoinKeyMatch::IeeeFloat, false),
+    ] {
+        let mut memo = Memo::new();
+        let left = scan_group(&mut memo, 1, "lk");
+        let right = scan_group(&mut memo, 2, "rk");
+        memo.groups[left].logical_props = Some(LogicalProperties::new(vec![output(1, "lk")], 10.0));
+        memo.groups[right].logical_props =
+            Some(LogicalProperties::new(vec![output(2, "rk")], 10.0));
+        let value_type = novarocks_scalar_types::FunctionValueType::new(ty, false);
+        let [left_key, right_key] = [1, 2].map(|id| {
+            memo.scalars
+                .intern(ScalarNode::ColumnRef(ColumnId(id)), value_type.clone())
+        });
+        let join = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
+                join_type: JoinKind::Inner,
+                build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
+                distribution: JoinDistribution::Broadcast,
+                condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
+                    keys: vec![PhysicalHashJoinEqCondition {
+                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
+                        left: left_key,
+                        right: right_key,
+                        null_safe: false,
+                        match_relation,
+                    }],
+                    residual: None,
+                },
+            }),
+            children: vec![left, right],
+        });
+        let props = derive_for_group(
+            &memo,
+            join,
+            vec![output(1, "lk"), output(2, "rk")],
+            10.0,
+            Confidence::Estimated,
+            std::collections::HashMap::new(),
+        );
+        assert_eq!(
+            props
+                .equivalence_classes
+                .class_containing(ColumnId(1))
+                .is_some_and(|class| class.contains(ColumnId(2))),
+            expected
+        );
+    }
 }
 
 fn cv_node(
@@ -624,4 +633,42 @@ fn literal_identity_keeps_legacy_syntax_nan_zero_rules_without_implicit_cv_inter
         )
         .unwrap()
     );
+}
+
+#[test]
+fn coerced_and_floating_point_keys_do_not_grant_partition_substitution() {
+    use novarocks_scalar_types::{
+        CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
+        ValueTypeStorageLifetime,
+    };
+    let varchar = |width| {
+        let storage = ValueTypeStorageLifetime::pure();
+        FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(
+                ValueKind::BoundedCharacter(
+                    CharacterType::new(CharacterKind::Varchar, width).unwrap(),
+                ),
+                false,
+                storage.clone(),
+            )
+            .unwrap(),
+            ValueLayout::try_new(&DataType::Utf8, storage).unwrap(),
+        )
+        .unwrap()
+    };
+    let ty = |data_type| FunctionValueType::new(data_type, false);
+    for types in [
+        [ty(DataType::Int32), ty(DataType::Int64)],
+        [varchar(5), varchar(10)],
+        [ty(DataType::Float64), ty(DataType::Float64)],
+    ] {
+        let mut arena = ScalarArena::new();
+        let left = arena.intern(ScalarNode::ColumnRef(ColumnId(1)), types[0].clone());
+        let right = arena.intern(ScalarNode::ColumnRef(ColumnId(2)), types[1].clone());
+        let condition = eq(&mut arena, left, right);
+        assert!(
+            collect_strict_column_equalities(&arena, condition).is_empty(),
+            "{types:?}"
+        );
+    }
 }
