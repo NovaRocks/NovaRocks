@@ -945,6 +945,91 @@ fn run(operator: &mut Box<dyn Operator>, chunks: Vec<Chunk>) -> ExecutionResult<
     calls.collect_until_finished()
 }
 
+/// The validator runs inside TableFinish's actual fragment consumer. Check
+/// its allocation origin independently of Arrow, then drain and verify the
+/// copied bytes and the final instance measurement after owner exit.
+#[test]
+fn table_finish_records_fragment_validation_on_the_finish_instance() {
+    use novarocks_memory::attribution::{AttributingAllocator, binding::flush_current};
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    struct Validator(novarocks_memory::lane::RecordRef);
+    impl ConnectorCommitFragmentCarrierValidator for Validator {
+        fn validate(
+            &self,
+            ordinal: WriteTargetOrdinal,
+            bytes: &[u8],
+        ) -> Result<(), ConnectorError> {
+            assert_eq!(ordinal, target(0));
+            assert_eq!(bytes.len(), 1024);
+            let allocator = AttributingAllocator::new(System);
+            let layout = Layout::from_size_align(bytes.len(), 8).unwrap();
+            // SAFETY: this tagged allocation stays live while observing the
+            // validator's origin. Its original allocator and layout release it.
+            let origin = unsafe {
+                let address = allocator.alloc(layout);
+                assert!(!address.is_null());
+                flush_current();
+                let origin = novarocks_memory::lane::RecordRef::read(address.add(layout.size()));
+                allocator.dealloc(address, layout);
+                flush_current();
+                origin
+            };
+            assert_eq!(origin, self.0);
+            Ok(())
+        }
+    }
+
+    let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
+    let role = "TableFinishOperator";
+    let measurement = measurements.driver_operator(3, role, role).unwrap();
+    let binding =
+        crate::runtime::query_memory::limited_test_binding().for_operator(role, Some(measurement));
+    let instance = binding
+        .operator_memory_context()
+        .unwrap()
+        .context()
+        .unwrap();
+    let factory =
+        protocol_factory(vec![target(0)], Arc::new(Validator(instance.record_ref()))).unwrap();
+    assert_eq!(
+        instance.consumer(),
+        &novarocks_memory::MemoryConsumer::Named(role)
+    );
+    assert_eq!(factory.memory_role(), role);
+    let state = RuntimeState::default().with_query_memory(Some(binding));
+    let mut operator = factory.create(1, 0);
+    install_composite_construction(
+        operator.as_mut(),
+        &state,
+        LayoutProbe::new("finish fragment"),
+    );
+    operator.prepare().unwrap();
+    operator.bind_runtime_state(&state).unwrap();
+    let mut driver = TestDriver::new(operator.as_mut(), &state);
+    let bytes = vec![37; 1024];
+    driver
+        .input_without_output(writer_rows(vec![
+            row_count_row(0, 7),
+            fragment_row(0, bytes.clone()),
+        ]))
+        .unwrap();
+    driver.signal_eos().unwrap();
+    let outputs = driver.collect_until_finished().unwrap();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(finish_columns(&outputs[0]).2.value(0), 7);
+    assert_eq!(finish_columns(&outputs[1]).3.value(0), bytes);
+    drop(outputs);
+    operator.close().unwrap();
+    drop(operator);
+    drop(state);
+    let (operators, truncated) = measurements.operator_snapshot();
+    assert!(!truncated);
+    assert_eq!(operators.len(), 1);
+    assert_eq!(operators[0].operator().as_str(), role);
+    assert!(operators[0].peak_memory_bytes().unwrap() >= 1024);
+}
+
 #[test]
 fn table_finish_runs_at_dop_one_and_rejects_any_other_parallelism() {
     let factory = factory(1);
@@ -4319,8 +4404,16 @@ fn logical_finish_under_pool_pressure_settles_accepted_input_and_requires_both_e
                 delete_verification: None,
             },
         );
+        assert_eq!(factory.memory_role(), "TableFinishOperator");
         let mut source = factory.create(1, 0);
-        prepare_logical_finish(source.as_mut(), &state);
+        let local = state.as_ref().clone().with_query_memory(Some(
+            state
+                .query_memory()
+                .unwrap()
+                .clone()
+                .for_operator(factory.memory_role(), None),
+        ));
+        prepare_logical_finish(source.as_mut(), &local);
         ingress.send(
             0,
             1,

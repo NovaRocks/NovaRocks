@@ -118,7 +118,7 @@ fn source_custody_direct_latched_control_precedes_static_and_host_failures() {
     }
 }
 #[test]
-fn source_custody_direct_same_host_and_complete_peak_are_required_before_publication() {
+fn source_custody_requires_the_same_host_and_settles_live_metadata() {
     let array: ArrayRef = Arc::new(Int64Array::from(vec![1, 2]));
     let control = Control::default();
     let host = Arc::new(Host::default());
@@ -127,7 +127,8 @@ fn source_custody_direct_same_host_and_complete_peak_are_required_before_publica
     let source = SourceBackingOwner::try_from_owned_direct((), host.clone(), &mut work).unwrap();
     for wrong_host in [false, true] {
         let prepared = PreparedSourceCustody::prepare(&array, &mut work).unwrap();
-        let bytes = prepared.request_facts().global_peak_upper();
+        let facts = prepared.request_facts();
+        let bytes = facts.global_peak_upper();
         let charge = OpaqueRetainedCharge::try_new(if wrong_host {
             other.clone()
         } else {
@@ -135,25 +136,30 @@ fn source_custody_direct_same_host_and_complete_peak_are_required_before_publica
         })
         .unwrap();
         let mut reservation = charge
-            .reserve_operation(if wrong_host { bytes } else { bytes - 1 })
+            .reserve_operation(if wrong_host {
+                bytes
+            } else {
+                facts.global_retained_upper()
+            })
             .unwrap();
         let before = host.request_count();
         let aliases = Arc::strong_count(&array);
-        let error = prepared
-            .retain(&source, &mut reservation, &mut work)
-            .unwrap_err();
-        let KernelFailure::InvalidProgram(detail) = error else {
-            panic!("named invalid reservation")
-        };
-        assert_eq!(
-            detail.message(),
-            if wrong_host {
+        let result = prepared.retain(&source, &mut reservation, &mut work);
+        if wrong_host {
+            let KernelFailure::InvalidProgram(detail) = result.unwrap_err() else {
+                panic!("unexpected host error");
+            };
+            assert_eq!(
+                detail.message(),
                 "source custody uses a different actual reservation host"
-            } else {
-                "source custody exceeds its complete operation reservation"
-            }
-        );
-        assert_eq!(host.request_count(), before);
+            );
+            assert_eq!(host.request_count(), before);
+        } else {
+            let result = result.unwrap();
+            assert_eq!(result.to_data(), array.to_data());
+            assert_eq!(host.opaque_bytes(), facts.global_retained_upper());
+            drop(result);
+        }
         assert_eq!(Arc::strong_count(&array), aliases);
         drop(reservation);
         drop(charge);
@@ -336,7 +342,7 @@ fn source_custody_direct_absent_opaque_capability_refuses_before_any_typed_reque
 }
 
 #[test]
-fn source_custody_resources_sparse_union_and_view_tables_have_independent_request_deltas() {
+fn source_custody_counts_real_view_buffers_independently_of_union_ids() {
     let control = Control::default();
     let mut work = EvaluationCheckpoints::new(&control);
     let union = |id| -> ArrayRef {
@@ -358,12 +364,7 @@ fn source_custody_resources_sparse_union_and_view_tables_have_independent_reques
     let high = PreparedSourceCustody::<()>::prepare(&high, &mut work)
         .unwrap()
         .request_facts();
-    // Arrow's T indexed header and M indexed result each request max_id+1 slots.
-    assert_eq!(
-        high.global().bytes() - low.global().bytes(),
-        2 * 127 * size_of::<Option<ArrayRef>>()
-    );
-    assert_eq!(high.global().requests(), low.global().requests());
+    assert_eq!(high, low);
     let base = StringViewArray::from(vec!["x"]);
     let many: ArrayRef = Arc::new(
         StringViewArray::try_new(

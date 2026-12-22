@@ -32,6 +32,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{CatalogHandle, ConnectorError, ConnectorErrorKind};
 use novarocks_execution::connector::SplitQueues;
+use novarocks_execution::exec::node::table_writer::{WriterResourceFactory, WriterResourceView};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_memory::MemoryTrackingContext;
@@ -148,7 +149,8 @@ impl ConnectorReadDescriptor {
     }
 }
 
-/// Installation and every subsequent lookup name the same admitted Task.
+/// Scans share the admitted Task ledger. Each writer gets a separate ledger
+/// whose immutable binding is the operator child of that Task.
 /// Connector byte receipts describe retained data. The physical allocator
 /// accounts for that data once, including aliases that outlive a receipt.
 struct WorkerConnectorResourceLedger {
@@ -199,6 +201,15 @@ impl WorkerConnectorResourceLedger {
                 "connector attempted to access runtime memory before fragment admission",
             )
         })
+    }
+}
+
+impl WriterResourceView for WorkerConnectorResourceLedger {
+    fn bind_memory(
+        &self,
+        context: &MemoryTrackingContext,
+    ) -> novarocks_execution::runtime::task::ExecutionResult<()> {
+        self.install(context).map_err(Into::into)
     }
 }
 
@@ -501,20 +512,36 @@ impl ConnectorScanRuntime {
         Arc::clone(&self.storage_resolver)
     }
 
-    /// Resolve the original Task's resources only after admission.
+    fn admitted_task_context(
+        &self,
+        execution_id: QueryExecutionId,
+    ) -> Result<&MemoryTrackingContext, ConnectorResourceBindingError> {
+        if execution_id != self.execution_id {
+            return Err(ConnectorResourceBindingError::WrongExecution);
+        }
+        self.connector_resource_ledger
+            .binding
+            .get()
+            .ok_or(ConnectorResourceBindingError::BeforeAdmission)
+    }
+
+    /// Resolve the original Task's scan resources only after admission.
     pub fn admitted_connector_resources_for_bound_task(
         &self,
         execution_id: QueryExecutionId,
     ) -> Result<ConnectorExecutionResources, ConnectorResourceBindingError> {
-        if execution_id != self.execution_id {
-            return Err(ConnectorResourceBindingError::WrongExecution);
-        }
-        let installed = self
-            .connector_resource_ledger
-            .binding
-            .get()
-            .ok_or(ConnectorResourceBindingError::BeforeAdmission)?;
+        let installed = self.admitted_task_context(execution_id)?;
         self.connector_resource_ledger.admitted_resources(installed)
+    }
+
+    /// The factory carries no Task ledger into the writer. Binding follows
+    /// driver instantiation and precedes the first connector call.
+    pub fn admitted_writer_resource_factory(
+        &self,
+        execution_id: QueryExecutionId,
+    ) -> Result<WriterResourceFactory, ConnectorResourceBindingError> {
+        self.admitted_task_context(execution_id)?;
+        Ok(|| Arc::new(WorkerConnectorResourceLedger::new()))
     }
 
     pub fn install_connector_resource_binding(

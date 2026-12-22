@@ -256,12 +256,14 @@ fn actual_iceberg_dictionary_flows_through_adjacent_projects() {
         .unwrap();
     let binding = QueryMemoryBinding::for_worker_context(identity, &manager, memory).unwrap();
     let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
-    let first_owner = binding
-        .clone()
-        .for_operator(measurements.driver_operator(2, "upper", "upper"));
-    let second_owner = binding
-        .clone()
-        .for_operator(measurements.driver_operator(3, "identity", "identity"));
+    let first_owner = binding.clone().for_operator(
+        "Operator",
+        measurements.driver_operator(2, "upper", "upper"),
+    );
+    let second_owner = binding.clone().for_operator(
+        "Operator",
+        measurements.driver_operator(3, "identity", "identity"),
+    );
     let state = RuntimeState::default().with_query_memory(Some(binding));
     let mut first = install(
         &program,
@@ -561,7 +563,7 @@ fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
             QueryExecutionId::new(QueryId::new(23, 24), AttemptId::new(1).unwrap()).unwrap();
         let binding = QueryMemoryBinding::for_worker_context(execution, &manager, memory)
             .unwrap()
-            .for_operator(None);
+            .for_operator("Operator", None);
         let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
         let control = state.error_state();
         let observable = control.stop_observable();

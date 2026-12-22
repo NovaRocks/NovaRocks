@@ -65,7 +65,7 @@ fn source_custody_resources_flat_ipc_quote_uses_the_original_request_geometry() 
         assert_eq!(tagged.typed(), quote.typed());
         assert_eq!(
             quote.global().requests() - tagged.global().requests(),
-            2 * (count + 2)
+            count + 2
         );
         assert!(tagged.global_peak_upper() < quote.global_peak_upper());
         if let Some(previous) = previous {
@@ -126,7 +126,8 @@ fn source_custody_resources_prefix_and_checked_arithmetic_preserve_typed_failure
             ),
             SourceCustodyAllocationFacts::layout(
                 Layout::from_size_align(isize::MAX as usize, 1).unwrap()
-            )
+            ),
+            0,
         )
         .unwrap()
         .global()

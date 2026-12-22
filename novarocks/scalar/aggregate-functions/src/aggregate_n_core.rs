@@ -655,7 +655,9 @@ fn decode_scalar<A: ScalarStateAllocator, R: NCodecResources>(
             std::str::from_utf8(raw).map_err(|source| source_failure::utf8("utf8", source))?;
             let value = scalar::scalar_bytes(allocator.clone(), raw, work)?;
             *pos += len;
-            Ok(TrackedAggScalarValue::Utf8(value))
+            Ok(TrackedAggScalarValue::Utf8(
+                scalar::ScalarSlice::from_exact(value),
+            ))
         }
         5 => {
             need_len(bytes, *pos, 4, "date32")?;

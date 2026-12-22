@@ -73,7 +73,7 @@ impl PreparedAggregateKernel for ListaggKernel {
             let allocator = allocator
                 .ok_or_else(|| invalid("allocation-tracked LISTAGG requires a host allocator"))?;
             work.step()?;
-            Ok(ListaggState::new(HostAggregateAllocator::try_new(
+            Ok(ListaggState::new(HostAggregateAllocator::for_state(
                 allocator,
             )?))
         })

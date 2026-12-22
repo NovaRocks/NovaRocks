@@ -308,14 +308,7 @@ impl RequiredConstantInterpreter {
                     ))
                 })?,
             )?;
-            indices_scope
-                .with_creation(|creation| {
-                    novarocks_functions::selected_copy::preflight_uint64_indices_construction(
-                        creation,
-                        &kernel_control,
-                    )
-                })
-                .map_err(copy_construction_error)?;
+            control.checkpoint(CompilePhase::FunctionSpecialization, 0)?;
             let mut index_values = Vec::new();
             index_values
                 .try_reserve_exact(1)

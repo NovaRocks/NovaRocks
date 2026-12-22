@@ -55,7 +55,7 @@ impl FailureProjection for LayoutResourceError {
             Self::ArcHeader => fact(FailureClass::Resource, 11),
             Self::ArcBacking => fact(FailureClass::Resource, 12),
             Self::Arithmetic => fact(FailureClass::Resource, 13),
-            Self::BytesShared => fact(FailureClass::Resource, 14),
+            // TYPE_CONTRACT reason 14 is retired and must not be reused.
         }
     }
 }

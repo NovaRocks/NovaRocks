@@ -38,11 +38,10 @@ fn input_derived_null_rows_are_independent_of_buffer_bytes() {
         rows: 1 << 40,
         buffer_count_upper_bound: 0,
         buffer_visits_bytes_upper_bound: 0,
-        retained_buffer_capacity_bytes_upper_bound: 0,
         view_validation_bytes_upper_bound: 0,
     };
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    let (facts, policy) = preflight_flat_pool_resources_input_derived_observed(
+    let (facts, validation) = preflight_flat_pool_resources_input_derived_observed(
         &field,
         &ty,
         input,
@@ -50,9 +49,26 @@ fn input_derived_null_rows_are_independent_of_buffer_bytes() {
         &mut work,
     )
     .unwrap();
-    assert_eq!(policy.max_rows, input.rows);
-    assert_eq!(policy.max_logical_elements, input.rows);
-    assert_eq!(policy.max_retained_buffer_bytes, 0);
+    let limits = validation.volume.unwrap();
+    assert_eq!(limits.max_rows, input.rows);
+    assert_eq!(limits.max_logical_elements, input.rows);
+    assert_eq!(validation.retained_limit(), None);
+    let policy = ConstantPolicy {
+        max_rows: input.rows,
+        max_array_nodes: 1,
+        max_logical_elements: input.rows,
+        max_retained_buffer_bytes: 0,
+        max_type_depth: 1,
+        max_type_nodes: 1,
+        max_dictionary_depth: 0,
+        max_metadata_bytes: facts.metadata_bytes,
+        max_library_validation_work: facts.library_validation_work_upper_bound,
+        max_library_validation_bytes: facts.library_validation_bytes_upper_bound,
+    };
+    assert_eq!(
+        ConstantValidation::bounded(policy).retained_limit(),
+        Some(0)
+    );
     assert_eq!(
         preflight_flat_pool_resources(&field, &ty, input, policy, CompilePhase::Decode, &control,)
             .unwrap(),
@@ -86,12 +102,11 @@ fn input_derived_recursive_profile_admits_actual_checked_values_without_a_second
     let input = RecursiveConstantResourceInput {
         buffer_count_upper_bound: 4,
         buffer_visits_bytes_upper_bound: 100,
-        retained_buffer_capacity_bytes_upper_bound: 512,
         view_validation_bytes_upper_bound: 0,
         utf8_fallback_validation_bytes_upper_bound: 0,
     };
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    let (facts, policy) = preflight_recursive_pool_resources_input_derived_observed(
+    let (facts, validation) = preflight_recursive_pool_resources_input_derived_observed(
         &field,
         &ty,
         [2, 5],
@@ -102,20 +117,22 @@ fn input_derived_recursive_profile_admits_actual_checked_values_without_a_second
     .unwrap();
     assert_eq!(facts.array_nodes, 2);
     assert_eq!(facts.logical_elements_upper_bound, 12);
-    assert_eq!(policy.max_type_depth, 2);
-    assert_eq!(policy.max_type_nodes, 2);
+    assert_eq!(validation.shape.depth, 2);
+    assert_eq!(validation.shape.nodes, 2);
+    assert_eq!(validation.retained_limit(), None);
+    let limits = validation.volume.unwrap();
+    assert_eq!(limits.max_array_nodes, facts.array_nodes);
     assert_eq!(
-        preflight_recursive_pool_resources(
-            &field,
-            &ty,
-            [2, 5],
-            input,
-            policy,
-            CompilePhase::Decode,
-            &control,
-        )
-        .unwrap(),
-        facts
+        limits.max_logical_elements,
+        facts.logical_elements_upper_bound
+    );
+    assert_eq!(
+        limits.max_library_validation_work,
+        facts.library_validation_work_upper_bound
+    );
+    assert_eq!(
+        limits.max_library_validation_bytes,
+        facts.library_validation_bytes_upper_bound
     );
     let array = ListArray::try_new(
         item,
@@ -128,7 +145,7 @@ fn input_derived_recursive_profile_admits_actual_checked_values_without_a_second
         field,
         ty,
         array.to_data(),
-        policy,
+        validation,
         CompilePhase::Decode,
         &control,
     )
@@ -151,7 +168,6 @@ fn input_derived_preflight_keeps_first_host_payload_and_has_no_completed_tail() 
             rows: 1,
             buffer_count_upper_bound: 0,
             buffer_visits_bytes_upper_bound: 0,
-            retained_buffer_capacity_bytes_upper_bound: 0,
             view_validation_bytes_upper_bound: 0,
         },
         &mut |_| {

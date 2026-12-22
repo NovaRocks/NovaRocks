@@ -19,21 +19,12 @@
 
 use super::*;
 #[test]
-fn payload_layout_and_rounding_refuse_before_opaque_allocation() {
-    assert_eq!(rounded_capacity(0).unwrap(), 0);
-    assert_eq!(rounded_capacity(1).unwrap(), 64);
-    assert_eq!(rounded_capacity(64).unwrap(), 64);
-    assert_eq!(rounded_capacity(65).unwrap(), 128);
+fn payload_layout_rejects_unrepresentable_allocations() {
     let largest = (isize::MAX as usize) & !(arrow_buffer::alloc::ALIGNMENT - 1);
-    assert_eq!(rounded_capacity(largest).unwrap(), largest);
-    for bytes in [
-        largest + 1,
-        isize::MAX as usize,
-        usize::MAX - 62,
-        usize::MAX,
-    ] {
+    assert_eq!(payload_layout(largest).unwrap(), largest);
+    for bytes in [largest + 1, isize::MAX as usize, usize::MAX] {
         assert!(matches!(
-            rounded_capacity(bytes),
+            payload_layout(bytes),
             Err(FlatPoolResourceError::Shape(_))
         ));
     }

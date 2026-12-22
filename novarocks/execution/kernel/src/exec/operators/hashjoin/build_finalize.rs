@@ -47,7 +47,9 @@ use crate::{
     },
     runtime::{
         observable::Observable,
+        query_memory::QueryMemoryBinding,
         task::{ExecutionFailure, ExecutionResult},
+        tracked_state_allocator::TrackedStateAllocator,
     },
 };
 use novarocks_scalar_types::ValueTypeStorageLifetime;
@@ -71,6 +73,7 @@ pub(crate) struct FinalizedBuild {
     pub(crate) lookup: BuildLookup,
     pub(crate) matches: Option<Arc<KeyBitmap>>,
     _storage: ValueTypeStorageLifetime,
+    _memory: Option<novarocks_memory::MemoryTrackingContext>,
 }
 pub(crate) struct FinalizeOptions {
     pub(crate) participants: JoinParticipants,
@@ -223,6 +226,7 @@ struct BuildPreparation {
     group: Option<PendingProjection>,
     value_mode: Option<NaaValueMode>,
     bitmap: Option<KeyBitmapPreparation>,
+    growth: Option<crate::exec::pipeline::driver_step::PendingGrowth>,
 }
 
 impl BuildPreparation {
@@ -290,6 +294,7 @@ impl BuildPreparation {
             group,
             value_mode,
             bitmap: None,
+            growth: None,
         })
     }
 
@@ -299,6 +304,7 @@ impl BuildPreparation {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<bool> {
         for slot in [&mut self.group, &mut self.main].into_iter().flatten() {
             if !slot.advance(&self.rows, frame, pages, step, work)? {
@@ -314,11 +320,26 @@ impl BuildPreparation {
                     work.control,
                 )?);
             }
-            return self
+            let bitmap = self
                 .bitmap
                 .as_mut()
-                .expect("original join bitmap preparation")
-                .advance(step, pages.rows(), work.control);
+                .expect("original join bitmap preparation");
+            if self.growth.is_none() {
+                if !bitmap.advance(step, pages.rows(), work.control)? {
+                    return Ok(false);
+                }
+                if let Some(context) = gate.context {
+                    self.growth = Some(crate::exec::pipeline::driver_step::PendingGrowth::post(
+                        context,
+                        bitmap.backing_bytes()?,
+                    )?);
+                }
+            }
+            if let Some(growth) = &mut self.growth
+                && gate.check(growth)?
+            {
+                return Ok(false);
+            }
         }
         Ok(true)
     }
@@ -345,12 +366,18 @@ impl BuildPreparation {
         let bitmap = self
             .bitmap
             .map(|bitmap| {
-                bitmap.finish(
-                    frame.completion.observable(),
-                    work.owner,
-                    work.control,
-                    build_contract,
-                )
+                let allocate = || {
+                    bitmap.finish(
+                        frame.completion.observable(),
+                        work.owner,
+                        work.control,
+                        build_contract,
+                    )
+                };
+                match self.growth {
+                    Some(growth) => growth.finish(allocate),
+                    None => allocate(),
+                }
             })
             .transpose()?;
         funded_shared(
@@ -386,6 +413,7 @@ impl JoinBuildPreparation {
         pages: WorkPages,
         step: &mut StepWork,
         work: &BulkWork<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<Option<Arc<ActiveBuild>>> {
         if let Some(rows) = self.rows.as_mut() {
             if !rows.advance(
@@ -408,7 +436,7 @@ impl JoinBuildPreparation {
             .build
             .as_mut()
             .ok_or_else(|| build_contract("join preparation lost its build graph"))?;
-        if !build.advance(frame, pages, step, work)? {
+        if !build.advance(frame, pages, step, work, gate)? {
             return Ok(None);
         }
         self.build
@@ -451,6 +479,7 @@ pub(crate) struct JoinBuildFrame {
     live_slots: NonZeroUsize,
     match_bits: bool,
     _storage: ValueTypeStorageLifetime,
+    stage: OnceLock<ExecutionResult<Option<Arc<TrackedStateAllocator>>>>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FinalizeStep {
@@ -510,6 +539,7 @@ impl JoinBuildFrame {
                 test_control: OnceLock::new(),
                 live_slots: options.live_slots,
                 match_bits: options.match_bits,
+                stage: OnceLock::new(),
                 _storage: work.owner.storage_lifetime(),
             },
         )
@@ -538,8 +568,45 @@ impl JoinBuildFrame {
             })
             .clone()
     }
-    pub(crate) fn activate(&self, work: &BulkWork<'_>) -> ExecutionResult<()> {
-        self.completion.activate(work.owner)
+    // Design: ADR-0367 (docs/adr/ADR-0367-resume-operator-growth-and-retain-shared-build-memory.md)
+    // Pipeline preparation precedes runtime binding. Activation is the first
+    // shared boundary with an original Task, before inputs can be accepted.
+    pub(crate) fn activate(
+        &self,
+        work: &BulkWork<'_>,
+        binding: Option<&QueryMemoryBinding>,
+    ) -> ExecutionResult<()> {
+        self.stage
+            .get_or_init(|| {
+                binding
+                    .map(|binding| {
+                        let context = binding.open_stage_context("HashBuilderOperator")?;
+                        Ok(Arc::new(TrackedStateAllocator::for_context(context)))
+                    })
+                    .transpose()
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        self.publication()
+            .run(|| self.completion.activate(work.owner))
+    }
+
+    fn allocator(&self) -> Option<&Arc<TrackedStateAllocator>> {
+        self.stage.get()?.as_ref().ok()?.as_ref()
+    }
+    pub(super) fn context(&self) -> Option<&novarocks_memory::MemoryTrackingContext> {
+        self.allocator()?.instance_context()
+    }
+    pub(super) fn publication(&self) -> PublicationMemory<'_> {
+        PublicationMemory::for_stage(self.context())
+    }
+    pub(super) fn build_work<'a>(&self, mut work: BulkWork<'a>) -> BulkWork<'a> {
+        if let Some(allocator) = self.allocator() {
+            work.allocator =
+                crate::exec::hash_table::allocation::AggregateAllocator(allocator.clone());
+            work.host = allocator.clone();
+        }
+        work
     }
     fn state(&self) -> ExecutionResult<std::sync::MutexGuard<'_, State>> {
         self.state.lock().map_err(|p| {
@@ -704,6 +771,7 @@ impl JoinBuildFrame {
                     rows: Arc::clone(&active.rows),
                     lookup,
                     matches,
+                    _memory: self.context().cloned(),
                     _storage: work.owner.storage_lifetime(),
                 },
             )
@@ -824,6 +892,7 @@ impl FinalizeWorker {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn step_with_delivery(
         &mut self,
         frame: &JoinBuildFrame,
@@ -832,7 +901,26 @@ impl FinalizeWorker {
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
     ) -> ExecutionResult<FinalizeStep> {
-        self.step_inner(frame, pages, step, work, publication)
+        self.step_with_growth(
+            frame,
+            pages,
+            step,
+            work,
+            publication,
+            &mut crate::exec::pipeline::driver_step::GrowthGate::synchronous(publication),
+        )
+    }
+
+    pub(crate) fn step_with_growth(
+        &mut self,
+        frame: &JoinBuildFrame,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+        publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
+    ) -> ExecutionResult<FinalizeStep> {
+        self.step_inner(frame, pages, step, work, publication, gate)
             .map_err(|cause| {
                 let cause = frame.fail(cause);
                 if let Some(mut preparation) = self.preparing.take() {
@@ -849,6 +937,7 @@ impl FinalizeWorker {
         step: &mut StepWork,
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<FinalizeStep> {
         if self.preparing.is_none() {
             let BeginStart::Claimed(mut obligation) = frame.inputs.claim_start()? else {
@@ -864,7 +953,7 @@ impl FinalizeWorker {
             });
         }
         let preparation = self.preparing.as_mut().expect("original join preparation");
-        let Some(active) = preparation.advance(frame, pages, step, work)? else {
+        let Some(active) = preparation.advance(frame, pages, step, work, gate)? else {
             return Ok(FinalizeStep::Progressed);
         };
         let mut preparation = self.preparing.take().expect("completed join preparation");
@@ -878,6 +967,7 @@ impl FinalizeWorker {
         step: &mut StepWork,
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<FinalizeStep> {
         frame.completion.check()?;
         work.control.checkpoint(0)?;
@@ -907,7 +997,7 @@ impl FinalizeWorker {
         let Some(active) = active else {
             let collecting = matches!(&*frame.state()?, State::Collecting);
             if collecting {
-                return self.prepare(frame, pages, step, work, publication);
+                return self.prepare(frame, pages, step, work, publication, gate);
             }
             return Ok(FinalizeStep::Blocked);
         };
@@ -925,7 +1015,8 @@ impl FinalizeWorker {
                     self.projections[lane].get_or_insert_with(|| ProjectionWorker::new(work));
                 let before = worker.key_work_facts();
                 let before_visits = step.visits();
-                let result = worker.step_with_delivery(&slot.build, pages, step, work, publication);
+                let result =
+                    worker.step_with_growth(&slot.build, pages, step, work, publication, gate);
                 let after = worker.key_work_facts();
                 self.key_calls = self
                     .key_calls
@@ -934,6 +1025,10 @@ impl FinalizeWorker {
                     .key_progress
                     .saturating_add(after.1.saturating_sub(before.1));
                 let outcome = result?;
+                if gate.waiting() {
+                    self.next = lane;
+                    return Ok(FinalizeStep::Progressed);
+                }
                 self.next = (lane + 1) % 3;
                 match outcome {
                     ProjectionStep::Finished => {
@@ -958,7 +1053,7 @@ impl FinalizeWorker {
                     continue;
                 }
                 if self.bitmap.is_none() {
-                    match init.claim(work.owner, work.control)? {
+                    match init.claim(work.control)? {
                         BitmapInitClaim::Range(lease) => self.bitmap = Some(lease),
                         BitmapInitClaim::Pending => continue,
                         BitmapInitClaim::Retired => return self.retired(frame),

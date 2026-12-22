@@ -175,3 +175,58 @@ fn mem_a1_actual_runtime_builder_and_driver_transport_validate_identity_before_u
         0
     );
 }
+
+#[test]
+fn unprofiled_instances_group_current_usage_but_keep_independent_peaks() {
+    let task = limited_test_binding().for_task(7).unwrap();
+    let first = task.clone().for_operator("HashAggregationOperator", None);
+    let second = task.clone().for_operator("HashAggregationOperator", None);
+    let first = first.operator_memory_context().unwrap();
+    let second = second.operator_memory_context().unwrap();
+    assert_eq!(first.peak_bytes(), Some(0));
+    let mut a = first.context().unwrap().growth();
+    let mut b = second.context().unwrap().growth();
+    a.set_bytes(1024).unwrap();
+    b.set_bytes(2048).unwrap();
+    b.set_bytes(512).unwrap();
+    let top = task.memory_context().query().top_consumers();
+    assert_eq!(top.len(), 1);
+    assert_eq!(
+        top[0].consumer,
+        MemoryConsumer::Named("HashAggregationOperator")
+    );
+    assert_eq!(top[0].bytes, 1536);
+    assert_eq!(first.peak_bytes(), Some(1024));
+    assert_eq!(second.peak_bytes(), Some(2048));
+    drop((a, b));
+    assert!(task.memory_context().query().top_consumers().is_empty());
+}
+
+#[test]
+fn build_storage_stays_in_the_query_until_the_last_stage_reference_exits() {
+    use novarocks_memory::attribution::AttributingAllocator;
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    let task = limited_test_binding().for_task(7).unwrap();
+    let builder = task.clone().for_operator("HashBuilderOperator", None);
+    let stage = builder.open_stage_context("HashBuilderOperator").unwrap();
+    let probe = stage.clone();
+    let query = task.memory_context().query();
+    let layout = Layout::new::<[u8; 1024]>();
+    let allocator = AttributingAllocator::new(System);
+    // SAFETY: nonzero allocation freed exactly once below with its original layout.
+    let ptr = stage.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+    assert!(!ptr.is_null());
+    drop((builder, stage));
+    assert_eq!(query.accounted_bytes(), 1032);
+    assert_eq!(
+        query.top_consumers()[0].consumer,
+        MemoryConsumer::Named("HashBuilderOperator")
+    );
+    drop(probe);
+    assert_eq!(query.accounted_bytes(), 0);
+    assert_eq!(query.pool().accounted_bytes(), 1032);
+    // SAFETY: the original allocation is still live after transfer to residual.
+    unsafe { allocator.dealloc(ptr, layout) };
+    assert_eq!(query.pool().accounted_bytes(), 0);
+}

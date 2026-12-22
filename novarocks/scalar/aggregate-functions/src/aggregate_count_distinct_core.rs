@@ -31,7 +31,7 @@ mod source_failure;
 mod variant;
 pub(super) use variant::VariantDistinctState;
 
-// allocator-api2 Vec hashes its complete slice but does not implement
+// ScalarSlice hashes its complete slice but does not implement
 // Borrow<[u8]>. This query uses that same hash without allocating a stored key.
 struct BorrowedCountKey<'a>(&'a [u8]);
 impl Hash for BorrowedCountKey<'_> {
@@ -39,8 +39,8 @@ impl Hash for BorrowedCountKey<'_> {
         self.0.hash(state);
     }
 }
-impl<A: ScalarStateAllocator> Equivalent<StateVec<u8, A>> for BorrowedCountKey<'_> {
-    fn equivalent(&self, key: &StateVec<u8, A>) -> bool {
+impl<A: ScalarStateAllocator> Equivalent<scalar::ScalarSlice<u8, A>> for BorrowedCountKey<'_> {
+    fn equivalent(&self, key: &scalar::ScalarSlice<u8, A>) -> bool {
         self.0 == key.as_slice()
     }
 }
@@ -48,7 +48,7 @@ impl<A: ScalarStateAllocator> Equivalent<StateVec<u8, A>> for BorrowedCountKey<'
 #[derive(Debug)]
 pub struct CountDistinctState<A: ScalarStateAllocator> {
     pub allocator: A,
-    pub values: HashSet<StateVec<u8, A>, DefaultHashBuilder, A>,
+    pub values: HashSet<scalar::ScalarSlice<u8, A>, DefaultHashBuilder, A>,
 }
 impl<A: ScalarStateAllocator> CountDistinctState<A> {
     pub fn new(allocator: impl Into<A>) -> Self {
@@ -64,7 +64,7 @@ impl<A: ScalarStateAllocator> CountDistinctState<A> {
     pub fn is_empty(&self) -> bool {
         self.values.is_empty()
     }
-    pub fn iter(&self) -> impl Iterator<Item = &StateVec<u8, A>> {
+    pub fn iter(&self) -> impl Iterator<Item = &scalar::ScalarSlice<u8, A>> {
         self.values.iter()
     }
     pub fn retained_bytes(&self) -> usize {
@@ -88,7 +88,7 @@ impl<A: ScalarStateAllocator> CountDistinctState<A> {
         self.allocator
             .try_reserve_operation("reserve distinct hash set", || self.values.try_reserve(1))?;
         let key = scalar::scalar_bytes(self.allocator.clone(), value, work)?;
-        self.values.insert(key);
+        self.values.insert(scalar::ScalarSlice::from_exact(key));
         work.flush()?;
         Ok(())
     }
@@ -510,7 +510,7 @@ pub fn encode_tuple<'buffer, A: ScalarStateAllocator, B: CountBuffer<'buffer>>(
             return Ok(None);
         }
     }
-    let value = TrackedAggScalarValue::Struct(values);
+    let value = TrackedAggScalarValue::Struct(scalar::ScalarSlice::from_exact(values));
     append_optional(Some(&value), &mut out, work)?;
     Ok(Some(out))
 }

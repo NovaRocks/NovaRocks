@@ -139,7 +139,7 @@ fn runtime_scalar_memory_actual_three_sources_use_same_wrapper_arguments_and_emp
                 .unwrap()
                 .requests_for(selection, &arguments)
                 .unwrap();
-            assert_eq!(facts.requests(), if rows == 0 { 6 } else { 8 });
+            assert_eq!(facts.requests(), if rows == 0 { 4 } else { 6 });
 
             let selected = call_scalar(
                 &mut RuntimeScalarMemoryScope::new(&control),
@@ -359,7 +359,7 @@ fn runtime_scalar_memory_actual_bitwise_bigint_sources_keep_exact_arity_mapping_
                 .unwrap()
                 .requests_for(selection, arguments)
                 .unwrap();
-            assert_eq!(facts.requests(), if rows == 0 { 6 } else { 8 });
+            assert_eq!(facts.requests(), if rows == 0 { 4 } else { 6 });
             assert_eq!(
                 facts,
                 instance
@@ -460,7 +460,7 @@ fn runtime_scalar_memory_actual_nine_narrow_sources_keep_original_mapping_and_su
                     .unwrap()
                     .requests_for(selection, &arguments)
                     .unwrap();
-                assert_eq!(facts.requests(), if rows == 0 { 6 } else { 8 });
+                assert_eq!(facts.requests(), if rows == 0 { 4 } else { 6 });
                 assert_eq!(
                     facts,
                     instance
@@ -525,7 +525,7 @@ fn runtime_scalar_memory_abs_preflights_the_primitive_builder_and_row_errors() {
     let profile = instance.invocation_resource_profile().unwrap();
     let facts = profile.requests_for(selection, &arguments).unwrap();
     assert_eq!(facts, profile.requests(3).unwrap());
-    assert_eq!(facts.requests(), 13);
+    assert_eq!(facts.requests(), 8 + values.len());
     let selected = call_scalar(
         &mut RuntimeScalarMemoryScope::new(&control),
         &mut instance,

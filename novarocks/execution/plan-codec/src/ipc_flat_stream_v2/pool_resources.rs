@@ -25,8 +25,8 @@ use crate::ipc_flat_batch_v2::{Layout as FlatLayout, layout};
 use crate::physical_type_v2::TypeCodecError;
 use arrow::datatypes::DataType;
 use novarocks_constant_types::{
-    ConstantError, ConstantPolicy, FlatConstantResourceBounds, FlatConstantResourceInput,
-    preflight_flat_pool_resources,
+    ConstantError, ConstantPolicy, ConstantValidation, FlatConstantResourceBounds,
+    FlatConstantResourceInput, preflight_flat_pool_resources,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
@@ -109,11 +109,13 @@ pub(crate) fn flatten_constant_failure<E: super::ReaderResourceFailure>(
         }
     }
 }
-/// Requested payload capacities for this specific safe reader recipe, and the
+/// Requested payload lengths for this safe reader recipe, and the
 /// original constant owner's validation bound. Original input remains live.
+/// Capacity behind a decoded slice is observed separately at materialization.
 /// Structural owners, transient diagnostics and reader work are not included.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FlatPoolResourceProjection {
+    /// Bytes passed to Buffer::from_slice_ref, including wire padding.
     pub owned_body_capacity_bytes: usize,
     /// Conservative: a width may exceed its Rust alignment. Charging
     /// a repair in that case is safe, without inventing an alignment matrix.
@@ -129,22 +131,17 @@ fn add(a: usize, b: usize) -> Result<usize, FlatPoolResourceError> {
     a.checked_add(b)
         .ok_or_else(|| shape("constant payload bound overflow"))
 }
-fn payload_layout(bytes: usize) -> Result<(), FlatPoolResourceError> {
+pub(super) fn payload_layout(bytes: usize) -> Result<usize, FlatPoolResourceError> {
     Layout::from_size_align(bytes, arrow_buffer::alloc::ALIGNMENT)
-        .map(|_| ())
+        .map(|layout| layout.size())
         .map_err(|_| shape("constant payload allocation layout is not representable"))
-}
-pub(super) fn rounded_capacity(bytes: usize) -> Result<usize, FlatPoolResourceError> {
-    let rounded = add(bytes, 63)? & !63;
-    payload_layout(rounded)?;
-    Ok(rounded)
 }
 fn u64_extent(bytes: usize) -> Result<u64, FlatPoolResourceError> {
     u64::try_from(bytes).map_err(|_| shape("constant payload bound exceeds u64"))
 }
 
 impl FlatConstantStream<'_, '_> {
-    /// Checks the original complete Field/FVT and ConstantPolicy before any
+    /// Checks the complete Field/FVT and input-derived policy dimensions before any
     /// reader output allocation. The result only covers this pool bridge;
     /// a complete reader allocation/work model must precede materialization.
     pub fn preflight_pool_resources(
@@ -185,7 +182,7 @@ impl FlatConstantStream<'_, '_> {
         policy: Option<ConstantPolicy>,
         mut admission: Option<&mut Admission<'_, '_, E>>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(FlatPoolResourceProjection, ConstantPolicy), E> {
+    ) -> Result<(FlatPoolResourceProjection, ConstantValidation), E> {
         let parent = admission.is_some();
         let numeric = |r: Result<usize, FlatPoolResourceError>| {
             if parent {
@@ -197,7 +194,7 @@ impl FlatConstantStream<'_, '_> {
         let geometry = self.geometry();
         let flat = layout(self.field().data_type())?;
         work.step()?;
-        let body_capacity = numeric(rounded_capacity(geometry.body_bytes))?;
+        let body_capacity = numeric(payload_layout(geometry.body_bytes))?;
         if let Some(a) = admission.as_deref_mut() {
             a.requests(1, body_capacity, usize::from(body_capacity != 0))?;
         }
@@ -228,18 +225,18 @@ impl FlatConstantStream<'_, '_> {
                 .map_err(|_| shape("constant buffer length is not representable"))?;
             // Rust's size is a multiple of its alignment. If the owned
             // body cannot guarantee width alignment, conservatively charge a
-            // repair, including an empty descriptor's possible Bytes Arc.
-            repair_possible = !arrow_buffer::alloc::ALIGNMENT.is_multiple_of(width)
-                || !offset.is_multiple_of(width);
+            // repair of the descriptor's bytes.
+            repair_possible = length != 0
+                && (!arrow_buffer::alloc::ALIGNMENT.is_multiple_of(width)
+                    || !offset.is_multiple_of(width));
             if repair_possible {
-                repair_capacity = numeric(rounded_capacity(length))?;
+                repair_capacity = numeric(payload_layout(length))?;
             }
             if let Some(width) = offsets
                 && geometry.rows == 0
                 && length == 0
             {
-                empty_offsets = width;
-                payload_layout(width)?; // from_len_zeroed uses exact width, not round64
+                empty_offsets = payload_layout(width)?;
             }
             if let Some(a) = admission.as_deref_mut() {
                 let bytes = a.numeric(add(
@@ -266,16 +263,10 @@ impl FlatConstantStream<'_, '_> {
             visits = add(visits, values)?; // successful whole-buffer/fallback scan
             work.step()?;
         }
-        let retained = if matches!(flat, FlatLayout::Null) {
-            0
-        } else {
-            add(add(body_capacity, repair_capacity)?, empty_offsets)?
-        };
         let input = FlatConstantResourceInput {
             rows: u64_extent(geometry.rows)?,
             buffer_count_upper_bound: u64_extent(geometry.buffer_descriptors)?,
             buffer_visits_bytes_upper_bound: u64_extent(visits)?,
-            retained_buffer_capacity_bytes_upper_bound: u64_extent(retained)?,
             view_validation_bytes_upper_bound: u64_extent(geometry.view_validation_bytes)?,
         };
         work.flush()?;
@@ -296,7 +287,7 @@ impl FlatConstantStream<'_, '_> {
                     &mut capture,
                     work,
                 )
-                .map(|bounds| (bounds, policy))
+                .map(|bounds| (bounds, policy.into()))
                 .map_err(flatten_constant_failure)?
             } else {
                 novarocks_constant_types::preflight_flat_pool_resources_input_derived_observed(
@@ -321,7 +312,7 @@ impl FlatConstantStream<'_, '_> {
                     CompilePhase::Decode,
                     work.control(),
                 )?,
-                policy,
+                policy.into(),
             )
         };
         Ok((

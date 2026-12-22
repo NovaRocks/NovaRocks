@@ -22,12 +22,10 @@
 
 pub use novarocks_arrow_batch_codec::construction::{
     FieldVerificationFailure, FieldVerificationPurpose, IpcFieldRole, IpcGeometryError,
-    LockedFieldLocation, ReaderArrayHeaderClass, ReaderArrayStructureObserver,
-    ReaderStructureClass, ReaderStructureFailure, ReaderStructureObserver, SchemaAllocationMetrics,
-    SchemaGeometry, SchemaRequestAccumulator, SchemaResourceSource, TypeHeaderGeometry,
-    locked_field_location_layout, original_reader_buffer_header_upper_bound,
-    schema_backing_upper_bound, schema_writer_allocation_metrics, type_header_geometry,
-    verify_field,
+    ReaderArrayHeaderClass, ReaderArrayStructureObserver, ReaderStructureClass,
+    ReaderStructureFailure, ReaderStructureObserver, SchemaAllocationMetrics, SchemaGeometry,
+    SchemaRequestAccumulator, SchemaResourceSource, TypeHeaderGeometry, schema_backing_upper_bound,
+    schema_writer_allocation_metrics, type_header_geometry, verify_field,
 };
 mod stream_geometry;
 pub use stream_geometry::{

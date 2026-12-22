@@ -6,6 +6,8 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0366
+    scope: "Only the build-time dependency source assertions for resource estimates."
   - {id: ADR-0365, link: "ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Combined Worker Root metadata allowance only. Preserve independent public format limits."}
 partially-supersedes:
   - id: ADR-0190
@@ -15,7 +17,7 @@ provenance:
   - "discussion: 2026-12-16 compiler upgrades, admission estimates and Root metadata accounting"
 code-anchors:
   - "novarocks/scalar/types/src/owned_resources/mod.rs"
-  - "novarocks/scalar/types/build.rs"
+  - "novarocks/scalar/functions/src/opaque_memory.rs (reconcile_opaque_retained)"
   - "novarocks/scalar/functions/build.rs"
   - "novarocks/resource/memory/src/query_pool/growth.rs"
   - "novarocks/worker/src/root_result_channel.rs"

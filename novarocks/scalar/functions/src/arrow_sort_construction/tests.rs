@@ -16,7 +16,10 @@
 // under the License.
 //! Check temporary comparator estimates and the observed Arrow factory independently.
 use super::*;
-use arrow_array::{ArrayRef, BinaryViewArray, Int64Array, ListViewArray, StringViewArray};
+use arrow_array::{
+    ArrayRef, BinaryArray, BinaryViewArray, Int64Array, ListViewArray, StringArray, StringViewArray,
+};
+use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_ord::sort::lexsort_to_indices;
 use arrow_schema::{Field, SortOptions};
 use novarocks_scalar_types::ValueTypeStorageLifetime;
@@ -92,15 +95,10 @@ fn lexsort_structures_follow_actual_single_fixed_and_dynamic_branches_without_ro
     );
     let (fixed, fixed_bytes, fixed_output) = observe(&columns(17, 2), Some(3));
     assert_eq!(fixed.comparator_nodes, 2);
-    assert_eq!(
-        fixed.comparator_vectors, 1,
-        "FixedComparator still constructs its original Vec first"
-    );
-    assert!(fixed_bytes > 0);
+    assert_eq!(fixed_bytes, 0);
     let (wide, wide_bytes, wide_output) = observe(&columns(17, 6), None);
     assert_eq!(wide.comparator_nodes, 6);
-    assert_eq!(wide.comparator_vectors, 1);
-    assert!(wide_bytes > fixed_bytes);
+    assert_eq!(wide_bytes, fixed_bytes);
     let (_, other_rows, other_output) = observe(&columns(257, 6), Some(1));
     assert_eq!(
         wide_bytes, other_rows,
@@ -123,7 +121,8 @@ fn lexsort_structure_preflight_preserves_original_arrow_indices() {
         },
     ];
     let (_, temporary, retained) = observe(&columns, None);
-    assert!(temporary > 0 && retained > 0);
+    assert_eq!(temporary, 0);
+    assert!(retained > 0);
     let output = lexsort_to_indices(&columns, None).unwrap();
     assert_eq!(output.values().as_ref(), &[2, 3, 1, 0]);
     let limited = lexsort_to_indices(&columns, Some(2)).unwrap();
@@ -131,16 +130,21 @@ fn lexsort_structure_preflight_preserves_original_arrow_indices() {
 }
 #[test]
 fn lexsort_structure_first_host_or_work_refusal_is_nominal_without_tail() {
-    let columns = columns(9, 2);
+    let columns = [SortColumn {
+        values: Arc::new(StringViewArray::from(vec!["first", "last"])),
+        options: None,
+    }];
     let mut temporary_calls = 0;
     let failure = {
-        let mut temporary_request = |_: Layout| Ok::<_, Refusal>(());
+        let mut temporary_request = |_: Layout| {
+            temporary_calls += 1;
+            Err(Refusal(37))
+        };
         let mut retained_request = |_: Layout| -> Result<(), Refusal> {
             panic!("retained request after temporary refusal")
         };
-        let mut temporary_opaque = |_: usize| {
-            temporary_calls += 1;
-            Err(Refusal(37))
+        let mut temporary_opaque = |_: usize| -> Result<(), Refusal> {
+            panic!("opaque observation after temporary refusal")
         };
         let mut retained_opaque = |_: usize| -> Result<(), Refusal> {
             panic!("retained callback after temporary refusal")
@@ -365,7 +369,6 @@ fn check_single_view_sort(view: ArrayRef, offsets: ArrayRef) {
         for limit in [None, Some(0), Some(3)] {
             let (facts, temporary, retained) = observe(&sort, limit);
             assert_eq!(facts.comparator_nodes, 0);
-            assert_eq!(facts.comparator_vectors, 0);
             if limit == Some(0) {
                 assert_eq!(temporary, 0);
                 assert_eq!(full_output - retained, view.len() * size_of::<u32>());
@@ -387,7 +390,7 @@ fn check_single_view_sort(view: ArrayRef, offsets: ArrayRef) {
 }
 
 #[test]
-fn lexical_view_comparator_keeps_original_headers_and_stable_order() {
+fn lexical_view_comparator_keeps_the_original_stable_order() {
     let values = StringViewArray::from(vec![
         Some("shared long prefix Z"),
         None,
@@ -407,14 +410,10 @@ fn lexical_view_comparator_keeps_original_headers_and_stable_order() {
     ];
     let (facts, temporary, _) = observe(&columns, None);
     assert_eq!(facts.comparator_nodes, 2);
-    assert_eq!(facts.comparator_vectors, 1);
-    let (comparator, (requested, _, _, _)) = crate::fixtures::requests::measured(|| {
+    assert_eq!(temporary, 0);
+    let comparator =
         arrow_ord::ord::make_comparator(keys.as_ref(), keys.as_ref(), SortOptions::default())
-            .unwrap()
-    });
-    assert!(requested > 0);
-    assert!(facts.comparator_upper_bytes >= 2 * size_of::<DynComparator>());
-    assert!(temporary >= facts.comparator_upper_bytes);
+            .unwrap();
     assert_eq!(comparator(3, 0), std::cmp::Ordering::Less);
     assert_eq!(
         lexsort_to_indices(&columns, None)
@@ -425,13 +424,10 @@ fn lexical_view_comparator_keeps_original_headers_and_stable_order() {
     );
     let (empty, temporary, _) = observe(&columns, Some(0));
     assert_eq!(empty.comparator_nodes, 0);
-    assert_eq!(empty.comparator_vectors, 0);
     assert_eq!(temporary, 0);
 }
 
-// Reuse the crate's existing System/TLS request observer. Its cumulative
-// requested bytes are separate from request count, peak and live stock.
-mod take_comparator_allocator_oracle {
+mod take_comparator_tests {
     use super::*;
 
     fn sources() -> Vec<ArrayRef> {
@@ -512,24 +508,18 @@ mod take_comparator_allocator_oracle {
         sources
     }
     #[test]
-    fn original_run_take_comparator_source_upper_covers_actual_factory_requests() {
+    fn original_run_take_comparator_visits_supported_sources() {
         for source in sources() {
-            let bound = original_take_comparator_upper_observed(source.as_ref(), &mut |_| {
+            original_take_comparator_upper_observed(source.as_ref(), &mut |_| {
                 Ok::<_, CopyError>(())
             })
             .unwrap();
-            let (comparator, (requested, _, _, _)) = crate::fixtures::requests::measured(|| {
-                arrow_ord::ord::make_comparator(
-                    source.as_ref(),
-                    source.as_ref(),
-                    arrow_schema::SortOptions::default(),
-                )
-            });
-            let comparator = comparator.unwrap();
-            // Compare the inline closure payload with the estimate. Library
-            // allocator overhead is observed independently.
-            assert!(requested >= std::mem::size_of_val(comparator.as_ref()));
-            assert!(bound >= std::mem::size_of_val(comparator.as_ref()));
+            let comparator = arrow_ord::ord::make_comparator(
+                source.as_ref(),
+                source.as_ref(),
+                arrow_schema::SortOptions::default(),
+            )
+            .unwrap();
             for row in 0..source.len() {
                 assert_eq!(comparator(row, row), std::cmp::Ordering::Equal);
             }

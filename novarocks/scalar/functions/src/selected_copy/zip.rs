@@ -29,15 +29,15 @@ use arrow_buffer::Buffer;
 use arrow_data::ArrayData;
 use arrow_schema::DataType;
 
-// Arrow 60.0 MutableBuffer rounds every requested capacity to 64 bytes.
+// Check the layout accepted by the upstream operation. This value never
+// enters a request estimate or the retained charge.
 pub(super) fn rounded_capacity(bytes: usize) -> Result<usize, CopyError> {
     let blocks = add(bytes / 64, usize::from(!bytes.is_multiple_of(64)))?;
     buffer_extent(blocks, 64)?;
     mul(blocks, 64)
 }
 
-// The byte buffer starts with truthy.len() bytes, not the selected payload
-// size. Its actual mask-run extends can double an already allocated capacity.
+// Keep the intermediate overflow guard even when the final offset fits.
 struct ByteBufferExtent {
     len: usize,
     capacity: usize,

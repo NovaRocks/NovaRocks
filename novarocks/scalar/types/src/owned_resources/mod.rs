@@ -22,13 +22,10 @@
 // Design: ADR-0342 (docs/adr/ADR-0342-base-resource-limits-on-public-inputs.md)
 pub mod arrow_metadata;
 pub mod btree;
-#[cfg(test)]
-mod bytes_profile;
 pub mod copy;
 pub mod hashmap;
 pub mod layout;
 pub mod metadata_request;
-pub mod profile;
 pub mod type_validation;
 pub mod vec;
 

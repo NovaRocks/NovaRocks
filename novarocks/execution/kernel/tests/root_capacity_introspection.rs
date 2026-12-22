@@ -27,7 +27,6 @@ use std::sync::Arc;
 thread_local! {
     static TRACK: Cell<bool> = const { Cell::new(false) };
     static CALLS: Cell<usize> = const { Cell::new(0) };
-    static BYTES: Cell<usize> = const { Cell::new(0) };
 }
 struct AllocationProbe;
 // SAFETY: The wrapper delegates every allocator operation unchanged and only
@@ -36,7 +35,6 @@ unsafe impl GlobalAlloc for AllocationProbe {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         if TRACK.try_with(Cell::get).unwrap_or(false) {
             let _ = CALLS.try_with(|c| c.set(c.get() + 1));
-            let _ = BYTES.try_with(|b| b.set(b.get() + layout.size()));
         }
         unsafe { System.alloc(layout) }
     }
@@ -58,14 +56,6 @@ unsafe impl GlobalAlloc for AllocationProbe {
 }
 #[global_allocator]
 static ALLOCATOR: AllocationProbe = AllocationProbe;
-fn allocations<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
-    CALLS.with(|c| c.set(0));
-    BYTES.with(|b| b.set(0));
-    TRACK.with(|c| c.set(true));
-    let value = f();
-    TRACK.with(|c| c.set(false));
-    (value, CALLS.with(Cell::get), BYTES.with(Cell::get))
-}
 fn no_allocation<T>(f: impl FnOnce() -> T) -> T {
     CALLS.with(|c| c.set(0));
     TRACK.with(|c| c.set(true));
@@ -109,25 +99,6 @@ fn custom_buffer_reports_only_its_declared_region() {
     assert!(weak.upgrade().is_some());
     drop(alias);
     assert!(weak.upgrade().is_none());
-}
-
-/// Pins `ARROW_BUFFER_OWNER_METADATA_BOUND` against the owner record upstream
-/// arrow-buffer actually allocates when a Vec becomes an immutable Buffer.
-/// A pool-enabled arrow-buffer build grows this record and fails here.
-#[test]
-fn buffer_owner_metadata_bound_covers_the_actual_owner_allocation() {
-    use novarocks_functions::array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND;
-    let values = vec![1_u8; 64];
-    let (buffer, calls, bytes) = allocations(move || Buffer::from_vec(values));
-    assert_eq!(
-        calls, 1,
-        "the payload Vec is moved; only the owner is allocated"
-    );
-    assert!(
-        bytes <= ARROW_BUFFER_OWNER_METADATA_BOUND,
-        "owner record {bytes} exceeds its fixed bound"
-    );
-    assert_eq!(buffer.len(), 64);
 }
 
 fn owned_root_field(

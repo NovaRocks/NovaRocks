@@ -29,7 +29,7 @@ use crate::{
     },
     physical_connector_payload_v2::{
         ConnectorPayloadCodecError, DecodedConnectorPayloads, EncodedConnectorPayloads,
-        arc_u8_slice_bytes, arc_u8_slice_bytes_for_mode, bytes_shared_upper_for_mode,
+        arc_u8_slice_bytes, arc_u8_slice_bytes_for_mode,
     },
 };
 use novarocks_connector_types::{
@@ -596,8 +596,7 @@ impl<'wire, 'control> DecodedConnectorReads<'wire, 'control> {
             work.step()?;
         }
         // Binding/payload backing aliases the prior namespaces already included
-        // in the caller invoice. Potential new Bytes Shared blocks are request
-        // upper bounds, not observable retained lower floors.
+        // in the caller invoice.
         Ok(n)
     }
     /// Borrow the same original namespace and caller scope; no entry/footer.
@@ -768,16 +767,10 @@ fn encode_core<'source, 'control>(
         original_source_bytes: source,
     })
 }
-type PayloadCapture<'a> = dyn FnMut(
-        &novarocks_connector_types::ConnectorEncodedPayload,
-        &mut CompileCheckpoints<'_>,
-    ) -> Result<(), Error>
-    + 'a;
 fn decode_refs<'a>(
     def: &wire::ConnectorReadReferenceDefinition,
     bindings: &'a DecodedConnectorBindings<'_, '_>,
     payloads: &'a DecodedConnectorPayloads<'_, '_>,
-    mut capture: Option<&mut PayloadCapture<'_>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<
     (
@@ -792,19 +785,13 @@ fn decode_refs<'a>(
         .binding_observed(id, work)?
         .ok_or_else(|| invalid("connector read binding ID is unknown"))?;
     let id = required(def.table_payload_id, work)?;
-    let table = if let Some(callback) = capture.as_mut() {
-        payloads.payload_captured_in(id, &mut **callback, work)?
-    } else {
-        payloads.payload_observed(id, work)?
-    }
-    .ok_or_else(|| invalid("connector read table payload ID is unknown"))?;
+    let table = payloads
+        .payload_in(id, work)?
+        .ok_or_else(|| invalid("connector read table payload ID is unknown"))?;
     let id = required(def.view_payload_id, work)?;
-    let view = if let Some(callback) = capture.as_mut() {
-        payloads.payload_captured_in(id, &mut **callback, work)?
-    } else {
-        payloads.payload_observed(id, work)?
-    }
-    .ok_or_else(|| invalid("connector read view payload ID is unknown"))?;
+    let view = payloads
+        .payload_in(id, work)?
+        .ok_or_else(|| invalid("connector read view payload ID is unknown"))?;
     Ok((binding, table, view))
 }
 pub fn decode_connector_reads<'wire, 'control>(
@@ -907,36 +894,19 @@ fn decode_core<'wire, 'control>(
         let kind = decode_relation_kind(def.kind);
         work.step()?;
         kind?;
-        if observed {
-            let mut capture = |payload: &novarocks_connector_types::ConnectorEncodedPayload,
-                               _: &mut CompileCheckpoints<'_>| {
-                if !payload.payload().is_empty() {
-                    req.record(bytes_shared_upper_for_mode(observed)?)?;
-                }
-                prefix(definitions.len(), input, &req, envelope, &mut admit)?;
-                Ok(())
-            };
-            decode_refs(def, bindings, payloads, Some(&mut capture), work)?;
-            // Original table/view completed observations remain after the
-            // successful lookup captures, without charging its requests again.
-            work.step()?;
-            work.step()?;
-        } else {
-            let (_, table, view) = decode_refs(def, bindings, payloads, None, work)?;
+        decode_refs(def, bindings, payloads, work)?;
+        if !observed {
             input = add(input, def.input_version.len())?;
             known = add(known, def.input_version.capacity())?;
             req.record(arc_u8_slice_bytes_for_mode(
                 def.input_version.len(),
                 observed,
             )?)?;
-            for payload in [table, view] {
-                if !payload.payload().is_empty() {
-                    req.record(bytes_shared_upper_for_mode(observed)?)?;
-                }
-                work.step()?;
-            }
         }
-        work.step()?;
+        // Keep the completed reference and definition observations separate.
+        work.step()?; // Table
+        work.step()?; // View
+        work.step()?; // Read definition
     }
     // Sole InputVersion::try_new converts to Arc THEN validates. Its one
     // possible error is ConnectorError::new with this exact owned String;
@@ -953,7 +923,7 @@ fn decode_core<'wire, 'control>(
     let mut output = reserve(definitions.len(), work)?;
     for def in definitions {
         let kind = decode_relation_kind(def.kind)?;
-        let (binding, table, view) = decode_refs(def, bindings, payloads, None, work)?;
+        let (binding, table, view) = decode_refs(def, bindings, payloads, work)?;
         work.flush()?;
         let version =
             ConnectorReadInputVersion::try_new(Arc::<[u8]>::from(def.input_version.as_slice()));

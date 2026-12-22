@@ -64,6 +64,10 @@ fn parent_recursive_complete_children_and_all_real_prefixes() {
     assert_eq!(facts.field_nodes, 3);
     assert_eq!(facts.total_rows, 6);
     assert_eq!(facts.flat.buffer_descriptors, 6);
+    assert_eq!(
+        facts.flat.new_allocation_request_bytes_upper_bound,
+        facts.flat.batch_backing_bytes_upper_bound + facts.flat.encoded_stream_bytes_upper_bound,
+    );
     let baseline = control.trace();
     for at in 0..baseline.len() {
         for cause in CAUSES {

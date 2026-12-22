@@ -142,7 +142,7 @@ fn original_rand_instance_visits_every_demanded_occurrence_of_a_repeated_mapped_
     else {
         panic!("expected RAND output admission before reading the selected rows")
     };
-    assert_eq!(facts.requests(), 13);
+    assert_eq!(facts.requests(), 8 + selection.len());
     assert!(facts.bytes() >= 3 * size_of::<i64>());
     assert_eq!(
         &seen[1..],

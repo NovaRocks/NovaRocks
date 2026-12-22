@@ -22,7 +22,7 @@ use super::{
     PackageTypeGraphFacts, PackageTypeProjectionFacts, PackageTypeProjectionLimits, TypeCodecError,
     graph::Node,
 };
-use crate::{btree_resources_v2 as btree, resource_source_model::LOCKED_FAMILY};
+use crate::btree_resources_v2 as btree;
 use arrow::datatypes::{DataType, Field};
 use novarocks_proto::{physical_type_v2 as wire, plan};
 use novarocks_scalar_types::{
@@ -219,9 +219,6 @@ impl TypeDecodeModel {
     /// The summary is the caller's real topology value.
     /// All known maps/scratch/Field Arcs are admitted before any source walk.
     pub(super) fn new<Summary>(table: &wire::TypeTable, source: usize) -> Result<Self, E> {
-        if !LOCKED_FAMILY {
-            return Err(E::ResourceSource("type decoder library source model drift"));
-        }
         let vertices = add(table.carriers.len(), table.fields.len())?;
         let definitions = add(
             add(vertices, table.value_types.len())?,

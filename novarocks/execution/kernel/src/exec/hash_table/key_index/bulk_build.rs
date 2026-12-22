@@ -58,9 +58,6 @@ pub(super) enum Phase {
     HashRoute,
     HashInit,
     HashBuild,
-    HashMaterialize,
-    HashPublish,
-    HashRetire,
     Init,
     Mark,
     Count,
@@ -623,11 +620,7 @@ impl BulkBuildGraph {
                             ClaimAttempt::PagePending => return Ok(None),
                         }
                     }
-                    Phase::HashInit
-                    | Phase::HashBuild
-                    | Phase::HashMaterialize
-                    | Phase::HashPublish
-                    | Phase::HashRetire => {
+                    Phase::HashInit | Phase::HashBuild => {
                         let phase = state.phase;
                         let State {
                             hash, exhausted, ..
@@ -635,7 +628,7 @@ impl BulkBuildGraph {
                         match hash
                             .as_mut()
                             .ok_or_else(|| invariant(ValueViolation::Layout))?
-                            .claim_partition(phase, exhausted, step, limit, work)?
+                            .claim_partition(phase, exhausted, work)?
                         {
                             ClaimAttempt::Selected(seed) => Seed::Hash(seed),
                             ClaimAttempt::NoCandidate => continue,
@@ -813,15 +806,7 @@ impl BulkBuildGraph {
             }
             self.0.phases.validate(&lease.token)?;
             match (state.phase, output) {
-                (
-                    Phase::HashRoute
-                    | Phase::HashInit
-                    | Phase::HashBuild
-                    | Phase::HashMaterialize
-                    | Phase::HashPublish
-                    | Phase::HashRetire,
-                    Output::Hash(output),
-                ) => {
+                (Phase::HashRoute | Phase::HashInit | Phase::HashBuild, Output::Hash(output)) => {
                     let phase = state.phase;
                     state
                         .hash
@@ -893,14 +878,7 @@ impl BulkBuildGraph {
         }
         if matches!(
             state.phase,
-            Phase::HashRoute
-                | Phase::HashInit
-                | Phase::HashBuild
-                | Phase::HashMaterialize
-                | Phase::HashPublish
-                | Phase::HashRetire
-                | Phase::Mark
-                | Phase::Assign
+            Phase::HashRoute | Phase::HashInit | Phase::HashBuild | Phase::Mark | Phase::Assign
         ) {
             self.0.phases.seal()?;
         }
@@ -909,19 +887,14 @@ impl BulkBuildGraph {
         }
         self.0.check(work)?;
         let next = match state.phase {
-            Phase::HashRoute
-            | Phase::HashInit
-            | Phase::HashBuild
-            | Phase::HashMaterialize
-            | Phase::HashPublish
-            | Phase::HashRetire => {
+            Phase::HashRoute | Phase::HashInit | Phase::HashBuild => {
                 let phase = state.phase;
                 let hash = state
                     .hash
                     .as_mut()
                     .ok_or_else(|| invariant(ValueViolation::Layout))?;
                 let next = hash.cross_barrier(phase, work)?;
-                if phase == Phase::HashRetire {
+                if phase == Phase::HashBuild {
                     state.view = Some(shared(work.owner, hash.take_view(&self.0.domain, work)?)?);
                     if self.0.purpose == IndexPurpose::PresenceOnly {
                         Phase::Ready
@@ -1091,13 +1064,23 @@ impl BulkBuildStep {
     }
     /// Quota is the caller's existing synchronous turn allowance, not a new
     /// resource authorization. Zero cannot run even the small NULL task.
+    #[cfg(test)]
     pub(crate) fn advance(
         &mut self,
         quota: usize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<StepAdvance> {
+        self.advance_with_growth(quota, work, &mut Default::default())
+    }
+
+    pub(crate) fn advance_with_growth(
+        &mut self,
+        quota: usize,
+        work: &DirectWork<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
+    ) -> ExecutionResult<StepAdvance> {
         let origin = Arc::clone(&self.obligation.as_ref().expect("unconsumed task").shared);
-        let result = self.advance_inner(quota, work);
+        let result = self.advance_inner(quota, work, gate);
         if let Err(cause) = &result {
             self.body.take();
             self.output.take();
@@ -1111,6 +1094,7 @@ impl BulkBuildStep {
         &mut self,
         quota: usize,
         work: &DirectWork<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<StepAdvance> {
         let lease = self.obligation.as_ref().expect("unconsumed task");
         lease.shared.check(work)?;
@@ -1122,7 +1106,7 @@ impl BulkBuildStep {
             return Ok(StepAdvance::Blocked);
         }
         if let Body::Hash(body) = body {
-            let output = match hash::HashBody::advance(body, &lease.shared, quota, work)? {
+            let output = match hash::HashBody::advance(body, &lease.shared, quota, work, gate)? {
                 hash::HashAdvance::Done(output) => output,
                 hash::HashAdvance::Progressed => return Ok(StepAdvance::Progressed),
                 hash::HashAdvance::Blocked => return Ok(StepAdvance::Blocked),

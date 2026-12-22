@@ -84,34 +84,16 @@ fn selected_relation_exact_nine_caps_request_layouts_and_retained_namespace_floo
         c.arm(None);
         let token = prepare_relation_materialization(d, 0, OWNED_SOURCE, limits())?;
         let facts = *token.facts();
-        // Independent locked-layout invoice for the original selected metadata
-        // route: temporary index/outerVec; schema/guarantee Vec+Box;
-        // three column and two read Bytes promotion Shared blocks;
-        // ordering Vec+Box; exact kind String; coverage Vec+Box.
-        // The original bytes source deliberately admits private-field-order
-        // padding, rather than claiming the apparent 24-byte struct is exact.
-        let alignment = std::mem::align_of::<*mut u8>()
-            .max(std::mem::align_of::<usize>())
-            .max(std::mem::align_of::<std::sync::atomic::AtomicUsize>());
-        let shared = Layout::from_size_align(
-            size_of::<*mut u8>()
-                + size_of::<usize>()
-                + size_of::<std::sync::atomic::AtomicUsize>()
-                + 3 * (alignment - 1),
-            alignment,
-        )
-        .unwrap()
-        .pad_to_align()
-        .size();
+        // The selected relation owns its containers and metadata kind.
+        // Column, table and view payloads remain shared.
         let oracle = Layout::array::<usize>(1).unwrap().size()
             + Layout::array::<p::Relation>(1).unwrap().size()
             + 2 * Layout::array::<p::RelationField>(3).unwrap().size()
             + 2 * Layout::array::<p::PredicateGuarantee>(3).unwrap().size()
-            + 5 * shared
             + 2 * Layout::array::<p::OrderingKey>(2).unwrap().size()
             + "files / ✓".len()
             + 2 * 3;
-        assert_eq!(facts.allocation_requests_upper_bound, 16);
+        assert_eq!(facts.allocation_requests_upper_bound, 11);
         assert_eq!(facts.allocation_request_bytes_upper_bound, oracle);
         assert_eq!(
             facts.coexisting_source_and_request_bytes_upper_bound,

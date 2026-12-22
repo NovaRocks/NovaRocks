@@ -18,7 +18,7 @@
 use super::*;
 mod source_reference;
 use novarocks_connector_types::ConnectorCodecCategory;
-use std::sync::{Mutex, atomic::AtomicUsize};
+use std::sync::Mutex;
 const SOURCE: usize = 1024 * 1024;
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -432,27 +432,26 @@ fn payload_namespace_real_wide_index_and_payload_copy_observe_actual_quantum() {
 }
 #[test]
 fn payload_namespace_bytes_and_arc_request_formulas_cover_exact_independent_layout_boundaries() {
-    crate::library_profile_v2::require_locked_bytes_request_model();
     for n in [0, 1, 64, 128, 1024] {
         assert_eq!(arc_str_bytes(n).unwrap(), n);
     }
-    assert!(
-        bytes_shared_upper().unwrap()
-            >= size_of::<*mut u8>() + size_of::<usize>() + size_of::<AtomicUsize>()
-    );
     let control = Control::default();
     let empty = [expected(0, 1, &[])];
     let nonempty = [expected(0, 1, &[9])];
     let a = decode_connector_payloads(&empty, SOURCE, limits(), &control).unwrap();
     let b = decode_connector_payloads(&nonempty, SOURCE, limits(), &control).unwrap();
+    let copied = b.payload(0).unwrap().unwrap().payload();
+    let source = &nonempty[0].payload.as_ref().unwrap().payload;
+    assert_eq!(copied.as_ref(), source.as_slice());
+    assert_ne!(copied.as_ptr(), source.as_ptr());
     assert_eq!(
         b.facts().allocation_requests_upper_bound - a.facts().allocation_requests_upper_bound,
-        2
+        1
     );
     assert_eq!(
         b.facts().allocation_request_bytes_upper_bound
             - a.facts().allocation_request_bytes_upper_bound,
-        1 + bytes_shared_upper().unwrap()
+        1
     );
 }
 

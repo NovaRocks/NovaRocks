@@ -22,6 +22,7 @@ use super::aggregate_distinct_numeric::{
 use allocator_api2::vec::Vec as HostVec;
 use hashbrown::{Equivalent, HashSet, hash_map::DefaultHashBuilder};
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
+use novarocks_functions::aggregate_scalar::ScalarSlice;
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::{AggregateStateAllocator, KernelFailure};
 use std::sync::Arc;
@@ -32,8 +33,8 @@ impl std::hash::Hash for Lookup<'_> {
         std::hash::Hash::hash(self.0, state);
     }
 }
-impl Equivalent<HostVec<u8, HostAggregateAllocator>> for Lookup<'_> {
-    fn equivalent(&self, value: &HostVec<u8, HostAggregateAllocator>) -> bool {
+impl Equivalent<ScalarSlice<u8, HostAggregateAllocator>> for Lookup<'_> {
+    fn equivalent(&self, value: &ScalarSlice<u8, HostAggregateAllocator>) -> bool {
         self.0 == value.as_slice()
     }
 }
@@ -41,14 +42,17 @@ impl Equivalent<HostVec<u8, HostAggregateAllocator>> for Lookup<'_> {
 #[derive(Debug)]
 pub(super) struct NumericDistinctState {
     pub(super) allocator: HostAggregateAllocator,
-    values:
-        HashSet<HostVec<u8, HostAggregateAllocator>, DefaultHashBuilder, HostAggregateAllocator>,
+    values: HashSet<
+        ScalarSlice<u8, HostAggregateAllocator>,
+        DefaultHashBuilder,
+        HostAggregateAllocator,
+    >,
     key_backing_bytes: usize,
     pub(super) failed: bool,
 }
 impl NumericDistinctState {
     pub(super) fn new(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
-        let allocator = HostAggregateAllocator::try_new(host)?;
+        let allocator = HostAggregateAllocator::for_state(host)?;
         Ok(Self {
             values: HashSet::with_hasher_in(DefaultHashBuilder::default(), allocator.clone()),
             allocator,
@@ -93,7 +97,7 @@ impl NumericDistinctState {
             .ok_or(KernelFailure::ResourceExhausted)?;
         work.flush()?;
         // No allocation follows: the original reservation holds this entry.
-        if self.values.insert(key) {
+        if self.values.insert(ScalarSlice::from_exact(key)) {
             self.key_backing_bytes = next;
         }
         work.flush()?;

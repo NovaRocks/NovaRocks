@@ -93,7 +93,8 @@ pub const fn source_custody_prefix_facts() -> SourceCustodyPrefixFacts {
 }
 
 /// Typed host requests and GLOBAL requests are separately paid responsibilities.
-/// Peak and retained fields are source-derived upper bounds, not actual stock.
+/// Construction includes temporary descriptor tables. Only owner records
+/// that follow the resulting buffers or the bufferless root stay charged.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SourceCustodyRequestFacts {
     typed: SourceCustodyAllocationFacts,
@@ -126,6 +127,7 @@ impl SourceCustodyRequestFacts {
     pub(crate) fn from_parts(
         typed: SourceCustodyAllocationFacts,
         global: SourceCustodyAllocationFacts,
+        retained: usize,
     ) -> Result<Self, KernelFailure> {
         // Check the complete operation even though each payer remains separate.
         let _ = typed.plus(global)?;
@@ -135,7 +137,7 @@ impl SourceCustodyRequestFacts {
             typed_peak_upper: typed.bytes,
             typed_retained_upper: typed.bytes,
             global_peak_upper: global.bytes,
-            global_retained_upper: global.bytes,
+            global_retained_upper: retained,
         })
     }
     pub(crate) fn owned(
@@ -184,22 +186,9 @@ fn shared(payload: Layout) -> Result<SourceCustodyAllocationFacts, KernelFailure
         .map_err(|_| KernelFailure::ResourceExhausted)
 }
 
-fn buffer_metadata_layout() -> Result<Layout, KernelFailure> {
-    Layout::from_size_align(
-        crate::arrow_result_custody::original_buffer_header_upper_bound()?,
-        align_of::<usize>(),
-    )
-    .map_err(|_| KernelFailure::ResourceExhausted)
-}
-
-fn buffer_wrapper_layouts(pricing: &SourceRequestPricing) -> Result<[Layout; 2], KernelFailure> {
-    Ok([pricing.custodian, buffer_metadata_layout()?])
-}
-
-/// Source construction decides which nodes are inline; the model does not
-/// invent a make_array call for Map entries or physical run ends.
 #[derive(Clone, Copy)]
 pub(crate) enum SourceNodeRole {
+    Root,
     Rebox,
     MapEntries,
     RunEnds,
@@ -229,6 +218,7 @@ pub(crate) struct RequestSummary {
     to_data: SourceCustodyAllocationFacts,
     wrap: SourceCustodyAllocationFacts,
     make: SourceCustodyAllocationFacts,
+    retained: usize,
 }
 impl RequestSummary {
     pub(crate) const fn empty() -> Self {
@@ -239,6 +229,7 @@ impl RequestSummary {
             to_data: empty,
             wrap: empty,
             make: empty,
+            retained: 0,
         }
     }
     pub(crate) fn plus(self, child: Self) -> Result<Self, KernelFailure> {
@@ -248,6 +239,7 @@ impl RequestSummary {
             to_data: self.to_data.plus(child.to_data)?,
             wrap: self.wrap.plus(child.wrap)?,
             make: self.make.plus(child.make)?,
+            retained: add(self.retained, child.retained)?,
         })
     }
     pub(crate) fn finish(
@@ -256,12 +248,15 @@ impl RequestSummary {
         bufferless_root: bool,
     ) -> Result<SourceCustodyRequestFacts, KernelFailure> {
         let mut global = self.to_data.plus(self.wrap)?.plus(self.make)?;
+        let mut retained = self.retained;
         if bufferless_root {
             global = global.plus(shared(pricing.bufferless)?)?;
+            retained = add(retained, pricing.bufferless.size())?;
         }
         SourceCustodyRequestFacts::from_parts(
             SourceCustodyAllocationFacts::layout(pricing.group),
             global,
+            retained,
         )
     }
 }
@@ -280,23 +275,6 @@ fn datatype_clone<W: crate::array_backing_geometry::MetadataWork>(
         }
         _ => SourceCustodyAllocationFacts::empty(),
     })
-}
-fn union_slots<W: crate::array_backing_geometry::MetadataWork>(
-    data_type: &DataType,
-    work: &mut W,
-) -> Result<usize, W::Error> {
-    let DataType::Union(fields, _) = data_type else {
-        return Err(invalid("source custody indexed table requires an Arrow Union").into());
-    };
-    // This is Arrow's empty indexed-table construction, not a budget default.
-    let mut maximum = 0;
-    for (id, _) in fields.iter() {
-        work.step()?;
-        let id = usize::try_from(id)
-            .map_err(|_| invalid("source Union has a negative Arrow field id"))?;
-        maximum = maximum.max(id);
-    }
-    Ok(add(maximum, 1)?)
 }
 fn validation_table(data_type: &DataType) -> Result<SourceCustodyAllocationFacts, KernelFailure> {
     let count = match data_type {
@@ -323,7 +301,10 @@ pub(crate) fn summarize_source_node<W: crate::array_backing_geometry::MetadataWo
     pricing: &SourceRequestPricing,
     work: &mut W,
 ) -> Result<RequestSummary, W::Error> {
-    let has_validity = node.nulls.is_some();
+    let has_validity = node.nulls.is_some_and(|n| {
+        n.null_count() != 0
+            || (matches!(node.role, SourceNodeRole::Root) && node.data_type.is_primitive())
+    });
     summarize_source_node_with_validity(node, children, pricing, has_validity, work)
 }
 
@@ -353,11 +334,7 @@ fn summarize_source_node_with_validity<W: crate::array_backing_geometry::Metadat
             .map_err(|_| invalid("source FixedSizeList has a negative Arrow width"))?;
         let bits = multiply(nulls.len(), width)?;
         let bytes = bits / 8 + usize::from(bits % 8 != 0);
-        let payload = Layout::from_size_align(bytes, arrow_buffer::alloc::ALIGNMENT)
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
-        validation = validation
-            .plus(SourceCustodyAllocationFacts::layout(payload))?
-            .plus(shared(buffer_metadata_layout()?)?)?;
+        validation = validation.plus(table::<u8>(bytes)?)?;
     }
     if matches!(node.data_type, DataType::RunEndEncoded(..)) {
         validation = validation.plus(table::<Buffer>(1)?)?;
@@ -367,50 +344,17 @@ fn summarize_source_node_with_validity<W: crate::array_backing_geometry::Metadat
     match node.data_type {
         DataType::Struct(_) => header = header.plus(table::<ArrayRef>(node.child_count)?)?,
         DataType::Map(..) => header = header.plus(table::<ArrayRef>(node.header_fields)?)?,
-        DataType::Union(..) => {
-            header = header.plus(table::<Option<ArrayRef>>(union_slots(
-                node.data_type,
-                work,
-            )?)?)?
+        DataType::Union(fields, _) => {
+            for (id, _) in fields.iter() {
+                work.step()?;
+                if id < 0 {
+                    return Err(invalid("source Union has a negative Arrow field id").into());
+                }
+            }
         }
         _ => {}
     }
-    let mut into_data = buffers.plus(child_table)?;
-    match node.data_type {
-        DataType::Utf8View | DataType::BinaryView => {
-            let count = node
-                .data_buffers
-                .checked_sub(1)
-                .ok_or(KernelFailure::ResourceExhausted)?;
-            let element = size_of::<Buffer>();
-            let minimum = if element == 1 {
-                8
-            } else if element <= 1024 {
-                4
-            } else {
-                1
-            };
-            let grown = multiply(count, 2)?.max(add(count, 1)?).max(minimum);
-            into_data = table::<Buffer>(count)?.plus(table::<Buffer>(grown)?)?;
-        }
-        DataType::Union(..) => {
-            let element = size_of::<ArrayData>();
-            let minimum = if element == 1 {
-                8
-            } else if element <= 1024 {
-                4
-            } else {
-                1
-            };
-            let capacity = if node.child_count == 0 {
-                0
-            } else {
-                node.child_count.max(minimum)
-            };
-            into_data = buffers.plus(table::<ArrayData>(capacity)?)?;
-        }
-        _ => {}
-    }
+    let into_data = buffers.plus(child_table)?;
     let mut to_data = header
         .plus(into_data)?
         .plus(children.to_data)?
@@ -419,10 +363,9 @@ fn summarize_source_node_with_validity<W: crate::array_backing_geometry::Metadat
         to_data = to_data.plus(validation_table(key)?)?;
     }
 
-    let [custodian, buffer] = buffer_wrapper_layouts(pricing)?;
-    let customs = SourceCustodyAllocationFacts::layout(custodian)
-        .plus(SourceCustodyAllocationFacts::layout(buffer))?
+    let customs = SourceCustodyAllocationFacts::layout(pricing.custodian)
         .times(add(node.data_buffers, usize::from(has_validity))?)?;
+    let retained = add(children.retained, customs.bytes)?;
     let wrap = buffers
         .plus(child_table)?
         .plus(customs)?
@@ -434,7 +377,7 @@ fn summarize_source_node_with_validity<W: crate::array_backing_geometry::Metadat
         SourceCustodyAllocationFacts::empty()
     } else {
         let mut make = children.make;
-        if matches!(node.role, SourceNodeRole::Rebox) {
+        if matches!(node.role, SourceNodeRole::Root | SourceNodeRole::Rebox) {
             let body = node
                 .body
                 .ok_or_else(|| invalid("source custody lacks its actual Arrow rebox layout"))?;
@@ -442,17 +385,7 @@ fn summarize_source_node_with_validity<W: crate::array_backing_geometry::Metadat
         }
         match node.data_type {
             DataType::Struct(_) => {
-                // Incoming child Vec is W reserve_exact(c), or S's len clone.
-                let data = Layout::array::<ArrayData>(node.child_count)
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                let refs = Layout::array::<ArrayRef>(node.child_count)
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                let size = data.size().max(refs.size());
-                let collected = Layout::from_size_align(size, data.align().max(refs.align()))
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                make = make
-                    .plus(SourceCustodyAllocationFacts::layout(collected))?
-                    .plus(children.clone_data)?;
+                make = make.plus(table::<ArrayRef>(node.child_count)?)?;
             }
             DataType::FixedSizeList(..) => make = make.plus(children.clone_data)?,
             DataType::Utf8View | DataType::BinaryView => {
@@ -464,12 +397,6 @@ fn summarize_source_node_with_validity<W: crate::array_backing_geometry::Metadat
                     Layout::array::<Buffer>(count).map_err(|_| KernelFailure::ResourceExhausted)?;
                 make = make.plus(shared(table)?)?;
             }
-            DataType::Union(..) => {
-                make = make.plus(table::<Option<ArrayRef>>(union_slots(
-                    node.data_type,
-                    work,
-                )?)?)?
-            }
             _ => {}
         }
         make
@@ -480,6 +407,7 @@ fn summarize_source_node_with_validity<W: crate::array_backing_geometry::Metadat
         to_data,
         wrap,
         make,
+        retained,
     })
 }
 
@@ -548,20 +476,13 @@ pub(crate) fn flat_ipc_request_upper(
         }
         _ => return Err(invalid("unsupported flat IPC source custody layout")),
     };
-    if data_type == &DataType::Utf8View {
-        // Each original buffer gets two separately allocated global wrappers.
-        // A caller with a physical size band need not prepay the process-only
-        // wrappers. The variable Buffer tables remain in the known envelope.
-        let mut excluded = SourceCustodyAllocationFacts::empty();
-        for layout in buffer_wrapper_layouts(pricing)? {
-            if layout.size() < global_minimum_size {
-                excluded = excluded.plus(SourceCustodyAllocationFacts::layout(layout))?;
-            }
-        }
-        // One view buffer, the variadic value buffers and possible validity.
-        let excluded = excluded.times(add(max_variadic_buffers, 2)?)?;
+    if data_type == &DataType::Utf8View && pricing.custodian.size() < global_minimum_size {
+        // Skip process-only owner records in the size-banded IPC estimate.
+        let excluded = SourceCustodyAllocationFacts::layout(pricing.custodian)
+            .times(add(max_variadic_buffers, 2)?)?;
         summary.wrap.bytes -= excluded.bytes;
         summary.wrap.requests -= excluded.requests;
+        summary.retained -= excluded.bytes;
     }
     summary.finish(pricing, false)
 }

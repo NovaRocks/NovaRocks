@@ -466,16 +466,10 @@ pub(crate) fn direct_data_slot_geometry(
 /// This is the already-built instance's ValidateOnly constructor, not the
 /// activated empty JSON builder or the earlier Frame bypass's funding.
 pub(crate) fn validate_only_utf8_geometry() -> Result<AllocationGeometry, ScalarResourceError> {
-    let bytes_arcs = crate::arrow_result_custody::buffer_metadata_estimate()?
-        .checked_mul(3)
-        .ok_or(ScalarResourceError::Arithmetic)?;
     let bytes = [
         Layout::new::<i32>().size(),
         2 * size_of::<Buffer>(),
-        bytes_arcs,
         size_of::<StringArray>(),
-        // One force_validate superset request. Zero-sized value/validity
-        // payloads do not request blocks, but their original Bytes Arcs do.
         2 * size_of::<BufferSpec>(),
     ]
     .into_iter()
@@ -484,7 +478,7 @@ pub(crate) fn validate_only_utf8_geometry() -> Result<AllocationGeometry, Scalar
             .ok_or(ScalarResourceError::Arithmetic)
     })?;
     Ok(AllocationGeometry {
-        requests: 7,
+        requests: 4,
         requested_bytes: bytes,
         // Sum of all original requests also bounds any simultaneous prefix;
         // this does not claim that transient tables remain in the result.

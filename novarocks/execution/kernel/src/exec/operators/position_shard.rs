@@ -636,8 +636,7 @@ fn copy_partition(
     let mut scratch = creation_scope(temporary.as_ref(), &mut temp_request, &mut temp_opaque);
     let mut result = creation_scope(retained.as_ref(), &mut result_request, &mut result_opaque);
     temporary.request(Layout::new::<u64>())?;
-    selected_copy::preflight_uint64_indices_construction(&mut scratch, &ctx.kernel_control())
-        .map_err(copy_failure)?;
+    ctx.checkpoint()?;
     let indices = UInt64Array::from(vec![row as u64]);
     selected_copy::preflight_take_construction_observed(
         array,

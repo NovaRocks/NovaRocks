@@ -156,7 +156,7 @@ impl PreparedAggregateKernel for CountDistinctKernel {
                 invalid("allocation-tracked COUNT DISTINCT requires a host allocator")
             })?;
             work.step()?;
-            let allocator = HostAggregateAllocator::try_new(host)?;
+            let allocator = HostAggregateAllocator::for_state(host)?;
             let values = if self.variant_keys.is_some() {
                 CountValues::Variant(VariantDistinctState::new(allocator))
             } else {

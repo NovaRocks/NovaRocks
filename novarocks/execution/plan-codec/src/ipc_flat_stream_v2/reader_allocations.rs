@@ -15,16 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Structural requests of the locked public flat RecordBatch reader followed
+//! Structural requests of the public flat RecordBatch reader followed
 //! by the constant owner. Summing cumulative requests also bounds coexistence;
 //! it is not an allocator measurement or an Account/grant admission. Payload,
 //! error formatting and opaque reader work have separate owners.
 
-use super::{FlatConstantStream, FlatPoolResourceError, FlatPoolResourceProjection};
+use super::{FlatConstantStream, FlatPoolResourceError};
 use crate::ipc_flat_stream_v2::resource_work::ResourceWork;
-use crate::resource_source_model::LOCKED_FAMILY;
-#[cfg(test)]
-use crate::resource_source_model::locked_family;
 use crate::{
     ipc_flat_batch_v2::{Layout as FlatLayout, layout},
     physical_type_v2::TypeCodecError,
@@ -33,10 +30,10 @@ use arrow::{
     array::*,
     datatypes::{DataType, FieldRef, IntervalUnit, Schema, TimeUnit},
 };
-use arrow_buffer::{Buffer, MutableBuffer};
+use arrow_buffer::Buffer;
 use novarocks_constant_types::ConstantPool;
 
-use std::{alloc::Layout, mem, ptr::NonNull};
+use std::{alloc::Layout, mem};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct ReaderAllocationRequests {
@@ -77,35 +74,12 @@ pub(crate) fn arc_layout(payload: Layout) -> Result<Layout, FlatPoolResourceErro
     })
 }
 
-// These fields are the locked no-pool public MutableBuffer source layout, not
-// a Bytes payload estimate. A unified pool feature adds a reservation Mutex;
-// its hidden backend allocation is deliberately not admitted by this model.
-#[allow(dead_code)]
-struct NoPoolMutableBuffer {
-    data: NonNull<u8>,
-    len: usize,
-    allocation: Layout,
-}
-// Arrow's no-pool header estimate is shared with the batch reader.
-fn bytes_layout() -> Result<Layout, FlatPoolResourceError> {
-    let bytes =
-        novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()
-            .map_err(|_| invalid("flat reader buffer header overflow"))?;
-    Layout::from_size_align(bytes, align_of::<usize>())
-        .map_err(|_| invalid("flat reader buffer header layout"))
-}
-
-pub(crate) fn environment<W: ResourceWork>(work: &mut W) -> Result<Layout, W::Error> {
-    let bytes = work.numeric(bytes_layout())?;
-    let supported = LOCKED_FAMILY
-        && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
-        && cfg!(target_endian = "little")
-        && Layout::new::<MutableBuffer>() == Layout::new::<NoPoolMutableBuffer>();
+pub(crate) fn environment<W: ResourceWork>(work: &mut W) -> Result<(), W::Error> {
     work.step()?;
-    if !supported {
-        return Err(invalid("flat reader allocation source or feature model changed").into());
+    if !cfg!(target_endian = "little") {
+        return Err(invalid("flat pool reader requires a little-endian target").into());
     }
-    Ok(bytes)
+    Ok(())
 }
 
 #[derive(Default)]
@@ -141,21 +115,6 @@ impl Requests {
             work.step()?;
             result
         }
-    }
-    pub(crate) fn retain_delta(&mut self, previous: usize) {
-        // A subset of the already checked cumulative sum cannot overflow.
-        self.retained += self.bytes - previous;
-    }
-    pub(crate) fn retained_arc<W: ResourceWork>(
-        &mut self,
-        payload: Layout,
-        copies: usize,
-        work: &mut W,
-    ) -> Result<(), W::Error> {
-        let previous = self.bytes;
-        self.arc(payload, copies, work)?;
-        self.retain_delta(previous);
-        Ok(())
     }
     pub(crate) fn exact_vec<T, W: ResourceWork>(
         &mut self,
@@ -218,7 +177,7 @@ impl Requests {
 }
 
 pub(crate) fn concrete_array_layout(ty: &DataType) -> Result<Layout, FlatPoolResourceError> {
-    // Exactly the locked make_array concrete object dispatch. Closedness is
+    // Concrete public array classes returned by make_array. Closedness is
     // decided by the shared raw geometry layout, not this allocation mapping.
     macro_rules! object {
         ($array:ty) => {
@@ -279,24 +238,14 @@ pub(crate) fn concrete_array_layout(ty: &DataType) -> Result<Layout, FlatPoolRes
     })
 }
 
-/// Requires the pool projection computed for this same checked stream. This
-/// private helper borrows the parent's original checkpoints; parent owns its
-/// success/ordinary tail and primary refusal handling. It makes no allocations.
+/// Uses the parent's original checkpoints and leaves the tail to the caller.
 fn header_requests<W: ResourceWork>(
     field: &arrow::datatypes::Field,
-    bytes: Layout,
-    owners: usize,
-    retains_body: bool,
     work: &mut W,
 ) -> Result<Requests, W::Error> {
     let mut requests = Requests::default();
     requests.arc(work.numeric(array_layout::<FieldRef>(1))?, 1, work)?;
     requests.arc(Layout::new::<Schema>(), 1, work)?;
-    if retains_body {
-        requests.retained_arc(bytes, owners, work)?;
-    } else {
-        requests.arc(bytes, owners, work)?;
-    }
     let concrete = concrete_array_layout(field.data_type())?;
     requests.arc(concrete, 2, work)?;
     requests.retained += work.numeric(arc_layout(concrete))?.size();
@@ -307,14 +256,8 @@ pub(super) fn initial_header(
     field: &arrow::datatypes::Field,
 ) -> Result<ReaderAllocationRequests, FlatPoolResourceError> {
     let mut work = super::resource_work::HeaderWork;
-    let bytes = environment(&mut work)?;
-    let requests = header_requests(
-        field,
-        bytes,
-        1,
-        !matches!(field.data_type(), DataType::Null),
-        &mut work,
-    )?;
+    environment(&mut work)?;
+    let requests = header_requests(field, &mut work)?;
     Ok(ReaderAllocationRequests {
         structural_request_bytes_upper_bound: requests.bytes,
         allocation_requests_upper_bound: requests.count,
@@ -326,26 +269,14 @@ pub(super) fn initial_header(
 
 pub(super) fn preflight<W: ResourceWork>(
     stream: &FlatConstantStream<'_, '_>,
-    pool: &FlatPoolResourceProjection,
     work: &mut W,
 ) -> Result<ReaderAllocationRequests, W::Error> {
-    let bytes = environment(work)?;
+    environment(work)?;
     let flat = layout(stream.field().data_type())?;
     work.step()?;
     let geometry = stream.geometry();
     let variadic = geometry.variadic_buffers;
-    // Buffer::from_slice_ref always constructs a Bytes Arc, even at capacity 0.
-    let owners = work.numeric(add(
-        work.numeric(add(1, usize::from(pool.alignment_repair_possible)))?,
-        usize::from(pool.empty_offset_capacity_bytes != 0),
-    ))?;
-    let mut requests = header_requests(
-        stream.field(),
-        bytes,
-        owners,
-        geometry.buffer_descriptors != 0 || pool.empty_offset_capacity_bytes != 0,
-        work,
-    )?;
+    let mut requests = header_requests(stream.field(), work)?;
     match flat {
         FlatLayout::Null => {}
         FlatLayout::Views => {

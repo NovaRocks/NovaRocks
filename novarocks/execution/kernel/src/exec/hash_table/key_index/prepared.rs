@@ -1063,6 +1063,7 @@ impl<'a> PreparedKeyBatch<'a> {
 
     /// Bind a materialization subset once, borrowing the same decoded source.
     /// The subset does not authorize rows outside this input's readable domain.
+    #[cfg(test)]
     pub(super) fn byte_subset<'b>(
         &'b self,
         column: usize,

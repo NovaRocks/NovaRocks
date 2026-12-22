@@ -780,43 +780,15 @@ fn take_rows_with(
         return gather(array, &indices, work);
     };
 
-    // Adopt two explicitly sized buffers. The original one-node author
-    // supplies the Buffer owners and Array Arc geometry for this index.
+    // The index owns its values, optional bitmap and one public array.
     let bitmap_bytes = if has_nulls { len.div_ceil(8) } else { 0 };
-    let structural = std::cell::Cell::new(0usize);
-    let record = |size| {
-        structural.set(
-            structural
-                .get()
-                .checked_add(size)
-                .ok_or(KernelFailure::ResourceExhausted)?,
-        );
-        Ok(())
-    };
-    let mut layout = |layout: Layout| record(layout.size());
-    let mut opaque = record;
-    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut layout,
-        &mut opaque,
-    );
-    use novarocks_functions::selected_copy::{
-        CopyConstructionError, preflight_arrow_node_structure_construction,
-    };
-    preflight_arrow_node_structure_construction(
-        &DataType::UInt64,
-        has_nulls,
-        &mut creation,
-        &mut |boundary| if boundary { work.flush() } else { work.step() },
-    )
-    .map_err(|error| match error {
-        CopyConstructionError::Copy(error) => error.into_kernel(),
-        CopyConstructionError::Creator(error) => error,
-        CopyConstructionError::Resource(error) => KernelFailure::from_domain(error),
-    })?;
+    work.flush()?;
+    let index_layout =
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<UInt64Array>())
+            .map_err(KernelFailure::from_domain)?;
     let index_width = bytes::<u64>(len)?
         .checked_add(bitmap_bytes)
-        .and_then(|size| size.checked_add(structural.get()))
+        .and_then(|size| size.checked_add(index_layout.size()))
         .ok_or(KernelFailure::ResourceExhausted)?;
     let index_charge = reserve(allocator, index_width)?;
     let mut values = buffer(len)?;

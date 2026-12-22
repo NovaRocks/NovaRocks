@@ -434,8 +434,9 @@ fn lower_core_with_creation<H>(
             if same_backing {
                 work.flush()?;
                 let copy_control = CompileCopyControl(work.control());
-                selected_copy::preflight_uint64_indices_construction(creation, &copy_control)
-                    .map_err(|error| copy_construction_error(error, node.id))?;
+                copy_control
+                    .checkpoint(0)
+                    .map_err(|cause| copy_error(CopyError::Control(cause), node.id))?;
                 let indices = UInt64Array::from(raw_indices);
                 selected_copy::preflight_take_construction(
                     first.pool().array().as_ref(),

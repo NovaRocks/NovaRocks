@@ -15,8 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Observe private builder admission and last-buffer custody through the original host.
-use super::*;
+//! Check builder admission and last-buffer custody through the original host.
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::opaque_memory::{OpaqueAllocationHost, OpaqueRetainedCharge};
@@ -113,10 +112,8 @@ fn causes() -> [KernelFailure; 7] {
     ]
 }
 fn primitive_peak(rows: usize) -> usize {
-    let values = CopyBufferPeak::exact(rows * size_of::<i32>()).unwrap();
-    let bitmap = CopyBufferPeak::mutable(rows.div_ceil(8), rows.div_ceil(8)).unwrap();
-    values.transient_upper()
-        + bitmap.transient_upper()
+    rows * size_of::<i32>()
+        + rows.div_ceil(8)
         + crate::arrow_result_custody::custody_type_metadata_upper_bound(1).unwrap()
 }
 #[test]

@@ -435,7 +435,9 @@ impl OperatorLifecycle for JoinInputSinkOperator {
                 .ok_or(ConstructionFailure::MissingOwner)?,
             control: &self.control,
         };
-        frame.activate(&work).map_err(|cause| frame.fail(cause))?;
+        frame
+            .activate(&work, self.control.query_memory())
+            .map_err(|cause| frame.fail(cause))?;
         if let (Some(producers), Some(count)) = (&mut self.producers, self.producer_count) {
             producers.bind(count)?;
         }
@@ -499,11 +501,11 @@ impl SinkKernel for JoinInputSinkOperator {
         let chunk = input.into_uncovered_chunk()?;
         let rows = u64::try_from(chunk.len())
             .map_err(|_| build_contract("join input row count exceeds its original u64 counter"))?;
-        let result: ExecutionResult<()> = (|| {
+        let frame = Arc::clone(self.frame()?);
+        let result: ExecutionResult<()> = frame.publication().run(|| {
             if self.normal {
                 return Err(build_contract("join input accepted data after normal EOS"));
             }
-            let frame = Arc::clone(self.frame()?);
             frame.completion.check()?;
             let schema = self
                 .schema
@@ -515,12 +517,12 @@ impl SinkKernel for JoinInputSinkOperator {
                 .control
                 .allocator()
                 .ok_or(ConstructionFailure::MissingOwner)?;
-            let work = BulkWork {
+            let work = frame.build_work(BulkWork {
                 owner: owner.as_ref(),
                 allocator: AggregateAllocator(self.control.state_host()),
                 host,
                 control: &self.control,
-            };
+            });
             if self.declaration.payload_only() {
                 self.validate_payload(&chunk)?;
                 if self.writer.is_none() {
@@ -620,7 +622,7 @@ impl SinkKernel for JoinInputSinkOperator {
                 producers.submit_build_input(&values, chunk.len())?;
             }
             Ok(())
-        })();
+        });
         if let Err(cause) = result {
             let cause = self.fail(cause);
             ctx.report_failure(cause.clone());
@@ -635,15 +637,15 @@ impl SinkKernel for JoinInputSinkOperator {
         if self.normal {
             return Ok(SinkStep::new(NextStep::Finished, 0));
         }
-        let result: ExecutionResult<()> = (|| {
-            let frame = Arc::clone(self.frame()?);
+        let frame = Arc::clone(self.frame()?);
+        let result: ExecutionResult<()> = frame.publication().run(|| {
             let schema = self
                 .schema
                 .as_ref()
                 .ok_or(ConstructionFailure::MissingOwner)?;
             let owner = self.control.construction_owner(schema)?;
 
-            let work = BulkWork {
+            let work = frame.build_work(BulkWork {
                 owner: owner.as_ref(),
                 allocator: AggregateAllocator(self.control.state_host()),
                 host: self
@@ -651,7 +653,7 @@ impl SinkKernel for JoinInputSinkOperator {
                     .allocator()
                     .ok_or(ConstructionFailure::MissingOwner)?,
                 control: &self.control,
-            };
+            });
             if self.writer.is_none() {
                 self.writer = Some(InputRunWriter::new(
                     &frame.domains,
@@ -677,7 +679,7 @@ impl SinkKernel for JoinInputSinkOperator {
                 self.slot
                     .ok_or_else(|| build_contract("join input finish has no installed E slot"))?,
                 receipt,
-                ctx.publication_memory(),
+                frame.publication(),
             )?;
             if presence_required && let Some(producers) = &mut self.producers {
                 ctx.check_publication()?;
@@ -686,7 +688,7 @@ impl SinkKernel for JoinInputSinkOperator {
             self.writer = None;
             self.normal = true;
             Ok(())
-        })();
+        });
         if let Err(cause) = result {
             let cause = self.fail(cause);
             ctx.report_failure(cause.clone());

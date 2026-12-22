@@ -21,7 +21,6 @@
 
 use crate::physical_connector_payload_v2::{
     ConnectorPayloadCodecError, DecodedConnectorPayloads, EncodedConnectorPayloads,
-    bytes_shared_upper,
 };
 use novarocks_physical_plan as physical;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
@@ -126,24 +125,13 @@ fn finish<T>(result: Result<T, Error>, work: CompileCheckpoints<'_>) -> Result<T
     work.finish()?;
     result
 }
-fn work_bound(sources: usize, potential_clone: bool) -> Result<usize, Error> {
+fn work_bound(sources: usize) -> Result<usize, Error> {
     // A retained-floor scan observes O(1) header/capacity/Layout facts per
     // source. Encoding also scans every original pointer to prove UNIQUE
     // association; receiving uses the same index's binary lookup. 128*N
     // covers both plus fixed conversion/gates and ID inspection. No connector
-    // payload bytes are scanned. The sole Bytes model covers the optional
-    // Shared allocation during clone; Arc header clones only change counters.
-    add(
-        512,
-        add(
-            mul(sources, 128)?,
-            if potential_clone {
-                mul(bytes_shared_upper()?, 4)?
-            } else {
-                0
-            },
-        )?,
-    )
+    // payload bytes are scanned.
+    add(512, mul(sources, 128)?)
 }
 type OriginAdmit<'a> =
     dyn FnMut(&ValueOriginProjectionFacts) -> Result<(), CompileControlError> + 'a;
@@ -164,16 +152,12 @@ impl Admission<'_, '_> {
     }
     fn gate(
         &mut self,
-        references: usize,
-        source: usize,
-        clone_bytes: usize,
-        bound: usize,
+        facts: &ValueOriginProjectionFacts,
         limits: Option<ValueOriginProjectionLimits>,
     ) -> Result<(), Error> {
-        if self.parent.is_none() {
+        let Some(parent) = &mut self.parent else {
             return Ok(());
-        }
-        let facts = self.numeric(snapshot(references, source, clone_bytes, bound))?;
+        };
         if limits.is_some_and(|limits| {
             facts.allocation_requests_upper_bound > limits.max_allocation_requests
                 || facts.allocation_request_bytes_upper_bound > limits.max_allocation_request_bytes
@@ -183,9 +167,7 @@ impl Admission<'_, '_> {
         }) {
             return Err(CompileControlError::ResourceExhausted.into());
         }
-        if let Some(parent) = &mut self.parent {
-            parent(&facts)?;
-        }
+        parent(facts)?;
         Ok(())
     }
     fn floor(
@@ -202,39 +184,43 @@ impl Admission<'_, '_> {
         floor(source, known, work)
     }
 }
-fn snapshot(
-    references: usize,
-    source: usize,
-    clone_bytes: usize,
-    bound: usize,
-) -> Result<ValueOriginProjectionFacts, Error> {
-    Ok(ValueOriginProjectionFacts {
+fn snapshot(references: usize, source: usize, bound: usize) -> ValueOriginProjectionFacts {
+    // Origins are inline. Connector references share their source payload,
+    // so the projection makes no explicit request for a payload copy.
+    ValueOriginProjectionFacts {
         reference_count: references,
-        allocation_requests_upper_bound: usize::from(clone_bytes != 0),
-        allocation_request_bytes_upper_bound: clone_bytes,
-        coexisting_source_and_request_bytes_upper_bound: add(source, clone_bytes)?,
+        allocation_requests_upper_bound: 0,
+        allocation_request_bytes_upper_bound: 0,
+        coexisting_source_and_request_bytes_upper_bound: source,
         cumulative_work_upper_bound: bound,
-    })
+    }
 }
 fn facts(
     references: usize,
     source: usize,
-    clone_bytes: usize,
     work_bound: usize,
     limits: Option<ValueOriginProjectionLimits>,
     admission: &mut Admission<'_, '_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ValueOriginProjectionFacts, Error> {
-    let result = admission.numeric(snapshot(references, source, clone_bytes, work_bound))?;
+    let result = snapshot(references, source, work_bound);
+    // Let an already known parent refusal win over a pending work checkpoint.
+    admission.gate(&result, limits)?;
+    work.step()?;
     if admission.parent.is_some() {
-        admission.gate(references, source, clone_bytes, work_bound, limits)?;
+        // Publish the completed origin to the parent only after that checkpoint.
+        admission.gate(&result, limits)?;
     } else if let Some(limits) = limits {
         cap(
             result.allocation_requests_upper_bound,
             limits.max_allocation_requests,
             work,
         )?;
-        cap(clone_bytes, limits.max_allocation_request_bytes, work)?;
+        cap(
+            result.allocation_request_bytes_upper_bound,
+            limits.max_allocation_request_bytes,
+            work,
+        )?;
         cap(
             result.coexisting_source_and_request_bytes_upper_bound,
             limits.max_coexisting_source_and_request_bytes,
@@ -388,8 +374,8 @@ fn encode_core(
     admission: &mut Admission<'_, '_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(wire::ValueOrigin, ValueOriginProjectionFacts), Error> {
-    let bound = admission.numeric(work_bound(payloads.source_count(), false))?;
-    admission.gate(0, source_bytes, 0, bound, limits)?;
+    let bound = admission.numeric(work_bound(payloads.source_count()))?;
+    admission.gate(&snapshot(0, source_bytes, bound), limits)?;
     if admission.parent.is_some() {
         let known = payloads.retained_floor_header_admitted()?;
         if source_bytes < known {
@@ -492,9 +478,7 @@ fn encode_core(
             1,
         ),
     };
-    admission.gate(references, source_bytes, 0, bound, limits)?;
-    work.step()?;
-    let facts = facts(references, source_bytes, 0, bound, limits, admission, work)?;
+    let facts = facts(references, source_bytes, bound, limits, admission, work)?;
     Ok((wire::ValueOrigin { kind: Some(kind) }, facts))
 }
 
@@ -557,9 +541,8 @@ fn decode_decision<'a>(
 ) -> Result<(DecodedOriginDecision<'a>, ValueOriginProjectionFacts), Error> {
     let kind = source.kind.as_ref();
     let early_bound = if admission.parent.is_some() {
-        let connector = matches!(kind, Some(wire::value_origin::Kind::ConnectorField(_)));
-        let bound = admission.numeric(work_bound(payloads.source_count(), connector))?;
-        admission.gate(0, source_bytes, 0, bound, limits)?;
+        let bound = admission.numeric(work_bound(payloads.source_count()))?;
+        admission.gate(&snapshot(0, source_bytes, bound), limits)?;
         let known = payloads.retained_floor_header_admitted()?;
         if source_bytes < known {
             return Err(invalid(
@@ -572,10 +555,9 @@ fn decode_decision<'a>(
     };
     work.step()?;
     let kind = kind.ok_or_else(|| invalid("value origin kind is absent"))?;
-    let connector = matches!(kind, wire::value_origin::Kind::ConnectorField(_));
     let bound = match early_bound {
         Some(bound) => bound,
-        None => work_bound(payloads.source_count(), connector)?,
+        None => work_bound(payloads.source_count())?,
     };
     if admission.parent.is_none() {
         cap(bound, limits.map(|limits| limits.max_work), work)?;
@@ -594,14 +576,7 @@ fn decode_decision<'a>(
         let payload = payloads.payload_observed(id, work)?;
         let payload = payload
             .ok_or_else(|| invalid("value origin connector column payload ID is unknown"))?;
-        let clone_bytes = if payload.payload().is_empty() {
-            0
-        } else {
-            bytes_shared_upper()?
-        };
-        admission.gate(2, source_bytes, clone_bytes, bound, limits)?;
-        work.step()?;
-        let facts = facts(2, source_bytes, clone_bytes, bound, limits, admission, work)?;
+        let facts = facts(2, source_bytes, bound, limits, admission, work)?;
         return Ok((
             DecodedOriginDecision::Connector { scan_node, payload },
             facts,
@@ -683,9 +658,7 @@ fn decode_decision<'a>(
             1,
         ),
     };
-    admission.gate(references, source_bytes, 0, bound, limits)?;
-    work.step()?;
-    let facts = facts(references, source_bytes, 0, bound, limits, admission, work)?;
+    let facts = facts(references, source_bytes, bound, limits, admission, work)?;
     Ok((DecodedOriginDecision::Inline(origin), facts))
 }
 
@@ -780,9 +753,8 @@ fn decode_core(
     let origin = match decision {
         DecodedOriginDecision::Inline(origin) => origin,
         DecodedOriginDecision::Connector { scan_node, payload } => {
-            // Locked Bytes.clone may allocate one Shared for a promotable
-            // buffer. Both this single-origin gate and the namespace's total
-            // gate precede it. Header Arc clones only change reference counts.
+            // The payload stays shared. The library may allocate internal
+            // metadata when cloning, so keep the operation bracketed.
             work.flush()?;
             let column_payload = payload.clone();
             work.flush()?;

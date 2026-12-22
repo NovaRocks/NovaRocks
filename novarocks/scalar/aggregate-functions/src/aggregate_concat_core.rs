@@ -22,8 +22,8 @@ use arrow_array::{
 };
 use arrow_schema::DataType;
 use novarocks_functions::aggregate_scalar::{
-    ScalarStateAllocator, ScalarWork, TrackedAggScalarValue, aggregate_vec_with_capacity,
-    tracked_scalar_from_array, tracked_scalar_heap_capacity,
+    ScalarStateAllocator, ScalarWork, StateRows, TrackedAggScalarValue,
+    aggregate_vec_with_capacity, tracked_scalar_from_array, tracked_scalar_heap_capacity,
 };
 use std::{cmp::Ordering, sync::Arc};
 
@@ -33,27 +33,26 @@ pub(super) mod listagg_emission;
 #[derive(Debug)]
 pub struct ListaggState<A: ScalarStateAllocator> {
     pub allocator: A,
-    pub rows: ScalarVec<ScalarVec<Option<TrackedAggScalarValue<A>>, A>, A>,
+    pub rows: StateRows<Option<TrackedAggScalarValue<A>>, A>,
     pub failed: bool,
     payload_bytes: usize,
 }
 impl<A: ScalarStateAllocator> ListaggState<A> {
     pub fn new(allocator: A) -> Self {
         Self {
-            rows: ScalarVec::new_in(allocator.clone()),
+            rows: StateRows::new(allocator.clone()),
             allocator,
             failed: false,
             payload_bytes: 0,
         }
     }
     pub fn retained_bytes(&self) -> usize {
-        self.rows.capacity() * std::mem::size_of::<ScalarVec<Option<TrackedAggScalarValue<A>>, A>>()
-            + self.payload_bytes
+        self.rows.retained_bytes() + self.payload_bytes
     }
     pub fn latch_failure(&mut self) {
         self.failed = true;
         self.payload_bytes = 0;
-        self.rows = ScalarVec::new_in(self.allocator.clone());
+        self.rows = StateRows::new(self.allocator.clone());
     }
     pub fn push_row(
         &mut self,
@@ -61,23 +60,19 @@ impl<A: ScalarStateAllocator> ListaggState<A> {
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), novarocks_functions::KernelFailure> {
         work.flush()?;
-        self.rows.try_reserve(1).map_err(|source| {
-            self.allocator
-                .scalar_allocation_error("reserve LISTAGG row", source)
-        })?;
-        work.flush()?;
-        let mut retained = row.capacity() * std::mem::size_of::<Option<TrackedAggScalarValue<A>>>();
+        let mut retained = 0_usize;
         for value in row.iter().flatten() {
             work.step()?;
             retained = retained
                 .checked_add(tracked_scalar_heap_capacity(value, work)?)
                 .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
         }
+        self.rows.append(row.into_iter())?;
         self.payload_bytes = self
             .payload_bytes
             .checked_add(retained)
             .ok_or(novarocks_functions::KernelFailure::ResourceExhausted)?;
-        self.rows.push(row);
+
         Ok(())
     }
     pub fn update_row(
@@ -166,8 +161,8 @@ fn sort_indices<A: ScalarStateAllocator>(
         for key in 0..is_asc_order.len() {
             let col = 5 + key;
             match compare_optional_scalar(
-                &rows[*l][col],
-                &rows[*r][col],
+                &rows.row(*l)[col],
+                &rows.row(*r)[col],
                 is_asc_order[key],
                 nulls_first[key],
                 work,
@@ -217,7 +212,7 @@ pub(super) fn build_listagg_array<
     for state in states {
         work.step()?;
         let indices = sort_indices(state, ascending, nulls_first, work)?;
-        let ordered = indices.iter().map(|index| state.rows[*index].as_slice());
+        let ordered = indices.iter().map(|index| state.rows.row(*index));
         if let Some(output) = listagg_emission::emit(ordered, distinct, &state.allocator, work)? {
             let value = std::str::from_utf8(&output).map_err(|_| {
                 novarocks_functions::kernel_control::internal(

@@ -596,6 +596,22 @@ fn factories_keep_real_metadata_quantum_and_finite_admission_refusal_before_back
         assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
     }
     for factory in FACTORIES {
+        // Construction headers do not consume the caller's retained buffer allowance.
+        let original = construct(factory, policy(), &Control::default()).unwrap();
+        let retained = original
+            .pool()
+            .resource_facts()
+            .retained_buffer_capacity_bytes;
+        let bounded = ConstantPolicy {
+            max_retained_buffer_bytes: 2 * retained,
+            ..policy()
+        };
+        let value = construct(factory, bounded, &Control::default()).unwrap();
+        assert_eq!(value.value_type(), original.value_type());
+        assert!(
+            value.pool().resource_facts().retained_buffer_capacity_bytes
+                <= bounded.max_retained_buffer_bytes
+        );
         for deny in 0..3 {
             let mut p = policy();
             match deny {

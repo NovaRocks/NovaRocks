@@ -41,7 +41,6 @@ use arrow::datatypes::{
 };
 use novarocks_functions::{
     EvaluationCheckpoints, KernelEvaluationControl, KernelFailure,
-    array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND,
     generate_series_core::{IntegerDiagnosticContext, SeriesError, integer_argument},
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
@@ -253,7 +252,7 @@ fn series_column<T: ArrowNativeType + RefUnwindSafe, A: Array + 'static>(
 
     owner
         .request(arc_layout(Layout::new::<BatchValues<T>>()).map_err(ConstructionFailure::from)?)?;
-    owner.observe_opaque_upper_bound(ARROW_BUFFER_OWNER_METADATA_BOUND)?;
+    work.flush()?;
     let backing = Arc::new(BatchValues {
         values,
         _storage: owner.storage_lifetime(),

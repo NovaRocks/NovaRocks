@@ -273,7 +273,7 @@ impl OperatorLifecycle for JoinTailSourceOperator {
                 .ok_or(ConstructionFailure::MissingOwner)?,
             control: &self.control,
         };
-        self.frame()?.activate(&work)
+        self.frame()?.activate(&work, self.control.query_memory())
     }
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         self.exit()

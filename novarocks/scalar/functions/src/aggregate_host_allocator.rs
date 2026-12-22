@@ -32,12 +32,30 @@ use std::{
     },
 };
 
-// This block is owned by the actual host, once per created aggregate state.
+mod blocks;
+use crate::aggregate_scalar::{GroupHeads, GroupIndex};
+use blocks::Blocks;
+use std::sync::Weak;
+
+// One metadata record per call column, independent of other invocations.
+// Standalone owners retain their own record and release exact allocations.
 // Allocator clones are thin handles to it; clone never allocates.
 struct HostAllocatorInner {
     references: AtomicUsize,
     host: Arc<dyn AggregateStateAllocator>,
     failure: Mutex<Option<KernelFailure>>,
+    grouped: bool,
+}
+
+// repr(C) makes the header at offset zero a stable thin handle to this
+// larger allocation. Standalone users never allocate a page directory.
+#[repr(C)]
+struct ColumnMetadata {
+    header: HostAllocatorInner,
+    blocks: Mutex<Blocks>,
+    // Heads own their allocator. The directory points back weakly so the
+    // last group can release its table before dropping the column.
+    heads: Mutex<(usize, Weak<Mutex<GroupHeads<HostAggregateAllocator>>>)>,
 }
 pub struct HostAggregateAllocator {
     inner: NonNull<HostAllocatorInner>,
@@ -48,17 +66,75 @@ unsafe impl Send for HostAggregateAllocator {}
 unsafe impl Sync for HostAggregateAllocator {}
 impl HostAggregateAllocator {
     pub fn try_new(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
+        Self::create(host, false)
+    }
+
+    /// A grouped call requests one allocator for the entire column. Frame
+    /// scratch, isolated states and unrelated calls keep separate journals.
+    pub fn for_state(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
+        match host.column_allocator() {
+            Some(allocator) => allocator,
+            None => Self::try_new(host),
+        }
+    }
+
+    pub(crate) fn grouped(host: Arc<dyn AggregateStateAllocator>) -> Result<Self, KernelFailure> {
+        Self::create(host, true)
+    }
+
+    pub(crate) fn column_bytes(&self) -> usize {
+        let blocks = self.blocks().expect("column allocator");
+        size_of::<ColumnMetadata>() + blocks.lock().unwrap_or_else(|e| e.into_inner()).retained()
+    }
+
+    fn blocks(&self) -> Option<&Mutex<Blocks>> {
+        self.column().map(|column| &column.blocks)
+    }
+
+    fn column(&self) -> Option<&ColumnMetadata> {
+        self.inner().grouped.then(|| {
+            // SAFETY: grouped headers are the first field of a live
+            // ColumnMetadata, retained by this allocator handle.
+            unsafe { self.inner.cast::<ColumnMetadata>().as_ref() }
+        })
+    }
+
+    fn layout(grouped: bool) -> Layout {
+        if grouped {
+            Layout::new::<ColumnMetadata>()
+        } else {
+            Layout::new::<HostAllocatorInner>()
+        }
+    }
+
+    fn create(
+        host: Arc<dyn AggregateStateAllocator>,
+        grouped: bool,
+    ) -> Result<Self, KernelFailure> {
         let pointer = host
-            .allocate(Layout::new::<HostAllocatorInner>())?
+            .allocate(Self::layout(grouped))?
             .cast::<HostAllocatorInner>();
         // SAFETY: the host returned this exact nonzero, aligned Layout and it
         // has not been published or initialized.
         unsafe {
-            pointer.as_ptr().write(HostAllocatorInner {
+            let header = HostAllocatorInner {
                 references: AtomicUsize::new(1),
                 host,
                 failure: Mutex::new(None),
-            })
+                grouped,
+            };
+            if grouped {
+                pointer
+                    .cast::<ColumnMetadata>()
+                    .as_ptr()
+                    .write(ColumnMetadata {
+                        header,
+                        blocks: Mutex::default(),
+                        heads: Mutex::default(),
+                    });
+            } else {
+                pointer.as_ptr().write(header);
+            }
         };
         Ok(Self { inner: pointer })
     }
@@ -72,14 +148,28 @@ impl HostAggregateAllocator {
             .reserve_operation(0)?;
         Self::try_new(host)
     }
+    /// Retain the same opaque admission for grouped state initialization.
+    pub fn for_state_with_journal(
+        host: Arc<dyn AggregateStateAllocator>,
+    ) -> Result<Self, KernelFailure> {
+        let _admission = crate::opaque_memory::OpaqueRetainedCharge::try_new(Arc::clone(&host))?
+            .reserve_operation(0)?;
+        Self::for_state(host)
+    }
     /// Typed single-block custody allocation on the same actual host. Unlike
-    /// allocator-api2 containers, this path needs no AllocError journal and
-    /// never locks its potentially allocating platform Mutex.
+    /// allocator-api2 containers, this path needs no AllocError journal.
     pub(crate) fn allocate_typed_block(
         &self,
         layout: Layout,
     ) -> Result<NonNull<u8>, KernelFailure> {
-        self.inner().host.allocate(layout)
+        let inner = self.inner();
+        match self.blocks() {
+            Some(blocks) => blocks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .allocate(&inner.host, layout),
+            None => inner.host.allocate(layout),
+        }
     }
     fn inner(&self) -> &HostAllocatorInner {
         // SAFETY: this owning handle contributes one reference, so the block
@@ -97,9 +187,13 @@ impl HostAggregateAllocator {
     pub const fn metadata_allocation_bytes() -> usize {
         Layout::new::<HostAllocatorInner>().size()
     }
-    /// Count the one actual metadata block once per state, not per clone.
+    /// The column reports shared capacity once, including metadata.
     pub fn metadata_bytes(&self) -> usize {
-        Self::metadata_allocation_bytes()
+        if self.inner().grouped {
+            0
+        } else {
+            Self::metadata_allocation_bytes()
+        }
     }
     /// Borrow the originating allocator refusal without consuming its journal.
     /// serde's custom error carrier must not erase the distinct Kernel cause.
@@ -157,12 +251,25 @@ impl Drop for HostAggregateAllocator {
         // Retain the host outside its own metadata block before destroying it.
         // Arc clone is refcount-only; it does not allocate a replacement block.
         let host = Arc::clone(&self.inner().host);
+        let grouped = self.inner().grouped;
+        if let Some(blocks) = self.blocks() {
+            blocks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear(host.as_ref());
+        }
         let pointer = self.inner;
         // SAFETY: the last reference owns destruction exactly once, and no
         // references to the inner block are used after this call.
-        unsafe { std::ptr::drop_in_place(pointer.as_ptr()) };
+        unsafe {
+            if grouped {
+                std::ptr::drop_in_place(pointer.cast::<ColumnMetadata>().as_ptr());
+            } else {
+                std::ptr::drop_in_place(pointer.as_ptr());
+            }
+        };
         // SAFETY: exact original block and Layout; host remains alive locally.
-        unsafe { host.release(pointer.cast(), Layout::new::<HostAllocatorInner>()) };
+        unsafe { host.release(pointer.cast(), Self::layout(grouped)) };
     }
 }
 impl fmt::Debug for HostAggregateAllocator {
@@ -191,21 +298,46 @@ unsafe impl Allocator for HostAggregateAllocator {
             return Err(AllocError);
         }
         let pointer = self
-            .inner()
-            .host
-            .allocate(layout)
+            .allocate_typed_block(layout)
             .map_err(|error| self.refuse(error))?;
         Ok(NonNull::slice_from_raw_parts(pointer, layout.size()))
     }
     unsafe fn deallocate(&self, pointer: NonNull<u8>, layout: Layout) {
         if layout.size() != 0 {
-            // SAFETY: exact block and Layout forwarded from this host.
-            unsafe { self.inner().host.release(pointer, layout) };
+            let inner = self.inner();
+            // SAFETY: containers return the original allocation with the
+            // same layout through the same immutable directory.
+            unsafe {
+                if let Some(blocks) = self.blocks() {
+                    blocks.lock().unwrap_or_else(|e| e.into_inner()).release(
+                        inner.host.as_ref(),
+                        pointer,
+                        layout,
+                    );
+                } else {
+                    inner.host.release(pointer, layout);
+                }
+            }
         }
     }
 }
 
 impl crate::aggregate_scalar::ScalarStateAllocator for HostAggregateAllocator {
+    fn group_index(&self) -> Option<GroupIndex<Self>> {
+        let column = self.column()?;
+        let mut heads = column.heads.lock().unwrap_or_else(|e| e.into_inner());
+        let table = heads.1.upgrade().unwrap_or_else(|| {
+            let table = Arc::new(Mutex::new(GroupHeads::new_in(self.clone())));
+            heads.1 = Arc::downgrade(&table);
+            table
+        });
+        // Initializers run in slot order. Never reuse a discarded slot's
+        // identity after a failed initializer or a failed invocation.
+        let group = heads.0;
+        heads.0 += 1;
+        Some(GroupIndex { group, table })
+    }
+
     fn try_reserve_operation<T, E: AllocationRefusalSource>(
         &self,
         operation: &str,

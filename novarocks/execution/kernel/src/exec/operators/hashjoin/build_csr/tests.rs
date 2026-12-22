@@ -404,7 +404,7 @@ fn concurrent_scatter_of_one_large_duplicate_class_has_exact_unique_physical_row
         for _ in 0..4 {
             let builder = Arc::clone(&builder);
             scope.spawn(move || {
-                // Each actual worker initializes through its own finite creator.
+                // Each actual worker initializes previously reserved storage.
                 let (owner, tracker) = fixture();
                 let work = self::work(owner.as_ref(), &tracker, &Control);
                 for _ in 0..1_000_000 {
@@ -447,6 +447,7 @@ fn withdrawal_racing_the_last_init_or_assignment_step_settles_without_false_fail
     let (owner, tracker) = fixture();
     let work = work(owner.as_ref(), &tracker, &Control);
     let (build, _) = builder(&[vec![Some(2); 700]], false, 3, &work);
+    assert!(matches!(build.claim(&work).unwrap(), CsrClaim::Progressed));
     let CsrClaim::Initialize(mut init) = build.claim(&work).unwrap() else {
         panic!("original initialization lease");
     };

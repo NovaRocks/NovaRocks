@@ -48,16 +48,52 @@ impl TrackedStateAllocator {
 
     pub(crate) fn for_aggregate(memory: &OperatorMemoryContext) -> Result<Self, KernelFailure> {
         let context = memory.context().map_err(coverage_failure)?;
-        Ok(Self {
+        Ok(Self::for_context(context.clone()))
+    }
+
+    pub(crate) fn for_context(context: MemoryTrackingContext) -> Self {
+        Self {
             #[cfg(any(test, novarocks_dev_controls))]
             probe: None,
             blocks: Some(InstanceBlocks {
-                context: context.clone(),
+                context,
                 #[cfg(test)]
                 refuse_next_layout: Default::default(),
             }),
             _creation: (),
-        })
+        }
+    }
+
+    pub(crate) fn instance_context(&self) -> Option<&MemoryTrackingContext> {
+        self.blocks.as_ref().map(|blocks| &blocks.context)
+    }
+
+    /// Explicit containers account small blocks as well. Ordinary hosts rely
+    /// on the process allocator and do not charge below its tagging threshold.
+    pub(crate) fn growth_bytes(&self, layout: Layout) -> Result<u64, KernelFailure> {
+        if self.blocks.is_none() && layout.size() < ATTRIBUTION_THRESHOLD_BYTES {
+            return Ok(0);
+        }
+        layout_bytes(layout).map_err(layout_refusal)
+    }
+
+    pub(crate) fn allocate_posted(
+        &self,
+        layout: Layout,
+        balance: &mut novarocks_memory::MemoryGrowth,
+    ) -> Result<NonNull<u8>, KernelFailure> {
+        match &self.blocks {
+            Some(blocks) => allocate_block(
+                &blocks.context,
+                balance,
+                layout,
+                #[cfg(test)]
+                &blocks.refuse_next_layout,
+            ),
+            None => balance
+                .run(|| self.allocate(layout))
+                .map_err(coverage_failure)?,
+        }
     }
 
     /// The original instance posts exactly once before yielding. Ungoverned

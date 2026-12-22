@@ -417,7 +417,7 @@ fn write_namespace_near_over_requests_work_and_all_control_prefixes() {
 
 #[test]
 fn input_derived_namespace_materializes_records_past_old_volume_limits() {
-    use novarocks_constant_types::ConstantValidation;
+    use novarocks_constant_types::{ConstantError, ConstantValidation};
     use novarocks_scalar_types::{
         ValueSchemaCreation, ValueTypeStorageLifetime,
         owned_resources::metadata_materialization::MaterializedFieldNamespace,
@@ -434,7 +434,7 @@ fn input_derived_namespace_materializes_records_past_old_volume_limits() {
     }
     let item_field = Arc::new(Field::new("item", DataType::Int32, true));
     let list = ListArray::new(
-        item_field,
+        Arc::clone(&item_field),
         OffsetBuffer::new(ScalarBuffer::from(vec![0, LIST_ITEMS, LIST_ITEMS])),
         Arc::new(Int32Array::from_iter_values(0..LIST_ITEMS)),
         Some(NullBuffer::from(vec![true, false])),
@@ -455,24 +455,45 @@ fn input_derived_namespace_materializes_records_past_old_volume_limits() {
     };
     let flat = make_pool(&binary.finish());
     let recursive = make_pool(&list);
+    let bigint = make_pool(&Int64Array::from(vec![-71]));
+    let nullable_list = make_pool(&ListArray::new(
+        item_field,
+        OffsetBuffer::new(ScalarBuffer::from(vec![0, 2, 2])),
+        Arc::new(Int32Array::from(vec![Some(7), None])),
+        Some(NullBuffer::from(vec![true, false])),
+    ));
     let fields = [
         (0, Arc::clone(flat.field_ref())),
         (1, Arc::clone(recursive.field_ref())),
+        (2, Arc::clone(bigint.field_ref())),
     ];
-    let fields_ref = [(0, &fields[0].1), (1, &fields[1].1)];
-    let values = [(0, flat.value_type()), (1, recursive.value_type())];
+    let fields_ref = [(0, &fields[0].1), (1, &fields[1].1), (2, &fields[2].1)];
+    let values = [
+        (0, flat.value_type()),
+        (1, recursive.value_type()),
+        (2, bigint.value_type()),
+    ];
     let table = encoded_fixture_types(&values, &fields_ref);
     let mut pools = novarocks_physical_plan::ConstantPools::empty();
     pools.insert(ConstantPoolId::new(0), flat.clone()).unwrap();
     pools
         .insert(ConstantPoolId::new(1), recursive.clone())
         .unwrap();
+    pools
+        .insert(ConstantPoolId::new(2), bigint.clone())
+        .unwrap();
+    pools.insert(ConstantPoolId::new(3), nullable_list).unwrap();
 
     let mut work = CompileCheckpoints::try_new(&encode_control, CompilePhase::Encode).unwrap();
     let mut layouts = Vec::new();
     let records = encode_constant_namespace_input_derived_in(
         &pools,
-        &[binding(0, 0, 0), binding(1, 1, 1)],
+        &[
+            binding(0, 0, 0),
+            binding(1, 1, 1),
+            binding(2, 2, 2),
+            binding(3, 1, 1),
+        ],
         &table,
         &mut |request| {
             if let ConstantWriteRequest::Layout(layout) = request {
@@ -519,11 +540,45 @@ fn input_derived_namespace_materializes_records_past_old_volume_limits() {
         .unwrap();
     work.finish().unwrap();
 
+    for (id, field_id) in [(0, 0), (1, 1), (2, 2), (3, 1)] {
+        let id = ConstantPoolId::new(id);
+        let result = &decoded.entries()[&id];
+        assert!(Arc::ptr_eq(
+            result.field_ref(),
+            decoded_types.source_field(field_id).unwrap()
+        ));
+        assert_eq!(result.value_type(), pools.entries()[&id].value_type());
+        assert_eq!(result.field(), pools.entries()[&id].field());
+
+        // Count each allocation once across all parent and child slices.
+        let mut pending = vec![result.data()];
+        let mut backing = std::collections::HashSet::new();
+        while let Some(data) = pending.pop() {
+            pending.extend(data.child_data());
+            for buffer in data
+                .buffers()
+                .iter()
+                .chain(data.nulls().map(|n| n.buffer()))
+            {
+                let bytes = buffer.capacity().max(buffer.len());
+                backing.insert((buffer.data_ptr(), bytes));
+            }
+        }
+        if field_id == 1 {
+            let data = result.data();
+            assert_eq!(
+                data.buffers()[0].data_ptr(),
+                data.child_data()[0].buffers()[0].data_ptr(),
+                "the list offsets and child values share the decoded message body"
+            );
+        }
+        let bytes = backing.iter().map(|(_, bytes)| *bytes as u64).sum::<u64>();
+        assert_eq!(
+            result.resource_facts().retained_buffer_capacity_bytes,
+            bytes
+        );
+    }
     let flat = &decoded.entries()[&ConstantPoolId::new(0)];
-    assert!(Arc::ptr_eq(
-        flat.field_ref(),
-        decoded_types.source_field(0).unwrap()
-    ));
     let binary = flat.array().as_any().downcast_ref::<BinaryArray>().unwrap();
     assert_eq!(binary.len(), FLAT_ROWS);
     assert_eq!(binary.null_count(), FLAT_ROWS - 1);
@@ -539,6 +594,41 @@ fn input_derived_namespace_materializes_records_past_old_volume_limits() {
     let items = list.values().as_any().downcast_ref::<Int32Array>().unwrap();
     assert_eq!(items.value(0), 0);
     assert_eq!(items.value(LIST_ITEMS as usize - 1), LIST_ITEMS - 1);
+
+    let bigint = &decoded.entries()[&ConstantPoolId::new(2)];
+    assert_eq!(bigint.value(0).unwrap().try_i64().unwrap(), Some(-71));
+    let nested = &decoded.entries()[&ConstantPoolId::new(3)];
+    let list = nested.array().as_any().downcast_ref::<ListArray>().unwrap();
+    assert_eq!(list.value_offsets(), &[0, 2, 2]);
+    assert!(list.is_valid(0) && list.is_null(1));
+    let items = list.values().as_any().downcast_ref::<Int32Array>().unwrap();
+    assert_eq!(items.iter().collect::<Vec<_>>(), [Some(7), None]);
+
+    // The bounded reader checks capacity after decoding each actual backing.
+    for record in &records[2..] {
+        let prepared = prepare_constant_namespace(
+            std::slice::from_ref(record),
+            &decoded_types,
+            SOURCE,
+            ConstantPolicy {
+                max_retained_buffer_bytes: 1,
+                ..policy()
+            },
+            decode_limits(),
+            namespace_limits(),
+            &verifier(),
+            &decode_control,
+        )
+        .unwrap();
+        assert!(matches!(
+            prepared.materialize(),
+            Err(PhysicalConstantCodecError::Reader(
+                FlatReaderError::Projection(FlatPoolResourceError::Constant(ConstantError::Limit(
+                    "constant retained buffer limit exceeded"
+                )))
+            ))
+        ));
+    }
 }
 
 #[test]

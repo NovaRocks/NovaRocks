@@ -41,7 +41,7 @@ fn funded_fixture(limit: u64) -> (LocalMemoryManager, QueryContext, AggregateAll
     let binding =
         crate::runtime::query_memory::QueryMemoryBinding::for_worker_context(id, &manager, scope)
             .unwrap()
-            .for_operator(None);
+            .for_operator("Operator", None);
     let allocator = AggregateAllocator(Arc::new(
         TrackedStateAllocator::for_aggregate(binding.operator_memory_context().unwrap()).unwrap(),
     ));
@@ -334,7 +334,7 @@ fn aggregate_reserve_returns_the_original_pending_report_once() {
     use novarocks_memory::attribution::AttributingAllocator;
     use std::alloc::{GlobalAlloc, System};
     let task = crate::runtime::query_memory::test_task_memory_context(100 * 1024);
-    let owner = OperatorMemoryContext::new(task.clone(), None);
+    let owner = OperatorMemoryContext::new(task.clone(), "Operator", None);
     let host = TrackedStateAllocator::for_aggregate(&owner).unwrap();
     let allocator = AggregateAllocator(Arc::new(host));
     let mut values = AggregateVec::<u8>::new_in(allocator.clone());
@@ -369,4 +369,90 @@ fn aggregate_reserve_returns_the_original_pending_report_once() {
     drop(previous);
     assert_eq!(task.query().accounted_bytes(), 0);
     assert_eq!(task.query().outstanding_growth_bytes(), 0);
+}
+
+// Explicit small blocks do not require the process allocator. A second
+// post for either container would exceed this limit.
+#[test]
+fn posted_replacement_moves_threads_and_excludes_independent_reserves() {
+    use crate::exec::pipeline::driver_step::PendingGrowth;
+    let (manager, query, allocator) = funded_fixture(40);
+    let context = allocator.0.instance_context().unwrap();
+    let mut keys = AggregateVec::<u64>::new_in(allocator.clone());
+    let mut classes = AggregateVec::<u64>::new_in(allocator.clone());
+    keys.try_reserve_exact(1).unwrap();
+    keys.push(42);
+    let posted = PendingGrowth::post(context, 32).unwrap();
+    assert_eq!(query.outstanding_growth_bytes(), 32);
+    let balance = std::thread::scope(|threads| {
+        threads
+            .spawn(|| {
+                allocator
+                    .reserve_posted("keys", posted.balance, || {
+                        let independent = || {
+                            let mut other = AggregateVec::<u64>::new_in(allocator.clone());
+                            let error = allocator
+                                .reserve_operation("independent", || other.try_reserve_exact(1))
+                                .unwrap_err();
+                            assert_eq!(
+                                error.failure_fact().reason(),
+                                memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+                            );
+                        };
+                        independent();
+                        std::thread::scope(|s| s.spawn(independent).join().unwrap());
+                        keys.try_reserve_exact(2)
+                    })
+                    .unwrap()
+            })
+            .join()
+            .unwrap()
+    });
+    assert_eq!(keys.as_slice(), &[42]);
+    assert_eq!(balance.remaining_bytes(), 8);
+    let balance = allocator
+        .reserve_posted("classes", balance, || classes.try_reserve_exact(1))
+        .unwrap();
+    assert_eq!(balance.remaining_bytes(), 0);
+    assert_eq!(query.accounted_bytes(), 32);
+    assert_eq!(context.peak_bytes(), 40);
+    assert_eq!(query.outstanding_growth_bytes(), 0);
+    drop((keys, classes));
+    assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
+}
+
+#[test]
+fn posted_reserve_charges_excess_and_refunds_unused_or_refused_capacity() {
+    let (manager, query, allocator) = funded_fixture(1024);
+    let context = allocator.0.instance_context().unwrap();
+    for (size, expected) in [(0, 0), (511, 511), (512, 520)] {
+        assert_eq!(
+            allocator
+                .0
+                .growth_bytes(Layout::from_size_align(size, 1).unwrap())
+                .unwrap(),
+            expected
+        );
+    }
+    for (target, refuse) in [(8, false), (24, false), (24, true)] {
+        let mut values = AggregateVec::<u64>::new_in(allocator.clone());
+        let mut balance = context.growth();
+        balance.set_bytes(target).unwrap();
+        if refuse {
+            allocator.0.refuse_next_layout();
+        }
+        let result = allocator.reserve_posted("classes", balance, || values.try_reserve_exact(2));
+        if refuse {
+            assert!(result.is_err());
+            assert_eq!(values.capacity(), 0);
+        } else {
+            let remaining = result.unwrap();
+            assert_eq!(remaining.remaining_bytes(), target.saturating_sub(16));
+            drop(remaining);
+            assert_eq!(query.accounted_bytes(), 16);
+        }
+        assert_eq!(query.outstanding_growth_bytes(), 0);
+        drop(values);
+        assert_eq!(manager.pool().unwrap().accounted_bytes(), 0);
+    }
 }
