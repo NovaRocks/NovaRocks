@@ -1422,3 +1422,24 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
         observe_lifecycle_diagnostics: false,
     }
 }
+
+// This chain sends no split updates. Every installed scan still publishes
+// its actual empty queue, including the closed state at termination.
+pub(crate) fn chain_queues(
+    nodes: &[novarocks_execution_types::PlanNodeId],
+    closed: bool,
+) -> novarocks_execution_types::SplitProgressSnapshot {
+    nodes
+        .iter()
+        .copied()
+        .map(|plan_node_id| novarocks_execution_types::SplitProgress {
+            plan_node_id,
+            received_through: None,
+            dequeued_through: None,
+            queued_items: 0,
+            queued_bytes: 0,
+            window_bytes: novarocks_rpc_codec::connector_read::SPLIT_QUEUE_WINDOW_BYTES,
+            closed,
+        })
+        .collect()
+}

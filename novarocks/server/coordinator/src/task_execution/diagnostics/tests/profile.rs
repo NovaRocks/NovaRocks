@@ -210,19 +210,10 @@ async fn deadline_freezes_pending_unread_and_unstopped_tasks_while_the_first_rea
     let statuses = [root, stopped, unstopped]
         .into_iter()
         .map(|task| {
-            let progress = start.plan.graph.tasks[&task.task_id()]
-                .split_plan_nodes
-                .iter()
-                .map(|&plan_node_id| novarocks_execution_types::SplitProgress {
-                    plan_node_id,
-                    received_through: None,
-                    dequeued_through: None,
-                    queued_items: 0,
-                    queued_bytes: 0,
-                    window_bytes: 0,
-                    closed: true,
-                })
-                .collect();
+            let progress = crate::task_execution::tests::chain_queues(
+                &start.plan.graph.tasks[&task.task_id()].split_plan_nodes,
+                true,
+            );
             ObservationFact::Status(
                 TaskStatus::try_new(
                     task,

@@ -1402,6 +1402,26 @@ pub(crate) struct AttemptReady {
 }
 
 impl AttemptReady {
+    #[cfg(test)]
+    pub(crate) fn with_open_sources(
+        execution_id: QueryExecutionId,
+        plan: RoundSplitAssignmentPlan,
+    ) -> Self {
+        Self {
+            execution_id,
+            artifacts: None,
+            schedule: None,
+            feedback: Arc::new(
+                RuntimeFilterFeedbackState::new(execution_id, Default::default()).unwrap(),
+            ),
+            split_assignment_plan: Some(plan),
+            closed_split_remainder: None,
+            credential_leases: None,
+            close_job: None,
+            close_outcome: None,
+        }
+    }
+
     pub(crate) fn take_preparation_parts(
         &mut self,
     ) -> (

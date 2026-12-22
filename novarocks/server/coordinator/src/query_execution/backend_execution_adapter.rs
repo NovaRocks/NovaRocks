@@ -1946,7 +1946,7 @@ fn projection_failure(error: DistributedQueryError) -> AttemptActivationFailure 
     ))
 }
 
-fn projection_message(message: impl Into<String>) -> AttemptActivationFailure {
+pub(crate) fn projection_message(message: impl Into<String>) -> AttemptActivationFailure {
     AttemptActivationFailure::new(attempt_runtime_failure(
         QueryFailureReason::PreparationProtocol,
         message.into(),

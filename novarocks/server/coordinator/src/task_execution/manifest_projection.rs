@@ -302,7 +302,6 @@ pub(crate) struct AttemptActivationInputs {
 pub(crate) struct AttemptManifestProjection {
     start: FrozenManifestStart,
     members: Arc<[FrozenMember]>,
-    #[cfg(test)]
     backends: Arc<[WorkerProcessDescriptor]>,
     publications: ManifestPublications,
     creations: BTreeMap<PayloadRef, PricedTaskCreation>,
@@ -322,7 +321,6 @@ struct FrozenManifestStart {
 pub(crate) struct BoundAttemptManifestProjection {
     pub(crate) start: AttemptStart,
     pub(crate) members: Arc<[FrozenMember]>,
-    #[cfg(test)]
     pub(crate) backends: Arc<[WorkerProcessDescriptor]>,
     pub(crate) publications: ManifestPublications,
     pub(crate) creations: BTreeMap<PayloadRef, PricedTaskCreation>,
@@ -353,7 +351,6 @@ impl AttemptManifestProjection {
         let Self {
             start,
             members,
-            #[cfg(test)]
             backends,
             publications,
             creations,
@@ -371,7 +368,6 @@ impl AttemptManifestProjection {
                 observe_lifecycle_diagnostics: start.observe_lifecycle_diagnostics,
             },
             members,
-            #[cfg(test)]
             backends,
             publications,
             creations,
@@ -398,7 +394,6 @@ impl AttemptManifestProjection {
             summary_sources,
             require_all_task_terminals,
             members,
-            #[cfg(test)]
             backends,
             ..
         } = prepared.inputs;
@@ -460,7 +455,6 @@ impl AttemptManifestProjection {
         Ok(Self {
             start,
             members,
-            #[cfg(test)]
             backends,
             publications: prepared.publications,
             creations,
