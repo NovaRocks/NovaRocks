@@ -316,9 +316,14 @@ impl ExecutionRuntime {
         Arc::clone(&self.exchange_unit_scheduler)
     }
 
+    /// Each exchange or Root output uses this Worker setting independently.
+    pub fn sink_buffer_watermark(&self) -> usize {
+        self.config.exchange_send_buffer_bytes
+    }
+
     pub(crate) fn new_exchange_send_buffer(&self) -> Arc<ExchangeSendBuffer> {
         Arc::new(ExchangeSendBuffer::new(
-            self.config.exchange_send_buffer_bytes,
+            self.sink_buffer_watermark(),
             self.exchange_send_buffer_total.clone(),
         ))
     }

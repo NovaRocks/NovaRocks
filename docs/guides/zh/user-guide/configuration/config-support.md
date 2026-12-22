@@ -1433,8 +1433,6 @@
 | `novarocks.runtime.query-control-task-update-retry-initial-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-task-update-retry-max-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-task-update-rpc-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.runtime.result-retained-bytes-per-process` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.result-retained-bytes-per-root` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.root-result-producer-positions` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.root-result-producer-stack-bytes` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Bytes |
 | `novarocks.runtime.root-result-producer-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |

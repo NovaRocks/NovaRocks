@@ -24,7 +24,7 @@ use novarocks_execution::runtime::task::io::{
 pub(in crate::worker_task_execution) fn check_refused_binding(body: &Body, nodes: [i32; 2]) {
     let query = 91_219;
     let mut port = None;
-    let fixture = OwnerFixture::with_host(query, 1, 256 * 1024 * 1024, false, None, |host| {
+    let fixture = OwnerFixture::with_host(query, 1, false, None, |host| {
         let receiver = Arc::new(RetirementPort {
             inner: Arc::new(ExecutionRuntimeExchangeReceiverPort::new(
                 host.execution_runtime.clone(),

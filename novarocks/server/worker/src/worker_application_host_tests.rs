@@ -8,7 +8,6 @@ use novarocks_rpc_trust::{
     DeploymentId, RpcCallerSubject, RpcTransportMode, RpcTrust, ValidatedSharedSecret,
 };
 use novarocks_secret::SecretValue;
-use novarocks_worker::WorkerResultRetainedLimits;
 use novarocks_worker_rpc::{WorkerDataRuntime, WorkerRpcTransport};
 
 fn test_rpc_trust() -> Arc<RpcTrust> {
@@ -77,11 +76,6 @@ fn worker_config(
         rpc_transport: WorkerRpcTransport::Plaintext,
         announce: crate::worker_announce::WorkerAnnounceConfig::prepare(&[])
             .expect("no announcement destinations"),
-        result_retained_limits: WorkerResultRetainedLimits::try_new(
-            16 * 1024 * 1024,
-            novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize,
-        )
-        .expect("valid test result retained-byte limits"),
         termination_timeout:
             novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         root_producer_limits:

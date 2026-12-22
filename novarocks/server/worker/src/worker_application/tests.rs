@@ -32,7 +32,7 @@ use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
 use novarocks_proto::novarocks as protocol;
 use novarocks_proto::novarocks::{HeartbeatRequest, HeartbeatResponse};
 use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
-use novarocks_worker::{CatalogManagerConfig, WorkerResultRetainedLimits};
+use novarocks_worker::CatalogManagerConfig;
 use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress;
 use novarocks_worker_rpc::worker_test_support::test_backend_rpc_trust;
 use novarocks_worker_rpc::{WorkerDataRuntime, WorkerRpcTransport};
@@ -204,11 +204,6 @@ fn worker_config_with_ports(
         function_set: novarocks_execution_testkit::execution_function_set(),
         rpc_transport: WorkerRpcTransport::Plaintext,
         announce: super::WorkerAnnounceConfig::prepare(&[]).expect("no announcement destinations"),
-        result_retained_limits: WorkerResultRetainedLimits::try_new(
-            16 * 1024 * 1024,
-            novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize,
-        )
-        .expect("valid test result retained-byte limits"),
         termination_timeout:
             novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         root_producer_limits: super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
@@ -293,11 +288,6 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
             Arc::clone(&local_memory),
         )
         .with_exchange_flow_limits(exchange_flow_limits),
-        WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
-            .expect("valid test result retained-byte limits"),
-        novarocks_worker::result_buffer::ResultRetainedBudget::new(
-            std::num::NonZeroUsize::new(32 * 1024 * 1024).unwrap(),
-        ),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
         Duration::from_secs(30),
@@ -421,28 +411,6 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
 }
 
 #[test]
-fn insufficient_joint_root_process_capacity_refuses_before_listener_binds() {
-    let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
-    let data_port = unused_port();
-    let mut config = worker_config(data_port, data_port);
-    let control_port = config.control_grpc_port;
-    let metrics_port = config.primary_http.http_port.unwrap();
-    let required = novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize;
-    config.result_retained_limits =
-        WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
-    let error = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
-    assert_eq!(error.kind(), WorkerApplicationErrorKind::Configuration);
-    assert!(
-        error
-            .to_string()
-            .contains("cannot cover the frozen bounded root profile")
-    );
-    let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
-    let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();
-    let _metrics = TcpListener::bind(("127.0.0.1", metrics_port)).unwrap();
-}
-
-#[test]
 fn unallocatable_root_producer_pool_refuses_before_listener_binds() {
     let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
     let reservations: [TcpListener; 3] =
@@ -489,11 +457,6 @@ fn rpc_port_validation_precedes_rpc_budget_and_all_listener_binds() {
         config.grpc_port = configured_data_port;
         config.control_grpc_port = configured_control_port;
         config.primary_http.http_port = Some(metrics_port);
-        // An insufficient retained budget exposes validation moved behind
-        // the bounded root capacity check.
-        let required = config.result_retained_limits.per_process().get();
-        config.result_retained_limits =
-            WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
         let error = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
         assert_eq!(error.kind(), WorkerApplicationErrorKind::Configuration);
         assert!(
@@ -943,11 +906,6 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
             execution_runtime_config(),
             metadata,
             Arc::clone(&local_memory),
-        ),
-        WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
-            .expect("valid test result retained-byte limits"),
-        novarocks_worker::result_buffer::ResultRetainedBudget::new(
-            std::num::NonZeroUsize::new(32 * 1024 * 1024).unwrap(),
         ),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         novarocks_execution_types::OperationWaitCaps::DEFAULT,

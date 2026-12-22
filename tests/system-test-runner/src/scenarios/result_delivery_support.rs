@@ -130,10 +130,12 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
             "root_payload_bytes",
             "root_segments",
             "root_deliveries",
-            "root_metadata_holders",
+            "root_queued_bytes",
+            "root_output_blocked",
+            "root_pool_blocked",
             "node_execution_records",
             "root_channels",
-            "root_metadata_bytes",
+            "root_watermark_bytes",
         ] {
             let used = metric(
                 rows,
@@ -142,7 +144,7 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
             )?;
             if !matches!(
                 resource,
-                "node_execution_records" | "root_channels" | "root_metadata_bytes"
+                "node_execution_records" | "root_channels" | "root_watermark_bytes"
             ) {
                 idle &= used == 0;
             }
@@ -526,7 +528,7 @@ mod original_root_observation_tests {
         assert!(!observed.idle && observed.available == 0 && observed.values.is_none());
         assert!(execution_quiescence_observation(&[]).is_err());
         assert!(execution_quiescence_observation(&[available.clone(), available.clone()]).is_err());
-        let stale = json!({"tags":{"metric":"novarocks_execution_quiescence","resource":"root_metadata_holders"},"value":0});
+        let stale = json!({"tags":{"metric":"novarocks_execution_quiescence","resource":"root_queued_bytes"},"value":0});
         assert!(execution_quiescence_observation(&[available, stale]).is_err());
     }
 }

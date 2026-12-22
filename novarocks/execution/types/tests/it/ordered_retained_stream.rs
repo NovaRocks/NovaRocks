@@ -18,19 +18,6 @@
 use novarocks_execution_types::ordered_retained_stream::*;
 
 #[test]
-fn count_and_bytes_bound_data_but_leave_a_terminal_position() {
-    let window = RetainedStreamWindow::try_new(2, 10).unwrap();
-    let mut s = OrderedRetainedStream::try_new(window).unwrap();
-    s.publish_data(6, false).unwrap();
-    assert_eq!(s.publish_data(5, false), Err(StreamError::WindowFull));
-    s.publish_data(4, false).unwrap();
-    assert_eq!(s.publish_data(0, false), Err(StreamError::WindowFull));
-    assert_eq!(s.publish_end().unwrap().end_sequence, Some(3));
-    assert_eq!(s.publish_end(), Err(StreamError::ProducerEnded));
-    assert_eq!(s.snapshot().payload_bytes, 10);
-}
-
-#[test]
 fn data_and_end_offer_is_atomic_and_replay_is_immutable() {
     let mut s = OrderedRetainedStream::new();
     s.publish_data(7, true).unwrap();

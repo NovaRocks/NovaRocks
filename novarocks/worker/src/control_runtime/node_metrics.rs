@@ -175,10 +175,13 @@ pub struct WorkerExecutionQuiescenceSnapshot {
     pub root_payload_bytes: u64,
     pub root_segments: u64,
     pub root_deliveries: u64,
-    pub root_metadata_holders: u64,
+    pub root_queued_bytes: u64,
+    pub root_watermark_bytes: u64,
+    pub root_output_blocked: u64,
+    pub root_pool_blocked: u64,
+
     pub node_execution_records: u64,
     pub root_channels: u64,
-    pub root_metadata_bytes: u64,
 }
 impl WorkerExecutionQuiescenceSnapshot {
     pub(super) fn sample(
@@ -201,9 +204,12 @@ impl WorkerExecutionQuiescenceSnapshot {
             root_payload_bytes: u64::try_from(root.payload_bytes).ok()?,
             root_segments: u64::try_from(root.segments).ok()?,
             root_deliveries: u64::try_from(root.deliveries).ok()?,
-            root_metadata_holders: u64::try_from(root.metadata_holders).ok()?,
+            root_queued_bytes: u64::try_from(root.queued_bytes).ok()?,
+            root_watermark_bytes: u64::try_from(root.watermark_bytes).ok()?,
+            root_output_blocked: u64::try_from(root.output_blocked).ok()?,
+            root_pool_blocked: u64::try_from(root.pool_blocked).ok()?,
+
             root_channels: u64::try_from(root.channels).ok()?,
-            root_metadata_bytes: u64::try_from(root.metadata_bytes).ok()?,
         })
     }
 }

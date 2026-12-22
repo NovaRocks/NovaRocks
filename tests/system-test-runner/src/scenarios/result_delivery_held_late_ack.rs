@@ -73,7 +73,7 @@ const SAMPLES: usize = 51;
 const RECEIPT_BYTES: usize = 131_072;
 const WHOLE: Duration = Duration::from_secs(20);
 const PROTOCOL: Duration = Duration::from_secs(5);
-const ROOT_FIELDS: [&str; 13] = [
+const ROOT_FIELDS: [&str; 15] = [
     "channels",
     "terminal_task_records",
     "producers_running",
@@ -85,8 +85,10 @@ const ROOT_FIELDS: [&str; 13] = [
     "payload_bytes",
     "segments",
     "deliveries",
-    "metadata_holders",
-    "metadata_bytes",
+    "queued_bytes",
+    "watermark_bytes",
+    "output_blocked",
+    "pool_blocked",
 ];
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -416,23 +418,34 @@ fn roots_match(
         && root["ends_published"] == 1
         && root["ends_acknowledged"] == 0
         && root["sealed"] == u64::from(sealed);
-    if !common {
+    if !common
+        || root["watermark_bytes"] == 0
+        || root["output_blocked"] != 0
+        || root["pool_blocked"] != 0
+    {
         return Ok(false);
     }
     // The completed unary encode owns its transport backing, so seal retires
-    // both Worker segments even while the held send owns delivery and metadata.
+    // both Worker segments even while the held send holds its delivery position.
     if sealed {
-        if root["data_positions"] != 0 || root["payload_bytes"] != 0 || root["segments"] != 0 {
+        if root["data_positions"] != 0
+            || root["payload_bytes"] != 0
+            || root["queued_bytes"] != 0
+            || root["segments"] != 0
+        {
             return Ok(false);
         }
-    } else if root["data_positions"] != 2 || root["payload_bytes"] != S + 8 || root["segments"] != 2
+    } else if root["data_positions"] != 2
+        || root["payload_bytes"] != S + 8
+        || root["segments"] != 2
+        || root["queued_bytes"] < S + 8
     {
         return Ok(false);
     }
     if positive_holder {
-        Ok(root["deliveries"] > 0 && root["metadata_holders"] > 0 && root["metadata_bytes"] > 0)
+        Ok(root["deliveries"] > 0)
     } else {
-        Ok(root["deliveries"] == 0 && root["metadata_holders"] == 0)
+        Ok(root["deliveries"] == 0)
     }
 }
 fn same_target(

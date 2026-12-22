@@ -388,8 +388,6 @@ pub(crate) fn apply_runtime_and_state(
         "catalog-bind-provider-max-concurrent" => catalog_bind_connector_max_concurrent: "Count",
         "catalog-bind-provider-min-interval-ms" => catalog_bind_connector_min_interval_ms: "Milliseconds",
         "task-preparation-max-workers" => task_preparation_max_workers: "Count",
-        "result-retained-bytes-per-root" => result_retained_bytes_per_root: "Bytes",
-        "result-retained-bytes-per-process" => result_retained_bytes_per_process: "Bytes",
         "root-result-producer-threads" => root_result_producer_threads: "Count",
         "root-result-producer-positions" => root_result_producer_positions: "Count",
         "root-result-producer-stack-bytes" => root_result_producer_stack_bytes: "Bytes",

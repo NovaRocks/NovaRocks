@@ -296,12 +296,9 @@ SET SESSION novarocks_enable_populate_datacache = false;
 coordinator 按需投影并保留快照批次，记录实际在用字节和峰值。列举大量名称时同时检查
 计划、报文长度和实际内存。客户端分页只能减慢后续拉取，无法缩小已构造的快照。
 
-worker 的 `novarocks.runtime.result-retained-bytes-per-root` 默认仍为 16 MiB（16777216 字节），
-`novarocks.runtime.result-retained-bytes-per-process` 默认仍为 4 GiB（4294967296 字节）。每 Root 预算必须非零且
-不大于进程预算；原 `WorkerResultRetainedLimits`、实际授予、计费与背压继续生效。整 Root 同时
-保管 Arrow 输入、hydrate、scratch、元数据和输出段，不能与一份 wire payload 的长度上限比较。
-该错误启动比较已删除，实际报文长度及其余 Root renderer / typed IPC 政策保持各自边界。
+每个 worker 上的 Root 和远端交换分别使用 `sink.max-buffer-size` 作为输出水位，默认 32 MiB。
+Root 按未确认段的实际容量累计。达到水位时暂停新输入和下一段，已有输入可交出首段。
+客户端确认后，队列扣除已确认前缀。发送方还持有的引用继续占用实际内存，直到最后一个引用释放。
+输入、编码和在建段计入原 Task 的内存。单段正文仍受协议的 1 MiB 限制。
 
-大名称列举和取消演练为各 worker 显式设置每 Root 256 MiB、每进程 4 GiB。
-这些输入用于核对 257 个名称共 16777217 字节的完整结果、取消与实际退出。
-部署时根据实际持有量和可用内存配置，不把这组测试输入作为放置门槛。
+大名称列举和取消演练使用相同的 worker 配置，核对 257 个名称共 16777217 字节的完整结果、取消与实际退出。

@@ -394,9 +394,8 @@ impl RelayExecutor {
             NonZeroU64,
             LogicalFuture<'_, Result<(), QueryExecutionError>>,
         )> = None;
-        let mut reading: Option<
-            LogicalFuture<'static, Result<RetainedRootReply, RootResultFetchFailure>>,
-        > = None;
+        let mut reading: Option<InFlightRead> = None;
+        let mut retry: Option<ReadRetry> = None;
         let mut visible = consumer.is_internal();
         let mut summary = DeliverySummary::default();
         let lifecycle = async {
@@ -485,7 +484,11 @@ impl RelayExecutor {
                 };
                 return Ok(Some((end, final_ack, summary)));
             }
+            if retry.is_some_and(|pending| pending.ready(frontier.consumed_through())) {
+                retry = None;
+            }
             if reading.is_none()
+                && retry.is_none()
                 && let Some(read) = frontier.next_read()
                 && read.wanted.is_some()
             {
@@ -503,9 +506,13 @@ impl RelayExecutor {
                     ))
                 })?;
                 frontier.sent(read);
-                reading = Some(paced_read(port.as_ref(), request, window.clone()));
+                reading = Some(InFlightRead {
+                    deadline: tokio::time::Instant::now() + request.max_wait(),
+                    consumed: request.consumed(),
+                    reply: port.read(request, window.clone()),
+                });
             }
-            if delivering.is_none() && reading.is_none() {
+            if delivering.is_none() && reading.is_none() && retry.is_none() {
                 return Err(report(protocol(
                     "original relay has neither read nor delivery",
                 )));
@@ -529,9 +536,10 @@ impl RelayExecutor {
                 }
                 event = std::future::poll_fn(|cx| {
                     if let Some((_, f)) = delivering.as_mut() && let Poll::Ready(result) = f.as_mut().poll(cx) { return Poll::Ready(Event::Delivered(result)); }
-                    if let Some(f) = reading.as_mut() && let Poll::Ready(result) = f.as_mut().poll(cx) { return Poll::Ready(Event::Read(Box::new(result))); }
+                    if let Some(read) = reading.as_mut() && let Poll::Ready(result) = read.reply.as_mut().poll(cx) { return Poll::Ready(Event::Read(Box::new(result))); }
                     Poll::Pending
                 }) => event,
+                _ = async { if let Some(wait) = retry { tokio::time::sleep_until(wait.deadline).await; } }, if retry.is_some() => continue,
             };
             match event {
                 Event::Delivered(result) => {
@@ -544,7 +552,7 @@ impl RelayExecutor {
                     summary.delivered_through = Some(sequence.get() - 1);
                 }
                 Event::Read(result) => {
-                    reading = None;
+                    let sent = reading.take().expect("reply from the original read");
                     let reply = (*result).map_err(fetch_report)?;
                     let client_rows = frontier.client_rows();
                     let body = match reply.outcome() {
@@ -606,10 +614,19 @@ impl RelayExecutor {
                                 ),
                             )));
                         }
-                        RootRelayStep::Deferred(_)
-                        | RootRelayStep::NotReady
-                        | RootRelayStep::EndKnown(_)
-                        | RootRelayStep::Acknowledged => {}
+                        RootRelayStep::Deferred(_) => {
+                            retry = Some(ReadRetry {
+                                deadline: sent.deadline,
+                                advance_after: None,
+                            })
+                        }
+                        RootRelayStep::NotReady => {
+                            retry = Some(ReadRetry {
+                                deadline: sent.deadline,
+                                advance_after: Some(sent.consumed),
+                            })
+                        }
+                        RootRelayStep::EndKnown(_) | RootRelayStep::Acknowledged => {}
                     }
                 }
             }
@@ -792,23 +809,25 @@ fn fetch_report(
         original_attempt_failure: Some(Box::new(failure.input().clone())),
     }
 }
-fn paced_read(
-    port: &dyn BoundedRootReadPort,
-    request: RootResultRead,
-    window: novarocks_workload_control::ResultWindowAlias,
-) -> LogicalFuture<'static, Result<RetainedRootReply, RootResultFetchFailure>> {
-    let not_before = tokio::time::Instant::now() + request.max_wait();
-    let read = port.read(request, window);
-    Box::pin(async move {
-        let reply = read.await?;
-        if matches!(
-            reply.outcome(),
-            RootReplyView::Deferred(_) | RootReplyView::NotReady
-        ) {
-            tokio::time::sleep_until(not_before).await;
-        }
-        Ok(reply)
-    })
+struct InFlightRead {
+    deadline: tokio::time::Instant,
+    consumed: u64,
+    reply: LogicalFuture<'static, Result<RetainedRootReply, RootResultFetchFailure>>,
+}
+
+#[derive(Clone, Copy)]
+struct ReadRetry {
+    deadline: tokio::time::Instant,
+    // A new consumption receipt may unblock publication after NotReady.
+    // Deferred did not admit the request and retains its original pacing.
+    advance_after: Option<u64>,
+}
+
+impl ReadRetry {
+    fn ready(self, consumed: u64) -> bool {
+        self.advance_after.is_some_and(|sent| consumed > sent)
+            || tokio::time::Instant::now() >= self.deadline
+    }
 }
 
 #[cfg(test)]

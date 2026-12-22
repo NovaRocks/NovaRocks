@@ -811,6 +811,21 @@ impl Scenario for FrozenReplayAndMembership {
         "task-creation/frozen-replay-and-membership"
     }
 
+    fn launch_config(&self, _: &std::path::Path) -> Result<ScenarioLaunchConfig> {
+        use novarocks_cluster_harness::{RoleFile, RoleTarget};
+        let mut launch = ScenarioLaunchConfig::default();
+        // Placement and replay depend on wire support, not on local backpressure settings.
+        for (index, value) in ["1MB", "2MB", "4MB"].into_iter().enumerate() {
+            launch.config_overlay.set(
+                RoleTarget::Be(index),
+                RoleFile::Config,
+                "sink.max-buffer-size",
+                value,
+            );
+        }
+        Ok(launch)
+    }
+
     fn test_session_plan(
         &self,
         _launch: &ScenarioLaunchConfig,

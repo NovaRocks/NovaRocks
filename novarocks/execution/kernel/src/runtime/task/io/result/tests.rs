@@ -641,6 +641,9 @@ fn observer_mismatch_freezes_original_epoch_before_unlocked_fault_publication() 
     let before_report = health.failure();
     let second = authority.try_acquire();
     let (blocked, unexpected_exit) = match second {
+        Ok(RootInputAdmission::PoolBlocked) => {
+            panic!("the position issuer does not consult the Task pool")
+        }
         Ok(RootInputAdmission::Blocked) => (true, None),
         Ok(RootInputAdmission::Granted(mut second)) => (false, Some(second.retire())),
         Err(_) => (false, None),

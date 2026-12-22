@@ -110,14 +110,13 @@ fn one_pool_thread_accepts_early_and_parked_receipts_once_across_slot_reuse() {
     let activity = WorkerLocalActivity::with_clock(Termination::worker(TIMEOUT), clock.clone());
     let registry = Registry::new();
     activity.termination().register(&registry).unwrap();
-    let budget = ResultRetainedBudget::new(NonZeroUsize::new(BUDGET).unwrap());
+    let owners = Arc::new(());
     let pool = RootProducerPool::start_with_spawn(
         activity.clone(),
         crate::execution_test_support::test_worker_runtime(),
         RootProducerLimits::try_new(1, 2, MIN_STACK).unwrap(),
         test_job_observation(),
         Arc::new(ExecutionHealth::new()),
-        Some(budget.clone()),
         spawn_worker,
     )
     .unwrap();
@@ -131,7 +130,7 @@ fn one_pool_thread_accepts_early_and_parked_receipts_once_across_slot_reuse() {
             calls: Default::default(),
             cancels: AtomicUsize::new(0),
         });
-        let registration = install(&pool, &budget, PLAN, job.clone());
+        let registration = install(&pool, &owners, PLAN, job.clone());
         let ticket = registration.ticket;
         // Test credit has no Task metadata. Attach the original observation
         // at the same slot boundary as a production reservation.
@@ -162,7 +161,7 @@ fn one_pool_thread_accepts_early_and_parked_receipts_once_across_slot_reuse() {
             // phase's release and without a second invocation of that phase.
             let next = install(
                 &pool,
-                &budget,
+                &owners,
                 EXIT,
                 Arc::new(FakeJob {
                     turn: Box::new(|| RootProducerTurn::Complete),
@@ -196,6 +195,6 @@ fn one_pool_thread_accepts_early_and_parked_receipts_once_across_slot_reuse() {
         assert_counts(&registry, 0, u32::from(!early));
         previous = Some(receipt.0.clone());
     }
-    complete_new_job(&pool, &budget);
+    complete_new_job(&pool, &owners);
     pool.shutdown().unwrap();
 }

@@ -32,8 +32,6 @@ use novarocks_local_program::arrow_metadata_owner::{
     ArrowMetadataOwner, FieldMetadataOrigins, MetadataOwnerLimits,
 };
 use novarocks_result_types::{RootOutputContract, RootProfileId};
-use novarocks_worker::WorkerResultRetainedLimits;
-use novarocks_worker::result_buffer::ResultRetainedBudget;
 
 const WAIT: Duration = Duration::from_secs(5);
 
@@ -289,8 +287,7 @@ pub(crate) fn open_root_in_preparation(
     preparation: &TaskPreparationContext<'_>,
     pool: &Arc<RootProducerPool>,
     spec: RootResultWriteSpec,
-    budget: Arc<ResultRetainedBudget>,
-    limits: WorkerResultRetainedLimits,
+    watermark: usize,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     observation: &LaneShards,
 ) -> Result<Arc<RpcRootResultSession>, TaskIoError> {
@@ -298,21 +295,18 @@ pub(crate) fn open_root_in_preparation(
         preparation,
         pool,
         spec,
-        budget,
-        limits,
+        watermark,
         health,
         observation,
         None,
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn open_root_in_preparation_with_memory(
     preparation: &TaskPreparationContext<'_>,
     pool: &Arc<RootProducerPool>,
     spec: RootResultWriteSpec,
-    budget: Arc<ResultRetainedBudget>,
-    limits: WorkerResultRetainedLimits,
+    watermark: usize,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     observation: &LaneShards,
     binding: Option<&novarocks_execution::runtime::query_memory::QueryMemoryBinding>,
@@ -323,16 +317,8 @@ pub(super) fn open_root_in_preparation_with_memory(
     )
     .unwrap();
     child.begin_root_birth().unwrap();
-    use crate::worker_task_execution::prepared_owner::BackendPreparationChild;
 
-    let channel = match RootResultChannel::try_open_with_memory(
-        spec,
-        budget,
-        limits,
-        health,
-        BackendPreparationChild::root_birth_metadata_bytes(),
-        binding,
-    ) {
+    let channel = match RootResultChannel::try_open_with_memory(spec, watermark, health, binding) {
         Ok(channel) => channel,
         Err(error) => {
             child.root_birth_refused();
@@ -349,6 +335,7 @@ pub(super) fn open_root_in_preparation_with_memory(
         preparation,
         &child,
         observation,
+        Arc::new(novarocks_execution::runtime::node_memory::NodeMemory::for_component()),
     );
     if result.is_err() {
         channel.close(RootRetentionClose::NodeExecutionAborted);
@@ -485,14 +472,10 @@ impl Fixture {
         control: &TaskPreparationContext<'_>,
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     ) -> Self {
-        let limits =
-            WorkerResultRetainedLimits::try_new(256 * 1024 * 1024, 1024 * 1024 * 1024).unwrap();
-        let budget = ResultRetainedBudget::new(limits.per_process());
         let pool = RootProducerPool::try_new(
             NonZeroUsize::new(1).unwrap(),
             NonZeroUsize::new(2).unwrap(),
             1024 * 1024,
-            Arc::clone(&budget),
             Arc::clone(&health),
         )
         .unwrap();
@@ -521,8 +504,7 @@ impl Fixture {
                     FrozenRootOutput::CountOnly,
                 )),
             },
-            budget.clone(),
-            limits,
+            32 << 20,
             health.clone(),
             crate::root_producer_pool::test_job_observation(),
         )
@@ -811,6 +793,7 @@ fn root_refuses_foreign_actual_task_control_before_creating_a_session() {
             preparation,
             &child,
             crate::root_producer_pool::test_job_observation(),
+            Arc::new(novarocks_execution::runtime::node_memory::NodeMemory::for_component()),
         )
         .err()
         .expect("foreign original Task control must be refused");
@@ -1008,13 +991,13 @@ fn rpc_root_finish_preserves_a_real_pool_shutdown_error() {
         let deadline = Instant::now() + WAIT;
         loop {
             match pool.reserve_for_test(RootCleanupPlan::new(&[0])) {
-                Err(RootProducerReserveFailure::Control(
+                Err(crate::root_producer_pool::RootProducerReserveFailure::Control(
                     crate::root_producer_pool::RootProducerControlFailure::Stopping,
                 )) => break,
                 Ok(reservation) => drop(reservation),
                 Err(error) => assert!(matches!(
                     error,
-                    RootProducerReserveFailure::Control(
+                    crate::root_producer_pool::RootProducerReserveFailure::Control(
                         crate::root_producer_pool::RootProducerControlFailure::Positions { .. }
                     )
                 )),
@@ -1120,13 +1103,7 @@ fn rpc_root_published_end_wakeup_panic_keeps_normal_end_and_channel_metadata_cus
         .channel()
         .mark_node_execution_owned()
         .unwrap();
-    let metadata_before_fault = fixture
-        .session
-        .channel()
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap()
-        .metadata_holders;
+    assert!(!fixture.session.channel().notification_pending());
     let panicked = Arc::new(AtomicBool::new(false));
     let notified = Arc::clone(&panicked);
     let channel = Arc::downgrade(fixture.session.channel());
@@ -1188,11 +1165,7 @@ fn rpc_root_published_end_wakeup_panic_keeps_normal_end_and_channel_metadata_cus
     assert_eq!(snapshot.ends_published, 1);
     assert_eq!(snapshot.producers_running, 0);
     assert_eq!(snapshot.producers_exited, 1);
-    assert!(snapshot.metadata_holders > 0);
-    assert!(
-        snapshot.metadata_holders > metadata_before_fault,
-        "the failed channel notification retains an additional actual metadata owner"
-    );
+    assert!(fixture.session.channel().notification_pending());
     assert!(
         !fixture.session.channel().physical_idle(),
         "channel metadata responsibility did not exit with the CPU job"
@@ -1611,21 +1584,12 @@ fn actual_foreign_input() -> (Chunk, InputAllocationProbe) {
     )
 }
 
-fn input_resource_fixture(
-    output: FrozenRootOutput,
-) -> (
-    Fixture,
-    Arc<ResultRetainedBudget>,
-    WorkerResultRetainedLimits,
-) {
-    let limits = WorkerResultRetainedLimits::try_new(256 << 20, 1024 << 20).unwrap();
-    let budget = ResultRetainedBudget::new(limits.per_process());
+fn input_resource_fixture(output: FrozenRootOutput) -> Fixture {
     let health = Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new());
     let pool = RootProducerPool::try_new(
         NonZeroUsize::new(1).unwrap(),
         NonZeroUsize::new(3).unwrap(),
         1 << 20,
-        Arc::clone(&budget),
         Arc::clone(&health),
     )
     .unwrap();
@@ -1641,7 +1605,6 @@ fn input_resource_fixture(
     registration.wake().unwrap();
     blocker.wait_entered();
     let callback_pool = pool.clone();
-    let callback_budget = budget.clone();
     let callback_health = health.clone();
     let task = root_task();
     let (session, node) = in_original_preparation(task, health.clone(), move |preparation| {
@@ -1652,8 +1615,7 @@ fn input_resource_fixture(
                 task,
                 contract: Arc::new(RootOutputContract::new(RootProfileId::V1, output)),
             },
-            callback_budget,
-            limits,
+            32 << 20,
             callback_health,
             crate::root_producer_pool::test_job_observation(),
         )
@@ -1662,26 +1624,17 @@ fn input_resource_fixture(
         session
     });
     node.retain_root_for_teardown(session.channel().clone());
-    (
-        Fixture {
-            session,
-            pool,
-            blocker: Some((blocker, registration)),
-            health,
-            original_nodes: Mutex::new(vec![node]),
-        },
-        budget,
-        limits,
-    )
+    Fixture {
+        session,
+        pool,
+        blocker: Some((blocker, registration)),
+        health,
+        original_nodes: Mutex::new(vec![node]),
+    }
 }
-fn accepted_safe_sibling(
-    fixture: &Fixture,
-    budget: &Arc<ResultRetainedBudget>,
-    limits: WorkerResultRetainedLimits,
-) -> Arc<RpcRootResultSession> {
+fn accepted_safe_sibling(fixture: &Fixture) -> Arc<RpcRootResultSession> {
     let task = root_task();
     let pool = fixture.pool.clone();
-    let budget = budget.clone();
     let health = fixture.health.clone();
     let body_health = health.clone();
     let (session, node) = in_original_preparation(task, health, move |preparation| {
@@ -1695,8 +1648,7 @@ fn accepted_safe_sibling(
                     FrozenRootOutput::CountOnly,
                 )),
             },
-            budget,
-            limits,
+            32 << 20,
             body_health,
             crate::root_producer_pool::test_job_observation(),
         )
@@ -1748,7 +1700,7 @@ async fn rpc_client_root_preserves_the_explicit_frozen_trino_presentation() {
             )
             .unwrap(),
         );
-        let (fixture, _, _) = input_resource_fixture(output);
+        let fixture = input_resource_fixture(output);
         let (chunk, allocation) = actual_foreign_input();
         let RootInputAdmission::Granted(permit) = fixture.session.try_acquire_input().unwrap()
         else {
@@ -1829,10 +1781,10 @@ fn rpc_chunk_unknown_exit_keeps_the_position_and_allows_accepted_sibling_exit() 
         } else {
             FrozenRootOutput::CountOnly
         };
-        let (fixture, budget, limits) = input_resource_fixture(output);
+        let fixture = input_resource_fixture(output);
         // Strong sibling work is committed before the failure and receives its
         // normal finish request while the one real CPU worker is still gated.
-        let safe = accepted_safe_sibling(&fixture, &budget, limits);
+        let safe = accepted_safe_sibling(&fixture);
         let (chunk, allocation) = actual_foreign_input();
         let RootInputAdmission::Granted(permit) = fixture.session.try_acquire_input().unwrap()
         else {
@@ -1961,7 +1913,7 @@ fn rpc_retiring_input_reentry_blocks_until_slot_reopens_and_second_wake_grants()
                 .expect("external fixture still owns the session");
             let data_exited = data.upgrade().is_none();
             match session.try_acquire_input() {
-                Ok(RootInputAdmission::Blocked) => {
+                Ok(RootInputAdmission::Blocked | RootInputAdmission::PoolBlocked) => {
                     observed.lock().unwrap().push(Reentry::Blocked(data_exited))
                 }
                 Ok(RootInputAdmission::Granted(permit)) => {
@@ -2138,13 +2090,7 @@ fn channel_notification_unknown_keeps_opaque_custody_after_input_exit_and_preser
     use novarocks_execution_types::AbortCause;
     let (fixture, task, _) = actual_task_fixture_with_gate(true);
     let health = fixture.health.clone();
-    let metadata_before_fault = fixture
-        .session
-        .channel()
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap()
-        .metadata_holders;
+    assert!(!fixture.session.channel().notification_pending());
     let original = Arc::new(vec![97_u8; 8192]);
     let weak = Arc::downgrade(&original);
     let armed = Arc::new(AtomicBool::new(false));
@@ -2214,14 +2160,7 @@ fn channel_notification_unknown_keeps_opaque_custody_after_input_exit_and_preser
     drop(state);
     assert!(actual_data.data.upgrade().is_none());
     assert_eq!(actual_data.data_dropped.load(Ordering::SeqCst), 1);
-    let snapshot = fixture
-        .session
-        .channel()
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap();
-    assert!(snapshot.metadata_holders > 0);
-    assert!(snapshot.metadata_holders > metadata_before_fault);
+    assert!(fixture.session.channel().notification_pending());
     assert!(!fixture.session.channel().physical_idle());
     assert_eq!(payload_drops.load(Ordering::SeqCst), 1);
     assert_eq!(weak.upgrade().unwrap().as_slice(), &[97_u8; 8192]);

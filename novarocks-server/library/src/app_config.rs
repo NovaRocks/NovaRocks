@@ -172,7 +172,6 @@ fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
     }
     validate_query_control_config(runtime)?;
     validate_task_execution_config(runtime)?;
-    validate_result_retained_config(runtime)?;
     validate_root_producer_config(runtime)?;
     validate_scan_io_config(runtime)?;
     #[cfg(not(debug_assertions))]
@@ -315,11 +314,6 @@ pub struct RuntimeConfig {
     pub task_operation_create_wait_cap_ms: u64,
     pub task_operation_update_wait_cap_ms: u64,
     pub task_status_subscription_error_budget: u32,
-    /// Joint Arrow-input plus encoded-output memory allowed per root stream.
-    pub result_retained_bytes_per_root: usize,
-    /// Joint root input/output and producer capacity across the BE. RPC
-    /// connections are bounded by transport admission positions, not by this budget.
-    pub result_retained_bytes_per_process: usize,
     pub mem_limit: String,
     pub be_mem_limit_bytes: u64,
     pub optimizer_query_mem_limit_bytes: u64,
@@ -711,16 +705,6 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
     Ok(())
 }
 
-fn validate_result_retained_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_worker::WorkerResultRetainedLimits::try_new(
-        runtime.result_retained_bytes_per_root,
-        runtime.result_retained_bytes_per_process,
-    )
-    .map_err(anyhow::Error::msg)
-    .context("validate result retained-byte limits")?;
-    Ok(())
-}
-
 fn validate_root_producer_config(runtime: &RuntimeConfig) -> Result<()> {
     novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
         runtime.root_result_producer_threads,
@@ -846,15 +830,6 @@ fn default_optimizer_effective_backend_count() -> u64 {
 
 fn default_local_exchange_buffer_bytes() -> usize {
     128 * 1024 * 1024
-}
-
-fn default_result_retained_bytes_per_root() -> usize {
-    16 * 1024 * 1024
-}
-
-fn default_result_retained_bytes_per_process() -> usize {
-    usize::try_from(novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES)
-        .expect("the frozen Process capacity requires a 64-bit target")
 }
 
 fn default_pipeline_exec_thread_pool_thread_num() -> usize {
@@ -1032,8 +1007,6 @@ impl Default for RuntimeConfig {
             task_operation_create_wait_cap_ms: default_task_operation_create_wait_cap_ms(),
             task_operation_update_wait_cap_ms: default_task_operation_update_wait_cap_ms(),
             task_status_subscription_error_budget: default_task_status_subscription_error_budget(),
-            result_retained_bytes_per_root: default_result_retained_bytes_per_root(),
-            result_retained_bytes_per_process: default_result_retained_bytes_per_process(),
             mem_limit: default_mem_limit(),
             memory: RuntimeMemoryConfig::default(),
             be_mem_limit_bytes: default_be_mem_limit_bytes(),

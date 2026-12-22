@@ -263,7 +263,7 @@ struct CountSession {
     authority: RootInputAuthority,
     encoder: Mutex<Option<RootProducerExit>>,
     exited: Arc<Observable>,
-    _metadata: Arc<crate::root_result_channel::RootMetadataReservation>,
+    _metadata: Arc<crate::root_result_channel::RootProducerHolder>,
     observed: Arc<Observations>,
 }
 fn root_io(error: crate::root_result_channel::RootChannelError) -> TaskIoError {
@@ -279,12 +279,7 @@ impl CountSession {
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
         observed: Arc<Observations>,
     ) -> Arc<Self> {
-        let bytes = RootInputAuthority::initial_backing_bytes()
-            + std::mem::size_of::<Self>()
-            + std::mem::size_of::<crate::root_result_channel::RootMetadataReservation>()
-            + std::mem::size_of::<Observable>()
-            + Observable::bounded_backing_bytes(1).unwrap();
-        let metadata = Arc::new(channel.try_reserve_metadata(bytes).unwrap());
+        let metadata = Arc::new(channel.hold_producer().unwrap());
         let authority =
             RootInputAuthority::try_new_retained(channel.spec(), health, metadata.clone()).unwrap();
         let exited = Arc::new(Observable::try_bounded_retained(1, metadata.clone()).unwrap());
@@ -793,8 +788,6 @@ struct CompiledTaskHost {
     completion: Arc<crate::TaskCompletionSupervisor>,
     tasks: Mutex<BTreeMap<TaskIdentity, Arc<Runnable>>>,
     observed: Arc<Observations>,
-    result_budget: Arc<crate::result_buffer::ResultRetainedBudget>,
-    result_limits: crate::WorkerResultRetainedLimits,
     bundle: Option<Arc<BundleFixture>>,
     completion_contract: Mutex<Option<Arc<completion_contracts::CompletionFixture>>>,
 }
@@ -871,8 +864,7 @@ impl TaskExecutionHost for CompiledTaskHost {
                 task: descriptor.identity(),
                 contract: Arc::new(root_contract()),
             },
-            self.result_budget.clone(),
-            self.result_limits,
+            32 << 20,
             health.clone(),
         )
         .unwrap();
@@ -1186,19 +1178,12 @@ fn start_task_pools(
         .build()
         .unwrap();
     let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone());
-    let result_bytes = usize::try_from(crate::root_result_channel::ROOT_FIXED_BYTES).unwrap();
-    let result_limits =
-        crate::WorkerResultRetainedLimits::try_new(result_bytes, result_bytes).unwrap();
-    let result_budget =
-        crate::result_buffer::ResultRetainedBudget::new(result_limits.per_process());
     let host = Arc::new(CompiledTaskHost {
         program: compiled_count_root(),
         execution: execution_runtime(),
         completion,
         tasks: Mutex::new(BTreeMap::new()),
         observed,
-        result_budget,
-        result_limits,
         bundle,
         completion_contract: Mutex::new(None),
     });

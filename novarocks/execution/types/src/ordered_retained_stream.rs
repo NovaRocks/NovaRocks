@@ -22,30 +22,8 @@
 //! with the composing owner. Retiring an item is not physical reclamation.
 
 use std::collections::VecDeque;
-use std::num::NonZeroUsize;
 
 pub mod exchange;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RetainedStreamWindow {
-    data_positions: NonZeroUsize,
-    payload_bytes: NonZeroUsize,
-}
-
-impl RetainedStreamWindow {
-    pub fn try_new(data_positions: usize, payload_bytes: usize) -> Result<Self, StreamError> {
-        Ok(Self {
-            data_positions: NonZeroUsize::new(data_positions).ok_or(StreamError::InvalidWindow)?,
-            payload_bytes: NonZeroUsize::new(payload_bytes).ok_or(StreamError::InvalidWindow)?,
-        })
-    }
-    pub const fn data_positions(self) -> usize {
-        self.data_positions.get()
-    }
-    pub const fn payload_bytes(self) -> usize {
-        self.payload_bytes.get()
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RetainedItemKind {
@@ -143,11 +121,8 @@ pub struct RetainedStreamSnapshot {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StreamError {
-    InvalidWindow,
     MetadataArithmetic,
     MetadataBacking(novarocks_failure_types::SharedFailureCause),
-    PayloadTooLarge,
-    WindowFull,
     PublicationChanged,
     SequenceOverflow,
     ProducerEnded,
@@ -160,11 +135,8 @@ pub enum StreamError {
 impl std::fmt::Display for StreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::InvalidWindow => "ordered stream window limits must be positive",
             Self::MetadataArithmetic => "ordered stream metadata arithmetic overflowed",
             Self::MetadataBacking(cause) => return cause.fmt(f),
-            Self::PayloadTooLarge => "ordered stream item exceeds the payload window",
-            Self::WindowFull => "ordered stream data window is full",
             Self::PublicationChanged => "ordered stream append no longer matches the prepared tail",
             Self::SequenceOverflow => "ordered stream sequence would overflow",
             Self::ProducerEnded => "ordered stream producer already published End",
@@ -190,12 +162,7 @@ impl novarocks_failure_types::FailureProjection for StreamError {
         use novarocks_failure_types::*;
         let (class, code) = match self {
             Self::MetadataBacking(cause) => return cause.failure_fact(),
-            Self::InvalidWindow => (FailureClass::Invariant, 200),
             Self::MetadataArithmetic => (FailureClass::Resource, 201),
-            Self::PayloadTooLarge => (FailureClass::Resource, 202),
-            // Full is an owner control signal. Projection does not authorize
-            // its promotion into a Task failure, cancellation or retry.
-            Self::WindowFull => (FailureClass::Control, 203),
             Self::PublicationChanged => (FailureClass::Invariant, 211),
             Self::SequenceOverflow => (FailureClass::Representation, 204),
             Self::ProducerEnded => (FailureClass::Control, 205),
@@ -264,7 +231,6 @@ impl novarocks_failure_types::FailureProjection for StreamMetadataBackingFailure
 }
 
 pub struct OrderedRetainedStream {
-    window: Option<RetainedStreamWindow>,
     items: VecDeque<RetainedStreamItem>,
     next_sequence: u64,
     produced_through: u64,
@@ -287,7 +253,6 @@ impl OrderedRetainedStream {
     /// controls admission using its retained capacity, not logical lengths.
     pub fn new() -> Self {
         Self {
-            window: None,
             items: VecDeque::new(),
             next_sequence: 1,
             produced_through: 0,
@@ -304,20 +269,6 @@ impl OrderedRetainedStream {
     /// spare capacity. Payloads and composing owner objects are excluded.
     pub fn metadata_backing_bytes(&self) -> usize {
         self.items.capacity() * std::mem::size_of::<RetainedStreamItem>()
-    }
-
-    pub fn try_new(window: RetainedStreamWindow) -> Result<Self, StreamError> {
-        let capacity = window
-            .data_positions()
-            .checked_add(1)
-            .ok_or(StreamError::MetadataArithmetic)?;
-        let mut stream = Self::new();
-        stream.window = Some(window);
-        stream
-            .items
-            .try_reserve_exact(capacity)
-            .map_err(|source| Self::backing_failure(capacity, source))?;
-        Ok(stream)
     }
 
     fn backing_failure(requested: usize, source: std::collections::TryReserveError) -> StreamError {
@@ -338,19 +289,6 @@ impl OrderedRetainedStream {
     }
 
     fn next_payload_bytes(&self, payload_bytes: usize) -> Result<usize, StreamError> {
-        if let Some(window) = self.window {
-            if payload_bytes > window.payload_bytes() {
-                return Err(StreamError::PayloadTooLarge);
-            }
-            let total = self
-                .payload_bytes
-                .checked_add(payload_bytes)
-                .ok_or(StreamError::PayloadTooLarge)?;
-            if self.data_positions == window.data_positions() || total > window.payload_bytes() {
-                return Err(StreamError::WindowFull);
-            }
-            return Ok(total);
-        }
         self.payload_bytes
             .checked_add(payload_bytes)
             .ok_or(StreamError::MetadataArithmetic)

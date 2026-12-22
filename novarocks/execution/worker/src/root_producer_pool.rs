@@ -17,7 +17,7 @@
 //! A process-owned finite CPU pool. Jobs own no pool Arc; registrations hold
 //! only Weak<Core>. Commit pins the real work until all once cleanup phases
 //! and the final work reference actually exit. Pool storage belongs to the
-//! worker service. Each Root funds the metadata retained by its own owners.
+//! worker service. Each Root retains its own outstanding job state.
 use std::alloc::Layout;
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -29,12 +29,8 @@ use std::task::Waker;
 use std::thread::{self, JoinHandle};
 
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
-#[cfg(test)]
-use novarocks_execution::runtime::task::io::{ResultWriteAdmission, ResultWriteCredit};
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_memory::LaneShards;
-#[cfg(test)]
-use novarocks_worker::result_buffer::ResultRetainedBudget;
 
 const MIN_STACK: usize = 1024 * 1024;
 const STACK_ALIGNMENT: usize = 64 * 1024;
@@ -87,7 +83,7 @@ pub(crate) trait RootProducerJob: Send + Sync {
     /// directly. A potentially blocking action transfers its one completion
     /// to an independent executor and returns Pending. Completion may race
     /// the return. Never poll by restarting the phase. Unresolved means that
-    /// physical proof was lost, so retain its grants and run only independent
+    /// physical proof was lost, so retain its owners and run only independent
     /// remaining steps. None of these receipts proves whole job/issuer exit.
     fn cleanup_step(
         &self,
@@ -159,17 +155,17 @@ pub(crate) enum RootExitWatchError {
     MetadataUnavailable,
 }
 // Exactly two named owners, not a per-driver queue: the unique Root sink
-// factory shares one Runtime metadata Waker across all <=64 root drivers.
+// factory shares one Runtime metadata Waker for the Root driver.
 const EXIT_ROLES: usize = 2;
 const META_FAULTS: usize = EXIT_ROLES * 3; // clone, wake, holder destruction
 
 enum RootExitMetadata {
     Root {
         task: novarocks_execution_types::TaskIdentity,
-        _reservation: Arc<novarocks_worker::root_result_channel::RootMetadataReservation>,
+        _holder: Arc<novarocks_worker::root_result_channel::RootProducerHolder>,
     },
     #[cfg(test)]
-    Test { _credit: ResultWriteCredit },
+    Test { _owner: Arc<()> },
 }
 struct ExitState {
     status: RootProducerExitStatus,
@@ -182,7 +178,7 @@ struct ExitCell {
     core: Weak<Core>,
     health: Arc<ExecutionHealth>,
     ticket: Ticket,
-    // The original Root metadata grant follows the actual observation tail.
+    // Keep the producer visible until the last observation exits.
     _metadata: RootExitMetadata,
 }
 #[derive(Clone)]
@@ -434,8 +430,6 @@ struct Core {
 pub struct RootProducerPool {
     core: Arc<Core>,
     handles: Mutex<Vec<JoinHandle<()>>>,
-    #[cfg(test)]
-    fixture_budget: Option<Arc<ResultRetainedBudget>>,
 }
 pub(crate) struct RootProducerReservation {
     core: Weak<Core>,
@@ -611,12 +605,6 @@ fn array_bytes<T>(count: usize) -> Result<usize, String> {
         .map_err(|_| "root producer pool array layout overflow".into())
 }
 
-/// Weak wake handles can outlive the pool. Count the retained Core record,
-/// independently of the separately released slot and thread arrays.
-pub(crate) fn weak_core_backing_bytes() -> usize {
-    std::mem::size_of::<Core>()
-}
-
 fn validate_construction_layout(threads: usize, positions: usize) -> Result<(), String> {
     // Slots contain the per-position registration state. OS thread stacks
     // are mapped separately from these service-owned heap backings.
@@ -713,16 +701,7 @@ impl RootProducerPool {
         health: Arc<ExecutionHealth>,
     ) -> Result<Arc<Self>, String> {
         service.run_service(|| {
-            Self::start_with_spawn(
-                activity,
-                blocking,
-                limits,
-                service,
-                health,
-                #[cfg(test)]
-                None,
-                spawn_worker,
-            )
+            Self::start_with_spawn(activity, blocking, limits, service, health, spawn_worker)
         })
     }
 
@@ -731,7 +710,6 @@ impl RootProducerPool {
         threads: NonZeroUsize,
         positions: NonZeroUsize,
         stack_bytes: usize,
-        budget: Arc<ResultRetainedBudget>,
         health: Arc<ExecutionHealth>,
     ) -> Result<Arc<Self>, String> {
         let limits = RootProducerLimits::try_new(threads.get(), positions.get(), stack_bytes)?;
@@ -741,7 +719,6 @@ impl RootProducerPool {
             limits,
             test_job_observation(),
             health,
-            Some(budget),
             spawn_worker,
         )
     }
@@ -752,7 +729,6 @@ impl RootProducerPool {
         limits: RootProducerLimits,
         service: &LaneShards,
         health: Arc<ExecutionHealth>,
-        #[cfg(test)] fixture_budget: Option<Arc<ResultRetainedBudget>>,
         mut spawn: impl FnMut(Arc<Core>, usize) -> std::io::Result<JoinHandle<()>>,
     ) -> Result<Arc<Self>, String> {
         let threads = limits.threads().get();
@@ -796,8 +772,6 @@ impl RootProducerPool {
         let pool = Arc::new(Self {
             core,
             handles: Mutex::new(handles),
-            #[cfg(test)]
-            fixture_budget,
         });
         let mut handles = pool
             .handles
@@ -832,13 +806,13 @@ impl RootProducerPool {
         &self,
         plan: RootCleanupPlan,
         task: novarocks_execution_types::TaskIdentity,
-        metadata: Arc<novarocks_worker::root_result_channel::RootMetadataReservation>,
+        metadata: Arc<novarocks_worker::root_result_channel::RootProducerHolder>,
     ) -> Result<RootProducerReservation, RootProducerReserveFailure> {
         self.reserve_inner(
             plan,
             RootExitMetadata::Root {
                 task,
-                _reservation: metadata,
+                _holder: metadata,
             },
         )
     }
@@ -940,30 +914,17 @@ impl RootProducerPool {
             armed: true,
         })
     }
-    // Fixtures use the same charged reservation state machine. This is not
-    // a production admission alternative and never installs a weak work.
     #[cfg(test)]
     pub(crate) fn reserve_for_test(
         &self,
         plan: RootCleanupPlan,
     ) -> Result<RootProducerReservation, RootProducerReserveFailure> {
-        let budget = self
-            .fixture_budget
-            .as_ref()
-            .expect("test pool carries its fixture budget");
-        let bytes = root_exit_metadata_bytes(plan).map_err(|source| {
-            RootProducerReserveFailure::Layout {
-                steps: plan.0.len(),
-                source,
-            }
-        })?;
-        let ResultWriteAdmission::Granted(credit) = budget
-            .try_reserve_process(bytes)
-            .expect("fixture metadata reservation")
-        else {
-            panic!("fixture metadata must be actually funded");
-        };
-        self.reserve_inner(plan, RootExitMetadata::Test { _credit: credit })
+        self.reserve_inner(
+            plan,
+            RootExitMetadata::Test {
+                _owner: Arc::new(()),
+            },
+        )
     }
     pub fn termination(&self) -> &novarocks_execution::runtime::termination::Termination {
         self.core.activity.termination()
@@ -1224,7 +1185,7 @@ fn settle_exit(
         }
     };
     if let Some((pooled_exit, faults)) = retired {
-        // All cells are None. Free backing while its original grant is held.
+        // All cells are None. Release the backing before the producer holder.
         drop(faults);
         drop(pooled_exit); // local exit prevents a last reference Drop here
         let origin = exit.origin();

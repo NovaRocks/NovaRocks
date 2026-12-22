@@ -633,6 +633,8 @@ struct RootWork {
     task: Task,
     query_generation: u64,
     limit_bytes: u64,
+    before_queued: u64,
+    after_queued: u64,
     before_accounted_bytes: u64,
     after_accounted_bytes: u64,
     end_sequence: u64,
@@ -742,6 +744,8 @@ impl Observed {
                         end_sequence,
                         query_generation: number(line, "query_generation")?,
                         limit_bytes: number(line, "limit")?,
+                        before_queued: number(line, "before_queued")?,
+                        after_queued: number(line, "after_queued")?,
                         before_accounted_bytes: number(line, "before_accounted")?,
                         after_accounted_bytes: number(line, "after_accounted")?,
                     });
@@ -924,6 +928,8 @@ impl Observed {
             ensure!(
                 root.query_generation == original.query_generation
                     && root.limit_bytes == original.limit_bytes
+                    && root.before_queued <= root.before_accounted_bytes
+                    && root.after_queued <= root.after_accounted_bytes
                     && root.before_accounted_bytes.max(root.after_accounted_bytes)
                         <= original.peak_bytes,
                 "ClientRows completion and Work retirement disagree: {root:?}, {original:?}"
@@ -1140,6 +1146,8 @@ mod tests {
             task: task.clone(),
             query_generation: 3,
             limit_bytes: 100_000_000,
+            before_queued: 100,
+            after_queued: 200,
             before_accounted_bytes: 11_000,
             after_accounted_bytes: 22_000,
             end_sequence: 4,

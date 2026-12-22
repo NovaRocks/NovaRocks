@@ -189,6 +189,11 @@ pub struct NodeMemory {
 }
 
 impl NodeMemory {
+    #[cfg(novarocks_dev_controls)]
+    pub fn for_component() -> Self {
+        Self::new()
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             #[cfg(novarocks_dev_controls)]

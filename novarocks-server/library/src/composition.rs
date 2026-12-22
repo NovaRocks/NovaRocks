@@ -511,11 +511,6 @@ pub(crate) fn compose_worker_server_config(
         rpc_transport: backend_rpc_transport(worker_trust.transport()),
         rpc_ingress: runtime_config.native_ingress.to_adapter_config(),
         announce,
-        result_retained_limits: novarocks_worker::WorkerResultRetainedLimits::try_new(
-            runtime_config.result_retained_bytes_per_root,
-            runtime_config.result_retained_bytes_per_process,
-        )
-        .map_err(|error| anyhow::anyhow!("resolve result retained-byte limits: {error}"))?,
         termination_timeout: Duration::from_millis(runtime_config.task_termination_timeout_ms),
         wait_caps: OperationWaitCaps::DEFAULT,
         task_client_timeout: Duration::from_millis(runtime_config.task_client_timeout_ms),

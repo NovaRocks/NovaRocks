@@ -728,7 +728,7 @@ mod tests {
         let root = parse_unique_created_task(&["".into()], &[marker()], 0).unwrap();
         let request = proto::FetchRootResultRequest {
             root_task: Some(root),
-            profile_id: 1,
+            profile_id: novarocks_result_types::RootProfileId::V1.get(),
             output_kind: Some(novarocks_proto::result::RootOutputKind {
                 kind: Some(novarocks_proto::result::root_output_kind::Kind::ClientRows(
                     true,

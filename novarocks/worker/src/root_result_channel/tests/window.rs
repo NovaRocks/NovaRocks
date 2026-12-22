@@ -16,14 +16,7 @@
 // under the License.
 
 use super::*;
-fn governed_channel(
-    retained: u64,
-    cap: u64,
-) -> (
-    Arc<RootResultChannel>,
-    Arc<ResultRetainedBudget>,
-    QueryMemoryBinding,
-) {
+fn governed_channel(watermark: usize, cap: u64) -> (Arc<RootResultChannel>, QueryMemoryBinding) {
     let task = task();
     let execution = task.query_execution_id();
     let query_id = execution.query_id();
@@ -40,29 +33,25 @@ fn governed_channel(
         )
         .unwrap();
     let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap();
-    let limits = WorkerResultRetainedLimits::try_new(retained as usize, retained as usize).unwrap();
-    let budget = ResultRetainedBudget::new(limits.per_process());
     let channel = RootResultChannel::try_open_with_memory(
         RootResultWriteSpec {
             task,
             contract: Arc::new(RootOutputContract::new(RootProfileId::V1, facts())),
         },
-        Arc::clone(&budget),
-        limits,
+        watermark,
         Arc::new(ExecutionHealth::default()),
-        0,
         Some(&binding),
     )
     .unwrap();
     channel.mark_node_execution_owned().unwrap();
-    (channel, budget, binding)
+    (channel, binding)
 }
 
 #[tokio::test]
 async fn ack_retires_the_delivered_prefix_before_the_next_read_reports_the_limit() {
     use novarocks_execution_types::failure::{FailureProjection, memory_reason};
     use std::alloc::{GlobalAlloc, Layout, System};
-    let (channel, budget, binding) = governed_channel(4 << 20, 8 << 20);
+    let (channel, binding) = governed_channel(4 << 20, 8 << 20);
     let scope = binding.memory_context();
     publish(&channel, b"a", false);
     drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
@@ -81,18 +70,16 @@ async fn ack_retires_the_delivered_prefix_before_the_next_read_reports_the_limit
     assert_eq!(channel.snapshot().consumed_through, 1);
     assert_eq!(channel.snapshot().data_positions, 0);
     assert_ne!(writable.generation(), before);
-    assert_eq!(budget.retained_bytes_for_test(), ROOT_FIXED_BYTES as usize);
     let ack = channel.read(&read(&channel, None, 1)).await.unwrap();
     assert_eq!(ack.reply().accepted_consumed, 1);
     assert_eq!(ack.reply().outcome, RootReadOutcome::AckOnly);
 }
 
 #[tokio::test]
-async fn root_ack_accepts_send_metadata_after_its_attempt_reaches_the_limit() {
+async fn root_ack_uses_the_original_delivery_after_its_attempt_reaches_the_limit() {
     use std::alloc::{GlobalAlloc, Layout, System};
 
-    let send_bytes = 512;
-    let (channel, _, binding) = governed_channel(4 << 20, 512);
+    let (channel, binding) = governed_channel(4 << 20, 512);
     let scope = binding.memory_context();
     publish(&channel, b"a", false);
     let fetch = channel.begin_read(&read(&channel, Some(1), 0)).unwrap();
@@ -114,63 +101,47 @@ async fn root_ack_accepts_send_metadata_after_its_attempt_reaches_the_limit() {
     ));
     assert!(scope.check_limit().is_err());
     let admitted = channel.begin_read(&read(&channel, None, 1)).unwrap();
-    let metadata = admitted.try_reserve_send_metadata(send_bytes).unwrap();
     assert_eq!(scope.accounted_bytes(), 0);
     assert_eq!(admitted.apply_consumed().unwrap(), 1);
     assert_eq!(scope.accounted_bytes(), 0);
-    drop(metadata);
-    assert_eq!(
-        channel
-            .physical
-            .send_metadata_holders
-            .load(Ordering::Acquire),
-        0
-    );
+    assert_eq!(channel.physical.deliveries.load(Ordering::Acquire), 1);
+    drop(admitted);
+    assert_eq!(channel.physical.deliveries.load(Ordering::Acquire), 0);
 }
 
 #[tokio::test]
 async fn governed_root_blocked_and_late_ack_keep_the_same_segment_position() {
-    let fixed = crate::root_result_channel::ROOT_FIXED_BYTES;
-    let segment = crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
-    let envelope = fixed + segment;
-    let (channel, budget, binding) = governed_channel(envelope, segment);
+    let (channel, binding) = governed_channel(1, 1 << 20);
     let scope = binding.memory_context();
     // This target has no global attributing allocator. The position
     // must not manufacture a query charge for the builder or its aliases.
     assert_eq!(scope.accounted_bytes(), 0);
     publish(&channel, b"a", false);
     assert_eq!(scope.accounted_bytes(), 0);
-    assert_eq!(budget.retained_bytes_for_test(), envelope as usize);
+    assert!(channel.try_segment().unwrap().is_none());
     let offered = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
     let send_alias = data(&offered).body().clone();
     drop(offered);
     let admitted = channel.begin_read(&read(&channel, Some(2), 1)).unwrap();
     assert_eq!(admitted.apply_consumed().unwrap(), 1);
-    assert!(channel.try_segment().unwrap().is_none());
-    assert_eq!(scope.accounted_bytes(), 0);
+    assert!(channel.try_segment().unwrap().is_some());
     assert!(scope.check_limit().is_ok());
 
     channel.close(RootRetentionClose::NodeExecutionReleased);
     let late = admitted.read().await.unwrap();
     assert_eq!(late.reply().accepted_consumed, 1);
     drop(late);
-    assert_eq!(budget.retained_bytes_for_test(), envelope as usize);
     assert_eq!(scope.accounted_bytes(), 0);
     drop(send_alias);
-    assert_eq!(budget.retained_bytes_for_test(), fixed as usize);
     assert_eq!(scope.accounted_bytes(), 0);
     drop(channel);
-    assert_eq!(budget.retained_bytes_for_test(), 0);
     assert_eq!(scope.accounted_bytes(), 0);
 }
 
 #[tokio::test]
 async fn full_pool_does_not_block_the_original_root_window() {
-    let fixed = ROOT_FIXED_BYTES;
-    let segment = ROOT_SEGMENT_BACKING_BYTES;
-    let (first, budget, binding) = governed_channel(fixed + segment, 32 << 20);
+    let (first, binding) = governed_channel(1, 32 << 20);
     let spec = first.spec().clone();
-    let limits = first.limits;
     first.close(RootRetentionClose::NodeExecutionReleased);
     drop(first);
     let task_scope = binding.memory_context();
@@ -181,20 +152,17 @@ async fn full_pool_does_not_block_the_original_root_window() {
     let peak = task_scope.peak_bytes();
     let channel = RootResultChannel::try_open_with_memory(
         spec,
-        Arc::clone(&budget),
-        limits,
+        1,
         Arc::new(ExecutionHealth::default()),
-        0,
         Some(&binding),
     )
     .expect("a full pool does not deny a retained window");
     channel.mark_node_execution_owned().unwrap();
     publish(&channel, b"a", false);
     let fetch = channel.begin_read(&read(&channel, Some(1), 0)).unwrap();
-    let send = fetch.try_reserve_send_metadata(512).unwrap();
     let delivery = fetch.read().await.unwrap();
     let alias = data(&delivery).body().clone();
-    drop((delivery, send));
+    drop(delivery);
     let ack = channel.begin_read(&read(&channel, None, 1)).unwrap();
     assert_eq!(ack.apply_consumed().unwrap(), 1);
     drop(ack);
@@ -202,35 +170,35 @@ async fn full_pool_does_not_block_the_original_root_window() {
     assert_eq!(task_scope.peak_bytes(), peak);
     channel.close(RootRetentionClose::NodeExecutionReleased);
     drop(channel);
-    assert_eq!(budget.retained_bytes_for_test(), (fixed + segment) as usize);
     drop(alias);
-    assert_eq!(budget.retained_bytes_for_test(), 0);
     drop(held);
     assert_eq!(pool.accounted_bytes(), 0);
     assert_eq!(pool.residual_bytes(), 0);
 }
 
 #[test]
-fn governed_root_resource_refusal_leaves_the_original_credit_unpublished() {
+fn governed_root_resource_refusal_leaves_the_original_segment_unpublished() {
     use novarocks_execution_types::failure::{FailureProjection, ResourceScope};
 
-    let fixed = crate::root_result_channel::ROOT_FIXED_BYTES;
-    let segment = crate::root_result_channel::ROOT_SEGMENT_BACKING_BYTES;
-    let (channel, budget, binding) = governed_channel(fixed + segment, segment - 1);
-    let scope = binding.memory_context();
+    let capacity = RootProfileV1::EMIT_BYTES_PER_TURN;
+    let segment = (capacity + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES) as u64;
+    let (channel, _binding) = governed_channel(1, segment - 1);
+    let scope = channel.memory_context().unwrap();
     use std::alloc::{GlobalAlloc, Layout, System};
     let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
-    let mut backing = None;
-    let refusal = channel.try_segment_allocating(|_, capacity| {
-        let layout = Layout::from_size_align(capacity, 1).unwrap();
-        // SAFETY: this injected allocation uses the requested layout and
-        // remains live until it is freed after the original refusal.
-        let block = unsafe { allocator.alloc(layout) };
-        assert!(!block.is_null());
-        backing = Some((block, layout));
-        Ok(())
-    });
-    let (block, layout) = backing.unwrap();
+    let mut builder = channel.first_segment().unwrap();
+    builder.output_at(0).unwrap()[0] = 1;
+    let (block, layout) = scope
+        .run(|| {
+            let layout = Layout::from_size_align(capacity, 1).unwrap();
+            // SAFETY: this injected allocation uses the requested layout and
+            // remains live until it is freed after the original refusal.
+            let block = unsafe { allocator.alloc(layout) };
+            assert!(!block.is_null());
+            (block, layout)
+        })
+        .unwrap();
+    let refusal = channel.publish_segment(builder, 1, false);
     assert_eq!(
         channel.memory_context().unwrap().accounted_bytes(),
         segment as i64
@@ -243,7 +211,7 @@ fn governed_root_resource_refusal_leaves_the_original_credit_unpublished() {
     let resources = error.failure_fact().resource().unwrap();
     assert_eq!(resources.constraint_scope, Some(ResourceScope::Query));
     assert_eq!(resources.requested, Some(segment));
-    assert_eq!(budget.retained_bytes_for_test(), fixed as usize);
+    assert_eq!(channel.queue_snapshot().1, 0);
     assert_eq!(scope.accounted_bytes(), 0);
     assert!(scope.check_limit().is_err());
     assert!(!channel.state.lock().unwrap().active_builder);
@@ -255,8 +223,7 @@ fn governed_root_retained_growth_refuses_finishing_and_end_before_visibility() {
     use novarocks_execution_types::failure::{FailureProjection, ResourceScope};
     use std::alloc::{GlobalAlloc, Layout, System};
 
-    let fixed = crate::root_result_channel::ROOT_FIXED_BYTES;
-    let (channel, budget, binding) = governed_channel(2 << 20, 128);
+    let (channel, binding) = governed_channel(2 << 20, 128);
     let scope = binding.memory_context();
     let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
     let layout = Layout::from_size_align(512, 8).unwrap();
@@ -286,117 +253,72 @@ fn governed_root_retained_growth_refuses_finishing_and_end_before_visibility() {
     ));
     assert_eq!(channel.publish_end(), Err(RootChannelError::Producer));
     assert!(channel.snapshot().end_sequence.is_none());
-    assert_eq!(budget.retained_bytes_for_test(), fixed as usize);
     assert_eq!(scope.accounted_bytes(), 0);
     assert!(scope.check_limit().is_err());
 }
 
-#[test]
-fn ordinary_and_send_metadata_keep_separate_positions_and_refund_on_drop() {
-    let size = std::mem::size_of::<RootMetadataReservation>();
-    let (channel, budget, binding) = governed_channel(2 << 20, 1);
-    let initial = channel
-        .physical
-        .fixed_metadata_bytes
-        .load(Ordering::Acquire);
-    let counts = || {
-        (
-            channel
-                .physical
-                .fixed_metadata_bytes
-                .load(Ordering::Acquire)
-                - initial,
-            channel
-                .physical
-                .fixed_metadata_holders
-                .load(Ordering::Acquire),
-            channel
-                .physical
-                .send_metadata_holders
-                .load(Ordering::Acquire),
-        )
-    };
-    let read = channel.begin_read(&read(&channel, None, 0)).unwrap();
-    assert_eq!(counts(), (0, 0, 0));
-    let ordinary = channel.try_reserve_metadata(size).unwrap();
-    let first = read.try_reserve_send_metadata(size).unwrap();
-    let second = read.try_reserve_send_metadata(size).unwrap();
-    assert_eq!(counts(), (3 * size, 3, 2));
-    drop(ordinary);
-    assert_eq!(counts(), (2 * size, 2, 2));
-    assert!(matches!(
-        read.try_reserve_send_metadata(size),
-        Err(RootChannelError::Capacity(_))
-    ));
-    assert_eq!(counts(), (2 * size, 2, 2));
-    drop(first);
-    let replacement = read.try_reserve_send_metadata(size).unwrap();
-    assert_eq!(counts(), (2 * size, 2, 2));
-    drop((replacement, second));
-    assert_eq!(counts(), (0, 0, 0));
-    assert_eq!(budget.retained_bytes_for_test(), ROOT_FIXED_BYTES as usize);
-    assert_eq!(binding.memory_context().accounted_bytes(), 0);
-}
-
-#[test]
-fn opening_the_exact_metadata_layout_does_not_preallocate_future_sends() {
-    let fixed = ROOT_FIXED_BYTES as usize;
-    let limits = WorkerResultRetainedLimits::try_new(2 * fixed, 2 * fixed).unwrap();
-    let budget = ResultRetainedBudget::new(limits.per_process());
-    // Measure the visible base window with a real opened channel and no
-    // variable schema. Do not derive this test's threshold from the quote.
-    let (baseline, _) = channel(FrozenRootOutput::CountOnly);
-    let core = baseline
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap()
-        .metadata_bytes;
-    drop(baseline);
-    let over = RootResultChannel::try_open_with_memory(
-        RootResultWriteSpec {
-            task: task(),
-            contract: Arc::new(RootOutputContract::new(RootProfileId::V1, facts())),
-        },
-        Arc::clone(&budget),
-        limits,
-        Arc::new(ExecutionHealth::default()),
-        fixed - core + 1,
-        None,
-    );
-    assert!(matches!(over,Err(RootChannelError::Capacity(ref refusal))
-        if refusal.resource_facts().requested == Some(fixed as u64 + 1)
-        && refusal.resource_facts().limit == Some(fixed as u64)));
-    assert_eq!(budget.retained_bytes_for_test(), 0);
-    let channel = RootResultChannel::try_open_with_memory(
-        RootResultWriteSpec {
-            task: task(),
-            contract: Arc::new(RootOutputContract::new(RootProfileId::V1, facts())),
-        },
-        Arc::clone(&budget),
-        limits,
-        Arc::new(ExecutionHealth::default()),
-        fixed - core,
-        None,
+#[tokio::test]
+async fn cumulative_ack_reopens_a_growing_queue_before_last_alias_exit() {
+    let quantum = RootProfileV1::EMIT_BYTES_PER_TURN;
+    let channel = with_watermark(facts(), 4 * quantum);
+    channel.mark_node_execution_owned().unwrap();
+    let mut capacity = 0;
+    for byte in 1..=4 {
+        let mut builder = channel.try_segment().unwrap().unwrap();
+        builder.output_at(0).unwrap()[0] = byte;
+        capacity += builder.capacity_bytes();
+        channel.publish_segment(builder, 1, false).unwrap();
+        assert_eq!(channel.queued_bytes(), capacity);
+    }
+    assert!(channel.try_segment().unwrap().is_none());
+    let first = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
+    for wanted in 2..=4 {
+        let item = channel
+            .read(&read(&channel, Some(wanted), 0))
+            .await
+            .unwrap();
+        assert_eq!(&data(&item).body()[..], &[wanted as u8]);
+    }
+    let missing = RootResultRead::try_new(
+        channel.spec.task,
+        channel.spec.contract.profile(),
+        channel.spec.contract.kind(),
+        NonZeroU64::new(5),
+        0,
+        Duration::from_secs(1),
     )
     .unwrap();
-    assert_eq!(
-        channel
-            .physical
-            .fixed_metadata_bytes
-            .load(Ordering::Acquire),
-        fixed
-    );
-    channel.mark_node_execution_owned().unwrap();
-    let read = channel.begin_read(&read(&channel, None, 0)).unwrap();
-    assert!(matches!(
-        read.try_reserve_send_metadata(fixed / 2),
-        Err(RootChannelError::Capacity(_))
-    ));
-    assert_eq!(
-        channel
-            .physical
-            .send_metadata_holders
-            .load(Ordering::Acquire),
-        0
-    );
+    let immediate = tokio::time::timeout(Duration::from_millis(100), channel.read(&missing))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(immediate.reply().outcome, RootReadOutcome::NotReady);
+    drop(immediate);
+    let ack = channel.begin_read(&read(&channel, None, 3)).unwrap();
+    assert_eq!(ack.apply_consumed().unwrap(), 3);
+    assert_eq!(ack.apply_consumed().unwrap(), 3);
+    assert_eq!(channel.queued_bytes(), quantum);
+    assert_eq!(channel.snapshot().data_positions, 1);
+    assert_eq!(channel.physical.segments.load(Ordering::Acquire), 2);
+    assert_eq!(&data(&first).body()[..], &[1]);
+    drop(ack);
+    let mut builder = channel.try_segment().unwrap().unwrap();
+    builder.output_at(0).unwrap().fill(5);
+    builder.output_at(quantum).unwrap()[0] = 6;
+    let actual = builder.capacity_bytes();
+    let mut waiting = Box::pin(channel.read(&missing));
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(waiting.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    channel
+        .publish_segment(builder, quantum + 1, false)
+        .unwrap();
+    let last = waiting.await.unwrap();
+    assert_eq!(data(&last).body()[quantum], 6);
+    assert_eq!(channel.queued_bytes(), quantum + actual);
+    drop((first, last));
+    channel.close(RootRetentionClose::NodeExecutionReleased);
+    assert!(channel.physical_idle());
 }

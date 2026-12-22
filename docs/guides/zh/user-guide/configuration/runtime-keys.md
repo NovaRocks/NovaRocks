@@ -503,22 +503,6 @@ FE 在生成 Connector 初始分片时等待动态过滤器的上限。0 不增�
 
 每个 Root 在途结果与进程总额度要一起核对，保留字节包括执行中仍由本地持有的输入和输出。结合[结果保留](../administration/resources.md#root-保留与大快照)检查慢客户端、快照和真实释放时间。
 
-### `novarocks.runtime.result-retained-bytes-per-process`
-
-<!-- doc:config novarocks.properties -->
-
-本进程所有 Root 共同使用的结果保留上限，不能小于单个 Root 上限。
-
-`novarocks.properties` · BE · 正整数字节 · 运行时默认值为 `4294967296`。示例为 `novarocks.runtime.result-retained-bytes-per-process=4294967296`。
-
-### `novarocks.runtime.result-retained-bytes-per-root`
-
-<!-- doc:config novarocks.properties -->
-
-每个 Root 的保留上限。过小可能阻塞大结果，核对每个输入批次和实际保留的对象。
-
-`novarocks.properties` · BE · 正整数字节 · 运行时默认值为 `16777216`。示例为 `novarocks.runtime.result-retained-bytes-per-root=16777216`。
-
 ### `novarocks.runtime.root-result-producer-positions`
 
 <!-- doc:config novarocks.properties -->

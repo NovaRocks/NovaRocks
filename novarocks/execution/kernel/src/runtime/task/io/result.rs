@@ -14,75 +14,6 @@ pub enum ResultAbort {
     Cancelled(String),
 }
 
-/// Byte credit reserved by the result owner before the pipeline transfers a
-/// chunk into the result stream.
-///
-/// The result owner decides when the reservation is released. A queue keeps
-/// the credit beside the retained payload and drops it only after consumer
-/// progress, acknowledgement, cancellation, or terminal cleanup releases
-/// those bytes.
-pub struct ResultWriteCredit {
-    bytes: usize,
-    release: Option<Box<dyn Fn(usize) + Send + Sync + 'static>>,
-}
-
-impl ResultWriteCredit {
-    pub fn new(bytes: usize, release: impl Fn(usize) + Send + Sync + 'static) -> Self {
-        Self {
-            bytes,
-            release: Some(Box::new(release)),
-        }
-    }
-
-    pub const fn bytes(&self) -> usize {
-        self.bytes
-    }
-
-    /// Releases an unused suffix of this reservation before the retained
-    /// payload takes ownership of the remaining bytes.
-    pub fn shrink_to(&mut self, retained_bytes: usize) -> Result<(), String> {
-        let released = self.bytes.checked_sub(retained_bytes).ok_or_else(|| {
-            format!(
-                "result credit cannot grow from {} to {retained_bytes} bytes",
-                self.bytes
-            )
-        })?;
-        if released > 0 {
-            // Commit the smaller ownership before invoking host code so an
-            // unwinding release callback cannot make Drop return the original
-            // reservation a second time.
-            self.bytes = retained_bytes;
-            if let Some(release) = self.release.as_ref() {
-                release(released);
-            }
-        }
-        Ok(())
-    }
-}
-
-impl std::fmt::Debug for ResultWriteCredit {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("ResultWriteCredit")
-            .field("bytes", &self.bytes)
-            .finish_non_exhaustive()
-    }
-}
-
-impl Drop for ResultWriteCredit {
-    fn drop(&mut self) {
-        if let Some(release) = self.release.take() {
-            release(self.bytes);
-        }
-    }
-}
-
-#[derive(Debug)]
-pub enum ResultWriteAdmission {
-    Granted(ResultWriteCredit),
-    Blocked,
-}
-
 /// Exact root facts are mandatory before opening a bounded producer. The
 /// contract stays separate from carrier/hydration capabilities and contains
 /// no runtime writer, Arrow array or transport handle.
@@ -99,8 +30,8 @@ pub struct RootInputAuthority {
 }
 
 type RootInputPanic = Box<dyn std::any::Any + Send + 'static>;
-const ROOT_READINESS_CAPACITY: usize =
-    novarocks_execution_types::root_result::MAX_ROOT_DRIVERS as usize * 2 + 1;
+// One compiled sink driver: control, data wait and the host observer.
+const ROOT_READINESS_CAPACITY: usize = 3;
 
 struct RootInputAuthorityInner {
     task: TaskIdentity,
@@ -599,13 +530,6 @@ impl RootInputAuthorityInner {
 }
 
 impl RootInputAuthority {
-    /// Count each owned record once and include the finite readiness slots.
-    pub fn initial_backing_bytes() -> usize {
-        std::mem::size_of::<RootInputAuthorityInner>()
-            + std::mem::size_of::<Observable>()
-            + Observable::bounded_backing_bytes(ROOT_READINESS_CAPACITY)
-                .expect("frozen root readiness capacity is supported")
-    }
     pub fn new(
         spec: &RootResultWriteSpec,
         health: Arc<crate::runtime::execution_health::ExecutionHealth>,
@@ -805,6 +729,7 @@ impl Drop for RootInputPermit {
 pub enum RootInputAdmission {
     Granted(RootInputPermit),
     Blocked,
+    PoolBlocked,
 }
 
 /// Bounded metadata about a producer's failure. The original source belongs

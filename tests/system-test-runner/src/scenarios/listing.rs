@@ -31,7 +31,7 @@ use novarocks_cluster_harness::listing_rest::{
 };
 use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
-use novarocks_cluster_harness::{RoleFile, RoleTarget};
+
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -103,7 +103,6 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
     let roles = evidence["semantics"]["roles"]
         .as_array()
         .context("missing effective listing role configurations")?;
-    use crate::scenario::effective_unsigned;
     let coordinator = roles
         .iter()
         .filter(|role| role["role"] == "coordinator")
@@ -120,17 +119,6 @@ fn require_listing_snapshot_capacity(context: &ScenarioContext) -> Result<()> {
         backends.len() == 3,
         "listing requires three effective worker configs"
     );
-    for backend in backends {
-        ensure!(
-            effective_unsigned(backend, "novarocks.runtime.result-retained-bytes-per-root")?
-                == 268435456
-                && effective_unsigned(
-                    backend,
-                    "novarocks.runtime.result-retained-bytes-per-process"
-                )? == 4294967296,
-            "listing worker must retain the declared 256 MiB Root and 4 GiB process budgets"
-        );
-    }
     Ok(())
 }
 
@@ -147,23 +135,6 @@ fn listing_fixture_launch_config() -> ScenarioLaunchConfig {
         role.insert(LISTING_SECRET_ENV.into(), "cl-fixture-test-only".into());
     }
     launch
-}
-
-fn listing_snapshot_launch_config() -> ScenarioLaunchConfig {
-    let mut config = listing_fixture_launch_config();
-    config.config_overlay.set(
-        RoleTarget::AllBe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.result-retained-bytes-per-root",
-        "268435456",
-    );
-    config.config_overlay.set(
-        RoleTarget::AllBe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.result-retained-bytes-per-process",
-        "4294967296",
-    );
-    config
 }
 
 impl Scenario for CatalogListing {
@@ -193,7 +164,7 @@ impl Scenario for CatalogListing {
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
         self.fixtures.launch(
             root,
-            listing_snapshot_launch_config(),
+            listing_fixture_launch_config(),
             "cl_normal",
             ListingRestFixture::start()?,
         )
@@ -824,7 +795,7 @@ impl Scenario for CatalogListingCancellation {
         true
     }
     fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-        let config = listing_snapshot_launch_config();
+        let config = listing_fixture_launch_config();
         self.fixtures.launch(
             root,
             config,
@@ -1307,31 +1278,5 @@ mod error_aggregation_tests {
         assert_eq!(dropped.load(Ordering::SeqCst), 0);
         drop(report);
         assert_eq!(dropped.load(Ordering::SeqCst), ACTORS * 2);
-    }
-}
-
-#[cfg(test)]
-mod snapshot_configuration_tests {
-    use super::*;
-
-    #[test]
-    fn cancellation_overlay_keeps_the_original_worker_override() {
-        let root = tempfile::tempdir().unwrap();
-        let scenario = CatalogListingCancellation::default();
-        let launch = scenario.launch_config(root.path()).unwrap();
-        let be = crate::scenario::override_values(
-            &launch.config_overlay,
-            RoleTarget::AllBe,
-            RoleFile::Sidecar,
-        );
-        assert_eq!(
-            be["novarocks.runtime.result-retained-bytes-per-root"],
-            Some("268435456")
-        );
-        assert_eq!(
-            be["novarocks.runtime.result-retained-bytes-per-process"],
-            Some("4294967296")
-        );
-        scenario.teardown().unwrap();
     }
 }

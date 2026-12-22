@@ -199,8 +199,6 @@
 | [`novarocks.runtime.query-control-task-update-retry-initial-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-initial-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-retry-max-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-max-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-rpc-timeout-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-rpc-timeout-ms) | coordinator | supported |
-| [`novarocks.runtime.result-retained-bytes-per-process`](runtime-keys.md#novarocksruntimeresult-retained-bytes-per-process) | worker | supported |
-| [`novarocks.runtime.result-retained-bytes-per-root`](runtime-keys.md#novarocksruntimeresult-retained-bytes-per-root) | worker | supported |
 | [`novarocks.runtime.root-result-producer-positions`](runtime-keys.md#novarocksruntimeroot-result-producer-positions) | worker | supported |
 | [`novarocks.runtime.root-result-producer-stack-bytes`](runtime-keys.md#novarocksruntimeroot-result-producer-stack-bytes) | worker | supported |
 | [`novarocks.runtime.root-result-producer-threads`](runtime-keys.md#novarocksruntimeroot-result-producer-threads) | worker | supported |

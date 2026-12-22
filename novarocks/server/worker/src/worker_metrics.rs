@@ -1104,7 +1104,7 @@ impl WorkerMetricsRegistry {
         let execution_quiescence_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_execution_quiescence",
-                "Original execution custody and physical Root borrows over a bounded interval; node_execution_records/root_channels/root_metadata_bytes are cold diagnostic inventory, not an exit receipt or a release of their original fees.",
+                "Original execution custody and physical Root borrows over a bounded interval; node_execution_records/root_channels/root_watermark_bytes are cold diagnostic inventory, not an exit receipt or a release of their original fees.",
             ), &["resource"],
         ).map_err(|error| format!("construct execution quiescence metrics: {error}"))?;
         registry
@@ -1665,7 +1665,7 @@ fn control_plane_values(
 /// Pure scalar projection; the original owner supplied every field.
 fn execution_quiescence_values(
     sample: novarocks_worker::WorkerExecutionQuiescenceSnapshot,
-) -> [(&'static str, u64); 14] {
+) -> [(&'static str, u64); 16] {
     [
         ("active_tasks", sample.active_tasks),
         ("preparing_tasks", sample.preparing_tasks),
@@ -1680,17 +1680,19 @@ fn execution_quiescence_values(
         ("root_payload_bytes", sample.root_payload_bytes),
         ("root_segments", sample.root_segments),
         ("root_deliveries", sample.root_deliveries),
-        ("root_metadata_holders", sample.root_metadata_holders),
+        ("root_queued_bytes", sample.root_queued_bytes),
+        ("root_watermark_bytes", sample.root_watermark_bytes),
+        ("root_output_blocked", sample.root_output_blocked),
+        ("root_pool_blocked", sample.root_pool_blocked),
         ("node_execution_records", sample.node_execution_records),
         ("root_channels", sample.root_channels),
-        ("root_metadata_bytes", sample.root_metadata_bytes),
     ]
 }
 
 /// Fixed scalar projection only; no Root/Task source, alias or callback escapes.
 fn root_ownership_values(
     snapshot: novarocks_worker::root_result_channel::RootOwnershipSnapshot,
-) -> [(&'static str, usize); 13] {
+) -> [(&'static str, usize); 15] {
     [
         ("channels", snapshot.channels),
         ("terminal_task_records", snapshot.terminal_task_records),
@@ -1703,8 +1705,10 @@ fn root_ownership_values(
         ("payload_bytes", snapshot.payload_bytes),
         ("segments", snapshot.segments),
         ("deliveries", snapshot.deliveries),
-        ("metadata_holders", snapshot.metadata_holders),
-        ("metadata_bytes", snapshot.metadata_bytes),
+        ("queued_bytes", snapshot.queued_bytes),
+        ("watermark_bytes", snapshot.watermark_bytes),
+        ("output_blocked", snapshot.output_blocked),
+        ("pool_blocked", snapshot.pool_blocked),
     ]
 }
 

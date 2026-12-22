@@ -883,15 +883,6 @@ fn seed_delay_source_files(
 // Keep the original control report storage while DMLs run concurrently.
 const CONCURRENT_FE_PROPERTIES: &[(&str, u64)] =
     &[("novarocks.runtime.task-dispatch-control-permits", 4)];
-// Preserve the Root and process budgets that retain Arrow input and encoded
-// output until their actual exit.
-const CONCURRENT_BE_PROPERTIES: &[(&str, u64)] = &[
-    ("novarocks.runtime.result-retained-bytes-per-root", 16777216),
-    (
-        "novarocks.runtime.result-retained-bytes-per-process",
-        4294967296,
-    ),
-];
 const CONCURRENT_WRITERS: usize = 3;
 const CONCURRENT_APPEND_HOLD: &str = "connector-write-append-hold";
 const CONCURRENT_CATALOG: &str = "distributed_writer_concurrent";
@@ -959,9 +950,6 @@ fn require_concurrent_effective_config(context: &ScenarioContext) -> Result<usiz
         backends.len() == CONCURRENT_WRITERS,
         "concurrent writer scenario requires three effective worker configs"
     );
-    for backend in backends {
-        require_values(backend, CONCURRENT_BE_PROPERTIES)?;
-    }
     Ok(CONCURRENT_WRITERS)
 }
 
@@ -1028,15 +1016,10 @@ impl Scenario for DistributedWriterConcurrentProgress {
             "query.max-concurrent-queries",
             CONCURRENT_WRITERS.to_string(),
         );
-        for (target, properties) in [
-            (RoleTarget::Fe, CONCURRENT_FE_PROPERTIES),
-            (RoleTarget::AllBe, CONCURRENT_BE_PROPERTIES),
-        ] {
-            for &(key, value) in properties {
-                launch
-                    .config_overlay
-                    .set(target, RoleFile::Sidecar, key, value.to_string());
-            }
+        for &(key, value) in CONCURRENT_FE_PROPERTIES {
+            launch
+                .config_overlay
+                .set(RoleTarget::Fe, RoleFile::Sidecar, key, value.to_string());
         }
         Ok(launch)
     }

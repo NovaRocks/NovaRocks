@@ -930,7 +930,7 @@ mod root_preflight_tests {
             ));
         let read = novarocks::FetchRootResultRequest {
             root_task: Some(from.clone()),
-            profile_id: 1,
+            profile_id: novarocks_result_types::RootProfileId::V1.get(),
             output_kind: Some(kind),
             wanted_sequence: Some(u64::MAX),
             consumed_sequence: u64::MAX - 1,
@@ -1046,7 +1046,7 @@ mod root_preflight_tests {
         ] {
             let response = novarocks::FetchRootResultResponse {
                 root_task: Some(from.clone()),
-                profile_id: 1,
+                profile_id: novarocks_result_types::RootProfileId::V1.get(),
                 output_kind: Some(kind),
                 result: Some(variant),
             };
