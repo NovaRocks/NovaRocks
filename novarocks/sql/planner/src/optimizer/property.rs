@@ -203,6 +203,7 @@ impl PhysicalPropertySet {
             && self.ordering.satisfies(&required.ordering)
     }
 
+    // Design: ADR-0370 (docs/adr/ADR-0370-report-actual-partitions-and-bind-equivalent-join-keys.md)
     /// Only partitioned joins can rebind comparisons to equivalent input columns.
     /// Keep the delivered key sequence intact for extraction and for other consumers.
     pub(crate) fn satisfies_in_group(
