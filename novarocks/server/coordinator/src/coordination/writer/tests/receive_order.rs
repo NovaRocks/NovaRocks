@@ -90,7 +90,7 @@ fn last_poll_places_deferred_control_before_the_next_reader_can_reserve() {
                         }
                         Received::Control(request) => {
                             controls.push(at);
-                            script.apply(AttemptInput::Port(request));
+                            script.apply(AttemptInput::Port(*request));
                         }
                     }
                 }

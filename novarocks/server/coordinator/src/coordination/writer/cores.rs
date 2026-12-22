@@ -155,7 +155,7 @@ impl Writer {
             }
             for effect in step.effects {
                 match effect.body {
-                    EffectBody::Port(message) => self.to_logical(message)?,
+                    EffectBody::Port(message) => self.deliver_to_logical(message)?,
                     _ => self.actions.push_back(Action::Attempt(effect)),
                 }
             }
@@ -165,7 +165,7 @@ impl Writer {
         }
     }
 
-    fn to_logical(&mut self, original: AttemptToLogical<AttemptFailure>) -> Result {
+    fn deliver_to_logical(&mut self, original: AttemptToLogical<AttemptFailure>) -> Result {
         let active = self.active.as_ref().unwrap();
         statement::record_create_rejection(active.publications.writer(), &original);
         let convergence = ConvergenceObservation::prepare(&original);

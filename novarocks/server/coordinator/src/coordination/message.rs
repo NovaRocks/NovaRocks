@@ -110,12 +110,12 @@ pub(super) struct Inbox {
 enum Position {
     Waiting(StreamKey),
     Filled(Box<FrameContent>),
-    Control(LogicalToAttempt),
+    Control(Box<LogicalToAttempt>),
 }
 
 pub(super) enum Received {
     Frame(Box<FrameContent>),
-    Control(LogicalToAttempt),
+    Control(Box<LogicalToAttempt>),
 }
 
 impl Inbox {
@@ -150,7 +150,7 @@ impl Inbox {
     }
 
     pub(super) fn control(&mut self, request: LogicalToAttempt) {
-        self.ordered.push_back(Position::Control(request));
+        self.ordered.push_back(Position::Control(Box::new(request)));
     }
 
     pub(super) fn contains(&self, key: StreamKey) -> bool {

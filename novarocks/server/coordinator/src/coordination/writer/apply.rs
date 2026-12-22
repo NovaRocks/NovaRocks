@@ -206,7 +206,7 @@ impl Writer {
         }
         while let Some(received) = self.inbox.next_received() {
             match received {
-                Received::Control(control) => self.attempt_input(AttemptInput::Port(control))?,
+                Received::Control(control) => self.attempt_input(AttemptInput::Port(*control))?,
                 Received::Frame(frame) => self.frame(*frame)?,
             }
         }

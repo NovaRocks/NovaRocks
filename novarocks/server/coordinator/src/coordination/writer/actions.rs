@@ -102,7 +102,7 @@ impl Writer {
         self.request(
             id,
             AttemptJob::Send { closing },
-            Work::Send(job),
+            Work::Send(Box::new(job)),
             batch.control_progress,
             closing,
         );
@@ -117,10 +117,9 @@ impl Writer {
         } else if matches!(
             batch.operations.first(),
             Some(OperationIntent::CreationHeader { .. })
-        ) {
-            if !self.slot.probe.take(Fault::FirstDispatch) {
-                self.slot.probe.stop_at(Fault::HeaderRegistered);
-            }
+        ) && !self.slot.probe.take(Fault::FirstDispatch)
+        {
+            self.slot.probe.stop_at(Fault::HeaderRegistered);
         }
         Ok(())
     }

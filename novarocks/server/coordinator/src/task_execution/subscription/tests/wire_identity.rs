@@ -98,7 +98,7 @@ async fn foreign_task_status_is_the_original_terminal_failure() {
                 ObservationBatch::new(vec![row]).unwrap(),
             )),
         );
-        assert_eq!(failures, [expected.clone()]);
+        assert_eq!(failures.as_slice(), std::slice::from_ref(&expected));
         let mut terminals = Vec::new();
         for effect in effects {
             match effect.body {

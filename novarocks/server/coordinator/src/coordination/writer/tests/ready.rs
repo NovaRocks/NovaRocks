@@ -296,6 +296,7 @@ async fn run(domain_error: bool, streamed: bool) {
         drive_until(ready.as_mut(), Instant::now() + Duration::from_secs(5)).await
     };
     if ready_result.is_none() {
+        let exited = futures::poll!(Box::pin(installed.exit.wait())).is_ready();
         eprintln!(
             "original Ready wait expired: consumer_plan={:?}, consumer_ready={:?}, consumer_accepted={}, consumer_frame_dropped={}, consumer_returned={:?}, peer_root_progress={:?}, peer_first_reply_waiting={}, read_close_entered={}, read_close_calls={}, actual_ap_exit={}, positions={:?}",
             *signals.plan.lock().unwrap(),
@@ -307,7 +308,7 @@ async fn run(domain_error: bool, streamed: bool) {
             peer.as_ref().unwrap().single_root_first_reply_waiting(),
             gate.entered(),
             gate.calls(),
-            futures::poll!(Box::pin(installed.exit.wait())).is_ready(),
+            exited,
             scope
                 .result_capacity()
                 .map(|capacity| capacity.snapshot().held_positions),

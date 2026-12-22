@@ -65,7 +65,7 @@ pub(super) enum JobKey {
 pub(super) enum Work {
     Future(LogicalFuture<'static, ()>),
     Blocking(Box<dyn FnOnce() + Send>),
-    Send(SendJob),
+    Send(Box<SendJob>),
     Reader(Reader),
 }
 
