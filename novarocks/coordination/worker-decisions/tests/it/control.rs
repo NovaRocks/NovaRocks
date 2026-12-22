@@ -247,7 +247,6 @@ mod header_routes {
     }
     fn semantics() -> HeaderFacts {
         HeaderFacts {
-            requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([1; 16]),
             shared_filter: ContentFingerprint::from_bytes([2; 16]),
             identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -384,7 +383,7 @@ mod header_routes {
                         receipt: std::sync::Arc::new(novarocks_execution_types::NodeExecutionReceipt::new(
                             node_execution(1), state,
 )),
-                        termination_cause: None,
+
                     }),
                     decided_at: at(now),
                 },
@@ -445,7 +444,7 @@ mod header_routes {
             ack.receipt.domains().is_empty(),
             "this fixture's original M authors no domain journal"
         );
-        assert_eq!(ack.termination_cause, None);
+        assert_eq!(ack.receipt.termination_cause(), None);
     }
 
     #[test]
@@ -454,7 +453,6 @@ mod header_routes {
         let mut f = Fixture::new(8);
         let second = request(3, f.original.operation, 6);
         let changed = HeaderFacts {
-            requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([9; 16]),
             ..semantics()
         };
@@ -664,6 +662,7 @@ mod header_routes {
         f.event(
             2,
             ControlInput::ExecutionRetired {
+                decision: None,
                 node_execution: node_execution(1),
                 retirement: NonZeroU64::new(3).unwrap(),
             },
@@ -671,6 +670,7 @@ mod header_routes {
         let removing = f.event(
             122,
             ControlInput::NodeExecutionExpired {
+                decision: None,
                 node_execution: node_execution(1),
                 retirement: NonZeroU64::new(3).unwrap(),
             },
@@ -800,7 +800,6 @@ mod header_replay {
             operation: operation(10),
             payload: PayloadId(30),
             semantics: HeaderFacts {
-                requires_task_catalogs: false,
                 catalog: ContentFingerprint::from_bytes([40; 16]),
                 shared_filter: ContentFingerprint::from_bytes([41; 16]),
                 identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -1016,18 +1015,15 @@ mod header_replay {
     fn every_immutable_establish_field_conflicts_but_a_new_carrier_is_valid() {
         let mut core = active(700);
         let current = expected(700, CredentialEpoch::FIRST);
-        for changed in 0..10 {
+        for changed in [0, 2, 3, 4, 5, 6, 9] {
             let mut candidate = request();
             match changed {
                 0 => candidate.request.operation = operation(11),
-                1 => continue,
                 2 => candidate.semantics.catalog = ContentFingerprint::from_bytes([99; 16]),
                 3 => candidate.semantics.shared_filter = ContentFingerprint::from_bytes([99; 16]),
                 4 => candidate.semantics.query_options = ContentFingerprint::from_bytes([99; 16]),
                 5 => candidate.semantics.credential_domain_id = CredentialDomainId::new(44),
                 6 => candidate.semantics.credential_epoch = CredentialEpoch::new(2).unwrap(),
-                7 => continue,
-                8 => candidate.semantics.requires_task_catalogs = true,
                 9 => candidate.semantics.identity = ContentFingerprint::from_bytes([99; 16]),
                 _ => unreachable!(),
             }
@@ -1338,7 +1334,6 @@ mod request_correlation {
                     payload: PayloadId(1),
                     elected_at: at(0),
                     semantics: HeaderFacts {
-                        requires_task_catalogs: false,
                         catalog: ContentFingerprint::from_bytes([1; 16]),
                         shared_filter: ContentFingerprint::from_bytes([2; 16]),
                         identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -2070,7 +2065,6 @@ mod owner_fence {
                         payload: PayloadId(1),
                         elected_at: at(0),
                         semantics: HeaderFacts {
-                            requires_task_catalogs: false,
                             catalog: ContentFingerprint::from_bytes([1; 16]),
                             shared_filter: ContentFingerprint::from_bytes([2; 16]),
                             identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -2372,6 +2366,7 @@ mod sequences {
                 decision: active_header_decision(),
             },
             ControlInput::ExecutionRetired {
+                decision: None,
                 node_execution: foreign,
                 retirement: NonZeroU64::MIN,
             },
@@ -2390,6 +2385,7 @@ mod sequences {
         f.finish_original();
         let retirement = NonZeroU64::new(2).unwrap();
         let report = || ControlInput::ExecutionRetired {
+            decision: None,
             node_execution: node_execution(),
             retirement,
         };
@@ -2431,7 +2427,7 @@ mod sequences {
         create(&mut c, &mut port, 1);
         for n in 1..=8 {
             let tag = RequestReplyTag {
-                operation: operation(4),
+                operation: operation(if n < 3 { 4 } else { 5 }),
                 token: NonZeroU64::new(n).unwrap(),
                 deadline: at(1),
             };
@@ -2440,11 +2436,19 @@ mod sequences {
                     at(0),
                     tag,
                     NodeExecutionCommand::Abort {
-                        cause: AbortCause::QueryFailed,
+                        cause: if n < 3 {
+                            AbortCause::QueryFailed
+                        } else {
+                            AbortCause::PeerTaskFailed
+                        },
                     },
                     &mut port,
                 )
                 .unwrap();
+            assert_eq!(
+                c.close().unwrap().abort_cause(),
+                Some(AbortCause::QueryFailed)
+            );
             assert_eq!(step.requests[0].request, tag);
             assert_eq!(
                 step.requests[0].result,
@@ -2803,11 +2807,13 @@ mod sequences {
             for retire in [retire_first, !retire_first] {
                 let input = if retire {
                     ControlInput::ExecutionRetired {
+                        decision: None,
                         node_execution: node_execution(),
                         retirement,
                     }
                 } else {
                     ControlInput::NodeExecutionExpired {
+                        decision: None,
                         node_execution: node_execution(),
                         retirement,
                     }
@@ -2842,6 +2848,7 @@ mod sequences {
                 .handle(
                     at(121),
                     ControlInput::ExecutionRetired {
+                        decision: None,
                         node_execution: node_execution(),
                         retirement,
                     },
@@ -3397,14 +3404,13 @@ mod sequences {
     #[test]
     fn root_routes_existing_establish_fields_without_interpreting_entity_equality() {
         use novarocks_worker_decisions::control::ControlInput;
-        for changed in 0..8 {
+        for changed in 1..8 {
             let mut f = ActiveControlFixture::new(100);
             let mut candidate = active_header_input(2);
             let ControlInput::CreationHeader { semantics, .. } = &mut candidate else {
                 unreachable!()
             };
             match changed {
-                0 => semantics.requires_task_catalogs = true,
                 1 => {
                     semantics.catalog =
                         novarocks_execution_types::ContentFingerprint::from_bytes([9; 16])
@@ -3664,7 +3670,6 @@ mod sequences {
 
             payload: PayloadId(901),
             semantics: novarocks_worker_decisions::control::HeaderFacts {
-                requires_task_catalogs: false,
                 catalog: ContentFingerprint::from_bytes([41; 16]),
                 shared_filter: ContentFingerprint::from_bytes([42; 16]),
                 identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -3751,11 +3756,10 @@ mod sequences {
         let original_core = core_with_header(original);
         // Each original header field remains independently meaningful, even when
         // the routing identity and protocol generation happen to be identical.
-        for changed in 0..10 {
+        for changed in [0, 2, 3, 4, 5, 6, 7, 8, 9] {
             let mut candidate = original;
             match changed {
                 0 => candidate.operation = operation(3),
-                1 => candidate.semantics.requires_task_catalogs = true,
                 2 => candidate.payload = PayloadId(2),
                 3 => candidate.semantics.catalog = ContentFingerprint::from_bytes([9; 16]),
                 4 => candidate.semantics.shared_filter = ContentFingerprint::from_bytes([9; 16]),
@@ -4607,6 +4611,7 @@ mod sequences {
             .handle(
                 at(2),
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: close_epoch,
                 },
@@ -4657,6 +4662,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4668,6 +4674,7 @@ mod sequences {
             .handle(
                 at(120),
                 ControlInput::NodeExecutionExpired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4823,6 +4830,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4846,6 +4854,7 @@ mod sequences {
             .handle(
                 at(120),
                 ControlInput::NodeExecutionExpired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4929,6 +4938,7 @@ mod sequences {
             .handle(
                 at(0),
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -4974,6 +4984,7 @@ mod sequences {
             .handle(
                 at(120),
                 ControlInput::NodeExecutionExpired {
+                    decision: None,
                     node_execution: node_execution(),
                     retirement: NonZeroU64::new(2).unwrap(),
                 },
@@ -5351,6 +5362,113 @@ mod claim_order {
     use novarocks_execution_types::{AbortCause, NodeExecutionState};
     use novarocks_worker_decisions::control::{ControlEffect, ControlReplyBody};
     #[test]
+    fn release_without_a_claim_does_not_allocate_or_prevent_early_abort() {
+        use novarocks_execution_types::OperationOutcome::*;
+        let mut directory = control();
+        let mut port = Port::default();
+        let id = node_execution();
+        let release = || ControlInput::Release { node_execution: id };
+        let abort = |cause| ControlInput::Abort {
+            node_execution: id,
+            cause,
+        };
+        for (i, (input, expected)) in [
+            (release(), NodeExecutionNotEstablished),
+            (abort(AbortCause::QueryFailed), Accepted),
+            (release(), NodeExecutionTerminalReceipt),
+            (
+                abort(AbortCause::PeerTaskFailed),
+                NodeExecutionTerminalReceipt,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let tag = request(1 + i as u64, 10 + i as u8, 140);
+            let step = directory
+                .handle_request(at(1), tag, input, &mut port)
+                .unwrap();
+            assert!(step.effects.is_empty() && port.calls.is_empty());
+            assert_eq!(step.requests.len(), 1);
+            let reply = &step.requests[0];
+            assert_eq!(reply.request, tag);
+            assert_eq!(reply.result, RequestResult::Outcome(expected));
+            if i == 0 {
+                assert!(matches!(reply.body, ControlReplyBody::Verdict(_)));
+                assert_eq!(directory.route(id), NodeExecutionState::Absent);
+                assert_eq!(directory.next_deadline(), None);
+            } else {
+                let ControlReplyBody::NodeExecution(ack) = &reply.body else {
+                    panic!("original early abort")
+                };
+                assert_eq!(ack.receipt.node_execution(), id);
+                assert_eq!(ack.receipt.state(), NodeExecutionState::TerminalRetained);
+                assert!(ack.receipt.domains().is_empty());
+                assert_eq!(
+                    ack.receipt.termination_cause(),
+                    Some(AbortCause::QueryFailed)
+                );
+                assert_eq!(directory.next_deadline(), Some(at(121)));
+            }
+        }
+    }
+
+    #[test]
+    fn first_close_survives_reply_loss_before_the_next_request() {
+        use std::panic::{AssertUnwindSafe, catch_unwind};
+        for committed in [false, true] {
+            let mut root = control();
+            let mut port = Port::default();
+            let id = node_execution();
+            let failed = catch_unwind(AssertUnwindSafe(|| {
+                if committed {
+                    let _original = root
+                        .handle_request(
+                            at(1),
+                            request(1, 3, 140),
+                            ControlInput::Abort {
+                                node_execution: id,
+                                cause: AbortCause::QueryFailed,
+                            },
+                            &mut port,
+                        )
+                        .unwrap();
+                }
+                panic!("closing caller failed");
+            }));
+            assert!(failed.is_err());
+            let step = root
+                .handle_request(
+                    at(2),
+                    request(2, 4, 140),
+                    ControlInput::Release { node_execution: id },
+                    &mut port,
+                )
+                .unwrap();
+            assert!(port.calls.is_empty());
+            let reply = &step.requests[0];
+            if committed {
+                let ControlReplyBody::NodeExecution(ack) = &reply.body else {
+                    panic!("missing original abort")
+                };
+                assert_eq!(
+                    ack.receipt.termination_cause(),
+                    Some(AbortCause::QueryFailed)
+                );
+                assert_eq!(ack.receipt.state(), NodeExecutionState::TerminalRetained);
+                assert_eq!(root.next_deadline(), Some(at(121)));
+            } else {
+                assert_eq!(
+                    reply.result,
+                    RequestResult::Outcome(
+                        novarocks_execution_types::OperationOutcome::NodeExecutionNotEstablished
+                    )
+                );
+                assert_eq!(root.route(id), NodeExecutionState::Absent);
+            }
+        }
+    }
+    #[test]
     fn early_abort_keeps_one_cause_without_a_host_or_a_second_horizon() {
         let mut root = control();
         let mut port = Port::default();
@@ -5371,15 +5489,24 @@ mod claim_order {
             ),
             (120, active_header_input(7)),
         ] {
-            let receipt = root
-                .handle_request(at(n), request(n, 2, 140), input, &mut port)
-                .unwrap();
+            // Header fixture uses operation 2. Both Abort senders own independent IDs.
+            let tag = request(
+                n,
+                match n {
+                    1 => 3,
+                    3 => 4,
+                    _ => 2,
+                },
+                140,
+            );
+            let receipt = root.handle_request(at(n), tag, input, &mut port).unwrap();
             assert!(receipt.effects.is_empty());
             assert_eq!(receipt.requests.len(), 1);
+            assert_eq!(receipt.requests[0].request, tag);
             assert!(matches!(
                 &receipt.requests[0].body,
                 ControlReplyBody::NodeExecution(ack)
-                    if ack.termination_cause == Some(AbortCause::QueryFailed)
+                    if ack.receipt.termination_cause() == Some(AbortCause::QueryFailed)
                         && ack.receipt.state() == NodeExecutionState::TerminalRetained
             ));
             assert_eq!(
@@ -5429,7 +5556,7 @@ mod claim_order {
                 )
                 .unwrap();
             assert!(
-                matches!(routed.effects.as_slice(), [ControlEffect::RouteAbort { request, .. }] if *request == tag)
+                matches!(routed.effects.as_slice(), [ControlEffect::RouteClose { request, .. }] if *request == tag)
             );
             assert!(routed.requests.is_empty());
             assert_eq!(port.calls.len(), 1);

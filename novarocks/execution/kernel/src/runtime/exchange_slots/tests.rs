@@ -32,13 +32,12 @@ struct Fixture {
 
 impl Fixture {
     fn new(window: usize, order: ExchangeInputOrder) -> Self {
-        Self::with_memory(window, order, 0, None)
+        Self::with_memory(window, order, None)
     }
 
     fn with_memory(
         window: usize,
         order: ExchangeInputOrder,
-        ordinal: i64,
         memory: Option<(
             &novarocks_memory::LocalMemoryManager,
             &novarocks_memory::MemoryTrackingContext,
@@ -54,6 +53,27 @@ impl Fixture {
         let query =
             QueryExecutionId::new(QueryId::new(101, 102), AttemptId::new(1).unwrap()).unwrap();
         let process = novarocks_cluster_types::testkit::worker_process_id();
+        Self::install(
+            registry,
+            query,
+            process,
+            FragmentNodeId::new(7),
+            order,
+            memory,
+        )
+    }
+
+    fn install(
+        registry: ExchangeSlotRegistry,
+        query: QueryExecutionId,
+        process: WorkerProcessId,
+        node: FragmentNodeId,
+        order: ExchangeInputOrder,
+        memory: Option<(
+            &novarocks_memory::LocalMemoryManager,
+            &novarocks_memory::MemoryTrackingContext,
+        )>,
+    ) -> Self {
         let task = |id| {
             TaskIdentity::new(
                 query,
@@ -63,13 +83,10 @@ impl Fixture {
             )
         };
         let destination = task(3);
-        let task_key = UniqueId::new(5, 6 + ordinal);
-        let node = FragmentNodeId::new(7);
         let stream = |id: u32| {
             ExchangeStreamIdentity::try_new(
-                ExchangeSource::new(task(id), UniqueId::new(9, i64::from(id)), id - 1),
+                ExchangeSource::new(task(id), id - 1),
                 destination,
-                task_key,
                 node,
             )
             .unwrap()
@@ -92,7 +109,6 @@ impl Fixture {
             .register(
                 ExchangeSlotRegistration {
                     task: destination,
-                    task_key,
                     node,
                     streams: vec![a, b],
                     grantable_unit_bytes: 1024 * 1024,
@@ -339,7 +355,6 @@ fn two_units_use_the_same_receive_window_with_or_without_pool_pressure() {
         let f = Fixture::with_memory(
             96 * 1024,
             ExchangeInputOrder::Unordered,
-            1,
             Some((&manager, &scope)),
         );
         assert_eq!(
@@ -390,7 +405,6 @@ fn failed_second_copy_releases_only_the_preparing_range_before_cleanup() {
     let f = Fixture::with_memory(
         96 * 1024,
         ExchangeInputOrder::Unordered,
-        1,
         Some((&manager, &scope)),
     );
     f.backlog(f.a, 1, 0, UNIT * 2, &[UNIT, UNIT]);
@@ -434,7 +448,6 @@ fn metadata_limit_is_not_a_shorter_grant_even_if_another_claim_frees_space() {
         let f = Fixture::with_memory(
             96 * 1024,
             ExchangeInputOrder::Unordered,
-            1,
             Some((&manager, &scope)),
         );
         f.backlog(f.a, 1, 0, 8, &[4, 4]);
@@ -662,4 +675,60 @@ fn the_last_claim_retries_a_concurrent_optional_record_storage_refusal() {
     assert_eq!(record_attempts, 2);
     assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, 5);
     assert_eq!(f.snapshot().floor_grants, 2);
+}
+
+#[test]
+fn one_window_per_task_and_node_keeps_sibling_streams_and_queries_independent() {
+    let d7 = Fixture::new(16, ExchangeInputOrder::Unordered);
+    let task = d7.a.destination();
+    let worker = task.worker_process_id();
+    let attach = |query, node| {
+        Fixture::install(
+            ExchangeSlotRegistry {
+                core: d7.registry.core.clone(),
+            },
+            query,
+            worker,
+            FragmentNodeId::new(node),
+            ExchangeInputOrder::Unordered,
+            None,
+        )
+    };
+    let d8 = attach(task.query_execution_id(), 8);
+    let other = attach(
+        QueryExecutionId::new(QueryId::new(201, 202), AttemptId::new(1).unwrap()).unwrap(),
+        7,
+    );
+    assert_eq!(d7.snapshot().live_instances, 3);
+    assert_eq!(d7.backlog(d7.a, 1, 0, 16, &[16]).credit_end_offset, 16);
+    assert_eq!(d7.backlog(d7.b, 1, 0, 8, &[8]).credit_end_offset, 0);
+    assert_eq!(d8.backlog(d8.b, 1, 0, 8, &[8]).credit_end_offset, 8);
+    assert_eq!(
+        other.backlog(other.a, 1, 0, 16, &[16]).credit_end_offset,
+        16
+    );
+    d8.owner.stop_sender(d8.b).unwrap();
+    assert_eq!(d7.end(d7.a, 2, 16).custody_through, 0);
+    d7.deliver(d7.a, 1, 0, 16);
+    let first = d7.owner.claim(1, Some(d7.a.source())).unwrap().unwrap();
+    assert_eq!(first.sequence, sequence(1));
+    d7.owner
+        .publish_handoffs(1, &[(d7.a, sequence(1))])
+        .unwrap();
+    assert!(d7.owner.complete().is_err());
+    assert_eq!(d7.owner.facts(d7.b).unwrap().credit_end_offset, 8);
+    assert_eq!(d7.owner.facts(d7.b).unwrap().observed_end_sequence, None);
+    d7.deliver(d7.b, 1, 0, 8);
+    d7.end(d7.b, 2, 8);
+    let second = d7.owner.claim(2, Some(d7.b.source())).unwrap().unwrap();
+    assert_eq!(second.sequence, sequence(1));
+    d7.owner
+        .publish_handoffs(2, &[(d7.b, sequence(1))])
+        .unwrap();
+    d7.owner.complete().unwrap();
+    d7.owner.retire(false);
+    drop(d7);
+    assert_eq!(other.owner.facts(other.a).unwrap().credit_end_offset, 16);
+    assert_eq!(other.owner.facts(other.a).unwrap().receiver_closed, None);
+    assert_eq!(other.snapshot().live_instances, 2);
 }

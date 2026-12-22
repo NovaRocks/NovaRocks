@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle, runtime-role, cluster-membership]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0360
+    scope: "Decision 3 only. The pool owns initial connection work. Caller withdrawal or expiry no longer triggers another election."
+    link: "ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md"
 partially-supersedes:
   - id: ADR-0211
     scope: "Scheduling and supervision of membership, worker announcements, control connections and query cleanup. Existing task decisions, Work custody and protocol retention remain active."
@@ -15,7 +19,7 @@ provenance:
 code-anchors:
   - "novarocks/resource/api/src/stop.rs (StopSource)"
   - "novarocks/coordination/runtime/src/scope.rs (JobScope)"
-  - "novarocks/rpc/coordinator/src/transport.rs (control_dial)"
+  - "novarocks/rpc/coordinator/src/transport/dial.rs (start)"
   - "novarocks/server/coordinator/src/topology/membership.rs (Membership)"
   - "novarocks/server/coordinator/src/query_reaper.rs (QueryReaper)"
   - "novarocks/server/worker/src/worker_announce.rs (WorkerAnnounceSupervisor)"

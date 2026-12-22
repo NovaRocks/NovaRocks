@@ -33,11 +33,10 @@ use crate::exec::pipeline::binding::ScanBindings;
 use crate::runtime::task::error::{
     LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
 };
-use crate::runtime::task::instance::TaskInstanceSpec;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
 
 /// The Task-owned scan sources of one compiled program: exactly one per
-/// compiled Scan node. Each is bound to its instance assignment at launch.
+/// compiled Scan node. Each creates an independent operation at launch.
 pub type CompiledScanSources = BTreeMap<ProgramNodeId, Arc<dyn ScanSource>>;
 
 /// Every compiled Scan's physical scan node, keyed by its local node. The
@@ -82,13 +81,10 @@ pub fn compiled_scan_nodes(
     Ok(nodes)
 }
 
-/// A compiled submission's scan facts agree exactly: one Task source per
-/// compiled Scan, and one instance assignment per physical scan node, with
-/// nothing assigned to a node the program does not scan.
+/// Match every Task-owned source with its compiled Scan.
 pub(crate) fn validate_compiled_scan_sources(
     program: &LocalProgram,
     sources: &CompiledScanSources,
-    instance: &TaskInstanceSpec,
 ) -> Result<(), FragmentBindingError> {
     let nodes = compiled_scan_nodes(program)?;
     if let Some(id) = nodes.keys().find(|id| !sources.contains_key(id)) {
@@ -108,39 +104,14 @@ pub(crate) fn validate_compiled_scan_sources(
             ),
         ));
     }
-    let scan_nodes = nodes.values().copied().collect::<BTreeSet<_>>();
-    if let Some(node) = scan_nodes
-        .iter()
-        .find(|node| instance.scan_assignments().get(node).is_none())
-    {
-        return Err(FragmentBindingError::new(
-            FragmentBindingTarget::ScanNode(node.get()),
-            FragmentBindingErrorKind::MissingAssignment,
-            "compiled scan has no instance scan assignment",
-        ));
-    }
-    if let Some((node, _)) = instance
-        .scan_assignments()
-        .iter()
-        .find(|(node, _)| !scan_nodes.contains(node))
-    {
-        return Err(FragmentBindingError::new(
-            FragmentBindingTarget::ScanNode(node.get()),
-            FragmentBindingErrorKind::ExtraAssignment,
-            "scan assignment names no compiled scan",
-        ));
-    }
     Ok(())
 }
 
-/// Bind every compiled Scan's Task source to its instance assignment, keyed
-/// by physical scan node. ScanSource::bind checks the assignment variant.
 pub(crate) fn materialize_compiled_scan_bindings(
     program: &LocalProgram,
     sources: &CompiledScanSources,
-    instance: &TaskInstanceSpec,
 ) -> Result<ScanBindings, LocalTaskLaunchError> {
-    validate_compiled_scan_sources(program, sources, instance).map_err(|error| {
+    validate_compiled_scan_sources(program, sources).map_err(|error| {
         LocalTaskLaunchError::from_failure(
             LocalTaskLaunchStage::Materialize,
             LocalTaskLaunchErrorKind::Materialization,
@@ -156,7 +127,7 @@ pub(crate) fn materialize_compiled_scan_bindings(
     })?;
     let mut bindings = ScanBindings::default();
     for (id, source) in sources {
-        bind_scan(source, nodes[id].get(), instance, &mut bindings)?;
+        bind_scan(source, nodes[id].get(), &mut bindings)?;
     }
     Ok(bindings)
 }
@@ -164,25 +135,9 @@ pub(crate) fn materialize_compiled_scan_bindings(
 fn bind_scan(
     source: &std::sync::Arc<dyn crate::exec::node::scan::ScanSource>,
     node_id: i32,
-    instance: &TaskInstanceSpec,
     bindings: &mut ScanBindings,
 ) -> Result<(), LocalTaskLaunchError> {
-    let assignment = instance
-        .scan_assignments()
-        .get(&FragmentNodeId::new(node_id))
-        .ok_or_else(|| {
-            LocalTaskLaunchError::from_failure(
-                LocalTaskLaunchStage::Materialize,
-                LocalTaskLaunchErrorKind::Materialization,
-                FragmentBindingError::new(
-                    FragmentBindingTarget::ScanNode(node_id),
-                    FragmentBindingErrorKind::MissingAssignment,
-                    format!("missing scan assignment for node {node_id}"),
-                )
-                .into(),
-            )
-        })?;
-    let op = source.bind(assignment.ranges().clone()).map_err(|error| {
+    let op = source.bind().map_err(|error| {
         LocalTaskLaunchError::from_failure(
             LocalTaskLaunchStage::Materialize,
             LocalTaskLaunchErrorKind::Materialization,
@@ -203,35 +158,14 @@ pub(crate) mod compiled_fixture;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::exec::node::scan::{BoundScanRanges, ScanOp, ScanStreamSource, UnusedScanStream};
-    use crate::runtime::query_options::QueryOptions;
-    use crate::runtime::task::instance::{
-        ExchangeInputAssignments, InstanceOrdinal, ScanAssignments, TaskKey, TaskRuntimeOptions,
-        TaskSinkAssignment,
-    };
-    use novarocks_cluster_types::UniqueId;
-    use novarocks_execution_types::FragmentContractVersion;
-    use novarocks_execution_types::QueryId;
-    use std::num::NonZeroUsize;
-
+    use crate::exec::node::scan::{ScanOp, ScanStreamSource, UnusedScanStream};
     // Each bind creates an independent operation, while the pure compiled
     // program and the task-owned source can safely be shared by instances.
     struct CountingSource;
     struct CountingOp;
     impl ScanSource for CountingSource {
-        fn bind(
-            &self,
-            ranges: BoundScanRanges,
-        ) -> crate::runtime::task::ExecutionResult<Arc<dyn ScanOp>> {
-            match ranges {
-                BoundScanRanges::None => Ok(Arc::new(CountingOp)),
-                other => Err(novarocks_functions::KernelFailure::Internal(
-                    novarocks_functions::KernelDiagnostic::new(&format!(
-                        "counting source expects no ranges, got {other:?}"
-                    )),
-                )
-                .into()),
-            }
+        fn bind(&self) -> crate::runtime::task::ExecutionResult<Arc<dyn ScanOp>> {
+            Ok(Arc::new(CountingOp))
         }
     }
     impl ScanOp for CountingOp {
@@ -250,30 +184,15 @@ mod tests {
         assert_eq!(program.scan_inputs().len(), 1);
         let nodes_before = program.graph().nodes().len();
         let sources = BTreeMap::from([(scan, Arc::new(CountingSource) as Arc<dyn ScanSource>)]);
-        let bind = |ordinal| {
-            let instance = TaskInstanceSpec::new(
-                FragmentContractVersion::CURRENT,
-                QueryId::new(20, 30),
-                TaskKey::new(UniqueId::new(20, ordinal)),
-                ScanAssignments::try_new(BTreeMap::from([(
-                    FragmentNodeId::new(compiled_fixture::SCAN_NODE),
-                    BoundScanRanges::None,
-                )]))
-                .unwrap(),
-                ExchangeInputAssignments::default(),
-                TaskSinkAssignment::None,
-                TaskRuntimeOptions::new(QueryOptions::default(), false),
-                NonZeroUsize::MIN,
-                InstanceOrdinal::try_new(1).unwrap(),
-            );
-            materialize_compiled_scan_bindings(&program, &sources, &instance)
+        let bind = || {
+            materialize_compiled_scan_bindings(&program, &sources)
                 .unwrap()
                 .get(compiled_fixture::SCAN_NODE)
                 .unwrap()
         };
-        let a = bind(1);
-        let b = bind(2);
-        let c = bind(3);
+        let a = bind();
+        let b = bind();
+        let c = bind();
         for op in [&a, &b, &c] {
             assert_eq!(op.profile_name().as_deref(), Some("CountingCompiledScan"));
         }

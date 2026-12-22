@@ -10,10 +10,10 @@ use super::apply_send_owner::{ApplySendOwner, ApplySendPort};
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_rpc_trust::RpcClientTransport;
 
-use novarocks_coordinator_rpc::data_runtime::WorkerCalls;
 pub(crate) use novarocks_coordinator_rpc::data_runtime::{
     CachedRpcChannel, HeartbeatChannelGeneration,
 };
+use novarocks_coordinator_rpc::data_runtime::{DialOwner, WorkerCalls};
 /// The Coordinator role's explicitly composed Tokio runtime capability.
 ///
 /// RPC transport ports are synchronous Core-facing traits.  Their RPC work
@@ -30,6 +30,7 @@ pub(crate) struct CoordinatorDataRuntime {
     apply_send_port: ApplySendPort,
     // Only the original runtime owns joins. Clones are capability projections.
     original_apply_owner: Option<Mutex<ApplySendOwner>>,
+    original_dials: Option<DialOwner>,
 }
 
 impl Clone for CoordinatorDataRuntime {
@@ -44,6 +45,7 @@ impl Clone for CoordinatorDataRuntime {
             connector_blocking_io: self.connector_blocking_io.clone(),
             apply_send_port: self.apply_send_port.clone(),
             original_apply_owner: None,
+            original_dials: None,
         }
     }
 }
@@ -78,7 +80,7 @@ impl CoordinatorDataRuntime {
 
     pub(crate) fn new_with_rpc_trust(
         handle: Handle,
-        control: novarocks_coordination_runtime::ControlTransportExecutor,
+        control: novarocks_coordination_runtime::TransportExecutor,
         rpc_trust: Arc<RpcTrust>,
         rpc_transport: RpcClientTransport,
         task_transport_budget: TransportBudget,
@@ -90,15 +92,17 @@ impl CoordinatorDataRuntime {
 
         let connector_blocking_io = ConnectorBlockingIoSupervisor::new(handle.clone());
         let (original_apply_owner, apply_send_port) = ApplySendOwner::new();
+        let (calls, owner) = WorkerCalls::with_admission(
+            handle.clone(),
+            control,
+            rpc_trust,
+            rpc_transport,
+            task_transport_budget,
+            transport_admission,
+        );
         Ok(Self {
-            calls: WorkerCalls::with_admission(
-                handle.clone(),
-                control,
-                rpc_trust,
-                rpc_transport,
-                task_transport_budget,
-                transport_admission,
-            ),
+            calls,
+            original_dials: Some(owner),
             handle,
             connector_blocking_io,
             apply_send_port,
@@ -117,6 +121,18 @@ impl CoordinatorDataRuntime {
 
     #[cfg(test)]
     pub(crate) fn new_with_task_budget(handle: Handle, budget: TransportBudget) -> Self {
+        let control =
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(handle.clone())
+                .transport();
+        Self::new_with_executors(handle, control, budget)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new_with_executors(
+        handle: Handle,
+        control: novarocks_coordination_runtime::TransportExecutor,
+        budget: TransportBudget,
+    ) -> Self {
         use novarocks_rpc_trust::{
             DeploymentId, RpcCallerSubject, RpcTransportMode, ValidatedSharedSecret,
         };
@@ -129,9 +145,6 @@ impl CoordinatorDataRuntime {
             RpcCallerSubject::parse("fe@127.0.0.1:19040").expect("fixed test caller"),
             RpcTransportMode::Disabled,
         );
-        let control =
-            novarocks_coordination_runtime::CoordinationExecutor::for_test(handle.clone())
-                .transport();
         let mut runtime = Self::new_with_rpc_trust(
             handle,
             control,
@@ -180,6 +193,23 @@ impl CoordinatorDataRuntime {
                 .unwrap_or_else(|error| error.into_inner())
                 .is_drained()
         })
+    }
+
+    /// Seal the pools before collecting jobs. The same role retains the
+    /// original joins across a cancelled or timed-out drain.
+    pub(crate) async fn drain_original_rpc_until(
+        &mut self,
+        deadline: std::time::Instant,
+    ) -> Result<(), String> {
+        let owner = self
+            .original_dials
+            .as_mut()
+            .ok_or("RPC drain requested through a capability projection")?;
+        let close = self.calls.close_rpc_outgoing();
+        let jobs = owner.drain_until(deadline.into()).await;
+        close?;
+        jobs?;
+        self.calls.wait_rpc_outgoing_until(deadline).await
     }
 
     /// Called by the original host after the connector operation owners drain.

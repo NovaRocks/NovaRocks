@@ -23,11 +23,9 @@ fn compile_profile_keeps_effective_widths_explicit() {
     let profile = CompileProfile::new(
         NonZeroUsize::new(4).unwrap(),
         Some(NonZeroUsize::new(1).unwrap()),
-        LayoutIdentity::from_sha256([7; 32]),
         KernelAbiVersion::new(NonZeroU32::new(1).unwrap()),
     );
     assert_eq!(profile.pipeline_dop().get(), 4);
     assert_eq!(profile.root_sink_dop().unwrap().get(), 1);
-    assert_eq!(profile.layout().sha256(), [7; 32]);
     assert_eq!(profile.kernel_abi().get(), 1);
 }

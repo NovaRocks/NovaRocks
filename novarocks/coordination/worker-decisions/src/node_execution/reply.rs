@@ -21,9 +21,8 @@
 use super::{DomainRefusal, RequestResult, RequestSettlement, RootDrainVerdict};
 use crate::creation::{PayloadId, RequestReplyTag};
 use novarocks_execution_types::{
-    AbortCause, CreateTaskReceipt, DomainVersion, FinalTaskInfo, NodeExecutionDomainReceipt,
-    NodeExecutionReceipt, NodeExecutionRef, NodeExecutionState, OperationOutcome, ReleaseOutcome,
-    TaskDomainReceipt, TaskIdentity, TaskStatus,
+    CreateTaskReceipt, DomainVersion, FinalTaskInfo, NodeExecutionDomainReceipt,
+    NodeExecutionReceipt, OperationOutcome, TaskDomainReceipt, TaskIdentity, TaskStatus,
 };
 use std::sync::Arc;
 
@@ -33,7 +32,6 @@ use std::sync::Arc;
 pub struct NodeExecutionAcknowledgement {
     pub outcome: OperationOutcome,
     pub receipt: Arc<NodeExecutionReceipt>,
-    pub termination_cause: Option<AbortCause>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -48,17 +46,11 @@ pub enum NodeExecutionReplyBody {
         status: Arc<TaskStatus>,
     },
     NodeExecution(NodeExecutionAcknowledgement),
-    Release {
-        node_execution: NodeExecutionRef,
-        release: ReleaseOutcome,
-        state: NodeExecutionState,
-        termination_cause: Option<AbortCause>,
-    },
     FinalInfo(Arc<FinalTaskInfo>),
     RootDrain(RootDrainVerdict),
     TaskDomain {
         outcome: OperationOutcome,
-        receipts: Arc<Vec<TaskDomainReceipt>>,
+        receipt: Arc<TaskDomainReceipt>,
     },
     NodeExecutionDomain {
         outcome: OperationOutcome,
@@ -83,10 +75,6 @@ impl NodeExecutionReplyBody {
                 RequestResult::Outcome(*outcome)
             }
             Self::NodeExecution(ack) => RequestResult::Outcome(ack.outcome),
-            Self::Release { release, .. } => RequestResult::Outcome(match release {
-                ReleaseOutcome::Released => OperationOutcome::Accepted,
-                ReleaseOutcome::AlreadyTerminal => OperationOutcome::NodeExecutionTerminalReceipt,
-            }),
             Self::FinalInfo(_) => RequestResult::Outcome(OperationOutcome::Accepted),
             Self::RootDrain(verdict) => RequestResult::Outcome(match verdict {
                 RootDrainVerdict::Published(_) | RootDrainVerdict::AlreadyTerminal(_) => {
@@ -187,17 +175,17 @@ mod tests {
 
     #[test]
     fn domain_receipts_share_the_original_arc_and_payload_reads_keep_the_exact_version() {
-        let receipts = Arc::new(vec![TaskDomainReceipt::TaskDynamicFilter {
-            accepted_version: Some(DomainVersion::FIRST),
-            progression: DomainProgression::Apply,
-        }]);
+        let receipts = Arc::new(TaskDomainReceipt::TaskDynamicFilter {
+            accepted_version: DomainVersion::FIRST,
+            progression: DomainProgression::Idempotent,
+        });
         let original = NodeExecutionReplyBody::TaskDomain {
             outcome: OperationOutcome::Idempotent,
-            receipts: receipts.clone(),
+            receipt: receipts.clone(),
         };
         let body = original.clone();
         let NodeExecutionReplyBody::TaskDomain {
-            receipts: same_receipts,
+            receipt: same_receipts,
             ..
         } = &body
         else {

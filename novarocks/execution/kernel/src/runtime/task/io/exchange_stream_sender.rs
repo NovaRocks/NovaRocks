@@ -388,8 +388,6 @@ pub struct ExchangeStreamSenderConfig {
     pub stream: ExchangeStreamIdentity,
     pub destination: RuntimeEndpoint,
     pub sender_count: u32,
-    pub sender_id: i32,
-    pub backend_number: i32,
     pub delivery: ExchangeDeliveryRequirement,
     pub retry_delay: Duration,
 }
@@ -1333,8 +1331,6 @@ impl ExchangeStreamSender {
                 target_bytes,
                 stream: self.config.stream,
                 sender_count: self.config.sender_count,
-                sender_id: self.config.sender_id,
-                backend_number: self.config.backend_number,
                 units,
                 terminal_end,
                 backlog,
@@ -1795,8 +1791,6 @@ impl ExchangeStreamSender {
         ExchangeUnitReceiverFrame {
             stream: self.config.stream,
             sender_count: self.config.sender_count,
-            sender_id: self.config.sender_id,
-            backend_number: self.config.backend_number,
             units,
             terminal_end,
             backlog,

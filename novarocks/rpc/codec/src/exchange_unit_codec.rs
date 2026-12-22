@@ -25,7 +25,6 @@ use std::num::{NonZeroU64, NonZeroUsize};
 
 use crate::{FieldPath, ProtocolError};
 use bytes::Bytes;
-use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::exchange_flow::ExchangeStreamIdentity;
 use novarocks_execution_types::failure::FailureFact;
@@ -60,8 +59,6 @@ impl ExchangeProcessPair {
 pub struct DecodedExchangeUnitFrame {
     pub stream: ExchangeStreamIdentity,
     pub sender_count: u32,
-    pub sender_id: i32,
-    pub backend_number: i32,
     pub units: Vec<DecodedExchangeUnit>,
     pub terminal_end: Option<ExchangeEnd>,
     pub backlog: Option<ExchangeBacklog>,
@@ -210,19 +207,10 @@ fn checked_stream(
     value: Option<&wire::ExchangeStreamIdentity>,
     path: FieldPath,
 ) -> Result<ExchangeStreamIdentity, ProtocolError> {
-    let stream = decode_stream(
+    decode_stream(
         value.ok_or_else(|| missing(path.clone(), "exchange stream identity is required"))?,
-        path.clone(),
-    )?;
-    if stream.source().task_key() == UniqueId::new(0, 0)
-        || stream.destination_task_key() == UniqueId::new(0, 0)
-    {
-        return Err(invalid(
-            path,
-            "exchange source and destination fragment instance IDs must be nonzero",
-        ));
-    }
-    Ok(stream)
+        path,
+    )
 }
 
 fn require_pair(
@@ -251,18 +239,7 @@ pub fn decode_delivery_request(
     path: FieldPath,
 ) -> Result<DecodedExchangeUnitFrame, ProtocolError> {
     let stream = checked_stream(value.stream.as_ref(), path.field("stream"))?;
-    if stream.destination_task_key() != UniqueId::new(value.task_key_hi, value.task_key_lo)
-        || stream.destination_node().get() != value.node_id
-        || stream.source().task_key()
-            != UniqueId::new(value.source_task_key_hi, value.source_task_key_lo)
-        || stream.source().sender_ordinal() != value.sender_ordinal
-    {
-        return Err(inconsistent(
-            path.clone(),
-            "exchange unit envelope differs from its exact stream identity",
-        ));
-    }
-    if value.sender_count == 0 || value.sender_ordinal >= value.sender_count {
+    if value.sender_count == 0 || stream.source().sender_ordinal() >= value.sender_count {
         return Err(invalid(
             path.field("sender_count"),
             "exchange sender ordinal must be below a nonzero sender count",
@@ -340,8 +317,6 @@ pub fn decode_delivery_request(
     Ok(DecodedExchangeUnitFrame {
         stream,
         sender_count: value.sender_count,
-        sender_id: value.sender_id,
-        backend_number: value.be_number,
         units,
         terminal_end,
         backlog,
@@ -351,20 +326,10 @@ pub fn decode_delivery_request(
 fn delivery_envelope(
     stream: ExchangeStreamIdentity,
     sender_count: u32,
-    sender_id: i32,
-    backend_number: i32,
     terminal_end: Option<ExchangeEnd>,
     backlog: Option<&ExchangeBacklog>,
 ) -> wire::DeliverExchangeUnitRequest {
     wire::DeliverExchangeUnitRequest {
-        task_key_hi: stream.destination_task_key().high(),
-        task_key_lo: stream.destination_task_key().low(),
-        node_id: stream.destination_node().get(),
-        sender_id,
-        be_number: backend_number,
-        source_task_key_hi: stream.source().task_key().high(),
-        source_task_key_lo: stream.source().task_key().low(),
-        sender_ordinal: stream.source().sender_ordinal(),
         sender_count,
         stream: Some(encode_stream(stream)),
         units: Vec::new(),
@@ -379,8 +344,6 @@ pub fn encode_delivery_request(
     let mut envelope = delivery_envelope(
         value.stream,
         value.sender_count,
-        value.sender_id,
-        value.backend_number,
         value.terminal_end,
         value.backlog.as_ref(),
     );
@@ -405,21 +368,11 @@ fn encode_unit(range: ExchangeUnitRange, payload: Bytes) -> wire::ExchangeUnitDa
 pub fn delivery_encoded_len(
     stream: ExchangeStreamIdentity,
     sender_count: u32,
-    sender_id: i32,
-    backend_number: i32,
     ranges: &[ExchangeUnitRange],
     terminal_end: Option<ExchangeEnd>,
     backlog: Option<&ExchangeBacklog>,
 ) -> Option<usize> {
-    let base = delivery_envelope(
-        stream,
-        sender_count,
-        sender_id,
-        backend_number,
-        terminal_end,
-        backlog,
-    )
-    .encoded_len();
+    let base = delivery_envelope(stream, sender_count, terminal_end, backlog).encoded_len();
     ranges.iter().try_fold(base, |len, range| {
         len.checked_add(encoded_unit_len(*range)?)
     })
@@ -466,12 +419,8 @@ fn worst_case_task_identity() -> wire::TaskIdentity {
 fn worst_case_stream_identity() -> wire::ExchangeStreamIdentity {
     wire::ExchangeStreamIdentity {
         source_task: Some(worst_case_task_identity()),
-        source_task_key_hi: -1,
-        source_task_key_lo: -1,
         sender_ordinal: u32::MAX,
         destination_task: Some(worst_case_task_identity()),
-        destination_task_key_hi: -1,
-        destination_task_key_lo: -1,
         destination_node_id: -1,
     }
 }
@@ -480,14 +429,6 @@ fn worst_case_stream_identity() -> wire::ExchangeStreamIdentity {
 /// the exact size check and can omit optional attachments.
 pub fn max_delivery_non_payload_bytes() -> usize {
     let envelope = wire::DeliverExchangeUnitRequest {
-        task_key_hi: -1,
-        task_key_lo: -1,
-        node_id: -1,
-        sender_id: -1,
-        be_number: -1,
-        source_task_key_hi: -1,
-        source_task_key_lo: -1,
-        sender_ordinal: u32::MAX,
         sender_count: u32::MAX,
         stream: Some(worst_case_stream_identity()),
         ..Default::default()
@@ -1005,7 +946,3 @@ pub fn encode_grant_batch(
     )?;
     Ok(encoded)
 }
-
-#[cfg(test)]
-#[path = "exchange_unit_codec_tests.rs"]
-mod tests;

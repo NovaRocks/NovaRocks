@@ -51,7 +51,6 @@ pub enum ReplayExit {
     Matched,
     ActionEnded,
     AuthorizationEnded,
-    TaskStopped,
     Closed,
     RolledBack,
 }

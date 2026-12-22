@@ -260,7 +260,6 @@ pub fn values_program(fields: Vec<Field>) -> TypedFixture {
     let profile = CompileProfile::new(
         NonZeroUsize::new(1).unwrap(),
         None,
-        layout.identity().unwrap(),
         KernelAbiVersion::CURRENT,
     );
 

@@ -491,7 +491,6 @@ pub struct TypedConnectorSplitOpenRequest<P: TypedConnectorReadRuntime> {
     pub dynamic_filter_columns: BTreeSet<P::Column>,
     pub constraint: Constraint<P::Column>,
     pub preparation: Option<super::runtime::ConnectorReadSplitPreparation>,
-    pub enumeration_coverage: bool,
 }
 
 /// Driver returned after the original split-open source has been installed.
@@ -514,12 +513,6 @@ pub trait TypedConnectorSplitManager: TypedConnectorReadRuntime {
             return Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::InvalidRequest,
                 "split opening owner is occupied",
-            ));
-        }
-        if request.enumeration_coverage {
-            return Err(ConnectorError::new(
-                crate::connector::ConnectorErrorKind::Unsupported,
-                "Connector has no complete split enumeration author",
             ));
         }
         Ok(Box::pin(async move {
@@ -1363,15 +1356,8 @@ impl<P: TypedConnectorSplitManager> ConnectorSplitManager for ReadRuntimeAdapter
                     "split opening owner is occupied",
                 ));
             }
-            let (
-                session,
-                table,
-                columns,
-                dynamic_filter_columns,
-                constraint,
-                preparation,
-                enumeration_coverage,
-            ) = request.into_parts();
+            let (session, table, columns, dynamic_filter_columns, constraint, preparation) =
+                request.into_parts();
             adapter.table(&table)?;
             let table =
                 super::runtime::shared_table_value::<P::Table>(&table).ok_or_else(type_error)?;
@@ -1382,7 +1368,6 @@ impl<P: TypedConnectorSplitManager> ConnectorSplitManager for ReadRuntimeAdapter
                 dynamic_filter_columns: adapter.typed_columns(&dynamic_filter_columns)?,
                 constraint: adapter.typed_constraint(&constraint)?,
                 preparation,
-                enumeration_coverage,
             };
             Arc::clone(&adapter.connector).begin_get_splits(request, original_owner)
         })();

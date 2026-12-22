@@ -64,8 +64,8 @@ impl CoordinationExecutor {
         &self.0
     }
 
-    pub fn transport(&self) -> ControlTransportExecutor {
-        ControlTransportExecutor(self.0.clone())
+    pub fn transport(&self) -> TransportExecutor {
+        TransportExecutor(self.0.clone())
     }
 
     #[expect(
@@ -81,21 +81,30 @@ impl CoordinationExecutor {
     }
 }
 
-/// Only for control connection setup and the channel's internal drivers.
+/// One role-selected executor for a physical connection group and its RPC jobs.
 #[derive(Clone)]
-pub struct ControlTransportExecutor(JobExecutor);
+pub struct TransportExecutor(JobExecutor);
 
-impl ControlTransportExecutor {
+impl TransportExecutor {
+    pub fn data(runtime: Handle) -> Self {
+        Self(JobExecutor::data(runtime))
+    }
+
+    pub fn jobs(&self) -> &JobExecutor {
+        &self.0
+    }
+
+    /// Only the transport host can install the returned join in its original custody.
     #[expect(
         clippy::disallowed_methods,
-        reason = "The connection reservation owns the initial dial and returns its join to the caller."
+        reason = "The transport host installs and retires the original join for this job."
     )]
-    pub fn spawn_dial<F>(&self, dial: F) -> JoinHandle<F::Output>
+    pub fn spawn_owned<F>(&self, job: F) -> JoinHandle<F::Output>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.0.0.spawn(dial)
+        self.0.0.spawn(job)
     }
 
     #[expect(

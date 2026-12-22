@@ -149,7 +149,6 @@ fn filter_factory_preserves_actual_roots_from_distinct_unit_table_entries() {
             CompileProfile::new(
                 NonZeroUsize::new(1).unwrap(),
                 None,
-                layout.identity().unwrap(),
                 KernelAbiVersion::CURRENT,
             ),
             BindingRequirements::try_new(vec![BindingRequirement::ResultSink {

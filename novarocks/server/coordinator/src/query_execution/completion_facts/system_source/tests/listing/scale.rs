@@ -16,7 +16,7 @@
 // under the License.
 
 //! Large snapshots cross the real FE fact rounds and funded package encoder,
-//! including the full on-wire envelope. Server tests exercise the actual receiver.
+//! including the exact on-wire package. Server tests exercise the actual receiver.
 
 use super::completion::{NoExternalScans, request};
 use super::*;
@@ -25,7 +25,6 @@ use novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE;
 use novarocks_query::preparation::{FinalPlanCompletionDriver, ReadAccessSink};
 
 use novarocks_sql::compiler::*;
-use prost::Message;
 use std::collections::BTreeMap;
 
 async fn freeze_listing(rows: usize, padding_bytes: usize) {
@@ -122,12 +121,10 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
             )
             .unwrap();
         assert_eq!(window.retained_payload_bytes(), before);
-        let envelope =
-            novarocks_proto::novarocks::FrozenFragment::decode(artifact.content().bytes().clone())
-                .unwrap();
+        let package = artifact.content().bytes();
         if padding_bytes != 0 {
             assert!(
-                envelope.package.len() > 16 << 20,
+                package.len() > 16 << 20,
                 "this real FE package crosses the retired descriptor ceiling"
             );
             assert!(
@@ -136,7 +133,7 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
                 "default RPC message geometry includes the indivisible package"
             );
         }
-        assert!(!envelope.package.is_empty());
+        assert!(!package.is_empty());
         let mut expected = expected_names.iter();
         for batch in source_batches.iter() {
             let names = batch
@@ -150,7 +147,6 @@ async fn freeze_listing(rows: usize, padding_bytes: usize) {
             }
         }
         assert_eq!(expected.next(), None);
-        drop(envelope);
         drop(artifact);
     }
     assert_eq!(producers, 1);

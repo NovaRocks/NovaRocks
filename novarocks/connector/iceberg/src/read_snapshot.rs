@@ -517,12 +517,6 @@ pub(crate) async fn build_read_snapshot_with_prepared_list(
     build_read_snapshot_with_purpose(table, domain, control, prepared, ReadPurpose::Ordinary).await
 }
 
-#[derive(Debug)]
-pub(crate) struct ScanCandidates {
-    pub(crate) files: Vec<IcebergReadFile>,
-    pub(crate) skipped_data_manifest: bool,
-}
-
 async fn load_candidate_manifest_list(
     table: &Table,
     snapshot: &Snapshot,
@@ -622,9 +616,8 @@ pub(crate) async fn scan_candidates(
     context: Option<&ConnectorRequestContext>,
     prepared: Option<&PreparedReadManifestList>,
     predicate: &TupleDomain<IcebergColumnHandle>,
-) -> Result<ScanCandidates, ConnectorError> {
-    let mut skipped_data_manifest = false;
-    let files = observe_read_files_original::<DataFile>(
+) -> Result<Vec<IcebergReadFile>, ConnectorError> {
+    observe_read_files_original::<DataFile>(
         table,
         domain,
         context.map(|context| context as &dyn ConnectorOperationControl),
@@ -633,18 +626,10 @@ pub(crate) async fn scan_candidates(
         None,
         None,
         prepared,
-        ReadPurpose::ScanCandidates {
-            context,
-            predicate,
-            skipped_data_manifest: &mut skipped_data_manifest,
-        },
+        ReadPurpose::ScanCandidates { context, predicate },
     )
     .await
-    .map_err(ReadFailure::into_connector)?;
-    Ok(ScanCandidates {
-        files,
-        skipped_data_manifest,
-    })
+    .map_err(ReadFailure::into_connector)
 }
 
 async fn build_read_snapshot_with_purpose(
@@ -858,7 +843,6 @@ enum ReadPurpose<'a> {
     ScanCandidates {
         context: Option<&'a ConnectorRequestContext>,
         predicate: &'a TupleDomain<IcebergColumnHandle>,
-        skipped_data_manifest: &'a mut bool,
     },
 }
 
@@ -891,9 +875,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
 
     let schema = domain.endpoint().schema().map_err(|e| e.to_string())?;
     let (mut selector, scan_context) = match &purpose {
-        ReadPurpose::ScanCandidates {
-            predicate, context, ..
-        } => (
+        ReadPurpose::ScanCandidates { predicate, context } => (
             Some(ScanManifestSelector::new(metadata, &schema, predicate)),
             *context,
         ),
@@ -910,7 +892,6 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
     let mut path_backing = owned_backing::ScanBacking::new(governed_scan);
     let mut observed_backing = owned_backing::ScanBacking::new(governed_scan);
     let mut data_copy_backing = owned_backing::ScanBacking::new(governed_scan);
-    let mut skipped = false;
 
     let nested_sizes = match purpose {
         ReadPurpose::ManifestStatistics(columns) => {
@@ -1036,7 +1017,6 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
                 .await?;
             scan_backing.release_to(0);
             if !keep {
-                skipped = true;
                 continue;
             }
             Some((spec, partition_type))
@@ -1390,13 +1370,8 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
             check_scoped_active(capture)
         })?;
     }
-    if let ReadPurpose::ScanCandidates {
-        skipped_data_manifest,
-        ..
-    } = purpose
-    {
+    if matches!(purpose, ReadPurpose::ScanCandidates { .. }) {
         check_read_control(control)?;
-        *skipped_data_manifest = skipped;
     }
     Ok(files)
 }

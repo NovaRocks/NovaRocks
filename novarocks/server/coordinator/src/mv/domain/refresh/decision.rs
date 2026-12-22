@@ -22,7 +22,6 @@ use novarocks_result_types::DeleteVerificationCounts;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum VerificationIncomplete {
     InsufficientMatches(DeleteVerificationCounts),
-    SplitCoverage,
     MissingDeleteVerification,
     UnexpectedDeleteVerification,
     InvalidDeleteVerification,
@@ -34,9 +33,6 @@ impl std::fmt::Display for VerificationIncomplete {
             Self::InsufficientMatches(counts) => return write!(f,
                 "MV result delete verification failed: requested={}, matched={}, insufficient_keys={}",
                 counts.requested(), counts.matched(), counts.insufficient_keys()),
-            Self::SplitCoverage => {
-                "MV refresh did not prove complete scan enumeration and delivery"
-            }
             Self::MissingDeleteVerification => {
                 "MV content location did not produce its delete verification summary"
             }
@@ -55,12 +51,8 @@ impl std::error::Error for VerificationIncomplete {}
 // Design: ADR-0333 (docs/adr/ADR-0333-verify-materialized-view-refreshes-within-the-statement.md)
 pub(crate) fn verify_refresh(
     requires_delete_verification: bool,
-    complete_coverage: bool,
     summary: Option<DeleteVerificationCounts>,
 ) -> Result<(), VerificationIncomplete> {
-    if !complete_coverage {
-        return Err(VerificationIncomplete::SplitCoverage);
-    }
     let counts = match (requires_delete_verification, summary) {
         (false, None) => return Ok(()),
         (false, Some(_)) => return Err(VerificationIncomplete::UnexpectedDeleteVerification),

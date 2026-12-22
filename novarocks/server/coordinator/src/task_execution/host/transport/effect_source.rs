@@ -131,6 +131,7 @@ pub(crate) struct FailedSendResult {
 }
 
 pub(crate) struct AttemptTransportSource {
+    executor: ActorTransportExecutor,
     runtime: ActorRuntime<CoordinatorActor>,
     registration: ActorRegistration,
     backend_source: ActorId,
@@ -184,10 +185,10 @@ pub(crate) struct AttemptTransportSource {
 
 impl AttemptTransportSource {
     pub(crate) fn new(
+        executor: ActorTransportExecutor,
         runtime: ActorRuntime<CoordinatorActor>,
         registration: ActorRegistration,
         (backend_source, transport_source): (ActorId, ActorId),
-        scope: ScopeHandle,
         payloads: SendPayloads,
         calls: [Option<AttemptCallSource>; CALL_SOURCES],
         subscriptions: Option<AttemptSubscriptions>,
@@ -195,6 +196,7 @@ impl AttemptTransportSource {
         failure: (FailureContext, AttemptFailureBinding),
         other: Box<dyn EffectSource>,
     ) -> Self {
+        let scope = send.report_author.work().scope().clone();
         assert!(registration.matches_scope(&scope));
         assert!(
             calls
@@ -202,9 +204,9 @@ impl AttemptTransportSource {
                 .flatten()
                 .all(|source| source.matches_scope(&scope))
         );
-        assert!(scope.same_scope(send.report_author.work().scope()));
         let capacity = send.idle.iter().map(VecDeque::len).sum();
         Self {
+            executor,
             runtime,
             registration,
             backend_source,
@@ -334,9 +336,9 @@ impl AttemptTransportSource {
         self
     }
 
-    pub(crate) fn with_releases(mut self, executor: tokio::runtime::Handle, wake: Waker) -> Self {
+    pub(crate) fn with_releases(mut self, wake: Waker) -> Self {
         assert!(self.calls[RELEASE_CALL].is_some());
-        self.releases = Some(TransportReleases::new(executor, wake));
+        self.releases = Some(TransportReleases::new(self.executor.data.clone(), wake));
         self
     }
 
@@ -580,14 +582,7 @@ impl AttemptTransportSource {
             context,
             reports,
         )
-        .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)))
-        .with_lifecycle(
-            self.failure
-                .as_ref()
-                .expect("live attempt lifecycle")
-                .lifecycle
-                .starts(),
-        );
+        .unwrap_or_else(|original| std::panic::resume_unwind(Box::new(original)));
         self.pending = Some(Prepaid::Send(lane, Box::new(prepared)));
         self.send_idle[lane].pop_front()
     }
@@ -873,6 +868,7 @@ impl EffectSource for AttemptTransportSource {
                 };
                 assert!(self.in_flight.insert(effect.protocol.id));
                 let abort_receipts = prepared.abort_receipts();
+                let reports = prepared.reports().clone();
                 let (job, header) = prepared
                     .bind_tracked(
                         runtime,
@@ -885,6 +881,20 @@ impl EffectSource for AttemptTransportSource {
                         error: original.error,
                         original: Box::new(original),
                     })?;
+                // This turn owns both the bound job and the failure ticket's
+                // roster. A refusal above never registers a dispatch.
+                let EffectBody::SendBatch { batch } = &effect.protocol.body else {
+                    unreachable!("original bound send")
+                };
+                reports.bind_lifecycle(
+                    &mut self
+                        .failure
+                        .as_mut()
+                        .expect("live attempt lifecycle")
+                        .lifecycle,
+                    batch,
+                    self.contexts[&batch.backend].clock.as_ref(),
+                );
                 let abort_keys = abort_receipts
                     .into_iter()
                     .map(|(key, receipt)| {
@@ -1200,9 +1210,8 @@ impl EffectSource for AttemptTransportSource {
         if matches!(&pending.ticket.effect, CoordinatorEffect::Attempt(effect) if effect.uses_join_custody())
             && pending.job.captures.is::<super::BoundActorTransport>()
         {
-            let releases = self.releases.as_ref().expect("original Release executor");
             let PendingHandoff { ticket, job } = pending;
-            match super::handoff_actor_transport(releases.executor(), job) {
+            match self.executor.handoff(job) {
                 Ok(_) => {
                     if let Err(original) = self.runtime.effect_completed(ticket) {
                         self.other.retain_transport_failure(Box::new(original));
@@ -1396,17 +1405,7 @@ impl EffectSource for AttemptTransportSource {
             units += control.units;
             progressed |= control.progressed;
             port_more |= control.more;
-            let progress = ports.progress(
-                runtime,
-                &ActorTransportExecutor(
-                    self.releases
-                        .as_ref()
-                        .expect("same original executor")
-                        .executor()
-                        .clone(),
-                ),
-                budget - units,
-            );
+            let progress = ports.progress(runtime, &self.executor, budget - units);
             units += progress.units;
             progressed |= progress.progressed;
             port_more |= progress.more;

@@ -608,7 +608,6 @@ fn lower_writer_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCrea
         kind: ProgramNodeKind::TableWriter {
             input: input.child,
             target: target.write_target_ordinal,
-            expected_layout: projection_layout.clone(),
             projection: StaticWriterProjection {
                 storage_types,
                 expressions: projection_roots,

@@ -59,12 +59,12 @@ fn release_empty_node_execution(fixture: &Fixture, node_execution: NodeExecution
         deadline(&fixture.control),
     ))
     .unwrap();
+    let novarocks_worker::WorkerCloseDelivery::Hosted(released) = released else {
+        panic!("expected a hosted close")
+    };
     assert!(matches!(
         released.body(),
-        WorkerNodeExecutionReplyBody::Release {
-            state: NodeExecutionState::Releasing,
-            ..
-        }
+        WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
     ));
     drop(released);
     // Serial caller admission waits for the actual preceding request retirement,
@@ -199,6 +199,9 @@ fn retained_owner_panic_forgets_the_original_node_execution_at_its_original_hori
         true,
     ))
     .expect("the retained owner accepts the real release replay");
+    let novarocks_worker::WorkerCloseDelivery::Hosted(failed) = failed else {
+        panic!("expected a hosted Release replay")
+    };
     assert_eq!(failed.operation(), operation);
     assert!(matches!(
         failed.body(),

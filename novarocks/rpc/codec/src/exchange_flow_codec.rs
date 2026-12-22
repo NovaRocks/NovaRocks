@@ -18,15 +18,12 @@
 //! Pure exchange identity, sequence and normal-close projection.
 
 use crate::{FieldPath, ProtocolError};
-use novarocks_cluster_types::UniqueId;
-use novarocks_execution_types::exchange_flow::{
-    ExchangeCloseDisposition, ExchangeFrameSequence, ExchangeStreamClose, ExchangeStreamIdentity,
-};
+use novarocks_execution_types::exchange_flow::ExchangeStreamIdentity;
 use novarocks_execution_types::{ExchangeSource, FragmentNodeId};
 use novarocks_proto::novarocks as wire;
 
 use crate::identity::{decode_task_identity, encode_task_identity};
-use crate::{inconsistent, invalid, missing};
+use crate::{invalid, missing};
 
 pub fn decode_stream(
     value: &wire::ExchangeStreamIdentity,
@@ -51,13 +48,8 @@ pub fn decode_stream(
         path.field("destination_task"),
     )?;
     ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(
-            source,
-            UniqueId::new(value.source_task_key_hi, value.source_task_key_lo),
-            value.sender_ordinal,
-        ),
+        ExchangeSource::new(source, value.sender_ordinal),
         destination,
-        UniqueId::new(value.destination_task_key_hi, value.destination_task_key_lo),
         FragmentNodeId::new(value.destination_node_id),
     )
     .map_err(|error| invalid(path, error.to_string()))
@@ -66,107 +58,8 @@ pub fn decode_stream(
 pub fn encode_stream(value: ExchangeStreamIdentity) -> wire::ExchangeStreamIdentity {
     wire::ExchangeStreamIdentity {
         source_task: Some(encode_task_identity(value.source().task())),
-        source_task_key_hi: value.source().task_key().high(),
-        source_task_key_lo: value.source().task_key().low(),
         sender_ordinal: value.source().sender_ordinal(),
         destination_task: Some(encode_task_identity(value.destination())),
-        destination_task_key_hi: value.destination_task_key().high(),
-        destination_task_key_lo: value.destination_task_key().low(),
         destination_node_id: value.destination_node().get(),
     }
 }
-
-pub fn decode_sequence(
-    value: u64,
-    path: FieldPath,
-) -> Result<ExchangeFrameSequence, ProtocolError> {
-    ExchangeFrameSequence::try_new(value).map_err(|error| invalid(path, error.to_string()))
-}
-
-/// The old close carrier omits source Task, so the frozen caller stream supplies
-/// that identity; every address carried by the reply must match it exactly.
-pub fn decode_normal_close(
-    value: &wire::ExchangeNormalClosed,
-    expected: ExchangeStreamIdentity,
-    expected_sender_count: u32,
-    path: FieldPath,
-) -> Result<ExchangeStreamClose, ProtocolError> {
-    let destination = decode_task_identity(
-        value.destination_task.as_ref().ok_or_else(|| {
-            missing(
-                path.field("destination_task"),
-                "normal close requires the exact destination Task",
-            )
-        })?,
-        path.field("destination_task"),
-    )?;
-    if destination != expected.destination()
-        || value.destination_task_key_hi != expected.destination_task_key().high()
-        || value.destination_task_key_lo != expected.destination_task_key().low()
-        || value.destination_node_id != expected.destination_node().get()
-        || value.source_task_key_hi != expected.source().task_key().high()
-        || value.source_task_key_lo != expected.source().task_key().low()
-        || value.sender_ordinal != expected.source().sender_ordinal()
-        || expected_sender_count == 0
-        || value.sender_count != expected_sender_count
-        || value.sender_ordinal >= expected_sender_count
-    {
-        return Err(inconsistent(
-            path.clone(),
-            "normal close does not match its frozen exchange stream",
-        ));
-    }
-    let disposition = match value.disposition.as_ref().ok_or_else(|| {
-        missing(
-            path.field("disposition"),
-            "normal close requires an explicit disposition",
-        )
-    })? {
-        wire::exchange_normal_closed::Disposition::Consumed(consumed) => {
-            ExchangeCloseDisposition::Consumed {
-                final_sequence: decode_sequence(
-                    consumed.final_sequence,
-                    path.field("consumed").field("final_sequence"),
-                )?,
-            }
-        }
-        wire::exchange_normal_closed::Disposition::Withdrawn(_) => {
-            ExchangeCloseDisposition::Withdrawn
-        }
-    };
-    Ok(ExchangeStreamClose {
-        stream: expected,
-        disposition,
-    })
-}
-
-pub fn encode_normal_close(
-    value: ExchangeStreamClose,
-    sender_count: u32,
-) -> wire::ExchangeNormalClosed {
-    let stream = value.stream;
-    wire::ExchangeNormalClosed {
-        destination_task: Some(encode_task_identity(stream.destination())),
-        destination_task_key_hi: stream.destination_task_key().high(),
-        destination_task_key_lo: stream.destination_task_key().low(),
-        destination_node_id: stream.destination_node().get(),
-        source_task_key_hi: stream.source().task_key().high(),
-        source_task_key_lo: stream.source().task_key().low(),
-        sender_ordinal: stream.source().sender_ordinal(),
-        sender_count,
-        disposition: Some(match value.disposition {
-            ExchangeCloseDisposition::Consumed { final_sequence } => {
-                wire::exchange_normal_closed::Disposition::Consumed(wire::ExchangeConsumed {
-                    final_sequence: final_sequence.get(),
-                })
-            }
-            ExchangeCloseDisposition::Withdrawn => {
-                wire::exchange_normal_closed::Disposition::Withdrawn(wire::ExchangeWithdrawn {})
-            }
-        }),
-    }
-}
-
-#[cfg(test)]
-#[path = "exchange_flow_codec_tests.rs"]
-mod tests;

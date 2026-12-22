@@ -18,11 +18,10 @@ novarocks-failure-types.workspace = true
 novarocks-result-types.workspace = true
 novarocks-scalar-types.workspace = true
 arrow-array.workspace = true
-arrow-schema = { workspace = true, features = ["serde"] }
+arrow-schema.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-functions.workspace = true
-serde_json.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]

@@ -72,7 +72,11 @@ impl ReceiverCut {
         let sources = start.sources;
         let now = start.initial_now;
         let mut cut = Self {
-            core: <Core as AttemptCore>::new(start).unwrap(),
+            core: <Core as AttemptCore>::new(
+                start,
+                crate::task_execution::manifest_projection::price_task,
+            )
+            .unwrap(),
             sources,
             now,
             next: 100,

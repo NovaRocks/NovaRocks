@@ -58,10 +58,9 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::CatalogHandle;
 use novarocks_execution::connector::{
-    SplitQueueConfig, SplitQueueError, SplitQueueErrorKind, SplitQueueKey, SplitQueueRegistry,
-    SplitQueues, SplitSequenceEvidence,
+    SplitOfferOutcome, SplitQueueConfig, SplitQueueError, SplitQueueErrorKind, SplitQueueKey,
+    SplitQueueRegistry, SplitQueues,
 };
-use novarocks_execution::exec::node::scan::BoundScanRanges;
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntime;
 use novarocks_execution::runtime::profile::fragment_root_profiler;
 #[cfg(test)]
@@ -73,11 +72,11 @@ use novarocks_execution::runtime::task::io::{
 use novarocks_execution::runtime::task::scan::compiled_scan_nodes;
 use novarocks_execution::runtime::task::{
     CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, LocalTaskLaunchError,
-    LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution, ScanAssignments,
-    TaskCancelDetail, TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind,
-    prepare_compiled_task,
+    LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution, TaskCancelDetail,
+    TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind, prepare_compiled_task,
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
+use novarocks_execution_types::FragmentSinkKind;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::task_execution::creation::{PreparedTaskFacts, TaskCreationInput};
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
@@ -87,14 +86,11 @@ use novarocks_execution_types::task_execution::operation::TaskDomainUpdate;
 use novarocks_execution_types::task_execution::status::{
     AbortCause, CancelReason, SafeDetail, TaskFailureCategory, TaskOutputFacts,
 };
-use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 use novarocks_proto::connector_read as connector_dto;
 use novarocks_resource_api::stop::StopSource;
-use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::connector_read::{
     ConnectorReadDecoder, SPLIT_QUEUE_WINDOW_BYTES, SplitAssignment,
 };
-use novarocks_rpc_codec::creation::{decode_static_package, take_task_assignment};
 use novarocks_rpc_codec::domain::stored_message;
 use novarocks_worker::{TaskCompletionSupervisor, TaskInboundCapabilities};
 use tracing::debug;
@@ -109,8 +105,9 @@ use crate::compiled_writer_binding::{CompiledWriteTaskFacts, bind_compiled_write
 use crate::execution_fault as fault;
 use crate::query_resources::QueryResources;
 use crate::root_result_session::{RootProducerPool, RpcRootResultSession};
-use crate::task_instance::{RpcTaskInstanceInput, project_task_instance};
-use crate::task_submission::compiled_task_sink_assignment_with_multicast_edges;
+use crate::task_instance::project_task_instance;
+use crate::task_submission::compiled_task_sink_assignment;
+#[cfg(novarocks_dev_controls)]
 use novarocks_local_program::LocalProgram;
 use novarocks_worker::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 use novarocks_worker::{
@@ -130,12 +127,12 @@ use novarocks_worker::{
 pub use crate::established_query_options::EstablishedQueryOptions;
 
 pub trait TaskNodeExecutionFacts: Send + Sync {
-    /// Validate a descriptor against the same local NodeExecution authority.
+    /// Validate the compiled catalog subset against the local NodeExecution.
     /// Returns true for the managed lane that requires compiled binding proof.
     fn validate_task_catalogs(
         &self,
         _execution: QueryExecutionId,
-        _handles: Option<&[CatalogHandle]>,
+        _handles: &[CatalogHandle],
     ) -> Result<bool, HostRejection> {
         Ok(false)
     }
@@ -375,8 +372,6 @@ struct TaskRuntime {
     edges: Arc<ExchangeEdgeGates>,
     splits: Arc<SplitQueues<ReceivedReadSplit>>,
     #[cfg(novarocks_dev_controls)]
-    replay_gate: Mutex<Option<Arc<super::task_update_replay_gate::TaskUpdateReplayGate>>>,
-    #[cfg(novarocks_dev_controls)]
     split_hold: std::sync::OnceLock<split_consumption_hold::Pause>,
     read_context: Arc<TaskReadBindingRegistry>,
     /// This actual sampling producer is bound during original preparation.
@@ -597,7 +592,6 @@ fn receiver_close_facts(
                 novarocks_execution_types::ExchangeStreamIdentity::try_new(
                     *source,
                     descriptor.identity(),
-                    descriptor.task_key(),
                     node.node_id(),
                 )
                 .expect("original frozen inbound stream")
@@ -610,7 +604,7 @@ fn receiver_close_facts(
             ))
         })?;
         let key = novarocks_execution::runtime::task::io::ExchangeReceiverKey {
-            task_key: descriptor.task_key(),
+            task: descriptor.identity(),
             node_id: node.node_id().get(),
         };
         closes.extend(
@@ -921,30 +915,9 @@ impl WorkerTaskExecutionHost {
         let identity = descriptor.identity();
         let execution = identity.query_execution_id();
         let descriptor_task_key = descriptor.task_key();
-        let (static_fragment, assignment) = input.into_parts();
-        let carrier = decode_static_package(&static_fragment, FieldPath::root("frozen_fragment"))
-            .map_err(protocol_failure)?;
-        drop(static_fragment);
-        let assignment = take_task_assignment(assignment).ok_or_else(|| {
-            internal_failure(BackendPreparationContractFailure::new(
-                BackendPreparationReason::MissingAssignment,
-                format_args!(
-                    "task {identity} creation assignment is not a codec-produced assignment"
-                ),
-            ))
-        })?;
-
+        let package = input.into_package();
         let established_query_options = self.node_execution_facts.query_options(execution)?;
         let attempt = SplitQueueKey::new(execution, descriptor_task_key);
-        let splits = self.split_queues.open_attempt(
-            attempt,
-            SplitQueueConfig {
-                window_bytes: SPLIT_QUEUE_WINDOW_BYTES,
-            },
-        );
-        // The queue set is opened before the scans bind so a scan can start
-        // and block before its first split arrives; the lease rolls it back.
-        let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
         let task_stop = StopSource::new();
         let task_control = preparation_scope.runtime_control();
         // Worker publishes the original conclusion before notifying the
@@ -995,7 +968,7 @@ impl WorkerTaskExecutionHost {
         let mut project_journal = super::ProjectMetadataJournal::default();
         let mut project_host = super::ProjectMetadataHost::new(&preparation, &mut project_journal);
         let compiled = compiler.compile_with_metadata_hosts(
-            carrier.package(),
+            package.bytes(),
             CompiledTaskOptions {
                 pipeline_dop: descriptor.pipeline_dop(),
             },
@@ -1041,20 +1014,20 @@ impl WorkerTaskExecutionHost {
             measurements.bind_multicast_sink(node);
         }
         let program = compiled.program();
+        let handles = super::catalog_authority::compiled_task_catalogs(program);
         let managed = self
             .node_execution_facts
-            .validate_task_catalogs(execution, descriptor.catalog_handles())?;
-        let task_catalogs = if managed {
-            let handles = descriptor.share_catalog_handles().ok_or_else(|| {
-                super::catalog_authority::rejection(
-                    super::catalog_authority::CatalogAuthorityFailure::TaskSubset,
-                )
-            })?;
-            super::catalog_authority::validate_compiled_task_catalogs(program, &handles)?;
-            Some(handles)
-        } else {
-            None
-        };
+            .validate_task_catalogs(execution, &handles)?;
+        let task_catalogs = managed.then_some(handles);
+        let nodes = compiled_scan_nodes(program).map_err(protocol_failure)?;
+        let splits = self.split_queues.open_attempt(
+            attempt,
+            SplitQueueConfig {
+                window_bytes: SPLIT_QUEUE_WINDOW_BYTES,
+            },
+            nodes.values().map(|node| node.get()),
+        );
+        let lease = SplitQueueRegistration::held(&self.split_queues, attempt);
         let scan_runtime = self.connector_scan_runtime(
             execution,
             established_query_options.identity(),
@@ -1077,16 +1050,29 @@ impl WorkerTaskExecutionHost {
             ))
         })?;
         let sink_kind = compiled_sink_kind(Some(sink)).map_err(internal_failure)?;
+        // The physical cut, including summary outputs, owns the delivery policy.
+        let withdrawable_edges = sink
+            .branches()
+            .iter()
+            .chain(
+                program
+                    .graph()
+                    .summaries()
+                    .iter()
+                    .map(|output| output.branch()),
+            )
+            .filter(|branch| {
+                branch.contract().delivery
+                    == novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven
+            })
+            .map(|branch| branch.edge())
+            .collect();
 
         let instance_input = project_task_instance(
             descriptor,
-            assignment.into_wire().map_err(internal_failure)?,
             established_query_options.runtime().as_ref().clone(),
             sink_kind,
-        )
-        .map_err(protocol_failure)?;
-        let scan_assignments =
-            compiled_scan_assignments(identity, descriptor, program, &instance_input)?;
+        );
         // Every compiled scan binds its connector source here, before anything is
         // published: a refusal rolls back this attempt's lease and local state.
         let scans = bind_compiled_scans(
@@ -1139,20 +1125,13 @@ impl WorkerTaskExecutionHost {
             descriptor.topology(),
         )
         .map_err(protocol_failure)?;
-        let sink_assignment = compiled_task_sink_assignment_with_multicast_edges(
-            sink,
-            program.graph().summaries(),
-            compiled.multicast_edges(),
-            &instance_input.sink_edge_ids,
-            descriptor_task_key,
-            descriptor.topology(),
-        )
-        .map_err(protocol_failure)?;
+        let sink_assignment =
+            compiled_task_sink_assignment(sink, program.graph().summaries(), descriptor.topology())
+                .map_err(protocol_failure)?;
         let instance = TaskInstanceSpec::new(
             novarocks_execution_types::FragmentContractVersion::CURRENT,
             instance_input.query_id,
             instance_input.task_key,
-            scan_assignments,
             instance_input.exchange_inputs,
             sink_assignment,
             TaskRuntimeOptions::new(
@@ -1160,7 +1139,6 @@ impl WorkerTaskExecutionHost {
                 instance_input.typed_result_sink,
             ),
             instance_input.pipeline_dop,
-            instance_input.instance_ordinal,
         );
         let novarocks_worker::TaskPreparationCapture {
             completion_work: admitted_work,
@@ -1204,15 +1182,18 @@ impl WorkerTaskExecutionHost {
             .then(|| fragment_root_profiler(root_display_id));
         let edges = ExchangeEdgeGates::from_frozen_edges(descriptor.topology().outbound())
             .map_err(protocol_failure)?;
-        // Hold only the validated queue handles. Registry close drains the
-        // map, but the final sample must still see the real FIFO watermarks.
-        if !descriptor.split_plan_nodes().is_empty() {
-            let mut queues: Vec<_> = descriptor
-                .split_plan_nodes()
-                .iter()
-                .map(|&node| (node, splits.queue(node.get())))
-                .collect();
-            queues.sort_unstable_by_key(|(node, _)| *node);
+        if !nodes.is_empty() {
+            // The terminal transition samples these same queues before dropping
+            // the sampler. A replay uses the stored values, never the registry.
+            let queues = splits
+                .queues()
+                .map(|(id, queue)| {
+                    // Physical node IDs were converted from unsigned IDs at binding.
+                    let node =
+                        novarocks_execution_types::PlanNodeId::new(id).expect("compiled scan ID");
+                    (node, Arc::clone(queue))
+                })
+                .collect::<Vec<_>>();
             #[cfg(novarocks_dev_controls)]
             if let Some(observations) = self.queries.observation_controls()
                 && let Some(observer) = observations
@@ -1431,6 +1412,21 @@ impl WorkerTaskExecutionHost {
         // owner before Installed can authorize backend delivery. Decoding failures
         // remain originating proposals even when their RPC reply has been lost.
         let prepared = prepared.map_err(|error| preparation_failure_to_host(identity, &error))?;
+        // From here on, even an inbound binding failure must drain the
+        // original dormant batch through preparation rollback. Installing
+        // it in this private owner does not publish a Worker receiver.
+        let inbound_close_facts = Arc::new(Mutex::new(None));
+        let captured_facts = Arc::clone(&inbound_close_facts);
+        let receiver = Arc::clone(&self.exchange_receiver_port);
+        let inbound_descriptor = descriptor.clone();
+        let dormant = prepared.with_success_validator(move || {
+            let closes = rpc_inbound_close_facts(receiver.as_ref(), &inbound_descriptor)?;
+            validate_rpc_strict_inputs(&inbound_descriptor, &closes)?;
+            *captured_facts.lock().expect("backend inbound close facts") =
+                Some(closes.into_boxed_slice());
+            Ok(())
+        });
+        kernel_construction.install(dormant, Arc::clone(&kernel_control));
         for input in descriptor.topology().inbound() {
             let order = compiled
                 .program()
@@ -1453,7 +1449,6 @@ impl WorkerTaskExecutionHost {
                     novarocks_execution_types::ExchangeStreamIdentity::try_new(
                         *source,
                         identity,
-                        descriptor.task_key(),
                         input.node_id(),
                     )
                     .map_err(|source| host_failure(RpcInboundCloseFailure::InvalidStream(source)))
@@ -1462,7 +1457,7 @@ impl WorkerTaskExecutionHost {
             self.exchange_receiver_port
                 .bind_unit_receiver_with_memory(
                     novarocks_execution::runtime::task::io::ExchangeReceiverKey {
-                        task_key: descriptor.task_key(),
+                        task: descriptor.identity(),
                         node_id: input.node_id().get(),
                     },
                     streams,
@@ -1479,18 +1474,6 @@ impl WorkerTaskExecutionHost {
                 )
                 .map_err(host_failure)?;
         }
-        let inbound_close_facts = Arc::new(Mutex::new(None));
-        let captured_facts = Arc::clone(&inbound_close_facts);
-        let receiver = Arc::clone(&self.exchange_receiver_port);
-        let inbound_descriptor = descriptor.clone();
-        let dormant = prepared.with_success_validator(move || {
-            let closes = rpc_inbound_close_facts(receiver.as_ref(), &inbound_descriptor)?;
-            validate_rpc_strict_inputs(&inbound_descriptor, &closes)?;
-            *captured_facts.lock().expect("backend inbound close facts") =
-                Some(closes.into_boxed_slice());
-            Ok(())
-        });
-        kernel_construction.install(dormant, kernel_control);
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = self.test_controls.as_deref()
             && let Some(cause) = preparation_child
@@ -1520,7 +1503,8 @@ impl WorkerTaskExecutionHost {
         let installation = novarocks_worker::PreparedTaskInstallation::new(
             PreparedTaskFacts::new(sink_kind),
             root_channel.clone(),
-        )?;
+        )?
+        .with_withdrawable_edges(withdrawable_edges);
         if let Some(channel) = &root_channel {
             #[cfg(novarocks_dev_controls)]
             crate::task_execution_observation::emit_prepared_client_root(
@@ -1548,8 +1532,6 @@ impl WorkerTaskExecutionHost {
                 inbound_close_facts,
                 edges,
                 splits,
-                #[cfg(novarocks_dev_controls)]
-                replay_gate: Mutex::new(None),
                 #[cfg(novarocks_dev_controls)]
                 split_hold: Default::default(),
                 read_context,
@@ -1741,114 +1723,77 @@ impl WorkerTaskExecutionHost {
         task_key: UniqueId,
         assignment: &SplitAssignment,
         _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<u64, HostRejection> {
+    ) -> Result<SplitOfferOutcome, HostRejection> {
         let node = assignment.plan_node_id();
-        let queue = runtime.splits.queue(node);
+        let queue = runtime.splits.queue(node).ok_or_else(|| {
+            protocol_failure(BackendPreparationContractFailure::new(
+                BackendPreparationReason::UnknownSplitRead,
+                format_args!("split assignment names uninstalled scan {node}"),
+            ))
+        })?;
         let control = SplitDecodeControl(runtime);
-        let mut sequences = Vec::with_capacity(assignment.splits().len());
-        for split in assignment.splits() {
-            control.check().map_err(execution_rejection)?;
-            sequences.push(SplitSequenceEvidence::new(
-                split.sequence_id(),
-                split.plan_node_id(),
-            ));
-        }
-        // Queue state classifies duplicates before any connector payload is
-        // decoded, so a retransmission at or below the watermark never
-        // recovers connector data.
-        // A delivery that lands after this plan node stopped taking input is
-        // moot, not illegal. The queue closes when the consumer needs nothing
-        // more, which is ordinary early termination: a LIMIT that already has
-        // its rows, an exchange whose downstream went away. The coordinator
-        // cannot know that happened, so it has done nothing wrong by still
-        // delivering, and the splits are genuinely unneeded -- refusing them
-        // fails a query that had already read everything it asked for.
-        //
-        // The answer is the node's measured depth, not an absent one: the
-        // coordinator refuses a receipt with no depth, correctly, because an
-        // unreported depth is not zero. A closed queue can still be measured,
-        // so this reports what it actually holds rather than defaulting.
-        //
-        // The case that stays a refusal is the coordinator contradicting itself,
-        // sending more splits to a node it already sealed. The queue reports
-        // that separately as AfterNoMoreSplits under the Protocol category,
-        // so respecting its own distinction is all this needs.
-        let preflight = match queue.preflight_sequences(node, &sequences) {
-            Ok(preflight) => preflight,
-            Err(error) if error.kind() == SplitQueueErrorKind::Closed => {
-                return Ok(queue.stats().queued_splits as u64);
-            }
-            Err(error) => return Err(split_queue_rejection(error)),
-        };
-        control.check().map_err(execution_rejection)?;
-        #[cfg(novarocks_dev_controls)]
-        if !preflight.new_sequences().is_empty()
-            && let Some(controls) = self.test_controls.as_ref()
-            && let Some(hold) = split_consumption_hold::reserve(
-                controls,
-                identity,
-                node,
-                &queue,
-                runtime.stop.view(),
-                self.scan_stream_host.runtime_for_test(),
+        let outcome = queue
+            .offer_with(
+                assignment.offer(),
+                |skip| {
+                    #[cfg(novarocks_dev_controls)]
+                    if let Some(controls) = self.test_controls.as_ref()
+                        && let Some(hold) = split_consumption_hold::reserve(
+                            controls,
+                            identity,
+                            node,
+                            &queue,
+                            runtime.stop.view(),
+                            self.scan_stream_host.runtime_for_test(),
+                        )
+                        .map_err(|detail| {
+                            internal_failure(BackendPreparationContractFailure::new(
+                                BackendPreparationReason::TestControl,
+                                detail,
+                            ))
+                        })?
+                    {
+                        runtime.split_hold.set(hold).map_err(|_| {
+                            internal_failure(BackendPreparationContractFailure::new(
+                                BackendPreparationReason::TestControl,
+                                "scan consumption pause was already reserved",
+                            ))
+                        })?;
+                    }
+
+                    let mut received = Vec::with_capacity(assignment.splits().len() - skip);
+                    let binding = runtime.read_context.resolve(node).ok_or_else(|| {
+                        protocol_failure(BackendPreparationContractFailure::new(
+                            BackendPreparationReason::UnknownSplitRead,
+                            format_args!(
+                                "split assignment names plan node {node}, which has no connector read execution"
+                            ),
+                        ))
+                    })?;
+                    let decoder = binding.decoder();
+                    // A watermark partitions the strictly ordered sequence into a
+                    // duplicate prefix and a fresh suffix. Never touch private bytes
+                    // in that prefix, even on a partial retransmission.
+                    for split in &assignment.splits()[skip..] {
+                        control.check().map_err(execution_rejection)?;
+                        let decoded = decoder
+                            .decode_scheduled_split(split, &control)
+                            .map_err(split_decode_rejection)?;
+                        let (evidence, split) = decoded.into_parts();
+                        received.push(ReceivedReadSplit::new(
+                            evidence.sequence_id(),
+                            evidence.plan_node_id(),
+                            split,
+                        ));
+                    }
+                    Ok(received)
+                },
+                || control.check().map_err(execution_rejection),
             )
-            .map_err(|detail| {
-                internal_failure(BackendPreparationContractFailure::new(
-                    BackendPreparationReason::TestControl,
-                    detail,
-                ))
-            })?
-        {
-            runtime.split_hold.set(hold).map_err(|_| {
-                internal_failure(BackendPreparationContractFailure::new(
-                    BackendPreparationReason::TestControl,
-                    "scan consumption pause was already reserved",
-                ))
-            })?;
+            .map_err(split_queue_rejection)??;
+        if outcome.no_demand {
+            return Ok(outcome);
         }
-        let mut received = Vec::with_capacity(preflight.new_sequences().len());
-        if !preflight.new_sequences().is_empty() {
-            let binding = runtime.read_context.resolve(node).ok_or_else(|| {
-                protocol_failure(BackendPreparationContractFailure::new(BackendPreparationReason::UnknownSplitRead, format_args!(
-                    "split assignment names plan node {node}, which has no connector read execution"
-                )))
-            })?;
-            let decoder = binding.decoder();
-            // A watermark partitions the strictly ordered sequence into a
-            // duplicate prefix and a fresh suffix. Never touch private bytes
-            // in that prefix, even on a partial retransmission.
-            for split in &assignment.splits()[preflight.duplicate_sequences().len()..] {
-                control.check().map_err(execution_rejection)?;
-                let decoded = decoder
-                    .decode_scheduled_split(split, &control)
-                    .map_err(split_decode_rejection)?;
-                let (evidence, split) = decoded.into_parts();
-                received.push(ReceivedReadSplit::new(
-                    evidence.sequence_id(),
-                    evidence.plan_node_id(),
-                    split,
-                ));
-            }
-        }
-        control.check().map_err(execution_rejection)?;
-        #[cfg(novarocks_dev_controls)]
-        let was_sealed = queue.stats().no_more_splits;
-        let outcome =
-            match queue.offer_splits_checked(node, received, assignment.no_more_splits(), || {
-                control.check()
-            }) {
-                Ok(outcome) => outcome.map_err(execution_rejection)?,
-                Err(error) if error.kind() == SplitQueueErrorKind::Closed => {
-                    return Ok(queue.stats().queued_splits as u64);
-                }
-                Err(error) => return Err(split_queue_rejection(error)),
-            };
-        // Acceptance evidence for distributed runs: it proves a real remote
-        // assignment reached this task, which a single-process smoke cannot
-        // show. The retired fragment service emitted this from its own
-        // delivery path; the cutover moved the work here and has to move the
-        // evidence with it, or every case asserting it counts zero on a
-        // cluster where splits are in fact being delivered.
         #[cfg(novarocks_dev_controls)]
         if let Some(sink) = self
             .queries
@@ -1871,7 +1816,7 @@ impl WorkerTaskExecutionHost {
         {
             let execution_id = identity.query_execution_id();
             let observed_task_key = task_key;
-            let duplicate_count = preflight.duplicate_sequences().len();
+            let duplicate_count = outcome.duplicates;
             sink.observe(&format!(
                 "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={} enqueued={} duplicate={} accepted_through={} operation={} logical_seal={} split_bytes={}", novarocks_observation_markers::TASK_SPLIT_ASSIGNMENT_ACCEPTED,
                 execution_id.query_id().high(),
@@ -1880,11 +1825,11 @@ impl WorkerTaskExecutionHost {
                 observed_task_key.high(),
                 observed_task_key.low(),
                 node,
-                outcome.enqueued.len(),
+                outcome.enqueued,
                 duplicate_count,
-                outcome.max_accepted_sequence.unwrap_or_default(),
+                outcome.watermark.accepted_through().map_or(0, |seq| seq.get()),
                 _operation,
-                !was_sealed && outcome.no_more_splits,
+                outcome.newly_sealed,
                 assignment.as_proto().splits.iter().map(|split|prost::Message::encoded_len(split).to_string()).collect::<Vec<_>>().join(","),
             ));
             if duplicate_count > 0 {
@@ -1900,7 +1845,7 @@ impl WorkerTaskExecutionHost {
                     queue.stats().duplicate_splits_skipped,
                 ));
             }
-            if outcome.no_more_splits {
+            if outcome.newly_sealed {
                 sink.observe(&format!(
                     "{} execution_id={}:{}:{} task_key={:x}:{:x} plan_node={}",
                     novarocks_observation_markers::TASK_SPLIT_NO_MORE,
@@ -1913,33 +1858,7 @@ impl WorkerTaskExecutionHost {
                 ));
             }
         }
-        // Measured after the offer, because that is what the sender needs:
-        // how full this node's queue is now, not how full it was before it
-        // sent. Defaulting it to zero would tell the sender the task is idle
-        // and invite it to keep filling a queue that is already full.
-        // Only this successful, open-queue duplicate path can release input.
-        // Closed/retired answers and an Idempotent registry verdict cannot.
-        #[cfg(novarocks_dev_controls)]
-        if assignment.no_more_splits()
-            && !sequences.is_empty()
-            && preflight.duplicate_sequences().len() == sequences.len()
-        {
-            let gate = runtime
-                .replay_gate
-                .lock()
-                .expect("task replay gate lock")
-                .clone();
-            if let Some(gate) = gate {
-                gate.observe_duplicate(
-                    identity,
-                    _operation,
-                    node,
-                    sequences.first().expect("nonempty").sequence_id(),
-                    sequences.last().expect("nonempty").sequence_id(),
-                );
-            }
-        }
-        Ok(queue.stats().queued_splits as u64)
+        Ok(outcome)
     }
 
     /// Recovers the typed split batch a neutral domain payload carries.
@@ -2406,56 +2325,12 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
         Ok(task)
     }
 
-    #[cfg(novarocks_dev_controls)]
-    fn reserve_test_update_consumption(
-        &self,
-        request: &novarocks_execution_types::UpdateTask,
-        control: novarocks_dev_controls::scope::ControlCancellation,
-    ) -> Result<Box<dyn novarocks_worker::TestTaskUpdateConsumptionReservation>, HostRejection>
-    {
-        let runtime = self.task_runtime(request.identity()).ok_or_else(|| {
-            internal_failure(
-                super::task_update_replay_gate::ReplayReservationFailure::InstalledTaskRequired(
-                    request.identity(),
-                ),
-            )
-        })?;
-        let controls = self.test_controls.as_ref().ok_or_else(|| {
-            internal_failure(
-                super::task_update_replay_gate::ReplayReservationFailure::ControlsRequired,
-            )
-        })?;
-        let mut slot = runtime.replay_gate.lock().expect("task replay gate lock");
-        if slot.as_ref().is_some_and(|gate| gate.is_held()) {
-            return Err(internal_failure(
-                super::task_update_replay_gate::ReplayReservationFailure::AlreadyHeld(
-                    request.identity(),
-                ),
-            ));
-        }
-        let gate = super::task_update_replay_gate::TaskUpdateReplayGate::reserve(
-            request,
-            &runtime.splits,
-            control,
-            runtime.stop.view(),
-        )
-        .map_err(internal_failure)?;
-        *slot = Some(Arc::clone(&gate));
-        Ok(Box::new(
-            super::task_update_replay_gate::ReplayReservation::new(
-                gate,
-                Arc::clone(controls),
-                self.scan_stream_host.runtime_for_test().clone(),
-            ),
-        ))
-    }
-
     fn apply_task_domain(
         &self,
         descriptor: &TaskDescriptor,
         domain: &TaskDomainUpdate,
         operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
         let identity = descriptor.identity();
         let runtime = self.task_runtime(identity).ok_or_else(|| {
             internal_failure(BackendPreparationContractFailure::new(
@@ -2489,55 +2364,46 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
                         &assignment,
                         operation,
                     )
-                    .map(Some)
+                    .map(|result| {
+                        novarocks_execution_types::TaskDomainApplication::Split {
+                            watermark: result.watermark,
+                            no_demand: result.no_demand,
+                        }
+                    })
                 })
                 .map_err(execution_rejection)?,
-            TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
-                self.node_execution_facts
-                    .deliver_task_dynamic_filter(
-                        identity.query_execution_id(),
-                        descriptor.task_key(),
-                        *version,
-                        payload,
-                    )
-                    // A filter domain has no queue to report.
-                    .map(|()| None)
+            TaskDomainUpdate::TaskDynamicFilter { version, payload } => self
+                .node_execution_facts
+                .deliver_task_dynamic_filter(
+                    identity.query_execution_id(),
+                    descriptor.task_key(),
+                    *version,
+                    payload,
+                )
+                .map(|()| novarocks_execution_types::TaskDomainApplication::Applied),
+            TaskDomainUpdate::OpenExchangeEdges { edges } => {
+                tracing::debug!(task=%identity,edges=?edges,"opening this task's frozen exchange edges");
+                runtime.edges.open(edges).map_err(protocol_failure)?;
+                Ok(novarocks_execution_types::TaskDomainApplication::Applied)
             }
-            TaskDomainUpdate::OpenExchangeEdges { version, edges } => {
-                // The one place a gated edge starts sending. Logged because a
-                // sink whose edge never opens waits silently, and the absence
-                // of this line is the evidence that distinguishes "the
-                // coordinator never decided" from "the producer never applied it".
-                tracing::debug!(
-                    task = %identity,
-                    version = ?version,
-                    edges = ?edges,
-                    "opening this task's frozen exchange edges"
-                );
-                runtime
-                    .edges
-                    .open(*version, edges)
-                    .map(|_| None)
-                    .map_err(protocol_failure)
-            }
-            TaskDomainUpdate::CloseExchangeDestination {
-                edge, destination, ..
-            } => {
-                let frozen = descriptor.topology().edge(*edge)
+            TaskDomainUpdate::CloseExchangeDestination { destinations } => {
+                for (edge, destination) in destinations {
+                    let frozen = descriptor.topology().edge(*edge)
                     .and_then(|outbound| outbound.destinations().iter().find(|member| member.task() == *destination))
                     .ok_or_else(|| protocol_failure(BackendPreparationContractFailure::new(BackendPreparationReason::UnfrozenExchangeDestination, format_args!("task {identity} did not freeze destination {destination} on edge {edge}"))))?;
-                let key = ExchangeDestinationKey::new(
-                    frozen.task_key(),
-                    frozen.destination_node_id().get(),
-                );
-                let gate = runtime.edges.gate_for_destination(key)
+                    let key = ExchangeDestinationKey::new(
+                        frozen.task(),
+                        frozen.destination_node_id().get(),
+                    );
+                    let gate = runtime.edges.gate_for_destination(key)
                     .filter(|gate| gate.edge_id() == *edge)
                     .ok_or_else(|| protocol_failure(BackendPreparationContractFailure::new(BackendPreparationReason::MissingExchangeGate, format_args!("task {identity} has no matching runtime gate for destination {destination} on edge {edge}"))))?;
-                runtime
-                    .edges
-                    .close_destination_normally(gate.destination())
-                    .map_err(protocol_failure)?;
-                Ok(None)
+                    runtime
+                        .edges
+                        .close_destination_normally(gate.destination())
+                        .map_err(protocol_failure)?;
+                }
+                Ok(novarocks_execution_types::TaskDomainApplication::Applied)
             }
         }
     }
@@ -2660,21 +2526,16 @@ fn rpc_inbound_close_facts(
             .sources()
             .iter()
             .map(|source| {
-                ExchangeStreamIdentity::try_new(
-                    *source,
-                    descriptor.identity(),
-                    descriptor.task_key(),
-                    input.node_id(),
-                )
-                .map_err(|source| {
-                    ExecutionFailure::from_domain(RpcInboundCloseFailure::InvalidStream(source))
-                })
+                ExchangeStreamIdentity::try_new(*source, descriptor.identity(), input.node_id())
+                    .map_err(|source| {
+                        ExecutionFailure::from_domain(RpcInboundCloseFailure::InvalidStream(source))
+                    })
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut actual = receiver
             .stream_close_facts(
                 novarocks_execution::runtime::task::io::ExchangeReceiverKey {
-                    task_key: descriptor.task_key(),
+                    task: descriptor.identity(),
                     node_id: input.node_id().get(),
                 },
                 &streams,
@@ -3328,71 +3189,10 @@ fn split_queue_rejection(error: SplitQueueError) -> HostRejection {
     HostRejection::from_domain(category, error)
 }
 
-/// The instance scan assignments of a compiled program: an empty range
-/// binding for each compiled scan's physical node, because a compiled scan
-/// takes every connector relation's work units as runtime splits.
-///
-/// The descriptor must name exactly those nodes as split-driven: a scan it
-/// omits would never be told that no more splits come, and a node it adds
-/// has no source to read them. The assignment's initial ranges may name only
-/// those nodes, and none of them may carry a frozen range.
-fn compiled_scan_assignments(
-    identity: TaskIdentity,
-    descriptor: &TaskDescriptor,
-    program: &LocalProgram,
-    instance: &RpcTaskInstanceInput,
-) -> Result<ScanAssignments, HostRejection> {
-    const _: () = assert!(
-        novarocks_physical_plan::PlanLimits::FROZEN.fragment_nodes
-            == novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES
-    );
-    let scan_nodes = compiled_scan_nodes(program)
-        .map_err(protocol_failure)?
-        .into_values()
-        .collect::<BTreeSet<FragmentNodeId>>();
-    let split_nodes = descriptor
-        .split_plan_nodes()
-        .iter()
-        .map(|node| FragmentNodeId::new(node.get()))
-        .collect::<BTreeSet<_>>();
-    if split_nodes != scan_nodes {
-        return Err(protocol_failure(BackendPreparationContractFailure::new(
-            BackendPreparationReason::CompiledSplitCoverage,
-            format_args!(
-                "task {identity} names split-driven nodes {:?}, but its compiled scans are {:?}",
-                split_nodes, scan_nodes
-            ),
-        )));
-    }
-    for (node, ranges) in &instance.raw_scan_ranges {
-        if !scan_nodes.contains(node) {
-            return Err(protocol_failure(BackendPreparationContractFailure::new(
-                BackendPreparationReason::UnknownCompiledRangeNode,
-                format_args!(
-                    "task {identity} assigns scan ranges to node {}, which is not a compiled scan",
-                    node.get()
-                ),
-            )));
-        }
-        if !ranges.is_empty() {
-            return Err(protocol_failure(BackendPreparationContractFailure::new(
-                BackendPreparationReason::FrozenRangesForSplitScan,
-                format_args!(
-                    "task {identity} assigns frozen ranges to compiled scan node {}, whose work \
-                 arrives only as splits",
-                    node.get()
-                ),
-            )));
-        }
-    }
-    ScanAssignments::try_new(
-        scan_nodes
-            .into_iter()
-            .map(|node| (node, BoundScanRanges::None))
-            .collect(),
-    )
-    .map_err(internal_failure)
-}
+const _: () = assert!(
+    novarocks_physical_plan::PlanLimits::FROZEN.fragment_nodes
+        == novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES
+);
 
 /// The task's own stop stays primary; a package this interpreter refuses is
 /// content a peer of the same node version must not have sent.
@@ -3492,9 +3292,6 @@ enum BackendPreparationReason {
     SplitIntentNodeMismatch = 9610,
     UnfrozenExchangeDestination = 9611,
     MissingExchangeGate = 9612,
-    CompiledSplitCoverage = 9613,
-    UnknownCompiledRangeNode = 9614,
-    FrozenRangesForSplitScan = 9615,
     TestControl = 9620,
     RootIndex = 9621,
     PreparationTaskMismatch = 9622,
@@ -3616,6 +3413,7 @@ pub(super) mod ordinary_preparation_test_support;
 #[cfg(test)]
 pub(crate) mod tests {
     mod compiled_aggregate;
+    pub(in crate::worker_task_execution) mod receiver_probe;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, BackendRunnableTask,
         CompositeTaskEventSink, EstablishedQueryOptions, PreparationStopGuard,
@@ -3654,16 +3452,14 @@ pub(crate) mod tests {
     };
     use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
     use novarocks_execution_types::DataStreamPartitionType;
-    use novarocks_execution_types::task_execution::creation::{
-        CreationContent, FrozenBytes, TaskCreationInput,
-    };
+    use novarocks_execution_types::task_execution::creation::{FrozenBytes, TaskCreationInput};
     use novarocks_execution_types::task_execution::descriptor::{
         ExchangeDestination, ExchangeEdge, ExchangeInbound, ExchangeSource, ExchangeTopology,
         TaskDescriptor,
     };
     use novarocks_execution_types::task_execution::domain::{
-        CodecOwnedContent, ContentFingerprint, DomainVersion, EdgeOpenVersion, ExchangeEdgeId,
-        PlanNodeId, SplitOffer, SplitSequence,
+        CodecOwnedContent, ContentFingerprint, DomainVersion, ExchangeEdgeId, PlanNodeId,
+        SplitOffer, SplitSequence,
     };
     use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
     use novarocks_execution_types::task_execution::operation::{
@@ -3679,13 +3475,8 @@ pub(crate) mod tests {
     use novarocks_proto::{connector_read as connector_dto, novarocks as proto};
     use novarocks_resource_api::stop::StopSource;
     use novarocks_rpc_codec::FieldPath;
-    use novarocks_worker::{InboundFrameClaim, IngressRejection, TaskInboundCapabilities};
+    use novarocks_worker::{InboundFrameClaim, TaskInboundCapabilities};
     use prost::Message;
-
-    struct ExchangeRouteQuery {
-        stream: novarocks_execution_types::ExchangeStreamIdentity,
-        sender_count: u32,
-    }
 
     use crate::query_resources::QueryResources;
     use novarocks_worker::{
@@ -3899,42 +3690,22 @@ pub(crate) mod tests {
     use crate::execution_fixture::{creation_body, encode_declared_exchange_unit};
     use creation_body::{Body, BodySink};
 
-    /// An assignment this backend's codec did not produce.
-    #[derive(Debug)]
-    struct ForeignAssignment;
-
-    impl CreationContent for ForeignAssignment {
-        fn retained_bytes(&self) -> usize {
-            std::mem::size_of::<Self>()
-        }
-        fn encoded_len(&self) -> usize {
-            16
-        }
-
-        fn into_stored(self: Box<Self>) -> Box<dyn std::any::Any + Send> {
-            self
-        }
-    }
-
     fn descriptor_with(
         identity: TaskIdentity,
-        task_key: UniqueId,
         pipeline_dop: usize,
         topology: ExchangeTopology,
     ) -> TaskDescriptor {
-        TaskDescriptor::try_new(
+        TaskDescriptor::new(
             identity,
-            task_key,
+            novarocks_cluster_types::testkit::coordinator_process_id(),
             NonZeroUsize::new(pipeline_dop).expect("nonzero dop"),
-            Vec::new(),
             topology,
         )
-        .expect("a legal descriptor")
     }
 
     /// A single-driver Values descriptor with no scans or exchange topology.
-    fn consistent_descriptor(identity: TaskIdentity, task_key: UniqueId) -> TaskDescriptor {
-        descriptor_with(identity, task_key, 1, ExchangeTopology::default())
+    fn consistent_descriptor(identity: TaskIdentity) -> TaskDescriptor {
+        descriptor_with(identity, 1, ExchangeTopology::default())
     }
 
     fn establish_fixture_resources(
@@ -3994,23 +3765,9 @@ pub(crate) mod tests {
         .expect("a legal topology")
     }
 
-    fn claim_frame(
-        capabilities: &TaskInboundCapabilities,
-        query: ExchangeRouteQuery,
-    ) -> InboundFrameClaim {
-        capabilities.claim_frame(
-            query.stream.destination_task_key(),
-            query.stream.destination_node(),
-            query.stream.source().task_key(),
-            query.stream.source().sender_ordinal(),
-            query.sender_count,
-        )
-    }
-
     fn outbound_topology(edge: ExchangeEdgeId, target: TaskIdentity) -> ExchangeTopology {
         let destination = ExchangeDestination::new(
             target,
-            UniqueId::new(900, 901),
             RuntimeEndpoint::new("127.0.0.1", 9060).expect("a legal endpoint"),
             FragmentNodeId::new(11),
         );
@@ -4380,351 +4137,6 @@ pub(crate) mod tests {
 
     // ---------------------------------------------- inbound capability tests
 
-    #[test]
-    fn an_inbound_frame_is_admitted_only_while_its_task_holds_a_capability() {
-        let consumer = identity(10, 1, 1);
-        let producer = identity(10, 2, 1);
-        let producer_key = UniqueId::new(21, 22);
-        let node = FragmentNodeId::new(11);
-        let task_key = UniqueId::new(31, 32);
-        let descriptor = descriptor_with(
-            consumer,
-            task_key,
-            1,
-            inbound_topology(node, vec![ExchangeSource::new(producer, producer_key, 0)]),
-        );
-        let capabilities = TaskInboundCapabilities::new();
-
-        // Before installation the destination simply does not exist.
-        assert_eq!(
-            capabilities.authorize_frame(task_key, node, producer_key, 0, 1),
-            Err(IngressRejection::UnknownDestinationTask)
-        );
-
-        capabilities
-            .install(Arc::new(descriptor.clone()))
-            .expect("first claim on this kernel key");
-        let admission = capabilities
-            .authorize_frame(task_key, node, producer_key, 0, 1)
-            .expect("the frozen route is admitted");
-        assert_eq!(admission.destination(), consumer);
-        assert_eq!(
-            admission.source(),
-            ExchangeSource::new(producer, producer_key, 0)
-        );
-
-        // Retirement must actually close the door: a capability that outlives
-        // its task keeps admitting frames into a receiver nothing drains.
-        capabilities.remove(&descriptor);
-        assert_eq!(
-            capabilities.authorize_frame(task_key, node, producer_key, 0, 1),
-            Err(IngressRejection::UnknownDestinationTask)
-        );
-    }
-
-    #[test]
-    fn a_frame_from_a_sender_the_topology_never_froze_is_refused() {
-        let consumer = identity(11, 1, 1);
-        let producer = identity(11, 2, 1);
-        let producer_key = UniqueId::new(41, 42);
-        let node = FragmentNodeId::new(11);
-        let task_key = UniqueId::new(51, 52);
-        let capabilities = TaskInboundCapabilities::new();
-        capabilities
-            .install(Arc::new(descriptor_with(
-                consumer,
-                task_key,
-                1,
-                inbound_topology(node, vec![ExchangeSource::new(producer, producer_key, 0)]),
-            )))
-            .expect("a legal install");
-
-        // A forged or stale sender key must not reach the receiver.
-        assert_eq!(
-            capabilities.authorize_frame(task_key, node, UniqueId::new(99, 99), 0, 1),
-            Err(IngressRejection::SourceNotFrozen)
-        );
-        // An inflated sender count would make the receiver wait for senders
-        // that will never exist.
-        assert_eq!(
-            capabilities.authorize_frame(task_key, node, producer_key, 0, 2),
-            Err(IngressRejection::SenderCountMismatch {
-                expected: 1,
-                received: 2,
-            })
-        );
-    }
-
-    #[test]
-    fn normal_node_execution_close_keeps_installed_data_and_abort_revokes_it_while_late_install_stays_fenced()
-     {
-        let consumer = identity(16, 1, 1);
-        let producer = identity(16, 2, 1);
-        let producer_key = UniqueId::new(121, 122);
-        let node = FragmentNodeId::new(11);
-        let task_key = UniqueId::new(131, 132);
-        let descriptor = descriptor_with(
-            consumer,
-            task_key,
-            1,
-            inbound_topology(node, vec![ExchangeSource::new(producer, producer_key, 0)]),
-        );
-        let node_execution = NodeExecutionRef::new(
-            consumer.query_execution_id(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            consumer.worker_process_id(),
-        );
-        let capabilities = TaskInboundCapabilities::new();
-        capabilities
-            .install(Arc::new(descriptor.clone()))
-            .expect("a legal install");
-
-        capabilities.close_node_execution(node_execution);
-        assert!(
-            !capabilities.node_execution_admission_aborted(node_execution.query_execution_id())
-        );
-        let route = || ExchangeRouteQuery {
-            stream: novarocks_execution_types::ExchangeStreamIdentity::try_new(
-                ExchangeSource::new(producer, producer_key, 0),
-                consumer,
-                task_key,
-                node,
-            )
-            .unwrap(),
-            sender_count: 1,
-        };
-        assert_eq!(
-            claim_frame(&capabilities, route()),
-            InboundFrameClaim::Authorized
-        );
-        capabilities
-            .authorize_frame(task_key, node, producer_key, 0, 1)
-            .expect("normal close preserves the original installed stream");
-        let late = identity(16, 1, 2);
-        let late_key = UniqueId::new(141, 142);
-        let late_descriptor = descriptor_with(
-            late,
-            late_key,
-            1,
-            inbound_topology(node, vec![ExchangeSource::new(producer, producer_key, 0)]),
-        );
-        let rejection = capabilities
-            .install(Arc::new(late_descriptor.clone()))
-            .expect_err("normal close fences new receiver installation");
-        assert!(
-            rejection
-                .detail()
-                .as_str()
-                .contains("node execution closed")
-        );
-        capabilities.abort_node_execution(node_execution);
-        assert!(capabilities.node_execution_admission_aborted(node_execution.query_execution_id()));
-        assert_eq!(
-            claim_frame(&capabilities, route()),
-            InboundFrameClaim::FailureStopped { sender_count: 1 },
-        );
-        assert_eq!(
-            capabilities.authorize_frame(task_key, node, producer_key, 0, 1),
-            Err(IngressRejection::UnknownDestinationTask)
-        );
-
-        capabilities.remove(&descriptor);
-        assert!(capabilities.node_execution_admission_aborted(node_execution.query_execution_id()));
-        let rejection = capabilities
-            .install(Arc::new(late_descriptor))
-            .expect_err("a create already in flight cannot reopen a closed node execution");
-        assert!(
-            rejection
-                .detail()
-                .as_str()
-                .contains("node execution closed")
-        );
-    }
-
-    /// The defect this catches: the exchange data plane asked only the
-    /// fragment-based lifecycle registry, which has no entry and no
-    /// participant manifest for a query that runs on the task protocol. Every
-    /// cross-backend frame of every such query was refused as "absent from
-    /// every active participant manifest", so every distributed query with an
-    /// exchange failed. This is the authority the data plane needs instead:
-    /// the task substrate answers from the frozen descriptor, distinguishing
-    /// a destination it does not hold from a route it holds and refuses.
-    #[test]
-    fn the_task_substrate_claims_its_own_destinations_and_refuses_each_mismatch_by_reason() {
-        let consumer = identity(14, 1, 1);
-        let producer = identity(14, 2, 1);
-        let producer_key = UniqueId::new(81, 82);
-        let node = FragmentNodeId::new(11);
-        let task_key = UniqueId::new(91, 92);
-        let descriptor = descriptor_with(
-            consumer,
-            task_key,
-            1,
-            inbound_topology(node, vec![ExchangeSource::new(producer, producer_key, 0)]),
-        );
-        let capabilities = TaskInboundCapabilities::new();
-
-        let query = |destination: UniqueId,
-                     destination_node_id: i32,
-                     source: UniqueId,
-                     sender_ordinal: u32,
-                     sender_count: u32| {
-            ExchangeRouteQuery {
-                stream: novarocks_execution_types::ExchangeStreamIdentity::try_new(
-                    ExchangeSource::new(producer, source, sender_ordinal),
-                    consumer,
-                    destination,
-                    FragmentNodeId::new(destination_node_id),
-                )
-                .unwrap(),
-                sender_count,
-            }
-        };
-
-        // With nothing installed this owner holds no destination. It must not
-        // refuse, because the fragment lifecycle may hold the same frame.
-        assert_eq!(
-            claim_frame(
-                &capabilities,
-                query(task_key, node.get(), producer_key, 0, 1)
-            ),
-            InboundFrameClaim::NotHeld
-        );
-
-        capabilities
-            .install(Arc::new(descriptor.clone()))
-            .expect("first claim on this kernel key");
-
-        // The frozen topology authorizes exactly the route the coordinator froze.
-        assert_eq!(
-            claim_frame(
-                &capabilities,
-                query(task_key, node.get(), producer_key, 0, 1)
-            ),
-            InboundFrameClaim::Authorized
-        );
-
-        // A destination this process never created stays a disclaimer, not a
-        // refusal: another owner may hold it.
-        assert_eq!(
-            claim_frame(
-                &capabilities,
-                query(UniqueId::new(1, 1), node.get(), producer_key, 0, 1),
-            ),
-            InboundFrameClaim::NotHeld
-        );
-
-        // Every remaining mismatch is a refusal by this owner, each carrying
-        // its own reason so an operator is not told the wrong thing.
-        for (case, claim) in [
-            (
-                "unknown node",
-                claim_frame(&capabilities, query(task_key, 12, producer_key, 0, 1)),
-            ),
-            (
-                "unknown source key",
-                claim_frame(
-                    &capabilities,
-                    query(task_key, node.get(), UniqueId::new(99, 99), 0, 1),
-                ),
-            ),
-            (
-                "wrong sender count",
-                claim_frame(
-                    &capabilities,
-                    query(task_key, node.get(), producer_key, 0, 2),
-                ),
-            ),
-            (
-                "ordinal above the frozen count",
-                claim_frame(
-                    &capabilities,
-                    query(task_key, node.get(), producer_key, 3, 1),
-                ),
-            ),
-        ] {
-            let InboundFrameClaim::Refused(detail) = claim else {
-                panic!("{case} must be refused by the holding owner, got {claim:?}");
-            };
-            assert!(
-                detail.contains(&consumer.to_string()),
-                "{case} refusal must name the holding task: {detail}"
-            );
-        }
-
-        let unknown_node = claim_frame(&capabilities, query(task_key, 12, producer_key, 0, 1));
-        let unknown_source = claim_frame(
-            &capabilities,
-            query(task_key, node.get(), UniqueId::new(99, 99), 0, 1),
-        );
-        let wrong_count = claim_frame(
-            &capabilities,
-            query(task_key, node.get(), producer_key, 0, 2),
-        );
-        assert_ne!(unknown_node, unknown_source);
-        assert_ne!(unknown_source, wrong_count);
-        assert_ne!(unknown_node, wrong_count);
-
-        // Retirement withdraws the claim rather than converting it into a
-        // refusal, so a frame arriving after teardown reads as unowned.
-        capabilities.remove(&descriptor);
-        assert_eq!(
-            claim_frame(
-                &capabilities,
-                query(task_key, node.get(), producer_key, 0, 1)
-            ),
-            InboundFrameClaim::NotHeld
-        );
-    }
-
-    #[test]
-    fn two_tasks_cannot_claim_one_kernel_key() {
-        let task_key = UniqueId::new(61, 62);
-        let first = identity(12, 1, 1);
-        let second = identity(12, 1, 2);
-        let capabilities = TaskInboundCapabilities::new();
-        capabilities
-            .install(Arc::new(consistent_descriptor(first, task_key)))
-            .expect("first claim");
-
-        // Silently replacing the entry would re-route the first task's frames
-        // to the second task's receivers.
-        let rejection = capabilities
-            .install(Arc::new(consistent_descriptor(second, task_key)))
-            .expect_err("a kernel key has exactly one owner");
-        assert!(
-            rejection.detail().as_str().contains("already holds"),
-            "{rejection}"
-        );
-        assert_eq!(
-            capabilities
-                .authorize_frame(task_key, FragmentNodeId::new(11), task_key, 0, 1)
-                .unwrap_err(),
-            IngressRejection::UnknownDestinationNode(FragmentNodeId::new(11)),
-            "the original owner still holds the key"
-        );
-    }
-
-    #[test]
-    fn withdrawing_a_capability_never_removes_another_tasks_entry() {
-        let task_key = UniqueId::new(71, 72);
-        let holder = identity(13, 1, 1);
-        let stranger = identity(13, 1, 2);
-        let capabilities = TaskInboundCapabilities::new();
-        capabilities
-            .install(Arc::new(consistent_descriptor(holder, task_key)))
-            .expect("a legal install");
-
-        // A rollback and a retirement can name the same kernel key at
-        // different times; the loser must not evict the winner.
-        capabilities.remove(&consistent_descriptor(stranger, task_key));
-        assert_eq!(capabilities.len(), 1);
-        capabilities.remove(&consistent_descriptor(holder, task_key));
-        assert!(capabilities.is_empty());
-    }
-
-    // ------------------------------------------------------- stand-down race
-
     #[derive(Default)]
     struct RecordingStandDown {
         reasons: Mutex<Vec<String>>,
@@ -4918,13 +4330,13 @@ pub(crate) mod tests {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let task = identity(90_801, 1, 1);
-        let descriptor = consistent_descriptor(task, UniqueId::new(90_801, 1));
-        let foreign = consistent_descriptor(identity(90_801, 1, 2), UniqueId::new(90_801, 2));
+        let descriptor = consistent_descriptor(task);
+        let foreign = consistent_descriptor(identity(90_801, 1, 2));
         inspect_rpc_receiver(
             &host,
             facts,
             foreign,
-            Body::values(1).input(&descriptor),
+            Body::values(1).input(),
             Some(descriptor),
             move |result| {
                 let refusal = result
@@ -5033,68 +4445,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_assignment_this_codec_did_not_produce_cannot_be_installed() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(Arc::clone(&facts)));
-        let descriptor = consistent_descriptor(identity(17, 1, 1), UniqueId::new(111, 112));
-
-        inspect_rpc_receiver(
-            &host,
-            facts.clone(),
-            descriptor.clone(),
-            TaskCreationInput::new(Body::values(1).frozen_bytes(), Box::new(ForeignAssignment)),
-            None,
-            move |result| {
-                let rejection = result
-                    .as_ref()
-                    .expect_err("the original Receiver refuses this input");
-                assert_eq!(rejection.category(), TaskFailureCategory::Internal);
-                assert_backend_preparation_refusal(
-                    rejection,
-                    BackendPreparationReason::MissingAssignment,
-                    "not a codec-produced assignment",
-                );
-            },
-        );
-        assert_nothing_prepared(&host, &facts);
-    }
-
-    #[test]
-    fn an_unreadable_static_fragment_is_refused_before_anything_is_prepared() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(Arc::clone(&facts)));
-        let descriptor = consistent_descriptor(identity(18, 1, 1), UniqueId::new(121, 122));
-        let assignment = Body::values(1).input(&descriptor).into_parts().1;
-
-        inspect_rpc_receiver(
-            &host,
-            facts.clone(),
-            descriptor.clone(),
-            TaskCreationInput::new(
-                FrozenBytes::freeze(bytes::Bytes::from_static(&[0x0a, 0x80])),
-                assignment,
-            ),
-            None,
-            move |result| {
-                let rejection = result
-                    .as_ref()
-                    .expect_err("the original Receiver refuses this input");
-                let original_decoder = proto::FrozenFragment::decode(&[0x0a_u8, 0x80][..])
-                    .expect_err("the exact original byte input is malformed protobuf");
-                assert_protocol_refusal(
-                    rejection,
-                    TaskFailureCategory::Protocol,
-                    3,
-                    novarocks_rpc_codec::error::ProtocolErrorKind::InvalidValue,
-                    FieldPath::root("frozen_fragment"),
-                    &format!("invalid frozen fragment: {original_decoder}"),
-                );
-            },
-        );
-        assert_nothing_prepared(&host, &facts);
-    }
-
-    #[test]
     fn a_task_dop_outside_its_fragment_domain_is_refused_before_anything_is_prepared() {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
@@ -5102,18 +4452,13 @@ pub(crate) mod tests {
         // and the static fragment froze the domain it must lie in. Preparing
         // at four drivers a fragment frozen for one would run the task at a
         // parallelism its plan was never compiled for.
-        let descriptor = descriptor_with(
-            identity(19, 1, 1),
-            UniqueId::new(141, 142),
-            4,
-            ExchangeTopology::default(),
-        );
+        let descriptor = descriptor_with(identity(19, 1, 1), 4, ExchangeTopology::default());
 
         inspect_rpc_receiver(
             &host,
             facts.clone(),
             descriptor.clone(),
-            Body::values(1).input(&descriptor),
+            Body::values(1).input(),
             None,
             move |result| {
                 let rejection = result
@@ -5143,200 +4488,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_values_task_cannot_declare_a_split_driven_scan_node() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(Arc::clone(&facts)));
-        let descriptor = TaskDescriptor::try_new(
-            identity(47_001, 1, 1),
-            UniqueId::new(47_001, 1),
-            NonZeroUsize::new(1).unwrap(),
-            vec![PlanNodeId::new(10).unwrap()],
-            ExchangeTopology::default(),
-        )
-        .unwrap();
-        inspect_rpc_receiver(
-            &host,
-            facts.clone(),
-            descriptor.clone(),
-            Body::values(1).input(&descriptor),
-            None,
-            move |result| {
-                let rejection = result
-                    .as_ref()
-                    .expect_err("the original Receiver refuses this input");
-                assert_eq!(rejection.category(), TaskFailureCategory::Protocol);
-                assert_backend_preparation_refusal(
-                    rejection,
-                    BackendPreparationReason::CompiledSplitCoverage,
-                    &format!(
-                        "names split-driven nodes {:?}, but its compiled scans are {{}}",
-                        BTreeSet::from([FragmentNodeId::new(10)])
-                    ),
-                );
-            },
-        );
-        assert_nothing_prepared(&host, &facts);
-    }
-
-    #[test]
-    fn a_scan_range_for_a_node_the_static_plan_lacks_is_refused_before_receivers_register() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(Arc::clone(&facts)));
-        let descriptor = consistent_descriptor(identity(47, 1, 1), UniqueId::new(149, 150));
-        let mut body = Body::values(1);
-        body.assignment.initial_scan_ranges = vec![proto::TaskScanRanges {
-            plan_node_id: 99,
-            ranges: Vec::new(),
-        }];
-
-        inspect_rpc_receiver(
-            &host,
-            facts.clone(),
-            descriptor.clone(),
-            body.input(&descriptor),
-            None,
-            move |result| {
-                let rejection = result
-                    .as_ref()
-                    .expect_err("the original Receiver refuses this input");
-                assert_eq!(rejection.category(), TaskFailureCategory::Protocol);
-                assert_backend_preparation_refusal(
-                    rejection,
-                    BackendPreparationReason::UnknownCompiledRangeNode,
-                    "assigns scan ranges to node 99, which is not a compiled scan",
-                );
-            },
-        );
-        assert_nothing_prepared(&host, &facts);
-    }
-
-    #[test]
-    fn a_static_sink_that_disagrees_with_its_assigned_edge_is_refused_before_receivers_register() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(Arc::clone(&facts)));
-        let edge = ExchangeEdgeId::new(1).expect("nonzero edge");
-        let descriptor = descriptor_with(
-            identity(48, 1, 1),
-            UniqueId::new(151, 152),
-            1,
-            outbound_topology(edge, identity(48, 2, 1)),
-        );
-        // The frozen edge is unpartitioned; the static sink hashes. Binding
-        // the one to the other would send rows to destinations the coordinator
-        // never planned for that partitioning.
-        let body = Body::with_sink(
-            1,
-            stream_sink(DataStreamPartitionType::HashPartitioned),
-            vec![edge.get()],
-        );
-
-        inspect_rpc_receiver(
-            &host,
-            facts.clone(),
-            descriptor.clone(),
-            body.input(&descriptor),
-            None,
-            move |result| {
-                let rejection = result
-                    .as_ref()
-                    .expect_err("the original Receiver refuses this input");
-                assert_protocol_refusal(
-                    rejection,
-                    TaskFailureCategory::Protocol,
-                    6,
-                    novarocks_rpc_codec::error::ProtocolErrorKind::InconsistentFields,
-                    FieldPath::root("fragment_package").field("sink"),
-                    "static sink branch partitioning disagrees with its assigned edge",
-                );
-            },
-        );
-        assert_nothing_prepared(&host, &facts);
-    }
-
-    #[test]
-    fn multicast_binds_equal_node_and_partition_to_exact_physical_edges() {
-        let query = 49;
-        let producer = identity(query, 1, 1);
-        let edge = |id, stage, key| {
-            let destination = identity(query, stage, 1);
-            let node = FragmentNodeId::new(11);
-            ExchangeEdge::try_new(
-                ExchangeEdgeId::new(id).unwrap(),
-                node,
-                DataStreamPartitionType::Unpartitioned,
-                vec![ExchangeDestination::new(
-                    destination,
-                    UniqueId::new(key, 1),
-                    RuntimeEndpoint::new("127.0.0.1", 9060).unwrap(),
-                    node,
-                )],
-                0,
-                NonZeroU32::MIN,
-            )
-            .unwrap()
-        };
-        let topology =
-            ExchangeTopology::try_new(vec![edge(3, 3, 79), edge(10, 2, 51)], vec![]).unwrap();
-        let descriptor = descriptor_with(producer, UniqueId::new(query, 1), 1, topology);
-        let body = Body::multicast();
-        for swapped in [true, false] {
-            let facts = Arc::new(StubNodeExecutionFacts::default());
-            let host = Arc::new(host(Arc::clone(&facts)));
-            let mut body = body.clone();
-            if swapped {
-                body.assignment.sink_edge_ids.swap(0, 1);
-            }
-            inspect_rpc_receiver(
-                &host,
-                facts.clone(),
-                descriptor.clone(),
-                body.input(&descriptor),
-                None,
-                move |result| {
-                    if swapped {
-                        let refusal = result
-                            .as_ref()
-                            .expect_err("the original package order disambiguates the routes");
-                        assert_protocol_refusal(
-                            refusal,
-                            TaskFailureCategory::Protocol,
-                            6,
-                            novarocks_rpc_codec::error::ProtocolErrorKind::InconsistentFields,
-                            crate::task_instance::task_sink_edge_ids_path().index(0),
-                            "assigned edge differs from the frozen multicast branch",
-                        );
-                    } else {
-                        assert_eq!(
-                            result
-                                .as_ref()
-                                .expect("correct edges install")
-                                .facts()
-                                .sink_kind(),
-                            FragmentSinkKind::MultiCastDataStream
-                        );
-                    }
-                },
-            );
-            if swapped {
-                assert_nothing_prepared(&host, &facts);
-            }
-        }
-    }
-
-    #[test]
     fn a_fragment_may_use_a_lower_dop_than_its_node_execution() {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         facts.set_node_execution_dop(8);
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(46, 1, 1);
-        let task_key = UniqueId::new(147, 148);
-        let descriptor = consistent_descriptor(task, task_key);
+        let descriptor = consistent_descriptor(task);
 
         inspect_rpc_receiver(
             &host,
             facts.clone(),
             descriptor.clone(),
-            Body::values(1).input(&descriptor),
+            Body::values(1).input(),
             None,
             |result| {
                 let prepared = result
@@ -5352,7 +4515,7 @@ pub(crate) mod tests {
     fn a_domain_update_for_a_task_that_was_never_installed_is_refused() {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = host(Arc::clone(&facts));
-        let descriptor = consistent_descriptor(identity(20, 1, 1), UniqueId::new(151, 152));
+        let descriptor = consistent_descriptor(identity(20, 1, 1));
 
         // Applying a domain to an absent task would advance a token the owner
         // then believes the execution side honoured.
@@ -5360,7 +4523,6 @@ pub(crate) mod tests {
             .apply_task_domain(
                 &descriptor,
                 &TaskDomainUpdate::OpenExchangeEdges {
-                    version: EdgeOpenVersion::FIRST,
                     edges: vec![ExchangeEdgeId::new(1).expect("nonzero edge")],
                 },
                 novarocks_execution_types::testkit::task_operation_id(),
@@ -5452,13 +4614,13 @@ pub(crate) mod tests {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let manager = facts.query_manager.clone();
         let host = Arc::new(host(facts.clone()));
-        let descriptor = consistent_descriptor(identity(521, 1, 1), UniqueId::new(521, 522));
+        let descriptor = consistent_descriptor(identity(521, 1, 1));
         let prepared_manager = manager.clone();
         inspect_rpc_receiver(
             &host,
             facts,
             descriptor.clone(),
-            Body::values(1).input(&descriptor),
+            Body::values(1).input(),
             None,
             move |result| {
                 result
@@ -5474,192 +4636,15 @@ pub(crate) mod tests {
         assert_eq!(removed.active_fragments, 0);
     }
 
-    #[test]
-    fn a_prepared_task_opens_only_the_edges_its_descriptor_froze() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(Arc::clone(&facts)));
-        let producer = identity(21, 1, 1);
-        let consumer = identity(21, 2, 1);
-        let task_key = UniqueId::new(161, 162);
-        let edge = ExchangeEdgeId::new(1).expect("nonzero edge");
-        let descriptor = descriptor_with(producer, task_key, 1, outbound_topology(edge, consumer));
-        let body = Body::with_sink(
-            1,
-            stream_sink(DataStreamPartitionType::Unpartitioned),
-            vec![edge.get()],
-        );
-
-        let prepared_host = host.clone();
-        let prepared_descriptor = descriptor.clone();
-        let prepared_facts = facts.clone();
-        inspect_rpc_receiver(
-            &host,
-            facts,
-            descriptor.clone(),
-            body.input(&descriptor),
-            None,
-            move |result| {
-                let host = &prepared_host;
-                let descriptor = &prepared_descriptor;
-                let facts = &prepared_facts;
-                let prepared = result
-                    .as_ref()
-                    .expect("the actual consistent Receiver prepares");
-                assert_eq!(
-                    prepared.facts().sink_kind(),
-                    FragmentSinkKind::DataStream,
-                    "the prepared facts report the validated static sink"
-                );
-                assert_eq!(facts.compiled_filter_bindings.lock().unwrap().len(), 1);
-
-                // An edge the descriptor never froze has no gate, so granting it would
-                // be inventing a destination.
-                let unknown = host
-                    .apply_task_domain(
-                        descriptor,
-                        &TaskDomainUpdate::OpenExchangeEdges {
-                            version: EdgeOpenVersion::FIRST,
-                            edges: vec![ExchangeEdgeId::new(9).expect("nonzero edge")],
-                        },
-                        novarocks_execution_types::testkit::task_operation_id(),
-                    )
-                    .expect_err("an unfrozen edge cannot be opened");
-                use novarocks_execution_types::{
-                    DomainConflict,
-                    failure::{FailureClass, domain},
-                };
-                let conflict = assert_host_refusal_source::<DomainConflict>(
-                    &unknown,
-                    TaskFailureCategory::Protocol,
-                    expected_refusal_fact(FailureClass::Invariant, domain::PROTOCOL, 1013),
-                    "Invariant failure (reason 15:1013)",
-                );
-                assert_eq!(conflict, &DomainConflict::UnknownMember);
-                assert_eq!(
-                    conflict.to_string(),
-                    "domain member is not part of the frozen descriptor"
-                );
-
-                host.apply_task_domain(
-                    descriptor,
-                    &TaskDomainUpdate::OpenExchangeEdges {
-                        version: EdgeOpenVersion::FIRST,
-                        edges: vec![edge],
-                    },
-                    novarocks_execution_types::testkit::task_operation_id(),
-                )
-                .expect("a frozen edge opens at version one");
-            },
-        );
-        assert!(host.task_runtime(producer).is_none());
-        host.remove_receiver(&descriptor);
-        host.remove_receiver(&descriptor);
-        host.root_producer_pool.shutdown().unwrap();
-    }
-
-    #[test]
-    fn a_prepared_task_closes_only_its_exact_frozen_destination() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(Arc::clone(&facts)));
-        let producer = identity(121, 1, 1);
-        let consumer = identity(121, 2, 1);
-        let edge = ExchangeEdgeId::new(1).expect("edge");
-        let descriptor = descriptor_with(
-            producer,
-            UniqueId::new(261, 263),
-            1,
-            outbound_topology(edge, consumer),
-        );
-        let body = Body::with_sink(
-            1,
-            stream_sink(DataStreamPartitionType::Unpartitioned),
-            vec![edge.get()],
-        );
-        let prepared_host = host.clone();
-        let prepared_descriptor = descriptor.clone();
-        let prepared_facts = facts.clone();
-        inspect_rpc_receiver(
-            &host,
-            facts,
-            descriptor.clone(),
-            body.input(&descriptor),
-            None,
-            move |result| {
-                let host = &prepared_host;
-                let descriptor = &prepared_descriptor;
-                let _facts = &prepared_facts;
-                let _prepared = result
-                    .as_ref()
-                    .expect("the actual consistent Receiver prepares");
-                let replacement_process = TaskIdentity::new(
-                    consumer.query_execution_id(),
-                    consumer.stage_id(),
-                    consumer.task_id(),
-                    novarocks_cluster_types::testkit::worker_process_id(),
-                );
-                let close = |destination| TaskDomainUpdate::CloseExchangeDestination {
-                    version: DomainVersion::FIRST,
-                    edge,
-                    destination,
-                };
-                assert!(
-                    host.apply_task_domain(
-                        descriptor,
-                        &close(replacement_process),
-                        novarocks_execution_types::testkit::task_operation_id()
-                    )
-                    .is_err()
-                );
-                let gate = host
-                    .task_runtime(producer)
-                    .expect("runtime")
-                    .edges
-                    .gate_for_destination(ExchangeDestinationKey::new(UniqueId::new(900, 901), 11))
-                    .expect("gate")
-                    .clone();
-                assert!(!gate.is_normally_canceled());
-
-                host.apply_task_domain(
-                    descriptor,
-                    &close(consumer),
-                    novarocks_execution_types::testkit::task_operation_id(),
-                )
-                .expect("exact destination closes");
-                assert!(gate.is_normally_canceled());
-                host.apply_task_domain(
-                    descriptor,
-                    &close(consumer),
-                    novarocks_execution_types::testkit::task_operation_id(),
-                )
-                .expect("repeat close is harmless");
-                host.apply_task_domain(
-                    descriptor,
-                    &TaskDomainUpdate::OpenExchangeEdges {
-                        version: EdgeOpenVersion::FIRST,
-                        edges: vec![edge],
-                    },
-                    novarocks_execution_types::testkit::task_operation_id(),
-                )
-                .expect("edge grant after close is recorded");
-                assert!(
-                    gate.is_normally_canceled(),
-                    "opening the edge cannot revive a closed destination"
-                );
-            },
-        );
-        assert!(host.task_runtime(producer).is_none());
-        host.remove_receiver(&descriptor);
-        host.remove_receiver(&descriptor);
-        host.root_producer_pool.shutdown().unwrap();
-    }
+    mod preparation;
+    mod sink_binding;
 
     #[test]
     fn a_task_dynamic_filter_is_handed_to_the_node_execution_participant() {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(22, 1, 1);
-        let task_key = UniqueId::new(171, 172);
-        let descriptor = consistent_descriptor(task, task_key);
+        let descriptor = consistent_descriptor(task);
         let prepared_host = host.clone();
         let prepared_descriptor = descriptor.clone();
         let prepared_facts = facts.clone();
@@ -5667,7 +4652,7 @@ pub(crate) mod tests {
             &host,
             facts,
             descriptor.clone(),
-            Body::values(1).input(&descriptor),
+            Body::values(1).input(),
             None,
             move |result| {
                 result.as_ref().expect("the actual Receiver prepares");
@@ -5725,14 +4710,14 @@ pub(crate) mod tests {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(27, 1, 1);
-        let descriptor = consistent_descriptor(task, UniqueId::new(221, 222));
+        let descriptor = consistent_descriptor(task);
         let prepared_host = host.clone();
         let prepared_descriptor = descriptor.clone();
         inspect_rpc_receiver(
             &host,
             facts,
             descriptor.clone(),
-            Body::values(1).input(&descriptor),
+            Body::values(1).input(),
             None,
             move |result| {
                 result.as_ref().expect("the actual Receiver prepares");
@@ -5777,14 +4762,14 @@ pub(crate) mod tests {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(28, 1, 1);
-        let descriptor = consistent_descriptor(task, UniqueId::new(231, 232));
+        let descriptor = consistent_descriptor(task);
         let prepared_host = host.clone();
         let prepared_descriptor = descriptor.clone();
         inspect_rpc_receiver(
             &host,
             facts,
             descriptor.clone(),
-            Body::values(1).input(&descriptor),
+            Body::values(1).input(),
             None,
             move |result| {
                 result.as_ref().expect("the actual Receiver prepares");
@@ -5821,59 +4806,18 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_standalone_terminal_marker_seals_a_node_that_never_bound_a_reader() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(Arc::clone(&facts)));
-        let task = identity(29, 1, 1);
-        let descriptor = consistent_descriptor(task, UniqueId::new(241, 242));
-        let prepared_host = host.clone();
-        let prepared_descriptor = descriptor.clone();
-        inspect_rpc_receiver(
-            &host,
-            facts,
-            descriptor.clone(),
-            Body::values(1).input(&descriptor),
-            None,
-            move |result| {
-                result.as_ref().expect("the actual Receiver prepares");
-                let host = &prepared_host;
-                let descriptor = &prepared_descriptor;
-
-                // An assignment with no splits carries only the terminal marker. It
-                // must not demand a connector read execution: a node that was pruned to
-                // zero splits still has to be sealed, or its scan waits forever.
-                host.apply_task_domain(
-                    descriptor,
-                    &split_intent(
-                        PlanNodeId::new(10).expect("nonnegative node"),
-                        10,
-                        Vec::new(),
-                        SplitOffer::Seal,
-                    ),
-                    novarocks_execution_types::testkit::task_operation_id(),
-                )
-                .expect("a terminal marker needs no connector payload");
-            },
-        );
-        assert!(
-            host.task_runtime(task).is_none(),
-            "original Node cleanup retires the prepared receiver"
-        );
-    }
-
-    #[test]
     fn splits_for_a_plan_node_with_no_connector_read_execution_are_refused() {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(Arc::clone(&facts)));
         let task = identity(30, 1, 1);
-        let descriptor = consistent_descriptor(task, UniqueId::new(251, 252));
+        let descriptor = consistent_descriptor(task);
         let prepared_host = host.clone();
         let prepared_descriptor = descriptor.clone();
         inspect_rpc_receiver(
             &host,
             facts,
             descriptor.clone(),
-            Body::values(1).input(&descriptor),
+            Body::values(1).input(),
             None,
             move |result| {
                 result.as_ref().expect("the actual Receiver prepares");
@@ -5903,7 +4847,7 @@ pub(crate) mod tests {
                 assert_backend_preparation_refusal(
                     &rejection,
                     BackendPreparationReason::UnknownSplitRead,
-                    "no connector read execution",
+                    "uninstalled scan 10",
                 );
             },
         );
@@ -5924,7 +4868,7 @@ pub(crate) mod tests {
     fn submitting_a_task_offers_it_as_the_node_execution_dynamic_filter_carrier() {
         let fixture = OwnerFixture::new(26);
         let task = fixture.identity(1);
-        let descriptor = consistent_descriptor(task, UniqueId::new(213, 214));
+        let descriptor = consistent_descriptor(task);
         let reply = fixture.create(&descriptor, &Body::values(1));
         assert_eq!(reply.outcome(), OperationOutcome::Accepted);
         wait_bounded_root_finished(&fixture, task);
@@ -6484,14 +5428,14 @@ pub(crate) mod tests {
         );
     }
 
-    /// Only observes the original port's lifecycle; every registration and
-    /// delivery still reaches the real execution-runtime registry.
+    /// Observes the real registry and optionally refuses a late input binding.
     struct RetirementPort {
         inner: Arc<dyn novarocks_execution::runtime::task::io::ExchangeReceiverPort>,
         removed: AtomicUsize,
         cancelled: AtomicUsize,
         expected_schema: Mutex<Option<novarocks_execution::exec::chunk::ChunkSchemaRef>>,
         task_scope: Option<Mutex<Option<novarocks_memory::MemoryTrackingContext>>>,
+        bind_attempts: Option<AtomicUsize>,
     }
 
     impl novarocks_execution::runtime::task::io::ExchangeReceiverPort for RetirementPort {
@@ -6549,6 +5493,15 @@ pub(crate) mod tests {
             if let Some(scope) = &self.task_scope {
                 *scope.lock().unwrap() = Some(memory.memory_context().clone());
             }
+            if let Some(count) = &self.bind_attempts
+                && count.fetch_add(1, Ordering::SeqCst) == 1
+            {
+                return Err(
+                    novarocks_execution::runtime::exchange::ExchangeFailure::Execution(
+                        novarocks_functions::KernelFailure::ResourceExhausted.into(),
+                    ),
+                );
+            }
             self.inner
                 .bind_unit_receiver_with_memory(key, streams, control, max_bytes, memory, order)
         }
@@ -6602,7 +5555,7 @@ pub(crate) mod tests {
             self.removed.fetch_add(1, Ordering::SeqCst);
             self.inner.remove(key);
         }
-        fn cancel_task(&self, id: UniqueId) {
+        fn cancel_task(&self, id: novarocks_execution_types::TaskIdentity) {
             self.inner.cancel_task(id);
         }
         fn receiver_pin(
@@ -6736,17 +5689,12 @@ pub(crate) mod tests {
             );
             let task = identity(84090 + i64::from(data), 2, 1);
 
-            let kernel = UniqueId::new(84090, 2);
             // Node order deliberately opposes source order. Per-node sorting
             // alone cannot satisfy the Worker's complete-stream contract.
             let inputs = [(73, 3), (74, 1)].map(|(node, stage)| {
                 (
                     FragmentNodeId::new(node),
-                    ExchangeSource::new(
-                        identity(84090 + i64::from(data), stage, 1),
-                        UniqueId::new(84090, i64::from(stage)),
-                        0,
-                    ),
+                    ExchangeSource::new(identity(84090 + i64::from(data), stage, 1), 0),
                 )
             });
             let topology = ExchangeTopology::try_new(
@@ -6764,7 +5712,7 @@ pub(crate) mod tests {
                     .collect(),
             )
             .unwrap();
-            let descriptor = descriptor_with(task, kernel, 1, topology);
+            let descriptor = descriptor_with(task, 1, topology);
             let tracker = novarocks_execution::runtime::layout_probe::LayoutProbe::new(
                 "strict input close fixture",
             );
@@ -6796,7 +5744,7 @@ pub(crate) mod tests {
             );
             for (node, source) in &inputs {
                 let key = ExchangeReceiverKey {
-                    task_key: kernel,
+                    task,
                     node_id: node.get(),
                 };
                 port.register(ExchangeReceiverRegistration {
@@ -6809,7 +5757,7 @@ pub(crate) mod tests {
                     creation_factory: factory.clone(),
                 })
                 .unwrap();
-                let stream = ExchangeStreamIdentity::try_new(*source, task, kernel, *node).unwrap();
+                let stream = ExchangeStreamIdentity::try_new(*source, task, *node).unwrap();
                 let payload = if data {
                     let chunk = novarocks_execution::exec::chunk::Chunk::try_new_with_columns(
                         schema.clone(),
@@ -6839,7 +5787,7 @@ pub(crate) mod tests {
             }
             for (node, _) in &inputs {
                 let key = ExchangeReceiverKey {
-                    task_key: kernel,
+                    task,
                     node_id: node.get(),
                 };
                 let closes = rpc_inbound_close_facts(port.as_ref(), &descriptor).unwrap();
@@ -6888,7 +5836,7 @@ pub(crate) mod tests {
             )
             .expect("actual multi-input facts must satisfy the original Worker contract");
             let key = ExchangeReceiverKey {
-                task_key: kernel,
+                task,
                 node_id: inputs[0].0.get(),
             };
             port.remove(key);
@@ -6914,14 +5862,11 @@ pub(crate) mod tests {
             inner: Arc::new(novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(rpc_host.execution_runtime.clone())),
             removed: AtomicUsize::new(0), cancelled: AtomicUsize::new(0), expected_schema: Mutex::new(None),
             task_scope: None,
+            bind_attempts: None,
         });
         rpc_host.exchange_receiver_port = port.clone();
         let host = Arc::new(CountingHost::from_rpc_host(rpc_host));
-        let node_execution = NodeExecutionRef::new(
-            descriptor.identity().query_execution_id(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            descriptor.identity().worker_process_id(),
-        );
+        let node_execution = descriptor.node_execution();
         // A held activation callback occupies this NodeExecution's original
         // serialized lifecycle group. Close must wait for its true return;
         // another worker cannot bypass that same-group ordering.
@@ -6959,13 +5904,10 @@ pub(crate) mod tests {
             *host.commit_pause.lock().unwrap() = Some(gate.clone());
             CallbackPause(gate)
         });
-        let request = CreateTask::try_new(
+        let request = CreateTask::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            node_execution,
             descriptor.clone(),
-            vec![],
-        )
-        .unwrap();
+        );
         let accepted = node.create(request, input);
         assert!(matches!(
             accepted.reply(),
@@ -7024,14 +5966,13 @@ pub(crate) mod tests {
         let inbound = &descriptor.topology().inbound()[0];
         let source = inbound.sources()[0];
         let key = ExchangeReceiverKey {
-            task_key: descriptor.task_key(),
+            task: descriptor.identity(),
             node_id: inbound.node_id().get(),
         };
         assert!(port.snapshot(key).is_some());
         let stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
             source,
             descriptor.identity(),
-            key.task_key,
             inbound.node_id(),
         )
         .unwrap();
@@ -7039,11 +5980,7 @@ pub(crate) mod tests {
             register_receiver_unit(port.as_ref(), key, &unit);
             host.inner.capabilities.with_claimed_stream(unit.stream, |_| {
                 host.inner.execution_runtime.exchange_registry().receive_unit(
-                    novarocks_execution::runtime::exchange::ExchangeKey {
-                        task_key_hi: key.task_key.high(),
-                        task_key_lo: key.task_key.low(),
-                        node_id: key.node_id,
-                    },
+                    key,
                     unit,
                 )
             })
@@ -7195,11 +6132,11 @@ pub(crate) mod tests {
                 node.deadline(),
             ))
             .unwrap();
-            let novarocks_worker::WorkerAbortDelivery::Hosted(delivery) = reply else {
+            let novarocks_worker::WorkerCloseDelivery::Hosted(delivery) = reply else {
                 panic!("original host retained")
             };
             assert!(
-                matches!(delivery.body(),novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::NodeExecutionTerminalReceipt && ack.termination_cause.is_none())
+                matches!(delivery.body(),novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::NodeExecutionTerminalReceipt && ack.receipt.termination_cause().is_none())
             );
             assert!(!host.node_execution_abort_returned.load(Ordering::Acquire));
         }
@@ -7232,13 +6169,7 @@ pub(crate) mod tests {
                 })
             );
         }
-        let claim = host.inner.capabilities.claim_frame(
-            key.task_key,
-            inbound.node_id(),
-            source.task_key(),
-            source.sender_ordinal(),
-            1,
-        );
+        let claim = host.inner.capabilities.claim_stream(stream).unwrap_err();
         if normal {
             assert!(matches!(claim, InboundFrameClaim::NormallyClosed(_)));
         } else if matches!(stop, ReceiverStop::Abort) {
@@ -7249,13 +6180,25 @@ pub(crate) mod tests {
         if normal {
             assert!(
                 matches!(
-                    host.inner.capabilities.claim_frame(
-                        key.task_key,
-                        inbound.node_id(),
-                        UniqueId::new(-1, -1),
-                        0,
-                        1
-                    ),
+                    host.inner
+                        .capabilities
+                        .claim_stream(
+                            novarocks_execution_types::ExchangeStreamIdentity::try_new(
+                                ExchangeSource::new(
+                                    TaskIdentity::new(
+                                        source.task().query_execution_id(),
+                                        source.task().stage_id(),
+                                        source.task().task_id(),
+                                        novarocks_cluster_types::testkit::worker_process_id()
+                                    ),
+                                    source.sender_ordinal()
+                                ),
+                                descriptor.identity(),
+                                inbound.node_id()
+                            )
+                            .unwrap()
+                        )
+                        .unwrap_err(),
                     InboundFrameClaim::Refused(_)
                 ),
                 "normal retention never authorizes a foreign sender identity"
@@ -7352,7 +6295,7 @@ pub(crate) mod tests {
     fn a_profiled_task_reports_its_operator_stats_in_its_final_info() {
         let fixture = OwnerFixture::profiled(42);
         let task = fixture.identity(1);
-        let descriptor = consistent_descriptor(task, UniqueId::new(271, 272));
+        let descriptor = consistent_descriptor(task);
         let reply = fixture.create(
             &descriptor,
             &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]),
@@ -7377,7 +6320,7 @@ pub(crate) mod tests {
     fn an_unprofiled_task_reports_original_operator_stats() {
         let fixture = OwnerFixture::new(43);
         let task = fixture.identity(1);
-        let descriptor = consistent_descriptor(task, UniqueId::new(281, 282));
+        let descriptor = consistent_descriptor(task);
         let reply = fixture.create(
             &descriptor,
             &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]),
@@ -7561,7 +6504,7 @@ pub(crate) mod tests {
             descriptor: &TaskDescriptor,
             domain: &TaskDomainUpdate,
             operation: novarocks_execution_types::TaskOperationId,
-        ) -> Result<Option<u64>, HostRejection> {
+        ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
             self.inner.apply_task_domain(descriptor, domain, operation)
         }
     }
@@ -7597,16 +6540,13 @@ pub(crate) mod tests {
 
     fn original_node_for(
         host: &Arc<CountingHost>,
-        task: TaskIdentity,
+        descriptor: &TaskDescriptor,
     ) -> (
         super::super::tests::node_fixture::RpcNodeFixture,
         NodeExecutionRef,
     ) {
-        let node_execution = NodeExecutionRef::new(
-            task.query_execution_id(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            task.worker_process_id(),
-        );
+        let task = descriptor.identity();
+        let node_execution = descriptor.node_execution();
         let node = super::super::tests::node_fixture::RpcNodeFixture::start(
             task.worker_process_id(),
             super::super::tests::node_fixture::factory_from_host(Arc::new(
@@ -7835,7 +6775,7 @@ pub(crate) mod tests {
                     self.node.deadline(),
                 ))
                 .unwrap();
-            let novarocks_worker::WorkerAbortDelivery::Hosted(original) = original else {
+            let novarocks_worker::WorkerCloseDelivery::Hosted(original) = original else {
                 panic!("original host retained")
             };
             assert!(matches!(
@@ -7853,13 +6793,11 @@ pub(crate) mod tests {
                     self.node.deadline(),
                 ))
                 .unwrap();
+            let novarocks_worker::WorkerCloseDelivery::Hosted(original) = original else {
+                panic!("expected a hosted close")
+            };
             match original.body() {
-                novarocks_worker::WorkerNodeExecutionReplyBody::Release {
-                    release:
-                        novarocks_execution_types::ReleaseOutcome::Released
-                        | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                    ..
-                } => (),
+                novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted | novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none() => (),
                 other => panic!("unexpected original Release: {other:?}"),
             }
         }
@@ -7877,12 +6815,13 @@ pub(crate) mod tests {
         /// does: encode the two carriers, decode the operation once, and hand
         /// the owner the neutral request and the creation input it carries.
         fn create(&self, descriptor: &TaskDescriptor, body: &Body) -> OriginalCreate {
-            let metadata = novarocks_rpc_codec::creation::encode_creation_metadata(
-                self.node_execution,
-                descriptor,
-                body.assignment.clone(),
-                Vec::new(),
+            let deployment = TaskDescriptor::new(
+                descriptor.identity(),
+                self.node_execution.coordinator_process_id(),
+                descriptor.pipeline_dop(),
+                descriptor.topology().clone(),
             );
+            let metadata = novarocks_rpc_codec::descriptor::encode_task_descriptor(&deployment);
             let operation = novarocks_rpc_codec::operation::encode_create_task(
                 OperationEnvelope::with_default_wait(
                     novarocks_execution_types::testkit::task_operation_id(),
@@ -7944,15 +6883,10 @@ pub(crate) mod tests {
         let edge = ExchangeEdgeId::new(1).expect("nonzero edge");
         let descriptor = descriptor_with(
             identity,
-            UniqueId::new(611, 1),
             1,
             outbound_topology(edge, self::identity(61, 2, 1)),
         );
-        let winner = Body::with_sink(
-            1,
-            BodySink::Stream(DataStreamPartitionType::Unpartitioned),
-            vec![edge.get()],
-        );
+        let winner = Body::with_sink(1, BodySink::Stream(DataStreamPartitionType::Unpartitioned));
         let accepted = fixture.create(&descriptor, &winner);
         assert_eq!(
             accepted.outcome(),
@@ -7960,17 +6894,9 @@ pub(crate) mod tests {
             "{accepted:?}"
         );
 
-        // Every fact a body carries changes -- the parallelism and its frozen
-        // domain, the kernel key, the instance ordinal and the sink -- and
-        // the replay is still only a request for the task that exists.
-        let changed = descriptor_with(
-            identity,
-            UniqueId::new(611, 2),
-            2,
-            ExchangeTopology::default(),
-        );
-        let mut changed_body = Body::with_sink(2, BodySink::Result, Vec::new());
-        changed_body.assignment.instance_ordinal = 9;
+        // A replay changes DOP, topology and package. Only the original reaches preparation.
+        let changed = descriptor_with(identity, 2, ExchangeTopology::default());
+        let changed_body = Body::with_sink(2, BodySink::Result);
         let replay = fixture.create(&changed, &changed_body);
         assert_eq!(replay.outcome(), OperationOutcome::Idempotent, "{replay:?}");
         let until = std::time::Instant::now() + Duration::from_secs(5);
@@ -8032,7 +6958,6 @@ pub(crate) mod tests {
         let edge = ExchangeEdgeId::new(1).unwrap();
         let descriptor = descriptor_with(
             identity,
-            UniqueId::new(61_901, 1),
             1,
             outbound_topology(edge, self::identity(61_901, 2, 1)),
         );
@@ -8045,11 +6970,7 @@ pub(crate) mod tests {
         let pause = CallbackPause(gate.clone());
         *fixture.host.inner.before_running.lock().unwrap() =
             Some(Box::new(move || wait_callback_gate(&gate)));
-        let body = Body::with_sink(
-            1,
-            BodySink::Stream(DataStreamPartitionType::Unpartitioned),
-            vec![edge.get()],
-        );
+        let body = Body::with_sink(1, BodySink::Stream(DataStreamPartitionType::Unpartitioned));
         assert_eq!(
             fixture.create(&descriptor, &body).outcome(),
             OperationOutcome::Accepted
@@ -8127,12 +7048,7 @@ pub(crate) mod tests {
     fn a_refused_first_round_keeps_its_task_terminal_and_a_later_identity_wins() {
         let fixture = OwnerFixture::new(62);
         let identity = fixture.identity(1);
-        let descriptor = descriptor_with(
-            identity,
-            UniqueId::new(621, 1),
-            2,
-            ExchangeTopology::default(),
-        );
+        let descriptor = descriptor_with(identity, 2, ExchangeTopology::default());
         let accepted = fixture.create(&descriptor, &Body::values(1));
         assert_eq!(accepted.outcome(), OperationOutcome::Accepted);
         let original = fixture.node.wait_status(
@@ -8161,8 +7077,7 @@ pub(crate) mod tests {
         assert_eq!(replay.acknowledgement().current_status(), &original);
         assert_eq!(fixture.host.installs.load(Ordering::SeqCst), 1);
         let later = fixture.identity(2);
-        let later_descriptor =
-            descriptor_with(later, UniqueId::new(621, 2), 2, ExchangeTopology::default());
+        let later_descriptor = descriptor_with(later, 2, ExchangeTopology::default());
         let accepted = fixture.create(&later_descriptor, &Body::values(2));
         assert_eq!(accepted.outcome(), OperationOutcome::Accepted);
         wait_bounded_root_finished(&fixture, later);
@@ -8272,7 +7187,7 @@ pub(crate) mod tests {
         let pause = RootWorkerPause::new(&fixture.host.inner.root_producer_pool);
         fixture.host.reject_submit.store(true, Ordering::Release);
         let root = fixture.identity(1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_210, 1));
+        let descriptor = consistent_descriptor(root);
         let receipt = fixture.create(
             &descriptor,
             &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[]),
@@ -8354,7 +7269,7 @@ pub(crate) mod tests {
         let host = Arc::new(host(facts.clone()));
         let pause = RootWorkerPause::new(&host.root_producer_pool);
         let root = identity(91_232, 1, 1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_232, 1));
+        let descriptor = consistent_descriptor(root);
         let actual = host.clone();
         let callback_host = host.clone();
         let (prepared, prepared_rx) = std::sync::mpsc::sync_channel(1);
@@ -8365,7 +7280,7 @@ pub(crate) mod tests {
                 facts,
                 descriptor.clone(),
                 Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[])
-                    .input(&descriptor),
+                    .input(),
                 None,
                 move |result| {
                     result
@@ -8407,7 +7322,7 @@ pub(crate) mod tests {
         let fixture = OwnerFixture::new(91_208);
         let pause = RootWorkerPause::new(&fixture.host.inner.root_producer_pool);
         let root = fixture.identity(1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_208, 1));
+        let descriptor = consistent_descriptor(root);
         let receipt = fixture.create(
             &descriptor,
             &Body::bounded_root(
@@ -8578,7 +7493,7 @@ pub(crate) mod tests {
             });
             let fanout_pause = CallbackPause(fanout_gate.clone());
             let root = fixture.identity(1);
-            let descriptor = consistent_descriptor(root, UniqueId::new(query, 1));
+            let descriptor = consistent_descriptor(root);
             let receipt = fixture.create(
                 &descriptor,
                 &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]),
@@ -8710,7 +7625,7 @@ pub(crate) mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             };
             let abort_result = abort.join().map(|original| {
-                let novarocks_worker::WorkerAbortDelivery::Hosted(original) = original else {
+                let novarocks_worker::WorkerCloseDelivery::Hosted(original) = original else {
                     panic!("original host retained")
                 };
                 let accepted = matches!(
@@ -8837,7 +7752,7 @@ pub(crate) mod tests {
         use novarocks_result_types::{FrozenRootOutput, RootOutputKind};
         let fixture = OwnerFixture::new(91_001);
         let root = fixture.identity(1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_001, 1));
+        let descriptor = consistent_descriptor(root);
         let receipt = fixture.create(
             &descriptor,
             &Body::bounded_root(FrozenRootOutput::CountOnly, &[4, 5, 6]),
@@ -8884,13 +7799,11 @@ pub(crate) mod tests {
                 deadline,
             ))
             .unwrap();
+            let novarocks_worker::WorkerCloseDelivery::Hosted(original) = original else {
+                panic!("expected a hosted close")
+            };
             match original.body() {
-                novarocks_worker::WorkerNodeExecutionReplyBody::Release {
-                    release:
-                        novarocks_execution_types::ReleaseOutcome::Released
-                        | novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
-                    ..
-                } => {
+                novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted | novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none() => {
                     sent.send(original)
                         .unwrap_or_else(|_| panic!("original Release receiver exited"));
                 }
@@ -8943,10 +7856,7 @@ pub(crate) mod tests {
         drop(replay);
         assert!(matches!(
             released.body(),
-            novarocks_worker::WorkerNodeExecutionReplyBody::Release {
-                release: novarocks_execution_types::ReleaseOutcome::Released,
-                ..
-            }
+            novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
         ));
         drop(released);
         release.join().unwrap();
@@ -8959,12 +7869,7 @@ pub(crate) mod tests {
         use novarocks_result_types::{FrozenRootOutput, RootOutputKind};
         let fixture = OwnerFixture::new_with_node_execution_dop(91_009, 64);
         let root = fixture.identity(1);
-        let descriptor = descriptor_with(
-            root,
-            UniqueId::new(91_009, 1),
-            64,
-            ExchangeTopology::default(),
-        );
+        let descriptor = descriptor_with(root, 64, ExchangeTopology::default());
         let mut body = Body::bounded_root(FrozenRootOutput::CountOnly, &[1, 2]);
         body.set_dop(64);
         let receipt = fixture.create(&descriptor, &body);
@@ -9022,7 +7927,7 @@ pub(crate) mod tests {
             16 * 1024 * 1024
         );
         let root = fixture.identity(1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_002, 1));
+        let descriptor = consistent_descriptor(root);
         let receipt = fixture.create(
             &descriptor,
             &Body::bounded_root(FrozenRootOutput::ClientRows(schema), &[42]),
@@ -9053,7 +7958,7 @@ pub(crate) mod tests {
         use novarocks_result_types::{InternalResultDomain, RootOutputKind};
         let fixture = OwnerFixture::new(91_005);
         let root = fixture.identity(1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_005, 2));
+        let descriptor = consistent_descriptor(root);
         let receipt = fixture.create(&descriptor, &Body::bounded_statistics());
         assert_eq!(receipt.outcome(), OperationOutcome::Accepted, "{receipt:?}");
         wait_bounded_root_finished(&fixture, root);
@@ -9089,7 +7994,7 @@ pub(crate) mod tests {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_007, 1, 1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_007, 1));
+        let descriptor = consistent_descriptor(root);
         let body = Body::bounded_root(
             novarocks_result_types::FrozenRootOutput::InternalFacts(
                 novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
@@ -9100,7 +8005,7 @@ pub(crate) mod tests {
             &host,
             facts,
             descriptor.clone(),
-            body.input(&descriptor),
+            body.input(),
             None,
             move |result| {
                 let error = result
@@ -9132,7 +8037,7 @@ pub(crate) mod tests {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_006, 1, 1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_006, 1));
+        let descriptor = consistent_descriptor(root);
         let body = Body::bounded_statistics_with_field_id(0);
         let available = host.result_retained_limits.per_process().get();
         let reserve_remaining = |phase| {
@@ -9150,7 +8055,7 @@ pub(crate) mod tests {
             &host,
             facts,
             descriptor.clone(),
-            body.input(&descriptor),
+            body.input(),
             None,
             move |result| {
                 let error = result
@@ -9176,14 +8081,14 @@ pub(crate) mod tests {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_003, 1, 1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_003, 1));
+        let descriptor = consistent_descriptor(root);
         let body = Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]);
         let prepared_host = host.clone();
         inspect_rpc_receiver(
             &host,
             facts.clone(),
             descriptor.clone(),
-            body.input(&descriptor),
+            body.input(),
             None,
             move |result| {
                 assert_eq!(
@@ -9230,7 +8135,7 @@ pub(crate) mod tests {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_004, 1, 1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_004, 1));
+        let descriptor = consistent_descriptor(root);
         let mut body = Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[]);
         body.mutate_package(|package| {
             use novarocks_proto::{physical_package_v2::fragment_sink, result::root_output_kind};
@@ -9245,7 +8150,7 @@ pub(crate) mod tests {
             &host,
             facts,
             descriptor.clone(),
-            body.input(&descriptor),
+            body.input(),
             None,
             move |result| {
                 let error = result
@@ -9285,14 +8190,14 @@ pub(crate) mod tests {
         let facts = Arc::new(StubNodeExecutionFacts::default());
         let host = Arc::new(host(facts.clone()));
         let root = identity(91_005, 1, 1);
-        let descriptor = consistent_descriptor(root, UniqueId::new(91_005, 1));
+        let descriptor = consistent_descriptor(root);
         let body = Body::bounded_statistics();
         let installed_host = host.clone();
         inspect_rpc_receiver(
             &host,
             facts,
             descriptor.clone(),
-            body.input(&descriptor),
+            body.input(),
             None,
             move |result| {
                 let installed = result
@@ -9351,7 +8256,6 @@ pub(crate) mod tests {
             decode_limits, types_projection_limits,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
-        use novarocks_rpc_codec::creation::decode_task_assignment;
         use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
         use novarocks_sql::compiler::{
             DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl,
@@ -9975,25 +8879,29 @@ pub(crate) mod tests {
             select_sql_producer("SELECT 1")
         }
 
-        fn package_carrier(package: &[u8]) -> FrozenBytes {
-            FrozenBytes::freeze(
-                proto::FrozenFragment {
-                    package: bytes::Bytes::copy_from_slice(package),
-                }
-                .encode_to_vec()
-                .into(),
+        fn select_one_deployment() -> (Vec<u8>, u32, u32) {
+            let (package, receiver) =
+                sql_fragment_package("SELECT 1", false, false, Arc::new(sealed_rand_subset()));
+            let [cut] = package.cuts().outbound.as_ref() else {
+                panic!("single gather producer")
+            };
+            (
+                encode_sql_fixture_package(&package),
+                receiver,
+                cut.edge.get(),
             )
         }
 
-        /// A single-driver producer task streaming to `receiver` over edge 3,
-        /// whose `split_nodes` take their work as runtime splits.
+        fn package_carrier(package: &[u8]) -> FrozenBytes {
+            FrozenBytes::freeze(bytes::Bytes::copy_from_slice(package))
+        }
+
+        /// A single-driver producer task streaming to `receiver` on the package edge.
         fn producer_descriptor(
             identity: TaskIdentity,
             receiver: u32,
-            split_nodes: &[i32],
+            ordinal: u32,
         ) -> TaskDescriptor {
-            static NEXT_FRAGMENT_INSTANCE_ID: std::sync::atomic::AtomicI64 =
-                std::sync::atomic::AtomicI64::new(1);
             let node = FragmentNodeId::new(i32::try_from(receiver).expect("small node"));
             let destination = ExchangeDestination::new(
                 TaskIdentity::new(
@@ -10002,14 +8910,13 @@ pub(crate) mod tests {
                     TaskId::new(1).expect("nonzero task"),
                     novarocks_cluster_types::testkit::worker_process_id(),
                 ),
-                UniqueId::new(900, 901),
                 RuntimeEndpoint::new("127.0.0.1", 9060).expect("a legal endpoint"),
                 node,
             );
             let topology = ExchangeTopology::try_new(
                 vec![
                     ExchangeEdge::try_new(
-                        ExchangeEdgeId::new(3).expect("nonzero edge"),
+                        ExchangeEdgeId::from_physical_ordinal(ordinal).unwrap(),
                         node,
                         DataStreamPartitionType::Unpartitioned,
                         vec![destination],
@@ -10021,43 +8928,12 @@ pub(crate) mod tests {
                 Vec::new(),
             )
             .expect("a legal topology");
-            TaskDescriptor::try_new(
+            TaskDescriptor::new(
                 identity,
-                UniqueId::new(
-                    701,
-                    NEXT_FRAGMENT_INSTANCE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-                ),
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 NonZeroUsize::new(1).expect("nonzero dop"),
-                split_nodes
-                    .iter()
-                    .map(|node| PlanNodeId::new(*node).expect("nonnegative node"))
-                    .collect(),
                 topology,
             )
-            .expect("a legal descriptor")
-        }
-
-        fn producer_input(descriptor: &TaskDescriptor, carrier: FrozenBytes) -> TaskCreationInput {
-            scan_input(descriptor, carrier, Vec::new())
-        }
-
-        /// The producer's assignment, with `initial_scan_ranges` frozen in.
-        fn scan_input(
-            descriptor: &TaskDescriptor,
-            carrier: FrozenBytes,
-            initial_scan_ranges: Vec<proto::TaskScanRanges>,
-        ) -> TaskCreationInput {
-            let assignment = decode_task_assignment(
-                proto::TaskAssignment {
-                    instance_ordinal: 0,
-                    initial_scan_ranges,
-                    sink_edge_ids: vec![3],
-                },
-                descriptor,
-                FieldPath::root("assignment"),
-            )
-            .expect("a structurally legal assignment");
-            TaskCreationInput::new(carrier, Box::new(assignment))
         }
 
         // Normative regression: a normal stop does not revoke a sender's
@@ -10071,32 +8947,16 @@ pub(crate) mod tests {
             {
                 let host = compiled_host(Arc::new(StubNodeExecutionFacts::default()));
                 let query = 83_300 + ordinal as i64;
-                let descriptor = TaskDescriptor::try_new(
+                let descriptor = TaskDescriptor::new(
                     identity(query, 1, 1),
-                    UniqueId::new(query, 1),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
                     NonZeroUsize::new(1).unwrap(),
-                    vec![],
                     inbound_topology(
                         FragmentNodeId::new(receiver as i32),
-                        vec![ExchangeSource::new(
-                            identity(query, 2, 1),
-                            UniqueId::new(query, 2),
-                            0,
-                        )],
+                        vec![ExchangeSource::new(identity(query, 2, 1), 0)],
                     ),
-                )
-                .unwrap();
-                let assignment = decode_task_assignment(
-                    proto::TaskAssignment {
-                        instance_ordinal: 0,
-                        initial_scan_ranges: vec![],
-                        sink_edge_ids: vec![],
-                    },
-                    &descriptor,
-                    FieldPath::root("assignment"),
-                )
-                .unwrap();
-                let input = TaskCreationInput::new(package_carrier(&package), Box::new(assignment));
+                );
+                let input = TaskCreationInput::new(package_carrier(&package));
                 receiver_retirement_case(host, descriptor, input, stop, true);
             }
         }
@@ -10110,32 +8970,16 @@ pub(crate) mod tests {
             {
                 let host = compiled_host(Arc::new(StubNodeExecutionFacts::default()));
                 let query = 83_600 + ordinal as i64;
-                let descriptor = TaskDescriptor::try_new(
+                let descriptor = TaskDescriptor::new(
                     identity(query, 1, 1),
-                    UniqueId::new(query, 1),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
                     NonZeroUsize::new(1).unwrap(),
-                    vec![],
                     inbound_topology(
                         FragmentNodeId::new(receiver as i32),
-                        vec![ExchangeSource::new(
-                            identity(query, 2, 1),
-                            UniqueId::new(query, 2),
-                            0,
-                        )],
+                        vec![ExchangeSource::new(identity(query, 2, 1), 0)],
                     ),
-                )
-                .unwrap();
-                let assignment = decode_task_assignment(
-                    proto::TaskAssignment {
-                        instance_ordinal: 0,
-                        initial_scan_ranges: vec![],
-                        sink_edge_ids: vec![],
-                    },
-                    &descriptor,
-                    FieldPath::root("assignment"),
-                )
-                .unwrap();
-                let input = TaskCreationInput::new(package_carrier(&package), Box::new(assignment));
+                );
+                let input = TaskCreationInput::new(package_carrier(&package));
                 receiver_retirement_case(host, descriptor, input, stop, true);
             }
         }
@@ -10156,32 +9000,16 @@ pub(crate) mod tests {
                 let facts = Arc::new(StubNodeExecutionFacts::default());
                 let host = compiled_host(facts);
                 let query = 83_200 + ordinal as i64;
-                let descriptor = TaskDescriptor::try_new(
+                let descriptor = TaskDescriptor::new(
                     identity(query, 1, 1),
-                    UniqueId::new(query, 1),
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
                     NonZeroUsize::new(1).unwrap(),
-                    vec![],
                     inbound_topology(
                         FragmentNodeId::new(receiver as i32),
-                        vec![ExchangeSource::new(
-                            identity(query, 2, 1),
-                            UniqueId::new(query, 2),
-                            0,
-                        )],
+                        vec![ExchangeSource::new(identity(query, 2, 1), 0)],
                     ),
-                )
-                .unwrap();
-                let assignment = decode_task_assignment(
-                    proto::TaskAssignment {
-                        instance_ordinal: 0,
-                        initial_scan_ranges: vec![],
-                        sink_edge_ids: vec![],
-                    },
-                    &descriptor,
-                    FieldPath::root("assignment"),
-                )
-                .unwrap();
-                let input = TaskCreationInput::new(package_carrier(&package), Box::new(assignment));
+                );
+                let input = TaskCreationInput::new(package_carrier(&package));
                 receiver_retirement_case(host, descriptor, input, stop, false);
             }
         }
@@ -10190,18 +9018,18 @@ pub(crate) mod tests {
         // by the compiled host into an ordinary task runtime.
         #[test]
         fn a_compiled_host_installs_the_fes_own_stream_producer_package() {
-            let (package, receiver) = select_one_producer();
+            let (package, receiver, ordinal) = select_one_deployment();
             let facts = Arc::new(StubNodeExecutionFacts::default());
             let host = Arc::new(compiled_host(Arc::clone(&facts)));
             let identity = super::identity(70, 1, 1);
-            let descriptor = producer_descriptor(identity, receiver, &[]);
+            let descriptor = producer_descriptor(identity, receiver, ordinal);
             let installed_host = host.clone();
             let installed_facts = facts.clone();
             inspect_rpc_receiver(
                 &host,
                 facts.clone(),
                 descriptor.clone(),
-                producer_input(&descriptor, package_carrier(&package)),
+                TaskCreationInput::new(package_carrier(&package)),
                 None,
                 move |result| {
                     let prepared = result.as_ref().expect("the compiled producer installs");
@@ -10238,7 +9066,7 @@ pub(crate) mod tests {
                 CompiledRuntimeFilterEndpoint, CompiledRuntimeFilterRole,
             };
 
-            let (package, receiver) = select_one_producer();
+            let (package, receiver, ordinal) = select_one_deployment();
             let facts = Arc::new(StubNodeExecutionFacts::default());
             let host = Arc::new(
                 host(Arc::clone(&facts)).with_compiled_package_compiler(Arc::new(
@@ -10257,12 +9085,12 @@ pub(crate) mod tests {
                 )),
             );
             let identity = super::identity(73, 1, 1);
-            let descriptor = producer_descriptor(identity, receiver, &[]);
+            let descriptor = producer_descriptor(identity, receiver, ordinal);
             inspect_rpc_receiver(
                 &host,
                 facts.clone(),
                 descriptor.clone(),
-                producer_input(&descriptor, package_carrier(&package)),
+                TaskCreationInput::new(package_carrier(&package)),
                 None,
                 move |result| {
                     let refused = result
@@ -10299,40 +9127,17 @@ pub(crate) mod tests {
         // interpreter's carrier, and a package it cannot compile is refused
         // as content, before anything is prepared.
         #[test]
-        fn compiled_host_refuses_absent_or_malformed_package_before_installation() {
-            let (_, receiver) = select_one_producer();
+        fn compiled_host_refuses_malformed_package_before_installation() {
+            let (_, receiver, ordinal) = select_one_deployment();
             let facts = Arc::new(StubNodeExecutionFacts::default());
             let compiled = Arc::new(compiled_host(facts.clone()));
             let identity = super::identity(71, 1, 1);
-            let descriptor = producer_descriptor(identity, receiver, &[]);
+            let descriptor = producer_descriptor(identity, receiver, ordinal);
             inspect_rpc_receiver(
                 &compiled,
                 facts.clone(),
                 descriptor.clone(),
-                producer_input(
-                    &descriptor,
-                    FrozenBytes::freeze(proto::FrozenFragment::default().encode_to_vec().into()),
-                ),
-                None,
-                move |result| {
-                    let absent = result
-                        .as_ref()
-                        .expect_err("a compiled host requires its package");
-                    assert_protocol_refusal(
-                        absent,
-                        TaskFailureCategory::Protocol,
-                        1,
-                        novarocks_rpc_codec::error::ProtocolErrorKind::MissingField,
-                        FieldPath::root("frozen_fragment").field("package"),
-                        "a compiled carrier requires its fragment package",
-                    );
-                },
-            );
-            inspect_rpc_receiver(
-                &compiled,
-                facts.clone(),
-                descriptor.clone(),
-                producer_input(&descriptor, package_carrier(b"not a package")),
+                TaskCreationInput::new(package_carrier(b"not a package")),
                 None,
                 move |result| {
                     let garbage = result.as_ref().expect_err("an unreceivable package");
@@ -10922,11 +9727,65 @@ pub(crate) mod tests {
             )))
         }
 
-        fn empty_scan_ranges(node: i32) -> proto::TaskScanRanges {
-            proto::TaskScanRanges {
-                plan_node_id: node,
-                ranges: Vec::new(),
-            }
+        #[test]
+        fn a_standalone_terminal_marker_seals_a_node_that_never_bound_a_reader() {
+            use super::super::super::tests::node_fixture::await_original;
+            use crate::compiled_scan_binding::tests::{SCAN_NODE, scan_producer_package};
+            let (package, receiver, ordinal) = scan_producer_package();
+            let facts = Arc::new(ScanNodeExecutionFacts::default());
+            let host = Arc::new(CountingHost::from_rpc_host(scan_host(facts.clone())));
+            let identity = super::identity(29, 1, 1);
+            let descriptor = producer_descriptor(identity, receiver, ordinal);
+            let (node, node_execution) = original_node_for(&host, &descriptor);
+            let accepted = node.create(
+                CreateTask::new(
+                    novarocks_execution_types::testkit::task_operation_id(),
+                    descriptor.clone(),
+                ),
+                TaskCreationInput::new(package_carrier(&package)),
+            );
+            assert!(matches!(
+                accepted.reply(),
+                novarocks_worker::WorkerCreateReply::NodeExecution(
+                    novarocks_worker::WorkerNodeExecutionReplyBody::Create {
+                        outcome: OperationOutcome::Accepted,
+                        ..
+                    }
+                )
+            ));
+            drop(accepted);
+            // An installed scan with no work must seal without opening a reader.
+            let _read = original_installed_read(&host, identity);
+            let updated = await_original(
+                node.control.update_task(
+                    node_execution,
+                    novarocks_execution_types::UpdateTask::try_new(
+                        novarocks_execution_types::testkit::task_operation_id(),
+                        identity,
+                        split_intent(
+                            PlanNodeId::new(SCAN_NODE).unwrap(),
+                            SCAN_NODE,
+                            Vec::new(),
+                            SplitOffer::Seal,
+                        ),
+                    )
+                    .unwrap(),
+                    node.deadline(),
+                    node.ingress_responsibility(),
+                ),
+            )
+            .expect("the original split R");
+            assert!(matches!(
+                updated.body(),
+                novarocks_worker::WorkerNodeExecutionReplyBody::TaskDomain {
+                    outcome: OperationOutcome::Accepted,
+                    ..
+                }
+            ));
+            drop(updated);
+            drop(node);
+            assert!(host.inner.task_runtime(identity).is_none());
+            host.inner.root_producer_pool.shutdown().unwrap();
         }
 
         // A compiled scan package is compiled, its scan bound to the
@@ -10937,12 +9796,12 @@ pub(crate) mod tests {
         fn a_compiled_host_runs_a_scan_package_from_its_delivered_splits() {
             use super::super::super::tests::node_fixture::await_original;
             use crate::compiled_scan_binding::tests::{SCAN_NODE, scan_producer_package};
-            let (package, receiver) = scan_producer_package();
+            let (package, receiver, ordinal) = scan_producer_package();
             let facts = Arc::new(ScanNodeExecutionFacts::default());
             let host = Arc::new(CountingHost::from_rpc_host(scan_host(facts.clone())));
             let identity = super::identity(72, 1, 1);
-            let descriptor = producer_descriptor(identity, receiver, &[SCAN_NODE]);
-            let (node, node_execution) = original_node_for(&host, identity);
+            let descriptor = producer_descriptor(identity, receiver, ordinal);
+            let (node, node_execution) = original_node_for(&host, &descriptor);
             let (started, reached) = std::sync::mpsc::sync_channel(1);
             let gate = Arc::new(PausedRootWorker {
                 open: Mutex::new(false),
@@ -10952,18 +9811,11 @@ pub(crate) mod tests {
             let retirement = CallbackPause(gate.clone());
             *host.retire_pause.lock().unwrap() = Some(gate);
             let accepted = node.create(
-                CreateTask::try_new(
+                CreateTask::new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    node_execution,
                     descriptor.clone(),
-                    vec![],
-                )
-                .unwrap(),
-                scan_input(
-                    &descriptor,
-                    package_carrier(&package),
-                    vec![empty_scan_ranges(SCAN_NODE)],
                 ),
+                TaskCreationInput::new(package_carrier(&package)),
             );
             assert!(matches!(
                 accepted.reply(),
@@ -11013,7 +9865,7 @@ pub(crate) mod tests {
                     novarocks_execution_types::UpdateTask::try_new(
                         novarocks_execution_types::testkit::task_operation_id(),
                         identity,
-                        vec![split_intent(
+                        split_intent(
                             PlanNodeId::new(SCAN_NODE).unwrap(),
                             SCAN_NODE,
                             vec![
@@ -11023,7 +9875,7 @@ pub(crate) mod tests {
                             ],
                             SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, true)
                                 .unwrap(),
-                        )],
+                        ),
                     )
                     .unwrap(),
                     node.deadline(),
@@ -11115,22 +9967,15 @@ pub(crate) mod tests {
             ));
             let host = Arc::new(CountingHost::from_rpc_host(scan_host(facts)));
             let identity = super::identity(74, 1, 1);
-            let (package, receiver) = system_scan_producer_package();
-            let descriptor = producer_descriptor(identity, receiver, &[SCAN_NODE]);
-            let (node, node_execution) = original_node_for(&host, identity);
+            let (package, receiver, ordinal) = system_scan_producer_package();
+            let descriptor = producer_descriptor(identity, receiver, ordinal);
+            let (node, node_execution) = original_node_for(&host, &descriptor);
             let accepted = node.create(
-                CreateTask::try_new(
+                CreateTask::new(
                     novarocks_execution_types::testkit::task_operation_id(),
-                    node_execution,
                     descriptor.clone(),
-                    vec![],
-                )
-                .unwrap(),
-                scan_input(
-                    &descriptor,
-                    package_carrier(&package),
-                    vec![empty_scan_ranges(SCAN_NODE)],
                 ),
+                TaskCreationInput::new(package_carrier(&package)),
             );
             assert!(matches!(
                 accepted.reply(),
@@ -11149,7 +9994,7 @@ pub(crate) mod tests {
                     novarocks_execution_types::UpdateTask::try_new(
                         novarocks_execution_types::testkit::task_operation_id(),
                         identity,
-                        vec![split_intent(
+                        split_intent(
                             PlanNodeId::new(SCAN_NODE).unwrap(),
                             SCAN_NODE,
                             vec![
@@ -11159,7 +10004,7 @@ pub(crate) mod tests {
                             ],
                             SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, true)
                                 .unwrap(),
-                        )],
+                        ),
                     )
                     .unwrap(),
                     node.deadline(),
@@ -11218,84 +10063,6 @@ pub(crate) mod tests {
             );
             assert!(host.inner.task_runtime(identity).is_none());
             host.inner.root_producer_pool.shutdown().unwrap();
-        }
-
-        // The descriptor and the assignment must address exactly the compiled
-        // scans, and only with split-driven work; every refusal leaves no
-        // prepared task and no open split queue behind.
-        #[test]
-        fn a_compiled_scan_task_addresses_exactly_its_scans_by_splits() {
-            use crate::compiled_scan_binding::tests::{SCAN_NODE, scan_producer_package};
-
-            let (package, receiver) = scan_producer_package();
-            let facts = Arc::new(ScanNodeExecutionFacts::default());
-            let host = Arc::new(scan_host(facts.clone()));
-            let refusal = |identity: TaskIdentity,
-                           split_nodes: &[i32],
-                           initial,
-                           reason: BackendPreparationReason,
-                           original_detail: &str| {
-                let descriptor = producer_descriptor(identity, receiver, split_nodes);
-                let original_detail = original_detail.to_owned();
-                inspect_rpc_receiver(
-                    &host,
-                    facts.clone(),
-                    descriptor.clone(),
-                    scan_input(&descriptor, package_carrier(&package), initial),
-                    None,
-                    move |result| {
-                        let rejection = result
-                            .as_ref()
-                            .expect_err("the actual compiled scan input is refused");
-                        use novarocks_execution_types::failure::{FailureClass, domain};
-                        let author = assert_host_refusal_source::<BackendPreparationContractFailure>(
-                            rejection,
-                            TaskFailureCategory::Protocol,
-                            expected_refusal_fact(
-                                FailureClass::Invariant,
-                                domain::RPC,
-                                reason as u16,
-                            ),
-                            &format!("Invariant failure (reason 13:{})", reason as u16),
-                        );
-                        assert_eq!(author.reason as u16, reason as u16);
-                        assert_eq!(author.detail.as_str(), original_detail);
-                    },
-                );
-                assert!(host.task_runtime(identity).is_none());
-                assert!(host.split_queues.is_empty(), "the split lease rolled back");
-            };
-
-            let unsplit = super::identity(73, 1, 1);
-            refusal(
-                unsplit,
-                &[],
-                Vec::new(),
-                BackendPreparationReason::CompiledSplitCoverage,
-                &format!(
-                    "task {unsplit} names split-driven nodes {{}}, but its compiled scans are {{FragmentNodeId(10)}}"
-                ),
-            );
-            let foreign = super::identity(74, 1, 1);
-            refusal(
-                foreign,
-                &[SCAN_NODE, SCAN_NODE + 2],
-                Vec::new(),
-                BackendPreparationReason::CompiledSplitCoverage,
-                &format!(
-                    "task {foreign} names split-driven nodes {{FragmentNodeId(10), FragmentNodeId(12)}}, but its compiled scans are {{FragmentNodeId(10)}}"
-                ),
-            );
-            let stray = super::identity(75, 1, 1);
-            refusal(
-                stray,
-                &[SCAN_NODE],
-                vec![empty_scan_ranges(SCAN_NODE + 2)],
-                BackendPreparationReason::UnknownCompiledRangeNode,
-                &format!(
-                    "task {stray} assigns scan ranges to node 12, which is not a compiled scan"
-                ),
-            );
         }
 
         /// A node execution that leases the test write catalog with a recording
@@ -11467,14 +10234,10 @@ pub(crate) mod tests {
             )))
         }
 
-        /// A single-driver writer task streaming to `receiver` over edge 3, as
-        /// fragment instance `task_key`. The sink-commit port is process-wide, so
+        /// A single-driver writer task streaming to `receiver` on the package edge. as
+        /// original Task. The sink-commit port is process-wide, so
         /// each test task owns its own instance.
-        fn writer_descriptor(
-            identity: TaskIdentity,
-            receiver: u32,
-            task_key: UniqueId,
-        ) -> TaskDescriptor {
+        fn writer_descriptor(identity: TaskIdentity, receiver: u32) -> TaskDescriptor {
             let node = FragmentNodeId::new(i32::try_from(receiver).expect("small node"));
             let destination = ExchangeDestination::new(
                 TaskIdentity::new(
@@ -11483,14 +10246,13 @@ pub(crate) mod tests {
                     TaskId::new(1).expect("nonzero task"),
                     novarocks_cluster_types::testkit::worker_process_id(),
                 ),
-                UniqueId::new(900, 901),
                 RuntimeEndpoint::new("127.0.0.1", 9060).expect("a legal endpoint"),
                 node,
             );
             let topology = ExchangeTopology::try_new(
                 vec![
                     ExchangeEdge::try_new(
-                        ExchangeEdgeId::new(3).expect("nonzero edge"),
+                        ExchangeEdgeId::from_physical_ordinal(3).unwrap(),
                         node,
                         DataStreamPartitionType::Unpartitioned,
                         vec![destination],
@@ -11502,14 +10264,12 @@ pub(crate) mod tests {
                 Vec::new(),
             )
             .expect("a legal topology");
-            TaskDescriptor::try_new(
+            TaskDescriptor::new(
                 identity,
-                task_key,
+                novarocks_cluster_types::testkit::coordinator_process_id(),
                 NonZeroUsize::new(1).expect("nonzero dop"),
-                Vec::new(),
                 topology,
             )
-            .expect("a legal descriptor")
         }
 
         // A compiled writer package is received, connector-validated and
@@ -11529,13 +10289,13 @@ pub(crate) mod tests {
             });
             let host = Arc::new(writer_host(facts.clone()));
             let identity = super::identity(76, 1, 1);
-            let descriptor = writer_descriptor(identity, receiver, UniqueId::new(801, 802));
+            let descriptor = writer_descriptor(identity, receiver);
             let prepared_host = host.clone();
             inspect_rpc_receiver(
                 &host,
                 facts,
                 descriptor.clone(),
-                producer_input(&descriptor, package_carrier(&package)),
+                TaskCreationInput::new(package_carrier(&package)),
                 None,
                 move |result| {
                     let prepared = result
@@ -11563,12 +10323,12 @@ pub(crate) mod tests {
             let facts = Arc::new(WriteNodeExecutionFacts::default());
             let host = Arc::new(writer_host(facts.clone()));
             let identity = super::identity(77, 1, 1);
-            let descriptor = writer_descriptor(identity, receiver, UniqueId::new(803, 804));
+            let descriptor = writer_descriptor(identity, receiver);
             inspect_rpc_receiver(
                 &host,
                 facts,
                 descriptor.clone(),
-                producer_input(&descriptor, package_carrier(&package)),
+                TaskCreationInput::new(package_carrier(&package)),
                 None,
                 move |result| {
                     let rejection = result.as_ref().expect_err("an unleased writer is refused");

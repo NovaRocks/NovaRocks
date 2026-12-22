@@ -2528,8 +2528,6 @@ impl TaskPreparationJob {
         mut self,
         host: Arc<dyn crate::TaskExecutionHost>,
         reporter: crate::TaskStatusReporter,
-        progressions: Arc<Vec<novarocks_execution_types::DomainProgression>>,
-        initial_refusal: Option<novarocks_execution_types::DomainConflict>,
         installed: InputAuthor,
         owner: Arc<ProductionPreparation>,
     ) -> PreparationOutcome<()> {
@@ -2614,18 +2612,6 @@ impl TaskPreparationJob {
                     request.descriptor().task_key(),
                 )
                 .expect("same original preparation roles");
-                // This pure journal refusal belongs to the original already
-                // Accepted preparation. Its payload, unused roles and failure
-                // publication exit through this real physical invocation.
-                if let Some(conflict) = initial_refusal {
-                    tracing::debug!(pid = std::process::id(), task = ?diagnostic_task,
-                        work = ?diagnostic_key, installed_cut = ?installed_cut, ?conflict,
-                        "Original initial preparation refusal entered physical body");
-                    return Err(crate::HostRejection::from_domain(
-                        novarocks_execution_types::TaskFailureCategory::Protocol,
-                        conflict,
-                    ));
-                }
                 owner
                     .state
                     .lock()
@@ -2634,7 +2620,7 @@ impl TaskPreparationJob {
                 let installation =
                     host.install_receiver(request.descriptor(), input, preparation)?;
                 installation.validate_task(request.descriptor())?;
-                let (_, root) = installation.into_parts();
+                let (_, root, withdrawable_edges) = installation.into_parts();
                 {
                     let mut state = owner.state.lock().expect("original production captures");
                     state.installation_observed = true;
@@ -2720,15 +2706,11 @@ impl TaskPreparationJob {
                     );
                     return Ok(());
                 }
+                if binding.port.is_stopped() {
+                    binding.children.request_rollback();
+                    return Ok(());
+                }
                 host.install_inbound_capability(request.descriptor())?;
-                let queued = crate::task_domain_execution::apply_planned_task_domain_updates(
-                    host.as_ref(),
-                    request.descriptor(),
-                    request.initial_domains(),
-                    &progressions,
-                    request.envelope().operation_id(),
-                )
-                .map_err(|error| error.into_host())?;
                 let split_progress = statistics.initial_split_progress();
                 let runnable = host.submit_runnable(request.descriptor(), reporter.clone())?;
                 owner
@@ -2738,8 +2720,8 @@ impl TaskPreparationJob {
                     .runnable = Some(std::mem::ManuallyDrop::new(runnable));
                 let input =
                     novarocks_worker_decisions::node_execution::NodeExecutionInput::InstalledTask {
+                        withdrawable_edges,
                         task: request.identity(),
-                        initial_queued: queued,
                         split_progress,
                     };
                 let author = sent
@@ -2801,17 +2783,6 @@ impl TaskPreparationJob {
                 .lock()
                 .expect("unstarted preparation exit")
                 .installation_failed = true;
-        }
-        if initial_refusal.is_some() {
-            let outcome_kind = match &outcome {
-                PreparationOutcome::Returned(_) => "Returned",
-                PreparationOutcome::TaskStopped => "TaskStopped",
-                PreparationOutcome::StartRefused(_) => "StartRefused",
-                PreparationOutcome::Unresolved => "Unresolved",
-            };
-            tracing::debug!(pid = std::process::id(), task = ?diagnostic_task,
-                work = ?diagnostic_key, installed_cut = ?installed_cut, outcome_kind,
-                "Original initial-refusal preparation invocation returned");
         }
         children.body_exited();
         pending.pending();
@@ -2894,7 +2865,9 @@ impl TaskHostRecord {
                 .unwrap()
                 .activation_checks_before_body_exit += 1;
         }
-        if !self.resources.port.current().installed() {
+        // A dormant runtime may already own completion when cancellation
+        // wins the installation race. Commit its stopped cleanup path.
+        if !self.resources.port.current().installed() && !self.resources.port.is_stopped() {
             return None;
         }
         let owner = self.resources.production.as_ref()?;

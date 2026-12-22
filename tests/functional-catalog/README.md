@@ -1040,7 +1040,6 @@ Materialized view visibility, publication conflicts, and verification
 **SQL primary**
 
 - `sql-case:iceberg-ivm/iceberg_mv_delete_verification_insufficient`
-- `sql-case:iceberg-ivm/iceberg_mv_target_enumeration_incomplete`
 - `sql-case:mv-storage/iceberg_ivm_empty_delta_metadata_only`
 - `sql-case:mv-storage/iceberg_ivm_refresh_policy_metadata`
 - `sql-case:mv-storage/mv_atomic_repartition`
@@ -2084,6 +2083,7 @@ Native Task creation, progress, retry, and closure
 
 **System primary**
 
+- `system-scenario:control-rpc/attempt-panic` · [definition](../system-test-runner/src/scenarios/control_rpc_progress/attempt_panic.rs)
 - `system-scenario:control-rpc/local-refusal` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
 - `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/node-execution-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)

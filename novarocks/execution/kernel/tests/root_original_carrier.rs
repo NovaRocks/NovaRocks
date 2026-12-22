@@ -326,7 +326,7 @@ fn run_driver(
     ];
     let sink_profile = profiles[1].clone();
     let runtime = Arc::new(RuntimeState::for_local_execution(
-        None, None, None, None, None, None,
+        None, None, None, None, None,
     ));
     let mut driver = Driver::new(
         0,

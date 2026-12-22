@@ -74,6 +74,9 @@ impl OperationAcknowledgement {
                     OperationDispatchResult::UnclassifiedRejection => {
                         LocalDispatchResult::UnclassifiedRejection
                     }
+                    OperationDispatchResult::DefinitelyUnsent => {
+                        LocalDispatchResult::DefinitelyUnsent
+                    }
                     OperationDispatchResult::NonWorkerRejected => {
                         LocalDispatchResult::NonWorkerRejected
                     }

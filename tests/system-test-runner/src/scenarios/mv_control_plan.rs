@@ -56,30 +56,6 @@ pub(in crate::scenarios) fn action(id: &str, parameters: Value) -> DomainGrant {
     }
 }
 
-pub(in crate::scenarios) fn close_content_target(
-    catalog: &str,
-    namespace: &str,
-    mv: &str,
-    token: &str,
-) -> DomainGrant {
-    action(
-        "close-content-target-enumeration",
-        json!({"action":"mv-content-target-enumeration-close","catalog":catalog,"namespace":namespace,"mv":mv,"token":token}),
-    )
-}
-
-pub(in crate::scenarios) fn omit_state_summary(
-    catalog: &str,
-    namespace: &str,
-    mv: &str,
-    token: &str,
-) -> DomainGrant {
-    action(
-        token,
-        json!({"action":"mv-omit-aggregate-state-summary","catalog":catalog,"namespace":namespace,"mv":mv,"token":token}),
-    )
-}
-
 pub(in crate::scenarios) fn document_expiry(
     id: &str,
     catalog: &str,

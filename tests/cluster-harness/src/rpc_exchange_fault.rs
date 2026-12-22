@@ -2584,7 +2584,6 @@ async fn forward_grants(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::{AttemptId, QueryId, TaskId};
     use novarocks_execution_types::{ExchangeSource, FragmentNodeId};
     use novarocks_rpc_trust::{DeploymentId, RpcTransportMode, RpcTrust, ValidatedSharedSecret};
@@ -2608,9 +2607,8 @@ mod tests {
             novarocks_cluster_types::testkit::worker_process_id(),
         );
         ExchangeStreamIdentity::try_new(
-            ExchangeSource::new(source, UniqueId::new(3, 4), 0),
+            ExchangeSource::new(source, 0),
             destination,
-            UniqueId::new(5, 6),
             FragmentNodeId::new(7),
         )
         .unwrap()
@@ -2662,8 +2660,6 @@ mod tests {
         codec::DecodedExchangeUnitFrame {
             stream,
             sender_count: 1,
-            sender_id: 0,
-            backend_number: 0,
             units: vec![codec::DecodedExchangeUnit {
                 range: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange {
                     sequence: ExchangeUnitSequence::FIRST,
@@ -2827,7 +2823,6 @@ mod tests {
                 source.task().task_id(),
                 destination.worker_process_id(),
             ),
-            source.task_key(),
             source.sender_ordinal(),
         );
         let other_backend_source = ExchangeSource::new(
@@ -2837,7 +2832,6 @@ mod tests {
                 source.task().task_id(),
                 novarocks_cluster_types::testkit::worker_process_id(),
             ),
-            source.task_key(),
             source.sender_ordinal(),
         );
         for (sender, receiver) in [
@@ -2845,12 +2839,8 @@ mod tests {
             (local_source, destination),
             (other_backend_source, destination),
         ] {
-            let other_stream = ExchangeStreamIdentity::try_new(
-                sender,
-                receiver,
-                stream.destination_task_key(),
-                stream.destination_node(),
-            )?;
+            let other_stream =
+                ExchangeStreamIdentity::try_new(sender, receiver, stream.destination_node())?;
             let mut different = exact.clone();
             different.caller = sender.task().worker_process_id();
             different.target = ExchangeFaultTarget::Unit {
@@ -4852,7 +4842,6 @@ mod tests {
             ExchangeStreamIdentity::try_new(
                 selected.source(),
                 selected.destination(),
-                selected.destination_task_key(),
                 FragmentNodeId::new(selected.destination_node().get() + 1),
             )?
         };

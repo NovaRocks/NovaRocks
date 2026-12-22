@@ -224,17 +224,6 @@ fn ordinary_projection_and_duplicate_create_stay_with_the_original_on_full() {
 
 #[derive(Debug)]
 struct ReplayInput(Arc<DisposalObservation>);
-impl CreationContent for ReplayInput {
-    fn encoded_len(&self) -> usize {
-        0
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        panic!("duplicate create entered loader")
-    }
-}
 impl Drop for ReplayInput {
     fn drop(&mut self) {
         self.0.drops.fetch_add(1, Ordering::SeqCst);
@@ -274,26 +263,21 @@ pub(super) fn exercise_handoffs(
         let observed = Arc::new(DisposalObservation::default());
         let (permit, ingress) = original_ingress();
         if id == 183 {
-            let request = Arc::new(
-                CreateTask::try_new(
-                    operation_number(21),
-                    node,
-                    TaskDescriptor::try_new(
-                        task,
-                        UniqueId::new(77, 88),
-                        NonZeroUsize::MIN,
-                        vec![],
-                        ExchangeTopology::default(),
-                    )
-                    .unwrap(),
-                    vec![],
-                )
-                .unwrap(),
-            );
-            let input = TaskCreationInput::new(
-                FrozenBytes::freeze_encoded(b"root".to_vec()),
+            let request = Arc::new(CreateTask::new(
+                operation_number(21),
+                TaskDescriptor::new(
+                    task,
+                    node.coordinator_process_id(),
+                    NonZeroUsize::MIN,
+                    ExchangeTopology::default(),
+                ),
+            ));
+            let input = TaskCreationInput::new(FrozenBytes::freeze_encoded_with_custody(
+                (FrozenBytes::freeze_encoded(b"root".to_vec()))
+                    .bytes()
+                    .to_vec(),
                 Box::new(ReplayInput(observed.clone())),
-            );
+            ));
             let mut caller = Box::pin(control.create(request, input, 0, deadline, ingress));
             let wake = Waker::noop();
             let mut context = Context::from_waker(wake);

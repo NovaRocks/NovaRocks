@@ -325,8 +325,6 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         novarocks_rpc_codec::exchange_unit_codec::delivery_encoded_len(
             request.stream,
             request.sender_count,
-            request.sender_id,
-            request.backend_number,
             request.units,
             request.terminal_end,
             request.backlog,
@@ -442,8 +440,8 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         observer.observe(&format!(
             "{} event=normal_close_validated destination_task={} attempt={} destination_task_key={} node_id={} sender_task_key={} sender_ordinal={} sender_count={} custody_through={} credit_end_offset={} close={:?}", novarocks_observation_markers::EXCHANGE_SNAPSHOT,
             stream.destination(), stream.destination().query_execution_id().attempt_id().get(),
-            stream.destination_task_key(), stream.destination_node().get(),
-            stream.source().task_key(), stream.source().sender_ordinal(),
+            stream.destination().task_key(), stream.destination_node().get(),
+            stream.source().task().task_key(), stream.source().sender_ordinal(),
             notice.sender_count, notice.facts.custody_through, notice.facts.credit_end_offset,
             notice.facts.receiver_closed,
         ));
@@ -523,8 +521,6 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         let request = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
             stream,
             sender_count: frame.receiver.sender_count,
-            sender_id: frame.receiver.sender_id,
-            backend_number: frame.receiver.backend_number,
             units: frame
                 .receiver
                 .units
@@ -592,7 +588,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
                     observer.observe(&format!("{} event={event} execution_id={}:{}:{} backend={} source_task_key={} destination_task_key={} sender_ordinal={} node_id={} first={} last={} wire_bytes={units} custody={}",
                         novarocks_observation_markers::EXCHANGE_DELIVERY_ATTEMPT,
                         id.high(),id.low(),execution.attempt_id().get(),stream.destination().worker_process_id(),
-                        stream.source().task_key(),stream.destination_task_key(),stream.source().sender_ordinal(),stream.destination_node().get(),
+                        stream.source().task().task_key(),stream.destination().task_key(),stream.source().sender_ordinal(),stream.destination_node().get(),
                         request_range.first.get(),request_range.last.get(),custody.map_or_else(||"none".into(),|n|n.to_string())));
                 }
             };

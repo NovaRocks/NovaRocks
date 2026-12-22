@@ -905,6 +905,7 @@ async fn successful_observation_closure_preserves_missing_fields_and_known_zero(
         .close_attempt(
             prepared.query_execution_id(),
             Arc::new(AttemptConvergenceClosure::RemoteTrackingEnded {
+                resolved: Default::default(),
                 exact_node_executions: Arc::from([]),
             }),
         )
@@ -1241,6 +1242,7 @@ async fn remote_cleanup_exhaustion_does_not_end_the_counter_window() {
         .close_attempt(
             graph,
             Arc::new(AttemptConvergenceClosure::RemoteTrackingEnded {
+                resolved: Default::default(),
                 exact_node_executions: Arc::from([NodeExecutionRef::new(
                     graph,
                     novarocks_cluster_types::testkit::coordinator_process_id(),

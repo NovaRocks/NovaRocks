@@ -91,7 +91,6 @@ fn rebuild(original: &fixture::Fixture, nodes: Vec<ProgramNode>) -> fixture::Fix
     let profile = CompileProfile::new(
         NonZeroUsize::new(1).unwrap(),
         None,
-        nodes[root.index()].output_layout().identity().unwrap(),
         KernelAbiVersion::CURRENT,
     );
     let graph = LocalProgramGraph::try_new(
@@ -614,7 +613,6 @@ fn actual_join_side_and_scope_layouts_keep_separate_explicit_logical_domains() {
     let profile = CompileProfile::new(
         NonZeroUsize::new(1).unwrap(),
         None,
-        joined.identity().unwrap(),
         KernelAbiVersion::CURRENT,
     );
     let program = LocalProgramGraph::try_new(

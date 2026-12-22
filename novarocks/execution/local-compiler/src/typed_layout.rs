@@ -94,7 +94,8 @@ pub(crate) fn with_local_name<T>(
         len: 0,
     };
     write!(&mut buffer, "{prefix}_{node}_{ordinal}").map_err(|_| LayoutError::AllocationModel)?;
-    let name = std::str::from_utf8(&buffer.bytes[..buffer.len]).map_err(|_| LayoutError::Encode)?;
+    let name = std::str::from_utf8(&buffer.bytes[..buffer.len])
+        .expect("the buffer contains complete UTF-8 strings");
     Ok(body(name))
 }
 

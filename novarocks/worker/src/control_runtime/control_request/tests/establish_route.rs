@@ -83,7 +83,6 @@ fn node_execution_actor() -> ActorId {
 }
 fn semantics() -> HeaderFacts {
     HeaderFacts {
-        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([1; 16]),
         identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -731,6 +730,7 @@ impl RouteFixture {
         assert_eq!(self.f.root.reap_ready_requests(32).unwrap(), 1);
         let retained = self.f.host_input(
             ControlInput::ExecutionRetired {
+                decision: None,
                 node_execution: self.f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
@@ -744,6 +744,7 @@ impl RouteFixture {
         // Root retention timer. This model has already removed that child.
         let expired = self.f.host_input(
             ControlInput::NodeExecutionExpired {
+                decision: None,
                 node_execution: self.f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },

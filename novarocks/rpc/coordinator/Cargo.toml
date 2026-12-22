@@ -30,6 +30,7 @@ tracing.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
+loom.workspace = true
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 axum.workspace = true
 novarocks-result-types.workspace = true

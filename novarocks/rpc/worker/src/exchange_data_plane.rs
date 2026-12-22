@@ -119,6 +119,7 @@ impl RpcExchangeDataPlane {
             raw,
             caller,
             crate::task_protocol::TaskIngressTiming::test_deadline(),
+            std::time::Duration::ZERO,
         )
     }
 
@@ -127,7 +128,10 @@ impl RpcExchangeDataPlane {
         raw: proto::novarocks::DeliverExchangeUnitRequest,
         caller: novarocks_cluster_types::WorkerProcessId,
         deadline: std::time::Instant,
+        _queue_wait: std::time::Duration,
     ) -> Result<proto::novarocks::DeliverExchangeUnitResponse, tonic::Status> {
+        #[cfg(novarocks_dev_controls)]
+        let started = std::time::Instant::now();
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeUnitPayload, ExchangeUnitReceiverFrame,
         };
@@ -161,8 +165,8 @@ impl RpcExchangeDataPlane {
                 id.high(),
                 id.low(),
                 execution.attempt_id().get(),
-                stream.source().task_key().to_uuid_string(),
-                stream.destination_task_key().to_uuid_string(),
+                stream.source().task().task_key().to_uuid_string(),
+                stream.destination().task_key().to_uuid_string(),
                 stream.source().sender_ordinal(),
                 stream.destination_node().get(),
                 request_range.first.get(),
@@ -192,7 +196,7 @@ impl RpcExchangeDataPlane {
         let outcome = {
             let capabilities = &self.unit_capabilities;
             let key = ExchangeReceiverKey {
-                task_key: stream.destination_task_key(),
+                task: stream.destination(),
                 node_id: stream.destination_node().get(),
             };
             let delivery = capabilities.with_claimed_stream(stream, |admission| {
@@ -204,8 +208,6 @@ impl RpcExchangeDataPlane {
                     ExchangeUnitReceiverFrame {
                         stream,
                         sender_count: frame.sender_count,
-                        sender_id: frame.sender_id,
-                        backend_number: frame.backend_number,
                         units: frame
                             .units
                             .into_iter()
@@ -248,11 +250,21 @@ impl RpcExchangeDataPlane {
                 }
             }
         };
-        Ok(codec::encode_delivery_response(
-            stream,
-            request_range,
-            outcome,
-        ))
+        let response = codec::encode_delivery_response(stream, request_range, outcome);
+        #[cfg(novarocks_dev_controls)]
+        if tracing::enabled!(target: "novarocks::exchange_delivery", tracing::Level::TRACE) {
+            let execution = stream.destination().query_execution_id();
+            tracing::trace!(
+                target: "novarocks::exchange_delivery",
+                "{} execution_id={}:{}:{} source_task_key={} destination_task_key={} sender_ordinal={} node_id={} sequence={} queue_ns={} service_ns={}",
+                novarocks_observation_markers::EXCHANGE_DELIVERY_RPC,
+                execution.query_id().high(),execution.query_id().low(),execution.attempt_id().get(),
+                stream.source().task().task_key(),stream.destination().task_key(),
+                stream.source().sender_ordinal(),stream.destination_node().get(),
+                response.last_sequence,_queue_wait.as_nanos(),started.elapsed().as_nanos(),
+            );
+        }
+        Ok(response)
     }
 
     #[cfg(test)]
@@ -295,7 +307,7 @@ impl RpcExchangeDataPlane {
             let outcome = match self.unit_capabilities.with_claimed_stream(stream, |_| {
                 let observation = self.receiver_port.register_unit_demand(
                     ExchangeReceiverKey {
-                        task_key: stream.destination_task_key(),
+                        task: stream.destination(),
                         node_id: stream.destination_node().get(),
                     },
                     ExchangeDemandEntry {
@@ -430,8 +442,7 @@ fn unit_claim_failure(claim: InboundFrameClaim) -> novarocks_execution_types::fa
         InboundFrameClaim::NormallyClosed(_)
         | InboundFrameClaim::FailureStopped { .. }
         | InboundFrameClaim::NotHeld
-        | InboundFrameClaim::Refused(_)
-        | InboundFrameClaim::Authorized => unit_route_failure(460),
+        | InboundFrameClaim::Refused(_) => unit_route_failure(460),
     }
 }
 
@@ -449,218 +460,4 @@ fn validate_unit_facts(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_execution::runtime::task::io::UnavailableExchangeReceiverPort;
-    use novarocks_rpc_codec::FieldPath;
-    use novarocks_rpc_codec::exchange_unit_codec as codec;
-
-    fn request() -> codec::DecodedExchangeUnitFrame {
-        let frame = crate::exchange_transmitter::tests::unit_frame().receiver;
-        codec::DecodedExchangeUnitFrame {
-            stream: frame.stream,
-            sender_count: frame.sender_count,
-            sender_id: frame.sender_id,
-            backend_number: frame.backend_number,
-            units: frame
-                .units
-                .into_iter()
-                .map(|unit| codec::DecodedExchangeUnit {
-                    range: unit.range,
-                    payload: unit.payload,
-                })
-                .collect(),
-            terminal_end: frame.terminal_end,
-            backlog: frame.backlog,
-        }
-    }
-    fn plane(frame: &codec::DecodedExchangeUnitFrame) -> RpcExchangeDataPlane {
-        RpcExchangeDataPlane::new(
-            Arc::new(UnavailableExchangeReceiverPort),
-            TaskInboundCapabilities::new(),
-            frame.stream.destination().worker_process_id(),
-        )
-    }
-    #[test]
-    fn the_composed_data_plane_admits_a_frame_only_the_task_substrate_holds() {
-        let mut frame = request();
-        let plane = plane(&frame);
-        let stream = frame.stream;
-        let descriptor = crate::exchange_transmitter::tests::unit_frame_descriptor(stream);
-        plane
-            .unit_capabilities
-            .install(Arc::new(descriptor))
-            .unwrap();
-        let caller = stream.source().task().worker_process_id();
-        let deliver = |frame| {
-            let reply = plane
-                .deliver_unit(codec::encode_delivery_request(frame), caller)
-                .unwrap();
-            let proto::novarocks::deliver_exchange_unit_response::Outcome::Refused(refusal) =
-                reply.outcome.unwrap()
-            else {
-                panic!("unavailable or absent receiver must refuse")
-            };
-            refusal
-        };
-        let authorized = deliver(frame.clone());
-        frame.stream = ExchangeStreamIdentity::try_new(
-            stream.source(),
-            stream.destination(),
-            novarocks_cluster_types::UniqueId::new(1, 1),
-            stream.destination_node(),
-        )
-        .unwrap();
-        // Only the authorized route reaches the explicit unavailable receiver.
-        assert_ne!(authorized, deliver(frame));
-    }
-
-    #[test]
-    fn an_unheld_exact_unit_route_is_refused_before_receiver_delivery() {
-        let frame = request();
-        let plane = plane(&frame);
-        let reply = plane
-            .deliver_unit(
-                codec::encode_delivery_request(frame.clone()),
-                frame.stream.source().task().worker_process_id(),
-            )
-            .unwrap();
-        let outcome = codec::decode_delivery_response(
-            &reply,
-            frame.stream,
-            frame.request_range(),
-            FieldPath::root("test"),
-        )
-        .unwrap();
-        assert!(
-            matches!(outcome,codec::DecodedExchangeDeliveryOutcome::Refused(fact) if fact.reason().code()==460)
-        );
-    }
-    #[test]
-    fn failed_installed_route_projects_only_correlated_stop_observations() {
-        use novarocks_execution::runtime::task::io::exchange_unit::{
-            EXCHANGE_ROUTE_FAILURE_STOP, ExchangeBacklog, ExchangeBatchRange, ExchangeUnitSequence,
-        };
-        let mut frame = request();
-        let plane = plane(&frame);
-        let stream = frame.stream;
-        let descriptor = crate::exchange_transmitter::tests::unit_frame_descriptor(stream);
-        plane
-            .unit_capabilities
-            .install(Arc::new(descriptor.clone()))
-            .unwrap();
-        plane.unit_capabilities.stop_failed_task(&descriptor);
-        plane.unit_capabilities.remove(&descriptor);
-        let caller = stream.source().task().worker_process_id();
-        let request = codec::encode_delivery_request(frame.clone());
-        let response = plane.deliver_unit(request, caller).unwrap();
-        assert!(matches!(
-            codec::decode_delivery_response(&response, stream, frame.request_range(), FieldPath::root("test")).unwrap(),
-            codec::DecodedExchangeDeliveryOutcome::Refused(fact) if fact == EXCHANGE_ROUTE_FAILURE_STOP
-        ));
-        assert!(
-            codec::decode_delivery_response(
-                &response,
-                stream,
-                ExchangeBatchRange {
-                    first: ExchangeUnitSequence::FIRST,
-                    last: ExchangeUnitSequence::FIRST
-                },
-                FieldPath::root("test"),
-            )
-            .is_err()
-        );
-        frame.sender_count += 1;
-        let wrong_count = plane
-            .deliver_unit(codec::encode_delivery_request(frame.clone()), caller)
-            .unwrap();
-        assert!(matches!(
-            codec::decode_delivery_response(&wrong_count, stream, frame.request_range(), FieldPath::root("test")).unwrap(),
-            codec::DecodedExchangeDeliveryOutcome::Refused(fact) if fact == unit_route_failure(460)
-        ));
-        for operation in [
-            codec::ExchangeDemandOperation::Backlog(ExchangeBacklog {
-                next_sequence: ExchangeUnitSequence::FIRST,
-                start_offset: 0,
-                pending_wire_bytes: 1,
-                head_wire_bytes: 1,
-                following_wire_lengths: Vec::new(),
-            }),
-            codec::ExchangeDemandOperation::StopSender,
-        ] {
-            let request = codec::encode_demand_request(
-                &[codec::DecodedExchangeDemandEntry { stream, operation }],
-                FieldPath::root("test"),
-            )
-            .unwrap();
-            let response = plane.register_unit_demands(request, caller).unwrap();
-            let results =
-                codec::decode_demand_response(&response, &[stream], FieldPath::root("test"))
-                    .unwrap()
-                    .results;
-            assert_eq!(results[0].outcome, Err(EXCHANGE_ROUTE_FAILURE_STOP));
-            let other = ExchangeStreamIdentity::try_new(
-                descriptor.topology().inbound()[0].sources()[0],
-                stream.destination(),
-                stream.destination_task_key(),
-                stream.destination_node(),
-            )
-            .unwrap();
-            assert!(
-                codec::decode_demand_response(&response, &[other], FieldPath::root("test"))
-                    .is_err()
-            );
-        }
-    }
-    #[test]
-    fn malformed_unit_envelope_is_refused_before_worker_or_receiver_authorization() {
-        let frame = request();
-        let plane = plane(&frame);
-        for mutation in 0..7 {
-            let mut raw = codec::encode_delivery_request(frame.clone());
-            match mutation {
-                0 => raw.stream = None,
-                1 => raw.stream.as_mut().unwrap().destination_task_key_lo += 1,
-                2 => raw.stream.as_mut().unwrap().sender_ordinal += 1,
-                3 => raw.sender_count = 0,
-                4 => raw.sender_count = raw.sender_ordinal,
-                5 => raw.node_id = -1,
-                _ => raw.units.clear(),
-            }
-            assert_eq!(
-                plane
-                    .deliver_unit(raw, frame.stream.source().task().worker_process_id())
-                    .unwrap_err()
-                    .code(),
-                tonic::Code::InvalidArgument
-            );
-        }
-    }
-    #[test]
-    fn authenticated_pair_cannot_substitute_another_backend_or_reused_destination() {
-        let frame = request();
-        let raw = codec::encode_delivery_request(frame.clone());
-        assert_eq!(
-            plane(&frame)
-                .deliver_unit(
-                    raw.clone(),
-                    novarocks_cluster_types::testkit::worker_process_id()
-                )
-                .unwrap_err()
-                .code(),
-            tonic::Code::PermissionDenied
-        );
-        let wrong = RpcExchangeDataPlane::new(
-            Arc::new(UnavailableExchangeReceiverPort),
-            TaskInboundCapabilities::new(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        assert_eq!(
-            wrong
-                .deliver_unit(raw, frame.stream.source().task().worker_process_id())
-                .unwrap_err()
-                .code(),
-            tonic::Code::FailedPrecondition
-        );
-    }
-}
+mod tests;

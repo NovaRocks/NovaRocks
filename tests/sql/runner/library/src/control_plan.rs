@@ -395,7 +395,7 @@ pub(crate) fn requires_meta(meta: &QueryMeta) -> bool {
         || !meta.query_lifecycle_faults.is_empty()
         || meta.query_lifecycle_structured_assertion.is_some()
         || meta.execution_observation_attempts.is_some()
-        || meta.task_update_replay_barrier == Some(true)
+        || meta.hold_task_status_until_replay == Some(true)
         || meta.imv_stateless_rebuild.is_some()
         || meta.tags.iter().any(|tag| {
             tag == crate::parser::MV_DOCUMENT_OBSERVATION_TAG
@@ -635,40 +635,17 @@ pub(crate) fn build(
                     json!({"action":"known-committed-hold","catalog":target.catalog,"namespace":target.namespace,"mv":target.mv,"directory":transport}),
                 );
             }
-            let configured = crate::fault_injection::configured_query_lifecycle_faults(meta);
-            let mut faults = Vec::new();
-            for fault in &configured {
-                if fault.kind
-                    == novarocks_dev_controls::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
-                {
-                    ensure!(
-                        configured.len() == 1,
-                        "the exact FE content-target fault must own the step"
-                    );
-                    ensure_single_submitted_statement(step)?;
-                    let target = step_context.refresh_target(&step.sql)?;
-                    add(
-                        refs.get_mut(&fe_key).unwrap(),
-                        "mv",
-                        json!({
-                            "action":fault.kind.as_str(),
-                            "catalog":target.catalog,
-                            "namespace":target.namespace,
-                            "mv":target.mv,
-                            "token":format!("sql-content-target-close-{sequence}")
-                        }),
-                    );
-                } else {
-                    faults.push((fault.be_index, fault.kind.as_str()));
-                }
-            }
+            let mut faults = crate::fault_injection::configured_query_lifecycle_faults(meta)
+                .into_iter()
+                .map(|fault| (fault.be_index, fault.kind.as_str()))
+                .collect::<Vec<_>>();
             if let Some(index) = meta.restart_be_after_node_execution_creation_header_index {
                 faults.push((index, "restart-after-node-execution-creation-header"));
             }
             ensure!(
-                meta.task_update_replay_barrier != Some(true)
+                meta.hold_task_status_until_replay != Some(true)
                     || (faults.len() == 1 && faults[0].1 == "task-update-terminal-ack-drop"),
-                "task_update_replay_barrier requires exactly one task-update-terminal-ack-drop fault"
+                "hold_task_status_until_replay requires exactly one task-update-terminal-ack-drop fault"
             );
             let observations = marker_actions(meta)?;
             let task_facts = crate::native_fault::Expectation::selected(meta)
@@ -725,9 +702,9 @@ pub(crate) fn build(
                     let token = &submissions[0].run_token;
                     let mut bind = json!({"action":format!("bind-{kind}"),"root":transport,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"target_process_receipt":target.process_receipt});
                     let mut apply = json!({"action":kind,"root":transport,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id});
-                    if meta.task_update_replay_barrier == Some(true) {
-                        bind["hold_split_consumption_until_replay"] = json!(true);
-                        apply["hold_split_consumption_until_replay"] = json!(true);
+                    if meta.hold_task_status_until_replay == Some(true) {
+                        bind["hold_terminal_status_until_replay"] = json!(true);
+                        apply["hold_terminal_status_until_replay"] = json!(true);
                     }
                     add(refs.get_mut(&fe_key).unwrap(), "native", bind);
                     add(refs.get_mut(&be_key).unwrap(), "native", apply);
@@ -981,7 +958,7 @@ mod tests {
                     kind: novarocks_dev_controls::QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
                     be_index: 0,
                 }),
-                task_update_replay_barrier: enabled.then_some(true),
+                hold_task_status_until_replay: enabled.then_some(true),
                 ..Default::default()
             })]);
             let (plan, _) = plan(&input).unwrap();
@@ -1003,7 +980,7 @@ mod tests {
             assert_eq!(selected.len(), 2);
             for grant in selected {
                 assert_eq!(
-                    grant.get("hold_split_consumption_until_replay"),
+                    grant.get("hold_terminal_status_until_replay"),
                     enabled.then_some(&serde_json::Value::Bool(true))
                 );
             }
@@ -1012,7 +989,7 @@ mod tests {
             1,
             "SELECT 45",
             QueryMeta {
-                task_update_replay_barrier: Some(true),
+                hold_task_status_until_replay: Some(true),
                 ..Default::default()
             },
         )]);

@@ -1012,19 +1012,6 @@ mod host_handoff_tests {
     impl TaskPendingNotice for Pending {
         fn pending(&self) {}
     }
-    #[derive(Debug)]
-    struct EmptyInput;
-    impl novarocks_execution_types::CreationContent for EmptyInput {
-        fn encoded_len(&self) -> usize {
-            0
-        }
-        fn retained_bytes(&self) -> usize {
-            0
-        }
-        fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-            self
-        }
-    }
     fn scope() -> TestScope {
         use crate::control_runtime::preparation::{
             PREPARATION_STORAGE, PreparationBinding, PreparationCustody,
@@ -1089,7 +1076,6 @@ mod host_handoff_tests {
             reports,
             novarocks_execution_types::TaskCreationInput::new(
                 novarocks_execution_types::FrozenBytes::freeze(bytes::Bytes::new()),
-                Box::new(EmptyInput),
             ),
         );
         let parent = body.start_for_test();

@@ -124,13 +124,12 @@ struct CumulativeExchange<'a> {
     receiver_count: u32,
     endpoint: proto::QueryControlEndpoint,
     sender_fragment: bytes::Bytes,
-    receiver_fragment: proto::FrozenFragment,
+    receiver_fragment: bytes::Bytes,
     edge: u32,
 }
 
 impl<'a> CumulativeExchange<'a> {
     fn new(context: &mut ScenarioContext, receiver: &'a RawBackendSession) -> Result<Self> {
-        use prost::Message;
         let endpoint = context.handle().rpc_be_endpoint(receiver.index)?;
         let physical_edge = 1;
         let edge =
@@ -150,9 +149,7 @@ impl<'a> CumulativeExchange<'a> {
                 None,
                 RawSink::Stream { multicast: false },
                 &[],
-            )
-            .encode_to_vec()
-            .into(),
+            ),
             receiver_fragment: compiled_fragment(
                 CUMULATIVE_RECEIVER_STAGE,
                 1,
@@ -176,11 +173,10 @@ impl<'a> CumulativeExchange<'a> {
         let mut receiver = RawCreate::values(self.receiver, id);
         receiver.pipeline_dop = 1;
         receiver.exchange_input = true;
-        let mut metadata = receiver.metadata();
-        let descriptor = metadata.descriptor.as_mut().expect("fixture descriptor");
+        let mut metadata = receiver.deployment();
+        let descriptor = &mut metadata;
         let destination = proto::TaskExchangeDestination {
             task: descriptor.identity.clone(),
-            task_key: descriptor.task_key,
             destination_node_id: CUMULATIVE_RECEIVER_NODE,
             endpoint: Some(self.endpoint.clone()),
         };
@@ -200,7 +196,6 @@ impl<'a> CumulativeExchange<'a> {
                         task_id,
                         worker_process_id: task.node_execution.worker_process_id.clone(),
                     }),
-                    task_key: Some(task.task_key()),
                     sender_ordinal: task_id - first,
                 }
             })
@@ -242,16 +237,8 @@ impl CumulativeExchangeRoute {
         use prost::Message;
         let mut sender = RawCreate::values(session, task_id);
         sender.pipeline_dop = 1;
-        sender.initial_domains.push(proto::TaskDomainUpdate {
-            domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
-                proto::OpenExchangeEdgesDomain {
-                    version: 1,
-                    edge_ids: vec![self.edge],
-                },
-            )),
-        });
-        let mut metadata = sender.metadata();
-        let descriptor = metadata.descriptor.as_mut().expect("fixture descriptor");
+        let mut metadata = sender.deployment();
+        let descriptor = &mut metadata;
         descriptor
             .identity
             .as_mut()
@@ -269,17 +256,12 @@ impl CumulativeExchangeRoute {
             sender_ordinal: task_id - self.first,
             sender_count: self.sender_count,
         }];
-        metadata
-            .assignment
-            .as_mut()
-            .expect("fixture assignment")
-            .sink_edge_ids = vec![self.edge];
         proto::TaskOperation {
             envelope: Some(raw_operation_envelope(sender.max_wait_millis)),
             operation: Some(proto::task_operation::Operation::CreateTask(
                 proto::CreateTaskRequest {
-                    frozen_fragment: self.fragment.clone(),
-                    creation_metadata: metadata.encode_to_vec().into(),
+                    fragment_package: self.fragment.clone(),
+                    deployment: metadata.encode_to_vec().into(),
                 },
             )),
         }
@@ -361,8 +343,19 @@ fn create_cumulative_tasks(
             "cumulative Apply for Tasks {batch_first}–{batch_last} did not accept an original identity: {reply:?}"
         );
     }
+    for id in batch_first..=batch_last {
+        let mut identity = raw_create_identity(&RawCreate::values(session, id));
+        identity.stage_id = CUMULATIVE_SENDER_STAGE;
+        super::exchange_normal_close::open_installed_sender(
+            context,
+            session,
+            route.sender_operation(session, id),
+            identity,
+            route.edge,
+        )?;
+    }
     context.action(format!(
-        "accepted Exchange sender Tasks {batch_first} through {batch_last}"
+        "accepted and opened Exchange sender Tasks {batch_first} through {batch_last}"
     ));
     Ok(())
 }
@@ -700,7 +693,7 @@ impl Scenario for NodeExecutionObservationResume {
                 let receipt =
                     release_session_with_wait(owner, wait, "close after cumulative creation")?;
                 ensure!(
-                    receipt.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
+                    receipt.0 == proto::TaskOperationOutcome::Accepted,
                     "first close failed: {receipt:?}"
                 );
             }
@@ -756,8 +749,8 @@ impl Scenario for NodeExecutionObservationResume {
         let mut release = |session: &RawBackendSession| {
             let receipt = session.release(context)?;
             ensure!(
-                receipt == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal
-                    || !closed && receipt == proto::ReleaseNodeExecutionOutcome::Released,
+                receipt == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
+                    || !closed && receipt == proto::TaskOperationOutcome::Accepted,
                 "unexpected cleanup reply on BE[{}]: {receipt:?}",
                 session.index
             );
@@ -923,15 +916,11 @@ impl Scenario for FrozenReplayAndMembership {
         await_count(context, "the winner's create marker", 1, applied)?;
         context.action("the first legal create won and applied exactly one task on BE[0]");
 
-        // The identical request, and the same identity with every body fact
-        // changed: parallelism and its frozen domain, kernel key, instance
-        // ordinal and sink.
+        // The same Task may replay with a different package, sink and DOP.
         let exact = session.apply(first.operation(), "exact CreateTask replay")?;
         let mut variant = first.clone();
-        variant.kernel_key_low = 2;
         variant.pipeline_dop = 3;
         variant.sink = RawSink::Result;
-        variant.instance_ordinal = 9;
         let changed = session.apply(variant.operation(), "changed-body CreateTask replay")?;
         for (label, replay) in [("exact", &exact), ("changed-body", &changed)] {
             ensure!(
@@ -995,21 +984,15 @@ impl Scenario for FrozenReplayAndMembership {
             scope_outcomes.join(", ")
         ));
 
-        // Membership is checked by the accepted preparation. Failure retains
-        // the spent identity, so a later legal body cannot replace it.
-        let mut refused = RawCreate::values(&session, 2);
-        refused.initial_domains = vec![proto::TaskDomainUpdate {
-            domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
-                proto::OpenExchangeEdgesDomain {
-                    version: 1,
-                    edge_ids: vec![7],
-                },
-            )),
-        }];
-        let refusal = session.apply(refused.operation(), "CreateTask naming an unfrozen edge")?;
+        // The package is valid but its DOP domain excludes the deployment.
+        let refused = RawCreate::values(&session, 2);
+        let refusal = session.apply(
+            refused.incompatible_dop(),
+            "CreateTask outside the compiled DOP domain",
+        )?;
         ensure!(
             outcome(&refusal)? == proto::TaskOperationOutcome::Accepted,
-            "the task is accepted before its initial domain is interpreted, got {refusal:?}"
+            "the task is accepted before its DOP is bound, got {refusal:?}"
         );
         let terminal = observe_terminal_and_stops_matching(
             context,
@@ -1028,8 +1011,7 @@ impl Scenario for FrozenReplayAndMembership {
         }
         await_count(context, "both original creation markers", 2, applied)?;
         context.action("observed Task 1 Finished and Task 2 Failed, each with its actual stop");
-        let mut legal = refused.clone();
-        legal.initial_domains.clear();
+        let legal = refused.clone();
         let won = session.apply(
             legal.operation(),
             "legal body replay after failed preparation",
@@ -1047,7 +1029,7 @@ impl Scenario for FrozenReplayAndMembership {
             "the second identity must be accepted only once"
         );
         context.action(
-            "an initial domain naming an unfrozen edge failed after acceptance, and the same identity remained spent",
+            "a DOP outside the package domain failed after acceptance, and the same identity remained spent",
         );
 
         // After release nothing is created again.
@@ -1467,9 +1449,8 @@ impl RawBackendSession {
     pub(super) fn release(
         &self,
         context: &mut ScenarioContext,
-    ) -> Result<proto::ReleaseNodeExecutionOutcome> {
-        let ack = release_session(self)?;
-        let outcome = proto::ReleaseNodeExecutionOutcome::try_from(ack.outcome)?;
+    ) -> Result<proto::TaskOperationOutcome> {
+        let (outcome, _) = release_session(self)?;
         context.action(format!(
             "BE[{}] acknowledged closure of {}: {outcome:?}",
             self.index,
@@ -1495,7 +1476,7 @@ pub(super) fn compiled_fragment(
     input: Option<(u32, bool)>,
     sink: RawSink,
     rows: &[i64],
-) -> proto::FrozenFragment {
+) -> bytes::Bytes {
     compiled_values(
         fragment_id,
         dop,
@@ -1511,7 +1492,7 @@ fn compiled_values(
     input: Option<(u32, bool)>,
     sink: RawSink,
     array: impl arrow_array::Array,
-) -> proto::FrozenFragment {
+) -> bytes::Bytes {
     use arrow_schema::Field;
     use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
     use novarocks_functions::{ConstantPool, FunctionValueType};
@@ -1786,9 +1767,7 @@ fn compiled_values(
     let wire =
         novarocks_plan_codec::physical_package_v2::encode_fragment_package(&package, &Control)
             .expect("package codec");
-    proto::FrozenFragment {
-        package: wire.encode_to_vec().into(),
-    }
+    wire.encode_to_vec().into()
 }
 
 /// Every fact one raw create carries, so a test can vary exactly one body
@@ -1798,11 +1777,8 @@ pub(super) struct RawCreate {
     pub(super) node_execution: proto::NodeExecutionRef,
     pub(super) task_id: u32,
     pub(super) backend_override: Option<WorkerProcessId>,
-    pub(super) kernel_key_low: i64,
     pub(super) pipeline_dop: u32,
     pub(super) sink: RawSink,
-    pub(super) instance_ordinal: u32,
-    pub(super) initial_domains: Vec<proto::TaskDomainUpdate>,
     pub(super) max_wait_millis: u64,
     pub(super) exchange_input: bool,
     pub(super) exchange_source_backend: Option<WorkerProcessId>,
@@ -1816,15 +1792,8 @@ impl RawCreate {
             node_execution: session.node_execution_under(session.coordinator, 1),
             task_id,
             backend_override: None,
-            kernel_key_low: session
-                .query_id
-                .lo
-                .wrapping_mul(1024)
-                .wrapping_add(i64::from(task_id) * 100 + 1),
             pipeline_dop: 2,
             sink: RawSink::CountOnly,
-            instance_ordinal: 0,
-            initial_domains: Vec::new(),
             max_wait_millis: 15_000,
             exchange_input: false,
             exchange_source_backend: None,
@@ -1853,94 +1822,73 @@ impl RawCreate {
         ))
     }
 
-    fn operation_with_fragment(&self, frozen: proto::FrozenFragment) -> proto::TaskOperation {
+    pub(super) fn operation_with_fragment(&self, frozen: bytes::Bytes) -> proto::TaskOperation {
         use prost::Message;
         proto::TaskOperation {
             envelope: Some(raw_operation_envelope(self.max_wait_millis)),
             operation: Some(proto::task_operation::Operation::CreateTask(
                 proto::CreateTaskRequest {
-                    frozen_fragment: frozen.encode_to_vec().into(),
-                    creation_metadata: self.metadata().encode_to_vec().into(),
+                    fragment_package: frozen,
+                    deployment: self.deployment().encode_to_vec().into(),
                 },
             )),
         }
     }
 
-    fn task_key(&self) -> common::UniqueId {
-        common::UniqueId {
-            hi: 0x5b,
-            lo: self.kernel_key_low,
-        }
+    fn incompatible_dop(&self) -> proto::TaskOperation {
+        assert_ne!(self.pipeline_dop, 1);
+        self.operation_with_fragment(compiled_fragment(1, 1, None, self.sink, &[]))
     }
 
-    pub(super) fn metadata(&self) -> proto::CreationMetadata {
+    pub(super) fn deployment(&self) -> proto::TaskDescriptor {
         let execution = self
             .node_execution
             .query_execution_id
             .expect("a raw context carries its execution");
-        let mut node_execution = self.node_execution.clone();
+        let node_execution = &self.node_execution;
         let backend = match self.backend_override {
-            Some(backend) => {
-                let backend = proto::WorkerProcessId {
-                    value: backend.to_bytes().to_vec(),
-                };
-                node_execution.worker_process_id = Some(backend.clone());
-                backend
-            }
+            Some(backend) => proto::WorkerProcessId {
+                value: backend.to_bytes().to_vec(),
+            },
             None => node_execution
                 .worker_process_id
                 .clone()
                 .expect("a raw context carries its backend"),
         };
-        proto::CreationMetadata {
-            node_execution: Some(node_execution),
-            descriptor: Some(proto::TaskDescriptor {
-                catalog_handles: Some(Default::default()),
-                identity: Some(proto::TaskIdentity {
-                    query_execution_id: Some(execution),
-                    stage_id: 1,
-                    task_id: self.task_id,
-                    worker_process_id: Some(backend),
-                }),
-                task_key: Some(self.task_key()),
-                pipeline_dop: self.pipeline_dop,
-                split_plan_nodes: Vec::new(),
-                topology: Some(proto::TaskExchangeTopology {
-                    outbound: Vec::new(),
-                    inbound: if self.exchange_input {
-                        vec![proto::TaskExchangeInbound {
-                            destination_node_id: 10,
-                            delivery: proto::ExchangeDeliveryRequirement::DemandDriven as i32,
-                            position_shard_source_dops: None,
-                            sources: vec![proto::TaskExchangeSource {
-                                task: Some(proto::TaskIdentity {
-                                    query_execution_id: Some(execution),
-                                    stage_id: 2,
-                                    task_id: self.task_id,
-                                    worker_process_id: self
-                                        .exchange_source_backend
-                                        .map(|process| proto::WorkerProcessId {
-                                            value: process.to_bytes().to_vec(),
-                                        })
-                                        .or_else(|| self.node_execution.worker_process_id.clone()),
-                                }),
-                                task_key: Some(common::UniqueId {
-                                    hi: 0x5c,
-                                    lo: self.kernel_key_low,
-                                }),
-                                sender_ordinal: 0,
-                            }],
-                        }]
-                    } else {
-                        Vec::new()
-                    },
-                }),
+        proto::TaskDescriptor {
+            coordinator_process_id: node_execution.coordinator_process_id.clone(),
+            identity: Some(proto::TaskIdentity {
+                query_execution_id: Some(execution),
+                stage_id: 1,
+                task_id: self.task_id,
+                worker_process_id: Some(backend),
             }),
-            initial_domains: self.initial_domains.clone(),
-            assignment: Some(proto::TaskAssignment {
-                instance_ordinal: self.instance_ordinal,
-                initial_scan_ranges: Vec::new(),
-                sink_edge_ids: Vec::new(),
+            pipeline_dop: self.pipeline_dop,
+            topology: Some(proto::TaskExchangeTopology {
+                outbound: Vec::new(),
+                inbound: if self.exchange_input {
+                    vec![proto::TaskExchangeInbound {
+                        destination_node_id: 10,
+                        delivery: proto::ExchangeDeliveryRequirement::DemandDriven as i32,
+                        position_shard_source_dops: None,
+                        sources: vec![proto::TaskExchangeSource {
+                            task: Some(proto::TaskIdentity {
+                                query_execution_id: Some(execution),
+                                stage_id: 2,
+                                task_id: self.task_id,
+                                worker_process_id: self
+                                    .exchange_source_backend
+                                    .map(|process| proto::WorkerProcessId {
+                                        value: process.to_bytes().to_vec(),
+                                    })
+                                    .or_else(|| self.node_execution.worker_process_id.clone()),
+                            }),
+                            sender_ordinal: 0,
+                        }],
+                    }]
+                } else {
+                    Vec::new()
+                },
             }),
         }
     }
@@ -1994,7 +1942,6 @@ fn same_create_entity(
         return false;
     };
     original.identity == replay.identity
-        && original.accepted_domains == replay.accepted_domains
         && first_status.identity == current_status.identity
         && current_status.status_version >= first_status.status_version
 }
@@ -2920,10 +2867,7 @@ fn exchange_probe(
     else {
         bail!("exchange probe requires its actual frozen Create");
     };
-    let metadata = proto::CreationMetadata::decode(request.creation_metadata.as_ref())?;
-    let descriptor = metadata
-        .descriptor
-        .context("probe Create omits descriptor")?;
+    let descriptor = proto::TaskDescriptor::decode(request.deployment.as_ref())?;
     let inbound = descriptor
         .topology
         .as_ref()
@@ -2936,17 +2880,7 @@ fn exchange_probe(
     let stream = proto::ExchangeStreamIdentity {
         source_task: source.task.clone(),
         destination_task: descriptor.identity.clone(),
-        source_task_key_hi: source.task_key.context("probe source omits kernel")?.hi,
-        source_task_key_lo: source.task_key.context("probe source omits kernel")?.lo,
         sender_ordinal: source.sender_ordinal,
-        destination_task_key_hi: descriptor
-            .task_key
-            .context("probe destination omits kernel")?
-            .hi,
-        destination_task_key_lo: descriptor
-            .task_key
-            .context("probe destination omits kernel")?
-            .lo,
         destination_node_id: inbound.destination_node_id,
     };
     use novarocks_execution_types::ordered_retained_stream::exchange::{
@@ -2993,8 +2927,6 @@ fn exchange_probe(
         codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
             stream,
             sender_count: u32::try_from(inbound.sources.len())?,
-            sender_id: 0,
-            backend_number: 0,
             units: vec![codec::DecodedExchangeUnit {
                 range: ExchangeUnitRange {
                     sequence,
@@ -3009,7 +2941,7 @@ fn exchange_probe(
         session.original_deadline,
     )?;
     // Decode binds the response to this original Create's complete Task,
-    // kernel, source ordinal and item identity; a close for another route fails.
+    // node, source ordinal and item identity; a close for another route fails.
     Ok(ExchangeProbeResponse {
         wire_bytes: response.encoded_len(),
         outcome: match codec::decode_delivery_response(
@@ -3126,16 +3058,15 @@ impl Scenario for AcceptedPreparationControlRaces {
         require_three_backends(context)?;
         delayed_first_batch(context)?;
         let session = RawBackendSession::establish(context, 0)?;
-        let mut failed = RawCreate::values(&session, 1);
-        failed.initial_domains = vec![proto::TaskDomainUpdate {
-            domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
-                proto::OpenExchangeEdgesDomain {
-                    version: 1,
-                    edge_ids: vec![7],
-                },
-            )),
-        }];
-        ensure_accepted(&session, &failed)?;
+        let failed = RawCreate::values(&session, 1);
+        let receipt = session.apply(
+            failed.incompatible_dop(),
+            "accept a deployment outside the package DOP domain",
+        )?;
+        ensure!(
+            outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
+            "preparation failed before acceptance: {receipt:?}"
+        );
         loop {
             let receipt =
                 session.apply(failed.operation(), "observe retained preparation failure")?;
@@ -3151,7 +3082,7 @@ impl Scenario for AcceptedPreparationControlRaces {
                 ensure!(
                     status.installed == Some(false)
                         && matches!(status.termination.as_ref().and_then(|termination| termination.cause.as_ref()), Some(proto::task_termination::Cause::Failed(failure)) if failure.phase == proto::TaskFailurePhase::Preparation as i32),
-                    "invalid initial domain did not retain a preparation failure: {status:?}"
+                    "invalid deployment did not retain a preparation failure: {status:?}"
                 );
                 break;
             }
@@ -3161,8 +3092,7 @@ impl Scenario for AcceptedPreparationControlRaces {
                     .min(POLL_INTERVAL),
             );
         }
-        let mut legal_replay = failed.clone();
-        legal_replay.initial_domains.clear();
+        let legal_replay = failed.clone();
         let replay = session.apply(
             legal_replay.operation(),
             "legal replay of failed accepted identity",
@@ -3171,7 +3101,9 @@ impl Scenario for AcceptedPreparationControlRaces {
             outcome(&replay)? == proto::TaskOperationOutcome::Idempotent,
             "a failed accepted identity was replaced: {replay:?}"
         );
-        context.action("an invalid initial domain was Accepted, then retained an explicit preparation failure; a later legal body replay was Idempotent for the retained identity");
+        context.action(
+            "the accepted Task failed during DOP binding and a later legal replay was Idempotent",
+        );
 
         let receiver = |id| {
             let mut create = RawCreate::values(&session, id);
@@ -3207,13 +3139,13 @@ impl Scenario for AcceptedPreparationControlRaces {
             raw_create_identity(&racing),
         ];
         ensure!(
-            closure.outcome == proto::ReleaseNodeExecutionOutcome::Released as i32,
+            closure.0 == proto::TaskOperationOutcome::Accepted,
             "first Release must close the original node execution"
         );
         let replay = release_session(&session)?;
         ensure!(
-            replay.outcome == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal as i32
-                && replay.termination_cause == closure.termination_cause,
+            replay.0 == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
+                && replay.1.termination_cause == closure.1.termination_cause,
             "repeated closure changed the original outcome"
         );
         context.action("the third Accepted receipt was followed immediately by Release and a replay of the same closure");
@@ -3262,7 +3194,7 @@ impl Scenario for AcceptedPreparationControlRaces {
         reject_invalid_covered_subscriptions(context, &session)?;
         let released = session.release(context)?;
         ensure!(
-            released == proto::ReleaseNodeExecutionOutcome::AlreadyTerminal,
+            released == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
             "normally fenced NodeExecution did not release: {released:?}"
         );
         let late_establish = session.apply_header(
@@ -3330,14 +3262,14 @@ fn session_control_with_wait(
 
 pub(super) fn release_session(
     session: &RawBackendSession,
-) -> Result<proto::ReleaseNodeExecutionAck> {
+) -> Result<(proto::TaskOperationOutcome, proto::NodeExecutionAck)> {
     release_session_with_wait(session, 1_000, "control probe")
 }
 fn release_session_with_wait(
     session: &RawBackendSession,
     max_wait_millis: u64,
     subject: &str,
-) -> Result<proto::ReleaseNodeExecutionAck> {
+) -> Result<(proto::TaskOperationOutcome, proto::NodeExecutionAck)> {
     let node_execution = session.node_execution_under(session.coordinator, 1);
     let receipt = session_control_with_wait(
         session,
@@ -3349,22 +3281,28 @@ fn release_session_with_wait(
         max_wait_millis,
         subject,
     )?;
-    let Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) =
+    let Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) =
         receipt_verdict(&receipt)?.ack.clone()
     else {
         bail!("{subject} missing Release receipt: {receipt:?}")
     };
+    let verdict = outcome(&receipt)?;
+    use proto::{NodeExecutionState as S, TaskOperationOutcome as O};
     ensure!(
         ack.node_execution.as_ref() == Some(&node_execution)
+            && ack.accepted_domains.is_empty()
             && matches!(
-                proto::NodeExecutionState::try_from(ack.state)?,
-                proto::NodeExecutionState::Releasing
-                    | proto::NodeExecutionState::Aborting
-                    | proto::NodeExecutionState::TerminalRetained
+                (verdict, S::try_from(ack.state)?, ack.termination_cause),
+                (
+                    O::Accepted | O::NodeExecutionTerminalReceipt,
+                    S::Releasing,
+                    None
+                ) | (O::NodeExecutionTerminalReceipt, S::Aborting, Some(_))
+                    | (O::NodeExecutionTerminalReceipt, S::TerminalRetained, _)
             ),
-        "invalid closure: {ack:?}"
+        "invalid closure: {receipt:?}"
     );
-    Ok(ack)
+    Ok((verdict, ack))
 }
 
 /// Reject invalid requests at the authenticated server-streaming RPC boundary.

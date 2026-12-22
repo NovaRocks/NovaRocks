@@ -376,14 +376,11 @@ fn verify_replay(fe: &[String], anchor: &str, accepted: &[&str]) -> Result<()> {
         .filter(|l| field(l, "operation").ok() == Some(last))
         .collect();
     ensure!(
-        terminal.len() == 2
+        terminal.len() == 1
             && num(terminal[0], "enqueued")? == 1
             && num(terminal[0], "duplicate")? == 0
-            && num(terminal[1], "enqueued")? == 0
-            && num(terminal[1], "duplicate")? == 1
-            && field(terminal[0], "logical_seal")? == "true"
-            && field(terminal[1], "logical_seal")? == "false",
-        "the original ACK-drop did not replay against the same physical input"
+            && field(terminal[0], "logical_seal")? == "true",
+        "the retransmission must not enter the execution queue again"
     );
     Ok(())
 }
@@ -656,9 +653,10 @@ mod tests {
         ];
         let installed = "operation=second enqueued=1 duplicate=0 logical_seal=true";
         let repeated = "operation=second enqueued=0 duplicate=1 logical_seal=false";
-        verify_replay(&fe, QUEUE, &[installed, repeated]).unwrap();
+        verify_replay(&fe, QUEUE, &[installed]).unwrap();
+        assert!(verify_replay(&fe, QUEUE, &[installed, repeated]).is_err());
         assert!(verify_replay(&fe, QUEUE, &[installed, installed]).is_err());
         fe[4] = terminal.replace("fingerprint=d3", "fingerprint=d4");
-        assert!(verify_replay(&fe, QUEUE, &[installed, repeated]).is_err());
+        assert!(verify_replay(&fe, QUEUE, &[installed]).is_err());
     }
 }

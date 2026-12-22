@@ -59,7 +59,6 @@ mod failure_reason;
 pub mod guarded_bytes;
 mod host;
 mod inbound_capability;
-mod ingress;
 mod lifecycle;
 mod local_activity;
 pub mod read_attempt;
@@ -126,7 +125,7 @@ pub use clock::{ManualClock, ProcessMonotonicClock, WorkerMonotonicClock};
 pub use control_runtime::lifecycle_read::TaskReadError;
 pub use control_runtime::node_api::{
     ProcessMemoryAttempt, ProcessMemoryCandidate, ProcessMemoryOutcome, ProcessMemoryProtection,
-    ProcessMemorySubmission, ProcessMemoryTarget, WorkerAbortDelivery, WorkerCancelOutcome,
+    ProcessMemorySubmission, ProcessMemoryTarget, WorkerCancelOutcome, WorkerCloseDelivery,
     WorkerControlDelivery, WorkerControlReplyBody, WorkerCreateDelivery, WorkerCreateReply,
     WorkerIngressBacking, WorkerIngressPressure, WorkerIngressResponsibility,
     WorkerMonotonicInstant, WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody,
@@ -166,13 +165,8 @@ pub use convergence::{
     TaskConvergence, TaskConvergenceAdvance, TaskConvergenceRejection, TaskConvergenceSnapshot,
 };
 pub use credential_slot::NodeExecutionCredentialSlot;
-pub use domain::{
-    DomainPolicyRejection, NodeExecutionDomains, TaskDomains, commit_task_domain_updates,
-    plan_task_domain_updates, task_domain_reaches_execution, validate_task_domain_membership,
-};
+pub use domain::NodeExecutionDomains;
 pub use drain::{WorkerDrainState, WorkerServingState};
-#[cfg(novarocks_dev_controls)]
-pub use host::TestTaskUpdateConsumptionReservation;
 pub use host::{
     FinalNodeExecutionEvidence, FrozenCodecContent, HostRejection, NodeExecutionHost,
     NodeExecutionHostFactory, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
@@ -180,10 +174,9 @@ pub use host::{
     TaskExecutionHost, TaskIngressRetirement,
 };
 pub use inbound_capability::{
-    InboundFrameAdmission, InboundFrameClaim, InboundFrameDelivery, InboundRetentionSnapshot,
-    NormalClosedInbound, TaskInboundCapabilities,
+    InboundFrameAdmission, InboundFrameClaim, InboundRetentionSnapshot, NormalClosedInbound,
+    TaskInboundCapabilities,
 };
-pub use ingress::{IngressRejection, authorize_inbound_frame};
 pub use lifecycle::{
     LatchOutcome, NodeExecutionEvent, NodeExecutionOperationKind, NodeExecutionTransition,
     OperationAdmission, RootDrainAction, TaskTransition, TerminationLatch,
@@ -209,8 +202,7 @@ pub use novarocks_worker_decisions::retention::MonotonicInstant;
 pub use novarocks_execution_types::OperationWaitCaps;
 pub use receipt::{
     CancelTaskOutcome, CreateTaskOutcome, DynamicFilterReadOutcome, FinalTaskInfoOutcome,
-    NodeExecutionOutcome, OperationReceipt, ReleaseAcknowledgement, ReleaseNodeExecutionOutcome,
-    TaskDynamicFilterRead, UpdateTaskOutcome,
+    NodeExecutionOutcome, OperationReceipt, TaskDynamicFilterRead, UpdateTaskOutcome,
 };
 pub use reliable_transport::{
     ReliableTransportAckOutcome, ReliableTransportFailOpenReason, ReliableTransportFailureOutcome,
@@ -229,11 +221,6 @@ pub use task_creation_gate::{NoopTaskCreationGate, TaskCreationGate};
 pub use task_diagnostics::{
     PreparedCleanupDiagnostic, TaskDiagnosticKind, TaskSecondaryDiagnostic,
     TaskSecondaryDiagnosticsSnapshot,
-};
-pub use task_domain_execution::{
-    DomainExecutionRejection, apply_planned_task_domain_updates, apply_task_domain_updates,
-    commit_task_domain_execution_updates, plan_task_domain_execution_updates,
-    validate_task_domain_execution_membership,
 };
 pub use task_execution_ports::{
     NodeExecutionLifecycleObserver, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver,

@@ -1151,10 +1151,8 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
                 (
                     task.task_id(),
                     FrozenTask {
-                        initial_splits: Box::new([]),
                         identity: task.identity(),
                         node_execution: task.node_execution(),
-                        task_key: task.task_key(),
                         fragment_id: task.fragment_id(),
                         split_plan_nodes: task.split_plan_nodes().into(),
                         // Creation is scripted by the original accepted statuses.
@@ -1241,7 +1239,11 @@ async fn original_ready_publishes_through_the_core_while_paid_diagnostic_read_is
         [(node_execution, start.plan.headers[&node_execution].material)].into(),
     );
     let sources = start.sources;
-    let mut core = <Core as AttemptCore>::new(start).unwrap();
+    let mut core = <Core as AttemptCore>::new(
+        start,
+        crate::task_execution::manifest_projection::price_task,
+    )
+    .unwrap();
     let mut record =
         PublicationRecord::new(activation, protocol, Some(profile), Some(records.clone()));
     let covered_generation = crate::task_execution::host::adapter::tests::installed_streams(

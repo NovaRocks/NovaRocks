@@ -104,14 +104,7 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
     let failure: ExecutionFailure = novarocks_functions::KernelFailure::Cancelled.into();
     state.error_state().set_error(failure.clone());
     let completion = DriverGroupCompletion::new(1, state.error_state());
-    let context = Arc::new(TaskContext::new(
-        None,
-        state.clone(),
-        None,
-        None,
-        None,
-        None,
-    ));
+    let context = Arc::new(TaskContext::new(None, state.clone(), None, None, None));
     let runner = DriverRunner::new(driver, completion.clone(), context, Duration::ZERO);
     let executor = GlobalDriverExecutor::new(1);
     let submitted = executor.submit(vec![runner]);

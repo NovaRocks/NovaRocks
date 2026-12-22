@@ -37,5 +37,5 @@ pub use page_adapter::{PageAdapterError, PageAdapterErrorKind, SourcePageConvert
 pub use scan_queue::{
     ScheduledSplitFacts, SplitOfferOutcome, SplitPoll, SplitQueue, SplitQueueConfig,
     SplitQueueError, SplitQueueErrorKind, SplitQueueKey, SplitQueueRegistry, SplitQueueStats,
-    SplitQueues, SplitSequenceEvidence, SplitSequencePreflight,
+    SplitQueues,
 };

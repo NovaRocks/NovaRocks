@@ -69,7 +69,7 @@ impl DriverFactory {
         Self {
             id,
             op_factories,
-            dop: dop.max(1),
+            dop,
             work_pages: WorkPages::ENGINE,
         }
     }
@@ -87,34 +87,61 @@ impl DriverFactory {
         self.dop
     }
 
+    #[cfg(test)]
     pub(crate) fn instantiate_drivers(
         &self,
         ctx: &Arc<TaskContext>,
     ) -> ExecutionResult<Vec<Driver>> {
-        self.instantiate_drivers_with_schema_preparation(ctx, None)
+        let width = super::builder::positive_dop(self.dop)?;
+        let mut ids = ctx.claim_driver_ids(width)?;
+        let mut drivers = Vec::new();
+        drivers.try_reserve_exact(width).map_err(|source| {
+            super::executor::allocation_failure("reserve pipeline drivers", source)
+        })?;
+        self.instantiate_into(ctx, &mut ids, &mut drivers, None)?;
+        Ok(drivers)
     }
 
-    pub(crate) fn instantiate_drivers_with_schema_preparation(
+    pub(super) fn instantiate_into(
         &self,
         ctx: &Arc<TaskContext>,
+        ids: &mut std::ops::Range<u32>,
+        drivers: &mut Vec<Driver>,
         mut schema_preparation: Option<
             &mut dyn crate::runtime::preparation_metadata::CompiledSchemaPreparationScope,
         >,
-    ) -> ExecutionResult<Vec<Driver>> {
+    ) -> ExecutionResult<()> {
+        use super::executor::allocation_failure;
         for factory in &self.op_factories {
             factory.bind_pipeline_dop(self.dop)?;
         }
-        let mut drivers = Vec::new();
         let pipeline_profiler = ctx
             .profiler()
             .map(|p| p.child(format!("Pipeline (id={})", self.id)));
         for i in 0..self.dop {
-            let mut operators = Vec::with_capacity(self.op_factories.len());
+            ctx.check_preparation()?;
+            let mut operators = Vec::new();
+            operators
+                .try_reserve_exact(self.op_factories.len())
+                .map_err(|source| allocation_failure("reserve driver operators", source))?;
             let mut operator_profiles = Vec::new();
+            if pipeline_profiler.is_some() {
+                operator_profiles
+                    .try_reserve_exact(self.op_factories.len())
+                    .map_err(|source| allocation_failure("reserve operator profiles", source))?;
+            }
 
             let mut source_idx = None;
             let mut sink_idx = None;
-            let driver_id = ctx.next_driver_id();
+            let driver_id = ids
+                .next()
+                .and_then(|id| i32::try_from(id).ok())
+                .ok_or_else(|| {
+                    crate::exec::fragment::error::program_binding_failure(
+                        crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+                        "driver construction exceeds the claimed Task range",
+                    )
+                })?;
             if self
                 .op_factories
                 .iter()
@@ -135,6 +162,7 @@ impl DriverFactory {
                 .as_ref()
                 .map(|p| p.child(format!("Driver (id={})", driver_id)));
             for (idx, factory) in self.op_factories.iter().enumerate() {
+                ctx.check_preparation()?;
                 if factory.is_source() {
                     if source_idx.is_some() {
                         return Err(PipelineShapeFailure::MultipleSource.into());
@@ -247,7 +275,7 @@ impl DriverFactory {
                     .with_task_input_pipeline(self.op_factories[source_idx].counts_task_input()),
             ));
         }
-        Ok(drivers)
+        Ok(())
     }
 }
 

@@ -485,3 +485,62 @@ fn window_typed_output_funding_refusal_precedes_actual_birth() {
     };
     assert_eq!(error.to_string(), "original Window output funding refusal");
 }
+
+#[test]
+fn aggregate_window_binds_the_full_installed_signature_and_state() {
+    use novarocks_local_compiler::testkit::catalogue::{
+        CountInput::*, ROW_COUNT, assert_count_binding, row_count_catalog,
+    };
+    let catalog = row_count_catalog(&[Rows, Text]);
+    let shape = Shape {
+        partitioned: true,
+        ordered: true,
+        calls: vec![Call::aggregate(&ROW_COUNT, &[])],
+    };
+    let package = package(catalog.metadata(), &shape, &catalog);
+    let compile = |installed: &_| {
+        let connectors =
+            PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+        let validated =
+            validate_fragment_connectors(Arc::clone(&package), &connectors, &Control).unwrap();
+        novarocks_local_compiler::compile_fragment(
+            validated,
+            installed,
+            novarocks_local_compiler::testkit::options(),
+            &Control,
+        )
+    };
+    let program = compile(&catalog).unwrap();
+    let (node, ProgramNodeKind::Analytic { functions, .. }) = analytic(&program) else {
+        panic!("aggregate OVER")
+    };
+    let prepared = &program.resolved_calls().calls()[&ProgramCallSite::Window { node, call: 0 }];
+    let PreparedPureKernel::Window(kernel) = prepared.specialization().prepared() else {
+        panic!("expected installed aggregate window")
+    };
+    let aggregate = kernel.contract().aggregate().unwrap();
+    let resolved = &functions[0].aggregate_binding.as_ref().unwrap().1;
+    assert_eq!(
+        aggregate.phase(),
+        novarocks_functions::AggregateKernelPhase::Single
+    );
+    assert!(resolved.argument_types.is_empty());
+    assert_eq!(resolved.output_type, arrow_schema::DataType::Int64);
+    assert_count_binding(
+        &catalog,
+        functions[0].frozen_aggregate.as_ref().unwrap(),
+        resolved,
+        aggregate,
+    );
+    let error = compile(&row_count_catalog(&[Text])).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            FragmentCompileError::Owner {
+                phase: "expressions",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+}

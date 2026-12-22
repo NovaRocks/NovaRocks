@@ -300,6 +300,18 @@ impl std::fmt::Debug for ControlBindingRefusal {
     }
 }
 impl SourcePublishedSlot {
+    pub(super) fn remote_deadline(&self) -> Option<MonotonicInstant> {
+        let shared = self.0.upgrade()?;
+        let publication = shared
+            .publication
+            .lock()
+            .expect("original control publication");
+        let packet = *publication.cell.as_ref()?.read();
+        packet
+            .convergence
+            .map(|command| command.value.remote_deadline)
+    }
+
     // Tests fence the same publisher independently of the original reader's
     // actual exit. No storage/Work retirement is implied by this local fence.
     #[cfg(test)]

@@ -841,6 +841,7 @@ async fn run_original_recipe_shape(
             ),
             novarocks_coordination_types::AttemptConvergenceClosure::RemoteTrackingEnded {
                 exact_node_executions,
+                ..
             } => {
                 assert_eq!(
                     exact_node_executions.as_ref(),
@@ -878,6 +879,7 @@ async fn run_original_recipe_shape(
             }
             novarocks_coordination_types::AttemptConvergenceClosure::RemoteTrackingEnded {
                 exact_node_executions,
+                ..
             } => {
                 assert_eq!(
                     exact_node_executions.as_ref(),

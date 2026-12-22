@@ -237,7 +237,7 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
         )
     };
     let candidates = run().await.unwrap();
-    let retained_file = &candidates.files[0];
+    let retained_file = &candidates[0];
     assert_eq!(
         retained_file.partition_key,
         iceberg_partition_key(retained_file.partition_values.as_ref().unwrap())
@@ -377,10 +377,9 @@ async fn scan_candidates_skip_only_disjoint_bodies_and_keep_the_original_row_ids
         )
         .await
         .unwrap();
-        assert!(candidates.skipped_data_manifest);
-        assert_eq!(candidates.files.len(), 1);
-        assert_eq!(candidates.files[0].path, "needle");
-        assert_eq!(candidates.files[0].first_row_id, row_id);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, "needle");
+        assert_eq!(candidates[0].first_row_id, row_id);
 
         let mut conflicting = entries[0].clone();
         conflicting.partition_spec_id = i32::MAX;
@@ -474,8 +473,7 @@ async fn scan_candidates_yield_and_then_observe_the_original_stop() {
     ));
     assert!(futures::poll!(natural.as_mut()).is_pending());
     let candidates = natural.await.unwrap();
-    assert!(candidates.files.is_empty());
-    assert!(candidates.skipped_data_manifest);
+    assert!(candidates.is_empty());
     let mut stopped = Box::pin(scan_candidates(
         &table,
         domain,

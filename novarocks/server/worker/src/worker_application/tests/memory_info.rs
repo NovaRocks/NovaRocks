@@ -228,22 +228,15 @@ async fn run_root(
         novarocks_result_types::FrozenRootOutput::CountOnly,
         &[4, 5, 6],
     );
-    let metadata = protocol::CreationMetadata {
-        node_execution: Some(node_execution.clone()),
-        descriptor: Some(protocol::TaskDescriptor {
-            identity: Some(encode_task_identity(task)),
-            task_key: Some(novarocks_proto::common::UniqueId { hi: 41, lo: 42 }),
-            pipeline_dop: 1,
-            split_plan_nodes: vec![],
-            topology: Some(Default::default()),
-            catalog_handles: Some(Default::default()),
-        }),
-        initial_domains: vec![],
-        assignment: Some(body.assignment),
+    let deployment = protocol::TaskDescriptor {
+        identity: Some(encode_task_identity(task)),
+        coordinator_process_id: node_execution.coordinator_process_id.clone(),
+        pipeline_dop: 1,
+        topology: Some(Default::default()),
     };
     let create = Operation::CreateTask(protocol::CreateTaskRequest {
-        frozen_fragment: body.frozen.encode_to_vec().into(),
-        creation_metadata: metadata.encode_to_vec().into(),
+        fragment_package: body.package,
+        deployment: deployment.encode_to_vec().into(),
     });
     let mut expected = Accepted;
     loop {

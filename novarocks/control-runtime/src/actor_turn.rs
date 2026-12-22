@@ -1495,7 +1495,7 @@ impl<A: Actor> StandingInputObligation<A> {
     /// Every occurrence receives a fresh monotonic InputId; a prior effect ticket
     /// can never identify this new batch. Error returns the original neutral value.
     pub fn fill(&self, value: A::Input) -> Result<InputId, (ActorTurnError, A::Input)> {
-        self.fill_inner(None, value)
+        self.fill_inner(None, value, None)
     }
     /// The original producer position and financial author remain distinct.
     pub fn fill_from_author(
@@ -1503,12 +1503,24 @@ impl<A: Actor> StandingInputObligation<A> {
         author: &InputAuthor,
         value: A::Input,
     ) -> Result<InputId, (ActorTurnError, A::Input)> {
-        self.fill_inner(Some(author), value)
+        self.fill_inner(Some(author), value, None)
+    }
+    /// Choose the input at admission under the original inbox lock. Waiting
+    /// for the lock is part of the caller's budget. Keep the unused input
+    /// outside the locked section for destruction.
+    pub fn fill_before(
+        &self,
+        deadline: std::time::Instant,
+        value: A::Input,
+        expired: A::Input,
+    ) -> Result<InputId, (ActorTurnError, A::Input)> {
+        self.fill_inner(None, value, Some((deadline, expired)))
     }
     fn fill_inner(
         &self,
         author: Option<&InputAuthor>,
-        value: A::Input,
+        mut value: A::Input,
+        mut cutoff: Option<(std::time::Instant, A::Input)>,
     ) -> Result<InputId, (ActorTurnError, A::Input)> {
         let observed = self.runtime.shared.observation.now();
         if !self.active {
@@ -1539,6 +1551,11 @@ impl<A: Actor> StandingInputObligation<A> {
             )
         {
             return Err((error, value));
+        }
+        if let Some((deadline, expired)) = &mut cutoff
+            && std::time::Instant::now() >= *deadline
+        {
+            std::mem::swap(&mut value, expired);
         }
         let result = inbox.fill_standing_input(
             self.standing_input_id,

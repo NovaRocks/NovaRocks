@@ -352,3 +352,45 @@ fn nested_explicit_helpers_without_ambient_flush_on_each_exit_and_unwind() {
     );
     assert_eq!(binding::pending_bytes(), 0);
 }
+
+#[test]
+fn first_batch_and_ordinary_requeue_keep_service_storage_outside_the_task() {
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+
+    let manager = LocalMemoryManager::for_worker(16 << 20, 0, 4 << 20).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let attempt = Arc::new(AttemptMemoryLimit::new());
+    let task = query
+        .open_memory_context(&attempt, MemoryConsumer::Stage(1))
+        .unwrap();
+    let lane = manager.create_service_observation();
+    let owner = lane.explicit_owner();
+    let mut queue = std::collections::VecDeque::new();
+    let block = task.run(|| Box::new([42u8; 1024])).unwrap();
+    let original = task.accounted_bytes();
+    assert!(original > 0);
+    task.run(|| {
+        owner.try_reserve_deque(&mut queue, 128).unwrap();
+        queue.push_back(block);
+    })
+    .unwrap();
+    let bytes = || lane.snapshot().tagged_bytes;
+    assert_eq!(bytes() as usize, queue.capacity() * size_of::<usize>() + 8);
+    let before = bytes();
+    task.run(|| owner.try_reserve_deque(&mut queue, usize::MAX))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(bytes(), before);
+    assert_eq!(queue[0][0], 42);
+    let grow = queue.capacity();
+    task.run(|| owner.reserve_deque(&mut queue, grow)).unwrap();
+    assert!(bytes() > before);
+    assert_eq!(task.accounted_bytes(), original);
+    drop(queue.pop_front());
+    binding::flush_current();
+    assert_eq!(task.accounted_bytes(), 0);
+    assert!(bytes() > 0);
+    drop(queue);
+    assert_eq!(bytes(), 0);
+    lane.stop_producing().unwrap();
+}

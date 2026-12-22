@@ -64,6 +64,7 @@ impl ControlLifecycleFact {
                 node_execution,
                 retirement,
             } => ControlInput::ExecutionRetired {
+                decision: None,
                 node_execution,
                 retirement: retirement.local(),
             },
@@ -71,6 +72,7 @@ impl ControlLifecycleFact {
                 node_execution,
                 retirement,
             } => ControlInput::NodeExecutionExpired {
+                decision: None,
                 node_execution,
                 retirement: retirement.local(),
             },

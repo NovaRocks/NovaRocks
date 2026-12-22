@@ -237,16 +237,23 @@ impl TaskResultTransport for RpcTaskResultTransport {
         #[cfg(novarocks_dev_controls)]
         if let Ok((client, _)) = self.client_of(key.identity())
             && let Some(control) = client.control_rpc()
-            && let Some(replay) = control.replay_for(key.identity())
+            && let Some((replay, dial_held)) = control.replay_for(key.identity())
         {
             return Box::pin(async move {
                 self.client_of(replay.identity())?
                     .0
                     .retire_short_probe_channel()?;
-                let (held, actual) = tokio::join!(biased;
-                    self.read_final_info(replay),
-                    self.read_final_info(key),
-                );
+                // Independent pool jobs can start in either order. Start the
+                // other read only once the replay's cold dial is actually held.
+                let mut replay_read = self.read_final_info(replay);
+                tokio::select! {
+                    _ = dial_held => {}
+                    early = &mut replay_read => {
+                        early?;
+                        return Err("statistics replay completed before its cold dial was held".into());
+                    }
+                }
+                let (held, actual) = tokio::join!(replay_read, self.read_final_info(key));
                 if !matches!(held?, FinalTaskInfoRead::Available(_)) {
                     return Err("retained statistics were unavailable on replay".into());
                 }

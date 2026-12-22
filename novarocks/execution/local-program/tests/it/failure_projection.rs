@@ -19,8 +19,9 @@ use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_local_program::*;
 
 #[test]
-fn actual_sink_shape_and_support_limit_keep_distinct_facts() {
+fn actual_sink_shape_preserves_duplicate_column_failure() {
     let duplicate = StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         1,
         DataStreamPartitionType::Unpartitioned,
         vec![],
@@ -35,31 +36,8 @@ fn actual_sink_shape_and_support_limit_keep_distinct_facts() {
     .unwrap_err();
     assert_eq!(duplicate, StaticSinkError::DuplicateOutputColumn);
     assert_eq!(duplicate.failure_fact().class(), FailureClass::Invariant);
-    let oversized = StaticStreamBranch::try_new(
-        1,
-        DataStreamPartitionType::Unpartitioned,
-        vec![],
-        vec![SlotId::new(7); novarocks_local_program::MAX_STATIC_SINK_COLUMNS + 1],
-        novarocks_local_program::StaticStreamContract {
-            order: novarocks_local_program::ExchangeInputOrder::Unordered,
-            role: novarocks_local_program::ProgramOutputRole::Relational,
-            delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-            routing: novarocks_local_program::StaticStreamRouting::Ordinary,
-        },
-    )
-    .unwrap_err();
-    assert_eq!(oversized, StaticSinkError::TooManyColumns);
-    let facts = oversized.failure_fact();
-    assert_eq!(facts.class(), FailureClass::Resource);
-    assert_eq!(facts.representation(), None);
-    let resource = facts.resource().unwrap();
-    assert_eq!(
-        resource.limit,
-        Some(novarocks_local_program::MAX_STATIC_SINK_COLUMNS as u64)
-    );
-    assert_eq!(resource.requested, None);
-    assert_eq!(resource.committed, None);
-    assert_eq!(SinkCompileError::Sink(oversized).failure_fact(), facts);
+    let fact = duplicate.failure_fact();
+    assert_eq!(SinkCompileError::Sink(duplicate).failure_fact(), fact);
 }
 
 #[test]
@@ -128,19 +106,12 @@ fn actual_layout_conversion_keeps_type_depth_and_geometry_instead_of_mismatch() 
     }
 }
 #[test]
-fn program_compilation_preserves_control_and_configured_support_bound() {
+fn program_compilation_preserves_control() {
     let stopped = LayoutCompileError::Control(CompileControlError::Cancelled);
     assert_eq!(
         stopped.failure_fact(),
         CompileControlError::Cancelled.failure_fact()
     );
-    let wide = ProgramCompileError::Program(LocalProgramError::TooManyNodes);
-    assert_eq!(wide.failure_fact().class(), FailureClass::Resource);
-    assert_eq!(
-        wide.failure_fact().resource().unwrap().limit,
-        Some(novarocks_local_program::MAX_PROGRAM_NODES as u64)
-    );
-    assert!(wide.source().unwrap().is::<LocalProgramError>());
 }
 
 #[test]

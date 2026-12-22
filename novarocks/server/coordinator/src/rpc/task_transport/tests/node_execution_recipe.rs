@@ -19,7 +19,7 @@
 //! No Root identity, output kind, result segment, End or ACK exists here.
 //! These external facts are not BE execution or FE local-exit evidence.
 use super::*;
-use novarocks_execution_types::ReleaseOutcome;
+
 use novarocks_rpc_codec::operation::DecodedOperation as D;
 use std::collections::BTreeMap;
 
@@ -267,16 +267,23 @@ impl NodeExecutionOnly {
         &mut self,
         request: &proto::ApplyTaskOperationsRequest,
         held: &[tokio::sync::mpsc::Sender<Result<proto::TaskStatusStreamEvent, Status>>],
+        control: Option<Vec<codec::DecodedOperation>>,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
-        let decoded = request
-            .operations
-            .iter()
-            .map(|wire| {
-                codec::decode_operation(wire, FieldPath::root("node_execution_only")).map_err(
-                    |_| Status::invalid_argument("node-execution-only operation did not decode"),
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let decoded = if let Some(control) = control {
+            control
+        } else {
+            request
+                .operations
+                .iter()
+                .map(|wire| {
+                    codec::decode_operation(wire, FieldPath::root("node_execution_only")).map_err(
+                        |_| {
+                            Status::invalid_argument("node-execution-only operation did not decode")
+                        },
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let header_receipt = accept_header(request, |p| {
             self.require_node_execution(p)?;
             if self.released || self.abort_cause.is_some() {
@@ -299,13 +306,14 @@ impl NodeExecutionOnly {
                     ))
                 }
                 D::UpdateTask(update) => {
-                    let request = update.request();
+                    let request = &update;
                     if !self.established
                         || self.released
                         || ((self.abort_cause.is_some())
-                            && request.domains().iter().any(|domain| {
-                                matches!(domain, TaskDomainUpdate::OpenExchangeEdges { .. })
-                            }))
+                            && matches!(
+                                request.domain(),
+                                TaskDomainUpdate::OpenExchangeEdges { .. }
+                            ))
                     {
                         return Err(Status::failed_precondition(
                             "Update follows its original node execution fence",
@@ -332,27 +340,28 @@ impl NodeExecutionOnly {
                 }
                 D::ReleaseNodeExecution(release) => {
                     self.require_node_execution(release.node_execution())?;
-                    if !self.released {
+                    if !self.released && self.abort_cause.is_none() {
                         self.released = true;
                     } else {
-                        outcome = OperationOutcome::Idempotent;
+                        outcome = OperationOutcome::NodeExecutionTerminalReceipt;
                     }
-                    let mut receipt = codec::encode_release_ack(
+                    let mut receipt = encode_node_execution_ack(&NodeExecutionReceipt::new(
                         self.node_execution,
-                        ReleaseOutcome::Released,
-                        NodeExecutionState::TerminalRetained,
-                    )
+                        if outcome == OperationOutcome::Accepted {
+                            NodeExecutionState::Releasing
+                        } else {
+                            NodeExecutionState::TerminalRetained
+                        },
+                    ))
                     .unwrap();
                     receipt.termination_cause =
                         self.abort_cause.map(codec::encode_abort_cause_field);
-                    Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-                        receipt,
-                    ))
+                    Some(proto::task_operation_verdict::Ack::NodeExecution(receipt))
                 }
                 D::AbortNodeExecution(abort) => {
                     self.require_node_execution(abort.node_execution())?;
-                    if self.released {
-                        outcome = OperationOutcome::Idempotent;
+                    if self.released || self.abort_cause.is_some() {
+                        outcome = OperationOutcome::NodeExecutionTerminalReceipt;
                     } else if self.abort_cause.is_none() {
                         self.abort_cause = Some(abort.cause());
                     }
@@ -368,8 +377,8 @@ impl NodeExecutionOnly {
                     };
                     Some(proto::task_operation_verdict::Ack::NodeExecution(
                         encode_node_execution_ack(
-                            &NodeExecutionReceipt::new(self.node_execution, state),
-                            self.abort_cause,
+                            &NodeExecutionReceipt::new(self.node_execution, state)
+                                .with_termination_cause(self.abort_cause),
                         )
                         .unwrap(),
                     ))
@@ -545,6 +554,7 @@ impl TaskWirePeer {
     pub(super) fn apply_node_execution_only(
         &self,
         request: proto::ApplyTaskOperationsRequest,
+        control: Option<Vec<codec::DecodedOperation>>,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
         let mut state = self.state.lock().expect("peer state");
         state.applied.push(request.clone());
@@ -556,7 +566,7 @@ impl TaskWirePeer {
         let response = node_execution_only
             .as_mut()
             .expect("exact original node execution recipe")
-            .apply(&request, held)?;
+            .apply(&request, held, control)?;
         if node_execution_only.as_ref().unwrap().released {
             held.clear();
         }

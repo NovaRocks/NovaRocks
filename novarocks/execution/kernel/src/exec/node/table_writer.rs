@@ -1094,7 +1094,7 @@ impl PositionShardWriterSources {
             .filter(|source| Arc::ptr_eq(&source.roster, self))
             .and_then(|source| self.sources.get(source.sender_ordinal))
             .ok_or_else(Self::invalid_source)?;
-        let key = source.task_key();
+        let key = source.task().task_key();
         let mut bytes = [0; 16];
         bytes[..8].copy_from_slice(&key.high().to_be_bytes());
         bytes[8..].copy_from_slice(&key.low().to_be_bytes());
@@ -1110,65 +1110,7 @@ impl PositionShardWriterSources {
 }
 
 #[cfg(test)]
-mod position_shard_source_tests {
-    use super::*;
-    use crate::exec::chunk::Chunk;
-    use novarocks_cluster_types::UniqueId;
-    use novarocks_execution_types::identity::TaskIdentity;
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-
-    #[test]
-    fn compact_source_retains_exact_roster_through_chunk_slice() {
-        assert_eq!(
-            std::mem::size_of::<Option<PositionShardChunkSource>>(),
-            2 * std::mem::size_of::<usize>()
-        );
-        let task = |process| {
-            TaskIdentity::new(
-                QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
-                StageId::new(1).unwrap(),
-                TaskId::new(1).unwrap(),
-                process,
-            )
-        };
-        let key = UniqueId::new(3, 4);
-        let source = ExchangeSource::new(
-            task(novarocks_cluster_types::testkit::worker_process_id()),
-            key,
-            0,
-        );
-        let other_process = ExchangeSource::new(
-            task(novarocks_cluster_types::testkit::worker_process_id()),
-            key,
-            0,
-        );
-        let group = ConnectorMutationContributionGroupId::from_bytes([1; 32]);
-        let width = NonZeroU32::new(4).unwrap();
-        let roster = || {
-            Arc::new(PositionShardWriterSources {
-                group,
-                receiver_node: 7,
-                sources: vec![(source, width)],
-            })
-        };
-        let original = roster();
-        assert!(original.matches_receiver(7, group, 1));
-        assert!(!original.matches_receiver(8, group, 1));
-        assert!(original.authenticate(other_process).is_err());
-        assert!(original.bind(None).is_err());
-
-        let mut chunk = Chunk::default();
-        chunk.set_position_shard_source(original.authenticate(source).unwrap());
-        let slice = chunk.slice(0, 0);
-        drop(chunk);
-        assert!(roster().bind(slice.position_shard_source()).is_err());
-        let admitted = original.bind(slice.position_shard_source()).unwrap();
-        assert_eq!(admitted.group(), group);
-        assert_eq!(admitted.driver_count(), width);
-        assert_eq!(admitted.task_key()[..8], key.high().to_be_bytes());
-        assert_eq!(admitted.task_key()[8..], key.low().to_be_bytes());
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod runtime_projection_tests {

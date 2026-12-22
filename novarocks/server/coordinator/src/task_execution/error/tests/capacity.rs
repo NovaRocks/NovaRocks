@@ -42,10 +42,7 @@ fn measured_request_bytes_and_known_zero_survive_the_canonical_boundary() {
         assert_eq!(input.fact(), original);
         let facts = input.fact().resource().unwrap();
         assert_eq!(facts.dimension, ResourceDimension::Bytes);
-        let (limit, actual) = match bound {
-            CapacityBound::OperationBytes { limit, actual } => (limit, actual),
-            _ => unreachable!(),
-        };
+        let CapacityBound::OperationBytes { limit, actual } = bound;
         assert_eq!(facts.limit, Some(limit as u64));
         assert_eq!(facts.requested, Some(actual as u64));
         assert_eq!(facts.required_growth, None);

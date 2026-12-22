@@ -70,10 +70,8 @@ pub(crate) fn start() -> AttemptStart {
                 tasks: [(
                     root.task_id(),
                     FrozenTask {
-                        initial_splits: Box::new([]),
                         identity: root,
                         node_execution,
-                        task_key: original.task_key(),
                         fragment_id: original.fragment_id(),
                         split_plan_nodes: Box::new([]),
                         creation: FrozenCreation {
@@ -126,7 +124,6 @@ pub(crate) fn start() -> AttemptStart {
             },
             retry: Default::default(),
             pumps: Box::new([]),
-            require_split_completion: false,
             require_all_task_terminals: false,
         },
         ids: IdSeed::new(1, 100),
@@ -161,7 +158,17 @@ pub(crate) fn installed_streams(
     core: &mut novarocks_attempt::Core,
     sources: AttemptSources,
     now: MonotonicInstant,
+    record: Option<&mut crate::task_execution::host::publication::PublicationRecord>,
+) -> std::collections::BTreeMap<novarocks_execution_types::NodeExecutionRef, NonZeroU64> {
+    observe_installed_streams(core, sources, now, record, |_, _| {})
+}
+
+pub(crate) fn observe_installed_streams(
+    core: &mut novarocks_attempt::Core,
+    sources: AttemptSources,
+    now: MonotonicInstant,
     mut record: Option<&mut crate::task_execution::host::publication::PublicationRecord>,
+    mut opened: impl FnMut(AttemptActionId, Arc<novarocks_attempt::observation::SubscriptionRequest>),
 ) -> std::collections::BTreeMap<novarocks_execution_types::NodeExecutionRef, NonZeroU64> {
     use novarocks_attempt::{
         AttemptCore,
@@ -173,9 +180,8 @@ pub(crate) fn installed_streams(
         port_output::AttemptToLogicalBody,
     };
     use novarocks_execution_types::{
-        CreateTaskReceipt, DomainProgression, NodeExecutionReceipt, NodeExecutionState,
-        OperationOutcome, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
-        operation::OperationResult,
+        CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionState, OperationOutcome,
+        TaskDomainReceipt, TaskStatus, UpdateTaskReceipt, operation::OperationResult,
     };
     let mut streams = std::collections::BTreeMap::new();
     let mut queue =
@@ -221,21 +227,28 @@ pub(crate) fn installed_streams(
                             OperationIntent::CreateTask { identity, .. } => {
                                 AckPayload::Create(Box::new(CreateTaskReceipt::new(
                                     *identity,
-                                    vec![],
                                     TaskStatus::created(*identity),
                                 )))
                             }
                             OperationIntent::UpdateTask {
-                                identity, domains, ..
+                                identity, domain, ..
                             } => {
-                                let receipts=domains.iter().map(|domain|match domain {
-                                TaskDomainIntent::OpenExchangeEdges {version,edges}=>TaskDomainReceipt::OpenExchangeEdges {
-                                    accepted_version:*version,opened:edges.clone(),progression:DomainProgression::Apply},
-                                TaskDomainIntent::CloseExchangeDestination {version,..}=>TaskDomainReceipt::CloseExchangeDestination {
-                                    accepted_version:*version,progression:DomainProgression::Apply},
-                                other=>panic!("no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"),
-                            }).collect();
-                                AckPayload::Update(UpdateTaskReceipt::new(*identity, receipts))
+                                let receipt = match domain.as_ref() {
+                                    TaskDomainIntent::OpenExchangeEdges { edges } => {
+                                        TaskDomainReceipt::OpenExchangeEdges {
+                                            opened: edges.clone(),
+                                        }
+                                    }
+                                    TaskDomainIntent::CloseExchangeDestination { destinations } => {
+                                        TaskDomainReceipt::CloseExchangeDestination {
+                                            destinations: destinations.clone(),
+                                        }
+                                    }
+                                    other => panic!(
+                                        "no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"
+                                    ),
+                                };
+                                AckPayload::Update(UpdateTaskReceipt::new(*identity, receipt))
                             }
                             other => panic!(
                                 "unexpected operation during initial subscriptions: {other:?}"
@@ -267,6 +280,7 @@ pub(crate) fn installed_streams(
                             .insert(request.node_execution, request.generation)
                             .is_none()
                     );
+                    opened(effect.id, request);
                     continue;
                 }
                 EffectBody::Publish(publication) if record.is_some() => record
@@ -720,7 +734,10 @@ fn original_runtime_commits_complete_batch_and_projects_isolated_failure() {
     );
     assert!(runtime.poll_one(Tick(1)).unwrap());
     assert!(runtime.snapshot(actor).unwrap().failed);
-    assert!(matches!(receipt.submit(), Err(ActorTurnError::ActorFailed)));
+    assert!(matches!(
+        receipt.submit(None),
+        Err(ActorTurnError::ActorFailed)
+    ));
     let failed = runtime.take_failure_payload(actor).unwrap();
     assert!(failed.is_some());
     let actions: Vec<_> = runtime
@@ -967,10 +984,10 @@ mod owner_control;
 #[test]
 fn original_creation_and_response_limits_precede_freezing_the_input() {
     use crate::task_execution::{
-        creation::tests::metadata_freezes_on_this_thread, tests::unstarted_chain_graph,
+        creation::tests::deployment_freezes_on_this_thread, tests::unstarted_chain_graph,
     };
     use novarocks_attempt::error::{CapacityBound, TaskExecutionError};
-    let before = metadata_freezes_on_this_thread();
+    let before = deployment_freezes_on_this_thread();
     let mut start = start();
     let mut next = NonZeroU64::new(10).unwrap();
     let (graph, creations) = unstarted_chain_graph()
@@ -1011,7 +1028,11 @@ fn original_creation_and_response_limits_precede_freezing_the_input() {
     transport.ordinary_response_max_bytes = reply;
     let first_dispatch = |start: AttemptStart| {
         let sources = start.sources;
-        let mut core = <Core as AttemptCore>::new(start).unwrap();
+        let mut core = <Core as AttemptCore>::new(
+            start,
+            crate::task_execution::manifest_projection::price_task,
+        )
+        .unwrap();
         let mut step = |source, sequence, input| {
             core.handle(
                 MonotonicInstant::from_origin(Duration::ZERO),
@@ -1082,7 +1103,7 @@ fn original_creation_and_response_limits_precede_freezing_the_input() {
             .iter()
             .any(|e| matches!(e.body, EffectBody::SendBatch { .. }))
     );
-    assert_eq!(before, metadata_freezes_on_this_thread());
+    assert_eq!(before, deployment_freezes_on_this_thread());
     drop(creations);
 }
 
@@ -1093,7 +1114,11 @@ fn ordered_root_receipt_and_original_deadline_failure_have_independent_actions()
     let activation = start.activation.identity;
     let sources = start.sources;
     let deadline = start.plan.max_error_duration;
-    let mut core = <Core as AttemptCore>::new(start).unwrap();
+    let mut core = <Core as AttemptCore>::new(
+        start,
+        crate::task_execution::manifest_projection::price_task,
+    )
+    .unwrap();
     let mut input = |at, source, sequence, value| {
         core.handle(
             MonotonicInstant::from_origin(at),

@@ -548,5 +548,4 @@ const fn uuid_bytes(high: i64, low: i64) -> [u8; 16] {
 }
 
 #[cfg(test)]
-#[path = "compiled_writer_binding_tests.rs"]
 pub(crate) mod tests;

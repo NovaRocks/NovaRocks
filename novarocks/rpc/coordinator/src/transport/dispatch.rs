@@ -291,7 +291,7 @@ impl Client {
         use crate::data_runtime::SubscriptionRoute;
 
         let key = self.channel_key(method)?;
-        let opening = self.data_runtime.open_subscription(key.clone())?;
+        let opening = self.data_runtime.open_subscription(key)?;
         loop {
             if deadline.is_some_and(|at| Instant::now() >= at) {
                 return Err(self.subscription_expired());
@@ -301,10 +301,11 @@ impl Client {
             let acquired = match opening.route()? {
                 SubscriptionRoute::Ready(c) => c,
                 SubscriptionRoute::Dial(dial, siblings) => {
+                    let wait = super::dial::start(&self.data_runtime, *dial);
                     tokio::select! {
                         biased;
                         _=wait_for_return(siblings)=>continue,
-                        result=super::acquire_dial(&self.data_runtime,key.clone(),*dial,deadline)=>result?,
+                        result=wait.acquire(&self.data_runtime)=>result?,
                     }
                 }
             };

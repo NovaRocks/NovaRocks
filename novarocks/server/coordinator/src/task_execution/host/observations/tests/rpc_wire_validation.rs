@@ -381,7 +381,11 @@ fn assert_original_failure_reaches_core(original: ReceivedObservation) {
         AttemptActivationIdentity::from_parts(92, identity.query_execution_id(), 1);
     let activation = start.activation.identity;
     let sources = start.sources;
-    let mut core = Core::new(start).unwrap();
+    let mut core = Core::new(
+        start,
+        crate::task_execution::manifest_projection::price_task,
+    )
+    .unwrap();
     let generation = crate::task_execution::host::adapter::tests::confirmed_streams(
         &mut core,
         sources,

@@ -55,12 +55,6 @@ impl TaskAnswerRef<'_> {
             Self::Decided(task) => task.status().clone(),
         }
     }
-    fn initial_domains(self) -> Arc<Vec<novarocks_execution_types::TaskDomainReceipt>> {
-        match self {
-            Self::Live(task) => task.initial_domain_receipts.clone(),
-            Self::Decided(task) => task.initial_domains.clone(),
-        }
-    }
     fn replay_creation(self) -> Result<NodeExecutionReplyBody, CoreError> {
         match self {
             Self::Live(task) => {
@@ -89,9 +83,8 @@ impl TaskAnswerRef<'_> {
         let status = self.status();
         Ok(NodeExecutionReplyBody::Create {
             outcome: OperationOutcome::Idempotent,
-            receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::from_shared(
+            receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::new(
                 status.identity(),
-                self.initial_domains(),
                 status,
             )),
         })
@@ -177,11 +170,10 @@ impl<'a> AnswerView<'a> {
     ) -> NodeExecutionAcknowledgement {
         NodeExecutionAcknowledgement {
             outcome,
-            receipt: Arc::new(novarocks_execution_types::NodeExecutionReceipt::new(
-                self.identity,
-                self.state,
-            )),
-            termination_cause: self.cause,
+            receipt: Arc::new(
+                novarocks_execution_types::NodeExecutionReceipt::new(self.identity, self.state)
+                    .with_termination_cause(self.cause),
+            ),
         }
     }
     pub(super) fn header_acknowledgement(
@@ -220,21 +212,11 @@ impl<'a> AnswerView<'a> {
             ];
             ack.receipt = Arc::new(
                 novarocks_execution_types::NodeExecutionReceipt::new(self.identity, self.state)
+                    .with_termination_cause(self.cause)
                     .with_domains(domains),
             );
         }
         ack
-    }
-    pub(super) fn release(
-        &self,
-        release: novarocks_execution_types::ReleaseOutcome,
-    ) -> NodeExecutionReplyBody {
-        NodeExecutionReplyBody::Release {
-            node_execution: self.identity,
-            release,
-            state: self.state,
-            termination_cause: self.cause,
-        }
     }
     fn accepted_task(
         &self,
@@ -371,14 +353,11 @@ impl<'a> AnswerView<'a> {
                     }
                 }
             }
-            NodeExecutionCommand::Abort { .. } => {
+            NodeExecutionCommand::Abort { .. } | NodeExecutionCommand::Release => {
                 Answer::body(NodeExecutionReplyBody::NodeExecution(
                     self.acknowledgement(OperationOutcome::NodeExecutionTerminalReceipt),
                 ))
             }
-            NodeExecutionCommand::Release => Answer::body(
-                self.release(novarocks_execution_types::ReleaseOutcome::AlreadyTerminal),
-            ),
         })
     }
     pub(super) fn decided_task_command(

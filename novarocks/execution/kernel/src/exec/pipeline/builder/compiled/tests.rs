@@ -30,7 +30,6 @@ fn run(program: Arc<novarocks_local_program::LocalProgram>) -> Vec<Chunk> {
         None,
         None,
         None,
-        None,
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     ));
     let output = ResultSinkBuffer::new();
@@ -230,4 +229,24 @@ pub(super) mod exchange_support;
 mod join;
 mod table_function;
 mod time_slice;
+mod union;
 pub(super) mod writer;
+
+fn assemble(
+    program: &Arc<novarocks_local_program::LocalProgram>,
+    writers: crate::runtime::task::CompiledWriterBindings,
+    dop: i32,
+) -> crate::runtime::task::ExecutionResult<super::PipelineGraph> {
+    super::build_compiled_pipeline_graph(
+        program,
+        super::ExchangeBindings::default(),
+        super::ScanBindings::default(),
+        writers,
+        None,
+        super::DependencyManager::new(),
+        dop,
+        None,
+        crate::runtime::execution_runtime::test_execution_function_set(),
+        Arc::new(super::RuntimeErrorState::default()),
+    )
+}
