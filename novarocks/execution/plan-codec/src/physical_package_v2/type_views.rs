@@ -521,6 +521,8 @@ pub(crate) struct PackageTypeViews<'source> {
     control: &'source dyn PureCompileControl,
     collection_floor: TypeViewFacts,
     occurrences: Vec<TypeOccurrenceRow<'source>>,
+    // Keep traversal order and original loans intact. Break ties by source position.
+    by_occurrence: Vec<usize>,
     values: Vec<(u32, &'source p::ValueType)>,
     fields: Vec<BorrowedFieldTypeRoot<'source>>,
     source_fields: Vec<(u32, &'source Arc<Field>)>,
@@ -644,20 +646,35 @@ impl<'source> PackageTypeViews<'source> {
         validate: impl Fn(&TypeOccurrenceRow<'source>) -> Result<u32, TypeViewError>,
     ) -> Result<u32, TypeViewError> {
         self.check_package_in(self.package, budget, work)?;
-        budget.before_steps(mul(self.occurrences.len(), 2)?)?;
+        let mut low = 0;
+        let mut high = self.by_occurrence.len();
+        // Lower bound, then at most two comparisons and one completed match.
+        budget.before_steps((usize::BITS - high.leading_zeros()) as usize + 3)?;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let row = &self.occurrences[self.by_occurrence[mid]];
+            if row.occurrence < occurrence {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+            work.step()?;
+        }
         let mut found = None;
-        for row in &self.occurrences {
+        for &i in &self.by_occurrence[low..] {
+            let row = &self.occurrences[i];
             let matches = row.occurrence == occurrence;
             work.step()?;
-            if matches {
-                let id = validate(row)?;
-                if found.replace(id).is_some() {
-                    return Err(TypeViewError::InvalidSource(
-                        "type occurrence root is ambiguous",
-                    ));
-                }
-                work.step()?;
+            if !matches {
+                break;
             }
+            let id = validate(row)?;
+            if found.replace(id).is_some() {
+                return Err(TypeViewError::InvalidSource(
+                    "type occurrence root is ambiguous",
+                ));
+            }
+            work.step()?;
         }
         found.ok_or(TypeViewError::InvalidSource(
             "type occurrence root is absent",
@@ -958,6 +975,7 @@ pub(crate) fn collect_package_type_views_in<'source>(
         control: work.control(),
         collection_floor: TypeViewFacts::default(),
         occurrences: Vec::new(),
+        by_occurrence: Vec::new(),
         values: Vec::new(),
         fields: Vec::new(),
         source_fields: Vec::new(),
@@ -972,6 +990,26 @@ pub(crate) fn collect_package_type_views_in<'source>(
         next_field_id: 0,
     };
     visit_package_type_sources_admitted_in(package, &mut capture, work)?;
+    let rows = &capture.views.occurrences;
+    let index = &mut capture.views.by_occurrence;
+    let mut request = capture_source_input_reserve(index, rows.len())?;
+    capture
+        .budget
+        .admit_input_reserves_in(std::slice::from_mut(&mut request), rows.len())?;
+    capture.budget.reserve_input_in(index, request, work)?;
+    for i in 0..rows.len() {
+        index.push(i);
+        work.step()?;
+    }
+    crate::value_type_table::resources::sort_by_id_work_observed(
+        index,
+        |&i| (rows[i].occurrence, i),
+        &mut || -> Result<(), TypeViewError> {
+            capture.budget.before_steps(1)?;
+            work.step()?;
+            Ok(())
+        },
+    )?;
     capture.views.collection_floor = capture.budget.facts();
     Ok(capture.views)
 }
