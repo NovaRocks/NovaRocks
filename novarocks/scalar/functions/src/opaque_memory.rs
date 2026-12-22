@@ -26,7 +26,7 @@ pub trait OpaqueAllocationHost: Send + Sync {
     fn release_opaque(&self, bytes: usize);
 }
 
-// Design: ADR-0362 (docs/adr/ADR-0362-settle-retained-storage-from-public-capacities.md)
+// Design: ADR-0364 (docs/adr/ADR-0364-settle-retained-storage-from-public-capacities.md)
 /// Transfer net growth from the operation and register only the shortfall.
 /// Both owners keep their original balances if the host refuses the request.
 pub fn reconcile_opaque_retained<E>(

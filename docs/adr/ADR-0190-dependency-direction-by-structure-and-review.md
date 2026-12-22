@@ -15,7 +15,7 @@ partially-supersedes:
   - id: ADR-0179
     scope: "Permanent dependency-graph boundary guard; publication lifecycle decisions remain active"
 partially-superseded-by:
-  - id: ADR-0362
+  - id: ADR-0364
     scope: "Only the temporary retention of resource checks in the scalar build scripts."
   - id: ADR-0194
     scope: "Only the statement that global Clippy remains warning-only and strictness is deferred; dependency governance, resource estimation, and all other conclusions remain active"

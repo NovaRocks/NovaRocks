@@ -1,5 +1,5 @@
 ---
-id: ADR-0362
+id: ADR-0364
 title: "Estimate public requests and settle retained storage without binding builds to the lockfile"
 domain: [memory-governance, crate-boundary]
 status: active
