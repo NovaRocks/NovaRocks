@@ -5,7 +5,7 @@ domain: [runtime-role, distributed-query-lifecycle, configuration]
 status: active
 supersedes: []
 superseded-by: null
-related: [ADR-0010, ADR-0217, ADR-0357, ADR-0367]
+related: [ADR-0010, ADR-0217, ADR-0357, ADR-0369]
 partially-supersedes:
   - id: ADR-0102
     scope: "Replace same-principal control with effective owner and operation-specific grants. Preserve original cancellation and actual exit."
@@ -48,7 +48,7 @@ code-anchors:
 - **按原操作异步检查，采用。** 对齐 Trino 484 的系统与实例组合、按需刷新和按所有者过滤。Rust 调用方显式等待，远端延迟落在触发该次检查的请求。实例在启动时就做初装，比可能推迟到首次使用的代理更早暴露错误，避免对外就绪后才发现整份策略无效。
 - **在物理扫描检查，设计否决。** 可以复用扫描列集合，但优化能消掉原引用或选择其他表。元数据计数和空结果也可能完全不扫描。
 - **在登记时保存整条规则链，设计否决。** 可以保证句内一致，却会让排队期间已撤销的权限继续控制后续检查，无法覆盖查询完成后的其他读者。
-- **[按视图 owner 委托执行](ADR-0367-authorize-view-bodies-in-their-execution-context.md)，待评估。** 可以保留物化视图加速，但需要能识别持久 owner、核对授权链和来源。当前显式限制相关数据操作。
+- **[按视图 owner 委托执行](ADR-0369-authorize-view-bodies-in-their-execution-context.md)，待评估。** 可以保留物化视图加速，但需要能识别持久 owner、核对授权链和来源。当前显式限制相关数据操作。
 
 ## 裁决
 

@@ -1,5 +1,5 @@
 ---
-id: ADR-0367
+id: ADR-0369
 title: "Authorize view bodies in their execution context"
 domain: [sql-compiler, distributed-query-lifecycle]
 status: active

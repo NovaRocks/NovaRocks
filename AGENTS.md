@@ -272,7 +272,7 @@ SQL client
   `novarocks/server/coordinator/src/query_execution/completion_facts.rs::complete_view_owners`
   经 `novarocks/query/statements/src/admitted_query_context.rs::ViewOwners::resolve` 按语句取得所有者当前组，
   同名读者也沿此路径。表函数参数与 `check_access_record` 共用检查身份，普通表达式沿用读者。
-  见 [ADR-0367](docs/adr/ADR-0367-authorize-view-bodies-in-their-execution-context.md)。
+  见 [ADR-0369](docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)。
 
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for

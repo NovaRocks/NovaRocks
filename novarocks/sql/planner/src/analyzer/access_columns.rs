@@ -214,7 +214,7 @@ impl AccessColumns {
         self.views.last()?.argument_settings.as_ref()
     }
 
-    // Design: ADR-0367 (docs/adr/ADR-0367-authorize-view-bodies-in-their-execution-context.md)
+    // Design: ADR-0369 (docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)
     pub(super) fn enter_view(
         &mut self,
         view: &SqlViewDefinition,
