@@ -16,3 +16,18 @@
 // under the License.
 
 //! Ordered reception of node observation frames.
+
+#![cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The logical execution writer will own these readers at cutover."
+    )
+)]
+
+pub(crate) mod failure;
+pub(crate) mod read_record;
+pub(crate) mod reader;
+
+#[cfg(test)]
+mod tests;

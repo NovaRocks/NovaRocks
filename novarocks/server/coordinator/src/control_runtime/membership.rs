@@ -28,10 +28,11 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::identity::{InputId, ScopeId};
 use novarocks_coordination_runtime::CoordinationExecutor;
-use novarocks_execution_types::{NodeExecutionRef, RuntimeEndpoint};
+use novarocks_execution_types::NodeExecutionRef;
+#[cfg(test)]
+use novarocks_execution_types::RuntimeEndpoint;
 use novarocks_query::api::{
-    WorkerProcessObservation, WorkerProcessObservationBinding, WorkerProcessObservationPort,
-    WorkerTopologyError,
+    WorkerProcessObservation, WorkerProcessObservationPort, WorkerTopologyError,
 };
 use std::{
     collections::BTreeMap,
@@ -58,27 +59,7 @@ impl Merge for MembershipUpdate {
 pub(crate) fn membership_input(update: &MembershipUpdate) -> CoordinatorInput {
     CoordinatorInput::Membership(update.clone())
 }
-#[derive(Clone)]
-pub(crate) struct FrozenMember {
-    pub(crate) node_execution: NodeExecutionRef,
-    pub(crate) endpoint: RuntimeEndpoint,
-    pub(crate) observation: Option<Arc<dyn WorkerProcessObservationBinding>>,
-}
-
-impl FrozenMember {
-    pub(crate) fn observe(
-        &self,
-        port: &dyn WorkerProcessObservationPort,
-    ) -> Result<WorkerProcessObservation, WorkerTopologyError> {
-        match &self.observation {
-            Some(binding) => binding.observe(),
-            None => port.observe_process_at_endpoint(
-                self.node_execution.worker_process_id(),
-                &self.endpoint,
-            ),
-        }
-    }
-}
+pub(crate) use crate::task_execution::members::FrozenMember;
 
 pub(crate) type ObservationErrors = Vec<(NodeExecutionRef, WorkerTopologyError)>;
 
