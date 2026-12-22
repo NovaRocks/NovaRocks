@@ -35,6 +35,50 @@ use crate::{
     runtime::task::{ExecutionFailure, ExecutionResult},
 };
 
+/// A prefix selected before allocating amplified output columns. One legal
+/// value may exceed the target on its own, never alongside another row.
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct OutputExtent {
+    pub(crate) rows: usize,
+    pub(crate) bytes: u128,
+}
+
+impl OutputExtent {
+    pub(crate) fn try_push(&mut self, row_bytes: u128, policy: ScanOutputPolicy) -> bool {
+        if self.rows == policy.max_rows.get() as usize
+            || (self.rows != 0
+                && self.bytes.saturating_add(row_bytes)
+                    > u128::from(policy.soft_target_new_column_bytes))
+        {
+            return false;
+        }
+        self.rows += 1;
+        self.bytes += row_bytes;
+        true
+    }
+
+    /// Fixed-width runs and repeats of one parent row need just one division.
+    pub(crate) fn push_repeated(
+        &mut self,
+        row_bytes: u128,
+        count: usize,
+        policy: ScanOutputPolicy,
+    ) -> usize {
+        let cap = count.min(policy.max_rows.get() as usize - self.rows);
+        let target = u128::from(policy.soft_target_new_column_bytes);
+        if cap == 0 || self.bytes > target {
+            return 0;
+        }
+        let fitting = (target - self.bytes)
+            .checked_div(row_bytes)
+            .unwrap_or(cap as u128);
+        let added = (fitting.min(cap as u128) as usize).max(usize::from(self.rows == 0));
+        self.rows += added;
+        self.bytes += row_bytes * added as u128;
+        added
+    }
+}
+
 /// The R3 soft target controls the selected payload. Dictionary keys and each
 /// distinct reachable value count in the compact representation. Measure the
 /// same rows expanded to plain values to bound any later representation change.
@@ -145,11 +189,17 @@ pub(super) type SelectedDictionaryValues = HashSet<(usize, usize)>;
 
 pub(super) struct RowSizer<'a> {
     chunk: &'a Chunk,
+    values: ValueSizer<'a>,
+}
+
+struct ValueSizer<'a> {
     checked: EvaluationCheckpoints<'a>,
     // Track only selected values for compact size measurement. The admitted
     // windows or destination column buffers own the value arrays themselves.
     previous_dictionary_values: Option<&'a SelectedDictionaryValues>,
-    dictionary_values: SelectedDictionaryValues,
+    // A direct gather writes either dictionary keys or expanded values,
+    // without compacting dictionary entries into a new shared dictionary.
+    dictionary_values: Option<SelectedDictionaryValues>,
     plain: bool,
     borrowed_windows: bool,
 }
@@ -162,11 +212,13 @@ impl<'a> RowSizer<'a> {
     ) -> Self {
         Self {
             chunk,
-            checked: EvaluationCheckpoints::new(control),
-            previous_dictionary_values: None,
-            dictionary_values: HashSet::new(),
-            plain: false,
-            borrowed_windows,
+            values: ValueSizer {
+                checked: EvaluationCheckpoints::new(control),
+                previous_dictionary_values: None,
+                dictionary_values: Some(HashSet::new()),
+                plain: false,
+                borrowed_windows,
+            },
         }
     }
 
@@ -175,15 +227,15 @@ impl<'a> RowSizer<'a> {
         previous: &'a SelectedDictionaryValues,
         plain: bool,
     ) -> Self {
-        self.previous_dictionary_values = Some(previous);
-        self.plain = plain;
+        self.values.previous_dictionary_values = Some(previous);
+        self.values.plain = plain;
         self
     }
 
     pub(super) fn fixed_width(&mut self) -> ExecutionResult<Option<u128>> {
         let mut total = 0;
         for column in self.chunk.columns() {
-            self.checked.step()?;
+            self.values.checked.step()?;
             let Some(width) = fixed_width(column.data_type())? else {
                 return Ok(None);
             };
@@ -229,12 +281,12 @@ impl<'a> RowSizer<'a> {
             count += 1;
             size = next;
         }
-        self.checked.finish()?;
+        self.values.checked.finish()?;
         Ok(count)
     }
 
     pub(super) fn row(&mut self, row: usize) -> ExecutionResult<BatchSize> {
-        self.checked.step()?;
+        self.values.checked.step()?;
         let mut size = BatchSize::default();
         for (column, slot) in self
             .chunk
@@ -242,7 +294,7 @@ impl<'a> RowSizer<'a> {
             .iter()
             .zip(self.chunk.chunk_schema().slots())
         {
-            size = size.add(self.array_row(
+            size = size.add(self.values.array_row(
                 column,
                 slot.typed_binding().layout().data_type(),
                 row,
@@ -253,10 +305,35 @@ impl<'a> RowSizer<'a> {
     }
 
     pub(super) fn finish(self) -> ExecutionResult<SelectedDictionaryValues> {
-        self.checked.finish()?;
-        Ok(self.dictionary_values)
+        self.values.checked.finish()?;
+        Ok(self
+            .values
+            .dictionary_values
+            .expect("batch dictionary accounting"))
     }
+}
 
+/// Estimate the bytes written by gathering one source cell. The output
+/// carrier determines whether a dictionary is retained or expanded.
+pub(crate) fn output_row_bytes(
+    array: &ArrayRef,
+    output: &DataType,
+    row: usize,
+    control: &dyn KernelEvaluationControl,
+) -> ExecutionResult<u128> {
+    let mut values = ValueSizer {
+        checked: EvaluationCheckpoints::new(control),
+        previous_dictionary_values: None,
+        dictionary_values: None,
+        plain: true,
+        borrowed_windows: false,
+    };
+    let size = values.array_row(array, output, row, true)?;
+    values.checked.finish()?;
+    Ok(size.expanded)
+}
+
+impl ValueSizer<'_> {
     fn array_row(
         &mut self,
         array: &ArrayRef,
@@ -270,6 +347,12 @@ impl<'a> RowSizer<'a> {
             return Ok(BatchSize::plain(width));
         }
         let size = match actual {
+            DataType::Dictionary(_, _)
+                if self.dictionary_values.is_none()
+                    && matches!(frozen, DataType::Dictionary(_, _)) =>
+            {
+                BatchSize::plain(size_of::<i32>())
+            }
             DataType::Dictionary(_, values) => {
                 let layout = ByteLayout::from_data_type(values).ok_or_else(invalid_carrier)?;
                 let source = ByteSource::parse(array, layout, None).map_err(value_failure)?;
@@ -479,15 +562,19 @@ impl<'a> RowSizer<'a> {
         };
         let values = Arc::as_ptr(source.values()) as *const () as usize;
         let key = (values, key);
+        let selected = self
+            .dictionary_values
+            .as_mut()
+            .expect("compact dictionary accounting");
         let contribution = if self
             .previous_dictionary_values
             .is_some_and(|prior| prior.contains(&key))
-            || self.dictionary_values.contains(&key)
+            || selected.contains(&key)
         {
             0
         } else {
-            reserve_dictionary_values(&mut self.dictionary_values, 1)?;
-            self.dictionary_values.insert(key);
+            reserve_dictionary_values(selected, 1)?;
+            selected.insert(key);
             offset_bytes as u128 + bytes as u128
         };
         Ok(BatchSize {
@@ -510,7 +597,7 @@ pub(super) fn reserve_dictionary_values(
     })
 }
 
-fn fixed_width(carrier: &DataType) -> ExecutionResult<Option<usize>> {
+pub(crate) fn fixed_width(carrier: &DataType) -> ExecutionResult<Option<usize>> {
     Ok(match carrier {
         DataType::Null => Some(0),
         DataType::Boolean => Some(1),
@@ -549,3 +636,7 @@ fn invalid_carrier() -> ExecutionFailure {
 fn value_failure(cause: ValueError) -> ExecutionFailure {
     ExecutionFailure::from_domain(cause)
 }
+
+#[cfg(test)]
+#[path = "size/tests.rs"]
+mod tests;

@@ -220,6 +220,17 @@ impl AggregateStateColumn {
             .sum()
     }
 
+    /// Estimate a variable-length result using the slot and its own retained
+    /// payload. Shared page capacity belongs to the column, not to each group.
+    pub fn group_state_bytes(&self, group: usize) -> Result<u128, KernelFailure> {
+        let state = self.states.get(group).ok_or_else(|| {
+            crate::kernel_control::invalid(
+                "aggregate state group is outside the initialized column",
+            )
+        })?;
+        Ok(self.stride as u128 + state.retained_heap_bytes() as u128)
+    }
+
     /// Exact backing needed by the next push. Slot metadata, zero-sized
     /// states and unused positions in the current block need no new backing.
     pub fn next_block_layout(&self) -> Option<Layout> {

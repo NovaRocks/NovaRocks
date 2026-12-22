@@ -40,6 +40,7 @@ pub(crate) struct VariantDistinctState<A: ScalarStateAllocator> {
     keys: HashTable<Key<A>, A>,
     hasher: DefaultHashBuilder,
     independent: i64,
+    key_bytes: usize,
 }
 
 impl<A: ScalarStateAllocator> VariantDistinctState<A> {
@@ -49,12 +50,19 @@ impl<A: ScalarStateAllocator> VariantDistinctState<A> {
             hasher: DefaultHashBuilder::default(),
             allocator,
             independent: 0,
+            key_bytes: 0,
         }
     }
 
     pub(crate) fn clear(&mut self) {
         self.keys = HashTable::new_in(self.allocator.clone());
         self.independent = 0;
+        self.key_bytes = 0;
+    }
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        // HashTable exposes usable capacity, excluding bucket control bytes.
+        self.keys.capacity() * size_of::<Key<A>>() + self.key_bytes
     }
 
     #[cfg(test)]
@@ -89,14 +97,7 @@ impl<A: ScalarStateAllocator> VariantDistinctState<A> {
             } else {
                 aggregate_scalar::scalar_bytes(self.allocator.clone(), &bytes, work)?
             };
-            self.keys.insert_unique(
-                hash,
-                Key {
-                    hash,
-                    bytes: aggregate_scalar::ScalarSlice::from_exact(bytes),
-                },
-                |key| key.hash,
-            );
+            self.insert_reserved(hash, bytes);
         }
         Ok(())
     }
@@ -110,16 +111,22 @@ impl<A: ScalarStateAllocator> VariantDistinctState<A> {
         if !self.contains(hash, bytes, work)? {
             self.reserve_key(work)?;
             let bytes = aggregate_scalar::scalar_bytes(self.allocator.clone(), bytes, work)?;
-            self.keys.insert_unique(
-                hash,
-                Key {
-                    hash,
-                    bytes: aggregate_scalar::ScalarSlice::from_exact(bytes),
-                },
-                |key| key.hash,
-            );
+            self.insert_reserved(hash, bytes);
         }
         Ok(())
+    }
+
+    fn insert_reserved(&mut self, hash: u64, bytes: StateVec<u8, A>) {
+        let len = bytes.len();
+        self.keys.insert_unique(
+            hash,
+            Key {
+                hash,
+                bytes: aggregate_scalar::ScalarSlice::from_exact(bytes),
+            },
+            |key| key.hash,
+        );
+        self.key_bytes += len;
     }
 
     fn reserve_key(&mut self, work: &mut ScalarWork<'_, '_>) -> Result<(), KernelFailure> {

@@ -43,6 +43,10 @@ pub(super) struct Digest<A: ScalarStateAllocator> {
 }
 
 impl<A: ScalarStateAllocator> Digest<A> {
+    pub(super) fn retained_bytes(&self) -> usize {
+        self.entries.capacity() * size_of::<Centroid>()
+    }
+
     pub(super) fn new(allocator: A) -> Self {
         Self {
             entries: ScalarVec::new_in(allocator),

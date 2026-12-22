@@ -135,7 +135,11 @@ impl PreparedAggregateKernel for CountDistinctKernel {
         AggregateStateMemoryPolicy::AllocationTracked
     }
     fn retained_bytes(&self, state: &Self::State) -> usize {
-        state.values.allocator().metadata_bytes()
+        let payload = match &state.values {
+            CountValues::Binary(values) => values.retained_bytes(),
+            CountValues::Variant(values) => values.retained_bytes(),
+        };
+        state.values.allocator().metadata_bytes() + payload
     }
     fn create_state(
         &self,
