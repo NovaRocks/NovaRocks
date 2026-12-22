@@ -15,7 +15,7 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Local SQL admission membership retains native facts and cleanup obligations."""
+"""Manual SQL classification retains native facts and cleanup obligations."""
 import copy
 import json
 from pathlib import Path
@@ -51,12 +51,11 @@ class Classification(unittest.TestCase):
             {'kind':'end','completed':True,'exit_code':0}]
         self.dispositions = {'schema':1,'known_failures':[],'quarantine':[]}
 
-    def evaluate(self, admission=False):
+    def evaluate(self, scope='default'):
         self.path.write_text(''.join(json.dumps(r)+'\n' for r in self.records))
         raw=self.path.read_bytes()
-        result=classify(self.path, Dispositions(self.dispositions, '2026-10-19'), admission)
+        result=classify(self.path, Dispositions(self.dispositions, '2026-10-19'), scope)
         self.assertEqual(raw,self.path.read_bytes())
-        self.assertTrue(all(not a['formal'] for a in result['composition']['attempts']))
         return result
 
     def fail_a(self):
@@ -75,16 +74,21 @@ class Classification(unittest.TestCase):
 
     def split_launches(self):
         run, selection, a, b, suite, server, fixture, end = self.records
-        self.records = [dict(run, schema=3)]
+        plans = []
+        self.records = [dict(run, schema=3, selection={"batches":plans})]
         for batch, case in enumerate((a, b), 1):
             member = case['case']
             lifecycle = f'launch-{batch}'
             selected = dict(selection['suites'][0], cases=[{'case':member}])
+            plan = dict(index=batch, members=['sql-case:s/' + member])
+            plans.append(plan)
             self.records.extend([
+                dict(kind='batch_start', batch=batch, planned=plan),
                 dict(selection, batch=batch, suites=[selected]),
                 dict(case, batch=batch, lifecycle_id=lifecycle),
                 dict(suite, batch=batch, lifecycle_id=lifecycle, executed_cases=[member]),
-                dict(server, batch=batch), dict(fixture, batch=batch)])
+                dict(server, batch=batch), dict(fixture, batch=batch),
+                dict(kind='batch_end', batch=batch, index=batch, exit_code=int(case['status']=='fail'))])
         self.records.append(end)
 
     def test_all_launches_of_one_suite_contribute_their_own_lifecycle(self):
@@ -106,9 +110,9 @@ class Classification(unittest.TestCase):
                          {'a':'KNOWN_FAIL', 'b':'NEW_FAILURE'})
         self.quarantine_a()
         self.dispositions['quarantine'][0]['unit'] = 'sql-case:s/b'
-        self.assertEqual(self.evaluate(True)['status'], 'KNOWN_FAIL')
-        self.records[-3]['cleanup'] = {'status':'failed'}
-        self.assertEqual(self.evaluate(True)['status'], 'FAIL')
+        self.assertEqual(self.evaluate()['status'], 'KNOWN_FAIL')
+        self.records[-4]['cleanup'] = {'status':'failed'}
+        self.assertEqual(self.evaluate()['status'], 'FAIL')
 
     def test_duplicate_launch_does_not_supply_coverage(self):
         self.split_launches()
@@ -145,15 +149,15 @@ class Classification(unittest.TestCase):
         other = copy.deepcopy(self.dispositions['quarantine'][0])
         other['unit'] = 'sql-case:s/b'
         self.dispositions['quarantine'].append(other)
-        admitted = self.evaluate(True)
+        admitted = self.evaluate()
         self.assertEqual(admitted['status'], 'FAIL')
         self.assertTrue(all(row['raw_status'] == 'NOT_RUN' for row in admitted['rows']))
         self.assertTrue(all(not row['native_failure'] for row in admitted['rows']))
 
-    def test_quarantine_changes_only_admission_membership(self):
+    def test_quarantine_applies_only_to_default(self):
         self.fail_a(); self.quarantine_a()
-        self.assertEqual(self.evaluate()['status'],'FAIL')
-        result=self.evaluate(True)
+        self.assertEqual(self.evaluate('full')['status'],'FAIL')
+        result=self.evaluate()
         self.assertEqual(result['status'],'PASS')
         self.assertEqual(result['rows'][0]['status'],'QUARANTINED')
         self.assertEqual(result['rows'][0]['raw_status'],'NEW_FAILURE')
@@ -162,19 +166,19 @@ class Classification(unittest.TestCase):
     def test_quarantined_execution_retains_cleanup_obligation(self):
         self.fail_a(); self.quarantine_a()
         self.records[-3]['cleanup']['status']='failed'
-        self.assertEqual(self.evaluate(True)['status'],'FAIL')
+        self.assertEqual(self.evaluate()['status'],'FAIL')
 
     def test_other_case_failure_is_not_hidden_by_quarantine(self):
         self.fail_a(); self.quarantine_a()
         self.records[3].update(status='fail',failure={'class':'error_code','error_code':'NR-OTHER'})
-        self.assertEqual(self.evaluate(True)['status'],'FAIL')
+        self.assertEqual(self.evaluate()['status'],'FAIL')
 
     def test_missing_closure_and_cancelled_exit_are_not_dispositions(self):
         self.fail_a(); self.quarantine_a()
         self.records.pop(4)
-        self.assertEqual(self.evaluate(True)['status'],'FAIL')
+        self.assertEqual(self.evaluate()['status'],'FAIL')
         self.records[-1]['exit_code']=143
-        self.assertEqual(self.evaluate(True)['status'],'FAIL')
+        self.assertEqual(self.evaluate()['status'],'FAIL')
 
     def test_exact_known_failure_requires_complete_other_case(self):
         self.fail_a()
@@ -188,21 +192,21 @@ class Classification(unittest.TestCase):
     def test_expired_quarantine_rejoins_membership(self):
         self.fail_a(); self.quarantine_a()
         self.dispositions['quarantine'][0]['review_by']='2026-10-18'
-        self.assertEqual(self.evaluate(True)['status'],'FAIL')
+        self.assertEqual(self.evaluate()['status'],'FAIL')
 
     def test_quarantine_does_not_explain_a_nonzero_exit_without_a_case_failure(self):
         self.quarantine_a()
         self.records[-1]['exit_code']=1
-        self.assertEqual(self.evaluate(True)['status'],'FAIL')
+        self.assertEqual(self.evaluate()['status'],'FAIL')
 
     def test_entire_quarantined_scope_keeps_raw_failure_without_an_empty_scope(self):
         self.fail_a(); self.quarantine_a()
         other=copy.deepcopy(self.dispositions['quarantine'][0]);other['unit']='sql-case:s/b'
         self.dispositions['quarantine'].append(other)
-        result=self.evaluate(True)
+        result=self.evaluate()
         self.assertEqual(result['status'],'PASS')
         self.assertEqual(result['composition']['scopes'][0]['verdict'],'failed')
-        self.assertEqual(len(result['membership']['excluded']),2)
+        self.assertEqual(len(result['excluded']),2)
 
     def test_known_failure_survives_another_quarantined_failure(self):
         self.fail_a()
@@ -211,12 +215,12 @@ class Classification(unittest.TestCase):
           'owner':'test owner','expires':'2026-11-01'}]
         self.quarantine_a();self.dispositions['quarantine'][0]['unit']='sql-case:s/b'
         self.records[3].update(status='fail',failure={'class':'error_code','error_code':'NR-OTHER'})
-        self.assertEqual(self.evaluate(True)['status'],'KNOWN_FAIL')
+        self.assertEqual(self.evaluate()['status'],'KNOWN_FAIL')
 
     def test_zero_native_exit_cannot_contradict_a_terminal_case_failure(self):
         self.fail_a(); self.quarantine_a()
         self.records[-1]['exit_code']=0
-        self.assertEqual(self.evaluate(True)['status'],'FAIL')
+        self.assertEqual(self.evaluate()['status'],'FAIL')
 
     def known_a(self):
         self.fail_a()
@@ -313,7 +317,7 @@ class Classification(unittest.TestCase):
         self.assertTrue(result['composition']['layer_ok'])
         self.dispositions['known_failures']=[]
         self.quarantine_a()
-        self.assertEqual(self.evaluate(True)['status'],'PASS')
+        self.assertEqual(self.evaluate()['status'],'PASS')
 
     def test_aggregate_case_failure_diagnostics_never_supply_a_known_code(self):
         self.known_a()
@@ -341,7 +345,7 @@ class Classification(unittest.TestCase):
              'additional_failures':[{'class':'error','cleanup':True,'error':'session close failed'}]}):
             with self.subTest(failure=failure):
                 self.records[2]['failure']=failure
-                result=self.evaluate(True)
+                result=self.evaluate()
                 self.assertEqual(result['status'],'FAIL')
                 self.assertTrue(all(row['status']=='QUARANTINED' for row in result['rows']))
                 self.assertFalse(result['composition']['layer_ok'])
@@ -356,8 +360,9 @@ class Classification(unittest.TestCase):
         self.records[2]['failure']={'class':'error',
             'primary_failure':{'class':'error_code','error_code':'NR-EXACT'},
             'additional_failures':[{'class':'error','error':'cleanup is only diagnostic text'}]}
-        result=self.evaluate(True)
-        self.assertEqual(result['status'],'PASS')
+        result=self.evaluate()
+        self.assertEqual(result['status'],'FAIL')
+        self.assertIn('multiple failures cannot be disposed as one assertion',result['errors'])
         self.assertTrue(all(row['status']=='QUARANTINED' for row in result['rows']))
         self.assertEqual(result['composition']['scopes'][0]['cleanup_obligations'],[])
 

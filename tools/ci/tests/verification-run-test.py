@@ -186,7 +186,7 @@ class Run(unittest.TestCase):
         self.assertIn('test(=regular)',expression);self.assertNotIn('test(=done)',expression)
         selection=json.loads((attempt/'selection.json').read_text())
         self.assertEqual(selection['executed_scope_keys'],[regular.key])
-        self.assertEqual(selection['unselected_obligations'][0]['backstop'],'admission verification')
+        self.assertEqual(selection['unselected_obligations'][0]['backstop'],'manual CI')
         self.assertTrue((attempt/'source-start.json').is_file());self.assertTrue((attempt/'source-end.json').is_file())
         self.assertFalse(value['layer_ok'],'a mocked command exit without native evidence is never positive coverage')
 
@@ -264,17 +264,6 @@ class Run(unittest.TestCase):
         native=run.owned_attempt(attempt,[regular],run_id='run')
         self.assertTrue(any(obs.unit==regular.units[0] and obs.result=='pass' for obs in native.observations))
 
-    def test_formal_scopes_use_member_eligibility_in_a_mixed_suite(self):
-        declarations = {'suites': [{'name': 'mixed', 'cases': [
-            {'id': 'sql-case:mixed/default', 'explicit_only': False},
-            {'id': 'sql-case:mixed/heavy', 'explicit_only': True},
-        ]}]}
-        scopes = run.sql_scopes(declarations, {'mixed'})
-        self.assertEqual(
-            [(scope.tier, tuple(str(unit) for unit in scope.units)) for scope in scopes],
-            [('regular', ('sql-case:mixed/default',)), ('heavy', ('sql-case:mixed/heavy',))],
-        )
-        self.assertEqual(len({scope.key for scope in scopes}), 2)
 
     def test_sql_mixed_profiles_use_one_native_invocation(self):
         self.native['receipt']['novarocks-sql-test'] = {'path': sys.executable}
@@ -441,19 +430,18 @@ class Run(unittest.TestCase):
             values=run.scopes(self.repo,self.native,chosen)
         stage=next(scope for scope in values if scope.key=='stage:'+item['name'])
         self.assertFalse(stage.selected)
-        self.assertEqual(stage.deferred['backstop'],'admission')
+        self.assertEqual(stage.deferred['backstop'],'manual CI')
         with mock.patch.object(run,'invoke') as invoked,mock.patch.object(run,'_rust_batch') as batch:
             self.execute(self.base/'deferred',self.native,chosen,values)
         invoked.assert_not_called()
         batch.assert_not_called()
 
-    def test_aggregate_projection_keeps_admission_full_and_negative_observations(self):
+    def test_aggregate_projection_keeps_full_and_negative_observations(self):
         from verification.scope import required_scopes
         unit=UnitKey('stage','workspace nextest and doctests')
         deferred=Scope(str(unit), (unit,), initial_state='immutable', selected=False,
                        deferred=dict(run.RUST_AGGREGATE_DEFERRED))
         self.assertEqual(required_scopes('dev',[deferred]),[])
-        self.assertEqual(required_scopes('admission',[deferred]),[deferred])
         self.assertEqual(required_scopes('full',[deferred]),[deferred])
         for result,cleanup in [('fail','ok'),('unknown','unknown')]:
             with self.subTest(result=result,cleanup=cleanup):
@@ -468,7 +456,7 @@ class Run(unittest.TestCase):
                 self.assertFalse(value['layer_ok'])
                 self.assertEqual(value['scopes'],[])
                 self.assertEqual(value['deferred_scopes'][0]['observations'][0]['ref'],'original-stage-record')
-                self.assertEqual(value['unselected_obligations'][0]['backstop'],'admission')
+                self.assertEqual(value['unselected_obligations'][0]['backstop'],'manual CI')
                 if cleanup=='unknown':self.assertTrue(value['deferred_scopes'][0]['cleanup_obligations'])
                 else:self.assertEqual(value['deferred_scopes'][0]['verdict'],'failed')
 
@@ -680,24 +668,6 @@ class Run(unittest.TestCase):
         self.assertTrue(any(not check['ok'] for check in value['confirmations'][0]['checks']))
         with self.assertRaises(ValueError):run.cleanup_confirmation(self.base/'does-not-exist')
 
-    def test_local_rehearsal_labels_quarantine_separately_from_raw_membership(self):
-        root = self.base / 'rehearsal'
-        attempt = run.exclusive(root / 'attempts')
-        self.select_attempt(attempt)
-        rust_batch(attempt / 'rust', inputs=self.inputs)
-        scope = self.scope('rust-test','p::regular')
-        disposition = run.Dispositions({'schema':1,'known_failures':[], 'quarantine':[{
-            'unit':str(scope.units[0]),'reason':'unstable','owner':'tests','exit_condition':'fix',
-            'review_by':'2099-01-01'}]})
-        with mock.patch.object(run.Dispositions,'read',return_value=disposition):
-            value,_=run.compose_root(root,[scope],self.target,layer='admission',current=attempt.name)
-        rehearsal=value['local_rehearsal']
-        self.assertIn('before admission quarantine exclusions',rehearsal['membership'])
-        self.assertIn(scope.key,rehearsal['admission_membership_exclusions'])
-        self.assertEqual(rehearsal['scopes'][0]['gated_units'],[scope.key])
-        self.assertFalse(value['attempts'][0]['formal'])
-        self.assertFalse(rehearsal['qualifies_for_admission'])
-        self.assertTrue(rehearsal['scopes'][0]['observations'])
 
     def test_system_execution_and_resume_keep_all_original_members_and_server(self):
         server = self.base / 'same-server'
@@ -855,7 +825,7 @@ class RunEntry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'preparation is no longer current'):
             self.cli('resume')
 
-    def test_compose_and_resume_preserve_v5_and_v6_frozen_system_reports(self):
+    def test_compose_and_resume_preserve_frozen_system_reports(self):
         self.prime()
         self.start_preparation()
         paused = 'system-scenario:some/paused'
@@ -867,27 +837,22 @@ class RunEntry(unittest.TestCase):
             'paused': [{'id': paused, 'reason': 'paused provider'}],
             'empty': [], 'batch_requirements': [],
         }
-        for schema in (5, 6, 7):
-            with self.subTest(schema=schema):
-                frozen = self.freeze([])
-                frozen['schema'] = schema
-                side = dict(report)
-                if schema >= 6:
-                    side.update(execution_arguments=[], execution_members=[])
-                frozen['selection']['functional_verification'] = {'system': side}
-                with mock.patch.object(cli, 'freeze', return_value=frozen):
-                    code, original = self.cli('run', '--prepared', self.inputs)
+        frozen = self.freeze([])
+        side = dict(report, execution_arguments=[], execution_members=[])
+        frozen['selection']['functional_verification'] = {'system': side}
+        with mock.patch.object(cli, 'freeze', return_value=frozen):
+            code, original = self.cli('run', '--prepared', self.inputs)
+        self.assertEqual(code, 0)
+        path = self.base / 'verification/runs' / original['run_id'] / 'selection.json'
+        before = path.read_bytes()
+        with (mock.patch.object(run, 'inventory', side_effect=AssertionError('no new inventory')),
+              mock.patch.object(cli, 'freeze', side_effect=AssertionError('no new selection')),
+              mock.patch.object(run, 'invoke', side_effect=AssertionError('no active side'))):
+            for action in ('compose', 'resume'):
+                code, result = self.cli(action)
                 self.assertEqual(code, 0)
-                path = self.base / 'verification/runs' / original['run_id'] / 'selection.json'
-                before = path.read_bytes()
-                with (mock.patch.object(run, 'inventory', side_effect=AssertionError('no new inventory')),
-                      mock.patch.object(cli, 'freeze', side_effect=AssertionError('no new selection')),
-                      mock.patch.object(run, 'invoke', side_effect=AssertionError('no active side'))):
-                    for action in ('compose', 'resume'):
-                        code, result = self.cli(action)
-                        self.assertEqual(code, 0)
-                        self.assertEqual(result['status'], 'NO_OBLIGATIONS')
-                        self.assertEqual(path.read_bytes(), before)
+                self.assertEqual(result['status'], 'NO_OBLIGATIONS')
+                self.assertEqual(path.read_bytes(), before)
 
     def test_invalid_declaration_is_refused_before_preparation(self):
         self.prime()
@@ -948,11 +913,11 @@ class RunEntry(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(outcome['source_errors'])
 
-    def test_independent_modes_remain_delivery_obligations_across_noop_resumes(self):
+    def test_models_stay_unselected_across_noop_resumes(self):
         self.prime()
         self.start_preparation()
         regular = self.scope('rust-test', 'p::regular')
-        modes = [Scope(str(unit), (unit,), executor='independent') for unit in
+        modes = [Scope(str(unit), (unit,), selected=False, tier='heavy') for unit in
                  [UnitKey('stage', 'memory-model:' + mode, mode) for mode in ('loom', 'miri')]]
         def executed(_repo, attempt, output, expression, env, native, scopes, **opts):
             rust_batch(output, run_id=env['NOVA_VERIFY_RUN_ID'], inputs=self.inputs)
@@ -960,34 +925,17 @@ class RunEntry(unittest.TestCase):
         with mock.patch.object(cli, 'freeze', return_value=self.freeze([regular, *modes])), \
              mock.patch.object(run, '_rust_batch', side_effect=executed) as batch:
             code, outcome = self.cli('run', '--prepared', self.inputs)
-            self.assertEqual(code, 1)
-            self.assertEqual(outcome['delivery']['status'], 'incomplete')
+            self.assertEqual(code, 0, outcome)
             for _ in range(2):
                 code, outcome = self.cli('resume')
-                self.assertEqual(code, 1)
+                self.assertEqual(code, 0)
                 self.assertIsNone(outcome['attempt'])
-                self.assertEqual(set(outcome['independent_obligations']), {scope.key for scope in modes})
+                result = json.loads(Path(outcome['composition']).read_text())
+                self.assertEqual(result['delivery']['status'], 'pass')
+                self.assertEqual([item['key'] for item in result['scopes']], [regular.key])
+                self.assertEqual({item['key'] for item in result['unselected_obligations']
+                                  if item['backstop'] == 'full verification'}, {scope.key for scope in modes})
         self.assertEqual(batch.call_count, 1)
-
-        def independent(scope, code):
-            directory = run.exclusive(self.base / 'independent')
-            native = invocation(directory, '0001-mode', 'stage', units=[scope.key], exit={'code': code},
-                                cleanup={'summary': 'ok'})
-            return put(directory / 'result.json', {
-                'schema': 1, 'run_id': directory.name, 'scope': scope.key,
-                'source_start': self.target['source_start'], 'source_end': self.target['source_start'],
-                'native_invocation': str(native), 'status': 'pass' if not code else 'fail',
-                'exit': {'code': code}, 'cleanup': 'ok',
-            })
-        loom, miri, failed = independent(modes[0], 0), independent(modes[1], 0), independent(modes[0], 1)
-        for expected, paths in [('pass', [loom, miri]), ('fail', [failed, miri]), ('incomplete', [loom])]:
-            arguments = [value for path in paths for value in ('--independent-result', path)]
-            code, outcome = self.cli('compose', *arguments)
-            self.assertEqual(code, 0 if expected == 'pass' else 1)
-            self.assertEqual(outcome['delivery']['status'], expected)
-            result = json.loads(Path(outcome['composition']).read_text())
-            self.assertEqual([item['key'] for item in result['scopes']], [regular.key])
-            self.assertTrue(result['scopes'][0]['accepted_execution'])
 
 
 if __name__=='__main__':unittest.main()

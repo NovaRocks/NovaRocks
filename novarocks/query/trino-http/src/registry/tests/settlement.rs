@@ -836,6 +836,7 @@ async fn abandonment_settles_live_work_and_expiry_keeps_frozen_success() {
 }
 
 #[test]
+#[ignore = "Loom model runs in full verification"]
 fn loom_last_page_publication_and_end_take_one_original_outcome() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

@@ -297,6 +297,7 @@ async fn a_shared_construction_refusal_is_final_only_for_its_generation() {
 /// Run the actual private slot transition and receiver drop, with Loom
 /// scheduling points at the synchronous boundaries of each operation.
 #[test]
+#[ignore = "Loom model runs in full verification"]
 fn loom_publication_races_last_waiter_and_replacement_without_pinning_the_channel() {
     use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
     const ABANDONED: u8 = 1;

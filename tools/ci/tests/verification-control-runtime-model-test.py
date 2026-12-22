@@ -187,8 +187,8 @@ print(f'test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filt
         stage = next(item for item in stages['stages'] if item['name'] == 'control-runtime:loom')
         self.assertEqual(stage['tier'], 'full')
         self.assertEqual(native_stage_mode(stage), 'loom')
-        self.assertEqual(native_stage_mode({'name': 'memory-model:loom'}), 'loom')
-        self.assertEqual(native_stage_mode({'name': 'memory-model:miri'}), 'miri')
+        self.assertEqual(native_stage_mode(next(item for item in stages['stages'] if item['name'] == 'memory-model:loom')), 'loom')
+        self.assertEqual(native_stage_mode(next(item for item in stages['stages'] if item['name'] == 'memory-model:miri')), 'miri')
         self.assertEqual(native_stage_mode({'name': 'ordinary'}), 'default')
         spec = run.stage_spec(REPO, {'inputs': str(self.root / 'no-artifacts')}, stage, self.root / 'stage')
         command = spec['native_command']
@@ -201,12 +201,12 @@ print(f'test result: ok. {count} passed; 0 failed; 0 ignored; 0 measured; 0 filt
         chosen = select(['novarocks/control-runtime/src/continuation.rs'],
                         {'version': 1, 'workspace_members': [], 'packages': []},
                         stages, {'rules': []}, REPO)
-        selected = next(item for item in chosen['stages'] if item['name'] == stage['name'])
+        selected = next(item for item in chosen['deferred_stages'] if item['name'] == stage['name'])
         self.assertEqual(selected['tier'], 'full')
         self.assertEqual(selected['mode'], 'loom')
         unit = UnitKey('stage', stage['name'], native_stage_mode(stage))
         scope = Scope(str(unit), (unit,), tier='heavy', selected=True)
-        self.assertEqual(required_scopes('admission', [scope]), [])
+        self.assertEqual(required_scopes('dev', [scope]), [])
         self.assertEqual(required_scopes('full', [scope]), [scope])
         self.assertEqual(native_stage_mode({'name': 'arbitrary display name', 'mode': 'loom'}), 'loom')
 

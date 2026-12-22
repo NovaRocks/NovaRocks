@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0368
+    scope: "PR admission, layer membership and disposition policy"
+    link: "ADR-0368-separate-pr-checks-and-manual-regression.md"
   - id: ADR-0304
     scope: "Decisions 2 and 4 for development SQL and System selection and evidence"
   - id: ADR-0296

@@ -14,18 +14,14 @@
 # KIND, either express or implied.  See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Decide whether independent collection can continue; never dispose failures.
-
-The native readers own run binding, execution and cleanup facts. This small
-adapter does not define gate membership, consume dispositions, or grant a
-successful verification verdict. Its caller retains every raw nonzero exit.
-"""
+"""Check native coverage and cleanup before applying a manual regression policy."""
 import argparse
 from collections import Counter
 import json
 from pathlib import Path
 
-from .materials import read_invocation, read_json, read_rust, read_sql
+from .dispositions import Dispositions
+from .materials import read_invocation, read_json, read_rust_batch, read_sql
 
 
 def _observations(observations, errors):
@@ -41,32 +37,18 @@ def _observations(observations, errors):
     return blockers
 
 
-def check(kind, path, raw_exit, invocation_path=None):
+def check(kind, path, raw_exit, invocation_path=None, *, run_id=None, embedded=None, dispositions=None, scope="default"):
     path = Path(path)
     observations, blockers = [], []
     try:
         if kind == "rust":
-            index = read_json(path / "execution-index.json", 2)
-            if (index.get("complete") is not True or index.get("cancelled") != []
-                    or index.get("error")
-                    or index.get("exit_code") != raw_exit or raw_exit not in (0, 1)):
-                blockers.append("Rust batch did not complete normally")
-            for name, allowed in (("prepare", (0,)), ("error_manifest", (0,)),
-                                  ("nextest", (0, 100)), ("doctest", (0, 101))):
-                stage = index.get("stages", {}).get(name, {})
-                if (stage.get("returncode") not in allowed or stage.get("errors") != []
-                        or (stage.get("started") is not True and
-                            not (name == "prepare" and stage.get("adopted") is True))):
-                    blockers.append("incomplete or abnormal Rust stage: " + name)
-            observations, errors = read_rust(path, index["attempt_id"], run_id=index["run_id"])
-            if not any(value.unit.kind == "rust-test" for value in observations):
-                blockers.append("Rust selection has no native tests")
+            observations, errors = read_rust_batch(path, raw_exit, run_id=run_id, embedded=embedded)
         elif kind == "invocation":
             invocation = read_json(path, 2)
             if (invocation.get("kind") != "system-scenario" or raw_exit not in (0, 1)
                     or invocation.get("exit", {}).get("code") != raw_exit):
                 blockers.append("System invocation did not have a normal native exit")
-            observations, errors = read_invocation(path, path.parent.parent.name)
+            observations, errors = read_invocation(path, path.parent.parent.name, run_id=run_id)
             if any((observation.detail.get("evidence") or {}).get("outcome")
                    != ("passed" if raw_exit == 0 else "failed") for observation in observations):
                 blockers.append("System native outcome contradicts its exit")
@@ -84,7 +66,7 @@ def check(kind, path, raw_exit, invocation_path=None):
                         or referenced.resolve() != path.resolve()
                         or invocation.get("exit", {}).get("code") != raw_exit):
                     blockers.append("SQL invocation does not bind this native result and exit")
-                observations, errors = read_invocation(invocation_path, invocation_path.parent.parent.name)
+                observations, errors = read_invocation(invocation_path, invocation_path.parent.parent.name, run_id=run_id)
             records = [json.loads(line) for line in path.read_text().splitlines()]
             end = records[-1] if records else {}
             if (end.get("kind") != "end" or end.get("completed") is not True
@@ -98,7 +80,19 @@ def check(kind, path, raw_exit, invocation_path=None):
             blockers.append("native case results do not explain the invocation exit")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         blockers.append(str(error))
-    return {"schema": 1, "domain": kind, "material": str(path), "raw_exit_code": raw_exit,
+    # SQL has statement-level oracles and its own classifier. A Rust or
+    # System quarantine can only cover observed, settled member failures.
+    allowances = {}
+    if not blockers and dispositions and scope != "full" and kind != "sql":
+        for observation in observations:
+            if observation.result == "fail" and observation.unit.kind in {"rust-test", "system-scenario"}:
+                entry = dispositions.excluded(observation.unit)
+                if entry:
+                    allowances[str(observation.unit)] = entry
+    failed = sum(obs.result == "fail" for obs in observations)
+    return {"schema": 1, "domain": kind, "scope": scope, "quarantine": allowances,
+            "all_failures_quarantined": bool(allowances) and len(allowances) == failed,
+            "material": str(path), "raw_exit_code": raw_exit,
             "safe_to_continue": not blockers,
             "observed_results": dict(Counter(observation.result for observation in observations)),
             "blockers": blockers}
@@ -110,8 +104,12 @@ def main(argv=None):
     parser.add_argument("material", type=Path)
     parser.add_argument("raw_exit", type=int)
     parser.add_argument("--invocation", type=Path, help="Bind SQL to its enclosing native invocation")
+    parser.add_argument("--run-id")
+    parser.add_argument("--scope", choices=("default", "partial", "full"), default="default")
+    parser.add_argument("--dispositions", type=Path)
     options = parser.parse_args(argv)
-    value = check(options.domain, options.material, options.raw_exit, options.invocation)
+    value = check(options.domain, options.material, options.raw_exit, options.invocation, run_id=options.run_id,
+                  scope=options.scope, dispositions=Dispositions.read(options.dispositions) if options.dispositions else None)
     print(json.dumps(value, sort_keys=True))
     return 0 if value["safe_to_continue"] else 1
 

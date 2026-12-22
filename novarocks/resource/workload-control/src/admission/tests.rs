@@ -19,6 +19,7 @@ use super::*;
 use crate::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
 
 #[test]
+#[ignore = "Loom model runs in full verification"]
 fn loom_grant_cancellation_and_late_wake_return_one_running_place() {
     use loom::sync::atomic::{AtomicBool, Ordering};
 

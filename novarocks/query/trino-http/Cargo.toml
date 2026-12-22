@@ -50,5 +50,8 @@ novarocks-sql.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "io-util"] }
 
 [package.metadata.novarocks.test]
+ignored = [
+    { filter = "test(=registry::tests::settlement::loom_last_page_publication_and_end_take_one_original_outcome)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+]
 runtime-inputs = []
 env-inputs = []

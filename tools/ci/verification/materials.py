@@ -303,9 +303,50 @@ def _sql_functional_batches(run, records, invocation):
             return False
         settled = [record for record in records if record.get("kind") == "batch_end"]
         if ([record.get("index") for record in settled] != [batch["index"] for batch in batches]
-                or any(record.get("exit_code") != 0 for record in settled)):
+                or any(record.get("exit_code") not in (0, 1) for record in settled)):
             return False
     return [record["planned"] for record in records if record.get("kind") == "batch_start"] == batches
+
+
+def sql_batch_errors(run, records):
+    """Compare every launch to the native plan, including batches with no selection."""
+    batches = run.get("selection", {}).get("batches")
+    if batches is None:
+        return [] if run.get("schema") == 2 else ["missing native SQL batch plan"]
+    errors = []
+    plans = {item.get("index"): item for item in batches}
+    if not batches or len(plans) != len(batches) or None in plans:
+        return ["invalid SQL launch plan"]
+    if ([row.get("planned") for row in records if row.get("kind") == "batch_start"] != batches
+            or [row.get("index") for row in records if row.get("kind") == "batch_end"] != list(plans)
+            or any(row.get("kind") == "batch_unstarted" for row in records)):
+        errors.append("incomplete or contradictory frozen native batches")
+    seen = set()
+    for index, plan in plans.items():
+        rows = [row for row in records if row.get("batch") == index]
+        starts = [row.get("planned") for row in rows if row["kind"] == "batch_start"]
+        ends = [row for row in rows if row["kind"] == "batch_end"]
+        selections = [row for row in rows if row["kind"] == "selection"]
+        selected = [f"sql-case:{suite['suite']}/{case['case']}" for row in selections
+                    for suite in row["suites"] for case in suite["cases"]]
+        cases = [row for row in rows if row["kind"] == "case"]
+        actual = [f"sql-case:{row['suite']}/{row['case']}" for row in cases]
+        members = plan["members"]
+        if (starts != [plan] or len(selections) != 1 or not members
+                or seen.intersection(members) or len(set(members)) != len(members)
+                or sorted(selected) != sorted(members) or sorted(actual) != sorted(members)):
+            errors.append(f"SQL batch {index} does not cover its planned members")
+        seen.update(members)
+        failure = any(row.get("status") == "fail" for row in cases)
+        if (len(ends) != 1 or ends[0].get("error") is not None or ends[0].get("index") != index
+                or ends[0].get("exit_code") != int(failure)):
+            errors.append(f"SQL batch {index} failed outside its case assertions: {ends}")
+        if (sql_cleanup(rows) != "ok" or any(row.get("init", {}).get("status") == "failed"
+                                             for row in rows if row["kind"] == "suite")):
+            errors.append(f"SQL batch {index} setup or cleanup incomplete")
+    if any(row.get("batch") not in plans for row in records if row["kind"] in {"case", "selection"}):
+        errors.append("SQL execution outside the planned batches")
+    return errors
 
 
 def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None):
@@ -429,11 +470,12 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
                 "not_run", False, False, cleanup, "invalid", None, str(path),
                 {"reason": "selection was not reached", "raw": records}))
     if (invocation is not None and not functional_side and "batch_requirements" in invocation
-            and run_end.get("completed") is True and run_end.get("exit_code") == 0
-            and not _sql_functional_batches(run, records, invocation)):
+            and run_end.get("completed") is True and not _sql_functional_batches(run, records, invocation)):
         errors.append("completed SQL invocation does not match the frozen native batches")
-        for observation in observations:
-            observation.complete = False
+    # Diagnose the whole invocation without erasing a completed earlier batch.
+    errors.extend(sql_batch_errors(run, records))
+    if (run_end.get("error") is not None or sum(row.get("kind") == "end" for row in records) > 1):
+        errors.append("SQL run has a terminal error or conflicting end records")
     # Fixture startup may fail before selection. The caller's saved selection
     # still defines required units; no phantom execution is invented here.
     if functional_side:
@@ -442,7 +484,7 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
             errors.append("SQL results contain a member outside the frozen invocation")
         complete = bool(run_end.get("completed") is True and exited
                         and run_end.get("exit_code") == code and not errors)
-        if complete and code == 0 and not _sql_functional_batches(run, records, invocation):
+        if complete and not _sql_functional_batches(run, records, invocation):
             errors.append("completed SQL invocation does not match the frozen native batches")
         for obs in observations:
             if obs.scope == "functional:sql":
@@ -473,7 +515,52 @@ def _rust_cleanup(document):
     return "ok" if document.get("complete") is True and document.get("ok") is True else "unknown"
 
 
-def read_rust(root, attempt_id, declarations=(), *, run_id=None, preparation=None):
+def read_rust_batch(path, raw_exit, *, run_id=None, embedded=None, attempt_id=None, declarations=()):
+    """Bind a finished batch to its original preparation and selected actions."""
+    blockers = []
+    index = read_json(path / "execution-index.json", 2)
+    if (index.get("complete") is not True or index.get("cancelled") != []
+            or index.get("error")
+            or index.get("exit_code") != raw_exit or raw_exit not in (0, 1)):
+        blockers.append("Rust batch did not complete normally")
+    if run_id and (index["run_id"] != run_id or index["attempt_id"] != (attempt_id or run_id)):
+        blockers.append("unexpected Rust run or attempt")
+    for name, allowed in (("prepare", (0,)), ("error_manifest", (0,)),
+                          ("nextest", (0, 100)), ("doctest", (0, 101))):
+        stage = index.get("stages", {}).get(name, {})
+        if name == "doctest" and embedded is not None:
+            if (stage.get("skipped") is not True or stage.get("started") is not False
+                    or stage.get("returncode") is not None or stage.get("errors")):
+                blockers.append("embedded batch must explicitly skip doctest")
+            continue
+        if name == "prepare" and stage.get("adopted") is True:
+            origin = index["preparation"]
+            inputs = Path(origin["inputs"])
+            receipt = read_json(inputs / "preparation.json")
+            if (stage.get("started") is not False or stage.get("returncode") != 0
+                    or stage.get("errors") or origin.get("adopted") is not True
+                    or not origin.get("id") or origin["id"] != stage.get("preparation_id")
+                    or inputs.resolve() != (path / index["materials"]["inputs"]["path"]).resolve()
+                    or receipt.get("inputs") != str(inputs) or receipt.get("preparation_id") != origin["id"] or receipt.get("exit_code") != 0
+                    or (embedded is not None and origin["id"] != embedded["preparation_id"])):
+                blockers.append("invalid adopted Rust preparation")
+            continue
+        if (stage.get("returncode") not in allowed or stage.get("errors") != []
+                or stage.get("started") is not True or (name == "prepare" and embedded is not None)):
+            blockers.append("incomplete or abnormal Rust stage: " + name)
+    observations, errors = read_rust(
+        path, index["attempt_id"], declarations, run_id=index["run_id"],
+        preparation=embedded["prepared"] if embedded else None,
+        mode="loom" if embedded else "default")
+
+    if embedded is not None and sorted("rust-test:" + obs.unit.id for obs in observations) != sorted(embedded["members"]):
+        blockers.append("incomplete embedded model coverage")
+    if not any(value.unit.kind == "rust-test" for value in observations):
+        blockers.append("Rust selection has no native tests")
+    return observations, blockers + errors
+
+
+def read_rust(root, attempt_id, declarations=(), *, run_id=None, preparation=None, mode="default"):
     declarations = scope_index(declarations)
     root = Path(root)
     errors, observations = [], []
@@ -551,7 +638,7 @@ def read_rust(root, attempt_id, declarations=(), *, run_id=None, preparation=Non
                 if case.get("filter-match", {}).get("status") != "matches":
                     continue
                 native = binary_id + "::" + name
-                unit = UnitKey("rust-test", native)
+                unit = UnitKey("rust-test", native, mode)
                 bound = bindings.get("binaries", {}).get(binary_id)
                 if not bound:
                     errors.append("missing prepared test binding for " + binary_id)
@@ -820,6 +907,18 @@ def read_invocation(path, attempt_id, declarations=(), *, run_id=None, preparati
             if output.is_file():
                 return read_sql(output, attempt_id, declarations, invocation, run_id=native_run)
     units = [UnitKey.parse(value) for value in invocation.get("units", [])]
+    if kind == "stage" and invocation.get("name") == "embedded Loom":
+        index_path = _owned_material(path.parent, invocation["materials"]["execution_index"], path.parent.parent)
+        if index_path != (path.parent.parent / "rust-loom/execution-index.json").resolve():
+            raise MaterialError("unexpected embedded Rust batch")
+        inputs = path.parent.parent / "rust/inputs"
+        if not complete or (preparation and inputs.resolve() != Path(preparation).resolve()):
+            return [], ["incomplete or mismatched embedded invocation"]
+        origin = read_json(inputs / "preparation.json")
+        return read_rust_batch(index_path.parent, invocation["exit"]["code"], run_id=native_run,
+                               attempt_id=attempt_id, declarations=declarations, embedded={
+                                   "members": invocation["units"], "prepared": str(inputs),
+                                   "preparation_id": origin["preparation_id"]})
     if kind == "functional-sql":
         never_started = invocation.get("execution", {}).get("started") is False
         return [
@@ -918,10 +1017,10 @@ def read_invocation(path, attempt_id, declarations=(), *, run_id=None, preparati
     return observations, errors
 
 
-def read_attempt(path, declarations=(), current=False, formal=False, *, run_id=None, preparation=None):
+def read_attempt(path, declarations=(), current=False, *, run_id=None, preparation=None):
     root = Path(path)
     declarations = scope_index(declarations)
-    attempt = Attempt(root.name, run_id or root.name, current=current, formal=formal, root=str(root))
+    attempt = Attempt(root.name, run_id or root.name, current=current, root=str(root))
     source_path = root / "source-start.json"
     if source_path.exists():
         try:

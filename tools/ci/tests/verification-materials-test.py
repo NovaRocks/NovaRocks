@@ -111,17 +111,17 @@ class Materials(unittest.TestCase):
         observations, result, errors = inspect()
         self.assertEqual(errors, [])
         self.assertTrue(result['layer_ok'])
-        rows[1] = {'kind': 'batch_start', 'planned': dict(batch, profile='performance')}
+        rows[1] = {'kind': 'batch_start', 'batch': 1, 'planned': dict(batch, profile='performance')}
         observations, result, errors = inspect()
         self.assertEqual([obs.result for obs in observations], ['pass', 'pass'])
         self.assertFalse(result['layer_ok'])
         self.assertIn('frozen native batches', errors[0])
         rows[1]['planned'] = batch
         batch['fixture'] = 'shared-rest'
-        self.assertIn('frozen native batches', inspect()[2][0])
+        self.assertIn('frozen native batches', ' '.join(inspect()[2]))
         batch['fixture'] = 'private-rest'
         terminal = rows.pop(-2)
-        self.assertIn('frozen native batches', inspect()[2][0])
+        self.assertIn('frozen native batches', ' '.join(inspect()[2]))
         rows.insert(-1, terminal)
         rows.pop()
         observations, result, _ = inspect()

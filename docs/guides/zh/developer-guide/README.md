@@ -61,6 +61,7 @@ under the License.
 
 | 改动 | 从这里选择测试 |
 |---|---|
+| 选择验证入口、判读失败或缺项 | [测试流程与结果判读](testing/workflow.md) |
 | 单个 Rust 组件 | [测试组织速查](testing/rust-test-organization.md#速查)与[开发验证入口](testing/test-governance.md#功能声明发现与开发入口) |
 | SQL 结果、类型或报错 | [SQL 用例与预期](../../../../tests/sql/README.md#sql-方言与用例作者) |
 | 跨进程发现、故障、重启或资源清理 | [System 测试](../../../../tests/system-test-runner/README.md)与[原生集群验证](testing/test-governance.md#原生集群验证) |
@@ -72,4 +73,4 @@ under the License.
 
 1. 按[架构决策领域索引](../../../adr/README.md#领域索引)确认约束。涉及接口或职责变化时，说明受影响的调用方。
 2. 将实现、测试和受影响的用户说明一起更新。页面移动时，同步检查旧链接和代码引用。
-3. 按 [PR 模板](../../../../.github/PULL_REQUEST_TEMPLATE.md)说明行为变化、验证结果和 ADR 影响。区分本地执行结果与 [CI 准入结果](testing/test-governance.md#pr-准入链路)。
+3. 按 [PR 模板](../../../../.github/PULL_REQUEST_TEMPLATE.md)说明行为变化、验证结果和 ADR 影响。区分本地执行结果与 [PR 工程检查结果](testing/workflow.md#github-检查)。

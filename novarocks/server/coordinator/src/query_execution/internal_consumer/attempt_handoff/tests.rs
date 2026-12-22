@@ -233,6 +233,7 @@ async fn only_the_exact_bound_consumer_can_take_the_payload_once() {
 
 #[cfg(novarocks_dev_controls)]
 #[test]
+#[ignore = "Loom model runs in full verification"]
 fn loom_claim_and_retirement_move_the_original_payload_exactly_once() {
     // Exercise the production transitions under the same single-lock rule.
     // The Tokio notification order is covered separately with a real waiter.
