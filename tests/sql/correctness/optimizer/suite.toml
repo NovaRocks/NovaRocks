@@ -134,6 +134,10 @@ session = { pipeline_dop = 5 }
 [case_conditions.distribution_join_shuffle_reuse]
 session = { pipeline_dop = 5 }
 
+[case_conditions.downstream_partition_reporting_dist]
+real_backends = 3
+session = { pipeline_dop = 5 }
+
 [case_conditions.explain_analyze_actuals]
 session = { pipeline_dop = 5 }
 
@@ -156,6 +160,14 @@ session = { pipeline_dop = 5 }
 session = { pipeline_dop = 5 }
 
 [case_conditions.g7_equivalence_outer_join_guard]
+session = { pipeline_dop = 5 }
+
+[case_conditions.join_equivalent_partition_reuse_dist]
+real_backends = 3
+session = { pipeline_dop = 5 }
+
+[case_conditions.join_multi_key_partition_order_dist]
+real_backends = 3
 session = { pipeline_dop = 5 }
 
 [case_conditions.join_residual_effects]
@@ -359,6 +371,9 @@ primary = "optimizer.distribution"
 [case_functions.distribution_join_shuffle_reuse]
 primary = "optimizer.distribution"
 
+[case_functions.downstream_partition_reporting_dist]
+primary = "optimizer.distribution"
+
 [case_functions.g3_broadcast_join_output_inherits_left_hash]
 primary = "optimizer.distribution"
 
@@ -375,6 +390,12 @@ primary = "optimizer.distribution"
 primary = "optimizer.distribution"
 
 [case_functions.g7_equivalence_outer_join_guard]
+primary = "optimizer.distribution"
+
+[case_functions.join_equivalent_partition_reuse_dist]
+primary = "optimizer.distribution"
+
+[case_functions.join_multi_key_partition_order_dist]
 primary = "optimizer.distribution"
 
 [case_functions.join_residual_effects]

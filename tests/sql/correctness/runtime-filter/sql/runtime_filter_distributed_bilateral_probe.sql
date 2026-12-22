@@ -17,19 +17,10 @@
 
 -- @order_sensitive=true
 -- Test Objective:
--- 1. M3: a single runtime filter (one shared filter_id) is now pushed onto
---    MULTIPLE equivalent-column scans in the probe subtree, discovered via
---    transitive equivalence across an INNER join's eq-conditions
---    (`expand_probe_set_across_join` / `push_probe_down` in
---    planner/runtime_filter_placement.rs). Shape: TopJoin(J_ab, build) where
---    J_ab = t1 JOIN t2 ON t1.k = t2.k, and TopJoin joins J_ab with the build
---    side on t2.k = t3.k. The build key t3.k is transitively equal to both
---    the direct probe key t2.k and, via J_ab's own eq-condition, t1.k. An M3
---    pushdown places ONE probe (sharing the top join's filter id) on BOTH
---    t1's scan and t2's scan, and NONE on the build-side t3 scan. (J_ab
---    itself independently builds and probes its OWN local runtime filter on
---    t1.k = t2.k with a different filter_id — expected and orthogonal to the
---    M3 transitive placement being tested here; see the recorded EXPLAIN.)
+-- 1. The SQL joins t2.k to t3.k after matching t1.k to t2.k. The upper
+--    join reuses t1's partition, so its comparison now uses t1.k. The
+--    filter built on t3.k must reach both equivalent scans, independently
+--    of the lower join's own filter built on t2.k.
 -- 2. Force PARTITIONED (Shuffle) joins for both t1-t2 and J_ab-t3 via
 --    cbo_broadcast_node_mem_budget_bytes = 0, with every join key equal to
 --    the shuffle key (k), so probes must cross real HASH_PARTITIONED
@@ -110,7 +101,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'JoinAssociativity,JoinCommutati
 -- Proving IT (not J_ab's own local t1.k=t2.k filter) lands on TWO scans is
 -- the bilateral/transitive M3 claim: the filter built on t3.k must appear as
 -- a probe on both t1's scan AND t2's scan below.
--- @explain_contains=HASH JOIN (PARTITIONED
+-- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [t1.k = t3.k])
 -- @explain_contains=HASH_PARTITIONED (t1.k)
 -- @explain_contains=HASH_PARTITIONED (t2.k)
 -- @explain_contains=HASH_PARTITIONED (t3.k)
@@ -119,8 +110,8 @@ SET SESSION novarocks_disable_optimizer_rules = 'JoinAssociativity,JoinCommutati
 -- Qualified display annotations preserve each partition key's source. Channel 2
 -- is produced by t3 and reaches both t1 and t2 below.
 -- @explain_contains=producer binding 2, fragment = 1, node = 4, expr = (t3.k)
--- @explain_contains=consumer binding 2, fragment = 3, node = 10, expr = (t1.k)
--- @explain_contains=consumer binding 2, fragment = 4, node = 11, expr = (t2.k)
+-- @explain_contains=consumer binding 2, fragment = 2, node = 9, expr = (t1.k)
+-- @explain_contains=consumer binding 2, fragment = 3, node = 10, expr = (t2.k)
 -- @explain_contains=rf_dist_bi_t3
 -- @explain_contains=expr = (t1.k)
 -- @explain_contains=expr = (t2.k)
