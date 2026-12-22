@@ -300,14 +300,15 @@ pub(crate) fn validate_plan_with_limits_in(
     run_validation_stage!(validate_partition_identities(plan, &mut errors));
 
     if errors.is_empty() {
-        let Some(derivation) = FragmentCutDerivation::try_new_observed(plan, work)
-            .map_err(crate::ConstantReferenceError::from)?
-        else {
-            errors.push(ValidationError::new(
-                "fragments.cuts",
-                "cannot index the complete fragment cut graph",
-            ));
-            return Err(ValidationErrors::from_collector(errors).into());
+        let derivation = match FragmentCutDerivation::try_new_observed(plan, work) {
+            Ok(index) => index,
+            Err(FragmentCutDerivationError::Control(cause)) => {
+                return Err(crate::ConstantReferenceError::from(cause).into());
+            }
+            Err(FragmentCutDerivationError::Binding(cause)) => {
+                errors.push(ValidationError::new("fragments.cuts", cause.to_string()));
+                return Err(ValidationErrors::from_collector(errors).into());
+            }
         };
         let mut total = CutTotals::default();
         for fragment in plan.fragments().values() {

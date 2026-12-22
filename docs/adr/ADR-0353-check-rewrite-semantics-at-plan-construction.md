@@ -5,6 +5,10 @@ domain: [sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0368
+    scope: "Rule 4 only for runtime-filter cuts. The FE checks cross-fragment relationships and each package carries only local endpoints, binding IDs and local witnesses. Independent local validation, ordered export and the other construction rules remain active."
+    link: "ADR-0368-bind-runtime-filters-on-fragment-endpoints.md"
 partially-supersedes:
   - id: ADR-0253
     scope: "Explicit intermediate columns replace aggregate sequence tracking. Per-call FILTER and state semantics remain active."

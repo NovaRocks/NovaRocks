@@ -395,7 +395,7 @@ fn result_facts_are_checked_at_the_local_boundary() {
 }
 
 #[test]
-fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
+fn package_refuses_duplicate_runtime_filter_binding_ids() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let plan = novarocks_physical_plan::testkit::runtime_filter_binding::numbered_plan();
@@ -413,37 +413,19 @@ fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
     .unwrap();
     constant_work.finish().unwrap();
     let package = FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
-    assert_eq!(
-        package.cuts().runtime_filter_bindings,
-        input.cuts.runtime_filter_bindings
-    );
-    let refusal = |input: FragmentPackageInput| match FragmentPackage::try_new(
-        input,
-        package_admission(),
-        &Control,
-    ) {
-        Err(FragmentPackageError::Structure(errors)) => errors,
-        other => panic!("tampered binding table was not refused: {other:?}"),
+    assert_eq!(package.cuts().runtime_filters, input.cuts.runtime_filters);
+    let filter = &mut input.cuts.runtime_filters[0];
+    filter.consumers[0].binding_id = filter.producers[0].binding_id;
+    let Err(FragmentPackageError::Structure(errors)) =
+        FragmentPackage::try_new(input, package_admission(), &Control)
+    else {
+        panic!("duplicate endpoint identity was not refused")
     };
-    let mut swapped = input.clone();
-    swapped.cuts.runtime_filter_bindings.swap(0, 1);
-    let errors = refusal(swapped);
     assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[412].cuts.runtime_filter_bindings[0]"
-            && error
-                .message()
-                .starts_with("runtime-filter binding is out of numbering order")),
-        "{errors}"
-    );
-    let mut missing = input;
-    missing.cuts.runtime_filter_bindings = Box::default();
-    let errors = refusal(missing);
-    assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[412].cuts.runtime_filter_bindings"
-            && error.message() == "local producer 0 of runtime filter 410 has no binding"),
-        "{errors}"
+        errors
+            .errors()
+            .iter()
+            .any(|e| e.message() == "duplicate runtime filter endpoint binding id")
     );
 }
 

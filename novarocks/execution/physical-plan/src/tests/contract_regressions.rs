@@ -119,7 +119,11 @@ fn scope_cut_errors(fragment: &Fragment, cuts: &FragmentCuts) -> Vec<ValidationE
 fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     let (fragment, filter, probe) = local_required_scope_fixture();
     let diagnostics = |fragment: &Fragment, filter: &RuntimeFilter| {
-        scope_cut_errors(fragment, &local_runtime_filter_cuts(fragment, filter))
+        scope_plan_errors(&scope_plan(
+            BTreeMap::from([(fragment.id(), fragment.clone())]),
+            BTreeMap::new(),
+            filter.clone(),
+        ))
     };
     assert!(diagnostics(&fragment, &filter).is_empty());
     let consumer = &filter.consumers[0];
@@ -157,12 +161,6 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     join.inputs[1] = probe;
     let shared: Fragment = shared.into();
     assert!(!diagnostics(&shared, &filter).is_empty());
-    // The FE also rejects the shared probe before deriving local cuts.
-    assert!(!scope_filter_is_valid(&scope_plan(
-        BTreeMap::from([(shared.id(), shared.clone())]),
-        BTreeMap::new(),
-        filter.clone(),
-    )));
     let mut graph = crate::wait_graph::WaitGraph::build(
         &std::collections::BTreeMap::from([(shared.id(), shared)]),
         &std::collections::BTreeMap::new(),
@@ -312,11 +310,15 @@ fn scope_plan(
 }
 
 fn scope_filter_is_valid(plan: &PhysicalPlan) -> bool {
+    scope_plan_errors(plan).is_empty()
+}
+
+fn scope_plan_errors(plan: &PhysicalPlan) -> Vec<ValidationError> {
     let mut errors = crate::validation::ValidationContext::new();
     let mut work = crate::validation::plain_validation_work();
     crate::validation::validate_runtime_filters(plan, &mut errors, &mut work).unwrap();
     work.finish().unwrap();
-    errors.into_vec().is_empty()
+    errors.into_vec()
 }
 
 #[test]
@@ -348,27 +350,23 @@ fn required_scope_covers_exact_local_and_adjacent_join_probe_leaves() {
             assert!(scope_filter_is_valid(&plan));
 
             for fragment in plan.fragments().values() {
-                let mut cuts = crate::validation::fragment_cuts(&plan, fragment.id()).unwrap();
+                let cuts = crate::validation::fragment_cuts(&plan, fragment.id()).unwrap();
                 let diagnostics = scope_cut_errors(fragment, &cuts);
                 assert!(diagnostics.is_empty(), "{diagnostics:?}");
-                if fragment.id() == filter.producers[0].endpoint.fragment {
-                    assert_eq!(cuts.inbound.len(), adjacent_count);
-                    if adjacent_count == 0 {
-                        continue;
+            }
+            for edge in plan.edges().keys() {
+                for wrong_port in [true, false] {
+                    let mut edges = plan.edges().clone();
+                    let adjacent = edges.get_mut(edge).unwrap();
+                    if wrong_port {
+                        adjacent.source.port =
+                            FragmentOutputPort::Summary(SummaryKind::WriteCounts);
+                    } else {
+                        adjacent.destination.fragment = adjacent.source.fragment;
                     }
-                    cuts.inbound[0].source_port =
-                        FragmentOutputPort::Summary(SummaryKind::WriteCounts);
-                } else {
-                    assert_eq!(cuts.outbound.len(), 1);
-                    cuts.outbound[0].destination_fragment = fragment.id();
+                    let invalid = scope_plan(plan.fragments().clone(), edges, filter.clone());
+                    assert!(!scope_filter_is_valid(&invalid));
                 }
-                let diagnostics = scope_cut_errors(fragment, &cuts);
-                assert!(
-                    diagnostics
-                        .iter()
-                        .any(|error| error.message().contains("adjacent root stream")),
-                    "{diagnostics:?}"
-                );
             }
 
             for bad_leaves in [

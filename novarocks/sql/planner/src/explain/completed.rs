@@ -1036,9 +1036,14 @@ impl<'a> RenderContext<'a> {
                 .work
                 .as_mut()
                 .expect("completed plan rendering owns its control"),
-        )?
-        .ok_or_else(|| {
-            invalid_request("completed physical plan cannot index fragment boundaries")
+        )
+        .map_err(|error| match error {
+            novarocks_physical_plan::FragmentCutDerivationError::Control(cause) => {
+                SqlCompileError::from(cause)
+            }
+            novarocks_physical_plan::FragmentCutDerivationError::Binding(cause) => {
+                invalid_request(&cause.to_string())
+            }
         })?;
         Ok(Self {
             plan,

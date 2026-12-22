@@ -1169,20 +1169,8 @@ message FragmentCuts {
   repeated InboundFragmentCut inbound = 1;
   repeated OutboundFragmentCut outbound = 2;
   repeated RuntimeFilter runtime_filters = 3;
-  // This fragment's slice of the plan-global runtime-filter binding
-  // numbering, one entry per local endpoint in numbering order. A package
-  // cannot recompute it: the numbering depends on every other fragment.
-  repeated RuntimeFilterBindingCut runtime_filter_bindings = 4;
-}
-// One local runtime-filter endpoint and its plan-global binding identity. The
-// index is into that filter's own producers or consumers.
-message RuntimeFilterBindingCut {
-  optional uint32 binding_id = 1;
-  optional uint32 runtime_filter_id = 2;
-  oneof role {
-    uint32 producer_index = 3;
-    uint32 consumer_index = 4;
-  }
+  reserved 4;
+  reserved "runtime_filter_bindings";
 }
 enum EdgeKind {
   EDGE_KIND_UNSPECIFIED = 0;
@@ -1296,26 +1284,18 @@ message OutboundFragmentCut {
   optional CteDeliveryMode cte_delivery_mode = 17;
 }
 
-// Runtime-filter remote endpoints are immutable contract facts, not remote
-// execution graphs. The local decoder validates local obligations and cuts.
+// Each endpoint carries its binding ID. Only local endpoints and equality
+// witnesses are defined here. A remote witness is referenced by ID.
 message RuntimeFilter {
   optional uint32 id = 1;
-  RuntimeFilterKind kind = 2;
+  reserved 2, 6, 7, 11;
+  reserved "kind", "availability_coverage", "terminal_coverage", "policy";
   RuntimeFilterDomain domain = 3;
   RuntimeFilterLifecycle lifecycle = 4;
   RuntimeFilterReduction reduction = 5;
-  RuntimeFilterCoverage availability_coverage = 6;
-  RuntimeFilterCoverage terminal_coverage = 7;
   repeated RuntimeFilterEqualityWitness equality_witnesses = 8;
   repeated RuntimeFilterProducer producers = 9;
   repeated RuntimeFilterConsumer consumers = 10;
-  RuntimeFilterPolicy policy = 11;
-}
-enum RuntimeFilterKind {
-  RUNTIME_FILTER_KIND_UNSPECIFIED = 0;
-  RUNTIME_FILTER_KIND_BLOOM = 1;
-  RUNTIME_FILTER_KIND_MIN_MAX = 2;
-  RUNTIME_FILTER_KIND_IN_LIST = 3;
 }
 enum RuntimeFilterNullSemantics {
   RUNTIME_FILTER_NULL_SEMANTICS_UNSPECIFIED = 0;
@@ -1365,23 +1345,6 @@ enum RuntimeFilterCompletion {
   RUNTIME_FILTER_COMPLETION_UNSPECIFIED = 0;
   RUNTIME_FILTER_COMPLETION_PRODUCER_CLOSED = 1;
   RUNTIME_FILTER_COMPLETION_FENCED_COMMITTED_DOMAIN = 2;
-}
-message RuntimeFilterCoverage {
-  repeated RuntimeFilterCoverageNode nodes = 1;
-  optional uint32 root_index = 2;
-}
-message RuntimeFilterCoverageNode {
-  oneof kind {
-    uint32 witness_id = 1;
-    CoverageChildren all_of = 2;
-    CoverageChildren any_of = 3;
-  }
-}
-// Indices are strictly increasing and precede the containing parent node.
-message CoverageChildren { repeated uint32 node_indices = 1; }
-message RuntimeFilterProducerProgress {
-  repeated uint32 build_edge_ids = 1;
-  repeated uint32 non_build_edge_ids = 2;
 }
 message RuntimeFilterApplyPoint {
   oneof kind {
@@ -1466,8 +1429,10 @@ message RuntimeFilterProducer {
   RuntimeFilterApplyPoint apply_point = 3;
   repeated RuntimeFilterContributionKind contribution_kinds = 4;
   RuntimeFilterCompletion completion = 5;
-  RuntimeFilterProducerProgress progress = 6;
+  reserved 6;
+  reserved "progress";
   RuntimeFilterProducerTarget target = 7;
+  optional uint32 binding_id = 8;
 }
 message RuntimeFilterEndpoint {
   optional uint32 fragment_id = 1;
@@ -1480,14 +1445,8 @@ message RuntimeFilterConsumer {
   repeated RuntimeFilterArtifactCapability capabilities = 3;
   RuntimeFilterConsumerActivation activation = 4;
   RuntimeFilterConsumerTarget target = 5;
+  optional uint32 binding_id = 6;
 }
-message RuntimeFilterPolicy {
-  uint64 max_contribution_bytes = 1;
-  uint64 max_artifact_bytes = 2;
-  uint64 deadline_ms = 3;
-  uint32 max_retries = 4;
-}
-
 // Complete public connector input paired with one actual physical scan node.
 // Connector-private canonicalization authenticates this whole input separately;
 // opaque payload bytes never stand in for these public facts.

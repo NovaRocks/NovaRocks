@@ -98,7 +98,6 @@ use tracing::debug;
 use super::compiled_package::{
     CompiledPackageCompiler, CompiledPackageError, CompiledTaskOptions, TaskPreparationControl,
 };
-use crate::compiled_runtime_filter::program_runtime_filter_bindings;
 use crate::compiled_scan_binding::{CompiledScanTaskFacts, bind_compiled_scans};
 use crate::compiled_writer_binding::{CompiledWriteTaskFacts, bind_compiled_writers};
 #[cfg(novarocks_dev_controls)]
@@ -997,13 +996,20 @@ impl WorkerTaskExecutionHost {
             Arc::clone(&splits),
             task_catalogs,
         )?;
-        let runtime_filters = &compiled.runtime_filters;
-        // The bindings this program's runtime-filter sites bind. They decide
-        // whether the task needs the node execution's filter session. The
-        // session must host exactly these bindings for this instance.
-        let runtime_filter_bindings =
-            program_runtime_filter_bindings(program.graph().requirements(), runtime_filters)
-                .map_err(protocol_failure)?;
+        // The independent deployment must cover exactly the sessions this
+        // program opens. FE-only scope gates have no program requirement.
+        let runtime_filter_bindings = program
+            .graph()
+            .requirements()
+            .entries()
+            .iter()
+            .filter_map(|requirement| match requirement {
+                novarocks_local_program::BindingRequirement::RuntimeFilter { binding_id } => {
+                    Some(binding_id.get())
+                }
+                _ => None,
+            })
+            .collect();
         let sink = program.graph().sink().ok_or_else(|| {
             internal_failure(BackendPreparationContractFailure::new(
                 BackendPreparationReason::MissingSink,
@@ -1055,7 +1061,6 @@ impl WorkerTaskExecutionHost {
                 query_options: &instance_input.query_options,
                 identity: established_query_options.identity(),
                 stop: task_stop.view(),
-                runtime_filters,
                 #[cfg(novarocks_dev_controls)]
                 observation_controls: self.queries.observation_controls(),
                 #[cfg(novarocks_dev_controls)]
@@ -7920,7 +7925,6 @@ pub(crate) mod tests {
         use super::*;
         use std::collections::BTreeMap;
 
-        use crate::compiled_runtime_filter::CompiledRuntimeFilterEndpoints;
         use crate::worker_task_execution::compiled_package::{
             CompiledPackageCompiler, CompiledPackageError, CompiledPackageInterpreter,
             CompiledTaskOptions, CompiledTaskProgram,
@@ -7984,59 +7988,6 @@ pub(crate) mod tests {
 
         fn compiled_host(facts: Arc<StubNodeExecutionFacts>) -> WorkerTaskExecutionHost {
             host(facts).with_compiled_package_compiler(Arc::new(interpreter()))
-        }
-
-        /// The real interpreter, with the package's runtime-filter binding
-        /// table replaced, so a host can be handed a program and a table that
-        /// disagree.
-        struct RenumberedCompiler {
-            inner: CompiledPackageInterpreter<std::convert::Infallible>,
-            runtime_filters: CompiledRuntimeFilterEndpoints,
-        }
-
-        impl CompiledPackageCompiler for RenumberedCompiler {
-            fn compile(
-                &self,
-                package: &[u8],
-                options: CompiledTaskOptions,
-                creation: &mut novarocks_scalar_types::ValueSchemaCreation<
-                    '_,
-                    crate::worker_task_execution::TypeConstructionError,
-                >,
-                type_scopes: &crate::worker_task_execution::CompiledTypeScopes<'_, '_>,
-                control: &dyn PureCompileControl,
-            ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-                let mut compiled =
-                    self.inner
-                        .compile(package, options, creation, type_scopes, control)?;
-                compiled.runtime_filters = self.runtime_filters.clone();
-                Ok(compiled)
-            }
-            fn compile_with_metadata_hosts(
-                &self,
-                package: &[u8],
-                options: CompiledTaskOptions,
-                creation: &mut novarocks_scalar_types::ValueSchemaCreation<
-                    '_,
-                    crate::worker_task_execution::TypeConstructionError,
-                >,
-                type_scopes: &crate::worker_task_execution::CompiledTypeScopes<'_, '_>,
-                control: &dyn PureCompileControl,
-                type_host: &mut crate::worker_task_execution::TypeMaterializationHost<'_>,
-                project_host: &mut crate::worker_task_execution::ProjectMetadataHost<'_>,
-            ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-                let mut compiled = self.inner.compile_with_metadata_hosts(
-                    package,
-                    options,
-                    creation,
-                    type_scopes,
-                    control,
-                    type_host,
-                    project_host,
-                )?;
-                compiled.runtime_filters = self.runtime_filters.clone();
-                Ok(compiled)
-            }
         }
 
         /// The producer fragment of a real `SELECT 1` in v2 bytes, and the
@@ -8728,73 +8679,6 @@ pub(crate) mod tests {
                 },
             );
             host.root_producer_pool.shutdown().unwrap();
-            assert!(host.task_runtime(identity).is_none());
-        }
-
-        // A package that numbers a runtime-filter binding its compiled
-        // program has no site for would bind a session that disagrees with
-        // what the coordinator deployed for the fragment. The task is refused
-        // as content before any session is requested or anything prepared.
-        #[test]
-        fn a_compiled_task_whose_program_drops_a_package_binding_is_refused() {
-            use crate::compiled_runtime_filter::{
-                CompiledRuntimeFilterEndpoint, CompiledRuntimeFilterRole,
-            };
-
-            let (package, receiver, ordinal) = select_one_deployment();
-            let facts = Arc::new(StubNodeExecutionFacts::default());
-            let host = Arc::new(
-                host(Arc::clone(&facts)).with_compiled_package_compiler(Arc::new(
-                    RenumberedCompiler {
-                        inner: interpreter(),
-                        runtime_filters: CompiledRuntimeFilterEndpoints::try_from_endpoints([(
-                            3,
-                            CompiledRuntimeFilterEndpoint::new(
-                                7,
-                                receiver,
-                                CompiledRuntimeFilterRole::Producer,
-                            ),
-                        )])
-                        .expect("one binding"),
-                    },
-                )),
-            );
-            let identity = super::identity(73, 1, 1);
-            let descriptor = producer_descriptor(identity, receiver, ordinal);
-            inspect_rpc_receiver(
-                &host,
-                facts.clone(),
-                descriptor.clone(),
-                TaskCreationInput::new(package_carrier(&package)),
-                None,
-                move |result| {
-                    let refused = result
-                        .as_ref()
-                        .expect_err("binding 3 has no site in the program");
-                    use novarocks_execution_types::failure::{FailureClass, domain};
-                    let author = assert_host_refusal_source::<
-                        crate::compiled_runtime_filter::CompiledRuntimeFilterBindingError,
-                    >(
-                        refused,
-                        TaskFailureCategory::Protocol,
-                        expected_refusal_fact(FailureClass::Invariant, domain::RPC, 9308),
-                        "Invariant failure (reason 13:9308)",
-                    );
-                    assert!(matches!(author, crate::compiled_runtime_filter::CompiledRuntimeFilterBindingError::MissingRequirement { binding: 3 }));
-                    assert_eq!(
-                        author.to_string(),
-                        "package runtime-filter binding_id=3 has no requirement in its compiled program"
-                    );
-                },
-            );
-            assert!(
-                facts
-                    .compiled_filter_bindings
-                    .lock()
-                    .expect("stub compiled filter bindings")
-                    .is_empty(),
-                "no session is requested for a refused program"
-            );
             assert!(host.task_runtime(identity).is_none());
         }
 

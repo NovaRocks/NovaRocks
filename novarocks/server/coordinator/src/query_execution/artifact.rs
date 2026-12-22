@@ -748,42 +748,6 @@ impl PreparedDistributedQuery {
         })
     }
 
-    /// Whether this attempt's payload still needs its runtime-filter
-    /// binding tables written into it.
-    ///
-    /// Completed fragments are encoded with their tables using the same
-    /// binding numbering everything else joins on. A missing table is a
-    /// contract error at the execution boundary.
-    pub fn needs_runtime_filter_bindings(&self) -> bool {
-        !self.bundle.carries_runtime_filter_bindings()
-    }
-
-    /// The payload already carries its binding tables, so this attempt moves
-    /// on without attaching any.
-    pub fn retain_encoded_runtime_filter_bindings(
-        self,
-    ) -> RuntimeFilterBoundPreparedDistributedQuery {
-        RuntimeFilterBoundPreparedDistributedQuery {
-            handoff_id: self.handoff_id,
-            plan_facts: self.plan_facts,
-            bundle: self.bundle,
-            attempt_access: self.attempt_access,
-        }
-    }
-}
-
-/// A binding attachment can only be consumed once. It is the first RF-bound
-/// distributed-query typestate and the only state that may bind a schedule.
-pub struct RuntimeFilterBoundPreparedDistributedQuery {
-    handoff_id: u64,
-    /// Carried only so the submission encoder at the end of this
-    /// chain can read it; nothing in between reads the plan through it.
-    plan_facts: Arc<crate::query_execution::attempt_plan_facts::AttemptPlanFacts>,
-    bundle: Arc<FragmentAttachment>,
-    attempt_access: Arc<crate::query_execution::preparation::ConnectorAttemptAccessPlan>,
-}
-
-impl RuntimeFilterBoundPreparedDistributedQuery {
     pub fn bind_schedule(
         self,
         schedule: ValidatedFragmentSchedule,

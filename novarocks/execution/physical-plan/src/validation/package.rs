@@ -213,7 +213,8 @@ fn validate_package_scans(input: &FragmentPackageInput, errors: &mut ValidationC
     let mut consumers_by_scan: BTreeMap<NodeId, BTreeMap<crate::RuntimeFilterId, Vec<_>>> =
         BTreeMap::new();
     for filter in &input.cuts.runtime_filters {
-        for consumer in &filter.consumers {
+        for bound in &filter.consumers {
+            let consumer = &bound.consumer;
             if consumer.endpoint.fragment == fragment.id()
                 && consumer.constrains_connector_scan_value()
             {

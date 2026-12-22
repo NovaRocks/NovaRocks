@@ -854,6 +854,7 @@ pub fn extract_fragment_packages(
         control,
         Ok,
     )
+    .map(|(packages, _)| packages)
 }
 
 /// Extract the checked local fragments from the original plan. The pure
@@ -866,6 +867,7 @@ pub fn extract_fragment_packages_input_derived(
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, FragmentPackageExtractionError> {
     map_fragment_packages_input_derived(plan, scans, writes, limits, control, Ok)
+        .map(|(packages, _)| packages)
 }
 
 /// Project each checked package before building the next one. The caller's
@@ -877,7 +879,7 @@ pub fn map_fragment_packages_input_derived<T, E: From<FragmentPackageExtractionE
     limits: crate::PlanLimits,
     control: &dyn PureCompileControl,
     project: impl FnMut(FragmentPackage) -> Result<T, E>,
-) -> Result<BTreeMap<FragmentId, T>, E> {
+) -> Result<(BTreeMap<FragmentId, T>, Vec<crate::RuntimeFilterBinding>), E> {
     control
         .checkpoint(CompilePhase::Validate, 0)
         .map_err(FragmentPackageExtractionError::Control)?;
@@ -892,7 +894,7 @@ fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>
     mut validation: impl FnMut(FragmentId) -> Option<PackageValidationProfile>,
     control: &dyn PureCompileControl,
     mut project: impl FnMut(FragmentPackage) -> Result<T, E>,
-) -> Result<BTreeMap<FragmentId, T>, E> {
+) -> Result<(BTreeMap<FragmentId, T>, Vec<crate::RuntimeFilterBinding>), E> {
     crate::constants::validate_plan_constants_observed(plan, control).map_err(
         |error| match error {
             crate::ConstantReferenceError::Control(error) => {
@@ -903,9 +905,17 @@ fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>
     )?;
     let mut indexing = CompileCheckpoints::try_new(control, CompilePhase::Validate)
         .map_err(FragmentPackageExtractionError::Control)?;
-    let cuts = FragmentCutDerivation::try_new_observed(plan, &mut indexing)
-        .map_err(FragmentPackageExtractionError::Control)?
-        .ok_or(FragmentPackageExtractionError::BoundaryDerivation)?;
+    let cuts =
+        FragmentCutDerivation::try_new_observed(plan, &mut indexing).map_err(
+            |error| match error {
+                crate::FragmentCutDerivationError::Control(cause) => {
+                    FragmentPackageExtractionError::Control(cause)
+                }
+                crate::FragmentCutDerivationError::Binding(cause) => {
+                    FragmentPackageExtractionError::Binding(cause)
+                }
+            },
+        )?;
     let mut total = crate::validation::CutTotals::default();
     indexing
         .finish()
@@ -1042,11 +1052,12 @@ fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>
     control
         .checkpoint(CompilePhase::Validate, 0)
         .map_err(FragmentPackageExtractionError::Control)?;
-    Ok(outputs)
+    Ok((outputs, cuts.into_bindings()))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FragmentPackageExtractionError {
+    Binding(crate::RuntimeFilterBindingError),
     BoundaryDerivation,
     MissingScan(ConnectorReadOccurrenceId),
     UnusedScan,
@@ -1063,6 +1074,7 @@ pub enum FragmentPackageExtractionError {
 impl fmt::Display for FragmentPackageExtractionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Binding(error) => error.fmt(f),
             Self::BoundaryDerivation => f.write_str("complete plan boundary derivation failed"),
             Self::MissingScan(id) => write!(
                 f,

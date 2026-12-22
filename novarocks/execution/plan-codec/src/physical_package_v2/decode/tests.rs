@@ -1057,11 +1057,8 @@ fn caller_control_cause_stays_primary_across_the_receiver() {
     }
 }
 
-// Each package carries its own slice of the plan-global runtime-filter
-// binding numbering. The whole-package wire preserves it exactly, and the
-// receiver's package law refuses identities the plan never gave the slice.
 #[test]
-fn runtime_filter_package_roundtrips_its_plan_binding_slice_byte_identically() {
+fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
     use p::RuntimeFilterBindingRole::{Consumer, Producer};
     let plan = runtime_filter::finish_ordered_join_build_filter_plan();
     let numbered = p::runtime_filter_bindings(&plan).unwrap();
@@ -1070,7 +1067,7 @@ fn runtime_filter_package_roundtrips_its_plan_binding_slice_byte_identically() {
     assert_eq!(
         numbered
             .iter()
-            .map(|binding| (binding.binding_id, binding.fragment, binding.role))
+            .map(|binding| (binding.binding_id.get(), binding.fragment, binding.role))
             .collect::<Vec<_>>(),
         [
             (1, join_fragment, Producer(0)),
@@ -1083,10 +1080,19 @@ fn runtime_filter_package_roundtrips_its_plan_binding_slice_byte_identically() {
         let slice = numbered
             .iter()
             .filter(|binding| binding.fragment == *id)
-            .map(p::RuntimeFilterBinding::cut)
+            .map(|b| b.binding_id)
             .collect::<Vec<_>>();
         assert_eq!(
-            &*package.cuts().runtime_filter_bindings,
+            package
+                .cuts()
+                .runtime_filters
+                .iter()
+                .flat_map(|f| f
+                    .producers
+                    .iter()
+                    .map(|p| p.binding_id)
+                    .chain(f.consumers.iter().map(|c| c.binding_id)))
+                .collect::<Vec<_>>(),
             slice,
             "{}",
             id.get()
@@ -1101,53 +1107,64 @@ fn runtime_filter_package_roundtrips_its_plan_binding_slice_byte_identically() {
 
     let package = &packages[&join_fragment];
     let dto = encode_fragment_package(package, &Control::default()).unwrap();
-    let wire_bindings = &dto.cuts.as_ref().unwrap().runtime_filter_bindings;
-    use wire::runtime_filter_binding_cut::Role;
-    assert_eq!(
-        wire_bindings
-            .iter()
-            .map(|binding| (binding.binding_id, binding.runtime_filter_id, binding.role))
-            .collect::<Vec<_>>(),
-        [
-            (Some(1), Some(filter.get()), Some(Role::ProducerIndex(0))),
-            (Some(2), Some(filter.get()), Some(Role::ConsumerIndex(0))),
-        ]
-    );
-    let structure = |error: PackageDecodeError| match error {
-        PackageDecodeError::Package(p::FragmentPackageError::Structure(errors)) => errors,
-        other => panic!("binding table was not refused by the package law: {other}"),
-    };
-    let swapped = refused(&mutated(package, |d| {
-        let bindings = &mut d.cuts.as_mut().unwrap().runtime_filter_bindings;
-        bindings[0].binding_id = Some(2);
-        bindings[1].binding_id = Some(1);
-    }));
-    let errors = structure(swapped);
-    assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[42].cuts.runtime_filter_bindings[1]"
-            && error.message()
-                == "runtime-filter binding identities of one fragment are not consecutive"),
-        "{errors}"
-    );
-    let dropped = refused(&mutated(package, |d| {
-        d.cuts.as_mut().unwrap().runtime_filter_bindings.pop();
-    }));
-    let errors = structure(dropped);
-    assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[42].cuts.runtime_filter_bindings"
-            && error.message() == "local consumer 0 of runtime filter 40 has no binding"),
-        "{errors}"
-    );
-    // A shapeless entry is refused by the cut codec before any package law.
-    let shapeless = refused(&mutated(package, |d| {
-        d.cuts.as_mut().unwrap().runtime_filter_bindings[0].role = None;
-    }));
-    assert!(
-        matches!(shapeless, PackageDecodeError::Node(_)),
-        "{shapeless}"
-    );
+    let local = &dto.cuts.as_ref().unwrap().runtime_filters[0];
+    assert_eq!(local.id, Some(filter.get()));
+    assert_eq!(local.producers[0].binding_id, Some(1));
+    assert_eq!(local.consumers[0].binding_id, Some(2));
+    for id in [None, Some(0)] {
+        for producer in [true, false] {
+            let err = refused(&mutated(package, |d| {
+                let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
+                if producer {
+                    filter.producers[0].binding_id = id;
+                } else {
+                    filter.consumers[0].binding_id = id;
+                }
+            }));
+            assert!(matches!(err, PackageDecodeError::Node(_)), "{err}");
+        }
+    }
+    // Bindings share one namespace across both producer and consumer sites.
+    for case in 0..3 {
+        let duplicate = refused(&mutated(package, |d| {
+            let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
+            match case {
+                0 => filter.producers.push(filter.producers[0].clone()),
+                1 => filter.consumers.push(filter.consumers[0].clone()),
+                _ => filter.consumers[0].binding_id = filter.producers[0].binding_id,
+            }
+        }));
+        let PackageDecodeError::Package(p::FragmentPackageError::Structure(errors)) = duplicate
+        else {
+            panic!("a repeated binding must fail fragment validation: {duplicate:?}");
+        };
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|e| e.message() == "duplicate runtime filter endpoint binding id"),
+            "{errors:?}"
+        );
+    }
+    for case in 0..4 {
+        let err = refused(&mutated(package, |d| {
+            let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
+            let endpoint = filter.consumers[0].endpoint.as_mut().unwrap();
+            match case {
+                0 => endpoint.node_id = Some(u32::MAX),
+                1 => endpoint.value_ids[0] = u32::MAX,
+                2 => endpoint.fragment_id = Some(u32::MAX),
+                _ => filter.consumers[0].apply_point = filter.producers[0].apply_point.clone(),
+            }
+        }));
+        assert!(
+            matches!(
+                err,
+                PackageDecodeError::Package(p::FragmentPackageError::Structure(_))
+            ),
+            "{err}"
+        );
+    }
 }
 
 struct TypeScope {

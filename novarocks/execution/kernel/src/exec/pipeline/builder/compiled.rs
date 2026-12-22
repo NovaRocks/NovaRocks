@@ -40,7 +40,7 @@
 //! producers at a hash join's build keys. Every other runtime-filter shape is
 //! refused by name when the pipeline is built.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use super::program_failure;
 use super::runtime_filter::{runtime_filter_consumer_contract, runtime_filter_producer};
@@ -63,8 +63,8 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::ExecutionResult;
 use crate::runtime_filter::OrderedTopNAllocationHost;
 use novarocks_local_program::{
-    AssertRowsMode, BindingRequirement, FilterConsumerActivation, FilterConsumerAtExpr, LimitScope,
-    LocalProgram, ProgramNodeId, ProgramNodeKind, RowAssertion, StaticFilterContract,
+    AssertRowsMode, FilterConsumerActivation, FilterConsumerAtExpr, LimitScope, LocalProgram,
+    ProgramNodeId, ProgramNodeKind, RowAssertion, StaticFilterContract,
 };
 
 #[derive(Clone)]
@@ -274,121 +274,6 @@ fn validate_compiled_scan_bindings(
     Ok(())
 }
 
-/// The runtime-filter bindings one node's static sites declare, consumers
-/// and producers alike, in their frozen order.
-fn node_runtime_filter_bindings(kind: &ProgramNodeKind) -> Vec<u32> {
-    match kind {
-        ProgramNodeKind::Scan {
-            runtime_filters, ..
-        }
-        | ProgramNodeKind::ExchangeSource {
-            runtime_filters, ..
-        } => runtime_filters
-            .iter()
-            .map(|binding| binding.consumer.binding_id())
-            .collect(),
-        ProgramNodeKind::RuntimeFilterConsumer { bindings, .. } => bindings
-            .iter()
-            .map(|binding| binding.consumer.binding_id())
-            .collect(),
-        ProgramNodeKind::Aggregate { topn_filters, .. } => topn_filters
-            .iter()
-            .map(|filter| filter.producer.binding_id())
-            .collect(),
-        ProgramNodeKind::ContentApply(spec) => spec
-            .demand_filters
-            .iter()
-            .map(|(_, producer)| producer.binding_id())
-            .collect(),
-        ProgramNodeKind::Join {
-            runtime_filters,
-            runtime_filter_consumers,
-            runtime_filter_build_presence,
-            ..
-        } => runtime_filter_build_presence
-            .iter()
-            .map(|producer| producer.binding_id())
-            .chain(
-                runtime_filters
-                    .iter()
-                    .map(|filter| filter.producer.binding_id()),
-            )
-            .chain(
-                runtime_filter_consumers
-                    .iter()
-                    .map(|filter| filter.consumer.binding_id()),
-            )
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The program's runtime-filter binding requirements must name exactly the
-/// bindings of its runtime-filter sites, and a binding is one participant: it
-/// has exactly one site, as a consumer or as a producer. No site runs without
-/// its requirement, no requirement is left without its site, and a program
-/// with any site runs only with the Task's runtime-filter session.
-fn validate_compiled_runtime_filter_bindings(
-    program: &LocalProgram,
-    session: Option<&crate::runtime_filter::RuntimeFilterSessionRef>,
-) -> ExecutionResult<()> {
-    let mut sites = BTreeMap::<i32, usize>::new();
-    for (index, node) in program.graph().nodes().iter().enumerate() {
-        for binding_id in node_runtime_filter_bindings(node.kind()) {
-            let binding_id = i32::try_from(binding_id).map_err(|_| {
-                program_failure(FragmentBindingErrorKind::InvalidAssignment, format!(
-                    "compiled runtime-filter binding_id={binding_id} at local node {index} exceeds i32"
-                ))
-            })?;
-            if let Some(other) = sites.insert(binding_id, index) {
-                return Err(program_failure(
-                    FragmentBindingErrorKind::InvalidAssignment,
-                    format!(
-                        "compiled runtime-filter binding_id={binding_id} has a site at local node {other} and at local node {index}"
-                    ),
-                ));
-            }
-        }
-    }
-    let required = program
-        .graph()
-        .requirements()
-        .entries()
-        .iter()
-        .filter_map(|requirement| match requirement {
-            BindingRequirement::RuntimeFilter { binding_id } => Some(*binding_id),
-            _ => None,
-        })
-        .collect::<BTreeSet<_>>();
-    if let Some((binding_id, index)) = sites.iter().find(|(id, _)| !required.contains(id)) {
-        return Err(program_failure(
-            FragmentBindingErrorKind::InvalidAssignment,
-            format!(
-                "compiled runtime-filter binding_id={binding_id} at local node {index} has no binding requirement"
-            ),
-        ));
-    }
-    if let Some(binding_id) = required.iter().find(|id| !sites.contains_key(id)) {
-        return Err(program_failure(
-            FragmentBindingErrorKind::InvalidAssignment,
-            format!(
-                "compiled runtime-filter binding requirement binding_id={binding_id} has no program site"
-            ),
-        ));
-    }
-    if let Some((binding_id, index)) = sites.iter().next()
-        && session.is_none()
-    {
-        return Err(program_failure(
-            FragmentBindingErrorKind::InvalidAssignment,
-            format!(
-                "compiled runtime-filter binding_id={binding_id} at local node {index} requires an execution runtime-filter session"
-            ),
-        ));
-    }
-    Ok(())
-}
-
 /// The membership consumers of one compiled scan, keyed by its own output
 /// roots. Complete-once SetUnion accepts blocking snapshots or Batch live
 /// delivery of the final snapshot; ordered domains have their own owner.
@@ -556,7 +441,6 @@ pub(crate) fn build_compiled_pipeline_graph_typed(
     validate_compiled_exchange_bindings(program, &exchange_bindings)?;
     validate_compiled_scan_bindings(program, &scan_bindings)?;
     writer_bindings.validate(program)?;
-    validate_compiled_runtime_filter_bindings(program, runtime_filter_session.as_ref())?;
     positive_dop(pipeline_dop)?;
     let mut ctx = PipelineBuildContext {
         completed: Vec::new(),

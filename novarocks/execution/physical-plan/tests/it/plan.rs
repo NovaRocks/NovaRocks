@@ -480,9 +480,7 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
         novarocks_scalar_types::CompilePhase::Validate,
     )
     .unwrap();
-    let index = FragmentCutDerivation::try_new_observed(&plan, &mut work)
-        .unwrap()
-        .unwrap();
+    let index = FragmentCutDerivation::try_new_observed(&plan, &mut work).unwrap();
     let [incoming] = index.inbound(FragmentId::new(2)) else {
         panic!("expected one incoming edge")
     };
@@ -2011,7 +2009,6 @@ fn independent_fragment_cut_checks_complete_valid_value_binding() {
             delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         }]),
         runtime_filters: Box::default(),
-        runtime_filter_bindings: Box::default(),
     };
     let error = validate_fragment(&fragment, &cuts).unwrap_err().to_string();
     assert!(error.contains("outbound cut type differs from its source value"));

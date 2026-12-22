@@ -497,10 +497,11 @@ fn failed_projection_releases_earlier_outputs_and_restarts_from_the_original_pla
     assert_eq!(visited, [FragmentId::new(81), second]);
     assert_eq!(std::rc::Rc::strong_count(&marker), 1);
     visited.clear();
-    let projected = project(None, &mut visited).unwrap();
+    let (projected, bindings) = project(None, &mut visited).unwrap();
     assert_eq!(
         visited,
         plan.fragments().keys().copied().collect::<Vec<_>>()
     );
+    assert!(bindings.is_empty());
     assert_eq!(projected.keys().copied().collect::<Vec<_>>(), visited);
 }

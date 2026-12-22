@@ -23,8 +23,7 @@ use crate::testkit::package::{
     parameter_unit, public_read,
 };
 use crate::testkit::plan::{
-    connector_binding, dop, literal_fragment, single_fragment_runtime_filter_bindings, singleton,
-    ty, version,
+    connector_binding, dop, fragment_runtime_filters, literal_fragment, singleton, ty, version,
 };
 use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
@@ -392,11 +391,7 @@ fn duplicate_scan_payloads_keep_runtime_filter_assignment_occurrences() {
     .unwrap();
     let mut input = package_input(fragment.clone(), &mut fixture_constants);
     input.cuts = FragmentCuts {
-        runtime_filter_bindings: single_fragment_runtime_filter_bindings(
-            fragment.id(),
-            std::slice::from_ref(&filter),
-        ),
-        runtime_filters: Box::from([filter]),
+        runtime_filters: fragment_runtime_filters(fragment.id(), std::slice::from_ref(&filter)),
         ..FragmentCuts::default()
     };
     // The consumer targets the first ValueId. The second assignment has an

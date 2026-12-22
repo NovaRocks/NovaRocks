@@ -366,3 +366,88 @@ fn a_frozen_read_without_a_scan_is_refused() {
         Err(PackageFreezeError::Facts(reason)) if reason.contains("scanned by no node")
     ));
 }
+
+#[test]
+fn runtime_filter_binding_ids_agree_in_scan_deployment_and_each_fragment() {
+    use crate::query_execution::{
+        attempt_runtime_filter_facts::AttemptRuntimeFilterFacts,
+        physical_encoding::completed_plan_scan_facts,
+    };
+    use novarocks_physical_plan::{
+        FragmentCutDerivation, testkit::runtime_filter_binding::numbered_plan,
+    };
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
+    let plan = numbered_plan();
+    let control = SqlCompileControl::unbounded();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let index = FragmentCutDerivation::try_new_observed(&plan, &mut work).unwrap();
+    let deployment =
+        AttemptRuntimeFilterFacts::from_completed(&plan, index.bindings(), &control).unwrap();
+    let expected = [(101, 101, 1), (412, 410, 2), (412, 410, 3), (900, 101, 4)];
+    assert_eq!(
+        deployment
+            .deployment_bindings()
+            .iter()
+            .map(|b| (b.fragment_id, b.channel_id, b.binding_id))
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let (_, encoded) = fixture();
+    let read = encoded.values().next().unwrap();
+    let mut inputs = BTreeMap::new();
+    let mut exported = Vec::new();
+    for (&id, fragment) in plan.fragments() {
+        for node in fragment.nodes().values() {
+            if let NodeKind::Scan { occurrence, .. } = node.kind {
+                inputs.insert(occurrence, read.clone());
+            }
+        }
+        for filter in &index
+            .export(id, &mut work)
+            .unwrap()
+            .unwrap()
+            .runtime_filters
+        {
+            let ids = filter
+                .producers
+                .iter()
+                .map(|p| p.binding_id)
+                .chain(filter.consumers.iter().map(|c| c.binding_id));
+            exported.extend(ids.map(|binding| (id.get(), filter.id.get(), binding.get())));
+        }
+    }
+    assert_eq!(exported, expected);
+    work.finish().unwrap();
+    let scans = completed_plan_scan_facts(&plan, index.bindings(), &inputs).unwrap();
+    let active = scans
+        .iter()
+        .filter(|s| !s.dynamic_filters.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].fragment_id, 900);
+    assert_eq!(
+        active[0].dynamic_filters,
+        vec![(4, read.assignments[0].column().clone())]
+    );
+}
+
+#[test]
+fn runtime_filter_scan_conflict_preserves_width_then_filter_order() {
+    use novarocks_physical_plan::{RuntimeFilterId, ValueId};
+    let (_, encodings) = fixture();
+    let encoding = encodings.values().next().unwrap();
+    let first = RuntimeFilterId::new(7);
+    let later = RuntimeFilterId::new(9);
+    let x = &[ValueId::new(1)][..];
+    let y = &[ValueId::new(2)][..];
+    let mut filters = vec![(later, x), (later, y), (first, y), (first, x)];
+    assert_eq!(
+        super::scan_dynamic_filters(&filters, &[], encoding).unwrap_err(),
+        "runtime filter 7 constrains more than one scan value"
+    );
+    filters.push((later, &[]));
+    assert_eq!(
+        super::scan_dynamic_filters(&filters, &[], encoding).unwrap_err(),
+        "runtime filter 9 constrains 0 values at the scan source"
+    );
+}

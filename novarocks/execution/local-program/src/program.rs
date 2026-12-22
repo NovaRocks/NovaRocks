@@ -1442,7 +1442,7 @@ impl LocalProgramGraph {
                     work.step()?;
                 }
                 BindingRequirement::RuntimeFilter { binding_id } => {
-                    required_filters.insert(*binding_id);
+                    required_filters.insert(binding_id.get());
                     work.step()?;
                 }
                 BindingRequirement::ExchangeInput {
@@ -1930,12 +1930,10 @@ fn check_node_layout(
 fn node_filter_ids(
     kind: &ProgramNodeKind,
     work: &mut ProgramWork<'_>,
-) -> Result<Vec<i32>, ProgramCompileError> {
+) -> Result<Vec<u32>, ProgramCompileError> {
     let mut ids = Vec::new();
     let mut add = |id: u32| -> Result<(), ProgramCompileError> {
-        let id = i32::try_from(id);
-        work.step()?;
-        ids.push(id.map_err(|_| LocalProgramError::InvalidRequirement)?);
+        ids.push(id);
         work.step()?;
         Ok(())
     };

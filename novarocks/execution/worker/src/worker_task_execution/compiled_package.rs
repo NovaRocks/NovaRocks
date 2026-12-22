@@ -54,8 +54,6 @@ use novarocks_scalar_types::{
 
 pub use crate::type_construction::TypeConstructionError;
 
-use crate::compiled_runtime_filter::CompiledRuntimeFilterEndpoints;
-
 use super::project_materialization::ProjectMetadataHost;
 use super::type_materialization::{TypeMaterializationHost, TypeMaterializationRefusal};
 use novarocks_execution::runtime::preparation_memory::PreparationMemoryRefusal;
@@ -76,7 +74,6 @@ pub enum CompiledPackageError {
     Construction(TypeConstructionError),
     /// The original receiver cause, including its source/resource model.
     Decode(PackageDecodeError),
-    RuntimeFilter(crate::compiled_runtime_filter::CompiledRuntimeFilterBindingError),
     Connector(SharedFailureCause),
     Compile(novarocks_local_compiler::FragmentCompileError),
     TypeMaterialization(TypeMaterializationRefusal),
@@ -90,7 +87,6 @@ impl fmt::Display for CompiledPackageError {
             Self::Control(cause) => cause.fmt(f),
             Self::Construction(cause) => cause.fmt(f),
             Self::Decode(cause) => cause.fmt(f),
-            Self::RuntimeFilter(source) => source.fmt(f),
             Self::Connector(source) => source.fmt(f),
             Self::Compile(source) => source.fmt(f),
             Self::TypeMaterialization(cause) => cause.fmt(f),
@@ -106,7 +102,6 @@ impl Error for CompiledPackageError {
             Self::Control(cause) => Some(cause),
             Self::Construction(cause) => Some(cause),
             Self::Decode(cause) => Some(cause),
-            Self::RuntimeFilter(source) => Some(source),
             Self::Connector(source) => Some(source),
             Self::Compile(source) => Some(source),
             Self::TypeMaterialization(cause) => Some(cause),
@@ -122,7 +117,6 @@ impl FailureProjection for CompiledPackageError {
             Self::Control(source) => source.failure_fact(),
             Self::Construction(source) => source.failure_fact(),
             Self::Decode(source) => source.failure_fact(),
-            Self::RuntimeFilter(source) => source.failure_fact(),
             Self::Connector(source) => source.failure_fact(),
             Self::Compile(source) => source.failure_fact(),
             Self::TypeMaterialization(source) => source.failure_fact(),
@@ -150,17 +144,10 @@ fn connector_preparation_failure<E: Error + FailureProjection + Send + Sync + 's
     CompiledPackageError::Connector(SharedFailureCause::new(error))
 }
 
-/// One task's compiled program and the package's original binding facts.
-///
-/// The program names each runtime-filter site by its plan-global binding
-/// identity only; which filter and endpoint a binding is stays in the
-/// package's cuts, so it is projected here, before the package is consumed.
-/// Compiled multicast similarly retains the physical edges in sink declaration
-/// order for the exact binding to the task's runtime topology.
+/// One compiled task program, carrying the channel and binding identities at each site.
 #[derive(Debug)]
 pub struct CompiledTaskProgram {
     output: CompiledProgramOutput,
-    pub runtime_filters: CompiledRuntimeFilterEndpoints,
 }
 
 #[derive(Debug)]
@@ -175,10 +162,9 @@ struct ValidatedRpcProgram {
 }
 impl CompiledTaskProgram {
     /// Independently authored programs retain their original Direct preparation.
-    pub fn direct(program: LocalProgram, runtime_filters: CompiledRuntimeFilterEndpoints) -> Self {
+    pub fn direct(program: LocalProgram) -> Self {
         Self {
             output: CompiledProgramOutput::Direct(program),
-            runtime_filters,
         }
     }
     pub fn program(&self) -> &LocalProgram {
@@ -205,17 +191,12 @@ impl CompiledTaskProgram {
             CompiledProgramOutput::Direct(program) => program,
         }
     }
-    fn compiled(
-        program: LocalProgram,
-        runtime_filters: CompiledRuntimeFilterEndpoints,
-        multicast_observation_node: Option<PlanNodeId>,
-    ) -> Self {
+    fn compiled(program: LocalProgram, multicast_observation_node: Option<PlanNodeId>) -> Self {
         Self {
             output: CompiledProgramOutput::Compiled(ValidatedRpcProgram {
                 program,
                 multicast_observation_node,
             }),
-            runtime_filters,
         }
     }
     /// Consume the sealed output at the original Arc allocation handoff.
@@ -225,12 +206,10 @@ impl CompiledTaskProgram {
             CompiledProgramOutput::Compiled(source) => PreparedCompiledProgram {
                 program: Arc::new(source.program),
                 source: PreparedCompiledSource::Compiled,
-                _runtime_filters: self.runtime_filters,
             },
             CompiledProgramOutput::Direct(program) => PreparedCompiledProgram {
                 program: Arc::new(program),
                 source: PreparedCompiledSource::Direct,
-                _runtime_filters: self.runtime_filters,
             },
         }
     }
@@ -242,7 +221,6 @@ enum PreparedCompiledSource {
 pub(crate) struct PreparedCompiledProgram {
     program: Arc<LocalProgram>,
     source: PreparedCompiledSource,
-    _runtime_filters: CompiledRuntimeFilterEndpoints,
 }
 impl PreparedCompiledProgram {
     pub(crate) fn program(&self) -> &Arc<LocalProgram> {
@@ -483,8 +461,6 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             ),
         }
         .map_err(package_decode_failure)?;
-        let runtime_filters = CompiledRuntimeFilterEndpoints::from_package(&package)
-            .map_err(CompiledPackageError::RuntimeFilter)?;
         let multicast_observation_node =
             if matches!(package.fragment().sink(), FragmentSink::Multicast { .. }) {
                 package
@@ -577,9 +553,9 @@ impl<E: Error + FailureProjection + Send + Sync + 'static> CompiledPackageInterp
             observation.emit_limits(&original, &program);
         }
         Ok(if use_compiled_hosts {
-            CompiledTaskProgram::compiled(program, runtime_filters, multicast_observation_node)
+            CompiledTaskProgram::compiled(program, multicast_observation_node)
         } else {
-            CompiledTaskProgram::direct(program, runtime_filters)
+            CompiledTaskProgram::direct(program)
         })
     }
 }

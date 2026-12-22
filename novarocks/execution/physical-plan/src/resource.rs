@@ -172,6 +172,7 @@ impl CutResourcePreflight {
         add_distribution_usage(distribution, &mut self.usage);
     }
 
+    #[cfg(test)]
     pub(crate) fn add_filter(
         &mut self,
         filter: &RuntimeFilter,
@@ -333,6 +334,7 @@ fn plan_usage(plan: &PhysicalPlan, errors: &mut ValidationContext) -> ResourceUs
         Err(never) => match never {},
     }
 }
+#[cfg(test)]
 fn add_runtime_filter_usage(
     filter: &RuntimeFilter,
     path: &str,
@@ -482,21 +484,35 @@ fn fragment_cut_usage_core<P: TypeValidationPolicy>(
             )?;
         }
     }
-    usage.add_item_counts([
-        cuts.runtime_filters.len(),
-        cuts.runtime_filter_bindings.len(),
-    ]);
+    usage.add_items(cuts.runtime_filters.len());
     for (index, filter) in cuts.runtime_filters.iter().enumerate() {
         if usage.exhausted() {
             break;
         }
-        add_runtime_filter_usage_core(
-            filter,
+        add_filter_domain_usage(
+            &filter.domain,
             &format!("{prefix}.runtime_filters[{index}]"),
             &mut usage,
             errors,
             policy,
         )?;
+        usage.add_item_counts([
+            filter.equality_witnesses.len(),
+            filter.producers.len(),
+            filter.consumers.len(),
+        ]);
+        for producer in &filter.producers {
+            usage.add_item_counts([
+                producer.endpoint.values.len(),
+                producer.contribution_kinds.len(),
+            ]);
+        }
+        for bound in &filter.consumers {
+            usage.add_item_counts([
+                bound.consumer.endpoint.values.len(),
+                bound.consumer.capabilities.len(),
+            ]);
+        }
     }
     Ok(usage)
 }
@@ -1538,8 +1554,8 @@ fn add_sink_usage(sink: &FragmentSink, usage: &mut ResourceUsage) {
     }
 }
 
-fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
-    filter: &RuntimeFilter,
+fn add_filter_domain_usage<P: TypeValidationPolicy>(
+    domain: &RuntimeFilterDomain,
     path: &str,
     usage: &mut ResourceUsage,
     errors: &mut ValidationContext,
@@ -1548,7 +1564,7 @@ fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
     if usage.exhausted() {
         return Ok(());
     }
-    match &filter.domain {
+    match domain {
         RuntimeFilterDomain::Membership { ty, .. } => {
             validate_value_type_core(ty, &format!("{path}.domain.type"), usage, errors, policy)?;
         }
@@ -1563,6 +1579,20 @@ fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
             )?;
         }
     }
+    Ok(())
+}
+
+fn add_runtime_filter_usage_core<P: TypeValidationPolicy>(
+    filter: &RuntimeFilter,
+    path: &str,
+    usage: &mut ResourceUsage,
+    errors: &mut ValidationContext,
+    policy: &mut P,
+) -> Result<(), P::Error> {
+    if usage.exhausted() {
+        return Ok(());
+    }
+    add_filter_domain_usage(&filter.domain, path, usage, errors, policy)?;
     if usage.exhausted() {
         return Ok(());
     }

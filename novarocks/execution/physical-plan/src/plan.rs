@@ -1623,25 +1623,42 @@ pub enum RuntimeFilterBindingRole {
     Consumer(usize),
 }
 
-/// One local runtime-filter endpoint and the plan-global binding identity
-/// [`crate::runtime_filter_bindings`] numbered it with.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterBindingCut {
-    pub binding_id: u32,
-    pub filter: RuntimeFilterId,
-    pub role: RuntimeFilterBindingRole,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FragmentCuts {
     pub inbound: Box<[InboundFragmentCut]>,
     pub outbound: Box<[OutboundFragmentCut]>,
-    /// Complete static runtime-filter contracts with at least one local endpoint.
-    pub runtime_filters: Box<[RuntimeFilter]>,
-    /// Plan-global binding identities of every local runtime-filter endpoint,
-    /// in numbering order. One package cannot recompute them: the numbering
-    /// depends on every other fragment's attachments.
-    pub runtime_filter_bindings: Box<[RuntimeFilterBindingCut]>,
+    /// Runtime filters projected onto their local endpoints.
+    pub runtime_filters: Box<[FragmentRuntimeFilter]>,
+}
+
+/// Only endpoints and equality definitions owned by this fragment cross the package boundary.
+// Design: ADR-0368 (docs/adr/ADR-0368-bind-runtime-filters-on-fragment-endpoints.md)
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentRuntimeFilter {
+    pub id: RuntimeFilterId,
+    pub domain: RuntimeFilterDomain,
+    pub lifecycle: RuntimeFilterLifecycle,
+    pub reduction: RuntimeFilterReduction,
+    pub equality_witnesses: Box<[RuntimeFilterEqualityWitness]>,
+    pub producers: Box<[FragmentRuntimeFilterProducer]>,
+    pub consumers: Box<[FragmentRuntimeFilterConsumer]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentRuntimeFilterProducer {
+    pub binding_id: std::num::NonZeroU32,
+    pub witness: crate::RuntimeFilterWitnessId,
+    pub endpoint: RuntimeFilterEndpoint,
+    pub apply_point: RuntimeFilterApplyPoint,
+    pub contribution_kinds: Box<[RuntimeFilterContributionKind]>,
+    pub completion: RuntimeFilterCompletion,
+    pub target: RuntimeFilterProducerTarget,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentRuntimeFilterConsumer {
+    pub binding_id: std::num::NonZeroU32,
+    pub consumer: RuntimeFilterConsumer,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

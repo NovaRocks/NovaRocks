@@ -756,8 +756,10 @@ fn cuts() -> FragmentCuts {
             delivery: crate::DeliveryRequirement::MustDrain,
             payload: crate::ExchangePayloadContract::WriterResults(writer),
         }]),
-        runtime_filters: Box::from([filter()]),
-        runtime_filter_bindings: Box::default(),
+        runtime_filters: crate::testkit::plan::fragment_runtime_filters(
+            FragmentId::new(0),
+            &[filter()],
+        ),
     }
 }
 fn cuts_source(cuts: &FragmentCuts) -> usize {
@@ -769,7 +771,7 @@ fn cuts_source(cuts: &FragmentCuts) -> usize {
         + 3 * size_of::<CutImport>()
         + 2 * size_of::<CutValue>()
         + 2 * (size_of::<WriterResultCutField>() + "rows".len())
-        + cuts.runtime_filters.len() * size_of::<RuntimeFilter>()
+        + cuts.runtime_filters.len() * size_of::<crate::FragmentRuntimeFilter>()
 }
 #[test]
 fn actual_cuts_keep_inbound_writer_and_both_outbound_type_occurrences_and_filter() {

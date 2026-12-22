@@ -911,7 +911,6 @@ fn wide_package() -> p::FragmentPackage {
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
             result: None,
             parameters: SemanticParameters::try_new([]).unwrap(),

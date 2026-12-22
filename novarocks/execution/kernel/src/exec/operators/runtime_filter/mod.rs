@@ -1143,7 +1143,9 @@ mod tests {
         );
         let input_schema = Arc::clone(output.schema());
         let mut requirements = graph.requirements().entries().to_vec();
-        requirements.push(BindingRequirement::RuntimeFilter { binding_id: 1 });
+        requirements.push(BindingRequirement::RuntimeFilter {
+            binding_id: std::num::NonZeroU32::MIN,
+        });
         let rebuilt = LocalProgramGraph::try_new_with_outputs_for_compile(
             nodes,
             node,

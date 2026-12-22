@@ -637,72 +637,7 @@ impl execution::BlockingSnapshotSubscription for Subscription {
     }
 }
 
-/// The join's producer: the decoded membership it submitted, and whether
-/// its one partition closed.
-#[derive(Default)]
-struct Producer {
-    values: Mutex<BTreeSet<i64>>,
-    submits: Mutex<u64>,
-    closed: Mutex<Option<(u32, u64)>>,
-    failed: Mutex<Vec<execution::RuntimeFilterProducerFailure>>,
-}
-
-impl execution::RuntimeFilterProducer for Producer {
-    fn max_contribution_bytes(&self) -> usize {
-        1 << 20
-    }
-
-    fn submit(
-        &self,
-        _: execution::PartitionId,
-        _: execution::ProducerSequence,
-        contribution: execution::RuntimeFilterContribution,
-    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-    {
-        let digest = contribution.contract_digest();
-        let decoded = execution::contribution::decode_contribution(
-            contribution.canonical_bytes(),
-            &digest,
-            execution::contribution::ContributionCodecExpectation::membership(
-                &DataType::Int64,
-                digest,
-            ),
-            usize::MAX,
-        )
-        .expect("a canonical membership contribution");
-        let execution::contribution::RuntimeFilterContribution::Membership(domain) = decoded else {
-            panic!("a membership producer submits membership: {decoded:?}");
-        };
-        let execution::contribution::MembershipValues::Int64(submitted) = domain.values() else {
-            panic!("an Int64 build key submits Int64 values");
-        };
-        self.values
-            .lock()
-            .expect("values")
-            .extend(submitted.iter().copied());
-        *self.submits.lock().expect("submits") += 1;
-        Ok(execution::RuntimeFilterSubmitOutcome::Applied)
-    }
-
-    fn close_partition(
-        &self,
-        partition: execution::PartitionId,
-        sequence: execution::ProducerSequence,
-    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-    {
-        *self.closed.lock().expect("closed") = Some((partition.get(), sequence.get()));
-        Ok(execution::RuntimeFilterSubmitOutcome::Completed)
-    }
-
-    fn fail(
-        &self,
-        reason: execution::RuntimeFilterProducerFailure,
-    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-    {
-        self.failed.lock().expect("failed").push(reason);
-        Ok(execution::RuntimeFilterSubmitOutcome::TerminalNoop)
-    }
-}
+use super::runtime_filter_fixture::Producer;
 
 /// Binds exactly the program's two bindings: the join's producer and the
 /// scan's subscription, and records every contract it was asked for.
@@ -896,13 +831,13 @@ fn a_compiled_join_membership_gates_and_filters_its_compiled_probe_scan() {
             .entries()
             .iter()
             .filter_map(|requirement| match requirement {
-                BindingRequirement::RuntimeFilter { binding_id } => Some(*binding_id),
+                BindingRequirement::RuntimeFilter { binding_id } => Some(binding_id.get()),
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
         assert_eq!(
             required,
-            BTreeSet::from([PRODUCER_BINDING as i32, CONSUMER_BINDING as i32])
+            BTreeSet::from([PRODUCER_BINDING, CONSUMER_BINDING])
         );
 
         let op = FixtureScanOp::new(input(&program), false);

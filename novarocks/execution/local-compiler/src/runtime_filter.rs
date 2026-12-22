@@ -18,10 +18,8 @@
 //! Admit and lower one fragment's runtime-filter endpoints into their local
 //! program sites.
 //!
-//! The package's binding table is the only source of binding identities: one
-//! entry per local endpoint, plan-global and never recomputed here. The
-//! channel identity of every site is its physical runtime filter, which is
-//! also the `filter_id` a scan's frozen dynamic filter names.
+//! Each endpoint carries its plan-global binding identity. A site's
+//! channel identity is the physical filter ID a frozen dynamic filter names.
 //!
 //! Complete-once membership sites reuse existing hash-join build/probe keys
 //! and blocking or downgraded Batch live consumers. The first monotonic ordered route reuses an
@@ -34,7 +32,6 @@ use crate::{
     creation::FragmentCreationError,
     lowering::FragmentCompileError,
 };
-use novarocks_connector_api::ConnectorReadProgramRecipe;
 use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, FilterConsumerAtExpr, FilterLateApplyGranularity,
     FilterMembershipSchema, FilterMembershipSchemaError, FilterNullSemantics, FilterProducerKind,
@@ -42,9 +39,9 @@ use novarocks_local_program::{
     StaticFilterConsumer, StaticFilterContract, StaticFilterProducer,
 };
 use novarocks_physical_plan::{
-    FragmentPackage, LateApplyGranularity, NodeId, NodeKind, RuntimeFilter,
-    RuntimeFilterApplyPoint, RuntimeFilterArtifactCapability, RuntimeFilterBindingCut,
-    RuntimeFilterBindingRole, RuntimeFilterCompletion, RuntimeFilterConsumerActivation,
+    FragmentPackage, FragmentRuntimeFilter, FragmentRuntimeFilterConsumer,
+    FragmentRuntimeFilterProducer, LateApplyGranularity, NodeId, NodeKind, RuntimeFilterApplyPoint,
+    RuntimeFilterArtifactCapability, RuntimeFilterCompletion, RuntimeFilterConsumerActivation,
     RuntimeFilterConsumerTarget, RuntimeFilterContributionKind, RuntimeFilterDomain,
     RuntimeFilterLifecycle, RuntimeFilterNullSemantics, RuntimeFilterProducerTarget,
     RuntimeFilterReduction, ValueType,
@@ -53,14 +50,14 @@ use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ValueSchemaCreationFactory, ValueSchemaCreationScope,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::BTreeMap, num::NonZeroU32};
 
 #[path = "runtime_filter/ordered.rs"]
 mod ordered;
 
 /// One admitted hash-join build-key membership producer.
 struct PlannedProducer {
-    requirement: i32,
+    requirement: NonZeroU32,
     key_ordinal: usize,
     producer: StaticFilterProducer,
 }
@@ -68,7 +65,7 @@ struct PlannedProducer {
 /// One admitted scan-source consumer of output occurrence `ordinal`, with
 /// the exact declared key and separately checked membership/ordered contract.
 struct PlannedConsumer {
-    requirement: i32,
+    requirement: NonZeroU32,
     ordinal: usize,
     ty: ValueType,
     consumer: StaticFilterConsumer,
@@ -91,7 +88,7 @@ fn has_ordered_consumer(
 }
 
 struct PlannedJoinConsumer {
-    requirement: i32,
+    requirement: NonZeroU32,
     key_ordinal: usize,
     key: novarocks_expression_types::RootOrdinal,
     value: novarocks_physical_plan::ValueId,
@@ -99,12 +96,12 @@ struct PlannedJoinConsumer {
 }
 
 /// Every local runtime-filter endpoint of one fragment, admitted and keyed by
-/// its physical node, each node's sites in binding-table order. Lowering takes
+/// its physical node, each node's sites in endpoint order. Lowering takes
 /// each node's sites exactly once.
 #[derive(Default)]
 pub(crate) struct PlannedRuntimeFilters {
     producers: BTreeMap<NodeId, Vec<PlannedProducer>>,
-    join_build_presence: BTreeMap<NodeId, (i32, StaticFilterProducer)>,
+    join_build_presence: BTreeMap<NodeId, (NonZeroU32, StaticFilterProducer)>,
     content_producers: BTreeMap<NodeId, Vec<PlannedProducer>>,
     aggregate_producers: BTreeMap<NodeId, Vec<ordered::PlannedAggregateProducer>>,
     join_consumers: BTreeMap<NodeId, Vec<PlannedJoinConsumer>>,
@@ -162,7 +159,7 @@ impl<H> From<LayoutResourceError> for MembershipCreationFailure<H> {
 
 /// The membership domain admitted by both its contract and activation authors.
 fn membership_domain(
-    filter: &RuntimeFilter,
+    filter: &FragmentRuntimeFilter,
     node: NodeId,
 ) -> Result<(&ValueType, FilterNullSemantics), FragmentCompileError> {
     let RuntimeFilterDomain::Membership { ty, null_semantics } = &filter.domain else {
@@ -186,7 +183,7 @@ fn membership_domain(
 }
 
 fn membership_activation(
-    filter: &RuntimeFilter,
+    filter: &FragmentRuntimeFilter,
     node: NodeId,
     activation: RuntimeFilterConsumerActivation,
     start_unfiltered_feature: &'static str,
@@ -241,7 +238,7 @@ fn membership_capabilities(
 /// The complete-once membership contract every lowered site of `filter`
 /// shares. `node` names the endpoint a refusal reports.
 fn membership_contract<H, F: ValueSchemaCreationFactory<H>>(
-    filter: &RuntimeFilter,
+    filter: &FragmentRuntimeFilter,
     node: NodeId,
     factory: Option<&F>,
     work: &mut CompileCheckpoints<'_>,
@@ -310,215 +307,56 @@ fn contract_type(contract: &StaticFilterContract) -> Result<&ValueType, Fragment
     }
 }
 
-/// Admit every local endpoint the package's binding table names, and check
-/// that each scan's frozen dynamic filters are exactly its admitted consumers.
+/// Lower the checked local endpoints in attachment order.
 pub(crate) fn plan_runtime_filters<H, F: ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
-    reads: &BTreeMap<NodeId, ConnectorReadProgramRecipe>,
     factory: Option<&F>,
     mut temporary: Option<&mut dyn ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<PlannedRuntimeFilters, FragmentCreationError<H>> {
-    let fragment = package.fragment();
-    let cuts = package.cuts();
-    let mut filters = BTreeMap::new();
-    for filter in cuts.runtime_filters.iter() {
-        if matches!(filter.domain, RuntimeFilterDomain::Ordered { .. }) {
-            crate::creation::before_tree_insert::<
-                novarocks_physical_plan::RuntimeFilterId,
-                &RuntimeFilter,
-                H,
-            >(
-                filters.len(),
-                crate::creation::borrow_scope(&mut temporary),
-                work,
-            )?;
-        }
-        filters.insert(filter.id, filter);
-        work.step()?;
-    }
-    for id in fragment.runtime_filters() {
-        let supplied = filters.contains_key(id);
-        work.step()?;
-        if !supplied {
-            return Err(FragmentCompileError::Invalid(
-                "attached runtime filter has no supplied contract",
-            )
-            .into());
-        }
-    }
     let mut planned = PlannedRuntimeFilters::default();
-    let mut bound = BTreeSet::new();
-    for binding in cuts.runtime_filter_bindings.iter() {
+    for filter in &package.cuts().runtime_filters {
         work.step()?;
-        let filter = *filters
-            .get(&binding.filter)
-            .ok_or(FragmentCompileError::Invalid(
-                "runtime-filter binding names no supplied runtime filter",
-            ))?;
-        if matches!(filter.domain, RuntimeFilterDomain::Ordered { .. })
-            && !bound.contains(&binding.binding_id)
-        {
-            crate::creation::before_tree_insert::<u32, (), H>(
-                bound.len(),
+        for producer in &filter.producers {
+            work.step()?;
+            plan_producer(
+                package,
+                filter,
+                producer,
+                &mut planned,
+                factory,
                 crate::creation::borrow_scope(&mut temporary),
                 work,
             )?;
         }
-        if !bound.insert(binding.binding_id) {
-            return Err(FragmentCompileError::Invalid(
-                "runtime-filter binding identity is not unique",
-            )
-            .into());
-        }
-        match binding.role {
-            RuntimeFilterBindingRole::Producer(index) => plan_producer(
+        for bound in &filter.consumers {
+            work.step()?;
+            plan_consumer(
                 package,
                 filter,
-                binding,
-                index,
+                bound,
                 &mut planned,
                 factory,
                 crate::creation::borrow_scope(&mut temporary),
                 work,
-            )?,
-            RuntimeFilterBindingRole::Consumer(index) => plan_consumer(
-                package,
-                filter,
-                binding,
-                index,
-                &mut planned,
-                factory,
-                crate::creation::borrow_scope(&mut temporary),
-                work,
-            )?,
-        }
-    }
-    // A scan's frozen dynamic filters name exactly the filters its admitted
-    // consumers read, each over the connector column its consumer keys.
-    for node in fragment.nodes().values() {
-        let NodeKind::Scan {
-            connector_outputs, ..
-        } = &node.kind
-        else {
-            continue;
-        };
-        work.step()?;
-        let Some(recipe) = reads.get(&node.id) else {
-            continue;
-        };
-        let scan = recipe.frozen().scan();
-        let consumers = planned
-            .consumers
-            .get(&node.id)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        if consumers.is_empty() && scan.dynamic_filters().is_empty() {
-            continue;
-        }
-        let ordered = has_ordered_consumer(consumers, work)?;
-        let mut expected = BTreeMap::new();
-        for consumer in consumers {
-            let value = node.output.columns[consumer.ordinal];
-            if ordered && !expected.contains_key(&consumer.consumer.channel_id()) {
-                crate::creation::before_tree_insert::<u32, novarocks_physical_plan::ValueId, H>(
-                    expected.len(),
-                    crate::creation::borrow_scope(&mut temporary),
-                    work,
-                )?;
-            }
-            if expected
-                .insert(consumer.consumer.channel_id(), value)
-                .is_some_and(|other| other != value)
-            {
-                return Err(FragmentCompileError::Invalid(
-                    "one runtime filter keys two scan columns",
-                )
-                .into());
-            }
-            work.step()?;
-        }
-        // Assignment `i` names connector output `i`.
-        let mut assigned = BTreeMap::new();
-        for (ordinal, assignment) in scan.assignments().iter().enumerate() {
-            if ordered && !assigned.contains_key(assignment.variable()) {
-                crate::creation::before_tree_insert::<&str, usize, H>(
-                    assigned.len(),
-                    crate::creation::borrow_scope(&mut temporary),
-                    work,
-                )?;
-            }
-            assigned.entry(assignment.variable()).or_insert(ordinal);
-            work.step()?;
-        }
-        let mut actual = BTreeSet::new();
-        for dynamic in scan.dynamic_filters() {
-            let value = assigned
-                .get(dynamic.variable())
-                .and_then(|ordinal| connector_outputs.get(*ordinal))
-                .map(|(_, value)| *value);
-            work.step()?;
-            if value.is_none() || expected.get(&dynamic.filter_id()) != value.as_ref() {
-                return Err(FragmentCompileError::Invalid(
-                    "scan dynamic filter binds no admitted runtime-filter consumer column",
-                )
-                .into());
-            }
-            if ordered && !actual.contains(&dynamic.filter_id()) {
-                crate::creation::before_tree_insert::<u32, (), H>(
-                    actual.len(),
-                    crate::creation::borrow_scope(&mut temporary),
-                    work,
-                )?;
-            }
-            actual.insert(dynamic.filter_id());
-        }
-        if actual.len() != expected.len() {
-            return Err(FragmentCompileError::Invalid(
-                "scan dynamic filters differ from its admitted runtime-filter consumers",
-            )
-            .into());
+            )?;
         }
     }
     Ok(planned)
 }
 
-fn requirement_id(
-    binding: &RuntimeFilterBindingCut,
-    node: NodeId,
-) -> Result<i32, FragmentCompileError> {
-    i32::try_from(binding.binding_id).map_err(|_| {
-        unsupported(
-            node,
-            "runtime-filter binding identity outside the program requirement range",
-        )
-    })
-}
-
 pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
-    filter: &RuntimeFilter,
-    binding: &RuntimeFilterBindingCut,
-    index: usize,
+    filter: &FragmentRuntimeFilter,
+    producer: &FragmentRuntimeFilterProducer,
     planned: &mut PlannedRuntimeFilters,
     factory: Option<&F>,
     mut temporary: Option<&mut dyn ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCreationError<H>> {
     let fragment = package.fragment();
-    let producer = filter
-        .producers
-        .get(index)
-        .ok_or(FragmentCompileError::Invalid(
-            "runtime-filter binding names an absent producer",
-        ))?;
     let node = producer.endpoint.node;
-    if producer.endpoint.fragment != fragment.id() {
-        return Err(FragmentCompileError::Invalid(
-            "runtime-filter binding names a remote producer",
-        )
-        .into());
-    }
+    let binding_id = producer.binding_id;
     if producer.target == RuntimeFilterProducerTarget::JoinBuildPresence {
         if !matches!(
             fragment.nodes().get(&node).map(|node| &node.kind),
@@ -544,7 +382,7 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         }
         let (contract, _) = membership_contract(filter, node, factory, work)?;
         let producer = StaticFilterProducer::try_new(
-            binding.binding_id,
+            binding_id.get(),
             filter.id.get(),
             FilterProducerKind::Membership,
             contract,
@@ -552,14 +390,14 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         )
         .and_then(StaticFilterProducer::with_exact_true_build_input)
         .map_err(static_filter)?;
-        let requirement = requirement_id(binding, node)?;
+        let requirement = binding_id;
         if planned.join_build_presence.contains_key(&node) {
             return Err(FragmentCompileError::Invalid(
                 "join has more than one exact build presence producer",
             )
             .into());
         }
-        crate::creation::before_tree_insert::<NodeId, (i32, StaticFilterProducer), H>(
+        crate::creation::before_tree_insert::<NodeId, (NonZeroU32, StaticFilterProducer), H>(
             planned.join_build_presence.len(),
             crate::creation::borrow_scope(&mut temporary),
             work,
@@ -584,9 +422,9 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
                 FragmentCompileError::Invalid("content demand producer contract differs").into(),
             );
         }
-        let requirement = requirement_id(binding, node)?;
+        let requirement = binding_id;
         let producer = StaticFilterProducer::try_new(
-            binding.binding_id,
+            binding_id.get(),
             filter.id.get(),
             FilterProducerKind::Membership,
             contract,
@@ -609,8 +447,7 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         return ordered::plan_producer(
             package,
             filter,
-            binding,
-            index,
+            producer,
             planned,
             factory,
             crate::creation::borrow_scope(&mut temporary),
@@ -720,9 +557,9 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         )
         .into());
     }
-    let requirement = requirement_id(binding, node)?;
+    let requirement = binding_id;
     let producer = StaticFilterProducer::try_new(
-        binding.binding_id,
+        binding_id.get(),
         filter.id.get(),
         FilterProducerKind::Membership,
         contract,
@@ -744,28 +581,17 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
 
 pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
-    filter: &RuntimeFilter,
-    binding: &RuntimeFilterBindingCut,
-    index: usize,
+    filter: &FragmentRuntimeFilter,
+    bound: &FragmentRuntimeFilterConsumer,
     planned: &mut PlannedRuntimeFilters,
     factory: Option<&F>,
     mut temporary: Option<&mut dyn ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCreationError<H>> {
     let fragment = package.fragment();
-    let consumer = filter
-        .consumers
-        .get(index)
-        .ok_or(FragmentCompileError::Invalid(
-            "runtime-filter binding names an absent consumer",
-        ))?;
+    let consumer = &bound.consumer;
     let node = consumer.endpoint.node;
-    if consumer.endpoint.fragment != fragment.id() {
-        return Err(FragmentCompileError::Invalid(
-            "runtime-filter binding names a remote consumer",
-        )
-        .into());
-    }
+    let binding_id = bound.binding_id;
     match consumer.target {
         // Scope admission is FE-owned. This channel is not a scan value predicate.
         RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {
@@ -775,14 +601,13 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         RuntimeFilterConsumerTarget::ScanField { .. }
         | RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => {}
         RuntimeFilterConsumerTarget::JoinProbeKey { .. } => {
-            return plan_join_consumer(package, filter, binding, index, planned, factory, work);
+            return plan_join_consumer(package, filter, bound, planned, factory, work);
         }
         RuntimeFilterConsumerTarget::AggregateTopNScanField { .. } => {
             return ordered::plan_consumer(
                 package,
                 filter,
-                binding,
-                index,
+                bound,
                 planned,
                 factory,
                 crate::creation::borrow_scope(&mut temporary),
@@ -852,9 +677,9 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         )
         .into());
     }
-    let requirement = requirement_id(binding, node)?;
+    let requirement = binding_id;
     let consumer = StaticFilterConsumer::try_new(
-        binding.binding_id,
+        binding_id.get(),
         filter.id.get(),
         activation,
         contract,
@@ -877,15 +702,15 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
 
 fn plan_join_consumer<H, F: ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
-    filter: &RuntimeFilter,
-    binding: &RuntimeFilterBindingCut,
-    index: usize,
+    filter: &FragmentRuntimeFilter,
+    bound: &FragmentRuntimeFilterConsumer,
     planned: &mut PlannedRuntimeFilters,
     factory: Option<&F>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCreationError<H>> {
     let fragment = package.fragment();
-    let consumer = &filter.consumers[index];
+    let consumer = &bound.consumer;
+    let binding_id = bound.binding_id;
     let node = consumer.endpoint.node;
     let RuntimeFilterConsumerTarget::JoinProbeKey { equality } = consumer.target else {
         return Err(FragmentCompileError::Invalid("expected join probe-key target").into());
@@ -997,9 +822,9 @@ fn plan_join_consumer<H, F: ValueSchemaCreationFactory<H>>(
         )
         .into());
     }
-    let requirement = requirement_id(binding, node)?;
+    let requirement = binding_id;
     let consumer = StaticFilterConsumer::try_new(
-        binding.binding_id,
+        binding_id.get(),
         filter.id.get(),
         activation,
         contract,

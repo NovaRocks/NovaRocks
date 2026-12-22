@@ -430,7 +430,6 @@ fn lower_with_creation<
     // own scan or join.
     let mut runtime_filters = crate::runtime_filter::plan_runtime_filters(
         package,
-        &reads,
         factory,
         crate::creation::borrow_scope(&mut temporary),
         work,

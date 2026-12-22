@@ -23,13 +23,13 @@ use super::{
 };
 use crate::{
     ContentApplySpec, Distribution, EdgeId, EdgeKind, Fragment, FragmentOutputPort, FragmentSink,
-    InboundFragmentCut, NodeId, NodeKind, OutboundFragmentCut, PhysicalNode, PhysicalPlan,
-    PhysicalProperties, RowMultiplicity, RuntimeFilter, RuntimeFilterEndpoint,
-    RuntimeFilterProducerTarget, SummaryAuthor, SummaryKind, ValueId, ValueOrigin,
+    NodeId, NodeKind, PhysicalNode, PhysicalPlan, PhysicalProperties, RowMultiplicity,
+    RuntimeFilter, RuntimeFilterEndpoint, RuntimeFilterProducerTarget, SummaryAuthor, SummaryKind,
+    ValueId, ValueOrigin,
 };
 use arrow_schema::DataType;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, PartitionHashAlgorithm};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 pub(super) fn validate_content_apply(
     fragment: &Fragment,
@@ -288,57 +288,6 @@ impl<'a> ContentDemand<'a> {
         if !valid {
             errors.push(ValidationError::new(path,
                 "content demand requires the matching target input ordinal directly from the root scan stream"));
-        }
-        Ok(())
-    }
-
-    pub(super) fn validate_local(
-        &self,
-        fragment: &Fragment,
-        inbound: &BTreeMap<EdgeId, &InboundFragmentCut>,
-        outbound: &BTreeMap<EdgeId, &OutboundFragmentCut>,
-        indexes: &mut RuntimeFilterIndexes,
-        path: &str,
-        errors: &mut ValidationContext,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), CompileControlError> {
-        if fragment.id() == self.producer.fragment {
-            let valid = if let Some((edge, target, destination)) =
-                self.target_import(fragment, indexes, work)?
-                && let Some(cut) = inbound.get(&edge)
-                && let Some(import) = cut.imports.get(self.ordinal)
-            {
-                cut.kind == EdgeKind::Stream
-                    && cut.source_port == FragmentOutputPort::Root
-                    && cut.source_fragment == self.scan.fragment
-                    && cut.destination_node == target
-                    && import.destination == destination
-                    && self.scan.values.as_ref() == [import.source.value]
-            } else {
-                false
-            };
-            if !valid {
-                errors.push(ValidationError::new(path,
-                    "content demand requires the target input to import the requested scan field at its content ordinal"));
-            }
-        }
-        if fragment.id() == self.scan.fragment {
-            let valid = if let FragmentSink::Stream { edge } = fragment.sink()
-                && let Some(cut) = outbound.get(edge)
-                && let Some(import) = cut.destination_imports.get(self.ordinal)
-            {
-                cut.kind == EdgeKind::Stream
-                    && cut.source_port == FragmentOutputPort::Root
-                    && cut.destination_fragment == self.producer.fragment
-                    && cut.projection.get(self.ordinal) == Some(&import.source)
-                    && self.scan.values.as_ref() == [import.source.value]
-            } else {
-                false
-            };
-            if !valid {
-                errors.push(ValidationError::new(path,
-                    "content demand requires the requested scan field at the exported content ordinal"));
-            }
         }
         Ok(())
     }

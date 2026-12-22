@@ -232,6 +232,7 @@ pub(crate) fn freeze_fragment_packages(
         control,
         |package| encode_checked_package(&package, &carrier, control),
     )
+    .map(|(packages, _)| packages)
 }
 
 /// Every fragment's checked v2 package, before encoding. The extraction law
@@ -246,6 +247,7 @@ pub(crate) fn extract_checked_packages(
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, PackageFreezeError> {
     map_checked_packages(candidate, encodings, writes, plan_limits, control, Ok)
+        .map(|(packages, _)| packages)
 }
 
 struct PackageProjectionError<E>(E);
@@ -273,7 +275,13 @@ pub(crate) fn map_checked_packages<T, E: From<PackageFreezeError>>(
     plan_limits: PlanLimits,
     control: &dyn PureCompileControl,
     mut project: impl FnMut(FragmentPackage) -> Result<T, E>,
-) -> Result<BTreeMap<FragmentId, T>, E> {
+) -> Result<
+    (
+        BTreeMap<FragmentId, T>,
+        Vec<novarocks_physical_plan::RuntimeFilterBinding>,
+    ),
+    E,
+> {
     let plan = candidate.plan();
     let scans = author_frozen_reads(plan, encodings, control)?;
     map_fragment_packages_input_derived(plan, &scans, writes, plan_limits, control, |package| {

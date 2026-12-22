@@ -93,24 +93,15 @@ fn complete_ordered_key_domains_keep_endpoint_nullability_and_global_bindings() 
                     panic!("ordered contract")
                 };
                 assert_eq!(keys[0].value_type, domain);
-                for (role, actual) in [
-                    (
-                        RuntimeFilterBindingRole::Producer(0),
-                        producer.producer.binding_id(),
-                    ),
-                    (
-                        RuntimeFilterBindingRole::Consumer(0),
-                        consumer.consumer.binding_id(),
-                    ),
-                ] {
-                    let original = package
-                        .cuts()
-                        .runtime_filter_bindings
-                        .iter()
-                        .find(|binding| binding.role == role)
-                        .unwrap();
-                    assert_eq!(actual, original.binding_id);
-                }
+                let filter = &package.cuts().runtime_filters[0];
+                assert_eq!(
+                    producer.producer.binding_id(),
+                    filter.producers[0].binding_id.get()
+                );
+                assert_eq!(
+                    consumer.consumer.binding_id(),
+                    filter.consumers[0].binding_id.get()
+                );
                 let definition = crate::units::root_type(&program, consumer.expr_id);
                 assert_eq!(
                     definition,
@@ -344,26 +335,18 @@ fn complete_ordered_foreign_producer_uses_selected_scan_endpoint() {
         panic!("one aggregate endpoint")
     };
     assert_eq!(consumer.consumer.contract(), producer.producer.contract());
-    for (package, role, id) in [
-        (
-            &scan_package,
-            RuntimeFilterBindingRole::Consumer(0),
-            consumer.consumer.binding_id(),
-        ),
-        (
-            &aggregate_package,
-            RuntimeFilterBindingRole::Producer(0),
-            producer.producer.binding_id(),
-        ),
-    ] {
-        let cut = package
-            .cuts()
-            .runtime_filter_bindings
-            .iter()
-            .find(|cut| cut.role == role)
-            .unwrap();
-        assert_eq!(cut.binding_id, id);
-    }
+    assert_eq!(
+        scan_package.cuts().runtime_filters[0].consumers[0]
+            .binding_id
+            .get(),
+        consumer.consumer.binding_id()
+    );
+    assert_eq!(
+        aggregate_package.cuts().runtime_filters[0].producers[0]
+            .binding_id
+            .get(),
+        producer.producer.binding_id()
+    );
 }
 
 // Two real source occurrences, a nullable Union output and a local grouping
@@ -545,28 +528,21 @@ fn complete_ordered_union_branches_and_local_groups_keep_all_scan_endpoints() {
         for (local_id, node, scan) in scans {
             let physical_scan = NodeId::new(program.scan_inputs()[&local_id].scan_node);
             let original_filter = &package.cuts().runtime_filters[0];
-            let (index, endpoint) = original_filter
+            let bound = original_filter
                 .consumers
                 .iter()
-                .enumerate()
-                .find(|(_, consumer)| consumer.endpoint.node == physical_scan)
+                .find(|bound| bound.consumer.endpoint.node == physical_scan)
                 .unwrap();
-            let [value] = endpoint.endpoint.values.as_ref() else {
+            let [value] = bound.consumer.endpoint.values.as_ref() else {
                 panic!("one physical scan key")
             };
             let expected = &package.fragment().values()[value].ty;
             let [consumer] = scan.as_slice() else {
                 panic!("one original filter per source")
             };
-            let original = package
-                .cuts()
-                .runtime_filter_bindings
-                .iter()
-                .find(|cut| cut.role == RuntimeFilterBindingRole::Consumer(index))
-                .unwrap();
-            assert_eq!(consumer.consumer.binding_id(), original.binding_id);
+            assert_eq!(consumer.consumer.binding_id(), bound.binding_id.get());
             assert_eq!(consumer.consumer.channel_id(), FILTER.get());
-            ids.insert(original.binding_id);
+            ids.insert(bound.binding_id.get());
             definitions.insert(consumer.expr_id);
             assert!(matches!(
                 crate::units::kind(&program, consumer.expr_id),
@@ -613,13 +589,12 @@ fn complete_ordered_union_branches_and_local_groups_keep_all_scan_endpoints() {
             "local grouping must not acquire the Complete endpoint"
         );
         let producer = &installed[0][0].producer;
-        let producer_cut = package
-            .cuts()
-            .runtime_filter_bindings
-            .iter()
-            .find(|cut| cut.role == RuntimeFilterBindingRole::Producer(0))
-            .unwrap();
-        assert_eq!(producer.binding_id(), producer_cut.binding_id);
+        assert_eq!(
+            producer.binding_id(),
+            package.cuts().runtime_filters[0].producers[0]
+                .binding_id
+                .get()
+        );
         assert!(!ids.contains(&producer.binding_id()));
         assert_eq!(filter_requirements(&program).len(), 3);
     }

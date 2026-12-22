@@ -655,7 +655,7 @@ fn encode_static_packages(
     let submission = compiled_plan_submission_facts(&candidate, &topology)?;
     let provenance = mint_encoding_provenance();
     let mut catalogs = BTreeMap::new();
-    let artifacts = map_checked_packages(
+    let (artifacts, bindings) = map_checked_packages(
         &candidate,
         encodings,
         &writes,
@@ -691,11 +691,11 @@ fn encode_static_packages(
     let plan_facts = AttemptPlanFacts::from_completed(
         scheduling,
         completed_plan_edge_facts(plan)?,
-        completed_plan_scan_facts(plan, encodings)?,
+        completed_plan_scan_facts(plan, &bindings, encodings)?,
         submission,
         // The attempt deploys the plan's filters by the same plan-global
         // binding numbering each package's cuts carry.
-        AttemptRuntimeFilterFacts::from_completed(plan, control)?,
+        AttemptRuntimeFilterFacts::from_completed(plan, &bindings, control)?,
         // A plan that writes states which targets its root delivers, because
         // that is what the commit is taken over; a read plan says none.
         completed_plan_write_root_facts(plan, !written.is_empty())?,
@@ -987,8 +987,9 @@ fn completed_plan_scheduling_facts(
 /// connector was offered; the plan says which runtime filter constrains which
 /// produced value. Resolving the two here, once, is what lets the attempt
 /// carry already-matched pairs instead of names to be matched again later.
-fn completed_plan_scan_facts(
+pub(super) fn completed_plan_scan_facts(
     plan: &PhysicalPlan,
+    bindings: &[novarocks_physical_plan::RuntimeFilterBinding],
     encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
 ) -> Result<Vec<AttemptScanFacts>, String> {
     // The physical plan owns the one global binding numbering. This FE
@@ -996,9 +997,7 @@ fn completed_plan_scan_facts(
     // on other endpoints (including ordered JoinBuildKey producers).
     let mut runtime_filters =
         BTreeMap::<(FragmentId, NodeId), Vec<(u32, novarocks_physical_plan::ValueId)>>::new();
-    for binding in
-        novarocks_physical_plan::runtime_filter_bindings(plan).map_err(|error| error.to_string())?
-    {
+    for binding in bindings {
         let novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) = binding.role
         else {
             continue;
@@ -1017,7 +1016,7 @@ fn completed_plan_scan_facts(
         runtime_filters
             .entry((binding.fragment, binding.node))
             .or_default()
-            .push((binding.binding_id, *value));
+            .push((binding.binding_id.get(), *value));
     }
     let mut scans = Vec::new();
     for fragment in plan.fragments().values() {
@@ -1637,7 +1636,6 @@ mod tests {
                 encoded.topology,
                 completed_plan_topology(&plan).expect("topology")
             );
-            assert!(encoded.compiled_fragments.carries_runtime_filter_bindings());
             assert!(encoded.plan_facts.scans().is_empty());
             assert_eq!(encoded.access.iter().count(), 0);
             assert_eq!(
@@ -1656,7 +1654,6 @@ mod tests {
                     i32::try_from(fragment.root().get()).unwrap()
                 );
                 assert!(!facts.declares_table_writer());
-                assert!(facts.carries_runtime_filter_bindings());
                 let expected_targets = match fragment.sink() {
                     FragmentSink::Result | FragmentSink::RootResult(_) => Vec::new(),
                     FragmentSink::Stream { edge } => {

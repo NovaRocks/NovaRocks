@@ -70,17 +70,6 @@ impl FragmentAttachment {
         Ok(Self { by_fragment, root })
     }
 
-    /// Whether every fragment of this payload was already encoded with its
-    /// runtime-filter binding table.
-    ///
-    /// The backend requires the table on every fragment, empty or not, so
-    /// "this plan declares no runtime filter" is not the same question.
-    pub(crate) fn carries_runtime_filter_bindings(&self) -> bool {
-        self.by_fragment
-            .values()
-            .all(|fragment| fragment.facts().carries_runtime_filter_bindings())
-    }
-
     pub(crate) fn fragment_ids(&self) -> impl ExactSizeIterator<Item = FragmentId> + '_ {
         self.by_fragment.keys().copied()
     }

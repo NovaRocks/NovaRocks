@@ -72,7 +72,7 @@ pub enum BindingRequirement {
         layout: StaticLayout,
     },
     RuntimeFilter {
-        binding_id: i32,
+        binding_id: std::num::NonZeroU32,
     },
     TableWriter {
         node: ProgramNodeId,
@@ -92,7 +92,7 @@ enum BindingKey {
     Scan(ProgramNodeId),
     ExchangeInput(ProgramNodeId),
     ExchangeOutput(usize),
-    RuntimeFilter(i32),
+    RuntimeFilter(std::num::NonZeroU32),
     TableWriter(ProgramNodeId),
     TableFinish(ProgramNodeId),
     ResultSink,
