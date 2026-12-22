@@ -72,11 +72,8 @@ pub(crate) enum RejectedIngressPayload {
 }
 /// Classify the whole original Update, before its rich fields move to a
 /// causal request, a terminal inspection, or an early refusal owner.
-pub(in crate::control_runtime) fn task_update_class(domains: &[TaskDomainUpdate]) -> InputClass {
-    if !domains.is_empty()
-        && domains
-            .iter()
-            .all(|domain| matches!(domain, TaskDomainUpdate::CloseExchangeDestination { .. }))
+pub(in crate::control_runtime) fn task_update_class(domain: &TaskDomainUpdate) -> InputClass {
+    if matches!(domain,TaskDomainUpdate::CloseExchangeDestination{destinations} if !destinations.is_empty())
     {
         InputClass::Control
     } else {
@@ -86,7 +83,7 @@ pub(in crate::control_runtime) fn task_update_class(domains: &[TaskDomainUpdate]
 impl RejectedIngressPayload {
     pub(in crate::control_runtime) fn class(&self) -> InputClass {
         match self {
-            Self::TaskDomain(original) => task_update_class(original.domains()),
+            Self::TaskDomain(original) => task_update_class(original.domain()),
             Self::Create { .. } | Self::NodeExecutionDomain(_) => InputClass::Ordinary,
         }
     }
@@ -120,10 +117,8 @@ impl RejectedIngressPayload {
                 dispose_one(ManuallyDrop::into_inner(binding), &mut panics);
             }
             Self::TaskDomain(request) => {
-                let (_, _, domains) = request.into_parts();
-                for domain in domains {
-                    dispose_one(domain, &mut panics);
-                }
+                let (_, _, domain) = request.into_parts();
+                dispose_one(domain, &mut panics);
             }
             Self::NodeExecutionDomain(request) => {
                 let (_, _, domain) = request.into_parts();

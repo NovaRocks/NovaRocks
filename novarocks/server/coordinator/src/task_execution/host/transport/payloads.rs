@@ -53,7 +53,7 @@ impl CreationSource {
                     .unwrap()
                     .take()
                     .expect("one original creation");
-                let parts = original.seed.freeze(original.sizing.lengths)?;
+                let parts = original.seed.freeze(original.deployment_bytes)?;
                 Ok(CreateTaskIntent::new(envelope, self.task, parts))
             })
             .as_ref()

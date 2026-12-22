@@ -15,17 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_cluster_types::UniqueId;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::task_execution::descriptor::{ExchangeTopology, TaskDescriptor};
 use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
-    SplitSequence, TaskDomainKind,
+    CredentialEpoch, DomainVersion, ExchangeEdgeId, PlanNodeId, SplitOffer, SplitSequence,
+    TaskDomainKind,
 };
-use novarocks_execution_types::task_execution::identity::{
-    IdentityField, IdentityMismatch, NodeExecutionRef, TaskIdentity,
-};
+use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
 use novarocks_execution_types::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask, CredentialUpdate,
@@ -89,14 +86,15 @@ fn task(id: u32, backend: WorkerProcessId) -> TaskIdentity {
 }
 
 fn descriptor(identity: TaskIdentity) -> TaskDescriptor {
-    TaskDescriptor::try_new(
+    TaskDescriptor::new(
         identity,
-        UniqueId::new(1, 2),
+        novarocks_cluster_types::CoordinatorProcessId::try_from_bytes(
+            identity.worker_process_id().to_bytes(),
+        )
+        .unwrap(),
         NonZeroUsize::new(1).expect("nonzero"),
-        Vec::new(),
         ExchangeTopology::default(),
     )
-    .expect("legal descriptor")
 }
 
 fn credential() -> CredentialUpdate {
@@ -110,43 +108,35 @@ fn credential() -> CredentialUpdate {
 #[test]
 fn a_create_request_takes_its_identity_from_its_required_descriptor() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+    let coordinator =
+        novarocks_cluster_types::CoordinatorProcessId::try_from_bytes(backend.to_bytes()).unwrap();
     let identity = task(1, backend);
     let node_execution = NodeExecutionRef::new(execution(), coordinator, backend);
 
-    let request = CreateTask::try_new(
+    let request = CreateTask::new(
         novarocks_execution_types::testkit::task_operation_id(),
-        node_execution,
         descriptor(identity),
-        Vec::new(),
-    )
-    .expect("matching node execution");
+    );
     assert_eq!(request.identity(), identity);
     assert_eq!(request.node_execution(), node_execution);
     assert_eq!(request.envelope().kind(), OperationKind::CreateTask);
     assert_eq!(request.envelope().max_wait().get(), Duration::from_secs(15));
-    assert!(request.initial_domains().is_empty());
 }
 
 #[test]
-fn a_create_request_rejects_a_node_execution_for_another_backend() {
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let identity = task(1, backend);
+fn a_create_deployment_does_not_match_a_different_worker() {
+    let identity = task(1, novarocks_cluster_types::testkit::worker_process_id());
+    let create = CreateTask::new(
+        novarocks_execution_types::testkit::task_operation_id(),
+        descriptor(identity),
+    );
     let wrong = NodeExecutionRef::new(
         execution(),
-        novarocks_cluster_types::testkit::coordinator_process_id(),
+        create.node_execution().coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    assert_eq!(
-        CreateTask::try_new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            wrong,
-            descriptor(identity),
-            Vec::new()
-        )
-        .expect_err("mismatched backend must fail closed"),
-        RequestError::NodeExecutionMismatch(IdentityMismatch::new(IdentityField::BackendProcess))
-    );
+    assert_ne!(create.node_execution(), wrong);
+    assert!(create.identity().verify_node_execution(wrong).is_err());
 }
 
 #[test]
@@ -156,19 +146,18 @@ fn an_update_must_carry_at_least_one_domain_change() {
         UpdateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
             identity,
-            Vec::new()
+            TaskDomainUpdate::CloseExchangeDestination {
+                destinations: vec![]
+            }
         )
-        .expect_err("an empty update is meaningless"),
-        RequestError::EmptyUpdate
+        .expect_err("an empty withdrawal is meaningless"),
+        RequestError::EmptyDestinationSet
     );
     assert_eq!(
         UpdateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
             identity,
-            vec![TaskDomainUpdate::OpenExchangeEdges {
-                version: EdgeOpenVersion::FIRST,
-                edges: Vec::new(),
-            }]
+            TaskDomainUpdate::OpenExchangeEdges { edges: Vec::new() }
         )
         .expect_err("an edge-open must name an edge"),
         RequestError::EmptyEdgeSet
@@ -177,19 +166,15 @@ fn an_update_must_carry_at_least_one_domain_change() {
     let request = UpdateTask::try_new(
         novarocks_execution_types::testkit::task_operation_id(),
         identity,
-        vec![TaskDomainUpdate::OpenExchangeEdges {
-            version: EdgeOpenVersion::FIRST,
+        TaskDomainUpdate::OpenExchangeEdges {
             edges: vec![ExchangeEdgeId::new(1).expect("nonzero")],
-        }],
+        },
     )
     .expect("legal update");
     assert_eq!(request.identity(), identity);
     assert_eq!(request.envelope().kind(), OperationKind::UpdateTask);
     assert_eq!(request.envelope().max_wait().get(), Duration::from_secs(5));
-    assert_eq!(
-        request.domains()[0].kind(),
-        TaskDomainKind::OpenExchangeEdges
-    );
+    assert_eq!(request.domain().kind(), TaskDomainKind::OpenExchangeEdges);
 }
 
 #[test]

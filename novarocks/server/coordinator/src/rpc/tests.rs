@@ -452,7 +452,11 @@ async fn run_actor_send_on(
         });
     let execution = node_execution.query_execution_id();
     let activation = AttemptActivationIdentity::from_parts(1, execution, 1);
-    let mut lifecycle = FailureLifecycle::freeze([node_execution].into_iter());
+    let mut lifecycle = FailureLifecycle::freeze(
+        [node_execution].into_iter(),
+        std::time::Duration::from_secs(30),
+        Default::default(),
+    );
     if fail_core {
         lifecycle.dispatch_header(node_execution).complete(
             &crate::task_execution::intent::OperationAcknowledgement::transport_unknown(
@@ -1502,7 +1506,7 @@ async fn run_actor_send_on(
         let ack = original.as_ref().unwrap();
         assert_eq!(ack.operation_id(), operation);
         assert!(
-            matches!(ack.payload(),crate::task_execution::intent::AckPayload::Release{receipt,outcome:novarocks_execution_types::ReleaseOutcome::Released} if receipt.node_execution()==node_execution && receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing)
+            matches!(ack.payload(),crate::task_execution::intent::AckPayload::NodeExecution(receipt) if receipt.node_execution()==node_execution && receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing)
         );
         assert_eq!(peer.as_ref().unwrap().control_requests(), 1);
     }
@@ -1832,7 +1836,11 @@ async fn run_actor_send_on(
     }
     if fail_core {
         tokio::time::timeout(Duration::from_secs(2), async {
-            while !cleanup.lock().unwrap().transferred {
+            // Keep the original lifecycle position moving after the loss
+            // fact, including while the data executor is deliberately held.
+            while !cleanup.lock().unwrap().transferred || logical_seen.lock().unwrap().len() < 2 {
+                facts.progress(3, false, false).unwrap();
+                while actor_runtime.poll_one(Tick(2)).unwrap() {}
                 advance_host();
                 tokio::task::yield_now().await;
             }
@@ -1846,6 +1854,20 @@ async fn run_actor_send_on(
         {
             let state = cleanup.lock().unwrap();
             let (residual, attempts) = state.original.as_ref().unwrap();
+            let messages = logical_seen.lock().unwrap();
+            assert_eq!(messages.len(), 2);
+            assert_eq!(messages[1].activation, activation);
+            use novarocks_coordination_types::logical_port::AttemptToLogicalBody;
+            let AttemptToLogicalBody::SupervisorSettled { confirmed } = &messages[1].body else {
+                panic!("missing final supervisor report");
+            };
+            assert_eq!(
+                confirmed.len(),
+                usize::from(failure_verdict != Some(OperationOutcome::OwnerFailed))
+            );
+            if let Some((member, _)) = confirmed.first() {
+                assert_eq!(*member, node_execution);
+            }
             let raw = residual
                 .core_panic
                 .downcast_ref::<String>()
@@ -1870,28 +1892,37 @@ async fn run_actor_send_on(
                     .as_ref()
                     .unwrap_or_else(|error| panic!("original failure cleanup delivery: {error:?}"));
                 let receipt = outcome.receipt.as_ref().unwrap();
-                assert_eq!(receipt.operation, attempt.request.envelope().operation_id());
-                assert_eq!(receipt.operation == key.operation, normal_close);
                 assert_eq!(
-                    receipt.worker.as_ref().unwrap().outcome(),
-                    failure_verdict.unwrap()
+                    receipt.key.operation,
+                    attempt.request.envelope().operation_id()
                 );
-                use novarocks_execution_types::{NodeExecutionState, ReleaseOutcome};
-                let (state, outcome) = match failure_verdict.unwrap() {
-                    OperationOutcome::Accepted if normal_close => (
-                        Some(NodeExecutionState::Releasing),
-                        Some(ReleaseOutcome::Released),
-                    ),
-                    OperationOutcome::NodeExecutionTerminalReceipt => (
-                        Some(NodeExecutionState::TerminalRetained),
-                        Some(ReleaseOutcome::AlreadyTerminal),
-                    ),
-                    OperationOutcome::Accepted => (Some(NodeExecutionState::Aborting), None),
-                    OperationOutcome::OwnerFailed => (None, None),
+                assert_eq!(receipt.key.operation == key.operation, normal_close);
+                use crate::task_execution::host::failure_lifecycle::Disposition;
+                use novarocks_coordination_types::logical_port::WorkerClosure;
+                let crate::task_execution::operation::OperationDispatchResult::WorkerReceipt(
+                    worker,
+                ) = receipt.dispatch
+                else {
+                    panic!("missing Worker outcome")
+                };
+                assert_eq!(worker.outcome(), failure_verdict.unwrap());
+                let expected = match worker.outcome() {
+                    OperationOutcome::Accepted if normal_close => {
+                        Disposition::Confirmed(WorkerClosure::Releasing)
+                    }
+                    OperationOutcome::NodeExecutionTerminalReceipt => {
+                        Disposition::Confirmed(WorkerClosure::TerminalRetained(None))
+                    }
+                    OperationOutcome::Accepted => Disposition::Confirmed(WorkerClosure::Aborting(
+                        novarocks_execution_types::AbortCause::QueryFailed,
+                    )),
+                    OperationOutcome::OwnerFailed => Disposition::Unconfirmed,
                     _ => unreachable!(),
                 };
-                assert_eq!(receipt.node_execution_state, state);
-                assert_eq!(receipt.release, outcome);
+                assert_eq!(receipt.verdict, expected);
+                if let Disposition::Confirmed(fact) = expected {
+                    assert_eq!(confirmed.as_ref(), &[(node_execution, fact)]);
+                }
                 assert_eq!(
                     peer.as_ref().unwrap().control_requests(),
                     if unused_release { 1 } else { 2 }

@@ -400,8 +400,7 @@ mod tests {
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
-        CreationContent, FrozenBytes, TaskCreationInput, TaskFailureCategory,
-        failure::FailureProjection,
+        FrozenBytes, TaskCreationInput, TaskFailureCategory, failure::FailureProjection,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Pending;
@@ -410,17 +409,6 @@ mod tests {
     }
     #[derive(Debug)]
     struct Input(Arc<AtomicUsize>);
-    impl CreationContent for Input {
-        fn encoded_len(&self) -> usize {
-            1
-        }
-        fn retained_bytes(&self) -> usize {
-            42
-        }
-        fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-            self
-        }
-    }
     impl Drop for Input {
         fn drop(&mut self) {
             self.0.fetch_add(1, Ordering::SeqCst);
@@ -496,10 +484,10 @@ mod tests {
         let pending: Arc<dyn TaskPendingNotice> = Arc::new(Pending);
         let health = Arc::new(ExecutionHealth::default());
         let drops = Arc::new(AtomicUsize::new(0));
-        let input = TaskCreationInput::new(
-            FrozenBytes::freeze(bytes::Bytes::new()),
+        let input = TaskCreationInput::new(FrozenBytes::freeze_encoded_with_custody(
+            (FrozenBytes::freeze(bytes::Bytes::new())).bytes().to_vec(),
             Box::new(Input(drops.clone())),
-        );
+        ));
         let (custody, job) = PreparationCustody::from_admitted(
             PreparationBinding {
                 stop: TaskStopSignal::initial(task),

@@ -114,11 +114,11 @@ async fn original_request_bounds_apply_reply_before_prost_expands_receipts() {
 #[tokio::test]
 async fn original_request_bounds_nested_ack_and_final_node_execution_telemetry() {
     use wire::{task_operation_receipt::Result, task_operation_verdict::Ack};
-    let domain_ack = Ack::CreateTask(wire::CreateTaskAck {
-        accepted_domains: vec![
-            wire::TaskDomainReceipt::default();
-            novarocks_rpc_codec::domain::MAX_DOMAIN_UPDATES + 1
-        ],
+    let create_ack = Ack::CreateTask(wire::CreateTaskAck {
+        current_status: Some(wire::TaskStatus {
+            split_progress: vec![wire::SplitProgress::default(); 4097],
+            ..Default::default()
+        }),
         ..Default::default()
     });
     let reply=wire::GetFinalNodeExecutionInfoResponse {
@@ -138,7 +138,7 @@ async fn original_request_bounds_nested_ack_and_final_node_execution_telemetry()
     .unwrap_err();
     assert_eq!(error.code(), tonic::Code::DataLoss);
     {
-        let ack = domain_ack;
+        let ack = create_ack;
         let error = decode_through_original_codec(
             wire::ApplyTaskOperationsResponse {
                 header_receipt: None,

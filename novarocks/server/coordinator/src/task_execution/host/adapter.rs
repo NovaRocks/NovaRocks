@@ -1352,7 +1352,12 @@ impl AttemptActor {
             scope,
             config,
             failure_work,
-            Core::new,
+            |start| {
+                Core::new(
+                    start,
+                    crate::task_execution::manifest_projection::price_task,
+                )
+            },
         )
     }
 
@@ -1412,6 +1417,8 @@ impl AttemptActor {
             .find_map(|(id, kind)| (*kind == PumpKind::SplitAssignment).then_some(*id));
         let read_final_task_info =
             start.activation.policy.reads_final_task_info() || start.observe_lifecycle_diagnostics;
+        let cleanup_budget = start.plan.max_error_duration;
+        let retry = start.plan.retry;
         let core = create_core(start).map_err(AttemptRegistrationError::Core)?;
         let adapter = Self {
             actor,
@@ -1454,6 +1461,8 @@ impl AttemptActor {
             control_rpc: None,
             failure_lifecycle: Some(FailureLifecycle::freeze(
                 members.iter().map(|member| member.node_execution),
+                cleanup_budget,
+                retry,
             )),
             failure_publications,
             failure_work: failure_work.reference(),

@@ -1332,7 +1332,6 @@ pub struct ConnectorSplitOpenRequest {
     constraint: ConnectorReadConstraint,
     table: ConnectorReadTableHandle,
     preparation: Option<ConnectorReadSplitPreparation>,
-    enumeration_coverage: bool,
 }
 impl ConnectorSplitOpenRequest {
     pub const fn new(
@@ -1349,20 +1348,12 @@ impl ConnectorSplitOpenRequest {
             dynamic_filter_columns,
             constraint,
             preparation: None,
-            enumeration_coverage: false,
         }
     }
     pub fn with_source_preparation(mut self, preparation: ConnectorReadSplitPreparation) -> Self {
         self.preparation = Some(preparation);
         self
     }
-    /// Require attribution for every omitted file of this frozen scan.
-    /// This travels only with the original coordinator split-open request.
-    pub fn with_enumeration_coverage(mut self) -> Self {
-        self.enumeration_coverage = true;
-        self
-    }
-
     pub(crate) fn into_parts(
         self,
     ) -> (
@@ -1372,7 +1363,6 @@ impl ConnectorSplitOpenRequest {
         BTreeSet<ConnectorReadColumnHandle>,
         ConnectorReadConstraint,
         Option<ConnectorReadSplitPreparation>,
-        bool,
     ) {
         (
             self.session,
@@ -1381,7 +1371,6 @@ impl ConnectorSplitOpenRequest {
             self.dynamic_filter_columns,
             self.constraint,
             self.preparation,
-            self.enumeration_coverage,
         )
     }
 }

@@ -42,8 +42,6 @@ use crate::runtime::exchange::{self, ExchangeUnitPoll};
 use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
 #[cfg(novarocks_dev_controls)]
 use crate::runtime::runtime_state::RuntimeState;
-use crate::runtime::task::io::ExchangeReceiverKey;
-use novarocks_cluster_types::UniqueId;
 use tracing::debug;
 
 struct ExchangeReceiverProgressState {
@@ -359,19 +357,17 @@ impl OperatorLifecycle for ExchangeOperator {
         if self.receiver.is_some() {
             return Ok(());
         }
-        let receiver = self.binding.receiver_port.receiver_pin(
-            receiver_key(self.binding.key),
-            self.binding.expected_senders,
-        )?;
+        let receiver = self
+            .binding
+            .receiver_port
+            .receiver_pin(self.binding.key, self.binding.expected_senders)?;
         self.receiver_progress
             .attach_receiver(&receiver.observable());
         self.construction = Some(receiver.construction_factory()?);
         self.receiver = Some(receiver);
         debug!(
             "ExchangeSource prepared: task_key={} node_id={} expected_senders={}",
-            self.binding.key.task_key_uuid(),
-            self.node.node_id,
-            self.binding.expected_senders
+            self.binding.key.task, self.node.node_id, self.binding.expected_senders
         );
         Ok(())
     }
@@ -706,7 +702,7 @@ impl ExchangeOperator {
                         execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
                         sender.worker_process_id(), sender.stage_id().get(), sender.task_id().get(),
                         destination.worker_process_id(), destination.stage_id().get(), destination.task_id().get(),
-                        key.node_id, driver_id, key.task_key_uuid(), source.sender_ordinal(),
+                        key.node_id, driver_id, key.task, source.sender_ordinal(),
                     )
                 });
             }
@@ -726,14 +722,11 @@ impl ExchangeOperator {
             .as_ref()
             .filter(|observer| observer.is_active())
         {
-            let snapshot = self
-                .binding
-                .receiver_port
-                .snapshot(receiver_key(self.binding.key));
+            let snapshot = self.binding.receiver_port.snapshot(self.binding.key);
             exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
                 format!(
                     "event=source_finished task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={} empty_polls={}",
-                    self.binding.key.task_key_uuid(),
+                    self.binding.key.task,
                     self.node.node_id,
                     self.driver_id,
                     self.binding.expected_senders,
@@ -745,7 +738,7 @@ impl ExchangeOperator {
         }
         debug!(
             "ExchangeSource finished: task_key={} node_id={} driver_id={} request_received={} bytes_received={} deserialize_ns={} chunks_received={} rows_received={}",
-            self.binding.key.task_key_uuid(),
+            self.binding.key.task,
             self.node.node_id,
             self.driver_id,
             stats.request_received,
@@ -769,16 +762,13 @@ impl ExchangeOperator {
             .filter(|observer| observer.is_active())
         {
             self.empty_polls = self.empty_polls.saturating_add(1);
-            let snapshot = self
-                .binding
-                .receiver_port
-                .snapshot(receiver_key(self.binding.key));
+            let snapshot = self.binding.receiver_port.snapshot(self.binding.key);
             if first_none {
                 let first_snapshot = snapshot.clone();
                 exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
                     format!(
                         "event=source_first_block task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
-                        self.binding.key.task_key_uuid(),
+                        self.binding.key.task,
                         self.node.node_id,
                         self.driver_id,
                         self.binding.expected_senders,
@@ -795,7 +785,7 @@ impl ExchangeOperator {
                 exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
                     format!(
                         "event=source_partial_eos_block task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
-                        self.binding.key.task_key_uuid(),
+                        self.binding.key.task,
                         self.node.node_id,
                         self.driver_id,
                         self.binding.expected_senders,
@@ -812,13 +802,6 @@ impl ExchangeOperator {
             );
         }
         self.waiting(observed_generation)
-    }
-}
-
-fn receiver_key(key: exchange::ExchangeKey) -> ExchangeReceiverKey {
-    ExchangeReceiverKey {
-        task_key: UniqueId::new(key.task_key_hi, key.task_key_lo),
-        node_id: key.node_id,
     }
 }
 

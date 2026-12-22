@@ -75,6 +75,19 @@ fn item(sequence_id: u64) -> dto::ScheduledSplit {
 
 fn verify(identity: TaskIdentity, quoted: QuotedSplitAssignment, wait: MaxWait) -> usize {
     let assignment = quoted.assignment;
+    let sizes = wire_size::task_update_sizes(
+        wait,
+        identity,
+        wire_size::UpdateFields::Split(assignment.encoded_len()),
+    )
+    .unwrap();
+    assert_eq!(
+        sizes,
+        (
+            quoted.operation_bytes,
+            wire_size::split_reply_bound(identity).unwrap()
+        )
+    );
     let offer = match (assignment.splits.first(), assignment.splits.last()) {
         (Some(first), Some(last)) => SplitOffer::batch(
             SplitSequence::new(first.sequence_id).unwrap(),
@@ -96,14 +109,14 @@ fn verify(identity: TaskIdentity, quoted: QuotedSplitAssignment, wait: MaxWait) 
     let update = UpdateTask::try_new(
         novarocks_execution_types::testkit::task_operation_id(),
         identity,
-        vec![domain],
+        domain,
     )
     .unwrap()
     .with_max_wait(wait);
     let response = NonZeroU64::new(64 << 20).unwrap();
     let request = ApplyTaskOperationsRequest {
         creation_header: None,
-        operations: vec![encode_update_task(&update, vec![encoded])],
+        operations: vec![encode_update_task(&update, encoded)],
         response_max_bytes: response.get(),
     };
     assert_eq!(
@@ -189,4 +202,36 @@ fn split_price_tracks_the_configured_wait_across_varint_boundaries() {
     };
     assert_eq!(price(128), price(127) + 1);
     assert_eq!(price(16384), price(16383) + 1);
+}
+
+#[test]
+fn the_carrier_rejects_gaps_before_deriving_the_range() {
+    use novarocks_rpc_codec::FieldPath;
+    use novarocks_rpc_codec::connector_read::SplitAssignment;
+    for (ids, allowed) in [
+        ([9, 10], true),
+        ([9, 11], false),
+        ([9, 9], false),
+        ([9, 8], false),
+        ([0, 1], false),
+        ([u64::MAX - 1, u64::MAX], true),
+        ([u64::MAX, 1], false),
+    ] {
+        let splits = ids.map(item);
+        let carrier = dto::SplitAssignment {
+            plan_node_id: splits[0].plan_node_id,
+            splits: splits.into(),
+            no_more_splits: true,
+        };
+        assert_eq!(
+            SplitAssignment::parse(carrier.clone(), FieldPath::root("assignment")).is_ok(),
+            allowed,
+            "{ids:?}"
+        );
+        assert_eq!(
+            novarocks_rpc_codec::domain::split_offer(&carrier, FieldPath::root("assignment"))
+                .is_ok(),
+            allowed
+        );
+    }
 }

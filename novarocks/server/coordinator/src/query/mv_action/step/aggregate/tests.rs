@@ -19,19 +19,14 @@ use super::*;
 use novarocks_result_types::DeleteVerificationCounts;
 
 #[test]
-fn state_coverage_and_required_withdrawals_precede_commit() {
+fn required_withdrawals_precede_state_and_result_commits() {
     let zero = DeleteVerificationCounts::try_new(0, 0, 0, 0).unwrap();
     let short = DeleteVerificationCounts::try_new(3, 2, 1, 0).unwrap();
-    for write in [
-        AggregateStateWrite::Incremental,
-        AggregateStateWrite::Complete,
-    ] {
-        assert!(verify_state_computation(write, false, Some(zero)).is_err());
-    }
+    assert!(verify_state_computation(AggregateStateWrite::Complete, None).is_ok());
     let write = AggregateStateWrite::Incremental;
-    assert!(verify_state_computation(write, true, None).is_err());
-    assert!(verify_state_computation(write, true, Some(short)).is_err());
-    assert!(verify_state_computation(write, true, Some(zero)).is_ok());
+    assert!(verify_state_computation(write, None).is_err());
+    assert!(verify_state_computation(write, Some(short)).is_err());
+    assert!(verify_state_computation(write, Some(zero)).is_ok());
     assert!(verify_aggregate_withdrawals("the result table", Some(short)).is_err());
 }
 

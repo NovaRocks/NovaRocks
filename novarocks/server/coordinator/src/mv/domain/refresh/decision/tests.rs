@@ -18,43 +18,32 @@
 use super::*;
 
 #[test]
-fn coverage_is_required_before_any_publication() {
-    let deficient = DeleteVerificationCounts::try_new(5, 3, 2, 17).unwrap();
-    for (required, summary) in [(false, None), (true, Some(deficient))] {
-        assert_eq!(
-            verify_refresh(required, false, summary),
-            Err(VerificationIncomplete::SplitCoverage)
-        );
-    }
-}
-
-#[test]
 fn exact_delete_proof_gates_publish_and_reports_shortfalls() {
     let matched = DeleteVerificationCounts::try_new(5, 5, 0, 17).unwrap();
     let deficient = DeleteVerificationCounts::try_new(5, 3, 2, 29).unwrap();
-    assert_eq!(verify_refresh(false, true, None), Ok(()));
-    assert_eq!(verify_refresh(true, true, Some(matched)), Ok(()));
+    assert_eq!(verify_refresh(false, None), Ok(()));
+    assert_eq!(verify_refresh(true, Some(matched)), Ok(()));
     assert_eq!(
-        verify_refresh(true, true, Some(deficient)),
+        verify_refresh(true, Some(deficient)),
         Err(VerificationIncomplete::InsufficientMatches(deficient))
     );
     assert_eq!(
-        verify_refresh(true, true, None),
+        verify_refresh(true, None),
         Err(VerificationIncomplete::MissingDeleteVerification)
     );
     assert_eq!(
-        verify_refresh(false, true, Some(matched)),
+        verify_refresh(false, Some(matched)),
         Err(VerificationIncomplete::UnexpectedDeleteVerification)
     );
     let zero = DeleteVerificationCounts::try_new(0, 0, 0, 0).unwrap();
-    assert_eq!(verify_refresh(true, true, Some(zero)), Ok(()));
+    assert_eq!(verify_refresh(true, Some(zero)), Ok(()));
     assert_eq!(
-        verify_refresh(false, true, Some(zero)),
+        verify_refresh(false, Some(zero)),
         Err(VerificationIncomplete::UnexpectedDeleteVerification)
     );
     let contradictory = DeleteVerificationCounts::try_new(3, 5, 0, 17).unwrap();
     assert_eq!(
-        verify_refresh(true, true, Some(contradictory)),
+        verify_refresh(true, Some(contradictory)),
         Err(VerificationIncomplete::InvalidDeleteVerification)
     );
 }

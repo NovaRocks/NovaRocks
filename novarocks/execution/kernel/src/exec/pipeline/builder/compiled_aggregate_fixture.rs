@@ -905,8 +905,17 @@ impl PreparedUnitRecording {
 /// Delivers every encoded frame to the receiver port and counts the rows sent.
 pub(crate) struct LoopbackTransmitter {
     unit: Arc<crate::runtime::task::io::exchange::test_support::UnitLoopback>,
-    rows: Mutex<BTreeMap<(UniqueId, UniqueId), usize>>,
-    recordings: Mutex<BTreeMap<(UniqueId, i32), Arc<PreparedUnitRecording>>>,
+    rows: Mutex<
+        BTreeMap<
+            (
+                novarocks_execution_types::TaskIdentity,
+                novarocks_execution_types::TaskIdentity,
+            ),
+            usize,
+        >,
+    >,
+    recordings:
+        Mutex<BTreeMap<(novarocks_execution_types::TaskIdentity, i32), Arc<PreparedUnitRecording>>>,
 }
 
 impl LoopbackTransmitter {
@@ -920,7 +929,11 @@ impl LoopbackTransmitter {
         })
     }
     /// Rows `sender` sent to `destination`.
-    pub(crate) fn rows(&self, sender: UniqueId, destination: UniqueId) -> usize {
+    pub(crate) fn rows(
+        &self,
+        sender: novarocks_execution_types::TaskIdentity,
+        destination: novarocks_execution_types::TaskIdentity,
+    ) -> usize {
         self.rows
             .lock()
             .unwrap()
@@ -953,7 +966,7 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
         done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
     ) {
         let key = (
-            frame.receiver.stream.source().task_key(),
+            frame.receiver.stream.source().task(),
             frame.receiver.stream.destination_node().get(),
         );
         let recording = self
@@ -975,8 +988,8 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
             .lock()
             .unwrap()
             .entry((
-                frame.receiver.stream.source().task_key(),
-                frame.receiver.stream.destination_task_key(),
+                frame.receiver.stream.source().task(),
+                frame.receiver.stream.destination(),
             ))
             .or_default() += carried;
         self.unit.deliver_unit(frame, stop, activity, done);
@@ -1015,7 +1028,6 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
 
 fn runtime_state() -> Arc<RuntimeState> {
     Arc::new(RuntimeState::for_local_execution(
-        None,
         None,
         None,
         None,
@@ -1077,7 +1089,6 @@ pub(crate) fn try_run_with_tracker(
         None,
         None,
         Some(instance),
-        None,
         Some(fixture.runtime.clone()),
         original.error_state().clone(),
     ));
@@ -1167,7 +1178,7 @@ pub(crate) fn register(
         bindings,
     } = materialize_compiled_exchange_receivers(
         program,
-        instance,
+        Some(fixture.task(instance)),
         &ExchangeInputAssignments::new(BTreeMap::from([(
             receiver,
             ExchangeInputAssignment::new(NonZeroUsize::new(sources.len()).unwrap()),
@@ -1185,19 +1196,12 @@ pub(crate) fn register(
 }
 
 pub(crate) fn destination(
+    fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
     instance: UniqueId,
-    sender: UniqueId,
     ordinal: u32,
     count: u32,
 ) -> TaskDestination {
-    TaskDestination::new(
-        instance,
-        RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-        sender,
-        ordinal,
-        count,
-    )
-    .expect("destination")
+    fixture.destination(instance, ordinal, count)
 }
 
 pub(crate) fn stream_sink(
@@ -1213,17 +1217,14 @@ pub(crate) fn stream_sink(
             .recordings
             .lock()
             .unwrap()
-            .insert((instance, node), Arc::new(recording))
+            .insert((fixture.task(instance), node), Arc::new(recording))
             .is_none(),
         "each source branch has one original recording declaration"
     );
     fixture
         .sink(
             program,
-            &TaskSinkAssignment::StreamDestinations {
-                destinations,
-                sender_id: None,
-            },
+            &TaskSinkAssignment::StreamDestinations { destinations },
             instance,
             Arc::clone(transmitter) as Arc<dyn ExchangeFrameTransmitter>,
             None,

@@ -21,7 +21,7 @@ use super::{
     connector,
     fixtures::{file_metrics_fixture, snapshot_mut},
 };
-use crate::typed_boundary::tests::fixtures::CASES;
+use crate::typed_boundary::tests::fixtures::{CASES, Selection};
 use crate::typed_read::IcebergRuntimeRelation;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSplitPreparation;
 use novarocks_connector_types::ConnectorReadSourceProjection;
@@ -65,9 +65,15 @@ fn prepared_to_selects_files_from_its_original_manifest_after_append() {
                 .get_splits(request, &mut owner)
                 .await
                 .unwrap();
-            assert!(owner.is_some());
-            fixture.assert_actual_all();
-            assert!(fixture.io.owned_reads.load(Ordering::SeqCst) > before);
+            if matches!(selection, Selection::Empty) {
+                assert!(owner.is_none());
+                assert!(fixture.catalog.reads.lock().unwrap().is_empty());
+                assert_eq!(fixture.io.owned_reads.load(Ordering::SeqCst), before);
+            } else {
+                assert!(owner.is_some(), "{selection:?}");
+                fixture.assert_actual_all();
+                assert!(fixture.io.owned_reads.load(Ordering::SeqCst) > before);
+            }
             selection.check(
                 &adapter,
                 source.as_mut(),

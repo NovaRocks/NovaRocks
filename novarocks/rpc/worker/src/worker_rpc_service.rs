@@ -270,33 +270,18 @@ impl WorkerService for WorkerRpcService {
         let kernel = self.exchange_data_plane.clone();
         let raw = request.into_inner();
         let queued_at = Instant::now();
-        let response = submit_data_job(&jobs, "exchange_unit", deadline, self.observation.clone(), move || {
-            let queue_wait = queued_at.elapsed();
-            crate::metrics::rpc_blocking_queue_wait("exchange_unit", queue_wait);
-            let _ownership = ownership;
-            #[cfg(novarocks_dev_controls)]
-            if tracing::enabled!(target: "novarocks::exchange_delivery", tracing::Level::TRACE) {
-                let started = Instant::now();
-                let source_task_key =
-                    novarocks_cluster_types::UniqueId::new(raw.source_task_key_hi, raw.source_task_key_lo);
-                let destination_task_key = novarocks_cluster_types::UniqueId::new(raw.task_key_hi, raw.task_key_lo);
-                let sender_ordinal = raw.sender_ordinal;
-                let node_id = raw.node_id;
-                let response = kernel.deliver_unit_until(raw, caller, deadline);
-                if let Ok(response) = &response {
-                    tracing::trace!(
-                        target: "novarocks::exchange_delivery",
-                        "{} source_task_key={source_task_key} destination_task_key={destination_task_key} sender_ordinal={sender_ordinal} node_id={node_id} sequence={} queue_ns={} service_ns={}",
-                        novarocks_observation_markers::EXCHANGE_DELIVERY_RPC,
-                        response.last_sequence,
-                        queue_wait.as_nanos(),
-                        started.elapsed().as_nanos(),
-                    );
-                }
-                return response;
-            }
-            kernel.deliver_unit_until(raw, caller, deadline)
-        })?
+        let response = submit_data_job(
+            &jobs,
+            "exchange_unit",
+            deadline,
+            self.observation.clone(),
+            move || {
+                let queue_wait = queued_at.elapsed();
+                crate::metrics::rpc_blocking_queue_wait("exchange_unit", queue_wait);
+                let _ownership = ownership;
+                kernel.deliver_unit_until(raw, caller, deadline, queue_wait)
+            },
+        )?
         .await
         .map_err(|_| tonic::Status::internal("exchange unit handler panicked"))??;
         Ok(tonic::Response::new(response))

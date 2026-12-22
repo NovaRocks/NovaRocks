@@ -101,7 +101,7 @@ fn receiver_rollback_retires_a_complete_dormant_batch_when_the_second_binding_fa
         novarocks_result_types::RootProfileId::V1,
         novarocks_result_types::FrozenRootOutput::CountOnly,
     )));
-    let mut body = creation_body::finish(
+    let body = creation_body::finish(
         builder,
         root,
         sink,
@@ -112,6 +112,5 @@ fn receiver_rollback_retires_a_complete_dormant_batch_when_the_second_binding_fa
             ..Default::default()
         },
     );
-    body.assignment.instance_ordinal = 0;
     receiver_probe::check_refused_binding(&body, nodes);
 }

@@ -34,7 +34,6 @@ pub(super) fn encode_singleton_stream(
     candidate: &novarocks_physical_plan::FragmentPackage,
     execution: novarocks_execution_types::QueryExecutionId,
 ) -> (Vec<u8>, novarocks_execution_types::ExchangeTopology) {
-    use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::task_execution::descriptor::{
         DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeTopology,
         RuntimeEndpoint,
@@ -57,7 +56,6 @@ pub(super) fn encode_singleton_stream(
             TaskId::new(2).unwrap(),
             novarocks_cluster_types::testkit::worker_process_id(),
         ),
-        UniqueId::new(1, 3),
         RuntimeEndpoint::new("127.0.0.1", 1).unwrap(),
         destination_node,
     );

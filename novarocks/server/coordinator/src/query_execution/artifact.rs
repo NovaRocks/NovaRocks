@@ -29,10 +29,9 @@ mod task_manifest_binding;
     reason = "These move-only bindings form the internal RPC adapter contract."
 )]
 pub(crate) use task_manifest_binding::{
-    BoundManifestBackend, BoundManifestEdge, BoundManifestFrozenUnits, BoundManifestNodeExecution,
-    BoundManifestPartitionKind, BoundManifestProducer, BoundManifestScanAssignment,
-    BoundManifestScanWork, BoundManifestTask, BoundWriterCohort, FrozenAttemptTopology,
-    TaskManifestBinding,
+    BoundManifestBackend, BoundManifestEdge, BoundManifestNodeExecution,
+    BoundManifestPartitionKind, BoundManifestProducer, BoundManifestTask, BoundWriterCohort,
+    FrozenAttemptTopology, TaskManifestBinding,
 };
 
 pub use submission::{
@@ -43,7 +42,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use novarocks_connector_types::{CatalogHandle, CatalogProperties};
-use sha2::{Digest, Sha256};
 
 use crate::query_execution::attempt_plan_facts::PlanOutputColumn;
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
@@ -55,8 +53,6 @@ use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 #[cfg(test)]
 use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-#[cfg(test)]
-use novarocks_execution_types::QueryId;
 #[cfg(test)]
 use novarocks_local_program::SlotId;
 use novarocks_proto::novarocks;
@@ -592,20 +588,6 @@ impl PreparedDistributedQuery {
         Arc::ptr_eq(&self.bundle, &other.bundle)
     }
 
-    /// The facts scheduling reads, as a value rather than a borrow of the
-    /// plan carrier.
-    ///
-    /// Scheduling never wanted the carrier: it reads which fragments exist, in
-    /// what order, which of them read a connector and how that read gets its
-    /// work, and how rows flow between them. Handing it a value keeps it that
-    /// way, and is what lets a completed plan and a sealed plan reach the same
-    /// scheduler by projecting into the same facts.
-    pub fn scheduling_facts(
-        &self,
-    ) -> &crate::query_execution::fragment_scheduling::FragmentSchedulingFacts {
-        self.plan_facts.scheduling()
-    }
-
     pub(crate) fn statement_detail_nodes(
         &self,
     ) -> Option<Arc<crate::query_execution::attempt_plan_facts::StatementDetailNodes>> {
@@ -710,7 +692,6 @@ impl PreparedDistributedQuery {
             }
         }
 
-        let scheduling = self.scheduling_facts();
         let mut by_fragment = BTreeMap::<FragmentId, Vec<TaskPlacement>>::new();
         let mut task_location = BTreeMap::new();
         for task in manifest.tasks() {
@@ -723,43 +704,6 @@ impl PreparedDistributedQuery {
                         task.identity()
                     ))
                 })?;
-            let mut scan_ranges = BTreeMap::new();
-            for work in task.scan_work() {
-                let node_id = work.scan().node_id();
-                let ranges = scheduling
-                    .scan_ranges(task.fragment_id(), node_id)
-                    .ok_or_else(|| {
-                        contract_error(format!(
-                            "Task manifest scan node {node_id} has no frozen scan work in fragment {}",
-                            task.fragment_id()
-                        ))
-                    })?;
-                let assigned = match work.assignment() {
-                    BoundManifestScanAssignment::RuntimeSplits => Vec::new(),
-                    BoundManifestScanAssignment::FrozenUnits(units) => {
-                        let mut selected = Vec::with_capacity(units.len().get());
-                        for offset in 0..units.len().get() {
-                            let index = units
-                                .stride()
-                                .get()
-                                .checked_mul(offset)
-                                .and_then(|delta| units.first_ordinal().checked_add(delta))
-                                .ok_or_else(|| {
-                                    contract_error(format!(
-                                        "Task manifest frozen scan assignment overflows for node {node_id}"
-                                    ))
-                                })?;
-                            selected.push(ranges.get(index).cloned().ok_or_else(|| {
-                                contract_error(format!(
-                                    "Task manifest frozen scan assignment index {index} is outside node {node_id} work"
-                                ))
-                            })?);
-                        }
-                        selected
-                    }
-                };
-                scan_ranges.insert(node_id, assigned);
-            }
             let placements = by_fragment.entry(task.fragment_id()).or_default();
             if placements.len() != task.instance_index() {
                 return Err(contract_error(format!(
@@ -768,16 +712,21 @@ impl PreparedDistributedQuery {
                     task.instance_index()
                 )));
             }
-            task_location.insert(task.identity(), (task.fragment_id(), task.instance_index()));
-            placements.push(TaskPlacement {
+            let placement = TaskPlacement {
                 fragment_id: task.fragment_id(),
                 instance_index: task.instance_index(),
                 task_key: task.task_key(),
                 worker_index: backend.worker_index(),
                 #[cfg(test)]
                 endpoint: backend.endpoint().clone(),
-                scan_ranges,
-            });
+                #[cfg(test)]
+                scan_nodes: task.scans().iter().map(|scan| scan.node_id()).collect(),
+            };
+            task_location.insert(
+                task.identity(),
+                (placement.fragment_id, placement.instance_index),
+            );
+            placements.push(placement);
         }
 
         let (root_fragment_id, root_instance_index) = task_location
@@ -1350,112 +1299,12 @@ impl ValidatedFragmentSchedule {
     }
 }
 
-const TASK_KEY_DOMAIN: &[u8] = b"novarocks.query-lifecycle.fragment-instance.v1\0";
-
-fn derive_task_key(
-    execution_id: QueryExecutionId,
-    fragment_id: FragmentId,
-    instance_index: usize,
-) -> Result<UniqueId, DistributedQueryError> {
-    let instance_index = u64::try_from(instance_index)
-        .map_err(|_| contract_error("fragment instance index exceeds u64 width"))?;
-    let mut digest = Sha256::new();
-    digest.update(TASK_KEY_DOMAIN);
-    digest.update(execution_id.query_id().high().to_be_bytes());
-    digest.update(execution_id.query_id().low().to_be_bytes());
-    digest.update(execution_id.attempt_id().get().to_be_bytes());
-    digest.update(fragment_id.to_be_bytes());
-    digest.update(instance_index.to_be_bytes());
-    let bytes = digest.finalize();
-    let hi = i64::from_be_bytes(
-        bytes[0..8]
-            .try_into()
-            .expect("SHA-256 prefix contains eight high bytes"),
-    );
-    let mut lo = i64::from_be_bytes(
-        bytes[8..16]
-            .try_into()
-            .expect("SHA-256 prefix contains eight low bytes"),
-    );
-    if hi == 0 && lo == 0 {
-        lo = 1;
-    }
-    Ok(UniqueId::new(hi, lo))
-}
-
-#[cfg(test)]
-pub fn task_key_for_contract_test(
-    query_id: QueryId,
-    fragment_id: FragmentId,
-    instance_index: usize,
-) -> UniqueId {
-    let execution_id = QueryExecutionId::new(
-        query_id,
-        novarocks_rpc_codec::lifecycle::AttemptId::new(1)
-            .expect("contract fixtures use a nonzero initial attempt"),
-    )
-    .expect("contract fixtures use a nonzero query id");
-    derive_task_key(execution_id, fragment_id, instance_index)
-        .expect("contract fixture fragment identity is representable")
-}
-
-/// The task-local creation facts of one placement, before its task is bound
-/// to exact exchange edges.
-///
-/// These are the only per-instance facts the coordinator decides at placement:
-/// the instance's position in its fragment, the task width its fragment was
-/// given, and the scan ranges frozen into it. Identity, kernel key and
-/// topology come from the task graph, and query-wide options from the
-/// established node execution, so none of them is repeated here.
-#[derive(Clone, Debug)]
-pub(crate) struct PlacementAssignment {
-    instance_ordinal: u32,
-    pipeline_dop: std::num::NonZeroUsize,
-    initial_scan_ranges: BTreeMap<i32, Vec<novarocks_rpc_codec::lifecycle::ScanRangeParams>>,
-}
-
-impl PlacementAssignment {
-    pub(crate) fn new(
-        instance_ordinal: u32,
-        pipeline_dop: std::num::NonZeroUsize,
-        initial_scan_ranges: BTreeMap<i32, Vec<novarocks_rpc_codec::lifecycle::ScanRangeParams>>,
-    ) -> Self {
-        Self {
-            instance_ordinal,
-            pipeline_dop,
-            initial_scan_ranges,
-        }
-    }
-
-    /// This instance's position among its fragment's instances.
-    pub(crate) const fn instance_ordinal(&self) -> u32 {
-        self.instance_ordinal
-    }
-
-    /// The task width this instance's fragment was given.
-    pub(crate) const fn pipeline_dop(&self) -> std::num::NonZeroUsize {
-        self.pipeline_dop
-    }
-
-    /// Moves the scan ranges frozen into this instance out, per scan plan
-    /// node, so the creation seed that takes them is their only holder.
-    ///
-    /// A node served by runtime split delivery is present with no ranges:
-    /// the entry is how the instance says the node is its, and the ranges
-    /// arrive later as a separate domain.
-    pub(crate) fn into_initial_scan_ranges(
-        self,
-    ) -> BTreeMap<i32, Vec<novarocks_rpc_codec::lifecycle::ScanRangeParams>> {
-        self.initial_scan_ranges
-    }
-}
-
 pub struct ValidatedSubmission {
     worker_index: usize,
     task_key: UniqueId,
     execution_id: QueryExecutionId,
     fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
-    assignment: PlacementAssignment,
+    pipeline_dop: std::num::NonZeroUsize,
 }
 
 impl ValidatedSubmission {
@@ -1464,14 +1313,14 @@ impl ValidatedSubmission {
         submission_task_key: UniqueId,
         execution_id: QueryExecutionId,
         fragment: Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
-        assignment: PlacementAssignment,
+        pipeline_dop: std::num::NonZeroUsize,
     ) -> Self {
         Self {
             worker_index,
             task_key: submission_task_key,
             execution_id,
             fragment,
-            assignment,
+            pipeline_dop,
         }
     }
 
@@ -1491,19 +1340,14 @@ impl ValidatedSubmission {
         self.execution_id
     }
 
-    /// Hands the shared frozen fragment and this instance's own assignment to
-    /// the task protocol.
-    ///
-    /// Every placement of one fragment holds the same frozen fragment. The
-    /// task graph binds the instance to its exact edges later, and only then
-    /// can its creation metadata exist.
+    /// Retain the shared package until the graph binds the task's topology.
     pub(crate) fn into_creation_parts(
         self,
     ) -> (
         Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact>,
-        PlacementAssignment,
+        std::num::NonZeroUsize,
     ) {
-        (self.fragment, self.assignment)
+        (self.fragment, self.pipeline_dop)
     }
 }
 
@@ -1679,7 +1523,6 @@ mod tests {
         payload: &[u8],
         schema: &novarocks_execution::exec::chunk::ChunkSchemaRef,
     ) -> Result<novarocks_execution::exec::chunk::Chunk, String> {
-        use novarocks_cluster_types::UniqueId;
         use novarocks_execution::runtime::exchange::{
             ExchangeColumnBinding, ExchangeKey, ExchangePopResult, ExecutionExchangeRegistry,
         };
@@ -1692,9 +1535,23 @@ mod tests {
         };
         use novarocks_execution_types::{StageId, TaskId};
         let registry = ExecutionExchangeRegistry::default();
+        let execution = QueryExecutionId::new(QueryId::new(13, 17), AttemptId::new(1).unwrap())
+            .map_err(|error| error.to_string())?;
+        let process = novarocks_cluster_types::testkit::worker_process_id();
+        let sender = TaskIdentity::new(
+            execution,
+            StageId::new(2).unwrap(),
+            TaskId::new(2).unwrap(),
+            process,
+        );
+        let destination = TaskIdentity::new(
+            execution,
+            StageId::new(1).unwrap(),
+            TaskId::new(1).unwrap(),
+            process,
+        );
         let key = ExchangeKey {
-            task_key_hi: 47,
-            task_key_lo: 83,
+            task: destination,
             node_id: 1,
         };
         let control = Arc::new(RuntimeErrorState::default());
@@ -1713,25 +1570,9 @@ mod tests {
                 factory,
             )
             .map_err(|source| source.to_string())?;
-        let execution = QueryExecutionId::new(QueryId::new(13, 17), AttemptId::new(1).unwrap())
-            .map_err(|error| error.to_string())?;
-        let process = novarocks_cluster_types::testkit::worker_process_id();
-        let sender = TaskIdentity::new(
-            execution,
-            StageId::new(2).unwrap(),
-            TaskId::new(2).unwrap(),
-            process,
-        );
-        let destination = TaskIdentity::new(
-            execution,
-            StageId::new(1).unwrap(),
-            TaskId::new(1).unwrap(),
-            process,
-        );
         let stream = ExchangeStreamIdentity::try_new(
-            ExchangeSource::new(sender, UniqueId::new(79, 81), 0),
+            ExchangeSource::new(sender, 0),
             destination,
-            UniqueId::new(key.task_key_hi, key.task_key_lo),
             FragmentNodeId::new(key.node_id),
         )
         .map_err(|error| error.to_string())?;
@@ -1993,9 +1834,9 @@ mod tests {
 
     use super::{
         PreparedDistributedAttemptAffinity, PreparedDistributedTemplateIdentity,
-        RuntimeFilterArtifactId, RuntimeFilterDeploymentAttachment, derive_task_key,
-        merge_catalog_properties, validate_bound_attempt_identity,
-        validate_prepared_template_affinity, validate_request_match,
+        RuntimeFilterArtifactId, RuntimeFilterDeploymentAttachment, merge_catalog_properties,
+        validate_bound_attempt_identity, validate_prepared_template_affinity,
+        validate_request_match,
     };
     use novarocks_execution_types::QueryId;
     use novarocks_rpc_codec::catalog::CatalogSet;
@@ -2161,27 +2002,6 @@ mod tests {
             error
                 .message()
                 .contains("conflicting materialization inputs")
-        );
-    }
-
-    #[test]
-    fn task_key_is_stable_and_attempt_bound() {
-        let query_id = QueryId::new(41, 73);
-        let first_attempt =
-            QueryExecutionId::new(query_id, AttemptId::new(1).expect("valid attempt"))
-                .expect("valid execution id");
-        let second_attempt =
-            QueryExecutionId::new(query_id, AttemptId::new(2).expect("valid attempt"))
-                .expect("valid execution id");
-
-        let first = derive_task_key(first_attempt, 9, 3).expect("first task key");
-        assert_eq!(
-            derive_task_key(first_attempt, 9, 3).expect("repeated task key"),
-            first
-        );
-        assert_ne!(
-            derive_task_key(second_attempt, 9, 3).expect("second task key"),
-            first
         );
     }
 

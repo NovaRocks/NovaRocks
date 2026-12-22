@@ -25,23 +25,15 @@ use std::fmt;
 
 use super::scheduler::AssignmentTarget;
 use super::scheduler::SplitAssignmentStop;
-use crate::query_execution::connector_domain::TaskSplitAssignments;
+use crate::query_execution::connector_domain::TaskSplitAssignment;
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
-/// What one backend reported for one plan node after an update.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct AcceptedPlanNode {
-    pub(crate) plan_node_id: i32,
-    pub(crate) accepted_through_sequence: u64,
-    pub(crate) no_more_splits: bool,
-    /// Retained receipt evidence only. Flow control uses installed snapshots.
-    pub(crate) queued_splits: u64,
-}
+pub(crate) use novarocks_attempt::split_delivery::AcceptedPlanNode;
 
 /// The outcome of one delivered task update.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum TaskUpdateOutcome {
-    Accepted(Vec<AcceptedPlanNode>),
+    Accepted(AcceptedPlanNode),
     /// The task refused the update. The scheduler must not retry the same content
     /// blindly: a rejection is a decision about this attempt, not a hiccup.
     Rejected {
@@ -64,9 +56,8 @@ pub(crate) enum TaskUpdateOutcome {
 
 /// One transport-owned immutable delivery.
 ///
-/// The caller keeps its request and asks the same transport to observe this
-/// token. A retry of an unknown outcome must attach to this same delivery,
-/// never allocate a second sequence or enumerate another batch.
+/// The scheduler observes this ticket while the attempt owns the original
+/// operation, including any retransmission after a lost acknowledgement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct TaskUpdateTicket(pub(crate) u64);
 
@@ -74,9 +65,6 @@ pub(crate) struct TaskUpdateTicket(pub(crate) u64);
 /// retried with the exact same immutable request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TaskUpdateTransportErrorKind {
-    /// The unary RPC may have reached the backend, but its terminal outcome
-    /// was not observed by the coordinator.
-    RetryableNetwork,
     /// The request, client construction, or received response was invalid for
     /// this attempt. Retrying it would not establish what the backend did.
     Fatal,
@@ -97,13 +85,6 @@ impl TaskUpdateTransportError {
         Self::fatal(detail)
     }
 
-    pub(crate) fn retryable_network(detail: impl Into<String>) -> Self {
-        Self {
-            kind: TaskUpdateTransportErrorKind::RetryableNetwork,
-            detail: detail.into(),
-        }
-    }
-
     pub(crate) fn fatal(detail: impl Into<String>) -> Self {
         Self {
             kind: TaskUpdateTransportErrorKind::Fatal,
@@ -121,6 +102,7 @@ impl TaskUpdateTransportError {
         }
     }
 
+    #[cfg(test)]
     pub(crate) const fn kind(&self) -> TaskUpdateTransportErrorKind {
         self.kind
     }
@@ -183,7 +165,7 @@ pub(crate) trait TaskUpdateTransport: Send + Sync {
         &self,
         execution_id: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskSplitAssignments,
+        request: &TaskSplitAssignment,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError>;
 
     /// Observes a delivery. `None` means it is still owned by the substrate.
@@ -216,7 +198,7 @@ mod tests {
             &self,
             _execution_id: QueryExecutionId,
             _target: &AssignmentTarget,
-            request: &TaskSplitAssignments,
+            request: &TaskSplitAssignment,
         ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
             self.observed_request_addresses
                 .lock()
@@ -230,7 +212,12 @@ mod tests {
             _ticket: TaskUpdateTicket,
             _stop: &SplitAssignmentStop,
         ) -> Option<Result<TaskUpdateOutcome, TaskUpdateTransportError>> {
-            Some(Ok(TaskUpdateOutcome::Accepted(Vec::new())))
+            Some(Ok(TaskUpdateOutcome::Accepted(AcceptedPlanNode {
+                plan_node_id: 1,
+                accepted_through_sequence: 0,
+                no_more_splits: true,
+                no_demand: false,
+            })))
         }
     }
 
@@ -242,11 +229,7 @@ mod tests {
     }
 
     #[test]
-    fn error_kind_preserves_retry_and_round_stop_meaning() {
-        assert_eq!(
-            TaskUpdateTransportError::retryable_network("terminal ack lost").kind(),
-            TaskUpdateTransportErrorKind::RetryableNetwork
-        );
+    fn closed_means_local_round_stop() {
         assert_eq!(
             TaskUpdateTransportError::closed("round cancelled").kind(),
             TaskUpdateTransportErrorKind::Closed
@@ -267,7 +250,7 @@ mod tests {
             worker_index: 0,
             task_key: UniqueId::new(5, 6),
         };
-        let request = TaskSplitAssignments::new(target.task_key, Vec::new());
+        let request = TaskSplitAssignment::empty_seal(target.task_key);
         transport
             .begin(execution_id, &target, &request)
             .expect("first borrowed send");

@@ -83,14 +83,12 @@ fn test_runtime_state() -> Arc<RuntimeState> {
         None,
         None,
         None,
-        None,
         Some(test_execution_runtime()),
     ))
 }
 
 fn test_runtime_state_with_construction_owner(_label: &'static str) -> Arc<RuntimeState> {
     Arc::new(RuntimeState::for_local_execution(
-        None,
         None,
         None,
         None,
@@ -193,7 +191,6 @@ fn manually_prepared_execution(
         Arc::clone(&runtime_state),
         None,
         query_id,
-        None,
         None,
     ));
     let completion = DriverGroupCompletion::new_prepared(1, runtime_state.error_state());
@@ -305,7 +302,6 @@ fn check_deferred_initial_failure(refuse: bool) {
     let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
     let control = Arc::new(owner.view(TaskFailurePhase::Execution));
     let runtime_state = Arc::new(RuntimeState::new(
-        None,
         None,
         None,
         None,
@@ -497,7 +493,6 @@ fn typed_failure_real_pipeline_preparation_and_binding_preserve_original_kernel_
             None,
             None,
             None,
-            None,
         ));
         let driver_factory = DriverFactory::new(
             41,
@@ -578,10 +573,7 @@ struct ScanHolderStaticSource {
     payload: std::sync::Mutex<Option<Chunk>>,
 }
 impl crate::exec::node::scan::ScanSource for ScanHolderStaticSource {
-    fn bind(
-        &self,
-        _: crate::exec::node::scan::BoundScanRanges,
-    ) -> ExecutionResult<Arc<dyn crate::exec::node::scan::ScanOp>> {
+    fn bind(&self) -> ExecutionResult<Arc<dyn crate::exec::node::scan::ScanOp>> {
         let payload = self
             .payload
             .lock()
@@ -726,11 +718,7 @@ fn prepare_bound_scan_holder(
     program: Arc<novarocks_local_program::LocalProgram>,
     source: &ScanHolderStaticSource,
 ) -> PreparedPipelineExecution {
-    let op = crate::exec::node::scan::ScanSource::bind(
-        source,
-        crate::exec::node::scan::BoundScanRanges::None,
-    )
-    .unwrap();
+    let op = crate::exec::node::scan::ScanSource::bind(source).unwrap();
     let mut bindings = ScanBindings::default();
     bindings.insert(crate::runtime::task::scan::compiled_fixture::SCAN_NODE, op);
     prepare_compiled_program_pipeline_execution_with_profiler(
@@ -808,17 +796,16 @@ fn bound_scan_normal_eos_joins_its_final_capture_without_canceling_the_source() 
 
 #[test]
 fn stopped_dormant_scan_joins_unclaimed_data_through_its_original_driver() {
-    use crate::exec::fragment::program::{FragmentContractVersion, FragmentNodeId};
+    use crate::exec::fragment::program::FragmentContractVersion;
     use crate::runtime::task::{
-        CompiledTaskSubmission, ExchangeInputAssignments, InstanceOrdinal, LocalTaskOutcome,
-        LocalTaskPrepareContext, PreparedTaskExecution, ScanAssignments, TaskInstanceSpec, TaskKey,
+        CompiledTaskSubmission, ExchangeInputAssignments, LocalTaskOutcome,
+        LocalTaskPrepareContext, PreparedTaskExecution, TaskInstanceSpec, TaskKey,
         TaskRuntimeOptions, TaskSinkAssignment,
     };
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
     let (program, source, state, payload, entered, mut release) = scan_holder_fixture(false);
     let scan = *program.scan_inputs().keys().next().unwrap();
-    let physical_scan = crate::runtime::task::scan::compiled_fixture::SCAN_NODE;
     let sources = BTreeMap::from([(scan, source as Arc<dyn crate::exec::node::scan::ScanSource>)]);
     let owner = crate::runtime::task_control::test_support::Owner::new();
     let control = Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Preparation));
@@ -827,16 +814,10 @@ fn stopped_dormant_scan_joins_unclaimed_data_through_its_original_driver() {
         FragmentContractVersion::CURRENT,
         identity.query_execution_id().query_id(),
         TaskKey::new(novarocks_cluster_types::UniqueId::new(98_711, 1)),
-        ScanAssignments::try_new(BTreeMap::from([(
-            FragmentNodeId::new(physical_scan),
-            crate::exec::node::scan::BoundScanRanges::None,
-        )]))
-        .unwrap(),
         ExchangeInputAssignments::default(),
         TaskSinkAssignment::None,
         TaskRuntimeOptions::new(QueryOptions::default(), false),
         NonZeroUsize::MIN,
-        InstanceOrdinal::try_new(1).unwrap(),
     );
     let submission = CompiledTaskSubmission::try_new(program, sources, instance).unwrap();
     let context = LocalTaskPrepareContext::default()
@@ -984,7 +965,6 @@ fn cancelled_sleep_physically_joins_before_the_next_single_thread_pipeline() {
             None,
             None,
             None,
-            None,
             Some(Arc::clone(&runtime)),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         ));
@@ -1006,7 +986,6 @@ fn cancelled_sleep_physically_joins_before_the_next_single_thread_pipeline() {
             None,
             1,
             Arc::clone(&state),
-            None,
             None,
             None,
             Arc::new(crate::runtime::task::io::NoopTaskEventSink),
@@ -1250,7 +1229,6 @@ fn assert_query_deadline_wakes_driver(replay: bool, carries_session_run_time: bo
         None,
         None,
         None,
-        None,
     ));
     let observable = Arc::new(Observable::try_bounded(1).unwrap());
     let ready = Arc::new(AtomicBool::new(false));
@@ -1337,7 +1315,6 @@ fn driver_panic_is_a_local_error_and_does_not_cancel_the_query() {
         None,
         None,
         Some(query_id),
-        None,
         None,
         Some(test_execution_runtime()),
     ));

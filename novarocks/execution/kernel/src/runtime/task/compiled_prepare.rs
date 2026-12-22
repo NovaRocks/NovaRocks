@@ -353,7 +353,7 @@ impl CompiledTaskSubmission {
         }
         // A scan without its Task source, or a source or assignment without
         // its scan, is refused before anything is registered.
-        validate_compiled_scan_sources(&program, &scans, &instance)?;
+        validate_compiled_scan_sources(&program, &scans)?;
         writers.validate(&program)?;
         let sink_kind = compiled_sink_kind(program.graph().sink())?;
         Ok(Self {
@@ -552,7 +552,6 @@ fn prepare_compiled_task_in(
             ),
             query_id: Some(query_id),
             task_key: Some(instance_task_key),
-            instance_ordinal: Some(instance.instance_ordinal().get()),
 
             runtime_filter_session: context.runtime_filter.clone(),
             execution_runtime: context.execution_runtime.clone(),
@@ -613,7 +612,7 @@ fn prepare_compiled_task_in(
             };
         let receivers = materialize_compiled_exchange_receivers(
             program,
-            instance_task_key,
+            context.result_identity,
             instance.exchange_inputs(),
             Arc::clone(&context.exchange_receiver_port),
             receiver_creation.as_ref(),
@@ -688,8 +687,7 @@ fn prepare_compiled_task_in(
             }
             _ => None,
         };
-        let scan_bindings =
-            materialize_compiled_scan_bindings(program, &submission.scans, instance)?;
+        let scan_bindings = materialize_compiled_scan_bindings(program, &submission.scans)?;
         let output_policy = novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
         let work_pages = crate::exec::pipeline::driver_step::WorkPages::new(output_policy);
         prepare_compiled_program_with_sink_materializer(

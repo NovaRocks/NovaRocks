@@ -24,8 +24,8 @@ use novarocks_coordination_types::{
     AttemptActionId, AttemptRequestToken, LogicalToAttempt, MonotonicInstant,
 };
 use novarocks_execution_types::{
-    CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionRef, OperationKind, ReleaseOutcome,
-    TaskFinalCounters, TaskIdentity, TaskOperationId, TaskStatus, UpdateTaskReceipt,
+    CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionRef, OperationKind, TaskFinalCounters,
+    TaskIdentity, TaskOperationId, TaskStatus, UpdateTaskReceipt,
 };
 use std::num::NonZeroU64;
 use std::time::Duration;
@@ -36,15 +36,12 @@ pub enum AckPayload {
     Create(Box<CreateTaskReceipt>),
     Update(UpdateTaskReceipt),
     NodeExecution(NodeExecutionReceipt),
-    Release {
-        receipt: NodeExecutionReceipt,
-        outcome: ReleaseOutcome,
-    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LocalDispatchResult {
     IngressRejected(IngressRejection),
+    DefinitelyUnsent,
     NonWorkerRejected,
     UnclassifiedRejection,
     ApplyReplyContractViolation,
@@ -261,6 +258,12 @@ pub enum PublicationApplied {
 #[derive(Clone, Debug)]
 pub enum ExecutorFact {
     Operation(OperationObservation),
+    /// The original close reply was handed off outside the cleanup budget.
+    /// Its raw outcome remains at the original transport position.
+    LateClosure {
+        generation: AttemptActionId,
+        operation_id: TaskOperationId,
+    },
     /// The selected original publisher has actually returned. Match both the
     /// effect and its original publication kind before releasing the phase.
     /// Handoff, result filling and actual job exit cannot supply this result.
@@ -326,7 +329,7 @@ pub enum ExecutorFact {
         pump: PayloadRef,
         delivery: SplitDeliveryRef,
         task: TaskIdentity,
-        domains: Box<[crate::effect::TaskDomainIntent]>,
+        domain: crate::effect::TaskDomainIntent,
     },
     DynamicFiltersRead {
         request: AttemptRequestToken,
@@ -488,6 +491,7 @@ impl OperationReply {
             }
             OperationReplyResult::Local { result, .. } => match result {
                 LocalDispatchResult::IngressRejected(reason) => D::IngressRejected(*reason),
+                LocalDispatchResult::DefinitelyUnsent => D::DefinitelyUnsent,
                 LocalDispatchResult::NonWorkerRejected => D::NonWorkerRejected,
                 LocalDispatchResult::UnclassifiedRejection => D::UnclassifiedRejection,
                 LocalDispatchResult::ApplyReplyContractViolation => D::ApplyReplyContractViolation,

@@ -98,16 +98,12 @@ pub(crate) fn materialize_compiled_sink(
         }
         (
             StaticSinkProgram::DataStream { branch, .. },
-            TaskSinkAssignment::StreamDestinations {
-                destinations,
-                sender_id,
-            },
+            TaskSinkAssignment::StreamDestinations { destinations },
         ) => materialize_stream_branch(
             program,
             graph.nodes()[graph.root().index()].output_layout(),
             branch,
             destinations,
-            *sender_id,
             task_key,
             transmitter,
             edge_gates,
@@ -168,7 +164,6 @@ fn materialize_stream_branch(
     output_layout: &novarocks_local_program::StaticLayout,
     branch: &StaticStreamBranch,
     destinations: &[crate::runtime::endpoint::TaskDestination],
-    sender_id: Option<i32>,
     task_key: novarocks_cluster_types::UniqueId,
     transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
@@ -190,7 +185,6 @@ fn materialize_stream_branch(
     let factory = DataStreamSinkOperatorFactory::new(
         input,
         task_key,
-        sender_id,
         plan_node_id,
         transmitter,
         send_buffer,
@@ -239,13 +233,6 @@ impl AssignedStreams<'_> {
             }
         }
     }
-    fn sender_id(&self) -> Option<i32> {
-        match self.assignment {
-            TaskSinkAssignment::None => None,
-            TaskSinkAssignment::StreamDestinations { sender_id, .. }
-            | TaskSinkAssignment::DestinationGroups { sender_id, .. } => *sender_id,
-        }
-    }
 }
 
 struct MulticastRetention<'a> {
@@ -283,9 +270,9 @@ fn materialize_multicast(
     let retained_reader_count = branches
         .iter()
         .filter(|branch| {
-            branch.multicast().is_some_and(|multicast| {
-                matches!(multicast.input(), StaticMulticastInput::Retained { .. })
-            })
+            branch
+                .multicast()
+                .is_some_and(|multicast| matches!(multicast, StaticMulticastInput::Retained { .. }))
         })
         .count();
     if retention.is_some() != (retained_reader_count > 0) {
@@ -320,14 +307,14 @@ fn materialize_multicast(
             ));
         }
         let multicast = branch.multicast().ok_or_else(|| {
-            materialization_contract("compiled multicast branch has no frozen edge identity")
+            materialization_contract("compiled multicast branch has no input mode")
         })?;
         let destinations = assigned
             .get(index)
             .ok_or_else(|| materialization_contract("multicast branch assignment is absent"))?;
         // The frozen retention decision already determines which readers can
         // exert backpressure on the producer. Bind the same domains here.
-        let send_buffer = match multicast.input() {
+        let send_buffer = match multicast {
             StaticMulticastInput::Coupled => coupled_buffer
                 .get_or_insert_with(|| runtime.new_exchange_send_buffer())
                 .clone(),
@@ -338,7 +325,6 @@ fn materialize_multicast(
             root_layout,
             branch,
             destinations,
-            assigned.sender_id(),
             task_key,
             transmitter.clone(),
             edge_gates.clone(),
@@ -346,7 +332,7 @@ fn materialize_multicast(
             work_pages,
         )?
         .for_multicast_branch();
-        match multicast.input() {
+        match multicast {
             StaticMulticastInput::Coupled => {
                 factories.push(Box::new(factory) as Box<dyn OperatorFactory>)
             }
@@ -357,7 +343,7 @@ fn materialize_multicast(
                     dop: retention.dop,
                     source: state.reader_factory(
                         independent.len(),
-                        multicast.edge(),
+                        branch.edge(),
                         retention.output.root_ordinals().len(),
                     ),
                     sink: Box::new(
@@ -459,7 +445,6 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             assigned
                 .get(0)
                 .ok_or_else(|| materialization_contract("root stream assignment is absent"))?,
-            assigned.sender_id(),
             task_key,
             transmitter.clone(),
             edge_gates.clone(),
@@ -501,7 +486,6 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                     assigned.get(index).ok_or_else(|| {
                         materialization_contract("router connector assignment is absent")
                     })?,
-                    assigned.sender_id(),
                     task_key,
                     transmitter.clone(),
                     edge_gates.clone(),
@@ -566,7 +550,6 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             assigned
                 .get(index)
                 .ok_or_else(|| materialization_contract("summary assignment is absent"))?,
-            assigned.sender_id(),
             task_key,
             transmitter.clone(),
             edge_gates.clone(),

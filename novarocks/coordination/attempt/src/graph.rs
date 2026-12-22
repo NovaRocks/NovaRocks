@@ -33,9 +33,7 @@ pub struct TaskNode {
     identity: TaskIdentity,
     node_execution: NodeExecutionRef,
     fragment_id: u32,
-    task_key: UniqueId,
     split_plan_nodes: Box<[PlanNodeId]>,
-    pub(crate) initial_splits: Box<[(PlanNodeId, novarocks_execution_types::SplitOffer)]>,
 }
 impl TaskNode {
     pub const fn identity(&self) -> TaskIdentity {
@@ -54,7 +52,7 @@ impl TaskNode {
         self.fragment_id
     }
     pub const fn task_key(&self) -> UniqueId {
-        self.task_key
+        self.identity.task_key()
     }
     pub fn split_plan_nodes(&self) -> &[PlanNodeId] {
         &self.split_plan_nodes
@@ -166,9 +164,7 @@ impl TaskGraph {
                     identity: task.identity,
                     node_execution: task.node_execution,
                     fragment_id: task.fragment_id,
-                    task_key: task.task_key,
                     split_plan_nodes: task.split_plan_nodes,
-                    initial_splits: task.initial_splits,
                 },
             );
         }

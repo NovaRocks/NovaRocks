@@ -22,11 +22,10 @@ use super::{PumpRecordError, project_task_error};
 use crate::{
     control_runtime::actor::{CoordinatorActor, CoordinatorInput},
     query_execution::{
-        connector_domain::TaskSplitAssignments,
+        connector_domain::TaskSplitAssignment,
         split_assignment::{
-            AcceptedPlanNode, AssignmentTarget, SplitAssignmentSchedulerError, SplitAssignmentStop,
-            TargetProgress, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
-            TaskUpdateTransportError,
+            AssignmentTarget, SplitAssignmentSchedulerError, SplitAssignmentStop, TargetProgress,
+            TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport, TaskUpdateTransportError,
         },
         split_assignment_round::{
             RoundSplitAssignmentPlan,
@@ -654,12 +653,12 @@ impl SplitDeliveryRecords {
             pump,
             delivery,
             task: record.task,
-            domains: Box::new([TaskDomainIntent::SplitAssignment {
+            domain: TaskDomainIntent::SplitAssignment {
                 node: update.node(),
                 offer: update.offer(),
                 payload,
                 queued_bytes: update.payload().encoded_len(),
-            }]),
+            },
         }))
     }
     pub(crate) fn input_published(
@@ -772,7 +771,7 @@ impl TaskUpdateTransport for SplitDeliveryRecords {
         &self,
         execution: QueryExecutionId,
         target: &AssignmentTarget,
-        request: &TaskSplitAssignments,
+        request: &TaskSplitAssignment,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         if execution != self.execution {
             return Err(TaskUpdateTransportError::fatal(format!(
@@ -863,18 +862,7 @@ impl TaskUpdateTransport for SplitDeliveryRecords {
         drop(records);
         self.wake_originals();
         Some(match settlement {
-            SplitDeliverySettlement::Accepted(nodes) => Ok(TaskUpdateOutcome::Accepted(
-                nodes
-                    .into_vec()
-                    .into_iter()
-                    .map(|node| AcceptedPlanNode {
-                        plan_node_id: node.plan_node_id,
-                        accepted_through_sequence: node.accepted_through_sequence,
-                        no_more_splits: node.no_more_splits,
-                        queued_splits: node.queued_splits,
-                    })
-                    .collect(),
-            )),
+            SplitDeliverySettlement::Accepted(node) => Ok(TaskUpdateOutcome::Accepted(node)),
             SplitDeliverySettlement::Rejected { reason, detail } => {
                 Ok(TaskUpdateOutcome::Rejected { reason, detail })
             }
@@ -882,20 +870,14 @@ impl TaskUpdateTransport for SplitDeliveryRecords {
                 Ok(TaskUpdateOutcome::DestinationFinished { detail })
             }
             SplitDeliverySettlement::Local(detail) => Err(TaskUpdateTransportError::fatal(detail)),
-            SplitDeliverySettlement::Unknown(detail) => {
-                Err(TaskUpdateTransportError::retryable_network(detail))
-            }
+            // RemoteTask retains and retries this operation. The scheduler
+            // continues observing the same ticket, without starting a second timer.
+            SplitDeliverySettlement::Unknown(_) => return None,
         })
     }
 }
-/// This is the old bridge's exact codec projection, not a protocol verdict.
-fn freeze_update(request: &TaskSplitAssignments) -> Result<TaskDomainUpdate, String> {
-    let [assignment] = request.assignments() else {
-        return Err(format!(
-            "a task update must carry exactly one assignment, not {}",
-            request.assignments().len()
-        ));
-    };
+fn freeze_update(request: &TaskSplitAssignment) -> Result<TaskDomainUpdate, String> {
+    let assignment = request.assignment();
     let node = PlanNodeId::new(assignment.plan_node_id())
         .map_err(|error| format!("plan node {}: {error}", assignment.plan_node_id()))?;
     let proto = assignment.to_proto();

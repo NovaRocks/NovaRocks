@@ -122,13 +122,13 @@ fn update_intent(task: u32, backend: WorkerProcessId, version: u64) -> Operation
         UpdateTask::try_new(
             novarocks_execution_types::testkit::task_operation_id(),
             identity(task, backend),
-            vec![TaskDomainUpdate::TaskDynamicFilter {
+            TaskDomainUpdate::TaskDynamicFilter {
                 version: DomainVersion::new(version).expect("a positive domain version"),
                 payload: Arc::new(WireContent::new(
                     b"novarocks.test.task_dynamic_filter.v1",
                     filter::RuntimeFilterEnvelope::default(),
                 )),
-            }],
+            },
         )
         .expect("one domain is an update"),
     ))
@@ -236,8 +236,7 @@ fn both_managed_catalog_assignments_survive_header_encoding() {
                 Arc::new(WireCredential::decode(&[], FieldPath::root("credential")).unwrap()),
             ),
             novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .with_required_task_catalogs(true);
+        );
         let intent = OperationIntent::CreationHeader(Arc::new(request));
         let batch =
             encode_apply_batch(std::slice::from_ref(&intent), TransportBudget::DEFAULT).unwrap();
@@ -587,8 +586,8 @@ impl Default for TaskWirePeer {
 fn abort_ack(node: NodeExecutionRef) -> proto::task_operation_verdict::Ack {
     proto::task_operation_verdict::Ack::NodeExecution(
         encode_node_execution_ack(
-            &NodeExecutionReceipt::new(node, NodeExecutionState::Aborting),
-            Some(AbortCause::QueryFailed),
+            &NodeExecutionReceipt::new(node, NodeExecutionState::Aborting)
+                .with_termination_cause(Some(AbortCause::QueryFailed)),
         )
         .unwrap(),
     )
@@ -616,10 +615,10 @@ fn accept_header(
                     OperationOutcome::Accepted
                 }),
                 ack: Some(proto::task_operation_verdict::Ack::NodeExecution(
-                    encode_node_execution_ack(
-                        &NodeExecutionReceipt::new(node_execution, NodeExecutionState::Active),
-                        None,
-                    )
+                    encode_node_execution_ack(&NodeExecutionReceipt::new(
+                        node_execution,
+                        NodeExecutionState::Active,
+                    ))
                     .unwrap(),
                 )),
                 ..Default::default()
@@ -632,6 +631,7 @@ impl TaskWirePeer {
     async fn apply_operations(
         &self,
         request: Request<proto::ApplyTaskOperationsRequest>,
+        control: Option<Vec<codec::DecodedOperation>>,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
         let request = request.into_inner();
         if self
@@ -641,11 +641,11 @@ impl TaskWirePeer {
             .node_execution_only
             .is_some()
         {
-            return self.apply_node_execution_only(request);
+            return self.apply_node_execution_only(request, control);
         }
         let scripted = self.state.lock().expect("peer state").single_root.is_some();
         if scripted {
-            return self.apply_single_root(request).await;
+            return self.apply_single_root(request, control).await;
         }
         let answer = {
             let mut state = self.state.lock().expect("peer state");
@@ -767,17 +767,22 @@ impl TaskWirePeer {
     async fn apply_single_root(
         &self,
         request: proto::ApplyTaskOperationsRequest,
+        control: Option<Vec<codec::DecodedOperation>>,
     ) -> Result<Response<proto::ApplyTaskOperationsResponse>, Status> {
-        use novarocks_execution_types::ReleaseOutcome;
         use novarocks_rpc_codec::operation::DecodedOperation as D;
-        let decoded = request
-            .operations
-            .iter()
-            .map(|operation| {
-                codec::decode_operation(operation, FieldPath::root("single_root_peer"))
-                    .map_err(|_| Status::invalid_argument("single-root operation did not decode"))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let decoded = if let Some(control) = control {
+            control
+        } else {
+            request
+                .operations
+                .iter()
+                .map(|operation| {
+                    codec::decode_operation(operation, FieldPath::root("single_root_peer")).map_err(
+                        |_| Status::invalid_argument("single-root operation did not decode"),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        };
         let release_gate = {
             let state = self.state.lock().expect("peer state");
             let script = state
@@ -872,7 +877,7 @@ impl TaskWirePeer {
                     }
                 }
                 D::UpdateTask(update) => {
-                    let (receipt, applied) = script.update_exchange_domains(update.request())?;
+                    let (receipt, applied) = script.update_exchange_domains(&update)?;
                     outcome = if applied {
                         OperationOutcome::Accepted
                     } else {
@@ -889,19 +894,23 @@ impl TaskWirePeer {
                     if script.defer_release_until_abort && script.abort_cause.is_none() {
                         return Err(Status::unavailable("original Release reply is unavailable"));
                     } else {
-                        release = !script.released;
-                        script.released = true;
-                        let mut receipt = codec::encode_release_ack(
+                        release = !script.released && script.abort_cause.is_none();
+                        if !release {
+                            outcome = OperationOutcome::NodeExecutionTerminalReceipt;
+                        }
+                        script.released |= release;
+                        let mut receipt = encode_node_execution_ack(&NodeExecutionReceipt::new(
                             original.node_execution(),
-                            ReleaseOutcome::Released,
-                            NodeExecutionState::TerminalRetained,
-                        )
+                            if outcome == OperationOutcome::Accepted {
+                                NodeExecutionState::Releasing
+                            } else {
+                                NodeExecutionState::TerminalRetained
+                            },
+                        ))
                         .expect("the original single-root release encodes");
                         receipt.termination_cause =
                             script.abort_cause.map(codec::encode_abort_cause_field);
-                        Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-                            receipt,
-                        ))
+                        Some(proto::task_operation_verdict::Ack::NodeExecution(receipt))
                     }
                 }
                 D::AbortNodeExecution(abort) => {
@@ -912,10 +921,10 @@ impl TaskWirePeer {
                             .push((abort.envelope().operation_id(), error.code()));
                         return Err(error);
                     }
-                    if !script.released {
+                    if !script.released && script.abort_cause.is_none() {
                         script.abort_cause = Some(abort.cause());
                     } else {
-                        outcome = OperationOutcome::Idempotent;
+                        outcome = OperationOutcome::NodeExecutionTerminalReceipt;
                     }
                     Some(proto::task_operation_verdict::Ack::NodeExecution(
                         encode_node_execution_ack(
@@ -938,8 +947,8 @@ impl TaskWirePeer {
                                 } else {
                                     NodeExecutionState::Aborting
                                 },
-                            ),
-                            script.abort_cause,
+                            )
+                            .with_termination_cause(script.abort_cause),
                         )
                         .expect("the original abort cause and closed state encode"),
                     ))
@@ -1118,10 +1127,9 @@ impl TaskWirePeer {
     }
 
     fn create_ack(task: TaskIdentity, status: TaskStatus) -> proto::task_operation_verdict::Ack {
-        proto::task_operation_verdict::Ack::CreateTask(
-            codec::encode_create_task_ack(&CreateTaskReceipt::new(task, Vec::new(), status))
-                .expect("the exact Create acknowledgement encodes"),
-        )
+        proto::task_operation_verdict::Ack::CreateTask(codec::encode_create_task_ack(
+            &CreateTaskReceipt::new(task, status),
+        ))
     }
 
     fn rejected(rpc: &str) -> Status {
@@ -1231,7 +1239,7 @@ impl WorkerService for TaskWirePeer {
         if !RpcMethod::ApplyTaskOperations.is_allowed_at(self.domain) {
             return Err(Self::rejected("wrong endpoint domain"));
         }
-        self.apply_operations(request).await
+        self.apply_operations(request, None).await
     }
 
     async fn apply_task_control_operations(
@@ -1247,26 +1255,24 @@ impl WorkerService for TaskWirePeer {
             state.control_requests += 1;
         }
         let request = request.into_inner();
+        let decoded = codec::decode_control_operation_batch(
+            &request,
+            novarocks_rpc_codec::TransportBudget::DEFAULT,
+            FieldPath::root("test_peer"),
+        )
+        .map_err(|_| Status::invalid_argument("invalid control batch"))?;
         let operations = request
             .operations
             .into_iter()
             .map(|operation| {
                 let body = match operation.control.expect("control body") {
-                    proto::task_control_operation::Control::CloseExchangeDestinations(close) => {
-                        proto::task_operation::Operation::UpdateTask(proto::UpdateTaskRequest {
-                            identity: close.identity,
-                            domains: close
-                                .destinations
-                                .into_iter()
-                                .map(|destination| proto::TaskDomainUpdate {
-                                    domain: Some(
-                                        proto::task_domain_update::Domain::CloseExchangeDestination(
-                                            destination,
-                                        ),
-                                    ),
-                                })
-                                .collect(),
-                        })
+                    // Withdrawals have no ordinary body. Record the original envelope
+                    // for correlation and apply the independently decoded control.
+                    proto::task_control_operation::Control::WithdrawExchangeDestinations(_) => {
+                        return proto::TaskOperation {
+                            envelope: operation.envelope,
+                            operation: None,
+                        };
                     }
                     proto::task_control_operation::Control::CancelTask(cancel) => {
                         proto::task_operation::Operation::CancelTask(cancel)
@@ -1284,11 +1290,14 @@ impl WorkerService for TaskWirePeer {
                 }
             })
             .collect();
-        self.apply_operations(Request::new(proto::ApplyTaskOperationsRequest {
-            creation_header: None,
-            response_max_bytes: request.response_max_bytes,
-            operations,
-        }))
+        self.apply_operations(
+            Request::new(proto::ApplyTaskOperationsRequest {
+                creation_header: None,
+                response_max_bytes: request.response_max_bytes,
+                operations,
+            }),
+            Some(decoded),
+        )
         .await
     }
 
@@ -2369,28 +2378,24 @@ impl Loopback {
     pub(in crate::rpc) fn accept_release(&self, node_execution: NodeExecutionRef) {
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
             OperationOutcome::Accepted,
-            Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-                codec::encode_release_ack(
+            Some(proto::task_operation_verdict::Ack::NodeExecution(
+                encode_node_execution_ack(&NodeExecutionReceipt::new(
                     node_execution,
-                    novarocks_execution_types::ReleaseOutcome::Released,
                     NodeExecutionState::Releasing,
-                )
+                ))
                 .unwrap(),
             )),
         )]));
     }
     pub(in crate::rpc) fn terminal_release(&self, node_execution: NodeExecutionRef) {
-        let ack = codec::encode_release_ack(
+        let ack = encode_node_execution_ack(&NodeExecutionReceipt::new(
             node_execution,
-            novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,
             NodeExecutionState::TerminalRetained,
-        )
+        ))
         .unwrap();
         self.peer.expect_apply(ApplyAnswer::WithAck(vec![(
             OperationOutcome::NodeExecutionTerminalReceipt,
-            Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-                ack,
-            )),
+            Some(proto::task_operation_verdict::Ack::NodeExecution(ack)),
         )]));
     }
     pub(crate) fn accept_abort(&self, node: NodeExecutionRef) {
@@ -3207,10 +3212,13 @@ async fn local_reply_preflight_failure_preserves_remote_effect_without_worker_ve
             OperationOutcome::Accepted,
             Some(proto::task_operation_verdict::Ack::CreateTask(
                 proto::CreateTaskAck {
-                    accepted_domains: vec![
-                        proto::TaskDomainReceipt::default();
-                        novarocks_rpc_codec::domain::MAX_DOMAIN_UPDATES + 1
-                    ],
+                    current_status: Some(proto::TaskStatus {
+                        split_progress: vec![
+                            proto::SplitProgress::default();
+                            novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES + 1
+                        ],
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 },
             )),
@@ -3959,10 +3967,9 @@ fn an_applied_create_acknowledgement_carries_the_task_status() {
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let mine = identity(1, backend);
     let status = TaskStatus::created(mine);
-    let ack = proto::task_operation_verdict::Ack::CreateTask(
-        codec::encode_create_task_ack(&CreateTaskReceipt::new(mine, Vec::new(), status.clone()))
-            .expect("an applied create encodes"),
-    );
+    let ack = proto::task_operation_verdict::Ack::CreateTask(codec::encode_create_task_ack(
+        &CreateTaskReceipt::new(mine, status.clone()),
+    ));
     let receipt = proto::TaskOperationReceipt {
         operation_id: None,
         result: Some(proto::task_operation_receipt::Result::Verdict(
@@ -4034,10 +4041,8 @@ async fn an_applied_operation_whose_body_cannot_be_read_settles_as_a_refusal() {
             Some(proto::task_operation_verdict::Ack::CreateTask(
                 codec::encode_create_task_ack(&CreateTaskReceipt::new(
                     task,
-                    Vec::new(),
                     TaskStatus::created(task),
-                ))
-                .expect("an applied create encodes"),
+                )),
             )),
         )]));
 
@@ -4109,14 +4114,14 @@ async fn owner_failed_abort_keeps_its_exact_verdict_without_a_closure_body() {
 
 #[tokio::test]
 async fn repeated_release_requires_the_original_terminal_receipt() {
-    use novarocks_execution_types::{ReleaseNodeExecution, ReleaseOutcome};
+    use novarocks_execution_types::ReleaseNodeExecution;
     let backend = novarocks_cluster_types::testkit::worker_process_id();
     let node_execution = node_execution(backend);
     let fixture = wire_fixture(Loopback::start().await, backend);
     let state = NodeExecutionState::TerminalRetained;
     let outcome = OperationOutcome::NodeExecutionTerminalReceipt;
-    let ack = proto::task_operation_verdict::Ack::ReleaseNodeExecution(
-        codec::encode_release_ack(node_execution, ReleaseOutcome::AlreadyTerminal, state).unwrap(),
+    let ack = proto::task_operation_verdict::Ack::NodeExecution(
+        encode_node_execution_ack(&NodeExecutionReceipt::new(node_execution, state)).unwrap(),
     );
     for body in [Some(ack), None] {
         let missing = body.is_none();
@@ -4138,7 +4143,7 @@ async fn repeated_release_requires_the_original_terminal_receipt() {
             assert_eq!(acks[0].worker_outcome(), Some(outcome));
             assert!(matches!(
                 acks[0].payload(),
-                AckPayload::Release { receipt, outcome: ReleaseOutcome::AlreadyTerminal }
+                AckPayload::NodeExecution(receipt)
                     if receipt.node_execution() == node_execution && receipt.state() == state
             ));
         }
@@ -4167,8 +4172,8 @@ async fn every_legal_abort_closing_outcome_keeps_its_node_execution_receipt() {
                 outcome,
                 Some(proto::task_operation_verdict::Ack::NodeExecution(
                     encode_node_execution_ack(
-                        &NodeExecutionReceipt::new(node_execution, state),
-                        Some(AbortCause::QueryFailed),
+                        &NodeExecutionReceipt::new(node_execution, state)
+                            .with_termination_cause(Some(AbortCause::QueryFailed)),
                     )
                     .expect("a closing node execution receipt encodes"),
                 )),

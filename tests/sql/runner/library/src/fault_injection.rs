@@ -434,12 +434,6 @@ pub(crate) fn apply_pre_query_with_token(
         selected.push((index, RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER));
     }
     for fault in configured {
-        // The exact MV action belongs to the selected FE role grant.
-        if fault.kind
-            == novarocks_dev_controls::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
-        {
-            continue;
-        }
         selected.push((fault.be_index, fault.kind.as_str()));
         if fault.be_index >= be_count {
             bail!(
@@ -1411,20 +1405,6 @@ mod tests {
                 assert!(server.events.is_empty());
             }
         }
-    }
-
-    #[test]
-    fn fe_content_target_uses_its_independent_grant() {
-        let meta = QueryMeta {
-            query_lifecycle_fault: Some(crate::types::QueryLifecycleFaultDirective {
-                kind: crate::types::QueryLifecycleFaultKind::MvContentTargetEnumerationClose,
-                be_index: 0,
-            }),
-            ..Default::default()
-        };
-        let mut server = RecordingServerHandle::default();
-        apply_pre_query(&meta, &mut server).unwrap();
-        assert!(server.events.is_empty());
     }
 
     #[test]

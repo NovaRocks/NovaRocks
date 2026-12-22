@@ -18,7 +18,7 @@
 //! The existing Apply reply grammar's allocation bounds, before prost.
 
 use super::{ResourcePreflightError, ScanResult, Value, checked_increment, finish, for_fields};
-use crate::domain::{MAX_DOMAIN_UPDATES, MAX_OPEN_EDGES};
+use crate::domain::MAX_NODE_DOMAIN_RECEIPTS;
 use crate::lifecycle::terminal::QUERY_TERMINAL_PROFILE_SECTION_MAX_ENTRIES;
 
 /// Reuses the production batch, domain and terminal-profile
@@ -74,10 +74,9 @@ pub fn check_operation_reply(
 
 #[derive(Default)]
 struct AckCounts {
-    create_domains: usize,
     create_nodes: usize,
     cancel_nodes: usize,
-    update_domains: usize,
+    update_receipts: usize,
     node_execution_domains: usize,
 }
 impl AckCounts {
@@ -87,24 +86,19 @@ impl AckCounts {
                 return Ok(());
             };
             match field {
-                5 => {
-                    task_ack(ack, &mut self.create_domains)?;
-                    for_fields(ack, |field, value| {
-                        if let (3, Value::Bytes(status)) = (field, value) {
-                            status_progress(status, &mut self.create_nodes)?;
-                        }
-                        Ok(())
-                    })
-                }
+                5 => for_fields(ack, |field, value| {
+                    if let (3, Value::Bytes(status)) = (field, value) {
+                        status_progress(status, &mut self.create_nodes)?;
+                    }
+                    Ok(())
+                }),
                 9 => status_progress(ack, &mut self.cancel_nodes),
-                6 => task_ack(ack, &mut self.update_domains),
+                6 => task_ack(ack, &mut self.update_receipts),
                 7 => for_fields(ack, |field, value| {
                     if let (4, Value::Bytes(_)) = (field, value) {
-                        // The actual typed context decoder uses the same 256
-                        // bound as task domains; its older IDL comment says 16.
                         checked_increment(
                             &mut self.node_execution_domains,
-                            MAX_DOMAIN_UPDATES,
+                            MAX_NODE_DOMAIN_RECEIPTS,
                             "node execution acknowledgement exceeds domain bound",
                         )?;
                     }
@@ -159,47 +153,15 @@ fn status_progress(raw: &[u8], nodes: &mut usize) -> ScanResult {
     })
 }
 
-fn task_ack(raw: &[u8], domains: &mut usize) -> ScanResult {
+fn task_ack(raw: &[u8], bodies: &mut usize) -> ScanResult {
     for_fields(raw, |field, value| {
-        if let (2, Value::Bytes(domain)) = (field, value) {
+        if let (3..=6, Value::Bytes(_)) = (field, value) {
             checked_increment(
-                domains,
-                MAX_DOMAIN_UPDATES,
-                "task acknowledgement exceeds domain bound",
+                bodies,
+                1,
+                "task update acknowledgement carries multiple receipts",
             )?;
-            let mut edges = 0;
-            for_fields(domain, |field, value| {
-                let (3, Value::Bytes(open)) = (field, value) else {
-                    return Ok(());
-                };
-                for_fields(open, |field, value| {
-                    if field == 1 {
-                        match value {
-                            Value::Varint(_) => checked_increment(
-                                &mut edges,
-                                MAX_OPEN_EDGES,
-                                "edge acknowledgement exceeds edge bound",
-                            )?,
-                            Value::Bytes(packed) => {
-                                let mut cursor = super::Cursor::new(packed);
-                                while !cursor.is_empty() {
-                                    cursor.varint()?;
-                                    checked_increment(
-                                        &mut edges,
-                                        MAX_OPEN_EDGES,
-                                        "edge acknowledgement exceeds edge bound",
-                                    )?;
-                                }
-                            }
-                            _ => {}
-                        }
-                    }
-                    Ok(())
-                })
-            })?;
-            Ok(())
-        } else {
-            Ok(())
         }
+        Ok(())
     })
 }

@@ -72,7 +72,6 @@ impl NodeExecutionCore {
             || record.accepted()
             || record.phase != CreationPhase::Retained
             || !record.retirement_ready()
-            || record.initial_creation.is_some()
             || record.scheduled_close_generation.is_some()
             || self.pending_task_updates.contains_key(&task)
             || self.task_domain_waiters.contains_key(&task)
@@ -109,7 +108,6 @@ impl NodeExecutionCore {
         if record.phase != CreationPhase::Retained
             || !record.retirement_ready()
             || !record.proposals.is_empty()
-            || record.initial_creation.is_some()
             || self.pending_task_updates.contains_key(&task)
             || self.task_domain_waiters.contains_key(&task)
             || record.scheduled_close_generation.is_some()
@@ -150,6 +148,7 @@ impl NodeExecutionCore {
         {
             self.retention_expired = true;
             step.effects.push(NodeExecutionEffect::Expired {
+                decision: self.closing.expect("retention follows the original close"),
                 node_execution: self.identity,
                 close_epoch: self.generation,
             });
@@ -159,6 +158,7 @@ impl NodeExecutionCore {
         if !self.compact && self.custody_retired && self.tasks.is_empty() {
             self.compact = true;
             step.effects.push(NodeExecutionEffect::RetainNodeExecution {
+                decision: self.closing.expect("retention follows the original close"),
                 node_execution: self.identity,
                 close_epoch: self.generation,
                 inventory: crate::retention::RetainedNodeExecutionInventory {

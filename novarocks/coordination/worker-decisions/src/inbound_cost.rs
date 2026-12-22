@@ -27,7 +27,6 @@ use std::sync::Arc;
 /// The payload-free remainder of an installed receiver that stopped.
 #[derive(Debug)]
 pub struct RetainedInboundRecord {
-    pub destination: TaskIdentity,
     pub inbound: Arc<InboundExchangeIndex>,
     /// Folded by frozen node order, then sender ordinal; absent after failure.
     pub closes: Option<Box<[ExchangeStreamClose]>>,
@@ -38,7 +37,7 @@ pub fn record_bytes(descriptor: &TaskDescriptor, retained_owner_bytes: usize) ->
         return Some(0);
     }
     descriptor.topology().inbound().iter().try_fold(
-        size_of::<RetainedInboundRecord>()
+        size_of::<(TaskIdentity, RetainedInboundRecord)>()
             .checked_add(128)?
             .checked_add(retained_owner_bytes)?,
         |bytes, node| {

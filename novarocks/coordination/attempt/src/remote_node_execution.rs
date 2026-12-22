@@ -21,6 +21,7 @@ use crate::{
     input::{AckPayload, OperationReply},
     operation::OperationDispatchResult as D,
 };
+use novarocks_coordination_types::logical_port::WorkerClosure;
 use novarocks_coordination_types::{AttemptActionId, AttemptIssueSettlement as S};
 use novarocks_execution_types::{
     NodeExecutionRef, NodeExecutionState, OperationKind, TaskIdentity, TaskOperationId,
@@ -33,7 +34,7 @@ pub struct RemoteNodeExecution {
     in_flight: Option<AttemptActionId>,
     uncertain: bool,
     confirmed: bool,
-    closed: bool,
+    closure: Option<WorkerClosure>,
     pub(crate) counts: BTreeSet<TaskIdentity>,
     pub(crate) observation_lost: bool,
 }
@@ -45,7 +46,7 @@ impl RemoteNodeExecution {
             in_flight: None,
             uncertain: false,
             confirmed: false,
-            closed: false,
+            closure: None,
             counts: BTreeSet::new(),
             observation_lost: false,
         }
@@ -54,7 +55,7 @@ impl RemoteNodeExecution {
         self.confirmed
     }
     pub fn closed(&self) -> bool {
-        self.closed
+        self.closure.is_some()
     }
     pub(crate) fn has_unknown_dispatch(&self) -> bool {
         self.uncertain
@@ -67,7 +68,7 @@ impl RemoteNodeExecution {
         id: TaskOperationId,
         send: AttemptActionId,
     ) -> Result<(), TaskExecutionError> {
-        if self.closed
+        if self.closure.is_some()
             || self.confirmed
             || self.in_flight.is_some()
             || self.header.is_some_and(|op| op != id)
@@ -78,8 +79,28 @@ impl RemoteNodeExecution {
         self.in_flight = Some(send);
         Ok(())
     }
-    pub(crate) fn confirm_closure(&mut self) {
-        self.closed = true
+    pub fn closure(&self) -> Option<WorkerClosure> {
+        self.closure
+    }
+    pub(crate) fn confirm_closure(
+        &mut self,
+        fact: WorkerClosure,
+    ) -> Result<(), TaskExecutionError> {
+        if let Some(previous) = self.closure {
+            if previous.abort_cause() != fact.abort_cause() {
+                return Err(TaskExecutionError::DomainReceipt(
+                    "Worker changed the original node close decision".into(),
+                ));
+            }
+            if matches!(previous, WorkerClosure::Gone(_))
+                || matches!(previous, WorkerClosure::TerminalRetained(_))
+                    && !matches!(fact, WorkerClosure::Gone(_))
+            {
+                return Ok(());
+            }
+        }
+        self.closure = Some(fact);
+        Ok(())
     }
     pub(crate) fn settle(
         &mut self,
@@ -108,7 +129,7 @@ impl RemoteNodeExecution {
         }
         Ok(match r.dispatch_result() {
             D::IngressRejected(reason) if reason.proves_non_admission() => S::PreWorkerRejected,
-            D::NonWorkerRejected => S::DefinitelyUnsent,
+            D::DefinitelyUnsent | D::NonWorkerRejected => S::DefinitelyUnsent,
             D::WorkerReceipt(receipt) => {
                 if receipt.outcome() == novarocks_execution_types::OperationOutcome::OwnerFailed {
                     self.uncertain = true;
@@ -120,6 +141,7 @@ impl RemoteNodeExecution {
                     };
                     if fact.node_execution() != self.identity
                         || fact.state() != NodeExecutionState::Active
+                        || fact.termination_cause().is_some()
                     {
                         self.uncertain = true;
                         return Err(TaskExecutionError::DomainReceipt(

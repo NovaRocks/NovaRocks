@@ -323,8 +323,8 @@ fn multicast_lowers_exact_branch_order_shared_aliases_and_hash_key_sources() {
     for (ordinal, (branch, (partitioning, projection))) in branches.iter().zip(expected).enumerate()
     {
         let multicast = branch.multicast().unwrap();
-        assert_eq!(multicast.edge().get(), [10, 3, 8, 6][ordinal]);
-        assert!(matches!(multicast.input(), StaticMulticastInput::Coupled));
+        assert_eq!(branch.edge().get(), [10, 3, 8, 6][ordinal]);
+        assert!(matches!(multicast, StaticMulticastInput::Coupled));
         assert_eq!(branch.dest_node_id(), RECEIVER.get() as i32);
         assert_eq!(branch.partition_type(), partitioning);
         assert_eq!(branch.output_columns(), projection.as_slice());
@@ -371,17 +371,15 @@ fn multicast_retained_aliases_use_a_narrow_union_and_keep_explicit_empty_project
     assert_eq!(
         branches
             .iter()
-            .map(|branch| branch.multicast().unwrap().edge().get())
+            .map(|branch| branch.edge().get())
             .collect::<Vec<_>>(),
         [10, 3, 8, 6],
     );
     assert!(matches!(
-        branches[1].multicast().unwrap().input(),
+        branches[1].multicast().unwrap(),
         StaticMulticastInput::Coupled
     ));
-    let StaticMulticastInput::Retained { output_sources } =
-        branches[2].multicast().unwrap().input()
-    else {
+    let StaticMulticastInput::Retained { output_sources } = branches[2].multicast().unwrap() else {
         panic!("retained repeated projection");
     };
     assert_eq!(output_sources.as_ref(), &[slots[1]; 3]);
@@ -389,7 +387,7 @@ fn multicast_retained_aliases_use_a_narrow_union_and_keep_explicit_empty_project
         branches[2].output_columns(),
         &[slots[1], slots[2], slots[3]]
     );
-    assert!(matches!(branches[3].multicast().unwrap().input(),
+    assert!(matches!(branches[3].multicast().unwrap(),
             StaticMulticastInput::Retained { output_sources } if output_sources.is_empty()));
     assert!(branches[3].output_columns().is_empty());
 }

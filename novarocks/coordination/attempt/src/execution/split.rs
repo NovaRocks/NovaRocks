@@ -51,7 +51,6 @@ struct Active {
 pub(super) struct SplitDeliveries {
     source: Option<PayloadRef>,
     state: PumpState,
-    require_completion: bool,
     tasks: BTreeMap<TaskIdentity, SplitDeliveryRef>,
     by_task: BTreeMap<TaskIdentity, TaskOperationId>,
     active: BTreeMap<TaskOperationId, Active>,
@@ -149,23 +148,6 @@ impl QueryTaskExecution {
         self.split.progress.insert(task, notice);
     }
 
-    pub(crate) fn require_split_completion(&mut self) {
-        self.split.require_completion = true;
-    }
-
-    pub(super) fn required_split_completion_pending(&self) -> bool {
-        self.split.require_completion && self.split.state != PumpState::Finished
-    }
-
-    #[cfg(test)]
-    pub(crate) fn split_pump_lifecycle_due(&self, running: bool) -> bool {
-        self.split.source.is_some()
-            && matches!(
-                (&self.split.state, running),
-                (PumpState::Dormant, true) | (PumpState::Running, false)
-            )
-    }
-
     pub(crate) fn split_pump_lifecycle(&mut self, running: bool) -> Option<EffectBody> {
         let pump = self.split.source?;
         match (&self.split.state, running) {
@@ -205,20 +187,19 @@ impl QueryTaskExecution {
         source: PayloadRef,
         delivery: SplitDeliveryRef,
         task: TaskIdentity,
-        domains: Box<[TaskDomainIntent]>,
+        domain: TaskDomainIntent,
     ) -> Result<(), TaskExecutionError> {
         if !self.is_split_pump(source) {
             return Err(TaskExecutionError::Schedule(
                 "delivery has no original split pump".to_owned(),
             ));
         }
-        let mut domains = domains.into_vec().into_iter();
-        let Some(domain @ TaskDomainIntent::SplitAssignment { .. }) = domains.next() else {
+        if !matches!(domain, TaskDomainIntent::SplitAssignment { .. }) {
             return Err(TaskExecutionError::Schedule(
                 "split delivery has no original assignment".to_owned(),
             ));
         };
-        if domains.next().is_some() || self.task_by_identity_ref(task).is_none() {
+        if self.task_by_identity_ref(task).is_none() {
             return Err(TaskExecutionError::UnknownOperation);
         }
         if self.split.local_close {
@@ -354,7 +335,7 @@ impl QueryTaskExecution {
         {
             // An applied verdict without a valid domain receipt proves no coverage.
             self.settle_split(operation, SplitDeliverySettlement::Local(error.to_string()));
-        } else if coordinator_action(reply.dispatch_result())
+        } else if coordinator_action(reply.kind, reply.dispatch_result())
             == CoordinatorAction::RetryExactRequest
             && self.task_by_identity_ref(row.task).is_some_and(|task| {
                 !task.update_request_matches(operation)

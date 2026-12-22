@@ -22,28 +22,23 @@
 //! on another thread, so each destination's live answer is one atomic word rather
 //! than a lock the send path has to take.
 //!
-//! The runtime owns the private grant state that classifies edge-open
-//! permissions. It consumes only the descriptor's frozen edge set and exact
-//! versioned grants. Nothing here can add a destination, reopen an edge, or
-//! reconfigure one.
+//! The Worker sends only newly authorized edges. A concurrent withdrawal
+//! wins against an open at each destination gate.
 //!
 //! One runtime fact has no descriptor equivalent: a destination that withdrew
 //! its ingress capability because it no longer needs this output. That is the
 //! destination's normal departure, not this producer's failure, so it closes
 //! exactly that destination and leaves its edge's other destinations usable.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use crate::exec::pipeline::schedule::observer::Observable;
-use novarocks_cluster_types::UniqueId;
 
 use crate::task_execution::descriptor::ExchangeEdge;
-use crate::task_execution::domain::{
-    DomainConflict, EdgeOpenVersion, EdgeSendPermission, ExchangeEdgeId,
-};
+use crate::task_execution::domain::{DomainConflict, ExchangeEdgeId};
 
 /// What a producer may do for one outbound destination right now.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -134,13 +129,15 @@ impl EdgeSendGate {
     ///
     /// Only `AwaitingPermission -> Open` moves. A grant that was already in
     /// flight when the destination departed must not resurrect it.
-    fn grant_send_permission(&self) {
-        let _ = self.state.compare_exchange(
-            STATE_AWAITING_PERMISSION,
-            STATE_OPEN,
-            Ordering::AcqRel,
-            Ordering::Acquire,
-        );
+    fn grant_send_permission(&self) -> bool {
+        self.state
+            .compare_exchange(
+                STATE_AWAITING_PERMISSION,
+                STATE_OPEN,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
     }
 
     /// Records that a destination of this edge withdrew its ingress
@@ -158,25 +155,28 @@ impl EdgeSendGate {
 /// The address that attributes one frozen destination to exactly one edge.
 ///
 /// It is the pair an outbound frame already carries: the destination's
-/// execution kernel key and the inbound node it feeds. Resolving an edge
+/// Task identity and the inbound node it feeds. Resolving an edge
 /// through it is what keeps a decision about one edge from reaching another
 /// edge's destination.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ExchangeDestinationKey {
-    task_key: UniqueId,
+    task: novarocks_execution_types::TaskIdentity,
     destination_node_id: i32,
 }
 
 impl ExchangeDestinationKey {
-    pub const fn new(task_key: UniqueId, destination_node_id: i32) -> Self {
+    pub const fn new(
+        task: novarocks_execution_types::TaskIdentity,
+        destination_node_id: i32,
+    ) -> Self {
         Self {
-            task_key,
+            task,
             destination_node_id,
         }
     }
 
-    pub const fn task_key(self) -> UniqueId {
-        self.task_key
+    pub const fn task(self) -> novarocks_execution_types::TaskIdentity {
+        self.task
     }
 
     pub const fn destination_node_id(self) -> i32 {
@@ -186,11 +186,7 @@ impl ExchangeDestinationKey {
 
 impl fmt::Display for ExchangeDestinationKey {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            formatter,
-            "{} node {}",
-            self.task_key, self.destination_node_id
-        )
+        write!(formatter, "{} node {}", self.task, self.destination_node_id)
     }
 }
 
@@ -250,103 +246,11 @@ impl novarocks_failure_types::FailureProjection for ExchangeEdgeGateError {
     }
 }
 
-/// How an accepted open request was applied.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum EdgeOpenAccepted {
-    /// The named edges moved from closed to open.
-    Applied,
-    /// This exact version already opened this exact edge set.
-    Idempotent,
-}
-
-/// Execution-private state of the permissions granted to one producer.
-///
-/// Contract types describe the frozen members and exact versioned decision;
-/// this state owns their runtime progression. Recording the complete set per
-/// version makes only an exact replay idempotent, while the permission map
-/// prevents a second version from reopening an edge.
-#[derive(Debug)]
-struct EdgeGrantState {
-    permissions: BTreeMap<ExchangeEdgeId, EdgeSendPermission>,
-    opened_sets: BTreeMap<EdgeOpenVersion, BTreeSet<ExchangeEdgeId>>,
-}
-
-impl EdgeGrantState {
-    fn from_frozen_edges(edges: impl IntoIterator<Item = ExchangeEdgeId>) -> Self {
-        Self {
-            permissions: edges
-                .into_iter()
-                .map(|edge| (edge, EdgeSendPermission::Closed))
-                .collect(),
-            opened_sets: BTreeMap::new(),
-        }
-    }
-
-    fn permission(&self, edge: ExchangeEdgeId) -> Option<EdgeSendPermission> {
-        self.permissions.get(&edge).copied()
-    }
-
-    fn grant(
-        &mut self,
-        version: EdgeOpenVersion,
-        requested: &[ExchangeEdgeId],
-    ) -> Result<EdgeOpenAccepted, DomainConflict> {
-        if requested.is_empty() {
-            return Err(DomainConflict::UnknownMember);
-        }
-
-        let mut set = BTreeSet::new();
-        for edge in requested {
-            if !self.permissions.contains_key(edge) {
-                return Err(DomainConflict::UnknownMember);
-            }
-            if !set.insert(*edge) {
-                return Err(DomainConflict::SameTokenDifferentContent);
-            }
-        }
-
-        if let Some(applied) = self.opened_sets.get(&version) {
-            return if *applied == set {
-                Ok(EdgeOpenAccepted::Idempotent)
-            } else {
-                Err(DomainConflict::SameTokenDifferentContent)
-            };
-        }
-
-        if set
-            .iter()
-            .any(|edge| self.permission(*edge) == Some(EdgeSendPermission::Open))
-        {
-            return Err(DomainConflict::SameTokenDifferentContent);
-        }
-
-        if self
-            .opened_sets
-            .keys()
-            .next_back()
-            .is_some_and(|accepted| version < *accepted)
-        {
-            return Err(DomainConflict::NotMonotonic);
-        }
-
-        for edge in &set {
-            self.permissions.insert(*edge, EdgeSendPermission::Open);
-        }
-        self.opened_sets.insert(version, set);
-        Ok(EdgeOpenAccepted::Applied)
-    }
-}
-
-/// Every outbound edge of one producer task, each with its own gate.
-///
-/// The set is frozen at construction from the descriptor's outbound edges and
-/// never grows. Opening is the only mutation the coordinator can drive, and it is
-/// monotonic: this release has no close, reopen, or reconfigure operation.
+/// Atomic per-destination gates, bound to the exact production edges.
 #[derive(Debug)]
 pub struct ExchangeEdgeGates {
     edge_destinations: BTreeMap<ExchangeEdgeId, Vec<Arc<EdgeSendGate>>>,
     destinations: HashMap<ExchangeDestinationKey, Arc<EdgeSendGate>>,
-    granted: Mutex<EdgeGrantState>,
     /// Every producer driver that must be woken when an edge opens.
     ///
     /// A driver that parked because its edge was closed is parked on a
@@ -388,11 +292,9 @@ impl ExchangeEdgeGates {
             }
             edge_destinations.insert(edge_id, frozen);
         }
-        let granted = EdgeGrantState::from_frozen_edges(edge_destinations.keys().copied());
         Ok(Arc::new(Self {
             edge_destinations,
             destinations,
-            granted: Mutex::new(granted),
             open_waiters: Mutex::new(Vec::new()),
         }))
     }
@@ -406,7 +308,7 @@ impl ExchangeEdgeGates {
                 .iter()
                 .map(|destination| {
                     ExchangeDestinationKey::new(
-                        destination.task_key(),
+                        destination.task(),
                         destination.destination_node_id().get(),
                     )
                 })
@@ -500,45 +402,25 @@ impl ExchangeEdgeGates {
         }
     }
 
-    /// The permission the coordinator granted, which is monotonic and is never
-    /// taken back. A destination's later departure changes what the producer
-    /// does, not what the coordinator decided, so the two answers are separate.
-    pub fn granted_permission(&self, edge: ExchangeEdgeId) -> Option<EdgeSendPermission> {
-        self.granted
-            .lock()
-            .expect("exchange edge grant lock")
-            .permission(edge)
-    }
-
-    /// Grants send permission to a complete edge set.
-    ///
-    /// The private runtime grant state rejects an unknown edge, a repeat
-    /// naming a different set, a stale version, or an attempt to reopen an
-    /// edge. A conflict grants nothing, so the edges stay closed.
-    pub fn open(
-        &self,
-        version: EdgeOpenVersion,
-        edges: &[ExchangeEdgeId],
-    ) -> Result<EdgeOpenAccepted, DomainConflict> {
-        let mut granted = self.granted.lock().expect("exchange edge grant lock");
-        match granted.grant(version, edges) {
-            Ok(EdgeOpenAccepted::Applied) => {
-                for edge in edges {
-                    if let Some(gates) = self.edge_destinations.get(edge) {
-                        for gate in gates {
-                            gate.grant_send_permission();
-                        }
-                    }
-                }
-                // Released before the wake, so a woken driver reads the open
-                // it was woken for rather than the state that parked it.
-                drop(granted);
-                self.notify_open_waiters();
-                Ok(EdgeOpenAccepted::Applied)
-            }
-            Ok(EdgeOpenAccepted::Idempotent) => Ok(EdgeOpenAccepted::Idempotent),
-            Err(conflict) => Err(conflict),
+    /// Bind the entire delta before changing any gate. Waking a parked
+    /// producer never waits for that producer to send or for peers to read.
+    pub fn open(&self, edges: &[ExchangeEdgeId]) -> Result<bool, DomainConflict> {
+        if edges
+            .iter()
+            .any(|edge| !self.edge_destinations.contains_key(edge))
+        {
+            return Err(DomainConflict::UnknownMember);
         }
+        let mut changed = false;
+        for edge in edges {
+            for gate in &self.edge_destinations[edge] {
+                changed |= gate.grant_send_permission();
+            }
+        }
+        if changed {
+            self.notify_open_waiters();
+        }
+        Ok(changed)
     }
 
     /// Exact destinations that closed normally, in key order. A partially
@@ -573,20 +455,14 @@ impl ExchangeEdgeGates {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        EdgeOpenAccepted, EdgeSendState, ExchangeDestinationKey, ExchangeEdgeGateError,
-        ExchangeEdgeGates,
-    };
+    use super::{EdgeSendState, ExchangeDestinationKey, ExchangeEdgeGateError, ExchangeEdgeGates};
     use crate::exec::fragment::program::FragmentNodeId;
     use crate::exec::fragment::sink::DataStreamPartitionType;
     use crate::exec::pipeline::schedule::observer::Observable;
     use crate::runtime::endpoint::RuntimeEndpoint;
     use crate::task_execution::descriptor::{ExchangeDestination, ExchangeEdge};
-    use crate::task_execution::domain::{
-        DomainConflict, EdgeOpenVersion, EdgeSendPermission, ExchangeEdgeId,
-    };
+    use crate::task_execution::domain::{DomainConflict, ExchangeEdgeId};
     use crate::task_execution::identity::TaskIdentity;
-    use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use std::num::NonZeroU32;
     use std::sync::Arc;
@@ -598,12 +474,16 @@ mod tests {
         ExchangeEdgeId::new(value).expect("nonzero edge")
     }
 
-    fn key(value: i64) -> ExchangeDestinationKey {
-        ExchangeDestinationKey::new(UniqueId::new(1, value), NODE)
-    }
-
-    fn version(value: u32) -> EdgeOpenVersion {
-        EdgeOpenVersion::new(value).expect("nonzero version")
+    fn key(task: u32) -> ExchangeDestinationKey {
+        static PROCESS: std::sync::LazyLock<novarocks_cluster_types::WorkerProcessId> =
+            std::sync::LazyLock::new(novarocks_cluster_types::testkit::worker_process_id);
+        let identity = TaskIdentity::new(
+            QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).unwrap()).unwrap(),
+            StageId::new(2).unwrap(),
+            TaskId::new(task).unwrap(),
+            *PROCESS,
+        );
+        ExchangeDestinationKey::new(identity, NODE)
     }
 
     fn two_edges() -> Arc<ExchangeEdgeGates> {
@@ -635,10 +515,7 @@ mod tests {
         gates.register_open_waiter(&waiter);
 
         assert_eq!(woken.load(Ordering::SeqCst), 0);
-        assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[edge(1)]),
-            Ok(EdgeOpenAccepted::Applied)
-        );
+        assert_eq!(gates.open(&[edge(1)]), Ok(true));
         assert_eq!(
             woken.load(Ordering::SeqCst),
             1,
@@ -647,18 +524,12 @@ mod tests {
 
         // A replay grants nothing, so it wakes nobody: a wake per replay would
         // spin every parked driver of the set.
-        assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[edge(1)]),
-            Ok(EdgeOpenAccepted::Idempotent)
-        );
+        assert_eq!(gates.open(&[edge(1)]), Ok(false));
         assert_eq!(woken.load(Ordering::SeqCst), 1);
 
         // A waiter whose driver is gone is dropped rather than kept alive.
         drop(waiter);
-        assert_eq!(
-            gates.open(version(2), &[edge(2)]),
-            Ok(EdgeOpenAccepted::Applied)
-        );
+        assert_eq!(gates.open(&[edge(2)]), Ok(true));
         assert_eq!(woken.load(Ordering::SeqCst), 1);
     }
 
@@ -672,16 +543,9 @@ mod tests {
                 .state(),
             EdgeSendState::AwaitingPermission
         );
-        assert_eq!(
-            gates.granted_permission(edge(1)),
-            Some(EdgeSendPermission::Closed)
-        );
         assert!(gates.gate(edge(3)).is_none());
 
-        assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[edge(1)]),
-            Ok(EdgeOpenAccepted::Applied)
-        );
+        assert_eq!(gates.open(&[edge(1)]), Ok(true));
         assert!(
             gates
                 .gate_for_destination(key(1))
@@ -695,19 +559,15 @@ mod tests {
                 .may_send()
         );
         assert_eq!(
-            gates.granted_permission(edge(1)),
-            Some(EdgeSendPermission::Open)
-        );
-        assert_eq!(
             gates.gate(edge(2)).expect("edge two").state(),
             EdgeSendState::AwaitingPermission,
             "opening one edge must not grant permission on another"
         );
 
         assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[edge(1)]),
-            Ok(EdgeOpenAccepted::Idempotent),
-            "the same version and the same edge set is a replay"
+            gates.open(&[edge(1)]),
+            Ok(false),
+            "all destinations were already open"
         );
     }
 
@@ -715,69 +575,13 @@ mod tests {
     fn a_conflicting_open_grants_nothing_and_leaves_the_edge_closed() {
         let gates = two_edges();
         assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[edge(3)]),
-            Err(DomainConflict::UnknownMember),
-            "an edge this producer does not have can never be opened"
-        );
-        assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[]),
+            gates.open(&[edge(1), edge(3)]),
             Err(DomainConflict::UnknownMember)
         );
-        assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[edge(1), edge(1)]),
-            Err(DomainConflict::SameTokenDifferentContent)
-        );
-        assert_eq!(
+        assert!(
             gates
-                .gate_for_destination(key(1))
-                .expect("destination one")
-                .state(),
-            EdgeSendState::AwaitingPermission,
-            "a rejected open must leave the edge closed"
-        );
-
-        gates
-            .open(EdgeOpenVersion::FIRST, &[edge(1)])
-            .expect("first open");
-        assert_eq!(
-            gates.open(version(2), &[edge(1)]),
-            Err(DomainConflict::SameTokenDifferentContent),
-            "this release has no reconfigure, so another version is a conflict"
-        );
-        assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[edge(1), edge(2)]),
-            Err(DomainConflict::SameTokenDifferentContent),
-            "one version may not mean two different edge sets"
-        );
-        assert_eq!(
-            gates.gate(edge(2)).expect("edge two").state(),
-            EdgeSendState::AwaitingPermission,
-            "the rejected set's unopened edge stays closed"
-        );
-    }
-
-    #[test]
-    fn a_stale_unseen_version_cannot_open_another_edge() {
-        let gates = two_edges();
-        assert_eq!(
-            gates.open(version(2), &[edge(1)]),
-            Ok(EdgeOpenAccepted::Applied),
-            "a monotonic snapshot may skip an intermediate version"
-        );
-
-        assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[edge(2)]),
-            Err(DomainConflict::NotMonotonic),
-            "an unseen version below the accepted high watermark is stale"
-        );
-        assert_eq!(
-            gates.granted_permission(edge(2)),
-            Some(EdgeSendPermission::Closed)
-        );
-        assert_eq!(
-            gates.gate(edge(2)).expect("edge two").state(),
-            EdgeSendState::AwaitingPermission,
-            "a stale decision must publish no send permission"
+                .edges()
+                .all(|(_, state)| state == EdgeSendState::AwaitingPermission)
         );
     }
 
@@ -808,7 +612,7 @@ mod tests {
         );
         assert!(
             gates
-                .gate_for_destination(ExchangeDestinationKey::new(UniqueId::new(1, 1), NODE + 1))
+                .gate_for_destination(ExchangeDestinationKey::new(key(1).task(), NODE + 1))
                 .is_none(),
             "the inbound node is part of the address"
         );
@@ -837,9 +641,7 @@ mod tests {
     #[test]
     fn a_normal_cancellation_closes_only_its_destination_and_never_reopens_it() {
         let gates = two_edges();
-        gates
-            .open(EdgeOpenVersion::FIRST, &[edge(1), edge(2)])
-            .expect("open both");
+        gates.open(&[edge(1), edge(2)]).expect("open both");
 
         let first = gates.gate_for_destination(key(1)).expect("destination one");
         assert!(first.close_for_normal_cancellation());
@@ -858,16 +660,11 @@ mod tests {
         assert_eq!(gates.normally_canceled_destinations(), vec![key(1)]);
         assert!(gates.normally_canceled_edges().is_empty());
         assert_eq!(gates.normally_canceled_edge_count(), 0);
-        assert_eq!(
-            gates.granted_permission(edge(1)),
-            Some(EdgeSendPermission::Open),
-            "the coordinator's grant is monotonic; the departure is a separate fact"
-        );
 
         assert_eq!(
-            gates.open(EdgeOpenVersion::FIRST, &[edge(1), edge(2)]),
-            Ok(EdgeOpenAccepted::Idempotent),
-            "a replay of the exact set this version opened is still idempotent"
+            gates.open(&[edge(1), edge(2)]),
+            Ok(false),
+            "no additional destination can be opened"
         );
         assert_eq!(
             first.state(),
@@ -888,9 +685,7 @@ mod tests {
             (edge(3), vec![key(4)]),
         ])
         .expect("legal gate set");
-        gates
-            .open(EdgeOpenVersion::FIRST, &[edge(3), edge(1)])
-            .expect("open two of three");
+        gates.open(&[edge(3), edge(1)]).expect("open two of three");
 
         // Two destinations of edge one, an unopened edge, and a repeat, all
         // reported in an order no producer controls.
@@ -938,9 +733,7 @@ mod tests {
         assert_eq!(closed.state(), EdgeSendState::NormallyCanceled);
         assert_eq!(sibling.state(), EdgeSendState::AwaitingPermission);
 
-        gates
-            .open(EdgeOpenVersion::FIRST, &[edge(1)])
-            .expect("edge grant");
+        gates.open(&[edge(1)]).expect("edge grant");
         assert_eq!(closed.state(), EdgeSendState::NormallyCanceled);
         assert_eq!(sibling.state(), EdgeSendState::Open);
         assert_eq!(gates.normally_canceled_destinations(), vec![key(1)]);
@@ -953,20 +746,9 @@ mod tests {
 
     #[test]
     fn gates_are_frozen_from_the_descriptors_outbound_edges() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let identity = |task: u32| {
-            TaskIdentity::new(
-                QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).expect("nonzero"))
-                    .expect("nonzero query"),
-                StageId::new(2).expect("nonzero stage"),
-                TaskId::new(task).expect("nonzero task"),
-                backend,
-            )
-        };
         let destination = |task: u32| {
             ExchangeDestination::new(
-                identity(task),
-                UniqueId::new(1, i64::from(task)),
+                key(task).task(),
                 RuntimeEndpoint::new("127.0.0.1", 9060).expect("endpoint"),
                 FragmentNodeId::new(NODE),
             )

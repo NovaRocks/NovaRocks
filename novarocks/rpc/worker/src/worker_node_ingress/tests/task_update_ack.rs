@@ -26,7 +26,15 @@ use novarocks_worker_execution::test_controls::testkit::{
 fn domain(outcome: OperationOutcome) -> WorkerNodeExecutionReplyBody {
     WorkerNodeExecutionReplyBody::TaskDomain {
         outcome,
-        receipts: Arc::new(Vec::new()),
+        receipt: Arc::new(
+            novarocks_execution_types::TaskDomainReceipt::SplitAssignment(
+                novarocks_execution_types::PlanNodeSplitReceipt::new(
+                    novarocks_execution_types::PlanNodeId::new(0).unwrap(),
+                    novarocks_execution_types::SplitWatermark::empty().apply_no_more(),
+                    false,
+                ),
+            ),
+        ),
     }
 }
 
@@ -90,85 +98,65 @@ fn only_the_original_accepted_terminal_domain_reply_consumes_the_fault() {
     assert!(reservation.is_none());
 }
 
-#[test]
-fn a_refined_claim_cannot_succeed_without_its_original_input_reservation() {
+use novarocks_execution_types::{
+    CodecOwnedContent, ContentFingerprint, PlanNodeId, SplitAssignmentIntent, SplitOffer,
+    SplitSequence, TaskDomainUpdate, UpdateTask,
+};
+#[derive(Debug)]
+struct Content;
+impl CodecOwnedContent for Content {
+    fn fingerprint(&self) -> ContentFingerprint {
+        ContentFingerprint::from_bytes([1; 16])
+    }
+    fn encoded_len(&self) -> usize {
+        1
+    }
+}
+
+#[tokio::test]
+async fn only_the_original_request_releases_terminal_status_after_ack_loss() {
     let fixture = controlled_replay(10_000);
     bind_fixture(&fixture, QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop);
-    let error = drop_task_update_ack(
-        &fixture.controls,
-        task(&fixture, 1),
-        true,
-        &domain(OperationOutcome::Accepted),
-        &mut None,
-    )
-    .unwrap_err();
-    assert_eq!(error.code(), tonic::Code::FailedPrecondition);
-}
-
-struct Reservation {
-    calls: Arc<std::sync::Mutex<Vec<&'static str>>>,
-    reject_activation: bool,
-}
-impl novarocks_worker::TestTaskUpdateConsumptionReservation for Reservation {
-    fn activate(&mut self) -> Result<(), String> {
-        self.calls.lock().unwrap().push("activate");
-        if self.reject_activation {
-            Err("activation interrupted".into())
-        } else {
-            Ok(())
-        }
-    }
-    fn acknowledgement_dropped(&mut self) {
-        self.calls.lock().unwrap().push("transfer");
-    }
-}
-impl Drop for Reservation {
-    fn drop(&mut self) {
-        self.calls.lock().unwrap().push("drop");
-    }
-}
-
-#[test]
-fn only_a_published_ack_loss_transfers_the_original_reservation() {
-    for (reject_activation, fail_hit) in [(true, false), (false, true), (false, false)] {
-        let fixture = controlled_replay(10_000);
-        let kind = QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop;
-        bind_fixture(&fixture, kind);
-        let path = novarocks_dev_controls::rpc_binding::fault_binding_path(
-            fixture.directory.path(),
-            kind,
-            0,
-            &fixture.token,
+    let identity = task(&fixture, 2);
+    let operation = novarocks_execution_types::testkit::task_operation_id();
+    let request = |node| {
+        UpdateTask::try_new(
+            operation,
+            identity,
+            TaskDomainUpdate::SplitAssignment(SplitAssignmentIntent::new(
+                PlanNodeId::new(node).unwrap(),
+                SplitOffer::batch(
+                    SplitSequence::new(1).unwrap(),
+                    SplitSequence::new(3).unwrap(),
+                    true,
+                )
+                .unwrap(),
+                Arc::new(Content),
+            )),
         )
-        .with_extension("hit.json");
-        if fail_hit {
-            std::fs::create_dir(&path).unwrap();
-        }
-        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let mut reservation: Option<
-            Box<dyn novarocks_worker::TestTaskUpdateConsumptionReservation>,
-        > = Some(Box::new(Reservation {
-            calls: Arc::clone(&calls),
-            reject_activation,
-        }));
-        let result = drop_task_update_ack(
-            &fixture.controls,
-            task(&fixture, 1),
-            true,
-            &domain(OperationOutcome::Accepted),
-            &mut reservation,
-        )
-        .unwrap_err();
-        drop(reservation);
-        if reject_activation || fail_hit {
-            assert_eq!(result.code(), tonic::Code::FailedPrecondition);
-            assert!(!path.is_file());
-            assert_eq!(*calls.lock().unwrap(), ["activate", "drop"]);
-        } else {
-            assert_eq!(result.code(), tonic::Code::DeadlineExceeded);
-            assert!(path.is_file());
-            assert_eq!(*calls.lock().unwrap(), ["activate", "transfer", "drop"]);
-        }
-        assert_eq!(fixture.controls.action_result().is_err(), fail_hit);
-    }
+        .unwrap()
+    };
+    let controls = &fixture.controls;
+    let reserve = |node| {
+        controls
+            .reserve_task_update_replay_target(&request(node))
+            .unwrap()
+    };
+    let mut reservation = reserve(0);
+    assert!(controls.terminal_status_hold(task(&fixture, 1)).is_none());
+    let held = controls.terminal_status_hold(identity).unwrap();
+    drop(reservation);
+    held.await.unwrap();
+    reservation = reserve(0);
+    let accepted = domain(OperationOutcome::Accepted);
+    let error =
+        drop_task_update_ack(controls, identity, true, &accepted, &mut reservation).unwrap_err();
+    assert_eq!(error.code(), tonic::Code::DeadlineExceeded);
+    drop(reservation);
+    let mut held = Box::pin(controls.terminal_status_hold(identity).unwrap());
+    assert!(reserve(1).is_none());
+    assert!(futures::poll!(&mut held).is_pending());
+    assert!(reserve(0).is_none());
+    held.await.unwrap();
+    assert!(controls.terminal_status_hold(identity).is_none());
 }

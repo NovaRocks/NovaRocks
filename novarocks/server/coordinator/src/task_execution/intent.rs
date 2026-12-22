@@ -89,39 +89,29 @@ impl OperationIntent {
             Self::FetchTaskDynamicFilters(_) => {}
         }
     }
-    pub fn kind(&self) -> OperationKind {
+    pub(crate) fn envelope(&self) -> novarocks_execution_types::OperationEnvelope {
         match self {
-            Self::CreationHeader(request) => request.envelope().kind(),
-            Self::CreateTask(request) => request.envelope().kind(),
-            Self::UpdateTask(request) => request.envelope().kind(),
-            Self::AdvanceNodeExecutionDomain(request) => request.envelope().kind(),
-            Self::CancelTask(request) => request.envelope().kind(),
-            Self::AbortNodeExecution(request) => request.envelope().kind(),
-            Self::ReleaseNodeExecution(request) => request.envelope().kind(),
+            Self::CreationHeader(request) => request.envelope(),
+            Self::CreateTask(request) => request.envelope(),
+            Self::UpdateTask(request) => request.envelope(),
+            Self::AdvanceNodeExecutionDomain(request) => request.envelope(),
+            Self::CancelTask(request) => request.envelope(),
+            Self::AbortNodeExecution(request) => request.envelope(),
+            Self::ReleaseNodeExecution(request) => request.envelope(),
             #[cfg(test)]
-            Self::FetchTaskDynamicFilters(request) => request.envelope().kind(),
+            Self::FetchTaskDynamicFilters(request) => request.envelope(),
         }
     }
 
+    pub fn kind(&self) -> OperationKind {
+        self.envelope().kind()
+    }
     pub fn operation_id(&self) -> TaskOperationId {
-        match self {
-            Self::CreationHeader(request) => request.envelope().operation_id(),
-            Self::CreateTask(request) => request.envelope().operation_id(),
-            Self::UpdateTask(request) => request.envelope().operation_id(),
-            Self::AdvanceNodeExecutionDomain(request) => request.envelope().operation_id(),
-            Self::CancelTask(request) => request.envelope().operation_id(),
-            Self::AbortNodeExecution(request) => request.envelope().operation_id(),
-            Self::ReleaseNodeExecution(request) => request.envelope().operation_id(),
-            #[cfg(test)]
-            Self::FetchTaskDynamicFilters(request) => request.envelope().operation_id(),
-        }
+        self.envelope().operation_id()
     }
     pub(crate) fn method(&self) -> novarocks_rpc_codec::rpc::RpcMethod {
         let only_close = match self {
-            Self::UpdateTask(request) => {
-                !request.domains().is_empty()
-                    && request.domains().iter().all(task_domain_requires_control)
-            }
+            Self::UpdateTask(request) => task_domain_requires_control(request.domain()),
             _ => false,
         };
         novarocks_rpc_codec::rpc::operation_method(self.kind(), only_close)

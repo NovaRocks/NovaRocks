@@ -21,7 +21,7 @@ use novarocks_attempt::{
     AttemptCore, AttemptStep, Core, config::FrozenTransportLimits, effect::*, input::*,
     port_output::AttemptToLogicalBody as Output, start::*,
 };
-use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
     AttemptActionId as Action, AttemptActivationIdentity, MonotonicInstant as Time,
 };
@@ -87,7 +87,6 @@ pub(super) fn start() -> AttemptStart {
             },
             retry: Default::default(),
             pumps: Box::new([]),
-            require_split_completion: false,
             require_all_task_terminals: false,
         },
         ids: IdSeed::new(1, 100),
@@ -179,9 +178,7 @@ fn strict_graph() -> (FrozenTaskGraph, AttemptActivationIdentity) {
             FrozenTask {
                 identity,
                 node_execution: NodeExecutionRef::new(execution, coordinator, backend),
-                task_key: UniqueId::new(i64::from(index), 1),
                 fragment_id: index,
-                initial_splits: Box::new([]),
                 split_plan_nodes: Box::new([]),
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(index)).unwrap()),
@@ -250,7 +247,13 @@ impl Run {
         let sources = input.sources;
         let activation = input.activation.identity;
         let mut run = Self {
-            core: Core::new(input).unwrap(),
+            core: Core::new(input, |_| {
+                Ok(novarocks_attempt::start::OperationSize {
+                    request: 256,
+                    reply: 256,
+                })
+            })
+            .unwrap(),
             sources,
             activation,
             now,
@@ -332,11 +335,7 @@ impl Run {
         let ack = worker(
             &batch.items()[0],
             OperationOutcome::Accepted,
-            AckPayload::Create(Box::new(CreateTaskReceipt::new(
-                self.task(n),
-                vec![],
-                status,
-            ))),
+            AckPayload::Create(Box::new(CreateTaskReceipt::new(self.task(n), status))),
         );
         self.send(send, ack)
     }

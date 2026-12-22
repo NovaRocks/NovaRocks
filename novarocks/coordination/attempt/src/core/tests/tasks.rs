@@ -133,7 +133,6 @@ fn frozen_tail_preserves_suffix_verdict_and_first_error_before_qa_settlement() {
         OperationOutcome::Accepted,
         AckPayload::Create(Box::new(CreateTaskReceipt::new(
             task,
-            vec![],
             TaskStatus::created(task),
         ))),
     );
@@ -231,7 +230,7 @@ fn current_unsent_retracts_a_contributor_only_without_prior_unknown() {
 
 #[test]
 fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
-    use novarocks_execution_types::{NodeExecutionReceipt, NodeExecutionState, ReleaseOutcome};
+    use novarocks_execution_types::{NodeExecutionReceipt, NodeExecutionState};
     let (mut core, initial) = boot(start());
     for (send, batch) in batches(&initial) {
         submit(&mut core, send, confirmed(batch.header().unwrap()));
@@ -273,10 +272,7 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
     let reply = worker(
         &op,
         OperationOutcome::Accepted,
-        AckPayload::Release {
-            receipt: NodeExecutionReceipt::new(p, NodeExecutionState::Releasing),
-            outcome: ReleaseOutcome::Released,
-        },
+        AckPayload::NodeExecution(NodeExecutionReceipt::new(p, NodeExecutionState::Releasing)),
     );
     core.receive(release, op.operation_id(), Some(reply))
         .unwrap();
@@ -451,7 +447,6 @@ fn unused_cancel_retries_the_original_request_without_overtaking() {
         OperationOutcome::Accepted,
         AckPayload::Create(Box::new(CreateTaskReceipt::new(
             root,
-            vec![],
             TaskStatus::created(root),
         ))),
     );

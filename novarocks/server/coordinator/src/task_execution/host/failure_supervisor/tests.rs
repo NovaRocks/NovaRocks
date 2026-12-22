@@ -24,8 +24,7 @@ use crate::task_execution::{
 use novarocks_attempt::effect::OperationIntent;
 use novarocks_execution_types::{
     AttemptId, NodeExecutionReceipt, NodeExecutionRef, NodeExecutionState, OperationKind,
-    OperationOutcome, QueryExecutionId, QueryId, ReleaseNodeExecution, ReleaseOutcome,
-    testkit::task_operation_id,
+    OperationOutcome, QueryExecutionId, QueryId, ReleaseNodeExecution, testkit::task_operation_id,
 };
 use std::time::Duration;
 use tokio::time::Instant;
@@ -46,7 +45,11 @@ async fn a_pending_release_allows_sibling_abort_and_settles_late_without_reopeni
         a.coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let mut roster = FailureLifecycle::freeze([a, b].into_iter());
+    let mut roster = FailureLifecycle::freeze(
+        [a, b].into_iter(),
+        Duration::from_secs(30),
+        Default::default(),
+    );
     roster.dispatch_header(a).unused();
     let pending_b = roster.dispatch_header(b);
     let id = task_operation_id();
@@ -56,6 +59,7 @@ async fn a_pending_release_allows_sibling_abort_and_settles_late_without_reopeni
             &op,
             MonotonicInstant::from_origin(Duration::from_secs(1)),
             &ManualClock::new(),
+            1,
         )
         .unwrap();
     let (lost, nodes) = roster.transfer();
@@ -63,7 +67,7 @@ async fn a_pending_release_allows_sibling_abort_and_settles_late_without_reopeni
     let (send, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let jobs = nodes
         .into_iter()
-        .map(|node| -> BoxFuture<'static, NodeResult> {
+        .map(|mut node| -> BoxFuture<'static, NodeResult> {
             let send = send.clone();
             Box::pin(async move {
                 let request = node.request;
@@ -87,10 +91,7 @@ async fn a_pending_release_allows_sibling_abort_and_settles_late_without_reopeni
             id,
             OperationKind::ReleaseNodeExecution,
             OperationOutcome::Accepted,
-            AckPayload::Release {
-                receipt: NodeExecutionReceipt::new(a, NodeExecutionState::Releasing),
-                outcome: ReleaseOutcome::Released,
-            },
+            AckPayload::NodeExecution(NodeExecutionReceipt::new(a, NodeExecutionState::Releasing)),
         ),
         false,
     );
@@ -109,21 +110,22 @@ async fn unused_release_reuses_original_deadline_and_expiry_preserves_uncertaint
     let id = task_operation_id();
     let op = OperationIntent::ReleaseNodeExecution(ReleaseNodeExecution::new(id, a));
     for unused in [true, false] {
-        let mut roster = FailureLifecycle::freeze([a].into_iter());
+        let mut roster =
+            FailureLifecycle::freeze([a].into_iter(), Duration::from_secs(30), Default::default());
         let budget = Duration::from_millis(100);
         let start = Instant::now();
         let deadline = MonotonicInstant::from_origin(budget);
-        let first = roster.bind(&op, deadline, &clock).unwrap();
+        let first = roster.bind(&op, deadline, &clock, 1).unwrap();
         first.complete(
             &OperationAcknowledgement::transport_unknown(id, OperationKind::ReleaseNodeExecution),
             true,
         );
         tokio::time::advance(budget / 2).await;
         let second = roster
-            .bind(&op, MonotonicInstant::from_origin(budget * 2), &clock)
+            .bind(&op, MonotonicInstant::from_origin(budget * 2), &clock, 2)
             .unwrap();
         let mut cleanup = roster.transfer().1;
-        let node = cleanup.pop().unwrap();
+        let mut node = cleanup.pop().unwrap();
         assert!(
             matches!(node.request, CleanupRequest::Release(r) if r.envelope().operation_id() == id)
         );

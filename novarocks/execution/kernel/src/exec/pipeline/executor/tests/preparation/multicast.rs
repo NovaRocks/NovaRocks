@@ -214,7 +214,6 @@ fn build(
         Arc::new(state.as_ref().clone().with_query_memory(memory)),
         None,
         None,
-        None,
         Arc::new(NoopTaskEventSink),
         true,
         None,

@@ -101,7 +101,7 @@ impl ControlRequestCustody {
     ) -> Result<(), ControlRequestError> {
         // Forwarding a hosted Abort has no creation payload to dispose.
         // The original request binding is checked by publish_with_receipt.
-        if matches!(&ticket.effect, WorkerAction::ForwardAbort(_)) && !self.ingress_issued {
+        if matches!(&ticket.effect, WorkerAction::ForwardClose(_)) && !self.ingress_issued {
             return Ok(());
         }
         let WorkerAction::ControlReply(reply) = &ticket.effect else {
@@ -186,7 +186,7 @@ impl ControlRequestCustody {
             self.ingress_enabled.then_some(Source::HeaderCleanup),
             &mut self.pending_notification,
             |job| {
-                handles.try_submit_notification(matches!(self.kind, Some(RequestKind::Abort)), job)
+                handles.try_submit_notification(matches!(self.kind, Some(RequestKind::Close)), job)
             },
         )
     }
@@ -215,7 +215,7 @@ impl ControlRequestCustody {
             self.ingress_enabled.then_some(Source::HeaderCleanup),
             &mut self.pending_protocol_observation,
             |job| {
-                handles.try_submit_observation(matches!(self.kind, Some(RequestKind::Abort)), job)
+                handles.try_submit_observation(matches!(self.kind, Some(RequestKind::Close)), job)
             },
         )
     }

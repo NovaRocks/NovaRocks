@@ -1210,7 +1210,7 @@ impl FailureResidualPort for HoldCleanup {
                 let result = attempt.result.as_ref().unwrap();
                 assert!(attempt.confirmed());
                 assert_eq!(
-                    result.receipt.as_ref().unwrap().operation,
+                    result.receipt.as_ref().unwrap().key.operation,
                     attempt.request.envelope().operation_id()
                 );
             }
@@ -1523,8 +1523,11 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
         node_execution.coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let mut lifecycle =
-        FailureLifecycle::freeze([node_execution, late_node_execution, unsent].into_iter());
+    let mut lifecycle = FailureLifecycle::freeze(
+        [node_execution, late_node_execution, unsent].into_iter(),
+        std::time::Duration::from_secs(30),
+        Default::default(),
+    );
     let header = || {
         crate::task_execution::intent::OperationAcknowledgement::transport_unknown(
             novarocks_execution_types::testkit::task_operation_id(),
@@ -2039,11 +2042,28 @@ async fn run_failure_publication(bind_reply: bool, already_published: bool) {
     ));
     late_start.complete(&pending.await, true);
     peers.release();
-    let (original, aborts) =
-        tokio::time::timeout(std::time::Duration::from_secs(1), reached_cleanup)
-            .await
-            .unwrap()
-            .unwrap();
+    let (original, aborts) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            facts.progress(3, false, false).unwrap();
+            while runtime.poll_one(Tick(3)).unwrap() {}
+            if logical_seen.lock().unwrap().iter().any(|item| {
+                let CoordinatorInput::Logical(input) = item else {
+                    return false;
+                };
+                let LogicalInput::AttemptPort(msg) = &**input else {
+                    return false;
+                };
+                matches!(&msg.body, AttemptToLogicalBody::SupervisorSettled { confirmed }
+                    if confirmed.len() == expected.len())
+            }) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        reached_cleanup.await.unwrap()
+    })
+    .await
+    .unwrap();
     assert!(
         original.root_reply.is_none(),
         "failure publication invents no Root acknowledgement"

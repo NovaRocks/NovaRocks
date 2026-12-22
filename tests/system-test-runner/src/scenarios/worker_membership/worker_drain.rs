@@ -251,7 +251,9 @@ Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) if ack.node_executi
         )?;
         ensure!(
             closed.receipts.len() == 1
-                && matches!(&receipt_verdict(&closed.receipts[0])?.ack,Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) if ack.node_execution.as_ref()==Some(&probe) && ack.outcome==proto::ReleaseNodeExecutionOutcome::Released as i32),
+                && super::super::task_creation::outcome(&closed.receipts[0])?
+                    == proto::TaskOperationOutcome::Accepted
+                && matches!(&receipt_verdict(&closed.receipts[0])?.ack,Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) if ack.node_execution.as_ref()==Some(&probe) && ack.state==proto::NodeExecutionState::Releasing as i32 && ack.termination_cause.is_none()),
             "initial header cleanup failed"
         );
         fs::write(

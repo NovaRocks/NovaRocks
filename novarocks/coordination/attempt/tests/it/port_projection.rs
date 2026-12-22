@@ -241,35 +241,53 @@ fn receipt(
 }
 #[test]
 fn exact_older_physical_worker_receipt_preserves_logical_abort_and_all_closing_states() {
-    for outcome in [
-        OperationOutcome::Accepted,
-        OperationOutcome::Idempotent,
-        OperationOutcome::NodeExecutionTerminalReceipt,
-        OperationOutcome::Gone,
-    ] {
-        for state in [
-            NodeExecutionState::Aborting,
-            NodeExecutionState::Releasing,
-            NodeExecutionState::TerminalRetained,
+    use NodeExecutionState::{Aborting, Releasing, TerminalRetained};
+    use OperationOutcome::{Accepted, NodeExecutionTerminalReceipt as Replayed};
+    use lp::WorkerClosure as W;
+    use novarocks_execution_types::AbortCause::QueryFailed;
+    for (outcome, state, expected) in [
+        (Accepted, Aborting, W::Aborting(QueryFailed)),
+        (
+            Accepted,
+            TerminalRetained,
+            W::TerminalRetained(Some(QueryFailed)),
+        ),
+        (Replayed, Aborting, W::Aborting(QueryFailed)),
+        (Replayed, Releasing, W::Releasing),
+        (
+            Replayed,
+            TerminalRetained,
+            W::TerminalRetained(Some(QueryFailed)),
+        ),
+        (Replayed, TerminalRetained, W::TerminalRetained(None)),
+        (
+            OperationOutcome::Gone,
             NodeExecutionState::Gone,
-        ] {
-            let message = abort(AbortIssueSettlement::Worker(outcome), Some(action(20)));
-            let original = receipt(&message, outcome, state);
-            let expected = lp::AbortWorkerClosure::try_from(state).unwrap();
-            let mut resolved = 0;
-            let projected = project_abort_settlement(&message, &mut |p, op, generation| {
-                resolved += 1;
-                assert_eq!(generation, action(20));
-                assert_eq!(p, original.receipt.as_ref().unwrap().node_execution());
-                assert_eq!(op, original.operation_id);
-                Some(original.clone())
-            })
-            .unwrap();
-            assert!(
-                matches!(projected,lp::AttemptToLogicalBody::AbortSettlement{abort_action,operation_id,settlement:lp::AbortIssueSettlement::Worker{outcome:actual,closure},..}if abort_action==action(10)&&operation_id==original.operation_id&&actual==outcome&&closure==expected)
-            );
-            assert_eq!(resolved, 1);
-        }
+            W::Gone(Some(QueryFailed)),
+        ),
+        (
+            OperationOutcome::Gone,
+            NodeExecutionState::Gone,
+            W::Gone(None),
+        ),
+    ] {
+        let message = abort(AbortIssueSettlement::Worker(outcome), Some(action(20)));
+        let mut original = receipt(&message, outcome, state);
+        let body = original.receipt.take().unwrap();
+        original.receipt = Some(body.with_termination_cause(expected.abort_cause()));
+        let mut resolved = 0;
+        let projected = project_abort_settlement(&message, &mut |p, op, generation| {
+            resolved += 1;
+            assert_eq!(generation, action(20));
+            assert_eq!(p, original.receipt.as_ref().unwrap().node_execution());
+            assert_eq!(op, original.operation_id);
+            Some(original.clone())
+        })
+        .unwrap();
+        assert!(
+            matches!(projected,lp::AttemptToLogicalBody::AbortSettlement{abort_action,operation_id,settlement:lp::AbortIssueSettlement::Worker{outcome:actual,closure},..}if abort_action==action(10)&&operation_id==original.operation_id&&actual==outcome&&closure==expected)
+        );
+        assert_eq!(resolved, 1);
     }
 }
 #[test]
@@ -525,4 +543,60 @@ fn authoritative_root_projection_retains_complete_selected_task_beside_original_
     assert!(
         matches!(actual.body,lp::AttemptToLogicalBody::RootStatus(projected)if projected==original)
     );
+}
+
+#[test]
+fn both_methods_require_a_consistent_original_close_decision() {
+    use novarocks_attempt::port_projection::worker_closure;
+    use novarocks_execution_types::{
+        AbortCause,
+        NodeExecutionState::{Aborting, Releasing, TerminalRetained},
+        OperationKind::{AbortNodeExecution as Abort, ReleaseNodeExecution as Release},
+        OperationOutcome::{Accepted, NodeExecutionTerminalReceipt as Replay},
+    };
+    let (_, node, _) = identity();
+    let first = Some(AbortCause::PeerTaskFailed);
+    for (kind, outcome, state, cause, valid) in [
+        (Release, Accepted, Releasing, None, true),
+        (Release, Replay, Aborting, first, true),
+        (Release, Replay, TerminalRetained, first, true),
+        (
+            Release,
+            OperationOutcome::Gone,
+            NodeExecutionState::Gone,
+            None,
+            true,
+        ),
+        (Abort, Replay, Releasing, None, true),
+        (Abort, Accepted, Releasing, None, false),
+        (Abort, Accepted, Aborting, None, false),
+        (Abort, Accepted, TerminalRetained, None, false),
+        (Release, Accepted, Aborting, first, false),
+        (Release, Replay, Aborting, None, false),
+        (Release, Replay, Releasing, first, false),
+        (Release, Accepted, TerminalRetained, None, false),
+        (
+            Abort,
+            OperationOutcome::Gone,
+            TerminalRetained,
+            first,
+            false,
+        ),
+        (Release, Replay, NodeExecutionState::Gone, None, false),
+        (
+            Release,
+            OperationOutcome::OwnerFailed,
+            Releasing,
+            None,
+            false,
+        ),
+        (Abort, OperationOutcome::Idempotent, Aborting, first, false),
+    ] {
+        let receipt = NodeExecutionReceipt::new(node, state).with_termination_cause(cause);
+        assert_eq!(
+            worker_closure(kind, node, outcome, &receipt).is_ok(),
+            valid,
+            "{kind:?} {outcome:?} {receipt:?}"
+        );
+    }
 }

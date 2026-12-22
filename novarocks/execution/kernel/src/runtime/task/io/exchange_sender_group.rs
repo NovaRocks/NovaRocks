@@ -248,7 +248,7 @@ impl ExchangeSenderGroup {
                 ));
             }
             let key = ExchangeDestinationKey::new(
-                config.stream.destination_task_key(),
+                config.stream.destination(),
                 config.stream.destination_node().get(),
             );
             let gate = gates
@@ -370,9 +370,6 @@ impl ExchangeSenderGroup {
             .is_ok_and(|entry| entry.sender.snapshot().retention.end_sequence.is_some())
     }
 
-    pub(crate) fn backend_number(&self, stream: ExchangeStreamIdentity) -> ExecutionResult<i32> {
-        Ok(self.entry(stream)?.config.backend_number)
-    }
     pub(crate) fn publish(
         self: &Arc<Self>,
         stream: ExchangeStreamIdentity,
@@ -513,7 +510,7 @@ impl ExchangeSenderGroup {
                         // Integration adds this operation to the gate owner,
                         // replacing the old process queue's gate mutation.
                         let key = ExchangeDestinationKey::new(
-                            entry.config.stream.destination_task_key(),
+                            entry.config.stream.destination(),
                             entry.config.stream.destination_node().get(),
                         );
                         if let Err(error) = gates.close_destination_normally(key) {
@@ -551,8 +548,6 @@ fn same_config(a: &ExchangeStreamSenderConfig, b: &ExchangeStreamSenderConfig) -
     a.stream == b.stream
         && a.destination == b.destination
         && a.sender_count == b.sender_count
-        && a.sender_id == b.sender_id
-        && a.backend_number == b.backend_number
         && a.delivery == b.delivery
         && a.max_unit_bytes == b.max_unit_bytes
         && a.retry_delay == b.retry_delay
@@ -708,7 +703,7 @@ mod tests {
     use super::super::exchange::test_support::Fixture;
     use super::super::{ExchangeReceiverKey, ExchangeReceiverRegistration};
     use super::*;
-    use crate::task_execution::domain::{EdgeOpenVersion, ExchangeEdgeId};
+    use crate::task_execution::domain::ExchangeEdgeId;
     use novarocks_cluster_types::UniqueId;
 
     #[test]
@@ -717,7 +712,7 @@ mod tests {
         let source = UniqueId::new(811, 1);
         let destination = UniqueId::new(812, 1);
         let key = ExchangeReceiverKey {
-            task_key: destination,
+            task: fixture.task(destination),
             node_id: 7,
         };
         let factory = fixture.creation(destination);
@@ -743,19 +738,17 @@ mod tests {
             .unwrap();
         fixture.bind(key, &[source]);
         let stream = fixture.stream(source, destination, key.node_id, 0);
-        let destination_key = ExchangeDestinationKey::new(destination, key.node_id);
+        let destination_key = ExchangeDestinationKey::new(stream.destination(), key.node_id);
         let edge = ExchangeEdgeId::new(1).unwrap();
         let gates = ExchangeEdgeGates::try_new([(edge, vec![destination_key])]).unwrap();
-        gates
-            .open(EdgeOpenVersion::new(1).unwrap(), &[edge])
-            .unwrap();
+        gates.open(&[edge]).unwrap();
         let group = ExchangeSenderGroup::new();
         group.bind(
             fixture.state(source).error_state(),
             vec![ExchangeStreamSenderConfig {
                 stream,
                 destination: crate::runtime::endpoint::RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
-                sender_count: 1, sender_id: 0, backend_number: 1,
+                sender_count: 1,
                 delivery: ExchangeDeliveryRequirement::DemandDriven,
                 max_unit_bytes: novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
                 retry_delay: std::time::Duration::from_millis(10),

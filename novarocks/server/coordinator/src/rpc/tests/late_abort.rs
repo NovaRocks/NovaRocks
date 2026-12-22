@@ -64,7 +64,11 @@ impl LateAbortCore {
             activation,
             request,
             now: start.initial_now,
-            core: Core::new(start).unwrap(),
+            core: Core::new(
+                start,
+                crate::task_execution::manifest_projection::price_task,
+            )
+            .unwrap(),
             ordinal: 100,
         };
         // A late backend verdict belongs to an active protocol round.

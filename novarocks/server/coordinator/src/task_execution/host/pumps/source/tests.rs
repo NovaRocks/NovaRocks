@@ -246,7 +246,11 @@ async fn original_split_enumeration_settles_before_actual_connector_close_withou
     frozen.plan.pumps = Box::new([(pump_ref, PumpKind::SplitAssignment)]);
     let now = frozen.initial_now;
     assert_eq!(now, MonotonicInstant::ORIGIN);
-    let mut core = <Core as AttemptCore>::new(frozen).unwrap();
+    let mut core = <Core as AttemptCore>::new(
+        frozen,
+        crate::task_execution::manifest_projection::price_task,
+    )
+    .unwrap();
     let mut sequence = 100;
     let mut step = move |source: AttemptSourceId, input, original: Option<InputId>| {
         sequence += 1;

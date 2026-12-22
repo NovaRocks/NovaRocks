@@ -19,7 +19,6 @@
 
 use super::*;
 use crate::rpc_ingress::RpcIngressOwnership;
-use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime::exchange::{
     ExchangeFailure, ExchangeReceiverPin, ExchangeReceiverSnapshot,
 };
@@ -235,7 +234,7 @@ impl ExchangeReceiverPort for TestPort {
     fn cancel(&self, _: ExchangeReceiverKey) {}
     fn cancel_failed(&self, _: ExchangeReceiverKey) {}
     fn remove(&self, _: ExchangeReceiverKey) {}
-    fn cancel_task(&self, _: UniqueId) {}
+    fn cancel_task(&self, _: novarocks_execution_types::TaskIdentity) {}
     fn receiver_pin(
         &self,
         key: ExchangeReceiverKey,
@@ -265,13 +264,8 @@ fn base_stream() -> ExchangeStreamIdentity {
 }
 fn sibling(base: ExchangeStreamIdentity, node: usize) -> ExchangeStreamIdentity {
     ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(
-            base.source().task(),
-            base.source().task_key(),
-            base.source().sender_ordinal(),
-        ),
+        ExchangeSource::new(base.source().task(), base.source().sender_ordinal()),
         base.destination(),
-        base.destination_task_key(),
         FragmentNodeId::new(node as i32),
     )
     .unwrap()
@@ -328,8 +322,6 @@ pub(crate) fn delivery(
     codec::DecodedExchangeUnitFrame {
         stream,
         sender_count: 1,
-        sender_id: 0,
-        backend_number: 0,
         units: vec![codec::DecodedExchangeUnit { range, payload }],
         terminal_end: None,
         backlog: None,
@@ -890,14 +882,12 @@ fn installed_plane(
         ],
     )
     .unwrap();
-    let descriptor = TaskDescriptor::try_new(
+    let descriptor = TaskDescriptor::new(
         stream.destination(),
-        stream.destination_task_key(),
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         std::num::NonZeroUsize::new(1).unwrap(),
-        Vec::new(),
         topology,
-    )
-    .unwrap();
+    );
     let capabilities = novarocks_worker::TaskInboundCapabilities::new();
     capabilities.install(Arc::new(descriptor)).unwrap();
     (
@@ -914,9 +904,8 @@ fn installed_plane(
 fn worker_exact_route_authorizes_unit_piggyback_demand_and_stop_roundtrips() {
     let base = base_stream();
     let stream = ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(base.source().task(), base.source().task_key(), 0),
+        ExchangeSource::new(base.source().task(), 0),
         base.destination(),
-        base.destination_task_key(),
         base.destination_node(),
     )
     .unwrap();
@@ -1200,9 +1189,8 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
     let expected_origin = peer_observation.explicit_owner().reference().unwrap();
     let base = base_stream();
     let stream = ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(base.source().task(), base.source().task_key(), 0),
+        ExchangeSource::new(base.source().task(), 0),
         base.destination(),
-        base.destination_task_key(),
         base.destination_node(),
     )
     .unwrap();
@@ -1353,7 +1341,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         transmitter.deliver_unit(novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitFrame {
             destination: RuntimeEndpoint::from_socket_addr(server.bound_addr()),
             receiver: novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame {
-                stream, sender_count: 1, sender_id: 0, backend_number: 0,
+                stream, sender_count: 1,
                 units: vec![novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitPayload {
                     range: first,
                     payload: Bytes::from_static(b"abc"),
@@ -1404,14 +1392,11 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
                 novarocks_execution_types::TaskId::new(ordinal).unwrap(), stream.destination().worker_process_id(),
             );
             let closed = ExchangeStreamIdentity::try_new(
-                stream.source(), destination, UniqueId::new(91844, i64::from(ordinal)), stream.destination_node(),
-            ).unwrap();
-            let descriptor = TaskDescriptor::try_new(
-                destination, closed.destination_task_key(), std::num::NonZeroUsize::new(1).unwrap(),
-                Vec::new(), ExchangeTopology::try_new(Vec::new(), vec![ExchangeInbound::try_new(
+                stream.source(), destination, stream.destination_node()).unwrap();
+            let descriptor = TaskDescriptor::new(
+                destination,novarocks_cluster_types::testkit::coordinator_process_id(), std::num::NonZeroUsize::new(1).unwrap(), ExchangeTopology::try_new(Vec::new(), vec![ExchangeInbound::try_new(
                     closed.destination_node(), vec![closed.source()], delivery,
-                ).unwrap()]).unwrap(),
-            ).unwrap();
+                ).unwrap()]).unwrap());
             capabilities.install(Arc::new(descriptor.clone())).unwrap();
             if delivery == ExchangeDeliveryRequirement::MustDrain {
                 assert!(capabilities.close_normally_with_facts(&descriptor, vec![ExchangeStreamClose {
@@ -1593,7 +1578,7 @@ fn receiver_with_limit(
     delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     limit: Option<u64>,
 ) -> (RealUnitReceiverFixture, Option<ReceiverMemory>) {
-    use novarocks_execution::runtime::exchange::{ExchangeColumnBinding, ExchangeKey};
+    use novarocks_execution::runtime::exchange::ExchangeColumnBinding;
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
     };
@@ -1604,9 +1589,8 @@ fn receiver_with_limit(
     };
     let base = base_stream();
     let stream = ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(base.source().task(), base.source().task_key(), 0),
+        ExchangeSource::new(base.source().task(), 0),
         base.destination(),
-        base.destination_task_key(),
         base.destination_node(),
     )
     .unwrap();
@@ -1664,7 +1648,7 @@ fn receiver_with_limit(
     ).unwrap();
     let port = Arc::new(ExecutionRuntimeExchangeReceiverPort::new(execution.clone()));
     let key = ExchangeReceiverKey {
-        task_key: stream.destination_task_key(),
+        task: stream.destination(),
         node_id: stream.destination_node().get(),
     };
     port.register({
@@ -1738,16 +1722,11 @@ fn receiver_with_limit(
             .unwrap();
         None
     };
-    let registry_key = ExchangeKey {
-        task_key_hi: key.task_key.high(),
-        task_key_lo: key.task_key.low(),
-        node_id: key.node_id,
-    };
-    let descriptor = TaskDescriptor::try_new(
+    let registry_key = key;
+    let descriptor = TaskDescriptor::new(
         stream.destination(),
-        key.task_key,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
         std::num::NonZeroUsize::new(1).unwrap(),
-        Vec::new(),
         ExchangeTopology::try_new(
             Vec::new(),
             vec![
@@ -1760,8 +1739,7 @@ fn receiver_with_limit(
             ],
         )
         .unwrap(),
-    )
-    .unwrap();
+    );
     (
         RealUnitReceiverFixture {
             stream,
@@ -2258,9 +2236,8 @@ async fn authenticated_tonic_stop_before_first_demand_fences_the_real_frozen_rec
             original.worker_process_id(),
         );
         let foreign = ExchangeStreamIdentity::try_new(
-            ExchangeSource::new(foreign_task, stream.source().task_key(), stream.source().sender_ordinal()),
-            stream.destination(), stream.destination_task_key(), stream.destination_node(),
-        ).unwrap();
+            ExchangeSource::new(foreign_task, stream.source().sender_ordinal()),
+            stream.destination(), stream.destination_node()).unwrap();
         for absent in [foreign, sibling(stream, stream.destination_node().get() as usize + 1)] {
             assert!(demand(&client, absent, codec::ExchangeDemandOperation::StopSender).await.is_err());
         }
@@ -2323,9 +2300,8 @@ async fn tonic_exchange_accepts_a_unit_above_64_mib_and_refuses_a_smaller_receiv
     let payload_len = 65 * 1024 * 1024;
     let base = base_stream();
     let stream = ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(base.source().task(), base.source().task_key(), 0),
+        ExchangeSource::new(base.source().task(), 0),
         base.destination(),
-        base.destination_task_key(),
         base.destination_node(),
     )
     .unwrap();

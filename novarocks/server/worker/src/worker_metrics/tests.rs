@@ -230,7 +230,8 @@ impl novarocks_worker::TaskExecutionHost for UnusedPreparationHost {
         _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
         _: &novarocks_execution_types::task_execution::operation::TaskDomainUpdate,
         _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<Option<u64>, novarocks_worker::HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, novarocks_worker::HostRejection>
+    {
         panic!("metrics fixture must not advance a task")
     }
 }

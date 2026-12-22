@@ -61,8 +61,6 @@ use crate::exec::chunk::type_compatibility::{check_exact, retag_column};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
 
 use crate::runtime::observable::Observable;
-use novarocks_cluster_types::UniqueId;
-use novarocks_cluster_types::format_uuid;
 use novarocks_execution_types::{
     ExchangeCloseDisposition, ExchangeSource, ExchangeStreamClose, ExchangeStreamIdentity,
 };
@@ -78,72 +76,15 @@ pub(crate) use unit_ingress::{ExchangeHandoffObligation, ExchangeInputUnit, Exch
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ExchangeKey {
-    pub task_key_hi: i64,
-    pub task_key_lo: i64,
+    pub task: novarocks_execution_types::TaskIdentity,
     pub node_id: i32,
 }
 
-impl ExchangeKey {
-    #[inline]
-    pub fn task_key_uuid(&self) -> String {
-        format_uuid(self.task_key_hi, self.task_key_lo)
-    }
-}
-
-/// The sender whose schema and end-of-stream facts this receiver observes.
-///
-/// RemoteTask frames use the immutable source fragment identity and the ordinal
-/// frozen by the task graph. Local execution has no fragment identity,
-/// so it remains an explicit, disjoint identity instead of overloading a
-/// remote_task sender field.
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum ExchangeSenderIdentity {
-    RemoteTask {
-        source_task_key: UniqueId,
-        sender_ordinal: u32,
-    },
-    Local {
-        sender_id: i32,
-        backend_number: i32,
-    },
-}
-
-impl ExchangeSenderIdentity {
-    pub const fn remote_task(source_task_key: UniqueId, sender_ordinal: u32) -> Self {
-        Self::RemoteTask {
-            source_task_key,
-            sender_ordinal,
-        }
-    }
-
-    pub const fn local(sender_id: i32, backend_number: i32) -> Self {
-        Self::Local {
-            sender_id,
-            backend_number,
-        }
-    }
-}
-
-impl std::fmt::Display for ExchangeSenderIdentity {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::RemoteTask {
-                source_task_key,
-                sender_ordinal,
-            } => write!(
-                formatter,
-                "remote_task(source_task_key={}, ordinal={sender_ordinal})",
-                format_uuid(source_task_key.high(), source_task_key.low())
-            ),
-            Self::Local {
-                sender_id,
-                backend_number,
-            } => write!(
-                formatter,
-                "local(sender_id={sender_id}, backend_number={backend_number})"
-            ),
-        }
-    }
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) fn test_task() -> novarocks_execution_types::TaskIdentity {
+    crate::runtime::task_control::test_support::Owner::new()
+        .view(novarocks_execution_types::TaskFailurePhase::Execution)
+        .identity()
 }
 
 mod failure;
@@ -392,8 +333,7 @@ impl ExchangeReceiverCloseObserver {
         expected
             .iter()
             .map(|stream| {
-                if stream.destination_task_key()
-                    != UniqueId::new(self.key.task_key_hi, self.key.task_key_lo)
+                if stream.destination() != self.key.task
                     || stream.destination_node().get() != self.key.node_id
                 {
                     return Err(exchange_contract(
@@ -465,9 +405,8 @@ fn get_or_create(registry: &ExecutionExchangeRegistry, key: ExchangeKey) -> Arc<
         .clone();
     if !existed {
         debug!(
-            "exchange receiver CREATED: task_key={} node_id={}",
-            key.task_key_uuid(),
-            key.node_id
+            "exchange receiver CREATED: task={} node_id={}",
+            key.task, key.node_id
         );
     }
     receiver
@@ -508,14 +447,14 @@ impl ExecutionExchangeRegistry {
         Ok(())
     }
 
-    pub fn remove_task(&self, task_key_hi: i64, task_key_lo: i64) {
+    pub fn remove_task(&self, task: novarocks_execution_types::TaskIdentity) {
         let keys: Vec<_> = self
             .receivers
             .lock()
             .expect("exchange lock")
             .keys()
             .copied()
-            .filter(|key| key.task_key_hi == task_key_hi && key.task_key_lo == task_key_lo)
+            .filter(|key| key.task == task)
             .collect();
         for key in keys {
             self.remove_exchange_key(key);
@@ -541,14 +480,14 @@ impl ExecutionExchangeRegistry {
         self.receivers.lock().expect("exchange lock").remove(&key);
     }
 
-    pub fn cancel_task(&self, task_key_hi: i64, task_key_lo: i64) {
+    pub fn cancel_task(&self, task: novarocks_execution_types::TaskIdentity) {
         let keys: Vec<_> = self
             .receivers
             .lock()
             .expect("exchange lock")
             .keys()
             .copied()
-            .filter(|key| key.task_key_hi == task_key_hi && key.task_key_lo == task_key_lo)
+            .filter(|key| key.task == task)
             .collect();
         for key in keys {
             self.cancel_exchange_key(key);
@@ -741,32 +680,26 @@ impl ExecutionExchangeRegistry {
         match st.expected.as_ref() {
             Some(_) if reject_existing => {
                 return Err(exchange_contract(format_args!(
-                    "exchange receiver already registered: task_key={} node_id={}",
-                    key.task_key_uuid(),
-                    key.node_id
+                    "exchange receiver already registered: task={} node_id={}",
+                    key.task, key.node_id
                 )));
             }
             Some(existing) if existing.chunk_schema.as_ref() != chunk_schema.as_ref() => {
                 return Err(exchange_contract(format_args!(
-                    "exchange expected chunk schema mismatch: task_key={} node_id={}",
-                    key.task_key_uuid(),
-                    key.node_id
+                    "exchange expected chunk schema mismatch: task={} node_id={}",
+                    key.task, key.node_id
                 )));
             }
             Some(existing) if existing.recipe.value.digest() != recipe.value.digest() => {
                 return Err(exchange_contract(format_args!(
-                    "exchange wire recipe mismatch: task_key={} node_id={}",
-                    key.task_key_uuid(),
-                    key.node_id
+                    "exchange wire recipe mismatch: task={} node_id={}",
+                    key.task, key.node_id
                 )));
             }
             Some(existing) if existing.column_binding != column_binding => {
                 return Err(exchange_contract(format_args!(
-                    "exchange column binding mismatch: task_key={} node_id={} registered={:?} requested={:?}",
-                    key.task_key_uuid(),
-                    key.node_id,
-                    existing.column_binding,
-                    column_binding
+                    "exchange column binding mismatch: task={} node_id={} registered={:?} requested={:?}",
+                    key.task, key.node_id, existing.column_binding, column_binding
                 )));
             }
             Some(_) => {}
@@ -904,8 +837,8 @@ impl ExchangeReceiverPin {
         let res = canceled || has_chunks || finished_ready;
         if res && should_log_exchange_ready() {
             debug!(
-                "exchange ready: task_key={} node_id={} expected_param={} expected_senders={} finished_senders={} queued_units={} canceled={} ready_chunks={} ready_finished={}",
-                self.key.task_key_uuid(),
+                "exchange ready: task={} node_id={} expected_param={} expected_senders={} finished_senders={} queued_units={} canceled={} ready_chunks={} ready_finished={}",
+                self.key.task,
                 self.key.node_id,
                 expected_senders,
                 expected,
@@ -917,13 +850,8 @@ impl ExchangeReceiverPin {
             );
         } else if !res && should_log_exchange_not_ready() {
             debug!(
-                "exchange not ready: task_key={} node_id={} expected_senders={} finished_senders={} queued_units={} canceled={}",
-                self.key.task_key_uuid(),
-                self.key.node_id,
-                expected,
-                finished,
-                queued_units,
-                canceled
+                "exchange not ready: task={} node_id={} expected_senders={} finished_senders={} queued_units={} canceled={}",
+                self.key.task, self.key.node_id, expected, finished, queued_units, canceled
             );
         }
         res
@@ -2205,7 +2133,6 @@ impl ExecutionExchangeRegistry {
     pub fn decode_chunks_for_sender(
         &self,
         key: ExchangeKey,
-        _sender: ExchangeSenderIdentity,
         bytes: &[u8],
     ) -> Result<Vec<Chunk>, ExchangeFailure> {
         // Codec-focused tests pin the same frozen decode declaration.
@@ -2277,15 +2204,9 @@ pub fn snapshot_receiver_state(key: ExchangeKey) -> Option<ExchangeReceiverSnaps
 #[cfg(test)]
 pub fn decode_chunks_for_sender(
     key: ExchangeKey,
-    sender_id: i32,
-    backend_number: i32,
     bytes: &[u8],
 ) -> Result<Vec<Chunk>, ExchangeFailure> {
-    test_registry().decode_chunks_for_sender(
-        key,
-        ExchangeSenderIdentity::local(sender_id, backend_number),
-        bytes,
-    )
+    test_registry().decode_chunks_for_sender(key, bytes)
 }
 
 #[cfg(test)]
@@ -2371,8 +2292,7 @@ mod typed_receiver_header_tests {
     }
     fn key() -> ExchangeKey {
         ExchangeKey {
-            task_key_hi: 19,
-            task_key_lo: 37,
+            task: test_task(),
             node_id: 7,
         }
     }
@@ -2388,7 +2308,7 @@ mod typed_receiver_header_tests {
         let payload = encode_exchange_payload_envelope(b"not an IPC schema", Some(&wire))
             .expect("exchange envelope fixture");
         let refusal = registry
-            .decode_chunks_for_sender(key(), ExchangeSenderIdentity::local(1, 1), &payload)
+            .decode_chunks_for_sender(key(), &payload)
             .unwrap_err();
         let fact = novarocks_failure_types::FailureProjection::failure_fact(&refusal);
         assert_eq!(
@@ -2459,9 +2379,10 @@ mod typed_receiver_header_tests {
         let factory = factory(tracker.clone());
         let weak_factory = Arc::downgrade(&factory);
         let registry = ExecutionExchangeRegistry::default();
+        let receiver = key();
         registry
             .try_register_expected_chunk_schema_with_binding(
-                key(),
+                receiver,
                 1,
                 (expected).clone(),
                 expected,
@@ -2470,7 +2391,7 @@ mod typed_receiver_header_tests {
             )
             .unwrap();
         let mut chunks = registry
-            .decode_chunks_for_sender(key(), ExchangeSenderIdentity::local(1, 1), &payload)
+            .decode_chunks_for_sender(receiver, &payload)
             .unwrap();
         assert_eq!(chunks.len(), 1);
         let chunk = chunks.remove(0);
@@ -2496,7 +2417,7 @@ mod typed_receiver_header_tests {
                 .value(0),
             &[2, 0x80, 1, 0]
         );
-        registry.remove_exchange_key(key());
+        registry.remove_exchange_key(receiver);
         drop(registry);
         drop(factory);
         assert!(weak_factory.upgrade().is_none());

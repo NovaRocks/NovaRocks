@@ -323,7 +323,7 @@ mod tests {
             task_key: UniqueId::new(92_000, instance_lo),
             worker_index: 0,
             endpoint: RuntimeEndpoint::new("10.0.0.2", 9030).unwrap(),
-            scan_ranges: BTreeMap::new(),
+            scan_nodes: Vec::new(),
         }
     }
 

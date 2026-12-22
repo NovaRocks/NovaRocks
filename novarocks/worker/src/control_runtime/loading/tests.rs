@@ -16,8 +16,6 @@
 // under the License.
 
 use super::*;
-use bytes::Bytes;
-use novarocks_cluster_types::UniqueId;
 use novarocks_control_runtime::{
     obligation::{ReservationObligation, WorkObligation},
     transaction::{RuntimeLedger, ScopeHandle},
@@ -30,8 +28,7 @@ use novarocks_control_runtime_core::{
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{
-    CreationContent, ExchangeTopology, FrozenBytes, NodeExecutionRef, TaskDescriptor, TaskIdentity,
-    TaskOperationId,
+    ExchangeTopology, FrozenBytes, NodeExecutionRef, TaskDescriptor, TaskIdentity, TaskOperationId,
 };
 use std::{
     num::NonZeroUsize,
@@ -64,41 +61,14 @@ impl Drop for PanicGraph {
     }
 }
 struct Probe {
-    getter_calls: Arc<AtomicUsize>,
     input_drops: Arc<AtomicUsize>,
     panic_drops: Arc<AtomicUsize>,
     holder: Arc<OnceLock<Weak<Custody>>>,
-    panic_getter: bool,
     panic_drop: bool,
-    gate: Option<Arc<Barrier>>,
 }
 impl std::fmt::Debug for Probe {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("loading input probe")
-    }
-}
-impl CreationContent for Probe {
-    fn encoded_len(&self) -> usize {
-        1
-    }
-    fn retained_bytes(&self) -> usize {
-        self.getter_calls.fetch_add(1, Ordering::SeqCst);
-        let holder = self.holder.get().unwrap().upgrade().unwrap();
-        assert!(
-            holder.sources.try_lock().is_ok(),
-            "foreign getter must not hold the input loan lock"
-        );
-        if let Some(gate) = &self.gate {
-            gate.wait();
-            gate.wait();
-        }
-        if self.panic_getter {
-            std::panic::panic_any(PanicGraph(self.panic_drops.clone()));
-        }
-        42
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        self
     }
 }
 impl Drop for Probe {
@@ -167,14 +137,6 @@ fn reserve_role(
 }
 impl Fixture {
     fn new(panic_getter: bool, panic_drop: bool, gate: Option<Arc<Barrier>>) -> Self {
-        Self::with_domains(panic_getter, panic_drop, gate, vec![])
-    }
-    fn with_domains(
-        panic_getter: bool,
-        panic_drop: bool,
-        gate: Option<Arc<Barrier>>,
-        domains: Vec<novarocks_execution_types::TaskDomainUpdate>,
-    ) -> Self {
         let ledger = RuntimeLedger::new(ResourceVector::new([(dimension(), 1)]).unwrap());
         let scope = ledger.open_scope_next(None, generation()).unwrap();
         let (parent, capacity) = scope
@@ -202,42 +164,32 @@ impl Fixture {
             TaskId::new(1).unwrap(),
             node_execution.worker_process_id(),
         );
-        let descriptor = TaskDescriptor::try_new(
+        let descriptor = TaskDescriptor::new(
             task,
-            UniqueId::new(1, 1),
+            node_execution.coordinator_process_id(),
             NonZeroUsize::new(1).unwrap(),
-            vec![],
             ExchangeTopology::default(),
-        )
-        .unwrap();
+        );
         let mut op = [3; 16];
         op[6] = 0x70;
         op[8] = 0x80;
-        let request = Arc::new(
-            CreateTask::try_new(
-                TaskOperationId::try_from_bytes(op).unwrap(),
-                node_execution,
-                descriptor,
-                domains,
-            )
-            .unwrap(),
-        );
+        let request = Arc::new(CreateTask::new(
+            TaskOperationId::try_from_bytes(op).unwrap(),
+            descriptor,
+        ));
         let getter = Arc::new(AtomicUsize::new(0));
         let drops = Arc::new(AtomicUsize::new(0));
         let panic_drops = Arc::new(AtomicUsize::new(0));
         let holder = Arc::new(OnceLock::new());
-        let input = TaskCreationInput::new(
-            FrozenBytes::freeze(Bytes::from_static(b"plan")),
-            Box::new(Probe {
-                getter_calls: getter.clone(),
+        let input = TaskCreationInput::new(FrozenBytes::freeze_encoded_with_custody(
+            b"plan".to_vec(),
+            Probe {
                 input_drops: drops.clone(),
-                panic_drops: panic_drops.clone(),
                 holder: holder.clone(),
-                panic_getter,
+                panic_drops: panic_drops.clone(),
                 panic_drop,
-                gate,
-            }),
-        );
+            },
+        ));
         let payload = TaskCreatePayload {
             id: PayloadId(1),
             request,
@@ -252,6 +204,24 @@ impl Fixture {
             Arc::new(ExecutionHealth::default()),
         );
         assert!(holder.set(Arc::downgrade(&owner.0)).is_ok());
+        let holder = Arc::downgrade(&owner.0);
+        let calls = getter.clone();
+        let panic_payload = panic_drops.clone();
+        owner.on_measure(move || {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let holder = holder.upgrade().unwrap();
+            assert!(
+                holder.sources.try_lock().is_ok(),
+                "measurement must not hold the input loan lock"
+            );
+            if let Some(gate) = &gate {
+                gate.wait();
+                gate.wait();
+            }
+            if panic_getter {
+                std::panic::panic_any(PanicGraph(panic_payload.clone()));
+            }
+        });
         Self {
             ledger,
             scope,
@@ -295,7 +265,7 @@ fn measured_input_is_borrowed_without_locks_and_whole_exit_waits_for_actual_disp
     };
     assert_eq!(
         cost.input_retained_bytes,
-        (std::mem::size_of::<TaskCreationInput>() + 4 + 42) as u64
+        (std::mem::size_of::<TaskCreationInput>() + 4) as u64
     );
     assert_eq!(cost.ingress_retained_bytes, 5);
     assert!(cost.structural_bytes > 0);
@@ -464,59 +434,4 @@ fn lost_input_disposal_job_restores_original_custody_and_never_claims_source_exi
     );
     assert_eq!(f.ledger.used(dimension()), 1);
     assert_eq!(f.ledger.unresolved_work().len(), 1);
-}
-
-#[derive(Debug)]
-struct RequestDropProbe {
-    drops: Arc<AtomicUsize>,
-    panic_drops: Arc<AtomicUsize>,
-}
-impl novarocks_execution_types::CodecOwnedContent for RequestDropProbe {
-    fn fingerprint(&self) -> novarocks_execution_types::ContentFingerprint {
-        novarocks_execution_types::ContentFingerprint::from_bytes([4; 16])
-    }
-    fn encoded_len(&self) -> usize {
-        1
-    }
-}
-impl Drop for RequestDropProbe {
-    fn drop(&mut self) {
-        self.drops.fetch_add(1, Ordering::SeqCst);
-        std::panic::panic_any(PanicGraph(self.panic_drops.clone()));
-    }
-}
-#[test]
-fn request_and_input_destructor_panics_have_independent_original_custody() {
-    let request_drops = Arc::new(AtomicUsize::new(0));
-    let request_panic_drops = Arc::new(AtomicUsize::new(0));
-    let domains = vec![
-        novarocks_execution_types::TaskDomainUpdate::TaskDynamicFilter {
-            version: novarocks_execution_types::DomainVersion::new(1).unwrap(),
-            payload: Arc::new(RequestDropProbe {
-                drops: request_drops.clone(),
-                panic_drops: request_panic_drops.clone(),
-            }),
-        },
-    ];
-    let mut f = Fixture::with_domains(false, true, None, domains);
-    assert!(matches!(
-        f.job.take().unwrap().run(),
-        LoaderOutcome::Loaded { result, .. } if result.is_ok()
-    ));
-    assert!(!f.owner.take_input_disposal().unwrap().run());
-    assert_eq!(request_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        f.drops.load(Ordering::SeqCst),
-        1,
-        "input destruction proceeds after the separate request boundary unwinds"
-    );
-    assert_eq!(request_panic_drops.load(Ordering::SeqCst), 0);
-    assert_eq!(f.panic_drops.load(Ordering::SeqCst), 0);
-    let panics = f.owner.0.panic.lock().unwrap();
-    assert!(panics[1].is_some() && panics[2].is_some());
-    drop(panics);
-    assert!(!f.owner.ready_for_exit().unwrap());
-    assert!(!f.owner.try_retire().unwrap());
-    assert_eq!(f.ledger.unresolved_work().len(), 1);
-    assert_eq!(f.ledger.used(dimension()), 1);
 }

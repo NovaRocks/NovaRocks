@@ -152,7 +152,6 @@ pub(super) async fn original_plan(
             }],
         )]),
         vec![source],
-        Default::default(),
         Duration::ZERO,
         data.connector_blocking_io().clone(),
     )

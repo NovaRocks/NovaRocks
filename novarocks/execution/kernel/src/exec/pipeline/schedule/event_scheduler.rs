@@ -1007,6 +1007,12 @@ impl EventScheduler {
         #[cfg(novarocks_dev_controls)]
         let test_observer = task.exchange_test_observer();
         #[cfg(novarocks_dev_controls)]
+        let original_task = task
+            .task_ctx()
+            .runtime_state()
+            .error_state()
+            .task_identity();
+        #[cfg(novarocks_dev_controls)]
         let emit_exchange_marker = test_observer
             .as_ref()
             .is_some_and(|observer| observer.is_active())
@@ -1076,12 +1082,14 @@ impl EventScheduler {
             }
         }
         #[cfg(novarocks_dev_controls)]
-        if emit_exchange_marker {
+        if emit_exchange_marker && let Some(original_task) = original_task {
             crate::runtime::exchange::emit_exchange_snapshot_marker(
                 test_observer.as_deref(),
                 || {
                     format!(
-                        "event=driver_park task_key={:?} driver_id={} reason={:?} frozen_generation={} current_generation={} block_epoch={} source_name={:?}",
+                        "event=driver_park task={} attempt={} task_key={:?} driver_id={} reason={:?} frozen_generation={} current_generation={} block_epoch={} source_name={:?}",
+                        original_task,
+                        original_task.query_execution_id().attempt_id().get(),
                         key.task_key,
                         key.driver_id,
                         reason,
@@ -1367,6 +1375,12 @@ impl EventScheduler {
                     })
                     .unwrap_or((0, 0));
                 exchange_marker = Some((
+                    entry
+                        .task
+                        .task_ctx()
+                        .runtime_state()
+                        .error_state()
+                        .task_identity(),
                     observer,
                     blocked_generation,
                     current_generation,
@@ -1384,14 +1398,21 @@ impl EventScheduler {
             entry.map(|entry| (entry.task, origin))
         };
         #[cfg(novarocks_dev_controls)]
-        if let Some((observer, blocked_generation, current_generation, block_epoch)) =
-            exchange_marker
+        if let Some((
+            Some(original_task),
+            observer,
+            blocked_generation,
+            current_generation,
+            block_epoch,
+        )) = exchange_marker
         {
             crate::runtime::exchange::emit_exchange_snapshot_marker(
                 Some(observer.as_ref()),
                 || {
                     format!(
-                        "event=driver_wake task_key={:?} driver_id={} blocked_generation={} current_generation={} block_epoch={}",
+                        "event=driver_wake task={} attempt={} task_key={:?} driver_id={} blocked_generation={} current_generation={} block_epoch={}",
+                        original_task,
+                        original_task.query_execution_id().attempt_id().get(),
                         key.task_key,
                         key.driver_id,
                         blocked_generation,

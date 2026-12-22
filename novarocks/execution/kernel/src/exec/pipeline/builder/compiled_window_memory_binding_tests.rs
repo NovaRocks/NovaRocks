@@ -42,7 +42,6 @@ fn by_runtime_memory_ready_actual_compiled_window_operator_borrows_prepared_task
         query_options: None,
         query_id: Some(execution.query_id()),
         task_key: None,
-        instance_ordinal: None,
 
         runtime_filter_session: None,
         execution_runtime: Some(runtime),

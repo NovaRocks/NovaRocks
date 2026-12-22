@@ -62,7 +62,6 @@ fn node_execution(coordinator: u64, query: u64) -> NodeExecutionRef {
 }
 fn semantics() -> HeaderFacts {
     HeaderFacts {
-        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
         identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -159,7 +158,6 @@ impl Fixture {
                             NodeExecutionState::Active,
                         ),
                     ),
-                    termination_cause: None,
                 }),
                 decided_at: at(self.now),
             },
@@ -171,6 +169,7 @@ impl Fixture {
     fn remove(&mut self, node_execution: NodeExecutionRef) {
         let close_epoch = NonZeroU64::new(3).unwrap();
         let retired = self.event(ControlInput::ExecutionRetired {
+            decision: None,
             node_execution,
             retirement: close_epoch,
         });
@@ -190,6 +189,7 @@ impl Fixture {
         // manufacture H from a second TTL. No Backend exit is claimed here.
         self.now += 120;
         let due = self.event(ControlInput::NodeExecutionExpired {
+            decision: None,
             node_execution,
             retirement: close_epoch,
         });

@@ -158,7 +158,7 @@ fn loom_header_and_abort_share_one_directory_and_only_the_elected_host_can_recei
         if capacity.0 == 0 {
             assert!(
                 matches!(&opened.requests[0].body,ControlReplyBody::NodeExecution(ack)
-            if ack.outcome==OperationOutcome::NodeExecutionTerminalReceipt&&ack.termination_cause==Some(AbortCause::QueryFailed))
+            if ack.outcome==OperationOutcome::NodeExecutionTerminalReceipt&&ack.receipt.termination_cause()==Some(AbortCause::QueryFailed))
             );
             assert!(
                 matches!(&closed.requests[0].body,ControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted)
@@ -170,7 +170,7 @@ fn loom_header_and_abort_share_one_directory_and_only_the_elected_host_can_recei
                 matches!(opened.effects.as_slice(),[ControlEffect::Materialize{node_execution,..}] if *node_execution==participant)
             );
             assert!(
-                matches!(closed.effects.as_slice(),[ControlEffect::RouteAbort{node_execution,cause:AbortCause::QueryFailed,..}] if *node_execution==participant)
+                matches!(closed.effects.as_slice(),[ControlEffect::RouteClose{node_execution,..}] if *node_execution==participant)
             );
         }
     });

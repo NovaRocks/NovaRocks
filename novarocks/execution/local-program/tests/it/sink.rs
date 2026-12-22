@@ -54,6 +54,7 @@ fn fixture_units() -> Vec<Arc<CompiledExprSet>> {
 fn exact_stream_and_split_semantics_share_one_pure_arena() {
     let units = fixture_units();
     let branch = StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         9,
         DataStreamPartitionType::HashPartitioned,
         vec![crate::fixtures::root(0, 0)],
@@ -82,6 +83,7 @@ fn exact_stream_and_split_semantics_share_one_pure_arena() {
 fn invalid_branch_and_split_fail_before_runtime_binding() {
     let units = fixture_units();
     let duplicate = StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         9,
         DataStreamPartitionType::Random,
         vec![],
@@ -98,6 +100,7 @@ fn invalid_branch_and_split_fail_before_runtime_binding() {
         Err(StaticSinkError::DuplicateOutputColumn)
     ));
     let branch = StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         9,
         DataStreamPartitionType::HashPartitioned,
         vec![crate::fixtures::root(0, 0)],
@@ -121,6 +124,7 @@ fn invalid_branch_and_split_fail_before_runtime_binding() {
     assert!(matches!(
         StaticSinkProgram::try_data_stream(
             StaticStreamBranch::try_new(
+                novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
                 9,
                 DataStreamPartitionType::HashPartitioned,
                 vec![crate::fixtures::root(0, 2)],
@@ -170,6 +174,7 @@ impl PureCompileControl for Control {
 }
 fn branch(expressions: Vec<ProgramRootRef>) -> StaticStreamBranch {
     StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         9,
         DataStreamPartitionType::HashPartitioned,
         expressions,
@@ -307,23 +312,26 @@ fn compile_ordinary_error_tail_keeps_exact_sink_failure_and_control_cause() {
 #[test]
 fn compile_preserves_original_branch_columns_and_shared_arena_contract() {
     let source = fixture_units();
-    let branch = StaticStreamBranch::try_new(
-        7,
-        DataStreamPartitionType::HashPartitioned,
-        vec![crate::fixtures::root(0, 0)],
-        vec![SlotId::new(9), SlotId::new(3)],
-        novarocks_local_program::StaticStreamContract {
-            order: novarocks_local_program::ExchangeInputOrder::Unordered,
-            role: novarocks_local_program::ProgramOutputRole::Relational,
-            delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-            routing: novarocks_local_program::StaticStreamRouting::Ordinary,
-        },
-    )
-    .unwrap();
+    let branch = |edge| {
+        StaticStreamBranch::try_new(
+            ExchangeEdgeId::new(edge).unwrap(),
+            7,
+            DataStreamPartitionType::HashPartitioned,
+            vec![crate::fixtures::root(0, 0)],
+            vec![SlotId::new(9), SlotId::new(3)],
+            novarocks_local_program::StaticStreamContract {
+                order: novarocks_local_program::ExchangeInputOrder::Unordered,
+                role: novarocks_local_program::ProgramOutputRole::Relational,
+                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
+                routing: novarocks_local_program::StaticStreamRouting::Ordinary,
+            },
+        )
+        .unwrap()
+    };
     let sink = StaticSinkProgram::try_multicast(
         vec![
-            multicast_branch(branch.clone(), 1),
-            multicast_branch(branch, 2),
+            branch(1).with_multicast(StaticMulticastInput::Coupled),
+            branch(2).with_multicast(StaticMulticastInput::Coupled),
         ],
         None,
         &source,
@@ -345,18 +353,8 @@ fn compile_preserves_original_branch_columns_and_shared_arena_contract() {
     );
     let last = sink.branches().last().unwrap();
     assert_eq!(last.output_columns(), [SlotId::new(9), SlotId::new(3)]);
-    assert_eq!(
-        last.multicast().unwrap().edge(),
-        ExchangeEdgeId::new(2).unwrap()
-    );
+    assert_eq!(last.edge(), ExchangeEdgeId::new(2).unwrap());
 }
-fn multicast_branch(branch: StaticStreamBranch, edge: u32) -> StaticStreamBranch {
-    branch.with_multicast(
-        ExchangeEdgeId::new(edge).unwrap(),
-        StaticMulticastInput::Coupled,
-    )
-}
-
 #[test]
 fn compile_error_sources_retain_typed_original_owners() {
     use std::error::Error;
@@ -411,6 +409,7 @@ fn stream(key_type: DataType, conditional: bool) -> Result<StaticSinkProgram, St
         &roots,
     )];
     let branch = StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         1,
         DataStreamPartitionType::HashPartitioned,
         vec![crate::fixtures::root(0, 0)],

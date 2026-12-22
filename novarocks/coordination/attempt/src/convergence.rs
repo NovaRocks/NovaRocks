@@ -73,6 +73,7 @@ impl RemoteConvergence {
         } else if now >= end {
             Closure::RemoteTrackingEnded {
                 exact_node_executions: self.exact.clone(),
+                resolved: self.evidence.clone(),
             }
         } else {
             return None;

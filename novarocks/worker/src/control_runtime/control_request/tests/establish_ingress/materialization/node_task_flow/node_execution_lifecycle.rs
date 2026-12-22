@@ -348,17 +348,14 @@ fn release_does_not_wait_for_a_deferred_task_status_publication() {
                 .await
             });
             let delivery = match reply {
-                Ok(Ok(Ok(delivery))) => delivery,
+                Ok(Ok(Ok(crate::WorkerCloseDelivery::Hosted(delivery)))) => delivery,
                 original => {
                     return Err(Box::new(("the original Release did not answer", original)));
                 }
             };
             if !matches!(
                 delivery.body(),
-                NodeExecutionReplyBody::Release {
-                    release: novarocks_execution_types::ReleaseOutcome::Released,
-                    ..
-                }
+                NodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
             ) {
                 return Err(Box::new((
                     "expected immediate close acknowledgement",

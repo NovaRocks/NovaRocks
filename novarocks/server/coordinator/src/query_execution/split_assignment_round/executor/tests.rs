@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::query_execution::connector_domain::TaskSplitAssignments;
+use crate::query_execution::connector_domain::TaskSplitAssignment;
 use crate::query_execution::split_assignment::{
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
 };
@@ -76,7 +76,7 @@ impl TaskUpdateTransport for NeverSend {
         &self,
         _: QueryExecutionId,
         _: &AssignmentTarget,
-        _: &TaskSplitAssignments,
+        _: &TaskSplitAssignment,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         unreachable!("the original enumeration fails before transport delivery")
     }
@@ -130,7 +130,15 @@ impl ConnectorReadWireEncoder for NeverEncode {
         unreachable!()
     }
 }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FailurePoint {
+    Enumeration,
+    Close,
+    ClosePanic,
+}
+
 struct FailingEnumeration {
+    point: FailurePoint,
     enumerations: Arc<AtomicUsize>,
     closes: Arc<AtomicUsize>,
     drops: Arc<AtomicUsize>,
@@ -143,6 +151,9 @@ impl ConnectorSplitSource for FailingEnumeration {
         _: &ConnectorReadDynamicFilterSnapshot,
     ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
         self.enumerations.fetch_add(1, Ordering::SeqCst);
+        if self.point != FailurePoint::Enumeration {
+            return Ok(ConnectorSplitBatch::finished());
+        }
         Err(ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,
             "original enumeration cause",
@@ -153,6 +164,16 @@ impl ConnectorSplitSource for FailingEnumeration {
     }
     fn close(&mut self) -> Result<(), ConnectorError> {
         self.closes.fetch_add(1, Ordering::SeqCst);
+        match self.point {
+            FailurePoint::Close => {
+                return Err(ConnectorError::new(
+                    ConnectorErrorKind::ResourceExhausted,
+                    "original close cause",
+                ));
+            }
+            FailurePoint::ClosePanic => panic!("original close panic"),
+            FailurePoint::Enumeration => {}
+        }
         self.release
             .recv_timeout(Duration::from_secs(5))
             .expect("release original close even on assertion unwind");
@@ -161,6 +182,11 @@ impl ConnectorSplitSource for FailingEnumeration {
 }
 impl Drop for FailingEnumeration {
     fn drop(&mut self) {
+        if self.point != FailurePoint::Enumeration {
+            self.release
+                .recv_timeout(Duration::from_secs(5))
+                .expect("release original source drop");
+        }
         self.drops.fetch_add(1, Ordering::SeqCst);
     }
 }
@@ -286,19 +312,22 @@ impl OriginalSplitPublisher for PaidPublisher {
         );
         let projected = project(&failure);
         assert!(self.cause.lock().unwrap().replace(failure).is_none());
-        self.changed.notify_one();
         if self.refuse_failure {
+            self.changed.notify_one();
             return Err(TaskExecutionError::Schedule(
                 "original failure publication refused".into(),
             ));
         }
-        self.fill(
+        let result = self.fill(
             &self.failure,
             AttemptInput::Executor(ExecutorFact::PumpFailed {
                 pump: PayloadRef(NonZeroU64::new(1).unwrap()),
                 failure: projected,
             }),
-        )
+        );
+        // Wake the observer only after the original input has been filled.
+        self.changed.notify_one();
+        result
     }
     fn publish_original_profile(
         &self,
@@ -316,7 +345,7 @@ impl OriginalSplitPublisher for PaidPublisher {
     }
 }
 
-async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
+async fn run_case(point: FailurePoint, refuse_failure: bool, check_idle_timer: bool) {
     let mut data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let supervisor = data_runtime.connector_blocking_io().clone();
     let (control, root, window) = admitted();
@@ -336,6 +365,7 @@ async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
         scan,
         source: SupervisedSplitSource::new(
             Box::new(FailingEnumeration {
+                point,
                 enumerations: enumerations.clone(),
                 closes: closes.clone(),
                 drops: drops.clone(),
@@ -366,7 +396,6 @@ async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
             }],
         )]),
         vec![source],
-        TaskUpdateRetryPolicy::default(),
         Duration::ZERO,
         supervisor,
     );
@@ -510,10 +539,12 @@ async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
     );
     let original = executor.failure_source().failure().unwrap();
     assert_eq!(*publisher.cause.lock().unwrap(), Some(original.clone()));
-    assert!(matches!(
-        original,
-        SplitAssignmentSchedulerError::SourceEnumeration { .. }
-    ));
+    match point {
+        FailurePoint::Enumeration => assert!(matches!(original,
+            SplitAssignmentSchedulerError::SourceEnumeration { scan: failed, .. } if failed == scan)),
+        FailurePoint::Close | FailurePoint::ClosePanic => assert!(matches!(original,
+            SplitAssignmentSchedulerError::SourceClose { scan: failed, .. } if failed == scan)),
+    }
     assert!(executor.outcome.lock().unwrap().is_none());
     runtime.poll_one(Tick(1)).unwrap();
     if refuse_failure {
@@ -605,18 +636,25 @@ async fn run_case(refuse_failure: bool, check_idle_timer: bool) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn original_failure_reaches_paid_source_while_close_profile_finish_and_exit_are_pending() {
-    run_case(false, false).await;
+    run_case(FailurePoint::Enumeration, false, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn final_close_failure_is_published_before_the_original_source_is_dropped() {
+    for point in [FailurePoint::Close, FailurePoint::ClosePanic] {
+        run_case(point, false, false).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refused_failure_publication_is_primary_and_never_retried_while_original_close_is_pending()
 {
-    run_case(true, false).await;
+    run_case(FailurePoint::Enumeration, true, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn idle_timer_wakes_the_original_executor_without_an_external_event() {
-    run_case(false, true).await;
+    run_case(FailurePoint::Enumeration, false, true).await;
 }
 
 /// A pending connector operation registers against the original round. Its
@@ -731,7 +769,6 @@ fn pending_source_allows_another_scan_and_wakes_its_original_round() {
             ),
             source(scans[1], Box::new(ReadyBatch(Arc::clone(&closes)))),
         ],
-        TaskUpdateRetryPolicy::default(),
         Duration::ZERO,
     );
     let mut next = || {
@@ -787,7 +824,6 @@ fn close_drains_held_source_before_retiring_the_round() {
         BTreeMap::new(),
         1,
         vec![source],
-        TaskUpdateRetryPolicy::default(),
         Duration::ZERO,
     );
     let RoundSplitEnumeration::Ready(request) = round

@@ -37,7 +37,6 @@ use super::scheduler::{
 };
 use super::transport::TaskUpdateTransport;
 use crate::runtime_filter::feedback::{InitialSplitFeedbackWait, RuntimeFilterFeedbackState};
-use novarocks_attempt::config::TaskUpdateRetryPolicy;
 
 /// How many splits one batch pulls from a source.
 ///
@@ -77,6 +76,7 @@ pub(crate) struct RoundSplitAssignment {
     /// `stop`: the coordinator can signal stop before the serial pump reaches
     /// cleanup, and that pump must still release every source afterwards.
     closed: bool,
+    completed_profile: SplitSourceProfile,
     /// Next source considered for one bounded enumeration operation.
     next_source: usize,
     waiting_sources: BTreeMap<usize, Arc<SplitBatchReadiness>>,
@@ -125,6 +125,7 @@ pub(crate) struct RoundSplitEnumerationResult {
     >,
     pub(crate) source: RoundSplitSource,
     waiting: Option<Arc<SplitBatchReadiness>>,
+    profile: SplitSourceProfile,
 }
 
 struct SplitBatchReadiness {
@@ -159,7 +160,6 @@ impl RoundSplitAssignment {
         tasks: BTreeMap<super::ScanNodeKey, Vec<AssignmentTarget>>,
         max_queued_splits_per_task: u64,
         sources: Vec<RoundSplitSource>,
-        retry_policy: TaskUpdateRetryPolicy,
         initial_dynamic_filter_wait_cap: Duration,
     ) -> Self {
         let stop = SplitAssignmentStop::default();
@@ -173,12 +173,12 @@ impl RoundSplitAssignment {
                     .iter()
                     .map(|source| (source.scan, Arc::clone(&source.encoder)))
                     .collect(),
-                retry_policy,
                 stop.clone(),
             ),
             sources: sources.into_iter().map(Some).collect(),
             stop,
             closed: false,
+            completed_profile: SplitSourceProfile::default(),
             next_source: 0,
             waiting_sources: BTreeMap::new(),
             started_at: Instant::now(),
@@ -186,20 +186,12 @@ impl RoundSplitAssignment {
         }
     }
 
-    pub(crate) fn with_enumeration_receipts(
-        mut self,
-        receipts: Arc<super::SplitEnumerationReceipts>,
-    ) -> Self {
-        self.scheduler.install_enumeration_receipts(receipts);
-        self
-    }
-
     pub(crate) fn install_deferred_encoder(
         &mut self,
-        cover: crate::query_execution::attempt_initialization::ScopeCoverKey,
+        scan: super::ScanNodeKey,
         encoder: Arc<dyn ConnectorReadWireEncoder>,
     ) {
-        self.scheduler.install_deferred_encoder(cover, encoder);
+        self.scheduler.install_deferred_encoder(scan, encoder);
     }
 
     pub(crate) fn adopt_deferred_source(&mut self, source: RoundSplitSource) {
@@ -216,11 +208,11 @@ impl RoundSplitAssignment {
         self.sources.push(Some(source));
     }
 
-    pub(crate) fn deliver_proven_empty_scope(
+    pub(crate) fn deliver_empty_scope(
         &mut self,
-        proof: crate::query_execution::attempt_initialization::AuthorizedEmptyScope,
+        scan: super::ScanNodeKey,
     ) -> Result<(), SplitAssignmentSchedulerError> {
-        self.scheduler.start_proven_empty_scope_delivery(proof)
+        self.scheduler.start_empty_scope_delivery(scan)
     }
 
     /// A handle that closes this round's assignment from another thread.
@@ -261,7 +253,9 @@ impl RoundSplitAssignment {
                 continue;
             };
             let scan = source.scan;
-            if self.scheduler.is_terminal_for(scan) {
+            if self.scheduler.is_terminal_for(scan)
+                || (!self.scheduler.is_backpressured(scan) && !self.scheduler.has_demand(scan))
+            {
                 continue;
             }
             pending = true;
@@ -360,7 +354,7 @@ impl RoundSplitAssignment {
         )))
     }
 
-    /// Performs the only Connector call in one ordinary blocking job.
+    /// One source operation, including normal close on the terminal batch.
     #[cfg(test)]
     pub(crate) fn enumerate_source(
         request: RoundSplitEnumerationRequest,
@@ -381,6 +375,7 @@ impl RoundSplitAssignment {
         use novarocks_query::execution_error::QueryFailureReason;
         let scan = request.source.scan;
         let mut waiting = None;
+        let mut profile = SplitSourceProfile::default();
         let batch = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some(dynamic_filter) = request.dynamic_filter.as_ref() else {
                 let requested = request
@@ -432,11 +427,23 @@ impl RoundSplitAssignment {
                 fact: error.failure_fact(),
                 detail: SafeDetail::truncating("enumerating the connector split source failed"),
             })
+        })
+        .and_then(|batch| {
+            if batch
+                .as_ref()
+                .is_some_and(ConnectorSplitBatch::no_more_splits)
+            {
+                // Keep the terminal batch in this job through every pending
+                // poll of the same close. A failure discards the unseen batch.
+                profile = close_source(&mut request.source, true, retained)?;
+            }
+            Ok(batch)
         });
         RoundSplitEnumerationResult {
             slot: request.slot,
             source: request.source,
             batch,
+            profile,
             waiting,
         }
     }
@@ -453,6 +460,7 @@ impl RoundSplitAssignment {
         SplitAssignmentSchedulerError,
     > {
         let scan = result.source.scan;
+        add_profile(&mut self.completed_profile, result.profile);
         let slot = self
             .sources
             .get_mut(result.slot)
@@ -503,8 +511,8 @@ impl RoundSplitAssignment {
         >,
     ) -> Result<bool, SplitAssignmentSchedulerError> {
         let no_more_splits = batch.no_more_splits();
-        let (splits, enumeration) = batch.into_parts();
-        let splits = splits
+        let splits = batch
+            .into_splits()
             .into_iter()
             .map(super::super::connector_domain::Split::new)
             .collect::<Vec<_>>();
@@ -514,16 +522,12 @@ impl RoundSplitAssignment {
         }
         let placement = self.scheduler.distribute(scan, splits)?;
         self.scheduler
-            .start_delivery(scan, placement, enumeration)?;
+            .start_delivery(scan, placement, no_more_splits)?;
         Ok(true)
     }
 
     pub(crate) fn drive_delivery(&mut self) -> Result<bool, SplitAssignmentSchedulerError> {
         self.scheduler.drive_delivery()
-    }
-
-    pub(crate) fn next_delivery_wake_at(&self) -> Option<Instant> {
-        self.scheduler.next_delivery_wake_at()
     }
 
     pub(crate) fn delivery_in_progress(&self) -> bool {
@@ -537,70 +541,20 @@ impl RoundSplitAssignment {
         collect_profile: bool,
         retained: Option<&crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>>,
     ) -> Result<SplitSourceProfile, SplitAssignmentSchedulerError> {
-        use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
         if self.closed {
             return Ok(SplitSourceProfile::default());
         }
         self.closed = true;
         self.stop.stop();
         self.scheduler.close();
-        let mut total = SplitSourceProfile::default();
+        let mut total = self.completed_profile;
         let mut first_error = None;
         for entry in self.sources.iter_mut().flatten() {
-            if collect_profile {
-                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    entry.source.profile_snapshot()
-                })) {
-                    Ok(profile) => {
-                        total.files_considered = total
-                            .files_considered
-                            .saturating_add(profile.files_considered);
-                        total.files_pruned =
-                            total.files_pruned.saturating_add(profile.files_pruned);
-                        total.files_expanded =
-                            total.files_expanded.saturating_add(profile.files_expanded);
-                        total.splits_emitted =
-                            total.splits_emitted.saturating_add(profile.splits_emitted);
-                    }
-                    Err(payload) => {
-                        first_error.get_or_insert_with(|| {
-                            source_close_panic(entry.scan, SourceClosePanic::Profile)
-                        });
-                        // This runs on the same original blocking job. A real
-                        // payload destructor panic escapes to its existing
-                        // supervisor and cannot mint the normal join proof.
-                        if let Some(retained) = retained {
-                            retained.record_panic(payload);
-                        } else {
-                            drop(payload);
-                        }
-                    }
-                }
-            }
-            // SupervisedSplitSource sets its once-close flag before entering
-            // the connector. Its Drop will never rerun this interrupted hook.
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.source.close())) {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => {
-                    first_error.get_or_insert_with(|| SplitAssignmentSchedulerError::SourceClose {
-                        scan: entry.scan,
-                        fact: error.failure_fact(),
-                        detail: SafeDetail::truncating("closing the connector split source failed"),
-                    });
-                    if let Some(retained) = retained {
-                        retained.record_error(error);
-                    } else {
-                        drop(error);
-                    }
-                }
-                Err(payload) => {
-                    first_error.get_or_insert_with(|| {
-                        source_close_panic(entry.scan, SourceClosePanic::Close)
-                    });
-                    if let Some(retained) = retained {
-                        retained.record_panic(payload);
-                    } else {
-                        drop(payload);
+            if !entry.source.closed() {
+                match close_source(entry, collect_profile, retained) {
+                    Ok(profile) => add_profile(&mut total, profile),
+                    Err(error) => {
+                        first_error.get_or_insert(error);
                     }
                 }
             }
@@ -664,334 +618,72 @@ impl Drop for RoundSplitAssignment {
 
 pub(crate) type RoundSplitAssignmentStop = SplitAssignmentStop;
 
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use novarocks_connector_api::connector::read_stack::{
-        ConnectorReadDynamicFilterSnapshot, ConnectorReadSplit, ConnectorSplitBatch,
-        ConnectorSplitSource,
-    };
-    use novarocks_connector_types::ConnectorError;
-    use novarocks_execution_types::{AttemptId, QueryId};
-
-    use crate::query_execution::connector_domain::TaskSplitAssignments;
-    use crate::query_execution::split_assignment::{
-        TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
-    };
-
-    use super::*;
-
-    struct NeverSend;
-
-    impl TaskUpdateTransport for NeverSend {
-        fn progress(
-            &self,
-            _: &crate::query_execution::split_assignment::AssignmentTarget,
-            node: i32,
-        ) -> Option<crate::query_execution::split_assignment::TargetProgress> {
-            crate::query_execution::split_assignment::installed_test_progress(node)
-        }
-        fn begin(
-            &self,
-            _execution_id: QueryExecutionId,
-            _target: &AssignmentTarget,
-            _request: &TaskSplitAssignments,
-        ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
-            panic!("closing a round must not send a task update")
-        }
-
-        fn poll(
-            &self,
-            _ticket: TaskUpdateTicket,
-            _stop: &SplitAssignmentStop,
-        ) -> Option<Result<TaskUpdateOutcome, TaskUpdateTransportError>> {
-            panic!("closing a round must not poll a task update")
-        }
-    }
-
-    struct CloseCountingSource {
-        close_calls: Arc<AtomicUsize>,
-    }
-
-    impl ConnectorSplitSource for CloseCountingSource {
-        fn next_batch(
-            &mut self,
-            _max_size: usize,
-            _dynamic_filter: &ConnectorReadDynamicFilterSnapshot,
-        ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
-            panic!("close lifecycle tests must not enumerate splits")
-        }
-
-        fn is_finished(&self) -> bool {
-            false
-        }
-
-        fn close(&mut self) -> Result<(), ConnectorError> {
-            self.close_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-    }
-
-    struct InertCodec;
-
-    impl ConnectorReadWireEncoder for InertCodec {
-        fn owner(&self) -> &str {
-            "round-close-test"
-        }
-
-        fn encode_relation_payload(
-            &self,
-            _relation: &novarocks_connector_api::connector::read_stack::ConnectorReadRelation,
-        ) -> Result<
-            novarocks_connector_types::ConnectorReadRelationPayload,
-            novarocks_connector_types::ConnectorCodecError,
-        > {
-            unreachable!("close lifecycle tests must not encode relations")
-        }
-
-        fn encode_column_payload(
-            &self,
-            _column: &novarocks_connector_api::connector::read_stack::ConnectorReadColumnHandle,
-        ) -> Result<
-            novarocks_connector_types::ConnectorEncodedPayload,
-            novarocks_connector_types::ConnectorCodecError,
-        > {
-            unreachable!("close lifecycle tests must not encode columns")
-        }
-
-        fn encode_transaction_payload(
-            &self,
-            _transaction: &novarocks_connector_api::connector::read_stack::ConnectorReadTransactionHandle,
-        ) -> Result<
-            novarocks_connector_types::ConnectorEncodedPayload,
-            novarocks_connector_types::ConnectorCodecError,
-        > {
-            unreachable!("close lifecycle tests must not encode transactions")
-        }
-
-        fn encode_split_payload(
-            &self,
-            _split: &ConnectorReadSplit,
-        ) -> Result<
-            novarocks_connector_types::ConnectorReadSplitPayload,
-            novarocks_connector_types::ConnectorCodecError,
-        > {
-            unreachable!("close lifecycle tests must not encode splits")
-        }
-    }
-
-    fn fixture_execution() -> QueryExecutionId {
-        QueryExecutionId::new(
-            QueryId::new(9, 9),
-            AttemptId::new(1).expect("attempt id must be valid"),
-        )
-        .expect("execution id must be valid")
-    }
-
-    fn assignment(close_calls: Arc<AtomicUsize>) -> RoundSplitAssignment {
-        assignment_with_source(
-            Box::new(CloseCountingSource { close_calls }),
-            DEFAULT_INITIAL_DYNAMIC_FILTER_WAIT_CAP,
-        )
-    }
-
-    fn assignment_with_source(
-        source: Box<dyn ConnectorSplitSource>,
-        initial_wait: Duration,
-    ) -> RoundSplitAssignment {
-        let execution_id = fixture_execution();
-        RoundSplitAssignment::new(
-            execution_id,
-            Arc::new(NeverSend),
-            BTreeMap::new(),
-            1,
-            vec![RoundSplitSource {
-                scan: crate::query_execution::split_assignment::ScanNodeKey::new(1u32, 7),
-                source: super::super::SupervisedSplitSource::fixture(source),
-                encoder: Arc::new(InertCodec),
-                feedback: Arc::new(
-                    RuntimeFilterFeedbackState::new(execution_id, Default::default())
-                        .expect("empty feedback declaration"),
-                ),
-                feedback_bindings: Vec::new(),
-                initial_wait_initialized: false,
-                initial_wait_deadline: None,
-                _backing: None,
-            }],
-            TaskUpdateRetryPolicy::default(),
-            initial_wait,
-        )
-    }
-
-    #[test]
-    fn runtime_filter_content_demand_delays_the_original_target_split_source() {
-        use crate::runtime_filter::{
-            feedback::TaskRuntimeFilterFeedback,
-            install_encoder::{
-                CoordinatorRuntimeFilterFeedbackChannel,
-                CoordinatorRuntimeFilterFeedbackDeclaration,
-                CoordinatorRuntimeFilterFeedbackPublisherOwner,
-                CoordinatorRuntimeFilterFeedbackPublisherSlot,
-                CoordinatorRuntimeFilterFeedbackScanBinding,
-                CoordinatorRuntimeFilterFeedbackWaitEligibility,
-            },
-        };
-        use novarocks_execution::runtime_filter::{
-            contribution::{MembershipValues, ValueDomainDelta},
-            feedback_domain::RuntimeFilterFeedbackDomain,
-        };
-        use novarocks_proto::filter;
-
-        struct TargetSource(Arc<AtomicUsize>);
-        impl ConnectorSplitSource for TargetSource {
-            fn initial_dynamic_filter_wait_request(&self) -> Duration {
-                Duration::from_secs(60)
-            }
-            fn next_batch(
-                &mut self,
-                _size: usize,
-                filter: &ConnectorReadDynamicFilterSnapshot,
-            ) -> Result<ConnectorSplitBatch<ConnectorReadSplit>, ConnectorError> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                assert!(filter.is_empty_content_demand());
-                Ok(ConnectorSplitBatch::natural_end(
-                    Vec::new(),
-                    Default::default(),
-                ))
-            }
-            fn is_finished(&self) -> bool {
-                false
-            }
-            fn close(&mut self) -> Result<(), ConnectorError> {
-                Ok(())
+/// Runs in the blocking job that owns this source. The original Box remains
+/// under the round's retirement owner after its close hook returns.
+fn close_source(
+    entry: &mut RoundSplitSource,
+    collect_profile: bool,
+    retained: Option<&crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>>,
+) -> Result<SplitSourceProfile, SplitAssignmentSchedulerError> {
+    use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
+    let mut first_error = None;
+    let mut snapshot = SplitSourceProfile::default();
+    if collect_profile {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            entry.source.profile_snapshot()
+        })) {
+            Ok(profile) => snapshot = profile,
+            Err(payload) => {
+                first_error.get_or_insert_with(|| {
+                    source_close_panic(entry.scan, SourceClosePanic::Profile)
+                });
+                // This runs on the same original blocking job. A real
+                // payload destructor panic escapes to its existing
+                // supervisor and cannot mint the normal join proof.
+                if let Some(retained) = retained {
+                    retained.record_panic(payload);
+                } else {
+                    drop(payload);
+                }
             }
         }
-
-        let next_calls = Arc::new(AtomicUsize::new(0));
-        let mut round = assignment_with_source(
-            Box::new(TargetSource(next_calls.clone())),
-            Duration::from_secs(60),
-        );
-        let source = round.sources[0].as_mut().unwrap();
-        let execution = fixture_execution();
-        let process = novarocks_cluster_types::testkit::worker_process_id();
-        let feedback = Arc::new(
-            RuntimeFilterFeedbackState::new(
-                execution,
-                CoordinatorRuntimeFilterFeedbackDeclaration::new([
-                    CoordinatorRuntimeFilterFeedbackChannel {
-                        channel_id: 13,
-                        contract_digest: [9; 32],
-                        max_encoded_domain_bytes: 1024,
-                        publishers: vec![CoordinatorRuntimeFilterFeedbackPublisherSlot {
-                            participant_id: 1,
-                            worker_process_id: process,
-                            owner: CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                        }],
-                        scan_bindings: vec![CoordinatorRuntimeFilterFeedbackScanBinding {
-                            fragment_id: 1,
-                            plan_node_id: 7,
-                            binding_id: 17,
-                            data_type: arrow::datatypes::DataType::Int64,
-                        }],
-                        wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible,
-                        content_demand: true,
-                        required_scope_scans: std::collections::BTreeSet::new(),
-                        required_scope_task_key: None,
-                    },
-                ])
-                .unwrap(),
-            )
-            .unwrap(),
-        );
-        source.feedback = feedback.clone();
-        source.feedback_bindings = vec![(
-            17,
-            crate::query_execution::package_reads::runtime_filter_test_column(),
-        )];
-
-        let RoundSplitEnumeration::Ready(request) = round.enumerate_once().unwrap() else {
-            panic!("target source must register its initial wait");
-        };
-        assert!(
-            round
-                .adopt_enumeration(RoundSplitAssignment::enumerate_source(*request))
-                .unwrap()
-                .is_none()
-        );
-        assert!(matches!(
-            round.enumerate_once().unwrap(),
-            RoundSplitEnumeration::Idle(_)
-        ));
-        assert_eq!(next_calls.load(Ordering::SeqCst), 0);
-
-        let payload = RuntimeFilterFeedbackDomain::Exact(ValueDomainDelta::new(
-            MembershipValues::int64([]),
-            false,
-        ))
-        .encode(1024)
-        .unwrap();
-        let envelope = filter::RuntimeFilterEnvelope {
-            kind: filter::RuntimeFilterEnvelopeKind::DegradedLogical as i32,
-            query_id: Some(novarocks_proto::common::UniqueId {
-                hi: execution.query_id().high(),
-                lo: execution.query_id().low(),
-            }),
-            channel_id: 13,
-            deployment_epoch: execution.attempt_id().get(),
-            schema_digest: vec![9; 32],
-            payload,
-            ..Default::default()
-        };
-        feedback
-            .admit_task_feedback(
-                &TaskRuntimeFilterFeedback::parse(&envelope).unwrap(),
-                process,
-            )
-            .unwrap();
-        let RoundSplitEnumeration::Ready(request) = round.enumerate_once().unwrap() else {
-            panic!("complete demand releases the target scan");
-        };
-        let (_, batch) = round
-            .adopt_enumeration(RoundSplitAssignment::enumerate_source(*request))
-            .unwrap()
-            .unwrap();
-        assert!(batch.is_empty());
-        assert!(batch.no_more_splits());
-        assert_eq!(next_calls.load(Ordering::SeqCst), 1);
-        round.close();
     }
-
-    #[test]
-    fn stop_handle_is_visible_to_the_pump() {
-        let stop = RoundSplitAssignmentStop::default();
-        assert!(!stop.is_stopped());
-        stop.stop();
-        assert!(stop.is_stopped());
+    // SupervisedSplitSource sets its once-close flag before entering
+    // the connector. Its Drop will never rerun this interrupted hook.
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| entry.source.close())) {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            first_error.get_or_insert_with(|| SplitAssignmentSchedulerError::SourceClose {
+                scan: entry.scan,
+                fact: error.failure_fact(),
+                detail: SafeDetail::truncating("closing the connector split source failed"),
+            });
+            if let Some(retained) = retained {
+                retained.record_error(error);
+            } else {
+                drop(error);
+            }
+        }
+        Err(payload) => {
+            first_error
+                .get_or_insert_with(|| source_close_panic(entry.scan, SourceClosePanic::Close));
+            if let Some(retained) = retained {
+                retained.record_panic(payload);
+            } else {
+                drop(payload);
+            }
+        }
     }
+    first_error.map_or(Ok(snapshot), Err)
+}
 
-    #[test]
-    fn close_releases_sources_after_an_external_stop() {
-        let close_calls = Arc::new(AtomicUsize::new(0));
-        let mut assignment = assignment(Arc::clone(&close_calls));
-
-        assignment.stop_handle().stop();
-        assignment.close();
-
-        assert_eq!(close_calls.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn close_releases_each_source_only_once() {
-        let close_calls = Arc::new(AtomicUsize::new(0));
-        let mut assignment = assignment(Arc::clone(&close_calls));
-
-        assignment.close();
-        assignment.close();
-
-        assert_eq!(close_calls.load(Ordering::SeqCst), 1);
-    }
+fn add_profile(total: &mut SplitSourceProfile, profile: SplitSourceProfile) {
+    total.files_considered = total
+        .files_considered
+        .saturating_add(profile.files_considered);
+    total.files_pruned = total.files_pruned.saturating_add(profile.files_pruned);
+    total.files_expanded = total.files_expanded.saturating_add(profile.files_expanded);
+    total.splits_emitted = total.splits_emitted.saturating_add(profile.splits_emitted);
 }
 
 #[derive(Clone, Copy)]
@@ -1033,3 +725,6 @@ fn source_close_panic(
         }),
     }
 }
+
+#[cfg(test)]
+mod tests;

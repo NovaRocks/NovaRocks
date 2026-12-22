@@ -605,6 +605,16 @@ impl OperatorLifecycle for StreamScanSourceOperator {
 
     fn begin_exit(&mut self) -> ExecutionResult<()> {
         let abandoned_delivery = !matches!(self.stage, StreamStage::Ended);
+        // Cancellation and failure have already ended delivery through cancel().
+        // An open scan retired by the downstream prefix has no further demand.
+        if abandoned_delivery
+            && self
+                .runtime_error
+                .as_ref()
+                .is_some_and(|state| !state.is_stopped())
+        {
+            self.op.finish_demand();
+        }
         let mut unwound = self.end_delivery();
         let result = if abandoned_delivery {
             let (result, termination_unwound) = self.request_termination_inner();
@@ -883,17 +893,20 @@ impl SourceKernel for StreamScanSourceOperator {
                     self.filter
                         .restrict_limit(chunk, self.limit, self.rows_emitted)?
                 else {
+                    self.op.finish_demand();
                     let _already_reported_exit_unwind = self.end_delivery();
                     return Ok(StepResult::new(None, NextStep::Finished, 0));
                 };
                 let rows = chunk.len();
                 match scan_limit_decision(self.limit, self.rows_emitted, rows) {
                     ScanLimitDecision::Stop => {
+                        self.op.finish_demand();
                         let _already_reported_exit_unwind = self.end_delivery();
                         return Ok(StepResult::new(None, NextStep::Finished, 0));
                     }
                     ScanLimitDecision::EmitThenStop => {
                         self.rows_emitted = self.rows_emitted.saturating_add(rows);
+                        self.op.finish_demand();
                         let _already_reported_exit_unwind = self.end_delivery();
                     }
                     ScanLimitDecision::Emit => {

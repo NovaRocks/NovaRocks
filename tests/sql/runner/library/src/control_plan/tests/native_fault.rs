@@ -30,7 +30,7 @@ fn one_selected_action_and_its_task_observers_belong_to_the_original_submission(
     ] {
         let meta = QueryMeta {
             query_lifecycle_fault: Some(QueryLifecycleFaultDirective { kind, be_index: 1 }),
-            task_update_replay_barrier: (kind == TaskUpdateTerminalAckDrop).then_some(true),
+            hold_task_status_until_replay: (kind == TaskUpdateTerminalAckDrop).then_some(true),
             ..Default::default()
         };
         let input = inputs(vec![step(1, "SELECT 45", meta)]);

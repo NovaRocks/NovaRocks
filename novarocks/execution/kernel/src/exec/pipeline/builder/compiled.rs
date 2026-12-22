@@ -1004,16 +1004,7 @@ fn build_recursive_node(
                     })?;
                 let handle = binding
                     .receiver_port
-                    .receiver_pin(
-                        crate::runtime::task::io::ExchangeReceiverKey {
-                            task_key: novarocks_cluster_types::UniqueId::new(
-                                binding.key.task_key_hi,
-                                binding.key.task_key_lo,
-                            ),
-                            node_id: binding.key.node_id,
-                        },
-                        binding.expected_senders,
-                    )
+                    .receiver_pin(binding.key, binding.expected_senders)
                     .map_err(|cause| cause.into_execution())?;
                 let input = SourceBoundSummaryInput::new(
                     kind,

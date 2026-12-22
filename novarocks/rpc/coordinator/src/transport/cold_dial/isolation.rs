@@ -128,7 +128,7 @@ async fn request(client: &Client, method: RpcMethod, round: usize) -> CachedRpcC
     assert_eq!(
         status.code(),
         tonic::Code::FailedPrecondition,
-        "{method:?} round {round}"
+        "{method:?} round {round}: {status:?}"
     );
     assert_eq!(
         status
@@ -238,11 +238,18 @@ fn check(method: RpcMethod, data: &Runtime, control: &Runtime, observer: &Runtim
                 let hot = request(&client, method, 1).await;
                 assert!(hot.same_generation_for_test(&original));
                 hangup.send(()).unwrap();
-                wait_for_open_idle(
-                    calls.transport_admission(),
-                    DialDeadline::now() + Duration::from_secs(10),
-                )
-                .await;
+                let until = DialDeadline::now() + Duration::from_secs(10);
+                wait_for_open_idle(calls.transport_admission(), until).await;
+                // Dropping the socket releases admission before Hyper necessarily
+                // retires its sender. Only the cached Tonic buffer worker should
+                // remain on this dedicated runtime before testing reconnection.
+                while expected.metrics().num_alive_tasks() > 1 {
+                    assert!(
+                        DialDeadline::now() < until,
+                        "connection driver did not exit"
+                    );
+                    tokio::task::yield_now().await;
+                }
                 let cached = calls.cached_channel(original.slot()).unwrap();
                 assert!(cached.same_generation_for_test(&original));
                 advance();

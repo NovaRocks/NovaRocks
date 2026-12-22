@@ -1956,7 +1956,7 @@ fn validate_retained_multicast(
     for branch in branches {
         work.step()?;
         let multicast = branch.multicast().ok_or(LocalProgramError::InvalidSink)?;
-        if let crate::StaticMulticastInput::Retained { output_sources } = multicast.input() {
+        if let crate::StaticMulticastInput::Retained { output_sources } = multicast {
             for (&source, &output) in output_sources.iter().zip(branch.output_columns()) {
                 work.step()?;
                 let source = layout

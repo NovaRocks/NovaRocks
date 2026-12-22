@@ -26,8 +26,8 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
 use novarocks_execution_types::{
     AbortNodeExecution, CancelTask, ContentFingerprint, CredentialDomainId, CredentialEpoch,
-    DomainVersion, EdgeOpenVersion, ExchangeEdgeId, NodeExecutionRef, OperationEnvelope,
-    PlanNodeId, ReleaseNodeExecution, SplitOffer, TaskIdentity, TaskOperationId, TaskStatusVersion,
+    DomainVersion, ExchangeEdgeId, NodeExecutionRef, OperationEnvelope, PlanNodeId,
+    ReleaseNodeExecution, SplitOffer, TaskIdentity, TaskOperationId, TaskStatusVersion,
 };
 use std::num::NonZeroU64;
 
@@ -55,13 +55,10 @@ pub enum TaskDomainIntent {
         payload: FrozenContentRef,
     },
     OpenExchangeEdges {
-        version: EdgeOpenVersion,
         edges: Vec<ExchangeEdgeId>,
     },
     CloseExchangeDestination {
-        version: DomainVersion,
-        edge: ExchangeEdgeId,
-        destination: TaskIdentity,
+        destinations: Vec<(ExchangeEdgeId, TaskIdentity)>,
     },
 }
 
@@ -100,7 +97,7 @@ pub enum OperationIntent {
     UpdateTask {
         envelope: OperationEnvelope,
         identity: TaskIdentity,
-        domains: std::sync::Arc<[TaskDomainIntent]>,
+        domain: std::sync::Arc<TaskDomainIntent>,
     },
     AdvanceNodeExecutionDomain {
         envelope: OperationEnvelope,
@@ -332,11 +329,11 @@ impl OperationIntent {
                 creation,
             },
             Self::UpdateTask {
-                identity, domains, ..
+                identity, domain, ..
             } => Self::UpdateTask {
                 envelope: new,
                 identity,
-                domains,
+                domain,
             },
             Self::AdvanceNodeExecutionDomain {
                 node_execution,
@@ -381,11 +378,8 @@ impl OperationIntent {
     }
     pub fn requires_control_progress(&self) -> bool {
         match self {
-            Self::UpdateTask { domains, .. } => {
-                !domains.is_empty()
-                    && domains
-                        .iter()
-                        .all(|d| matches!(d, TaskDomainIntent::CloseExchangeDestination { .. }))
+            Self::UpdateTask { domain, .. } => {
+                matches!(domain.as_ref(),TaskDomainIntent::CloseExchangeDestination{destinations} if !destinations.is_empty())
             }
             Self::CancelTask(_) | Self::AbortNodeExecution(_) | Self::ReleaseNodeExecution(_) => {
                 true

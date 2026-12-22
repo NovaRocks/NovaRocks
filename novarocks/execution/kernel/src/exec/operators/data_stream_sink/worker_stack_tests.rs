@@ -635,18 +635,17 @@ fn run_worker_with_input(
     };
     let transport = fixture.transport();
     let dests = (0..destinations)
-        .map(|i| destination_with_task_key(&fixture, 90 + i as i64))
+        .map(|i| destination_with_task_id(&fixture, 90 + i as i64))
         .collect::<Vec<_>>();
     let gates = ExchangeEdgeGates::try_new(dests.iter().enumerate().map(|(i, d)| {
         (
             edge_id(i as u32 + 1),
-            vec![ExchangeDestinationKey::new(*d.task_key(), 1)],
+            vec![ExchangeDestinationKey::new(d.task_identity(), 1)],
         )
     }))
     .unwrap();
     gates
         .open(
-            crate::task_execution::domain::EdgeOpenVersion::FIRST,
             &(0..destinations)
                 .map(|i| edge_id(i as u32 + 1))
                 .collect::<Vec<_>>(),
@@ -663,7 +662,6 @@ fn run_worker_with_input(
     let mut sink = DataStreamSinkOperatorFactory::new(
         input,
         UniqueId::new(1, 2),
-        Some(11),
         1,
         transport.clone(),
         runtime.new_exchange_send_buffer(),
@@ -695,7 +693,6 @@ fn run_worker_with_input(
         Some((1, 2)),
         None,
         None,
-        Some(0),
     ));
     let drivers = driver_factory
         .instantiate_drivers(&context)
@@ -768,9 +765,9 @@ fn run_worker_with_input(
             );
             let ended = ends
                 .iter()
-                .map(|(stream, _)| stream.destination_task_key().low())
+                .map(|(stream, _)| stream.destination().task_id().get())
                 .collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(ended, (0..destinations).map(|i| 90 + i as i64).collect());
+            assert_eq!(ended, (0..destinations).map(|i| 90 + i as u32).collect());
             for (stream, end) in &ends {
                 let nonempty = frames.iter().any(|frame| frame.receiver.stream == *stream);
                 assert_eq!(end.sequence.get(), if nonempty { 2 } else { 1 });
@@ -813,7 +810,7 @@ fn run_worker_with_input(
         for frame in &frames {
             if compiled_hash {
                 assert_eq!(
-                    frame.receiver.stream.destination_task_key().low(),
+                    frame.receiver.stream.destination().task_id().get(),
                     90,
                     "the frozen odd Int64 key takes FNV partition0; an empty-key seed would take1"
                 );

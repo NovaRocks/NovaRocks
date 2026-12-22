@@ -318,10 +318,10 @@ impl RpcBindings {
                 continue;
             }
             let bind = action.starts_with("bind-");
-            let replay_barrier = match parameters.get("hold_split_consumption_until_replay") {
+            let replay_barrier = match parameters.get("hold_terminal_status_until_replay") {
                 None => false,
                 Some(serde_json::Value::Bool(true)) if matches!(action, "task-update-terminal-ack-drop" | "bind-task-update-terminal-ack-drop") => true,
-                Some(_) => return Err("split consumption refinement requires the terminal ACK-drop fault and literal true".into()),
+                Some(_) => return Err("terminal status refinement requires the terminal ACK-drop fault and literal true".into()),
             };
             let left_mark_build = matches!(parameters.get("task_selector"), Some(serde_json::Value::String(value)) if value == "left-mark-build");
             let remote_writer_sender = match parameters.get("task_selector") {

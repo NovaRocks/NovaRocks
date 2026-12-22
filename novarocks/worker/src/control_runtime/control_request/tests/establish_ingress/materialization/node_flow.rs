@@ -555,10 +555,13 @@ pub(super) fn run_node_lifecycle_with_task<T: Send + 'static>(
                 scene.fail("Release original request identity", (delivery, release));
             }
             match delivery.body() {
-                NodeExecutionReplyBody::Release {
-                    release: novarocks_execution_types::ReleaseOutcome::Released,
-                    ..
-                } => (),
+                NodeExecutionReplyBody::NodeExecution(ack)
+                    if matches!(
+                        ack.outcome,
+                        novarocks_execution_types::OperationOutcome::Accepted
+                    ) && ack.receipt.state()
+                        == novarocks_execution_types::NodeExecutionState::Releasing
+                        && ack.receipt.termination_cause().is_none() => {}
                 _ => {
                     eprintln!("actual Release refusal: {:?}", delivery.body());
                     scene.fail("actual released reply", (delivery, release));

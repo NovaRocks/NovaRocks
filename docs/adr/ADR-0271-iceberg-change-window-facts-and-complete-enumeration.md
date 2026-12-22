@@ -17,17 +17,17 @@ symptoms:
   - "基表压缩后，MV 刷新怎样判断只推进水位还是读取差集？"
   - "ConnectorChangeWindowFacts::NetZero and ConnectorChangeWindowFacts::Difference"
 code-anchors:
-  - "novarocks/spi/src/connector/read.rs (ConnectorChangeWindowFacts, ConnectorChangeWindowPartitionImpactBuilder)"
-  - "novarocks/spi/src/connector/read_stack/runtime/source_preparation.rs (ConnectorPreparedSourceRead::window_facts)"
-  - "novarocks/spi/src/connector/read_stack/split_source.rs (ConnectorSplitSource::next_batch)"
+  - "novarocks/connector/api/src/connector/read.rs (ConnectorChangeWindowFacts, ConnectorChangeWindowPartitionImpactBuilder)"
+  - "novarocks/connector/api/src/connector/read_stack/runtime/source_preparation.rs (ConnectorPreparedSourceRead::window_facts)"
+  - "novarocks/connector/api/src/connector/read_stack/runtime/mod.rs (ConnectorSplitSource::next_batch)"
   - "novarocks/connector/iceberg/src/snapshot_history.rs (SnapshotHistory, SnapshotDataEffect)"
   - "novarocks/connector/iceberg/src/change_planning.rs (prepare_change_window, finish_change_window)"
   - "novarocks/connector/iceberg/src/typed_boundary.rs (frozen_prepared_source_relations, finish_prepared_source_splits)"
-  - "novarocks/connector/iceberg/src/typed_read/split_source.rs (plan_change_window_splits, IcebergChangeWindowSplitSource)"
+  - "novarocks/connector/iceberg/src/typed_read/split_enumerator.rs (plan_change_window_splits, IcebergChangeWindowSplitEnumerator)"
   - "novarocks/connector/iceberg/src/typed_read/change_window_page_source.rs (ChangeWindowRead)"
-  - "novarocks/frontend-application/src/mv/domain/refresh/non_join_incremental.rs (plan_non_join_incremental_changes)"
-  - "novarocks/frontend-application/src/query_execution/mv_assembly/refresh_preparation/pure_reader.rs (mv_refresh_publication_intent)"
-  - "novarocks/execution/src/exec/operators/compiled_change_router.rs (ChangeRouter::begin)"
+  - "novarocks/server/coordinator/src/mv/domain/refresh/non_join_incremental.rs (plan_non_join_incremental_changes)"
+  - "novarocks/server/coordinator/src/query_execution/mv_assembly/refresh_preparation/pure_reader.rs (mv_refresh_publication_intent)"
+  - "novarocks/execution/kernel/src/exec/operators/compiled_change_router.rs (ChangeRouter::begin)"
 ---
 
 ## 问题
@@ -45,13 +45,13 @@ MV 怎样用同一份冻结的源窗口事实判断刷新方式，并证明活�
 | 窗口能否执行差集 | Provider 从格式、父链、schema 与冻结端点得出结论。`NotIncremental` 携带原因。损坏、不支持的格式和控制或读取故障沿原类型化错误返回。 |
 | 源是否净零 | Provider 给出 `NetZero` 及依据，证明整个冻结窗口的行袋差为零。差集仍可能在执行后相消。 |
 | 源是否可能产生物理负权重 | `Difference` 携带 `Absent` 或 `Possible`。前者要求没有数据文件移除，且所有存续文件的逻辑删除闭包相同。源流权重、相消后的源变化和 MV 输出权重各自需要证据。 |
-| 活动尝试是否完整覆盖源 | Provider 核定应读文件及范围，活动尝试观察成功枚举及拆分正常读完。交接边与关系节点分别为严格 EOS 和关系闭合提供证据。 |
+| 活动尝试如何读取冻结范围 | Provider 按两端文件和删除闭包生成范围。FE 按源正常关闭后才交付末批。Worker 按计划消费，原计算的 Root End、参与者完成和业务核验共同约束发布。 |
 
 ## 考虑过的选项
 
 1. **平铺能力、净零和负权重，并由消费者组合。设计否决。** 字段组合能表达不可执行窗口的净零证明，并允许各消费者各自解释同一个投影。封闭的准备结果统一限定可执行关系。
 2. **用快照摘要行数验证 REPLACE。设计否决。** 相同物理行数无法证明内容等价，合并时应用旧删除也可以减少物理行数。采用 Iceberg 格式定义的 REPLACE 语义，由 Provider 共享作者解释操作。
-3. **允许动态谓词直接截断变更窗口的枚举。设计否决。** 活动尝试需要自然交付完整范围的证据，关系层拥有筛选导致的零贡献证明。为显式变更窗口和准备后 Delta 采用同一个成功枚举合同。
+3. **允许动态谓词直接截断变更窗口的枚举。设计否决。** 对显式变更窗口和准备后 Delta，枚举器都须按冻结两端生成差集。动态谓词不能改写窗口事实，关系算子按原计划处理零贡献。
 4. **沿快照来源缩小发现范围与相消对。成本否决。** 对纯追加这样的窗口，可以降低端点发现成本。混合窗口仍需要证明删除适用性、重写搬移和完整覆盖。当前复用两端比较，给后续发现算法保留同一事实边界。
 
 ## 裁决
@@ -87,12 +87,12 @@ MV 怎样用同一份冻结的源窗口事实判断刷新方式，并证明活�
    超预算、计费溢出或提示无法表达时，释放精确集合并给出 `Unavailable`。窗口事实的计算和源元数据校验继续进行。
    固定大小的准备结论、原因、依据、负权重及体量均在可选提示预算之外。整个窗口回执仅在 FE 进程内传递和使用。
 
-5. **完整枚举与读取闭合分别取证。** Provider 以冻结的两端文件和删除闭包核定预期差异。
-   每个差异文件有唯一变体、绑定域和由原范围作者给出的扫描范围。拆分组装检查完整范围及实际起点，
-   两条入口共用 `IcebergChangeWindowSplitSource`，对 `all`、`none` 及其他动态谓词交出相同的范围。
-   活动尝试从首批消费至自然末批后才取得枚举证据，末批可携带拆分。提前关闭、取消和 `is_finished` 只说明生命周期状态。
-   空 Delta 沿冻结的净零依据闭合。后续 occurrence 级零贡献由其关系作者另证。
-   后续完整覆盖核验须绑定同一尝试与 occurrence，合成枚举、逐拆分正常读取、严格 EOS 与关系闭合的证据。
+5. **在源端生成完整范围，关源后交付末批。** Provider 按冻结的两端文件和删除闭包生成差异范围。
+   差异文件沿原绑定域和范围作者拆分。显式变更与准备后的 Delta 共用 `IcebergChangeWindowSplitEnumerator`。
+   对 `all`、`none` 及其他动态谓词，变更窗口的枚举范围不变。空 Delta 沿冻结净零依据闭合。
+   FE 逐源等待正常关闭成功再交末批和封口。空非末批可继续枚举。关源失败沿原尝试报错，取消或需求先结束时只做清理。
+   对于仍有需求的输入，Worker 按既有计划消费。扫描回执只描述实际队列进度。
+   MV 沿同一计算的严格消费、Root 结束、实际参与者完成和撤回核验决定发布，见 [ADR-0278](ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md) 第 3 条。
 
 6. **整文件删除撤销 From 可见行。** 移除文件按 From 读取域和删除闭包发出 `−1`，排除 From 时已被 DV、位置删除或等值删除隐藏的行。删除剩余可见行和直接移除该文件产生相同的撤销袋、次数与可用的原行身份。 [ADR-0164](ADR-0164-iceberg-delete-closures-and-execution-unions.md)
 

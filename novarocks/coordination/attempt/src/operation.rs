@@ -30,7 +30,13 @@ pub enum CoordinatorAction {
     StopSendingAndReconcile,
 }
 
-pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction {
+pub fn coordinator_action(
+    kind: novarocks_execution_types::OperationKind,
+    result: OperationDispatchResult,
+) -> CoordinatorAction {
+    use novarocks_execution_types::OperationKind::{AbortNodeExecution, ReleaseNodeExecution};
+    let closing = matches!(kind, AbortNodeExecution | ReleaseNodeExecution);
+
     let receipt = match result {
         OperationDispatchResult::WorkerReceipt(receipt) => receipt,
         // This tagged rejection precedes Worker admission. The original
@@ -39,7 +45,11 @@ pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction 
             return CoordinatorAction::RetryExactRequest;
         }
         OperationDispatchResult::TransportUnknown => return CoordinatorAction::RetryExactRequest,
-        OperationDispatchResult::IngressRejected(_)
+        OperationDispatchResult::DefinitelyUnsent if closing => {
+            return CoordinatorAction::RetryExactRequest;
+        }
+        OperationDispatchResult::DefinitelyUnsent
+        | OperationDispatchResult::IngressRejected(_)
         | OperationDispatchResult::NonWorkerRejected
         | OperationDispatchResult::UnclassifiedRejection
         | OperationDispatchResult::ApplyReplyContractViolation => {
@@ -48,6 +58,7 @@ pub fn coordinator_action(result: OperationDispatchResult) -> CoordinatorAction 
     };
     match receipt.outcome() {
         OperationOutcome::Accepted | OperationOutcome::Idempotent => CoordinatorAction::Settled,
+        OperationOutcome::OperationTimedOut if closing => CoordinatorAction::RetryExactRequest,
         OperationOutcome::OperationTimedOut => CoordinatorAction::FailOperationClosed,
         OperationOutcome::NotReady => CoordinatorAction::RetryAfterProgress,
         OperationOutcome::NodeExecutionTerminalReceipt
@@ -74,11 +85,17 @@ mod tests {
     #[test]
     fn terminal_receipts_reconcile_instead_of_overriding_task_status() {
         assert_eq!(
-            coordinator_action(receipt(OperationOutcome::NodeExecutionTerminalReceipt)),
+            coordinator_action(
+                novarocks_execution_types::OperationKind::UpdateTask,
+                receipt(OperationOutcome::NodeExecutionTerminalReceipt)
+            ),
             CoordinatorAction::StopSendingAndReconcile
         );
         assert_eq!(
-            coordinator_action(receipt(OperationOutcome::TerminalRejected)),
+            coordinator_action(
+                novarocks_execution_types::OperationKind::UpdateTask,
+                receipt(OperationOutcome::TerminalRejected)
+            ),
             CoordinatorAction::StopSendingAndReconcile
         );
     }
@@ -86,7 +103,10 @@ mod tests {
     #[test]
     fn owner_failure_fails_the_attempt_without_replaying_or_reconciling() {
         assert_eq!(
-            coordinator_action(receipt(OperationOutcome::OwnerFailed)),
+            coordinator_action(
+                novarocks_execution_types::OperationKind::UpdateTask,
+                receipt(OperationOutcome::OwnerFailed)
+            ),
             CoordinatorAction::FailAttempt
         );
     }
@@ -94,21 +114,31 @@ mod tests {
     #[test]
     fn transport_unknown_and_explicit_ingress_busy_replay_the_exact_operation() {
         assert_eq!(
-            coordinator_action(OperationDispatchResult::TransportUnknown),
+            coordinator_action(
+                novarocks_execution_types::OperationKind::UpdateTask,
+                OperationDispatchResult::TransportUnknown
+            ),
             CoordinatorAction::RetryExactRequest
         );
         assert_eq!(
-            coordinator_action(receipt(OperationOutcome::ResourceExhausted)),
+            coordinator_action(
+                novarocks_execution_types::OperationKind::UpdateTask,
+                receipt(OperationOutcome::ResourceExhausted)
+            ),
             CoordinatorAction::FailAttempt
         );
         assert_eq!(
-            coordinator_action(receipt(OperationOutcome::ReplyCapacityExceeded)),
+            coordinator_action(
+                novarocks_execution_types::OperationKind::UpdateTask,
+                receipt(OperationOutcome::ReplyCapacityExceeded)
+            ),
             CoordinatorAction::FailAttempt
         );
         assert_eq!(
-            coordinator_action(OperationDispatchResult::IngressRejected(
-                IngressRejection::HandoffBlocked,
-            )),
+            coordinator_action(
+                novarocks_execution_types::OperationKind::UpdateTask,
+                OperationDispatchResult::IngressRejected(IngressRejection::HandoffBlocked,)
+            ),
             CoordinatorAction::RetryExactRequest
         );
         for reason in [
@@ -116,16 +146,25 @@ mod tests {
             IngressRejection::UnclassifiedCapacity,
         ] {
             assert_eq!(
-                coordinator_action(OperationDispatchResult::IngressRejected(reason)),
+                coordinator_action(
+                    novarocks_execution_types::OperationKind::UpdateTask,
+                    OperationDispatchResult::IngressRejected(reason)
+                ),
                 CoordinatorAction::FailAttempt
             );
         }
         assert_eq!(
-            coordinator_action(OperationDispatchResult::UnclassifiedRejection),
+            coordinator_action(
+                novarocks_execution_types::OperationKind::UpdateTask,
+                OperationDispatchResult::UnclassifiedRejection
+            ),
             CoordinatorAction::FailAttempt
         );
         assert_eq!(
-            coordinator_action(receipt(OperationOutcome::NotReady)),
+            coordinator_action(
+                novarocks_execution_types::OperationKind::UpdateTask,
+                receipt(OperationOutcome::NotReady)
+            ),
             CoordinatorAction::RetryAfterProgress
         );
     }

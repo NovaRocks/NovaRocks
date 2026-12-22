@@ -15,13 +15,23 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-use crate::ProtocolErrorKind;
+use bytes::Bytes;
+use novarocks_cluster_types::WorkerProcessId;
+use novarocks_execution_types::exchange_flow::ExchangeStreamIdentity;
+use novarocks_execution_types::failure::FailureFact;
 use novarocks_execution_types::failure::{FailureClass, FailureReason, domain};
+use novarocks_execution_types::ordered_retained_stream::exchange::{
+    ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeBatchRange, ExchangeEnd,
+    ExchangeStreamFacts, ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
+};
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskIdentity};
+use novarocks_proto::novarocks as wire;
+use novarocks_rpc_codec::ProtocolErrorKind;
+use novarocks_rpc_codec::{FieldPath, exchange_flow_codec::encode_stream, exchange_unit_codec::*};
 use prost::Message;
 use std::num::NonZeroU16;
+use std::num::NonZeroU64;
 
 fn path() -> FieldPath {
     FieldPath::root("exchange_unit")
@@ -45,13 +55,8 @@ fn task(process: WorkerProcessId, ordinal: u32) -> TaskIdentity {
 
 fn stream(pair: ExchangeProcessPair, ordinal: u32) -> ExchangeStreamIdentity {
     ExchangeStreamIdentity::try_new(
-        ExchangeSource::new(
-            task(pair.sender, 1),
-            UniqueId::new(11, i64::from(ordinal) + 12),
-            ordinal,
-        ),
+        ExchangeSource::new(task(pair.sender, 1), ordinal),
         task(pair.receiver, 2),
-        UniqueId::new(21, 22),
         FragmentNodeId::new(7),
     )
     .unwrap()
@@ -75,8 +80,6 @@ fn frame() -> DecodedExchangeUnitFrame {
     DecodedExchangeUnitFrame {
         stream: stream(pair(), 1),
         sender_count: 2,
-        sender_id: 4,
-        backend_number: -5,
         units: vec![
             DecodedExchangeUnit {
                 range: ExchangeUnitRange {
@@ -127,8 +130,6 @@ fn batch_delivery_preserves_payload_aliases_and_exact_size() {
     let size = delivery_encoded_len(
         value.stream,
         value.sender_count,
-        value.sender_id,
-        value.backend_number,
         &ranges,
         value.terminal_end,
         value.backlog.as_ref(),
@@ -136,16 +137,7 @@ fn batch_delivery_preserves_payload_aliases_and_exact_size() {
     .unwrap();
     assert_eq!(size, wire.encoded_len());
     assert!(
-        delivery_encoded_len(
-            value.stream,
-            value.sender_count,
-            value.sender_id,
-            value.backend_number,
-            &ranges[..1],
-            None,
-            None
-        )
-        .unwrap()
+        delivery_encoded_len(value.stream, value.sender_count, &ranges[..1], None, None).unwrap()
             < size
     );
     let decoded = decode_delivery_request(wire, path()).unwrap();
@@ -166,8 +158,6 @@ fn batch_delivery_preserves_payload_aliases_and_exact_size() {
         delivery_encoded_len(
             terminal.stream,
             terminal.sender_count,
-            terminal.sender_id,
-            terminal.backend_number,
             &ranges,
             terminal.terminal_end,
             None
@@ -186,7 +176,9 @@ fn delivery_rejects_noncontiguous_or_invalid_shapes_before_exposing_any_unit() {
         |wire: &mut wire::DeliverExchangeUnitRequest| wire.units[0].sequence = 0,
         |wire: &mut wire::DeliverExchangeUnitRequest| wire.units[1].sequence = u64::MAX,
         |wire: &mut wire::DeliverExchangeUnitRequest| wire.sender_count = 1,
-        |wire: &mut wire::DeliverExchangeUnitRequest| wire.source_task_key_hi += 1,
+        |wire: &mut wire::DeliverExchangeUnitRequest| {
+            wire.stream.as_mut().unwrap().source_task = None
+        },
         |wire: &mut wire::DeliverExchangeUnitRequest| {
             wire.backlog.as_mut().unwrap().start_offset = 7
         },
@@ -388,7 +380,10 @@ fn subscription_requires_exact_process_identities_and_nonzero_generation() {
     assert!(decode_grant_subscription(&encoded, path()).is_err());
     encoded.sender.as_mut().unwrap().value.truncate(15);
     let error = decode_grant_subscription(&encoded, path()).unwrap_err();
-    assert_eq!(error.kind(), &crate::ProtocolErrorKind::InvalidValue);
+    assert_eq!(
+        error.kind(),
+        &novarocks_rpc_codec::ProtocolErrorKind::InvalidValue
+    );
     assert_eq!(error.path(), &path().field("sender").field("value"));
     assert_eq!(
         error.detail(),

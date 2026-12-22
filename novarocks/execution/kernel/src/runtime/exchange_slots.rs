@@ -24,7 +24,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeCreditPrefix, ExchangeEnd,
     ExchangeReceiptError, ExchangeStreamFacts, ExchangeUnitCloseDisposition, ExchangeUnitRange,
@@ -104,7 +104,6 @@ impl novarocks_failure_types::FailureProjection for ExchangeSlotError {
 #[derive(Clone, Debug)]
 pub struct ExchangeSlotRegistration {
     pub task: TaskIdentity,
-    pub task_key: UniqueId,
     pub node: FragmentNodeId,
     pub streams: Vec<ExchangeStreamIdentity>,
     pub grantable_unit_bytes: u64,
@@ -114,15 +113,15 @@ pub struct ExchangeSlotRegistration {
 impl ExchangeSlotRegistration {
     pub fn key(&self) -> ExchangeReceiverKey {
         ExchangeReceiverKey {
-            task_key: self.task_key,
+            task: self.task,
             node_id: self.node.get(),
         }
     }
 
     fn validate(&self) -> Result<(), ExchangeSlotError> {
-        if self.task_key == UniqueId::new(0, 0) || self.node.get() < 0 {
+        if self.node.get() < 0 {
             return Err(ExchangeSlotError::InvalidRegistration(
-                "the destination kernel and node must be exact",
+                "the destination node must be nonnegative",
             ));
         }
         if self.streams.is_empty() || self.grantable_unit_bytes == 0 {
@@ -133,7 +132,6 @@ impl ExchangeSlotRegistration {
         let mut seen = HashSet::new();
         for stream in &self.streams {
             if stream.destination() != self.task
-                || stream.destination_task_key() != self.task_key
                 || stream.destination_node() != self.node
                 || !seen.insert(*stream)
             {

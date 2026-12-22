@@ -163,6 +163,21 @@ impl FailureResidualPort for ResidualSink {
         attempts: Vec<FailureAttempt>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(async move {
+            if !request.unconfirmed.is_empty() {
+                tracing::warn!(unconfirmed=?request.unconfirmed,"Worker closure tracking ended without confirmation");
+                for attempt in attempts.iter().filter(|a| !a.confirmed()) {
+                    match &attempt.result {
+                        Ok(result) => {
+                            if let Some(last) = &result.receipt {
+                                tracing::warn!(send=?last.key, dispatch=?last.dispatch, verdict=?last.verdict, "Last unconfirmed worker closure send");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(?error,request=?attempt.request,"Worker closure send failed")
+                        }
+                    }
+                }
+            }
             let original = ManuallyDrop::new(OriginalFailureResidual { request, attempts });
             let Some(slot) = self.0.upgrade() else {
                 std::panic::resume_unwind(Box::new(RefusedResidual {
@@ -718,6 +733,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(n, member)| FailureAttempt {
+                original: None,
                 request: CleanupRequest::Abort(AbortNodeExecution::new(
                     OperationIds::new(IdSeed::new(n as u128 + 100, 27)).issue(),
                     member.node_execution,

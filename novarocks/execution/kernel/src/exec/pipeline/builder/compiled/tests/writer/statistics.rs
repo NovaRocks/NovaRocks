@@ -168,7 +168,7 @@ fn statistics_state(function_set: Arc<SealedExecutionFunctionSet>) -> RuntimeSta
         )
         .unwrap(),
     );
-    RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
+    RuntimeState::for_local_execution(None, None, None, None, Some(runtime))
 }
 
 /// The connector field types the coordinator resolves each sketch over.

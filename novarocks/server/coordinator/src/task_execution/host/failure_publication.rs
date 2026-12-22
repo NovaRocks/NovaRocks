@@ -116,6 +116,8 @@ impl FailurePublications {
         ticket: &EffectTicket<CoordinatorEffect>,
         unresolved_actions: Box<[AttemptActionId]>,
         unknown_node_executions: Box<[novarocks_execution_types::NodeExecutionRef]>,
+        reports: Vec<super::failure_lifecycle::CloseReports>,
+        finished: tokio::sync::oneshot::Receiver<()>,
     ) -> (
         Result<(), Arc<FailurePublicationError>>,
         Option<Result<(), Arc<super::publication::PublicationError>>>,
@@ -132,10 +134,11 @@ impl FailurePublications {
             Ok(session) => session,
             Err(error) => return (Err(Arc::new(FailurePublicationError::Runtime(error))), None),
         };
-        let message = novarocks_coordination_types::logical_port::AttemptToLogical {
+        use novarocks_coordination_types::logical_port::{AttemptToLogical, AttemptToLogicalBody};
+        let message = AttemptToLogical {
             activation: ports.activation(),
             action: AttemptActionId::new(NonZeroU64::new(ticket.descriptor.id.get()).unwrap()),
-            body: novarocks_coordination_types::logical_port::AttemptToLogicalBody::AttemptLost {
+            body: AttemptToLogicalBody::AttemptLost {
                 failure: novarocks_coordination_types::ExecutionFailure::from_input(
                     novarocks_attempt::port_projection::owner_failure(),
                 ),
@@ -143,9 +146,32 @@ impl FailurePublications {
                 unresolved_actions,
             },
         };
+        let activation = message.activation;
+        let action = message.action;
+        if let Err(original) = ports
+            .facts
+            .publish_supervisor(runtime, &mut session, message)
+            .await
+        {
+            return (Err(Arc::new(FailurePublicationError::Port(original))), None);
+        }
+        // Loss must be visible immediately. The same paid position then
+        // reports decisions independently of slow transport retirement.
+        if let Some(end) = reports.iter().map(|r| r.deadline()).max() {
+            let _ = tokio::time::timeout_at(end, finished).await;
+        }
+        let confirmed = reports
+            .into_iter()
+            .filter_map(|r| r.confirmed().map(|closure| (r.node, closure)))
+            .collect();
+        let settled = AttemptToLogical {
+            activation,
+            action,
+            body: AttemptToLogicalBody::SupervisorSettled { confirmed },
+        };
         let result = ports
             .facts
-            .publish_owner_lost(runtime, &mut session, message)
+            .publish_supervisor(runtime, &mut session, settled)
             .await
             .map_err(|original| Arc::new(FailurePublicationError::Port(original)));
         (result, None)

@@ -15,33 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The ingress resource gate for compiled-package carriers.
-//!
-//! A process that composed the compiled-package interpreter receives each
-//! task's static plan as the exact bytes of one physical package, the
-//! `FrozenFragment.package` carrier. Only the backend that wins a task's
-//! creation interprets those bytes, but the package's generated resource
-//! preflight runs here, for every decoded create and before any owner
-//! classifies the operation's identity. A replay is answered without its body
-//! ever being prepared, yet it still cannot carry a package past this
-//! boundary that the receiver would refuse to allocate for.
-//!
-//! The gate proves resource bounds only. The one-carrier law, the package's
-//! semantics and every compile refusal stay with the winner's interpreter, so
-//! a carrier without a package passes here and is refused there. Task codec
-//! keeps no plan-codec dependency: the generated model is consulted only by
-//! this Worker RPC module.
+//! Preflight each original package, including replays, before any batch item
+//! is admitted. Only the winning preparation interprets plan semantics.
 
 use std::sync::Arc;
 
 use novarocks_plan_codec::resource_preflight_v2::{
     DecodeProjectionLimits, FragmentDecodeResourceModel, ResourceModelError,
 };
-use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::operation::{DecodedCreateTask, DecodedOperation};
 use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use prost::Message;
 
 /// The generated package preflight over every create's package carrier.
 pub struct StaticPackageAdmission {
@@ -77,8 +61,7 @@ impl StaticPackageAdmission {
                     .field("operations")
                     .index(index)
                     .field("create_task")
-                    .field("frozen_fragment")
-                    .field("package"),
+                    .field("fragment_package"),
             )?;
         }
         Ok(())
@@ -89,19 +72,12 @@ impl StaticPackageAdmission {
         create: &DecodedCreateTask,
         path: FieldPath,
     ) -> Result<(), ProtocolError> {
-        // Prost stays the only carrier interpreter, and the package field is
-        // generated as a zero-copy view of the received bytes. A carrier it
-        // cannot read holds no package to bound; the winner refuses it.
-        let Ok(carrier) =
-            proto::FrozenFragment::decode(create.input().static_fragment().to_bytes())
-        else {
-            return Ok(());
-        };
-        if carrier.package.is_empty() {
-            return Ok(());
-        }
         self.model
-            .preflight(&carrier.package, self.limits, &IngressPreflightControl)
+            .preflight(
+                create.input().fragment_package().bytes(),
+                self.limits,
+                &IngressPreflightControl,
+            )
             .map(|_| ())
             .map_err(|error| package_refusal(path, error))
     }

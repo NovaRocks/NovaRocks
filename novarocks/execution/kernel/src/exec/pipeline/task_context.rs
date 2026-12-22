@@ -54,8 +54,6 @@ pub struct TaskContext {
     #[allow(dead_code)]
     fe_addr: Option<RuntimeEndpoint>,
     #[allow(dead_code)]
-    instance_ordinal: Option<i32>,
-    #[allow(dead_code)]
     enable_profile: bool,
     #[allow(dead_code)]
     runtime_profile_report_interval_ns: Option<i64>,
@@ -75,7 +73,6 @@ impl TaskContext {
         task_key: Option<(i64, i64)>,
         query_id: Option<QueryId>,
         fe_addr: Option<RuntimeEndpoint>,
-        instance_ordinal: Option<i32>,
     ) -> Self {
         let enable_profile = runtime_state
             .query_options()
@@ -89,7 +86,6 @@ impl TaskContext {
             task_key,
             query_id,
             fe_addr,
-            instance_ordinal,
             enable_profile,
             runtime_profile_report_interval_ns,
             legacy_progress_reporting: true,
@@ -111,7 +107,6 @@ impl TaskContext {
             task_key,
             query_id: None,
             fe_addr: None,
-            instance_ordinal: None,
             enable_profile: false,
             runtime_profile_report_interval_ns: None,
             legacy_progress_reporting: false,
@@ -140,11 +135,6 @@ impl TaskContext {
     #[allow(dead_code)]
     pub fn fe_addr(&self) -> Option<&RuntimeEndpoint> {
         self.fe_addr.as_ref()
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn instance_ordinal(&self) -> Option<i32> {
-        self.instance_ordinal
     }
 
     #[allow(dead_code)]

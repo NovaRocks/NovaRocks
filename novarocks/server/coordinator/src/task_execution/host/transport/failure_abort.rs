@@ -28,9 +28,9 @@ use crate::task_execution::{
         CustodyRefusal, OriginalTransportJoinObligation, TransportRetirement,
         TransportRetirementError, TransportRetirementStep,
     },
-    host::failure_lifecycle::{self, CleanupRequest, Decision, NodeCleanup},
+    host::failure_lifecycle::{self, CleanupRequest, Decision, Disposition, NodeCleanup},
     host::failure_supervisor::{FailureCleanupPort, FailureCleanupRequest, NodeResult},
-    intent::{AckPayload, OperationAcknowledgement, OperationIntent},
+    intent::{OperationAcknowledgement, OperationIntent},
     operation::OperationDispatchResult,
 };
 use futures::future::BoxFuture;
@@ -43,14 +43,9 @@ use novarocks_control_runtime::{
 };
 use novarocks_control_runtime_core::{identity::ReservationId, scope::WorkKind};
 use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
-use novarocks_execution_types::{
-    NodeExecutionRef, NodeExecutionState, ReleaseOutcome, TaskOperationId,
-    operation::OperationResult,
-};
 use novarocks_workload_control::WorkError;
 use std::{
     collections::BTreeMap,
-    convert::Infallible,
     future::{Future, poll_fn},
     num::NonZeroU64,
     pin::Pin,
@@ -58,43 +53,32 @@ use std::{
 };
 use tokio::{runtime::Handle, task::JoinError, time::Instant};
 
-/// A one-operation projection of its actual reply. It keeps the Worker header
-/// and node execution state without retaining a second canonical reply owner.
-#[allow(
-    dead_code,
-    reason = "Failure convergence retains the original typed cleanup verdict with the attempt."
-)]
+/// The actual original generation and classified outcome at reply handoff.
 pub(crate) struct CleanupReceipt {
-    pub(crate) operation: TaskOperationId,
-    pub(crate) release: Option<ReleaseOutcome>,
-    confirmed: bool,
+    pub(crate) key: SendKey,
+    pub(crate) verdict: Disposition,
     pub(crate) dispatch: OperationDispatchResult,
-    pub(crate) worker: Option<OperationResult<Infallible>>,
-    pub(crate) node_execution_state: Option<NodeExecutionState>,
-    pub(crate) governance: Option<WorkError>,
+    governance: Option<WorkError>,
 }
 impl CleanupReceipt {
-    fn observe(node: NodeExecutionRef, ack: &OperationAcknowledgement) -> Self {
+    fn observe(
+        request: CleanupRequest,
+        key: SendKey,
+        ack: &OperationAcknowledgement,
+        eligible: bool,
+    ) -> Self {
         Self {
-            operation: ack.operation_id(),
-            release: match ack.payload() {
-                AckPayload::Release { outcome, .. } => Some(*outcome),
-                _ => None,
+            key,
+            verdict: if eligible {
+                failure_lifecycle::disposition(request, ack)
+            } else {
+                Disposition::Unconfirmed
             },
-            confirmed: failure_lifecycle::confirmed(node, ack),
             dispatch: ack.dispatch_result(),
-            worker: ack.worker_header(),
-            node_execution_state: match ack.payload() {
-                AckPayload::NodeExecution(receipt) | AckPayload::Release { receipt, .. } => {
-                    Some(receipt.state())
-                }
-                _ => None,
-            },
             governance: ack.governance_failure().cloned(),
         }
     }
 }
-
 pub(crate) struct SingleSendResult {
     pub(crate) receipt: Option<CleanupReceipt>,
     pub(crate) body: Option<BodyOutcome>,
@@ -154,11 +138,15 @@ impl std::fmt::Debug for SingleSendError {
 
 pub(crate) struct FailureAttempt {
     pub(crate) request: CleanupRequest,
+    pub(crate) original: Option<Disposition>,
     pub(crate) result: Result<SingleSendResult, SingleSendError>,
 }
 
 impl FailureAttempt {
     pub(crate) fn confirmed(&self) -> bool {
+        if matches!(self.original, Some(Disposition::Confirmed(_))) {
+            return true;
+        }
         let result = match &self.result {
             Ok(result)
             | Err(
@@ -171,7 +159,7 @@ impl FailureAttempt {
         result
             .receipt
             .as_ref()
-            .is_some_and(|receipt| receipt.confirmed)
+            .is_some_and(|receipt| matches!(receipt.verdict, Disposition::Confirmed(_)))
     }
 }
 
@@ -224,38 +212,100 @@ impl FailureCleanupPort for BackendFailureCleanup {
             let remaining = cut.saturating_duration_since(ctx.clock.now());
             node.deadline = now + remaining.min(node.deadline.saturating_duration_since(now));
         }
-        let deadline = node.deadline;
+        node.reports.shorten(node.deadline);
+        let reports = node.reports.clone();
         let executor = self.executor.clone();
         let parent = self.parent;
         Box::pin(async move {
-            match node.decide().await {
-                Decision::Closed => NodeResult::Closed,
-                Decision::Unconfirmed => NodeResult::Unconfirmed(request),
-                Decision::Send => {
-                    let result = match context {
-                        Some(context) => {
-                            BackendCleanupSender {
-                                context: &context,
-                                parent,
-                                executor: &executor,
-                            }
-                            .send(request, deadline)
-                            .await
-                        }
-                        None => Err(SingleSendError::WrongOwner),
-                    };
-                    NodeResult::Attempt(Box::new(FailureAttempt { request, result }))
+            let sender = context.as_ref().map(|context| BackendCleanupSender {
+                context,
+                parent,
+                reports,
+                executor: &executor,
+            });
+            let sender = sender.as_ref();
+            run_node(node, |key, deadline| async move {
+                match sender {
+                    Some(sender) => sender.send(request, key, deadline).await,
+                    None => Err(SingleSendError::WrongOwner),
                 }
-            }
+            })
+            .await
         })
     }
-
     fn finish(
         self: Box<Self>,
         original: FailureCleanupRequest,
         attempts: Vec<FailureAttempt>,
     ) -> BoxFuture<'static, ()> {
         self.residual.finish(original, attempts)
+    }
+}
+
+async fn run_node<Job: Future<Output = Result<SingleSendResult, SingleSendError>>>(
+    mut node: NodeCleanup,
+    mut send: impl FnMut(SendKey, Instant) -> Job,
+) -> NodeResult {
+    let request = node.request;
+    let mut delay = node.retry.initial_backoff();
+    let mut decision = node.decide().await;
+    let mut last = None;
+    loop {
+        match decision {
+            Decision::Closed => return NodeResult::Closed,
+            Decision::Unconfirmed => {
+                tracing::warn!(node=?request.node_execution(),expired=Instant::now()>=node.deadline,"Worker closure tracking stopped without confirmation");
+                return last.map_or(NodeResult::Unconfirmed(request), NodeResult::Attempt);
+            }
+            Decision::Send => {}
+        }
+        let now = Instant::now();
+        if now >= node.deadline {
+            return last.map_or(NodeResult::Unconfirmed(request), NodeResult::Attempt);
+        }
+        node.generation = node
+            .generation
+            .checked_add(1)
+            .expect("cleanup send generation exhausted");
+        let key = SendKey {
+            operation: request.envelope().operation_id(),
+            generation: AttemptActionId::new(NonZeroU64::new(node.generation).unwrap()),
+        };
+        let end = node.deadline.min(now + request.envelope().max_wait().get());
+        let result = send(key, end).await;
+        let replay = match &result {
+            Ok(sent) => {
+                if let Some(receipt) = &sent.receipt {
+                    tracing::debug!(node=?request.node_execution(),send=?receipt.key,dispatch=?receipt.dispatch,verdict=?receipt.verdict,governance=?receipt.governance,"Worker closure send settled");
+                }
+                sent.receipt
+                    .as_ref()
+                    .is_some_and(|r| r.verdict == Disposition::Retry)
+                    && matches!(sent.body, Some(BodyOutcome::ReceiptsRecorded))
+                    && sent.join_failure.is_none()
+                    && sent.handoff_failure.is_none()
+                    && sent.work_panic.is_none()
+                    && sent.cleanup_panic.is_none()
+            }
+            Err(_) => false,
+        };
+        let original = node.take_original();
+        let attempt = Box::new(FailureAttempt {
+            request,
+            original,
+            result,
+        });
+        if !replay
+            || matches!(
+                original,
+                Some(Disposition::Confirmed(_) | Disposition::Unconfirmed)
+            )
+        {
+            return NodeResult::Attempt(attempt);
+        }
+        last = Some(attempt);
+        decision = node.backoff(delay).await;
+        delay = delay.saturating_mul(2).min(node.retry.max_backoff());
     }
 }
 
@@ -269,6 +319,7 @@ impl TransportCompletionObligation for SingleSendBodyReport {
 /// Uses the original target's authenticated control client and a live cleanup
 /// payer in the failed Scope.
 struct BackendCleanupSender<'a> {
+    reports: failure_lifecycle::CloseReports,
     context: &'a SendContext,
     parent: ReservationId,
     executor: &'a ActorTransportExecutor,
@@ -277,6 +328,7 @@ impl BackendCleanupSender<'_> {
     async fn send(
         &self,
         request: CleanupRequest,
+        key: SendKey,
         deadline: Instant,
     ) -> Result<SingleSendResult, SingleSendError> {
         let ctx = self.context;
@@ -287,10 +339,6 @@ impl BackendCleanupSender<'_> {
         let operation = match request {
             CleanupRequest::Abort(r) => OperationIntent::AbortNodeExecution(r),
             CleanupRequest::Release(r) => OperationIntent::ReleaseNodeExecution(r),
-        };
-        let key = SendKey {
-            operation: request.envelope().operation_id(),
-            generation: AttemptActionId::new(NonZeroU64::MIN),
         };
         let guard = ctx
             .scope
@@ -313,6 +361,7 @@ impl BackendCleanupSender<'_> {
         let reply = Arc::new(SingleSendReply {
             key,
             kind: operation.kind(),
+            reports: self.reports.clone(),
             value: Mutex::new(None),
             outcome: Mutex::new(None),
         });
@@ -336,7 +385,7 @@ impl BackendCleanupSender<'_> {
             })
         });
         finish_cleanup(
-            request.node_execution(),
+            request,
             &self.executor.data,
             &ctx.scope,
             header,
@@ -349,7 +398,7 @@ impl BackendCleanupSender<'_> {
 }
 
 async fn finish_cleanup(
-    node: NodeExecutionRef,
+    request: CleanupRequest,
     executor: &Handle,
     scope: &ScopeHandle,
     header: novarocks_control_runtime::obligation::WorkRetirementObserver,
@@ -383,11 +432,11 @@ async fn finish_cleanup(
                 .take()
                 .or_else(|| retirement.original().take_work_panic());
             result.cleanup_panic = result.cleanup_panic.take().or_else(|| panic.take_cleanup());
-            if let Some(ack) = reply.value.lock().unwrap().take() {
+            if let Some((ack, eligible)) = reply.value.lock().unwrap().take() {
                 assert!(
                     result
                         .receipt
-                        .replace(CleanupReceipt::observe(node, &ack))
+                        .replace(CleanupReceipt::observe(request, reply.key, &ack, eligible))
                         .is_none()
                 );
             }
@@ -416,3 +465,6 @@ async fn finish_cleanup(
         Err(panic) => Err(SingleSendError::DrivePanic(panic, retirement, result)),
     }
 }
+
+#[cfg(test)]
+mod tests;

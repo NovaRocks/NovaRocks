@@ -20,8 +20,8 @@
 use super::fixtures::*;
 use novarocks_attempt::{InputSelection, effect::*, input::*};
 use novarocks_execution_types::{
-    DomainProgression, OperationOutcome, TaskDomainReceipt, TaskOutputFacts, TaskState, TaskStatus,
-    TaskStatusVersion, UpdateTaskReceipt,
+    OperationOutcome, TaskDomainReceipt, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
+    UpdateTaskReceipt,
 };
 fn updates(effects: &[AttemptEffect]) -> Vec<OperationIntent> {
     effects
@@ -49,7 +49,6 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
         OperationOutcome::Accepted,
         AckPayload::Create(Box::new(novarocks_execution_types::CreateTaskReceipt::new(
             identity,
-            vec![],
             TaskStatus::created(identity).with_installed(),
         ))),
     );
@@ -109,7 +108,7 @@ fn original_edge_open_waits_for_its_own_producer_create_receipt() {
     let middle = run.task(1);
     let effects = run.create(1, TaskStatus::created(middle).with_installed());
     assert!(
-        matches!(updates(&effects).as_slice(),[OperationIntent::UpdateTask{identity,domains,..}] if *identity==middle && matches!(domains.as_ref(),[TaskDomainIntent::OpenExchangeEdges{..}]))
+        matches!(updates(&effects).as_slice(),[OperationIntent::UpdateTask{identity,domain,..}] if *identity==middle && matches!(domain.as_ref(),TaskDomainIntent::OpenExchangeEdges{..}))
     );
 }
 #[test]
@@ -136,34 +135,28 @@ fn destination_close_reservation_matches_frozen_control_class() {
         panic!("only the exact close should be ready: {effects:?}")
     };
     assert!(close.requires_control_progress());
-    let OperationIntent::UpdateTask { domains, .. } = close else {
+    let OperationIntent::UpdateTask { domain, .. } = close else {
         unreachable!()
     };
-    let [
-        TaskDomainIntent::CloseExchangeDestination {
-            version,
-            destination,
-            ..
-        },
-    ] = domains.as_ref()
-    else {
+    let TaskDomainIntent::CloseExchangeDestination { destinations } = domain.as_ref() else {
         unreachable!()
     };
-    assert_eq!(*destination, root);
+    assert_eq!(destinations.len(), 1);
+    assert_eq!(destinations[0].1, root);
     let send=effects.iter().find(|e|matches!(&e.body,EffectBody::SendBatch{batch} if batch.items().iter().any(|op|op.operation_id()==close.operation_id()))).unwrap().id;
     let receipt = TaskDomainReceipt::CloseExchangeDestination {
-        accepted_version: *version,
-        progression: DomainProgression::Apply,
+        destinations: destinations.clone(),
     };
     let effects = run.send(
         send,
         worker(
             close,
             OperationOutcome::Accepted,
-            AckPayload::Update(UpdateTaskReceipt::new(middle, vec![receipt])),
+            AckPayload::Update(UpdateTaskReceipt::new(middle, receipt)),
         ),
     );
     assert!(
-        matches!(updates(&effects).as_slice(),[OperationIntent::UpdateTask{identity,domains,..}] if *identity==middle && matches!(domains.as_ref(),[TaskDomainIntent::OpenExchangeEdges{..}]))
+        updates(&effects).is_empty(),
+        "no consumer remains on this edge"
     );
 }

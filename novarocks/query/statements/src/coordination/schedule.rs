@@ -19,7 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
@@ -34,9 +34,8 @@ use novarocks_execution_types::{
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
 
 use crate::api::{
-    BackendScanWork, CatalogPlacementFacts, ExecutionSchedulingFacts, PlanScanIdentity,
-    QueryExecutionError, QueryExecutionErrorKind, RuntimeSplitPlacement, ScanSchedulingFacts,
-    SchedulingStreamKind,
+    CatalogPlacementFacts, ExecutionSchedulingFacts, PlanScanIdentity, QueryExecutionError,
+    QueryExecutionErrorKind, RuntimeSplitPlacement, ScanSchedulingFacts, SchedulingStreamKind,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -83,7 +82,7 @@ pub struct ScheduledTask {
     identity: TaskIdentity,
     node_execution: NodeExecutionRef,
     instance_index: usize,
-    scan_work: Box<[ScheduledScanWork]>,
+    scans: Box<[PlanScanIdentity]>,
 }
 
 impl ScheduledTask {
@@ -99,71 +98,8 @@ impl ScheduledTask {
         self.instance_index
     }
 
-    pub fn scan_work(&self) -> &[ScheduledScanWork] {
-        &self.scan_work
-    }
-}
-
-/// Query Application-owned assignment for one exact scan occurrence.
-#[derive(Debug, Eq, PartialEq)]
-pub struct ScheduledScanWork {
-    scan: PlanScanIdentity,
-    assignment: ScheduledScanAssignment,
-}
-
-impl ScheduledScanWork {
-    pub const fn scan(&self) -> PlanScanIdentity {
-        self.scan
-    }
-
-    pub const fn assignment(&self) -> &ScheduledScanAssignment {
-        &self.assignment
-    }
-}
-
-/// Exact work assigned to one Task. Frozen units cannot be selected by the backend.
-#[derive(Debug, Eq, PartialEq)]
-pub enum ScheduledScanAssignment {
-    RuntimeSplits,
-    FrozenUnits { units: ScheduledFrozenUnits },
-}
-
-impl ScheduledScanAssignment {
-    pub const fn frozen_units(&self) -> Option<&ScheduledFrozenUnits> {
-        match self {
-            Self::FrozenUnits { units } => Some(units),
-            Self::RuntimeSplits => None,
-        }
-    }
-}
-
-/// Compact strided assignment of frozen unit ordinals to one Task.
-///
-/// Cardinality may be large, so scheduling never allocates one in-memory
-/// ordinal per unit. Backend can enumerate this exact finite assignment while
-/// binding its attempt-local source.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ScheduledFrozenUnits {
-    first_ordinal: usize,
-    stride: NonZeroUsize,
-    len: NonZeroUsize,
-}
-
-impl ScheduledFrozenUnits {
-    pub const fn first_ordinal(self) -> usize {
-        self.first_ordinal
-    }
-
-    pub const fn stride(self) -> NonZeroUsize {
-        self.stride
-    }
-
-    pub const fn len(self) -> NonZeroUsize {
-        self.len
-    }
-
-    pub fn ordinals(self) -> impl ExactSizeIterator<Item = usize> + DoubleEndedIterator {
-        (0..self.len.get()).map(move |offset| self.first_ordinal + offset * self.stride.get())
+    pub fn scans(&self) -> &[PlanScanIdentity] {
+        &self.scans
     }
 }
 
@@ -547,10 +483,9 @@ pub(crate) fn build_attempt_schedule_with_catalogs(
                 identity: TaskIdentity::new(execution, stage_id, task_id, backend),
                 node_execution,
                 instance_index,
-                scan_work: Box::new([]),
+                scans: fragment.scans.iter().map(|scan| scan.scan).collect(),
             });
         }
-        assign_scan_work(&fragment.scans, &mut tasks)?;
         scheduled.push(ScheduledFragment {
             fragment_id,
             stage_id,
@@ -661,10 +596,13 @@ pub(crate) fn protocol_fixture_schedule(
                 identity: TaskIdentity::new(execution, stage, id, backend),
                 node_execution,
                 instance_index,
-                scan_work: Box::new([]),
+                scans: facts[&fragment_id]
+                    .scans
+                    .iter()
+                    .map(|scan| scan.scan)
+                    .collect(),
             });
         }
-        assign_scan_work(&facts[&fragment_id].scans, &mut tasks)?;
         fragments.push(ScheduledFragment {
             fragment_id,
             stage_id: stage,
@@ -691,68 +629,14 @@ pub(crate) fn protocol_fixture_schedule(
 }
 
 fn scan_fragment_parallelism(scans: &[ScanSchedulingFacts], backend_count: usize) -> usize {
-    let mut parallelism = 1;
-    for scan in scans {
-        match scan.work {
-            BackendScanWork::Empty => {}
-            BackendScanWork::RuntimeSplits { placement } => {
-                let contribution = match placement {
-                    RuntimeSplitPlacement::SingleUnit => 1,
-                    RuntimeSplitPlacement::Spread => backend_count,
-                };
-                parallelism = parallelism.max(contribution);
-            }
-            BackendScanWork::FrozenUnits { count } => parallelism = parallelism.max(count.get()),
-        }
+    if scans
+        .iter()
+        .any(|scan| scan.placement == RuntimeSplitPlacement::Spread)
+    {
+        backend_count
+    } else {
+        1
     }
-    parallelism.min(backend_count)
-}
-
-fn assign_scan_work(
-    scans: &[ScanSchedulingFacts],
-    tasks: &mut [ScheduledTask],
-) -> Result<(), AttemptScheduleError> {
-    let mut assigned = (0..tasks.len()).map(|_| Vec::new()).collect::<Vec<_>>();
-    for &ScanSchedulingFacts { scan, work } in scans {
-        match work {
-            BackendScanWork::Empty => {}
-            BackendScanWork::RuntimeSplits { .. } => {
-                for task in &mut assigned {
-                    task.push(ScheduledScanWork {
-                        scan,
-                        assignment: ScheduledScanAssignment::RuntimeSplits,
-                    });
-                }
-            }
-            BackendScanWork::FrozenUnits { count } => {
-                let total = count.get();
-                let task_count = assigned.len();
-                let stride = NonZeroUsize::new(task_count).ok_or_else(|| {
-                    AttemptScheduleError::new("frozen scan work has no scheduled task")
-                })?;
-                for (index, task) in assigned.iter_mut().enumerate() {
-                    if index < total {
-                        let len = 1 + (total - 1 - index) / task_count;
-                        task.push(ScheduledScanWork {
-                            scan,
-                            assignment: ScheduledScanAssignment::FrozenUnits {
-                                units: ScheduledFrozenUnits {
-                                    first_ordinal: index,
-                                    stride,
-                                    len: NonZeroUsize::new(len)
-                                        .expect("nonempty strided assignment has nonzero length"),
-                                },
-                            },
-                        });
-                    }
-                }
-            }
-        }
-    }
-    for (task, scan_work) in tasks.iter_mut().zip(assigned) {
-        task.scan_work = scan_work.into_boxed_slice();
-    }
-    Ok(())
 }
 
 fn schedule_edges(
@@ -874,7 +758,7 @@ mod tests {
 
     /// Two fragments with one completed scan and one gather boundary. The
     /// scheduler consumes these values, not a planner tree.
-    fn scan_edge_inputs(work: BackendScanWork) -> ExecutionSchedulingFacts {
+    fn scan_edge_inputs(placement: RuntimeSplitPlacement) -> ExecutionSchedulingFacts {
         let candidate = crate::completed_plan_fixture::completed_scan_candidate([57; 16]);
         let scan = PlanScanIdentity::new(PlanSeal::Version(candidate.plan().version()), 1, 0);
         ExecutionSchedulingFacts {
@@ -885,7 +769,7 @@ mod tests {
                     required_catalogs: Default::default(),
                     fragment_id: 1,
                     placement: novarocks_physical_plan::StagePlacementPolicy::ScanWork,
-                    scans: vec![ScanSchedulingFacts { scan, work }],
+                    scans: vec![ScanSchedulingFacts { scan, placement }],
                 },
                 FragmentSchedulingFacts {
                     required_catalogs: Default::default(),
@@ -909,13 +793,13 @@ mod tests {
         execution: QueryExecutionId,
         coordinator: CoordinatorProcessId,
         backends: &[WorkerProcessId],
-        work: BackendScanWork,
+        placement: RuntimeSplitPlacement,
     ) -> AttemptSchedule {
         build_attempt_schedule(
             execution,
             coordinator,
             backends,
-            &scan_edge_inputs(work),
+            &scan_edge_inputs(placement),
             #[cfg(novarocks_dev_controls)]
             Ok(None),
         )
@@ -928,9 +812,7 @@ mod tests {
             execution(1),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             &[],
-            &scan_edge_inputs(BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::Spread,
-            }),
+            &scan_edge_inputs(RuntimeSplitPlacement::Spread),
             #[cfg(novarocks_dev_controls)]
             Ok(None),
         )
@@ -950,21 +832,21 @@ mod tests {
             execution,
             coordinator,
             &backends,
-            BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::Spread,
-            },
+            RuntimeSplitPlacement::Spread,
         );
 
         let scan_fragment = schedule
             .fragments()
             .iter()
-            .find(|fragment| !fragment.tasks()[0].scan_work().is_empty())
+            .find(|fragment| !fragment.tasks()[0].scans().is_empty())
             .unwrap();
         assert_eq!(scan_fragment.tasks().len(), 3);
-        assert!(scan_fragment.tasks().iter().all(|task| matches!(
-            task.scan_work()[0].assignment(),
-            ScheduledScanAssignment::RuntimeSplits
-        )));
+        assert!(
+            scan_fragment
+                .tasks()
+                .iter()
+                .all(|task| task.scans().len() == 1 && task.scans()[0].node_id() == 0)
+        );
         assert_eq!(schedule.root().query_execution_id(), execution);
         assert_eq!(
             schedule
@@ -1005,31 +887,22 @@ mod tests {
             execution(1),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             &backends(3),
-            BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::SingleUnit,
-            },
+            RuntimeSplitPlacement::SingleUnit,
         );
         let scan = &schedule.fragments()[0];
         assert_eq!(scan.tasks().len(), 1);
-        assert!(matches!(
-            scan.tasks()[0].scan_work()[0].assignment(),
-            ScheduledScanAssignment::RuntimeSplits
-        ));
+        assert_eq!(scan.tasks()[0].scans().len(), 1);
         assert_eq!(schedule.edges()[0].sender_count().get(), 1);
     }
 
     #[test]
     fn single_unit_scan_does_not_constrain_a_spread_scan_in_the_same_fragment() {
-        let mut inputs = scan_edge_inputs(BackendScanWork::RuntimeSplits {
-            placement: RuntimeSplitPlacement::SingleUnit,
-        });
+        let mut inputs = scan_edge_inputs(RuntimeSplitPlacement::SingleUnit);
         let single = inputs.fragments[0].scans[0].scan;
         let spread = PlanScanIdentity::new(single.plan(), single.fragment_id(), 1);
         inputs.fragments[0].scans.push(ScanSchedulingFacts {
             scan: spread,
-            work: BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::Spread,
-            },
+            placement: RuntimeSplitPlacement::Spread,
         });
         let schedule = build_attempt_schedule(
             execution(1),
@@ -1043,15 +916,7 @@ mod tests {
         let tasks = schedule.fragments()[0].tasks();
         assert_eq!(tasks.len(), 3);
         for task in tasks {
-            assert_eq!(task.scan_work().len(), 2);
-            assert_eq!(task.scan_work()[0].scan(), single);
-            assert_eq!(task.scan_work()[1].scan(), spread);
-            assert!(
-                task.scan_work().iter().all(|work| matches!(
-                    work.assignment(),
-                    ScheduledScanAssignment::RuntimeSplits
-                ))
-            );
+            assert_eq!(task.scans(), &[single, spread]);
         }
         assert_eq!(schedule.edges()[0].sender_count().get(), 3);
     }
@@ -1060,12 +925,8 @@ mod tests {
     fn ignoring_single_unit_hint_still_assigns_runtime_splits_to_every_task() {
         // The connector still enumerates one unit. Choosing wider placement
         // changes only the number of receivers, not the assignment protocol.
-        let mut inputs = scan_edge_inputs(BackendScanWork::RuntimeSplits {
-            placement: RuntimeSplitPlacement::SingleUnit,
-        });
-        inputs.fragments[0].scans[0].work = BackendScanWork::RuntimeSplits {
-            placement: RuntimeSplitPlacement::Spread,
-        };
+        let mut inputs = scan_edge_inputs(RuntimeSplitPlacement::SingleUnit);
+        inputs.fragments[0].scans[0].placement = RuntimeSplitPlacement::Spread;
         let schedule = build_attempt_schedule(
             execution(1),
             novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -1076,164 +937,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(schedule.fragments()[0].tasks().len(), 3);
-        assert!(schedule.fragments()[0].tasks().iter().all(|task| {
-            task.scan_work().len() == 1
-                && matches!(
-                    task.scan_work()[0].assignment(),
-                    ScheduledScanAssignment::RuntimeSplits
-                )
-        }));
-    }
-
-    #[test]
-    fn frozen_units_have_exact_task_assignments() {
-        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let backends = backends(3);
-        let frozen = build_scan_edge(
-            execution(2),
-            coordinator,
-            &backends,
-            BackendScanWork::FrozenUnits {
-                count: std::num::NonZeroUsize::new(5).unwrap(),
-            },
-        );
-        let frozen_scan = frozen
-            .fragments()
-            .iter()
-            .find(|fragment| !fragment.tasks()[0].scan_work().is_empty())
-            .unwrap();
-        assert_eq!(frozen_scan.tasks().len(), 3);
-        let mut units = frozen_scan
-            .tasks()
-            .iter()
-            .flat_map(|task| {
-                task.scan_work()[0]
-                    .assignment()
-                    .frozen_units()
-                    .unwrap()
-                    .ordinals()
-            })
-            .collect::<Vec<_>>();
-        units.sort_unstable();
-        assert_eq!(units, vec![0, 1, 2, 3, 4]);
-    }
-
-    #[test]
-    fn empty_static_scan_keeps_one_fragment_task_without_scan_assignment() {
-        let execution = execution(1);
-        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let backends = backends(3);
-        let scheduling = scan_edge_inputs(BackendScanWork::Empty);
-        let scan_fragment_id = scheduling
-            .fragments
-            .iter()
-            .find(|fragment| !fragment.scans.is_empty())
-            .unwrap()
-            .fragment_id;
-        let schedule = build_attempt_schedule(
-            execution,
-            coordinator,
-            &backends,
-            &scheduling,
-            #[cfg(novarocks_dev_controls)]
-            Ok(None),
-        )
-        .unwrap();
-        let scan_fragment = schedule
-            .fragments()
-            .iter()
-            .find(|fragment| fragment.fragment_id() == scan_fragment_id)
-            .unwrap();
-
-        assert_eq!(scan_fragment.tasks().len(), 1);
-        assert!(scan_fragment.tasks()[0].scan_work().is_empty());
-    }
-
-    #[test]
-    fn frozen_unit_assignment_omits_empty_task_entries() {
-        let scan = scan_edge_inputs(BackendScanWork::Empty)
-            .fragments
-            .iter()
-            .find_map(|fragment| fragment.scans.first().map(|scan| scan.scan))
-            .expect("the stream-edge fixture reads one connector");
-        let execution = execution(1);
-        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let backends = backends(3);
-        let stage = StageId::new(1).unwrap();
-        let mut tasks = backends
-            .iter()
-            .enumerate()
-            .map(|(index, &backend)| ScheduledTask {
-                identity: TaskIdentity::new(
-                    execution,
-                    stage,
-                    TaskId::new((index + 1) as u32).unwrap(),
-                    backend,
-                ),
-                node_execution: NodeExecutionRef::new(execution, coordinator, backend),
-                instance_index: index,
-                scan_work: Box::new([]),
-            })
-            .collect::<Vec<_>>();
-        assign_scan_work(
-            &[ScanSchedulingFacts {
-                scan,
-                work: BackendScanWork::FrozenUnits {
-                    count: std::num::NonZeroUsize::new(1).unwrap(),
-                },
-            }],
-            &mut tasks,
-        )
-        .unwrap();
-        assert_eq!(
-            tasks[0].scan_work()[0]
-                .assignment()
-                .frozen_units()
-                .unwrap()
-                .ordinals()
-                .collect::<Vec<_>>(),
-            vec![0]
-        );
-        assert!(tasks[1].scan_work().is_empty());
-        assert!(tasks[2].scan_work().is_empty());
-    }
-
-    #[test]
-    fn maximum_frozen_unit_count_stays_compact_and_exact() {
-        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let backends = backends(3);
-        let schedule = build_scan_edge(
-            execution(1),
-            coordinator,
-            &backends,
-            BackendScanWork::FrozenUnits {
-                count: NonZeroUsize::new(usize::MAX).unwrap(),
-            },
-        );
-        let scan_fragment = schedule
-            .fragments()
-            .iter()
-            .find(|fragment| !fragment.tasks()[0].scan_work().is_empty())
-            .unwrap();
-        let assignments = scan_fragment
-            .tasks()
-            .iter()
-            .map(|task| *task.scan_work()[0].assignment().frozen_units().unwrap())
-            .collect::<Vec<_>>();
-
-        assert_eq!(assignments.len(), 3);
-        assert_eq!(
-            assignments
+        assert!(
+            schedule.fragments()[0]
+                .tasks()
                 .iter()
-                .map(|units| units.len().get() as u128)
-                .sum::<u128>(),
-            usize::MAX as u128
+                .all(|task| task.scans() == [inputs.fragments[0].scans[0].scan])
         );
-        for (index, units) in assignments.into_iter().enumerate() {
-            assert_eq!(units.first_ordinal(), index);
-            assert_eq!(units.stride().get(), 3);
-            assert!(units.ordinals().next_back().unwrap() < usize::MAX);
-        }
     }
 
     #[test]
@@ -1244,17 +953,13 @@ mod tests {
             execution(1),
             coordinator,
             &backends,
-            BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::Spread,
-            },
+            RuntimeSplitPlacement::Spread,
         );
         let second = build_scan_edge(
             execution(2),
             coordinator,
             &backends,
-            BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::Spread,
-            },
+            RuntimeSplitPlacement::Spread,
         );
         assert_ne!(first.root(), second.root());
         assert_eq!(
@@ -1298,17 +1003,13 @@ mod tests {
             execution,
             coordinator,
             &forward,
-            BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::Spread,
-            },
+            RuntimeSplitPlacement::Spread,
         );
         let second = build_scan_edge(
             execution,
             coordinator,
             &reverse,
-            BackendScanWork::RuntimeSplits {
-                placement: RuntimeSplitPlacement::Spread,
-            },
+            RuntimeSplitPlacement::Spread,
         );
         let identities = |schedule: &AttemptSchedule| {
             schedule
@@ -1345,7 +1046,7 @@ mod tests {
 
     #[test]
     fn scheduling_preserves_sparse_edge_ids_across_reordering_and_rejects_duplicates() {
-        let mut plan = scan_edge_inputs(BackendScanWork::Empty);
+        let mut plan = scan_edge_inputs(RuntimeSplitPlacement::SingleUnit);
         let mut another = plan.edges[0];
         another.edge_id = ExchangeEdgeId::new(42).unwrap();
         another.target_exchange_node_id = 1;
@@ -1356,7 +1057,7 @@ mod tests {
             execution(1),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             &backends(1),
-            BackendScanWork::Empty,
+            RuntimeSplitPlacement::SingleUnit,
         );
         let edges = schedule_edges(&plan, &schedule.fragments).unwrap();
         assert_eq!(
@@ -1385,9 +1086,7 @@ mod tests {
             novarocks_cluster_types::testkit::worker_process_id(),
             novarocks_cluster_types::testkit::worker_process_id(),
         ];
-        let plan = scan_edge_inputs(BackendScanWork::RuntimeSplits {
-            placement: RuntimeSplitPlacement::SingleUnit,
-        });
+        let plan = scan_edge_inputs(RuntimeSplitPlacement::SingleUnit);
         let schedule = build_attempt_schedule(
             execution,
             coordinator,

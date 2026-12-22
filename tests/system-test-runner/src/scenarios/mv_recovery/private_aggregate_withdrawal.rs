@@ -32,15 +32,13 @@ const STATE_RECORD: &str = "novarocks.doc.v2.record.novarocks.mv.aggregate-state
 const HEALTHY_TOKEN: &str = "withdrawal-healthy";
 const HEALTHY_PHASE: &str = "aggregate-state-committed";
 
-const SUMMARY_TOKEN: &str = "omit-original-state-summary";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Reuse,
     ForceFull,
     ScanCost,
     Healthy,
-    MissingSummary,
+    Incremental,
 }
 
 impl Case {
@@ -50,7 +48,7 @@ impl Case {
             Self::ForceFull => "forced",
             Self::ScanCost => "cost",
             Self::Healthy => "healthy",
-            Self::MissingSummary => "no_summary",
+            Self::Incremental => "incremental",
         }
     }
     fn source(self) -> &'static str {
@@ -59,7 +57,7 @@ impl Case {
             Self::ForceFull => "forced_orders",
             Self::ScanCost => "cost_orders",
             Self::Healthy => "healthy_orders",
-            Self::MissingSummary => "no_summary_orders",
+            Self::Incremental => "incremental_orders",
         }
     }
     fn target(self) -> &'static str {
@@ -68,7 +66,7 @@ impl Case {
             Self::ForceFull => "forced_mv",
             Self::ScanCost => "cost_mv",
             Self::Healthy => "healthy_mv",
-            Self::MissingSummary => "no_summary_mv",
+            Self::Incremental => "incremental_mv",
         }
     }
     fn refresh(self) -> String {
@@ -105,9 +103,6 @@ pub(super) fn fault_specs(cluster_size: usize) -> Vec<StatementSpec> {
         .collect()
 }
 
-pub(super) fn summary_grant() -> novarocks_dev_controls::session::DomainGrant {
-    control_plan::omit_state_summary(CATALOG, NS, Case::MissingSummary.target(), SUMMARY_TOKEN)
-}
 pub(super) fn healthy_grant(root: &Path) -> Result<novarocks_dev_controls::session::DomainGrant> {
     let hold = healthy_hold(root);
     fs::create_dir_all(&hold)?;
@@ -141,7 +136,7 @@ struct PreparedCase {
 
 pub(super) struct PreparedCases {
     missing: [PreparedCase; 3],
-    summary: PreparedCase,
+    incremental: PreparedCase,
     healthy: PreparedCase,
 }
 
@@ -181,7 +176,7 @@ pub(super) fn prepare(
                 Some(faults.take(2)?),
             )?,
         ],
-        summary: prepare_case(context, conn, rest, proxy, Case::MissingSummary, None)?,
+        incremental: prepare_case(context, conn, rest, proxy, Case::Incremental, None)?,
         healthy: prepare_case(context, conn, rest, proxy, Case::Healthy, None)?,
     })
 }
@@ -379,7 +374,7 @@ pub(super) fn verify(
     for prepared in cases.missing {
         conn = verify_missing(context, conn, rest, proxy, row_reader, objects, prepared)?;
     }
-    verify_missing_summary(context, &mut conn, rest, proxy, cases.summary)?;
+    verify_incremental(context, &mut conn, rest, proxy, cases.incremental)?;
     verify_healthy(context, conn, rest, proxy, cases.healthy)
 }
 
@@ -573,7 +568,7 @@ fn verify_missing(
     Ok(successor)
 }
 
-fn verify_missing_summary(
+fn verify_incremental(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
     rest: &str,
@@ -588,43 +583,6 @@ fn verify_missing_summary(
         plan.iter()
             .any(|(line,)| line == "Aggregate state write: Incremental")
     );
-    let (terminal, pages) = observe_refresh(conn, &sql);
-    let failure = terminal.expect_err("missing T withdrawal summary must fail");
-    let error = mv_public_error(&failure)?;
-    ensure!(
-        error
-            .message
-            .contains("Aggregate MV computation lacks withdrawal verification for the state table"),
-        "unexpected failure: {error:?}"
-    );
-    let marker = format!(
-        "{} catalog={CATALOG} namespace={NS} mv={} token={SUMMARY_TOKEN}",
-        novarocks_observation_markers::MV_AGGREGATE_STATE_SUMMARY_OMITTED,
-        prepared.case.target()
-    );
-    ensure!(
-        context
-            .handle()
-            .fe_log_contents()?
-            .matches(marker.as_str())
-            .count()
-            == 1
-    );
-    before.require(observation(proxy, &prepared)?, 0, 0)?;
-    let requests = proxy.request_observations()?;
-    let trace = &requests[before.requests..];
-    for table in [&prepared.state, &prepared.storage] {
-        ensure!(trace.iter().all(|e|!matches!(&e.event,CatalogRequestEvent::Received{method,path,..} if method=="POST" && path.ends_with(&format!("/namespaces/{NS}/tables/{table}")))));
-    }
-    ensure!(
-        prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?
-            && prepared.old_t == load_metadata(context, rest, NS, &prepared.state)?
-    );
-    write_json(
-        &prepared.artifact,
-        "02-omitted-summary.json",
-        &json!({"marker":marker,"plan":plan,"terminal":pages,"requests":trace}),
-    )?;
     conn.execute(&sql)?;
     before.require(observation(proxy, &prepared)?, 1, 1)?;
     let state = load_metadata(context, rest, NS, &prepared.state)?;

@@ -87,7 +87,6 @@ fn prepare(
             None,
             None,
             None,
-            None,
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),

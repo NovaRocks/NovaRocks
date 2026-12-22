@@ -29,7 +29,7 @@
 //! typed facts, for owners that need to prove two values are the same; it is
 //! not a creation contract.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -38,16 +38,16 @@ use std::sync::{Arc, OnceLock};
 
 pub use novarocks_connector_types::CatalogHandle;
 
-use novarocks_cluster_types::WorkerProcessId;
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_cluster_types::{RpcEndpoint, UniqueId};
 
 use crate::failure::{FailureReason, domain};
-use crate::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
+use crate::task_execution::domain::ExchangeEdgeId;
 
 /// The exact static catalog expected by admitted work is unavailable locally.
 pub const CATALOG_NOT_AVAILABLE_REASON: FailureReason =
     FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9023).unwrap());
-use crate::task_execution::identity::TaskIdentity;
+use crate::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct FragmentContractVersion(u16);
@@ -181,19 +181,12 @@ impl RuntimeEndpoint {
 
 /// One frozen destination of one push exchange edge.
 ///
-/// It carries both addresses on purpose. The task identity is the protocol
-/// fence; the fragment catalog name is the execution kernel's key, and it is
-/// what an actual exchange frame carries. Freezing the one-to-one mapping here
-/// is what makes the two provably the same target rather than two
-/// independently derived guesses.
-///
 /// The producer's sender position is not here. Every destination of one edge
 /// counts the producer at the same position, so that fact belongs to the
 /// [`ExchangeEdge`] and exists once.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExchangeDestination {
     task: TaskIdentity,
-    task_key: UniqueId,
     endpoint: RuntimeEndpoint,
     destination_node_id: FragmentNodeId,
 }
@@ -201,21 +194,14 @@ pub struct ExchangeDestination {
 impl ExchangeDestination {
     pub const fn new(
         task: TaskIdentity,
-        task_key: UniqueId,
         endpoint: RuntimeEndpoint,
         destination_node_id: FragmentNodeId,
     ) -> Self {
         Self {
             task,
-            task_key,
             endpoint,
             destination_node_id,
         }
-    }
-
-    /// The execution kernel's key for this destination.
-    pub const fn task_key(&self) -> UniqueId {
-        self.task_key
     }
 
     pub const fn task(&self) -> TaskIdentity {
@@ -275,23 +261,14 @@ impl ExchangeEdge {
                 return Err(DescriptorError::EdgeDestinationNodeMismatch(edge_id));
             }
         }
-        // A destination set is a set, on both addresses. A repeated task would
-        // double-count senders on this edge, and a repeated kernel key would
-        // make a send ambiguous. This mirrors what an inbound node already
-        // requires of its source set.
+        // Repeating a destination would double-count senders on this edge.
         let mut by_task: Vec<TaskIdentity> = destinations
             .iter()
             .map(|destination| destination.task())
             .collect();
         by_task.sort_unstable();
         by_task.dedup();
-        let mut by_key: Vec<UniqueId> = destinations
-            .iter()
-            .map(|destination| destination.task_key())
-            .collect();
-        by_key.sort_unstable();
-        by_key.dedup();
-        if by_task.len() != destinations.len() || by_key.len() != destinations.len() {
+        if by_task.len() != destinations.len() {
             return Err(DescriptorError::DuplicateEdgeDestination(edge_id));
         }
         Ok(Self {
@@ -333,22 +310,18 @@ impl ExchangeEdge {
 
 /// One frozen source of one inbound exchange node.
 ///
-/// An inbound frame identifies its sender by the kernel key, so the frozen set
-/// has to be searchable by that key. Carrying the task identity alongside it
-/// is what turns "a frame from some instance" into "a frame from exactly this
-/// task on exactly this process".
+/// An inbound frame names its original Task and its ordinal among all
+/// producers of the destination node.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct ExchangeSource {
     task: TaskIdentity,
-    task_key: UniqueId,
     sender_ordinal: u32,
 }
 
 impl ExchangeSource {
-    pub const fn new(task: TaskIdentity, task_key: UniqueId, sender_ordinal: u32) -> Self {
+    pub const fn new(task: TaskIdentity, sender_ordinal: u32) -> Self {
         Self {
             task,
-            task_key,
             sender_ordinal,
         }
     }
@@ -357,20 +330,12 @@ impl ExchangeSource {
         self.task
     }
 
-    pub const fn task_key(self) -> UniqueId {
-        self.task_key
-    }
-
     pub const fn sender_ordinal(self) -> u32 {
         self.sender_ordinal
     }
 }
 
-#[derive(Debug)]
-struct InboundSources {
-    by_task: HashSet<TaskIdentity>,
-    by_kernel_key: HashMap<UniqueId, usize>,
-}
+type InboundSources = HashMap<TaskIdentity, usize>;
 
 /// One inbound exchange node of a consumer task.
 ///
@@ -408,13 +373,7 @@ impl ExchangeInbound {
         let mut by_task: Vec<TaskIdentity> = sources.iter().map(|source| source.task()).collect();
         by_task.sort_unstable();
         by_task.dedup();
-        let mut by_key: Vec<UniqueId> = sources.iter().map(|source| source.task_key()).collect();
-        by_key.sort_unstable();
-        by_key.dedup();
-        // Both addresses must be unique: two tasks sharing one kernel key
-        // would make a frame ambiguous, and one task appearing twice would
-        // inflate the expected sender count.
-        if by_task.len() != sources.len() || by_key.len() != sources.len() {
+        if by_task.len() != sources.len() {
             return Err(DescriptorError::DuplicateInboundSource(node_id));
         }
         let mut ordinals = sources
@@ -481,26 +440,23 @@ impl ExchangeInbound {
 
     fn source_index(&self) -> &InboundSources {
         self.source_index.get_or_init(|| {
-            let mut by_task = HashSet::with_capacity(self.sources.len());
-            let mut by_kernel_key = HashMap::with_capacity(self.sources.len());
-            for (index, source) in self.sources.iter().enumerate() {
-                by_task.insert(source.task());
-                by_kernel_key.insert(source.task_key(), index);
-            }
-            Arc::new(InboundSources {
-                by_task,
-                by_kernel_key,
-            })
+            Arc::new(
+                self.sources
+                    .iter()
+                    .enumerate()
+                    .map(|(index, source)| (source.task(), index))
+                    .collect(),
+            )
         })
     }
 
     pub fn accepts_source(&self, source: TaskIdentity) -> bool {
-        self.source_index().by_task.contains(&source)
+        self.source_index().contains_key(&source)
     }
 
-    /// Resolves the frozen source that an inbound frame's kernel key names.
-    pub fn source_by_kernel_key(&self, key: UniqueId) -> Option<ExchangeSource> {
-        let index = *self.source_index().by_kernel_key.get(&key)?;
+    /// Resolves the frozen source by its full task identity.
+    pub fn source_by_task(&self, task: TaskIdentity) -> Option<ExchangeSource> {
+        let index = *self.source_index().get(&task)?;
         Some(self.sources[index])
     }
 }
@@ -573,7 +529,7 @@ impl InboundExchangeIndex {
     /// Inline storage and initialized entries, excluding allocator overhead.
     pub fn metadata_bytes_estimate(&self) -> Option<usize> {
         use std::mem::{size_of, size_of_val};
-        let source_index_entry = size_of::<(UniqueId, usize)>();
+        let source_index_entry = size_of::<(TaskIdentity, usize)>();
         let mut bytes = size_of::<Self>().checked_add(size_of_val(self.nodes()))?;
         bytes = bytes.checked_add(
             self.by_node
@@ -588,8 +544,7 @@ impl InboundExchangeIndex {
             if let Some(index) = node.source_index.get() {
                 bytes = bytes
                     .checked_add(size_of::<InboundSources>())?
-                    .checked_add(index.by_task.len().checked_mul(size_of::<TaskIdentity>())?)?
-                    .checked_add(index.by_kernel_key.len().checked_mul(source_index_entry)?)?;
+                    .checked_add(index.len().checked_mul(source_index_entry)?)?;
             }
         }
         Some(bytes)
@@ -688,8 +643,6 @@ pub enum DescriptorError {
     InvalidPositionShardSourceDops(FragmentNodeId),
     DuplicateEdgeId,
     DuplicateInboundNode,
-    DuplicateSplitPlanNode(PlanNodeId),
-    UnorderedCatalogHandles,
 }
 
 impl fmt::Display for DescriptorError {
@@ -736,11 +689,6 @@ impl fmt::Display for DescriptorError {
             Self::DuplicateInboundNode => {
                 formatter.write_str("topology repeats an inbound exchange node")
             }
-            Self::DuplicateSplitPlanNode(node) => {
-                write!(formatter, "descriptor repeats split plan node {node}")
-            }
-            Self::UnorderedCatalogHandles => formatter
-                .write_str("descriptor catalog handles must be strictly ordered and unique"),
         }
     }
 }
@@ -760,9 +708,7 @@ impl crate::failure::FailureProjection for DescriptorError {
             Self::InvalidInboundSenderOrdinals { .. } => 1026,
             Self::DuplicateEdgeId => 1027,
             Self::DuplicateInboundNode => 1028,
-            Self::DuplicateSplitPlanNode(_) => 1029,
             Self::InvalidPositionShardSourceDops(_) => 1030,
-            Self::UnorderedCatalogHandles => 1031,
             Self::InboundSenderCountOverflow(_) => 1035,
         };
         FailureFact::new(
@@ -772,545 +718,54 @@ impl crate::failure::FailureProjection for DescriptorError {
     }
 }
 
-/// The protocol facts one task is addressed by.
+/// Deployment facts known before compiling the fragment package.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskDescriptor {
     identity: TaskIdentity,
-    task_key: UniqueId,
+    coordinator: CoordinatorProcessId,
     pipeline_dop: NonZeroUsize,
-    split_plan_nodes: Vec<PlanNodeId>,
     topology: ExchangeTopology,
-    catalog_handles: Option<Arc<[CatalogHandle]>>,
 }
 
 impl TaskDescriptor {
-    /// Builds a descriptor, rejecting every shape the protocol does not
-    /// allow.
-    ///
-    /// `task_key` is the execution kernel's local key. It is
-    /// derived one-to-one from `identity` by the coordinator and is never a
-    /// second wire admission identity: nothing selects a backend, retries, or
-    /// reaches a terminal state through it.
-    pub fn try_new(
+    pub fn new(
         identity: TaskIdentity,
-        task_key: UniqueId,
+        coordinator: CoordinatorProcessId,
         pipeline_dop: NonZeroUsize,
-        split_plan_nodes: Vec<PlanNodeId>,
         topology: ExchangeTopology,
-    ) -> Result<Self, DescriptorError> {
-        let mut sorted = split_plan_nodes.clone();
-        sorted.sort_unstable();
-        let unique = sorted.len();
-        sorted.dedup();
-        if sorted.len() != unique {
-            let duplicate = split_plan_nodes
-                .iter()
-                .enumerate()
-                .find(|(index, node)| split_plan_nodes[..*index].contains(node))
-                .map(|(_, node)| *node)
-                .expect("a duplicate exists");
-            return Err(DescriptorError::DuplicateSplitPlanNode(duplicate));
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             identity,
-            task_key,
+            coordinator,
             pipeline_dop,
-            split_plan_nodes,
             topology,
-            catalog_handles: None,
-        })
-    }
-
-    /// Freeze the exact task catalog subset. Absence is the predecessor
-    /// metadata shape, distinct from a present empty subset.
-    pub fn try_with_catalog_handles(
-        mut self,
-        handles: Arc<[CatalogHandle]>,
-    ) -> Result<Self, DescriptorError> {
-        if handles.windows(2).any(|pair| pair[0] >= pair[1]) {
-            return Err(DescriptorError::UnorderedCatalogHandles);
         }
-        self.catalog_handles = Some(handles);
-        Ok(self)
-    }
-
-    pub fn catalog_handles(&self) -> Option<&[CatalogHandle]> {
-        self.catalog_handles.as_deref()
-    }
-
-    pub fn share_catalog_handles(&self) -> Option<Arc<[CatalogHandle]>> {
-        self.catalog_handles.clone()
     }
 
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
     }
-
-    /// The execution kernel's local fragment instance key.
-    pub const fn task_key(&self) -> UniqueId {
-        self.task_key
+    pub const fn coordinator_process_id(&self) -> CoordinatorProcessId {
+        self.coordinator
     }
-
-    pub const fn pipeline_dop(&self) -> NonZeroUsize {
-        self.pipeline_dop
-    }
-
-    /// The plan nodes that accept split assignments. A split naming any other
-    /// node is rejected as an unknown domain member.
-    pub fn split_plan_nodes(&self) -> &[PlanNodeId] {
-        &self.split_plan_nodes
-    }
-
-    pub fn accepts_split_plan_node(&self, node: PlanNodeId) -> bool {
-        self.split_plan_nodes.contains(&node)
-    }
-
-    pub const fn topology(&self) -> &ExchangeTopology {
-        &self.topology
-    }
-
-    /// The backend process this task belongs to.
     pub const fn worker_process_id(&self) -> WorkerProcessId {
         self.identity.worker_process_id()
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        DescriptorError, ExchangeDestination, ExchangeEdge, ExchangeInbound, ExchangeSource,
-        ExchangeTopology, TaskDescriptor,
-    };
-    use crate::task_execution::domain::{ExchangeEdgeId, PlanNodeId};
-    use crate::task_execution::identity::TaskIdentity;
-    use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use crate::{DataStreamPartitionType, FragmentNodeId, RuntimeEndpoint};
-    use novarocks_cluster_types::UniqueId;
-    use novarocks_cluster_types::WorkerProcessId;
-    use std::num::{NonZeroU32, NonZeroUsize};
-
-    const OWN_KEY: UniqueId = UniqueId::new(1, 2);
-
-    fn execution() -> QueryExecutionId {
-        QueryExecutionId::new(QueryId::new(7, 9), AttemptId::new(1).expect("nonzero"))
-            .expect("nonzero query")
-    }
-
-    fn task(stage: u32, id: u32, backend: WorkerProcessId) -> TaskIdentity {
-        TaskIdentity::new(
-            execution(),
-            StageId::new(stage).expect("nonzero stage"),
-            TaskId::new(id).expect("nonzero task"),
-            backend,
+    pub const fn node_execution(&self) -> NodeExecutionRef {
+        NodeExecutionRef::new(
+            self.identity.query_execution_id(),
+            self.coordinator,
+            self.worker_process_id(),
         )
     }
-
-    /// The kernel key the coordinator derives for one task. The mapping only has
-    /// to be one-to-one, which a distinct value per task id satisfies.
-    fn key(stage: u32, id: u32) -> UniqueId {
-        UniqueId::new(i64::from(stage), i64::from(id))
+    pub const fn task_key(&self) -> UniqueId {
+        self.identity.task_key()
     }
-
-    fn endpoint() -> RuntimeEndpoint {
-        RuntimeEndpoint::new("127.0.0.1", 9060).expect("valid endpoint")
+    pub const fn pipeline_dop(&self) -> NonZeroUsize {
+        self.pipeline_dop
     }
-
-    fn count(value: u32) -> NonZeroU32 {
-        NonZeroU32::new(value).expect("nonzero")
-    }
-
-    fn edge_id(value: u32) -> ExchangeEdgeId {
-        ExchangeEdgeId::new(value).expect("nonzero edge")
-    }
-
-    fn destination(target: TaskIdentity, node: i32) -> ExchangeDestination {
-        ExchangeDestination::new(
-            target,
-            key(target.stage_id().get(), target.task_id().get()),
-            endpoint(),
-            FragmentNodeId::new(node),
-        )
-    }
-
-    fn edge(
-        id: u32,
-        node: i32,
-        destinations: Vec<ExchangeDestination>,
-        ordinal: u32,
-        senders: u32,
-    ) -> Result<ExchangeEdge, DescriptorError> {
-        ExchangeEdge::try_new(
-            edge_id(id),
-            FragmentNodeId::new(node),
-            DataStreamPartitionType::HashPartitioned,
-            destinations,
-            ordinal,
-            count(senders),
-        )
-    }
-
-    fn source(from: TaskIdentity) -> ExchangeSource {
-        ExchangeSource::new(
-            from,
-            key(from.stage_id().get(), from.task_id().get()),
-            from.task_id().get() - 1,
-        )
-    }
-
-    fn descriptor(
-        identity: TaskIdentity,
-        inbound: Vec<ExchangeInbound>,
-        outbound: Vec<ExchangeEdge>,
-    ) -> TaskDescriptor {
-        TaskDescriptor::try_new(
-            identity,
-            OWN_KEY,
-            NonZeroUsize::new(4).expect("nonzero dop"),
-            vec![PlanNodeId::new(3).expect("nonnegative")],
-            ExchangeTopology::try_new(outbound, inbound).expect("legal topology"),
-        )
-        .expect("legal descriptor")
-    }
-
-    #[test]
-    fn an_edges_sender_ordinal_must_be_below_its_sender_count() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        assert_eq!(
-            edge(1, 10, vec![destination(task(2, 1, backend), 10)], 3, 3),
-            Err(DescriptorError::SenderOrdinalOutOfRange {
-                ordinal: 3,
-                count: 3
-            })
-        );
-        let legal =
-            edge(1, 10, vec![destination(task(2, 1, backend), 10)], 2, 3).expect("legal edge");
-        assert_eq!(legal.sender_ordinal(), 2);
-        assert_eq!(legal.sender_count(), count(3));
-    }
-
-    /// The sender count is the target node's complete producer union, which
-    /// several edges share. An edge carrying one destination may therefore
-    /// count more senders than it has producers, and every destination of an
-    /// edge reads the same position.
-    #[test]
-    fn an_edges_sender_position_is_shared_by_every_destination() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let edge = edge(
-            4,
-            10,
-            vec![
-                destination(task(2, 1, backend), 10),
-                destination(task(2, 2, backend), 10),
-                destination(task(2, 3, backend), 10),
-            ],
-            5,
-            7,
-        )
-        .expect("legal edge");
-        assert_eq!(edge.destinations().len(), 3);
-        assert_eq!((edge.sender_ordinal(), edge.sender_count()), (5, count(7)));
-    }
-
-    #[test]
-    fn an_edge_needs_destinations_that_all_sit_on_its_node() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        assert_eq!(
-            edge(1, 10, Vec::new(), 0, 1),
-            Err(DescriptorError::EdgeWithoutDestinations(edge_id(1)))
-        );
-        assert_eq!(
-            edge(1, 10, vec![destination(task(2, 1, backend), 11)], 0, 1),
-            Err(DescriptorError::EdgeDestinationNodeMismatch(edge_id(1)))
-        );
-        let edge = edge(
-            1,
-            10,
-            vec![
-                destination(task(2, 1, backend), 10),
-                destination(task(2, 2, backend), 10),
-            ],
-            0,
-            1,
-        )
-        .expect("legal edge");
-        assert_eq!(edge.destinations().len(), 2);
-        assert_eq!(
-            edge.partitioning(),
-            DataStreamPartitionType::HashPartitioned
-        );
-    }
-
-    #[test]
-    fn an_edges_destination_set_is_a_set_on_both_addresses() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let target = task(2, 1, backend);
-        let repeated = destination(target, 10);
-        assert_eq!(
-            edge(1, 10, vec![repeated.clone(), repeated], 0, 1),
-            Err(DescriptorError::DuplicateEdgeDestination(edge_id(1))),
-            "a repeated destination would double-count senders on this edge"
-        );
-
-        // Two distinct tasks may not share one kernel key either: a send
-        // naming that key would be ambiguous.
-        let shared_key = ExchangeDestination::new(
-            task(2, 2, backend),
-            key(2, 1),
-            endpoint(),
-            FragmentNodeId::new(10),
-        );
-        assert_eq!(
-            edge(1, 10, vec![destination(target, 10), shared_key], 0, 1),
-            Err(DescriptorError::DuplicateEdgeDestination(edge_id(1)))
-        );
-
-        assert!(
-            edge(
-                1,
-                10,
-                vec![
-                    destination(task(2, 1, backend), 10),
-                    destination(task(2, 2, backend), 10),
-                ],
-                0,
-                1,
-            )
-            .is_ok(),
-            "two distinct destinations remain legal"
-        );
-    }
-
-    #[test]
-    fn an_inbound_nodes_sender_count_is_exactly_its_frozen_source_set() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        assert_eq!(
-            ExchangeInbound::try_new(
-                FragmentNodeId::new(10),
-                Vec::new(),
-                crate::ExchangeDeliveryRequirement::DemandDriven
-            ),
-            Err(DescriptorError::InboundWithoutSources(FragmentNodeId::new(
-                10
-            )))
-        );
-        let repeated = source(task(1, 1, backend));
-        assert_eq!(
-            ExchangeInbound::try_new(
-                FragmentNodeId::new(10),
-                vec![repeated, repeated],
-                crate::ExchangeDeliveryRequirement::DemandDriven
-            ),
-            Err(DescriptorError::DuplicateInboundSource(
-                FragmentNodeId::new(10)
-            ))
-        );
-        // Two distinct tasks may not share one kernel key either: a frame
-        // naming that key would be ambiguous.
-        assert_eq!(
-            ExchangeInbound::try_new(
-                FragmentNodeId::new(10),
-                vec![
-                    ExchangeSource::new(task(1, 1, backend), key(9, 9), 0),
-                    ExchangeSource::new(task(1, 2, backend), key(9, 9), 1),
-                ],
-                crate::ExchangeDeliveryRequirement::DemandDriven,
-            ),
-            Err(DescriptorError::DuplicateInboundSource(
-                FragmentNodeId::new(10)
-            ))
-        );
-        let inbound = ExchangeInbound::try_new(
-            FragmentNodeId::new(10),
-            vec![source(task(1, 1, backend)), source(task(1, 2, backend))],
-            crate::ExchangeDeliveryRequirement::DemandDriven,
-        )
-        .expect("legal inbound");
-        assert_eq!(inbound.expected_sender_count(), count(2));
-        assert!(inbound.accepts_source(task(1, 2, backend)));
-        assert!(!inbound.accepts_source(task(1, 3, backend)));
-        assert_eq!(
-            inbound.source_by_kernel_key(key(1, 2)).map(|s| s.task()),
-            Some(task(1, 2, backend))
-        );
-        assert_eq!(inbound.source_by_kernel_key(key(4, 4)), None);
-
-        for (invalid, received) in [
-            (
-                vec![
-                    ExchangeSource::new(task(1, 1, backend), key(1, 1), 0),
-                    ExchangeSource::new(task(1, 2, backend), key(1, 2), 0),
-                ],
-                vec![0, 0],
-            ),
-            (
-                vec![
-                    ExchangeSource::new(task(1, 1, backend), key(1, 1), 0),
-                    ExchangeSource::new(task(1, 2, backend), key(1, 2), 2),
-                ],
-                vec![0, 2],
-            ),
-        ] {
-            assert_eq!(
-                ExchangeInbound::try_new(
-                    FragmentNodeId::new(11),
-                    invalid,
-                    crate::ExchangeDeliveryRequirement::DemandDriven
-                ),
-                Err(DescriptorError::InvalidInboundSenderOrdinals {
-                    node: FragmentNodeId::new(11),
-                    expected: vec![0, 1],
-                    received,
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn topology_rejects_duplicate_edges_and_duplicate_inbound_nodes() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let random_edge = |id: u32| {
-            ExchangeEdge::try_new(
-                edge_id(id),
-                FragmentNodeId::new(10),
-                DataStreamPartitionType::Random,
-                vec![destination(task(2, 1, backend), 10)],
-                0,
-                count(1),
-            )
-            .expect("legal edge")
-        };
-        assert_eq!(
-            ExchangeTopology::try_new(vec![random_edge(1), random_edge(1)], Vec::new()),
-            Err(DescriptorError::DuplicateEdgeId)
-        );
-
-        let inbound = || {
-            ExchangeInbound::try_new(
-                FragmentNodeId::new(20),
-                vec![source(task(1, 1, backend))],
-                crate::ExchangeDeliveryRequirement::DemandDriven,
-            )
-            .expect("legal inbound")
-        };
-        assert_eq!(
-            ExchangeTopology::try_new(Vec::new(), vec![inbound(), inbound()]),
-            Err(DescriptorError::DuplicateInboundNode)
-        );
-
-        let topology =
-            ExchangeTopology::try_new(vec![random_edge(1), random_edge(2)], vec![inbound()])
-                .expect("legal topology");
-        assert_eq!(topology.edge_ids().count(), 2);
-        assert!(topology.edge(edge_id(2)).is_some());
-        assert!(topology.edge(edge_id(3)).is_none());
-        assert!(topology.inbound_node(FragmentNodeId::new(20)).is_some());
-        assert!(topology.inbound_node(FragmentNodeId::new(21)).is_none());
-    }
-
-    #[test]
-    fn descriptor_holds_the_exact_outbound_edge_facts() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let outbound = vec![
-            ExchangeEdge::try_new(
-                edge_id(1),
-                FragmentNodeId::new(10),
-                DataStreamPartitionType::Random,
-                vec![destination(task(2, 1, backend), 10)],
-                0,
-                count(1),
-            )
-            .expect("legal edge"),
-            ExchangeEdge::try_new(
-                edge_id(2),
-                FragmentNodeId::new(11),
-                DataStreamPartitionType::Unpartitioned,
-                vec![destination(task(3, 1, backend), 11)],
-                1,
-                count(2),
-            )
-            .expect("legal edge"),
-        ];
-        let descriptor = descriptor(task(1, 1, backend), Vec::new(), outbound);
-        let edges = descriptor.topology().outbound();
-        assert_eq!(edges.len(), 2);
-        assert_eq!(edges[0].edge_id(), edge_id(1));
-        assert_eq!(edges[0].destination_node_id(), FragmentNodeId::new(10));
-        assert_eq!(edges[0].partitioning(), DataStreamPartitionType::Random);
-        assert_eq!(edges[0].destinations().len(), 1);
-        assert_eq!(edges[0].destinations()[0].task(), task(2, 1, backend));
-        assert_eq!(edges[1].edge_id(), edge_id(2));
-        assert_eq!(edges[1].destination_node_id(), FragmentNodeId::new(11));
-        assert_eq!(
-            edges[1].partitioning(),
-            DataStreamPartitionType::Unpartitioned
-        );
-        assert_eq!(edges[1].destinations().len(), 1);
-        assert_eq!(edges[1].destinations()[0].task(), task(3, 1, backend));
-        assert_eq!(
-            (edges[1].sender_ordinal(), edges[1].sender_count()),
-            (1, count(2))
-        );
-    }
-
-    #[test]
-    fn a_descriptor_rejects_duplicate_split_nodes() {
-        let identity = task(1, 1, novarocks_cluster_types::testkit::worker_process_id());
-        let node = PlanNodeId::new(3).expect("nonnegative");
-        assert_eq!(
-            TaskDescriptor::try_new(
-                identity,
-                OWN_KEY,
-                NonZeroUsize::new(1).expect("nonzero"),
-                vec![node, node],
-                ExchangeTopology::default(),
-            ),
-            Err(DescriptorError::DuplicateSplitPlanNode(node))
-        );
-    }
-
-    #[test]
-    fn descriptor_equality_is_an_exact_comparison_of_typed_facts() {
-        let backend = novarocks_cluster_types::testkit::worker_process_id();
-        let identity = task(9, 1, backend);
-        let source_a = task(1, 1, backend);
-        let source_b = task(1, 2, backend);
-        let inbound = |first: u32, second: u32| {
-            vec![
-                ExchangeInbound::try_new(
-                    FragmentNodeId::new(20),
-                    vec![
-                        ExchangeSource::new(source_a, key(1, 1), first),
-                        ExchangeSource::new(source_b, key(1, 2), second),
-                    ],
-                    crate::ExchangeDeliveryRequirement::DemandDriven,
-                )
-                .expect("legal inbound"),
-            ]
-        };
-        let first = descriptor(identity, inbound(0, 1), Vec::new());
-        assert_eq!(first, descriptor(identity, inbound(0, 1), Vec::new()));
-        assert_ne!(
-            first,
-            descriptor(identity, inbound(1, 0), Vec::new()),
-            "a different source-to-ordinal ownership is a different value"
-        );
-        assert_ne!(
-            first,
-            descriptor(task(9, 2, backend), inbound(0, 1), Vec::new())
-        );
-    }
-
-    #[test]
-    fn the_descriptor_exposes_its_typed_facts() {
-        let descriptor = descriptor(
-            task(1, 1, novarocks_cluster_types::testkit::worker_process_id()),
-            Vec::new(),
-            Vec::new(),
-        );
-        assert_eq!(descriptor.task_key(), OWN_KEY);
-        assert_eq!(descriptor.pipeline_dop().get(), 4);
-        assert!(descriptor.accepts_split_plan_node(PlanNodeId::new(3).expect("nonnegative")));
-        assert!(!descriptor.accepts_split_plan_node(PlanNodeId::new(4).expect("nonnegative")));
+    pub const fn topology(&self) -> &ExchangeTopology {
+        &self.topology
     }
 }
 
