@@ -183,9 +183,15 @@ fn bit_count_checks_the_signed_width_of_each_selected_bigint() {
 #[test]
 fn shift_uses_the_primitive_builder_allocation_shape() {
     let count: ArrayRef = Arc::new(Int32Array::from(vec![1]));
-    for (values, expected_requests) in [
-        (Arc::new(Int8Array::from(vec![1])) as ArrayRef, 8),
-        (Arc::new(Int64Array::from(vec![1])) as ArrayRef, 8),
+    for (values, width) in [
+        (
+            Arc::new(Int8Array::from(vec![1])) as ArrayRef,
+            size_of::<i8>(),
+        ),
+        (
+            Arc::new(Int64Array::from(vec![1])) as ArrayRef,
+            size_of::<i64>(),
+        ),
     ] {
         let arguments =
             [values.data_type().clone(), DataType::Int32].map(|ty| FunctionArgument::Value {
@@ -200,6 +206,11 @@ fn shift_uses_the_primitive_builder_allocation_shape() {
         ];
         let facts = profile.requests_for(Selection::all(513), &inputs).unwrap();
         assert_eq!(facts, profile.requests(513).unwrap());
-        assert_eq!(facts.requests(), expected_requests);
+        assert_eq!(facts.requests(), 6);
+        // Adding 512 rows grows the values and the validity bitmap.
+        assert_eq!(
+            facts.bytes() - profile.requests(1).unwrap().bytes(),
+            512 * width + 64
+        );
     }
 }
