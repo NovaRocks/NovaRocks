@@ -143,7 +143,12 @@ fn permit_system(allowed: bool, action: &SystemAction) -> AccessResult {
     Err(AccessError::Denied(message))
 }
 
-fn permit_catalog(allowed: bool, catalog: &str, action: &CatalogAction) -> AccessResult {
+fn permit_catalog(
+    allowed: bool,
+    subject: &AccessSubject,
+    catalog: &str,
+    action: &CatalogAction,
+) -> AccessResult {
     use CatalogAction::*;
     if allowed {
         return Ok(());
@@ -183,8 +188,12 @@ fn permit_catalog(allowed: bool, catalog: &str, action: &CatalogAction) -> Acces
             format!("Cannot select from {}", target(table, branch.as_deref()))
         }
         CreateViewWithSelectFromColumns { table, branch, .. } => format!(
-            "Cannot create a view that selects from {}",
-            target(table, branch.as_deref())
+            "View owner '{}' cannot create view that selects from {}",
+            subject.user(),
+            match branch {
+                Some(branch) => target(table, Some(branch)),
+                None => name(table),
+            }
         ),
         InsertIntoTable { table, branch } => {
             format!("Cannot insert into {}", target(table, branch.as_deref()))
@@ -232,7 +241,10 @@ fn permit_catalog(allowed: bool, catalog: &str, action: &CatalogAction) -> Acces
             format!("Cannot execute function {catalog}.{schema}.{function}")
         }
         CreateViewWithExecuteFunction { schema, function } => {
-            format!("Cannot create a view that executes function {catalog}.{schema}.{function}")
+            format!(
+                "View owner '{}' cannot create view that executes function {catalog}.{schema}.{function}",
+                subject.user()
+            )
         }
         ShowBranches(table) => format!("Cannot show branches of table {}", name(table)),
         CreateBranch { table, branch } => {
@@ -285,7 +297,7 @@ impl SystemAccessControl for ReadOnly {
 impl ConnectorAccessControl for ReadOnly {
     async fn check_catalog(
         &self,
-        _: &AccessSubject,
+        subject: &AccessSubject,
         catalog: &str,
         action: &CatalogAction,
     ) -> AccessResult {
@@ -303,7 +315,7 @@ impl ConnectorAccessControl for ReadOnly {
             }
             _ => false,
         };
-        permit_catalog(allowed, catalog, action)
+        permit_catalog(allowed, subject, catalog, action)
     }
     async fn filter_schemas(
         &self,

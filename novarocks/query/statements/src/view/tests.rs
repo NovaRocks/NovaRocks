@@ -23,8 +23,8 @@ use crate::api::{CommandError, StatementExternalEffectDisposition};
 use crate::persisted_query_definition::{PersistedQueryDefinition, PersistedQueryDialect};
 use crate::view::ViewCommand;
 use crate::view::{
-    CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine,
-    ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
+    CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine, ViewObject,
+    ViewObservation, ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
 use crate::view_service::QueryViewService;
 use novarocks_connector_api::connector::{
@@ -39,6 +39,9 @@ struct FakeViewEngine {
     analyze_local_sql: bool,
     tables: Mutex<HashSet<ViewTarget>>,
     views: Mutex<HashMap<ViewTarget, ResolvedExternalView>>,
+    observed_object: Option<ViewObject>,
+    observations: Mutex<Vec<(ViewTarget, ViewObservation)>>,
+    transfers: Mutex<Vec<(ViewTarget, [u8; 16], String)>>,
     created: Mutex<Vec<CreateExternalViewRequest>>,
     analyzed_count: Mutex<usize>,
     mutation_error: Option<CommandError>,
@@ -68,21 +71,45 @@ impl FakeViewEngine {
 impl ViewEngine for FakeViewEngine {
     fn observe_view(
         &self,
-        _target: &ViewTarget,
-        _purpose: crate::view::ViewObservation,
-        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<Option<crate::view::ViewObject>, crate::api::CommandError> {
-        unreachable!("unexpected view observation")
+        target: &ViewTarget,
+        purpose: ViewObservation,
+        _context: &ConnectorRequestContext,
+    ) -> Result<Option<ViewObject>, CommandError> {
+        self.observations
+            .lock()
+            .unwrap()
+            .push((target.clone(), purpose));
+        if let Some(object) = &self.observed_object {
+            return Ok(Some(object.clone()));
+        }
+        if self.views.lock().unwrap().contains_key(target) {
+            return Ok(Some(ViewObject::View {
+                uuid: matches!(purpose, ViewObservation::Transfer).then_some([7; 16]),
+            }));
+        }
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .contains(target)
+            .then_some(ViewObject::Table))
     }
 
     fn set_view_owner(
         &self,
-        _target: &ViewTarget,
-        _expected_uuid: [u8; 16],
-        _owner: &str,
-        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<(), crate::api::CommandError> {
-        unreachable!("unexpected view transfer")
+        target: &ViewTarget,
+        expected_uuid: [u8; 16],
+        owner: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<(), CommandError> {
+        self.transfers
+            .lock()
+            .unwrap()
+            .push((target.clone(), expected_uuid, owner.to_owned()));
+        match &self.mutation_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
     }
 
     fn create_external_view(
@@ -111,7 +138,7 @@ impl ViewEngine for FakeViewEngine {
         views.insert(
             request.target.clone(),
             ResolvedExternalView {
-                execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
+                execution_mode: request.execution_mode.clone(),
                 definition: request.definition.clone(),
                 comment: request.comment.clone(),
                 properties: request.properties.iter().cloned().collect(),
@@ -235,7 +262,7 @@ fn admitted_trino_view_preserves_the_actual_definition_and_comment() {
         panic!("typed VIEW");
     };
     let engine = FakeViewEngine::default();
-    let command = ViewCommand::trino_create(source, &statement).unwrap();
+    let command = authorization::admitted_create(source, &statement).unwrap();
     let service = QueryViewService::new();
     assert!(matches!(
         execute_view(
@@ -296,7 +323,7 @@ fn view_command<'a>(
 ) -> Result<Option<ViewCommand<'a>>, String> {
     let command = match statement {
         TrinoStatement::CreateView(node) => {
-            ViewCommand::trino_create(source, node).map_err(|error| error.to_string())?
+            authorization::admitted_create(source, node).map_err(|error| error.to_string())?
         }
         TrinoStatement::DropView(node) => ViewCommand::Drop { source, node },
         TrinoStatement::ShowCreate(node) if node.kind == ShowCreateKind::View => {
@@ -749,7 +776,7 @@ fn iceberg_ddl_routes_names_and_freezes_alias_and_table_shadow_rules() {
             context(None, "db"),
         )
         .unwrap();
-    assert_eq!(*engine.analyzed_count.lock().unwrap(), analyzed_before + 1);
+    assert_eq!(*engine.analyzed_count.lock().unwrap(), analyzed_before);
 }
 
 #[test]
@@ -785,7 +812,7 @@ fn iceberg_show_create_escapes_comment_and_preserves_original_body() {
     assert_eq!(name, "v");
     assert_eq!(
         ddl,
-        "CREATE VIEW ice.db.v COMMENT 'say \"hello\"' AS\nSELECT /* raw body */\n 1 AS a"
+        "CREATE VIEW ice.db.v COMMENT 'say \"hello\"' SECURITY INVOKER AS\nSELECT /* raw body */\n 1 AS a"
     );
     let (_, body) = ddl.split_once(" AS\n").unwrap();
     assert_eq!(body, "SELECT /* raw body */\n 1 AS a");
@@ -817,5 +844,5 @@ fn dropping_external_database_does_not_remove_default_catalog_views() {
     );
 }
 
-#[path = "view_tests/declarations.rs"]
+mod authorization;
 mod declarations;

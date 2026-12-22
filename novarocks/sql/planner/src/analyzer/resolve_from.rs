@@ -1197,7 +1197,11 @@ impl<'a> super::AnalyzerContext<'a> {
         alias: Option<RelationAlias<'_>>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         if crate::compiler::table_changes::is_table_changes(&invocation.name) {
-            let resolved = self.catalog.resolve_table_changes(invocation, None, None)?;
+            let context = self.factory.borrow().access.context();
+            let resolved =
+                self.catalog
+                    .resolve_table_changes(invocation, None, None, &context.subject)?;
+            self.factory.borrow_mut().access.table_changes(&resolved);
             let alias_name = alias.map(|alias| alias.name.value.clone());
             let column_aliases = alias
                 .map(|alias| alias.columns.to_vec())

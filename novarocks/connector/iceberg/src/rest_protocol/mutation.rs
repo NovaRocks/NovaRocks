@@ -1439,6 +1439,7 @@ mod tests {
                     "identifier": {"namespace": ["db"], "name": "v"},
                     "requirements": [{"type": "assert-view-uuid", "uuid": VIEW_UUID}],
                     "updates": [
+                        {"action": "remove-properties", "removals": ["trino.run-as-owner"]},
                         {"action": "add-view-version", "view-version": version_json(0)},
                         {"action": "set-current-view-version", "view-version-id": -1},
                     ],
@@ -1465,6 +1466,7 @@ mod tests {
                     "requirements": [{"type": "assert-view-uuid", "uuid": VIEW_UUID}],
                     "updates": [
                         {"action": "set-properties", "updates": {"comment": "c"}},
+                        {"action": "remove-properties", "removals": ["trino.run-as-owner"]},
                         {"action": "add-schema", "schema": added},
                         {"action": "add-view-version", "view-version": version_json(-1)},
                         {"action": "set-current-view-version", "view-version-id": -1},

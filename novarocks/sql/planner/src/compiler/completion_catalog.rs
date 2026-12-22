@@ -50,6 +50,8 @@ pub(super) struct CatalogCompletionState {
     all_needs: Vec<CatalogRelationNeed>,
     keys: HashSet<CatalogFactKey>,
     facts: Vec<CatalogRelationFact>,
+    root_references: Vec<CatalogFactKey>,
+    view_references: HashMap<TableIdentity, Vec<CatalogFactKey>>,
     discovered_views: HashMap<TableIdentity, std::sync::Arc<crate::catalog::SqlViewDefinition>>,
     root_local_view_shadow: bool,
     definition_target: Option<TableIdentity>,
@@ -169,6 +171,7 @@ impl CatalogCompletionState {
             )?;
         }
         let has_table_changes = collector.has_table_changes;
+        let root_references = std::mem::take(&mut collector.references);
         let (needs, next_need_ordinal) = collector.finish()?;
         Ok(Self {
             query: Box::new(query),
@@ -179,6 +182,8 @@ impl CatalogCompletionState {
             keys: needs.iter().map(CatalogFactKey::from_need).collect(),
             all_needs: needs.to_vec(),
             facts: Vec::new(),
+            root_references,
+            view_references: HashMap::new(),
             discovered_views: HashMap::new(),
             root_local_view_shadow: true,
             definition_target: None,
@@ -263,9 +268,9 @@ impl CatalogCompletionState {
         }
         use super::table_changes::{TableChangesPlanningInput, prepare_calls};
         let catalog = self.completed_catalog()?;
-        let catalog = super::SqlPlannerTableSnapshot::new(&catalog);
+        let snapshot = super::SqlPlannerTableSnapshot::new(&catalog);
         let input = TableChangesPlanningInput {
-            catalog: &catalog,
+            catalog: &snapshot,
             qualifications: &self.qualifications,
             functions,
             sealed_functions,
@@ -283,32 +288,52 @@ impl CatalogCompletionState {
             self.next_need_ordinal,
         )?
         .into_vec();
-        let mut views = self.discovered_views.values().collect::<Vec<_>>();
-        views.sort_by_cached_key(|view| view.identity.fqn());
-        for view in views {
-            let Ok(query) = novarocks_sql_parser::parser::parse_query(&view.raw_sql) else {
-                continue;
-            };
-            let Ok(query) = crate::analyzer::query_prepass::preanalyze(query) else {
-                continue;
-            };
-            let next = self
-                .next_need_ordinal
-                .checked_add(u32::try_from(needs.len()).map_err(|_| {
-                    SqlCompileError::InvalidRequest("too many table_changes calls".into())
-                })?)
-                .ok_or_else(|| {
-                    SqlCompileError::InvalidRequest("too many table_changes calls".into())
-                })?;
-            needs.extend(prepare_calls(
-                &query,
-                Some(&view.default_catalog),
-                &view.default_database,
-                None,
-                Some(&view.identity),
-                &input,
-                next,
-            )?);
+        // Walk resolved references rather than discovery rounds. Two incoming
+        // paths can share a catalog fact but need different argument sessions.
+        let mut seen = HashSet::new();
+        let mut pending = std::collections::VecDeque::from([(
+            &self.root_references,
+            super::CheckSubject::Statement,
+        )]);
+        while let Some((references, incoming)) = pending.pop_front() {
+            for key in references {
+                control.check()?;
+                let Some(CatalogEntry::View(view)) = catalog.entries.get(key) else {
+                    continue;
+                };
+                let Some(subject) = incoming.for_view(view, &catalog)? else {
+                    continue;
+                };
+                if !seen.insert((&view.identity, subject.clone())) {
+                    continue;
+                }
+                if let Some(children) = self.view_references.get(&view.identity) {
+                    pending.push_back((children, subject.clone()));
+                }
+                let Ok(query) = novarocks_sql_parser::parser::parse_query(&view.raw_sql) else {
+                    continue;
+                };
+                let Ok(query) = crate::analyzer::query_prepass::preanalyze(query) else {
+                    continue;
+                };
+                let next = self
+                    .next_need_ordinal
+                    .checked_add(u32::try_from(needs.len()).map_err(|_| {
+                        SqlCompileError::InvalidRequest("too many table_changes calls".into())
+                    })?)
+                    .ok_or_else(|| {
+                        SqlCompileError::InvalidRequest("too many table_changes calls".into())
+                    })?;
+                needs.extend(prepare_calls(
+                    &query,
+                    Some(&view.default_catalog),
+                    &view.default_database,
+                    None,
+                    Some((view, &subject)),
+                    &input,
+                    next,
+                )?);
+            }
         }
         Ok(needs.into_boxed_slice())
     }
@@ -373,6 +398,7 @@ impl CatalogCompletionState {
         collector.exact_catalog = true;
         collector.collect_query(&self.query, &CteScope::default())?;
         self.has_table_changes = collector.has_table_changes;
+        self.root_references = std::mem::take(&mut collector.references);
         let (needs, next) = collector.finish()?;
         self.keys = needs.iter().map(CatalogFactKey::from_need).collect();
         self.all_needs = needs.to_vec();
@@ -489,6 +515,8 @@ impl CatalogCompletionState {
             child.defer_semantic_refusals = true;
             child.collect_query(&query, &CteScope::default())?;
             self.has_table_changes |= child.has_table_changes;
+            self.view_references
+                .insert(view.identity.clone(), std::mem::take(&mut child.references));
             let keys = std::mem::take(&mut child.keys);
             let (needs, next) = child.finish()?;
             collector.keys = keys;
@@ -577,7 +605,8 @@ fn same_view_version(
     use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     work.flush()?;
-    if left.origin != right.origin
+    if left.execution_mode != right.execution_mode
+        || left.origin != right.origin
         || left.dialect != right.dialect
         || left.raw_sql != right.raw_sql
         || left.default_catalog != right.default_catalog
@@ -624,6 +653,7 @@ struct CatalogNeedCollector<'a> {
     next_need_ordinal: u32,
     keys: HashSet<CatalogFactKey>,
     needs: Vec<CatalogRelationNeed>,
+    references: Vec<CatalogFactKey>,
     qualification_requests: Option<BTreeSet<CatalogName>>,
     qualifications: Option<&'a CatalogQualifications>,
     statement_relation: Option<&'a ast::Table>,
@@ -647,6 +677,7 @@ impl<'a> CatalogNeedCollector<'a> {
             next_need_ordinal: first_need_ordinal,
             keys: HashSet::new(),
             needs: Vec::new(),
+            references: Vec::new(),
             qualification_requests: None,
             qualifications: None,
             statement_relation: None,
@@ -1213,6 +1244,11 @@ impl<'a> CatalogNeedCollector<'a> {
             self.exact_catalog && matches!(target, CatalogLookupTarget::Table { .. });
         key.selection = selection.as_ref().map(|selection| selection.key().clone());
         key.quoted_metadata_binding = binding.clone();
+        // Keep the exact lookup, including local shadowing, even when another
+        // view already requested this same catalog fact.
+        if matches!(target, CatalogLookupTarget::Table { .. }) && selection.is_none() {
+            self.references.push(key.clone());
+        }
         if !self.keys.insert(key) {
             return Ok(());
         }
@@ -1439,6 +1475,7 @@ pub(super) struct FactBackedCatalog {
     root_local_view_shadow: bool,
     definition_target: Option<TableIdentity>,
     entries: HashMap<CatalogFactKey, CatalogEntry>,
+    owners: HashMap<std::sync::Arc<str>, novarocks_access_control::AccessSubject>,
     qualifications: CatalogQualifications,
     table_changes: std::sync::Arc<[super::TableChangesFact]>,
 }
@@ -1456,6 +1493,7 @@ impl FactBackedCatalog {
             .map(|need| (need.id(), need))
             .collect::<HashMap<_, _>>();
         let mut entries = HashMap::with_capacity(facts.len());
+        let mut owners = HashMap::new();
         for fact in facts {
             let need = needs_by_id.get(&fact.id()).ok_or_else(|| {
                 SqlCompileError::Compilation(format!(
@@ -1474,6 +1512,9 @@ impl FactBackedCatalog {
                     "catalog completion fact {} does not match its exact request",
                     fact.id().get()
                 )));
+            }
+            if let Some(identity) = fact.view_owner() {
+                owners.insert(identity.user().clone(), identity.clone());
             }
             let key = CatalogFactKey::from_fact(fact);
             let entry = match fact.outcome() {
@@ -1512,6 +1553,7 @@ impl FactBackedCatalog {
             root_local_view_shadow: true,
             definition_target: None,
             entries,
+            owners,
             qualifications: CatalogQualifications::default(),
             table_changes: std::sync::Arc::from([]),
         })
@@ -1746,11 +1788,16 @@ impl FactBackedCatalog {
 }
 
 impl PlannerTableProvider for FactBackedCatalog {
+    fn view_owner(&self, owner: &str) -> Option<&novarocks_access_control::AccessSubject> {
+        self.owners.get(owner)
+    }
+
     fn resolve_table_changes(
         &self,
         invocation: &ast::TableFunctionInvocation,
         catalog: Option<&str>,
         stored_view: Option<&TableIdentity>,
+        subject: &super::CheckSubject,
     ) -> Result<ResolvedAnalyzerTable, crate::analyze_error::AnalyzeError> {
         let missing = || super::table_changes::function_not_found(&invocation.name);
         let instance = super::table_changes::catalog_candidate(
@@ -1760,7 +1807,7 @@ impl PlannerTableProvider for FactBackedCatalog {
         .ok_or_else(missing)?;
         self.table_changes
             .iter()
-            .find_map(|fact| fact.resolve(invocation, &instance, stored_view))
+            .find_map(|fact| fact.resolve(invocation, &instance, stored_view, subject))
             .ok_or_else(missing)
     }
 

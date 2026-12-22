@@ -509,6 +509,6 @@ impl Rules {
             | DropBranch { table, .. }
             | FastForwardBranch { table, .. } => owns(table)?,
         };
-        permit_catalog(allowed, catalog, action)
+        permit_catalog(allowed, subject, catalog, action)
     }
 }

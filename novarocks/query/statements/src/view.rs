@@ -30,6 +30,8 @@ use novarocks_sql_parser::ast::{ObjectName, Query, TrinoCreateView, TrinoDropVie
 
 use crate::persisted_query_definition::PersistedQueryDefinition;
 
+pub(crate) mod errors;
+
 pub use crate::view_service::{LocalViewSnapshot, QueryViewService};
 
 #[derive(Clone, Copy)]
@@ -46,7 +48,7 @@ pub struct PreparedViewTransfer {
     pub target: ViewTarget,
     pub owner: String,
     pub span: Span,
-    pub(crate) expected_uuid: Option<[u8; 16]>,
+    pub(crate) expected_uuid: [u8; 16],
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +64,12 @@ pub struct ViewTarget {
     pub catalog: String,
     pub database: String,
     pub view: String,
+}
+
+impl ViewTarget {
+    pub(crate) fn qualified_name(&self) -> String {
+        format!("{}.{}.{}", self.catalog, self.database, self.view)
+    }
 }
 
 pub use novarocks_sql::planning::catalog::SqlViewColumn as ViewColumnDefinition;
@@ -112,6 +120,7 @@ pub enum ViewCommand<'a> {
 }
 
 pub struct CreateViewCommand<'a> {
+    pub(crate) source: &'a str,
     pub(crate) execution_mode: novarocks_connector_types::ViewExecutionMode,
     pub(crate) span: Span,
     pub(crate) name: &'a ObjectName,
@@ -152,6 +161,7 @@ impl<'a> ViewCommand<'a> {
                 )
             })?;
         Ok(Self::Create(CreateViewCommand {
+            source,
             execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             span: node.span,
             name: &node.name,
@@ -179,9 +189,11 @@ pub struct PreparedViewCreation {
 #[derive(Clone, Debug)]
 pub(crate) enum ViewPublication {
     Session {
-        key: crate::view_service::SessionViewKey,
+        target: ViewTarget,
         declaration: std::sync::Arc<novarocks_sql::planning::catalog::SqlViewDefinition>,
-        or_replace: bool,
+        comment: Option<String>,
+        policy: novarocks_connector_types::CreateOrReplacePolicy,
+        expected_uuid: Option<[u8; 16]>,
     },
     External {
         request: CreateExternalViewRequest,
@@ -208,6 +220,8 @@ pub trait ViewService: Send + Sync {
         context: &ConnectorRequestContext,
     ) -> Result<(), crate::api::CommandError>;
 
+    /// Publish only after SetViewAuthorization has succeeded for the prepared
+    /// target and literal owner. The observed UUID stays bound across the check.
     fn publish_transfer(
         &self,
         engine: &dyn ViewEngine,
@@ -235,12 +249,16 @@ pub enum ViewObject {
 
 /// Role-local external-view metadata and mutation adapter.
 pub trait ViewEngine: Send + Sync {
+    /// Classify without loading the SQL body. A transfer requires the UUID of
+    /// the observed plain view. A conditional create also checks for a table.
     fn observe_view(
         &self,
         target: &ViewTarget,
         purpose: ViewObservation,
         context: &ConnectorRequestContext,
     ) -> Result<Option<ViewObject>, crate::api::CommandError>;
+    /// Change only the owner of the same external object. The connector
+    /// decides whether the view still exists and has a transferable owner.
     fn set_view_owner(
         &self,
         target: &ViewTarget,
@@ -271,3 +289,6 @@ pub trait ViewEngine: Send + Sync {
         context: &ConnectorRequestContext,
     ) -> Result<ViewAnalysis, novarocks_sql::compiler::SqlCompileError>;
 }
+
+#[cfg(test)]
+mod tests;

@@ -697,3 +697,32 @@ async fn denied_mutations_name_the_user_facing_target_and_branch() {
         ))
     );
 }
+
+#[tokio::test]
+async fn delegated_denials_name_the_actual_owner_and_object() {
+    let policy = connector(r#"{"tables":[],"functions":[]}"#).await;
+    let subject = AccessSubject::new("Owner", vec![]).unwrap();
+    for (action, reason) in [
+        (
+            read(&["id"], true),
+            "View owner 'Owner' cannot create view that selects from lake.sales.orders",
+        ),
+        (
+            call(true),
+            "View owner 'Owner' cannot create view that executes function lake.system.table_changes",
+        ),
+        (
+            read(&["id"], false),
+            "Cannot select from table lake.sales.orders",
+        ),
+        (
+            call(false),
+            "Cannot execute function lake.system.table_changes",
+        ),
+    ] {
+        assert_eq!(
+            policy.check_catalog(&subject, "lake", &action).await,
+            Err(AccessError::Denied(reason.into()))
+        );
+    }
+}

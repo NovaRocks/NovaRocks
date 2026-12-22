@@ -125,10 +125,12 @@ impl AnalyzerContext<'_> {
             identity: &view.identity,
         };
         self.view_stack.push(view, span)?;
-        self.factory
-            .borrow_mut()
-            .access
-            .enter_view(&view.identity, span);
+        self.factory.borrow_mut().access.enter_view(
+            view,
+            span,
+            self.catalog,
+            &self.sql_semantics,
+        )?;
         let result = self.analyze_isolated_view_body(
             &query,
             &catalog,
@@ -365,6 +367,7 @@ impl AnalyzerContext<'_> {
             .map_err(derived_view_error)?;
         let query = super::query_prepass::preanalyze(query).map_err(derived_view_error)?;
         let catalog = DerivedViewCatalog {
+            inner: self.catalog,
             dependency: source,
             quoted_files: format!("{}$files", identity.table),
             used: Cell::new(false),
@@ -372,7 +375,7 @@ impl AnalyzerContext<'_> {
         self.factory
             .borrow_mut()
             .access
-            .enter_view(&view.identity, span);
+            .enter_derived_view(&view.identity, span);
         let resolved = self
             .analyze_isolated_view_body(
                 &query,
@@ -521,12 +524,17 @@ fn derived_view_error(error: AnalyzeError) -> AnalyzeError {
 
 /// A generated body can consume only its original, fully qualified dependency.
 struct DerivedViewCatalog<'a> {
+    inner: &'a dyn PlannerTableProvider,
     dependency: &'a ResolvedAnalyzerTable,
     quoted_files: String,
     used: Cell<bool>,
 }
 
 impl PlannerTableProvider for DerivedViewCatalog<'_> {
+    fn view_owner(&self, owner: &str) -> Option<&novarocks_access_control::AccessSubject> {
+        self.inner.view_owner(owner)
+    }
+
     fn resolve_table_for_analysis(
         &self,
         _: Option<&str>,
@@ -593,6 +601,7 @@ fn stored_body_error(view: &SqlViewDefinition, error: AnalyzeError, span: Span) 
     if matches!(
         error.kind(),
         AnalyzeErrorKind::Internal
+            | AnalyzeErrorKind::PermissionDenied
             | AnalyzeErrorKind::UnavailableImplementation
             | AnalyzeErrorKind::UnsupportedExpression
             | AnalyzeErrorKind::MvDefinitionEffect
@@ -623,16 +632,22 @@ struct SavedViewCatalog<'a> {
     identity: &'a novarocks_catalog_types::naming::TableIdentity,
 }
 impl PlannerTableProvider for SavedViewCatalog<'_> {
+    fn view_owner(&self, owner: &str) -> Option<&novarocks_access_control::AccessSubject> {
+        self.inner.view_owner(owner)
+    }
+
     fn resolve_table_changes(
         &self,
         invocation: &novarocks_sql_parser::ast::TableFunctionInvocation,
         catalog: Option<&str>,
         stored_view: Option<&novarocks_catalog_types::naming::TableIdentity>,
+        subject: &crate::compiler::CheckSubject,
     ) -> Result<ResolvedAnalyzerTable, AnalyzeError> {
         self.inner.resolve_table_changes(
             invocation,
             Some(catalog.unwrap_or(self.catalog)),
             stored_view.or(Some(self.identity)),
+            subject,
         )
     }
 

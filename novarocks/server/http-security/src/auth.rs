@@ -31,13 +31,18 @@ use base64::{
     engine::{DecodePaddingMode, GeneralPurpose},
 };
 use http::HeaderMap;
-use novarocks_access_control::{AccessError, AccessSubject, SystemAccessControl, SystemAction};
+use novarocks_access_control::{
+    AccessError, AccessResult, AccessSubject, SystemAccessControl, SystemAction, UserGroups,
+};
 use novarocks_http_access::{
     AuthenticationError as Error, Authenticator, Challenges, IdentityUse, Method, RequestIdentity,
 };
 use novarocks_secret::SecretValue;
 use ring::hmac;
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{Arc, Mutex, Weak},
+};
 
 #[derive(Clone)]
 pub struct PreparedAuthentication(Arc<Prepared>, Arc<dyn SystemAccessControl>);
@@ -52,6 +57,8 @@ struct Prepared {
     passwords: Vec<PreparedPassword>,
     jwt: Option<(JwtAuthenticator, UserMapping)>,
     groups: Option<Snapshot<Groups>>,
+    // Prepared before the listener starts. Only the running role owns the file service.
+    active_files: Mutex<Weak<FileTasks>>,
 }
 
 enum PreparedPassword {
@@ -149,6 +156,7 @@ impl PreparedAuthentication {
                 passwords,
                 jwt,
                 groups,
+                active_files: Mutex::default(),
             }),
             Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
         ))
@@ -207,15 +215,62 @@ impl PreparedAuthentication {
                 }
             })
             .collect();
+        let files = Arc::new(FileTasks::with_observation(observation));
+        *self.0.active_files.lock().expect("group file service") = Arc::downgrade(&files);
         Ok(Arc::new(RoleAuthentication {
             config: self.0.clone(),
             policy: self.1.clone(),
             passwords,
             permits,
             pool,
-            files: Arc::new(FileTasks::with_observation(observation)),
+            files,
             cache_key,
         }))
+    }
+}
+
+struct GroupSnapshot(Option<Arc<Groups>>);
+
+impl GroupSnapshot {
+    fn subject(&self, name: &str) -> Result<AccessSubject, &'static str> {
+        let groups = self
+            .0
+            .as_ref()
+            .and_then(|groups| groups.get(name))
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        AccessSubject::new(name, groups)
+    }
+}
+
+impl Prepared {
+    async fn group_snapshot(&self, files: &FileTasks) -> Result<GroupSnapshot, Error> {
+        Ok(GroupSnapshot(match &self.groups {
+            None => None,
+            Some(file) => Some(file.current(files).await?),
+        }))
+    }
+}
+
+#[async_trait::async_trait]
+impl UserGroups for PreparedAuthentication {
+    async fn subject(&self, user: &str) -> AccessResult<AccessSubject> {
+        let unavailable = || AccessError::SourceUnavailable("User group source unavailable".into());
+        let files = self
+            .0
+            .active_files
+            .lock()
+            .expect("group file service")
+            .upgrade()
+            .ok_or_else(unavailable)?;
+        self.0
+            .group_snapshot(&files)
+            .await
+            .map_err(|_| unavailable())?
+            .subject(user)
+            .map_err(|reason| AccessError::Denied(reason.into()))
     }
 }
 
@@ -264,6 +319,12 @@ impl RoleAuthentication {
     }
 
     pub async fn shutdown(&self) {
+        {
+            let mut files = self.config.active_files.lock().expect("group file service");
+            if files.ptr_eq(&Arc::downgrade(&self.files)) {
+                *files = Weak::new();
+            }
+        }
         self.stop();
         for item in &self.passwords {
             if let PasswordAuthenticator::Ldap(ldap) = item {
@@ -335,19 +396,11 @@ impl RoleAuthentication {
         }
         let user = requested.unwrap_or(&mapped_user);
         let original = original.unwrap_or(user);
-        let group_snapshot = match &self.config.groups {
-            None => None,
-            Some(file) => Some(file.current(&self.files).await?),
-        };
+        let group_snapshot = self.config.group_snapshot(&self.files).await?;
         let subject = |name: &str| {
-            let groups = group_snapshot
-                .as_ref()
-                .and_then(|g| g.get(name))
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect();
-            AccessSubject::new(name, groups).map_err(|_| Error::PermissionDenied)
+            group_snapshot
+                .subject(name)
+                .map_err(|_| Error::PermissionDenied)
         };
         let check = async |actor: &AccessSubject, action: SystemAction| {
             self.policy

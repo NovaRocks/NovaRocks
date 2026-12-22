@@ -272,3 +272,201 @@ fn invoker_view_names_do_not_collapse_same_value_outputs() {
         assert_eq!(reads[1].relation().unwrap().columns, names(&["k1", "k2"]));
     }
 }
+
+#[derive(Default)]
+struct ViewChain {
+    views: Vec<SqlViewDefinition>,
+    owners: Vec<novarocks_access_control::AccessSubject>,
+    metadata: PartitionsLookupCatalog,
+}
+
+fn owner(user: &str) -> novarocks_access_control::AccessSubject {
+    novarocks_access_control::AccessSubject::new(user, vec!["current".into()]).unwrap()
+}
+
+impl ViewChain {
+    fn add(&mut self, name: &str, user: Option<&str>, sql: &str) {
+        use crate::catalog::{SqlViewColumn, SqlViewDialect, SqlViewOrigin};
+        use novarocks_connector_types::ViewExecutionMode;
+        let execution_mode = if let Some(user) = user {
+            self.owners.push(owner(user));
+            ViewExecutionMode::Definer { owner: user.into() }
+        } else {
+            ViewExecutionMode::Invoker
+        };
+        self.views.push(SqlViewDefinition {
+            execution_mode,
+            identity: TableIdentity::new("ice", "db", name),
+            origin: SqlViewOrigin::Session,
+            dialect: SqlViewDialect::Trino,
+            version: "1".into(),
+            raw_sql: sql.into(),
+            default_catalog: "ice".into(),
+            default_database: "db".into(),
+            columns: [SqlViewColumn {
+                name: "x".into(),
+                value_type: novarocks_scalar_types::FunctionValueType::new(
+                    arrow::datatypes::DataType::Int64,
+                    true,
+                ),
+            }]
+            .into(),
+        });
+    }
+
+    fn analyze(&self, reader: &str) -> Vec<AccessRecord> {
+        let settings = SqlSemanticSettings::default().with_statement_session(Some(
+            StatementSessionEnvironment::new(
+                novarocks_access_control::AccessSubject::new(reader, vec!["submitted".into()])
+                    .unwrap(),
+                Some("ice".into()),
+                Some("db".into()),
+            ),
+        ));
+        let (_, _, mut factory) = crate::analyzer::analyze_with_function_catalog_and_sql_semantics(
+            &parse_query("SELECT x FROM v").unwrap(),
+            self,
+            "db",
+            sql_catalog![Value, Aggregate],
+            &settings,
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+        factory.access.take()
+    }
+}
+
+impl PlannerTableProvider for ViewChain {
+    fn view_owner(&self, user: &str) -> Option<&novarocks_access_control::AccessSubject> {
+        self.owners
+            .iter()
+            .find(|owner| owner.user().as_ref() == user)
+    }
+
+    fn resolve_table_for_analysis(
+        &self,
+        catalog: Option<&str>,
+        database: &str,
+        table: &str,
+    ) -> Result<ResolvedAnalyzerTable, String> {
+        TestCatalog.resolve_table_for_analysis(catalog, database, table)
+    }
+
+    fn resolve_view_for_analysis(
+        &self,
+        _: Option<&str>,
+        _: &str,
+        name: &str,
+    ) -> Result<Option<&SqlViewDefinition>, AnalyzeError> {
+        Ok(self.views.iter().find(|view| view.identity.table == name))
+    }
+
+    fn resolve_quoted_iceberg_metadata(
+        &self,
+        name: &novarocks_sql_parser::ast::ObjectName,
+        catalog: Option<&str>,
+        database: &str,
+    ) -> Option<crate::catalog::QuotedMetadataTable> {
+        self.metadata
+            .resolve_quoted_iceberg_metadata(name, catalog, database)
+    }
+}
+
+#[test]
+fn stored_view_chain_keeps_the_group_source_and_inherited_delegation() {
+    let statement = CheckContext::default();
+    let body = |name, delegated| CheckContext {
+        subject: CheckSubject::Owner(owner(name)),
+        delegated,
+    };
+    let etl = body("etl", true);
+    let alice = body("alice", true);
+    for (reader, modes, expected) in [
+        ("alice", vec![Some("etl")], vec![etl.clone()]),
+        ("etl", vec![Some("etl")], vec![body("etl", false)]),
+        (
+            "bob",
+            vec![Some("alice"), Some("alice")],
+            vec![alice.clone(), alice.clone()],
+        ),
+        (
+            "bob",
+            vec![Some("etl"), Some("dana")],
+            vec![etl.clone(), body("dana", true)],
+        ),
+        (
+            "bob",
+            vec![Some("etl"), None],
+            vec![etl.clone(), etl.clone()],
+        ),
+        (
+            "alice",
+            vec![None, Some("etl")],
+            vec![statement.clone(), etl.clone()],
+        ),
+        ("ETL", vec![Some("etl")], vec![etl]),
+        (
+            "etl",
+            vec![Some("etl"), None],
+            vec![body("etl", false), body("etl", false)],
+        ),
+        (
+            "bob",
+            vec![Some("alice"), Some("bob")],
+            vec![alice, body("bob", true)],
+        ),
+    ] {
+        let mut chain = ViewChain::default();
+        let base = "SELECT k1 AS x FROM t1";
+        if modes.len() == 2 {
+            chain.add("v", modes[0], "SELECT x FROM nested");
+            chain.add("nested", modes[1], base);
+        } else {
+            chain.add("v", modes[0], base);
+        }
+        let records = chain.analyze(reader);
+        assert_eq!(records[0].context, statement);
+        assert_eq!(records[0].relation().unwrap().columns, names(&["x"]));
+        assert_eq!(
+            records.last().unwrap().relation().unwrap().columns,
+            names(&["k1"])
+        );
+        assert!(records.iter().all(|record| record.span == records[0].span));
+        assert_eq!(
+            records[1..]
+                .iter()
+                .map(|r| r.context.clone())
+                .collect::<Vec<_>>(),
+            expected,
+            "{reader} {modes:?}"
+        );
+    }
+}
+
+#[test]
+fn derived_metadata_view_preserves_the_definers_check_context() {
+    let mut chain = ViewChain::default();
+    chain.add(
+        "v",
+        Some("etl"),
+        r#"SELECT record_count AS x FROM ice.db."orders$partitions""#,
+    );
+    let records = chain.analyze("alice");
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0].context, CheckContext::default());
+    for (record, name) in records[1..]
+        .iter()
+        .zip(["orders$partitions", "orders$files"])
+    {
+        assert_eq!(record.relation().unwrap().relation.table, name);
+        assert_eq!(
+            record.context,
+            CheckContext {
+                subject: CheckSubject::Owner(owner("etl")),
+                delegated: true
+            }
+        );
+        assert_eq!(record.span, records[0].span);
+    }
+}

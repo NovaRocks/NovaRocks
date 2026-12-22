@@ -69,3 +69,25 @@ fn invalid_view_clauses_and_clause_order_are_refused() {
         assert!(parser::parse_statement(sql).is_err(), "{sql}");
     }
 }
+
+#[test]
+fn saved_view_ddl_always_prints_security_after_the_comment_before_the_original_query() {
+    use novarocks_sql_parser::ast::ViewSecurity;
+    let body = "SELECT /* saved */  1 AS x";
+    for (mode, keyword) in [
+        (ViewSecurity::Invoker, "INVOKER"),
+        (ViewSecurity::Definer, "DEFINER"),
+    ] {
+        let expected =
+            format!("CREATE VIEW s.v COMMENT 'it''s visible' SECURITY {keyword} AS\n{body}");
+        let TrinoStatement::CreateView(view) = parser::parse_statement(&expected).unwrap() else {
+            panic!("expected CREATE VIEW");
+        };
+        assert_eq!(view.security, Some(mode));
+        assert_eq!(
+            printer::print_create_view_definition(&view.name, view.comment.as_deref(), mode, body)
+                .unwrap(),
+            expected
+        );
+    }
+}

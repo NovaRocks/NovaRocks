@@ -91,3 +91,25 @@ async fn catalog_policy_follows_the_published_instance() {
         );
     }
 }
+
+#[tokio::test]
+async fn owner_group_source_is_shared_with_the_configured_host() {
+    use novarocks_access_control_testkit::TestUserGroups;
+    let source = Arc::new(TestUserGroups::default());
+    let host = ConnectorControlHost::new()
+        .with_user_groups(source.clone())
+        .with_system_policies(vec![Arc::new(DefaultSystemAccessControl)], true)
+        .unwrap();
+    let groups = host.user_groups();
+    for group in ["loaders", "sales"] {
+        source
+            .groups
+            .lock()
+            .unwrap()
+            .insert("Owner".into(), Ok(vec![group.into()]));
+        let owner = groups.subject("Owner").await.unwrap();
+        assert_eq!(owner.user().as_ref(), "Owner");
+        assert_eq!(owner.groups(), [group]);
+    }
+    assert_eq!(*source.calls.lock().unwrap(), ["Owner", "Owner"]);
+}

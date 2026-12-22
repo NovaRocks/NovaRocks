@@ -284,7 +284,12 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
             assert_eq!(&body[key.as_str()], expected);
         }
         if replacing {
-            let version = &body["updates"][0]["view-version"];
+            // Even a view with no observed owner can acquire one before commit.
+            assert_eq!(
+                body["updates"][0],
+                json!({"action":"remove-properties","removals":["trino.run-as-owner"]})
+            );
+            let version = &body["updates"][1]["view-version"];
             assert_eq!(
                 version["summary"][OPERATION_ID_SUMMARY_KEY],
                 json!(Uuid::from_bytes(operation))

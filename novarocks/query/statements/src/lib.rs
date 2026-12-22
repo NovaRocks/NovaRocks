@@ -82,8 +82,6 @@ pub mod system_tables;
 pub mod view;
 mod view_iceberg;
 mod view_service;
-#[cfg(test)]
-mod view_tests;
 
 /// SQL source parsing and statement-shape admission owned by the query
 /// application before role adapters route a statement to a product consumer.

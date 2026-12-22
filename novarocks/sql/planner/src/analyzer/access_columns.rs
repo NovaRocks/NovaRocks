@@ -23,7 +23,10 @@ use novarocks_access_control::Names;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_sql_parser::{SYNTHETIC, Span};
 
+use crate::analyze_error::AnalyzeError;
+use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable, SqlViewDefinition};
 use crate::column_id::ColumnId;
+use crate::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 
 /// Equal usernames can represent different group snapshots.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
@@ -37,6 +40,65 @@ pub enum CheckSubject {
 pub struct CheckContext {
     pub subject: CheckSubject,
     pub delegated: bool,
+}
+
+impl CheckSubject {
+    /// Discovery skips blank owners. Analysis diagnoses them at the reference.
+    pub(crate) fn for_view(
+        &self,
+        view: &SqlViewDefinition,
+        catalog: &dyn PlannerTableProvider,
+    ) -> Result<Option<Self>, AnalyzeError> {
+        use novarocks_connector_types::ViewExecutionMode;
+        match &view.execution_mode {
+            ViewExecutionMode::Invoker => Ok(Some(self.clone())),
+            ViewExecutionMode::Definer { owner } if owner.trim().is_empty() => Ok(None),
+            ViewExecutionMode::Definer { owner } => {
+                let identity = catalog.view_owner(owner).ok_or_else(|| {
+                    AnalyzeError::internal(format!(
+                        "Missing owner identity for view '{}'",
+                        view.identity.fqn()
+                    ))
+                })?;
+                Ok(Some(Self::Owner(identity.clone())))
+            }
+        }
+    }
+
+    fn identity<'a>(
+        &'a self,
+        settings: &'a SqlSemanticSettings,
+    ) -> Option<&'a novarocks_access_control::AccessSubject> {
+        match self {
+            Self::Statement => settings
+                .statement_session()
+                .map(StatementSessionEnvironment::connector_identity),
+            Self::Owner(owner) => Some(owner),
+        }
+    }
+
+    pub(crate) fn argument_settings(
+        &self,
+        view: &SqlViewDefinition,
+        settings: &SqlSemanticSettings,
+    ) -> SqlSemanticSettings {
+        settings
+            .clone()
+            .with_statement_session(self.identity(settings).map(|identity| {
+                StatementSessionEnvironment::new(
+                    identity.clone(),
+                    Some(view.default_catalog.to_string()),
+                    Some(view.default_database.to_string()),
+                )
+            }))
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ViewFrame {
+    occurrence: usize,
+    context: CheckContext,
+    argument_settings: Option<SqlSemanticSettings>,
 }
 
 /// An original SQL occurrence, retained in authorization order.
@@ -64,6 +126,21 @@ pub struct RelationRead {
     pub branch: Option<String>,
 }
 
+impl RelationRead {
+    pub(crate) fn table_changes(table: &ResolvedAnalyzerTable) -> Self {
+        Self {
+            relation: table.catalog.identity.clone(),
+            branch: None,
+            columns: table
+                .catalog
+                .columns
+                .iter()
+                .map(|field| field.name.clone())
+                .collect(),
+        }
+    }
+}
+
 impl AccessRecord {
     pub fn relation(&self) -> Option<&RelationRead> {
         match &self.target {
@@ -87,7 +164,7 @@ pub(crate) struct AccessColumns {
     origins: HashMap<ColumnId, (usize, String)>,
     reads: Vec<AccessRecord>,
     generated_targets: Vec<usize>,
-    views: Vec<usize>,
+    views: Vec<ViewFrame>,
 }
 
 impl AccessColumns {
@@ -99,13 +176,13 @@ impl AccessColumns {
     ) -> usize {
         let index = self.reads.len();
         self.reads.push(AccessRecord {
-            context: CheckContext::default(),
+            context: self.context(),
             // Stored definitions have their own coordinates. Diagnostics on
             // their dependencies point to the outer SQL reference.
             span: self
                 .views
                 .first()
-                .map_or(span, |&outer| self.reads[outer].span),
+                .map_or(span, |outer| self.reads[outer.occurrence].span),
             target: AccessTarget::Relation(RelationRead {
                 relation,
                 columns: Names::new(),
@@ -126,16 +203,87 @@ impl AccessColumns {
         }
     }
 
-    pub(super) fn enter_view(&mut self, identity: &TableIdentity, span: Span) {
+    pub(super) fn context(&self) -> CheckContext {
+        self.views
+            .last()
+            .map(|frame| frame.context.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn argument_settings(&self) -> Option<&SqlSemanticSettings> {
+        self.views.last()?.argument_settings.as_ref()
+    }
+
+    pub(super) fn enter_view(
+        &mut self,
+        view: &SqlViewDefinition,
+        span: Span,
+        catalog: &dyn PlannerTableProvider,
+        settings: &SqlSemanticSettings,
+    ) -> Result<(), AnalyzeError> {
+        let parent = self.context();
+        let subject = parent.subject.for_view(view, catalog)?.ok_or_else(|| {
+            AnalyzeError::permission_denied(
+                novarocks_access_control::AccessError::Denied(format!(
+                    "Cannot read view '{}' with a blank owner",
+                    view.identity.fqn()
+                ))
+                .to_string(),
+                span,
+            )
+        })?;
+        let delegated = parent.delegated
+            || parent.subject.identity(settings).map(|s| s.user())
+                != subject.identity(settings).map(|s| s.user());
+        let occurrence = self.bind(view.identity.clone(), span, []);
+        self.views.push(ViewFrame {
+            occurrence,
+            argument_settings: Some(subject.argument_settings(view, settings)),
+            context: CheckContext { subject, delegated },
+        });
+        Ok(())
+    }
+
+    pub(super) fn enter_derived_view(&mut self, identity: &TableIdentity, span: Span) {
         let occurrence = self.bind(identity.clone(), span, []);
-        self.views.push(occurrence);
+        self.views.push(ViewFrame {
+            occurrence,
+            context: self.context(),
+            argument_settings: None,
+        });
+    }
+
+    /// Direct calls have already been checked while acquiring the description.
+    pub(super) fn table_changes(&mut self, table: &ResolvedAnalyzerTable) {
+        let Some(outer) = self.views.first() else {
+            return;
+        };
+        let span = self.reads[outer.occurrence].span;
+        self.reads.push(AccessRecord {
+            context: self.context(),
+            span,
+            target: AccessTarget::Function {
+                catalog: table.catalog.identity.catalog.clone(),
+                schema: "system".into(),
+                function: "table_changes".into(),
+            },
+        });
+        self.reads.push(AccessRecord {
+            context: self.context(),
+            span,
+            target: AccessTarget::Relation(RelationRead::table_changes(table)),
+        });
     }
 
     pub(super) fn expose_view<'a>(
         &mut self,
         columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
     ) {
-        let occurrence = self.views.pop().expect("view binding precedes its columns");
+        let occurrence = self
+            .views
+            .pop()
+            .expect("view binding precedes its columns")
+            .occurrence;
         self.extend(occurrence, columns);
     }
 
