@@ -2359,6 +2359,10 @@ impl Loopback {
         assert!(!items[0].reply_contract_violation);
     }
 
+    pub(crate) fn expect_duplicate_receipts(&self) {
+        self.peer.expect_apply(ApplyAnswer::DamagedDuplicate);
+    }
+
     pub(crate) fn expect_transport_unknown(&self) {
         self.peer
             .expect_apply(ApplyAnswer::Reject(tonic::Code::Unavailable));

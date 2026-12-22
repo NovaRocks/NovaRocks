@@ -22,15 +22,15 @@ use crate::task_execution::{
     manifest_projection::price_task,
     profile_diagnostics::{ProfileDiagnosticMissing, ProfileTaskDiagnostic},
     publish::Publications,
+    tests::accepted,
 };
 use fixtures::{Graph, info};
 use novarocks_attempt::{
     AttemptCore, Core,
-    effect::{AttemptEffect, EffectBody, OperationIntent, Publication, TaskDomainIntent},
+    effect::{AttemptEffect, EffectBody, OperationIntent, Publication},
     input::{
-        AckPayload, AttemptInput, ObservationBatch, ObservationEvent, ObservationFact,
-        ObservationOpening, OperationObservation, OperationReply, OperationReplyResult,
-        ReceivedObservation,
+        AttemptInput, ObservationBatch, ObservationEvent, ObservationFact, ObservationOpening,
+        OperationObservation, ReceivedObservation,
     },
     port_output::AttemptToLogicalBody,
 };
@@ -38,9 +38,8 @@ use novarocks_coordination_types::{
     AttemptConvergenceMode, LogicalToAttempt, LogicalToAttemptBody,
 };
 use novarocks_execution_types::{
-    CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionState, TaskDomainReceipt,
     TaskExecutionCounters, TaskFinalCounters, TaskOutputFacts, TaskState, TaskStatus,
-    TaskStatusVersion, UpdateTaskReceipt, operation::OperationResult,
+    TaskStatusVersion,
 };
 use std::collections::VecDeque;
 use tokio::sync::{Notify, oneshot};
@@ -68,48 +67,6 @@ impl TaskResultTransport for HeldRead {
             self.polled.notify_one();
             Ok(FinalTaskInfoRead::Available(release.await.unwrap()))
         })
-    }
-}
-
-fn accepted(op: &OperationIntent) -> OperationReply {
-    let acknowledgement = match op {
-        OperationIntent::CreationHeader { node_execution, .. } => AckPayload::NodeExecution(
-            NodeExecutionReceipt::new(*node_execution, NodeExecutionState::Active),
-        ),
-        OperationIntent::CreateTask { identity, .. } => AckPayload::Create(Box::new(
-            CreateTaskReceipt::new(*identity, TaskStatus::created(*identity)),
-        )),
-        OperationIntent::UpdateTask {
-            identity, domain, ..
-        } => {
-            let receipt = match domain.as_ref() {
-                TaskDomainIntent::OpenExchangeEdges { edges } => {
-                    TaskDomainReceipt::OpenExchangeEdges {
-                        opened: edges.clone(),
-                    }
-                }
-                TaskDomainIntent::CloseExchangeDestination { destinations } => {
-                    TaskDomainReceipt::CloseExchangeDestination {
-                        destinations: destinations.clone(),
-                    }
-                }
-                other => panic!(
-                    "no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"
-                ),
-            };
-            AckPayload::Update(UpdateTaskReceipt::new(*identity, receipt))
-        }
-        other => panic!("unexpected operation during initial subscriptions: {other:?}"),
-    };
-
-    OperationReply {
-        operation_id: op.operation_id(),
-        kind: op.kind(),
-        result: OperationReplyResult::Worker(OperationResult::Verdict {
-            outcome: OperationOutcome::Accepted,
-            detail: None,
-            acknowledgement: Some(acknowledgement),
-        }),
     }
 }
 

@@ -19,7 +19,7 @@
 //! Finite protocol peer; no Worker execution, Backend M5 or extra Root is claimed.
 //! The existing Statistics/CountOnly description exercises the common P1 owner;
 //! Read/Client/Scalar carrier and class assertions remain separate QA tests.
-use super::drive_until;
+use crate::control_runtime::installed_subscription_tests::drive_until;
 use crate::fixtures::recipe::{
     ActualLogicalCase, OriginalRecipeContext, OriginalRecipeOperands,
     PreparedOriginalRecipeProcess, ReadCloseGate, RecipeRoot, count_description,
@@ -164,7 +164,7 @@ impl Drop for Retained {
         }
     }
 }
-fn start_originals(run: &mut OriginalRun) {
+fn start_originals(run: &mut OriginalRun, streamed: bool) {
     let bootstrap = run.bootstrap.as_mut().unwrap();
     let c = &mut run.state;
     c.custody.root = Some(
@@ -176,8 +176,13 @@ fn start_originals(run: &mut OriginalRun) {
     let scope = c.custody.root.as_ref().unwrap().owner.scope();
     let stage = scope.child_inherited().unwrap();
     c.custody.first_retired = Some(stage.retirement_observer().unwrap());
-    c.binding =
-        Some(QueryResultCapacityBinding::from_internal_computation(&scope, &stage).unwrap());
+    c.binding = Some(if streamed {
+        let window =
+            novarocks_workload_control::ResultWindowAlias::from_root_scope(&scope).unwrap();
+        QueryResultCapacityBinding::streamed(&scope, &stage, &window).unwrap()
+    } else {
+        QueryResultCapacityBinding::from_internal_computation(&scope, &stage).unwrap()
+    });
     c.custody.first_stage = Some(stage);
 }
 fn original_domain_error() -> QueryExecutionError {
@@ -191,7 +196,7 @@ fn original_domain_error() -> QueryExecutionError {
         ExecutionFailureSite::Coordinator,
     ))
 }
-async fn run(domain_error: bool) {
+async fn run(domain_error: bool, streamed: bool) {
     // Establish stable custody immediately after DataRuntime returns, then
     // put each returned original in that SAME guard before the next step.
     let mut retained = Retained(Some(Box::new(OriginalRun {
@@ -216,7 +221,7 @@ async fn run(domain_error: bool) {
             Duration::from_secs(1),
             Duration::from_secs(10),
         ));
-        start_originals(run);
+        start_originals(run, streamed);
     }
     let OriginalRun {
         data,
@@ -228,6 +233,7 @@ async fn run(domain_error: bool) {
     let scope = c.custody.root.as_ref().unwrap().owner.scope();
     let binding = c.binding.as_ref().unwrap();
     let tail = binding.try_clone().unwrap();
+    let held_activity = streamed.then(|| tail.begin_result_activity().unwrap());
     let signals = Arc::new(CountSignals::default());
     let _release_consumer = ReleaseConsumer(signals.clone());
     let original_error = domain_error.then(original_domain_error);
@@ -292,36 +298,8 @@ async fn run(domain_error: bool) {
     };
     if ready_result.is_none() {
         let logical = c.logical.as_ref().unwrap();
-        let bound = logical.binding.bound();
-        let lp = bound.as_ref().ok().map(|ports| {
-            bootstrap
-                .process
-                .actor_runtime()
-                .snapshot(ports.registration.actor())
-        });
-        let original_ready = bound
-            .as_ref()
-            .ok()
-            .and_then(|ports| ports.original_consumer_for_fixture(activation).ok())
-            .and_then(|weak| weak.upgrade())
-            .map(|consumer| consumer.original_ready_promise(activation));
-        // Only passive original observations. No Core read, new input, I/O,
-        // clock advancement, release, retry, synthetic Ready or exit occurs.
         eprintln!(
-            "original P1 Ready wait expired: clock={:?}, indexed_deadline={:?}, lp={lp:?}, ap={:?}, subscription={:?}, ledger_unresolved={:?}, ledger_empty={}, host_empty={}, original_ready={original_ready:?}, consumer_plan={:?}, consumer_ready={:?}, consumer_accepted={}, consumer_frame_dropped={}, consumer_returned={:?}, peer_root_progress={:?}, peer_first_reply_waiting={}, read_close_entered={}, read_close_calls={}, actual_ap_exit={}, positions={:?}, original_failure={}",
-            bootstrap.process.clock.now(),
-            bootstrap.process.actor_runtime().next_deadline(),
-            bootstrap
-                .process
-                .actor_runtime()
-                .snapshot(installed.fixture_sources.0),
-            bootstrap
-                .process
-                .actor_runtime()
-                .snapshot(installed.fixture_sources.1),
-            bootstrap.process.ledger().unresolved_work(),
-            bootstrap.process.ledger().is_empty(),
-            bootstrap.process.host.is_empty(),
+            "original Ready wait expired: consumer_plan={:?}, consumer_ready={:?}, consumer_accepted={}, consumer_frame_dropped={}, consumer_returned={:?}, peer_root_progress={:?}, peer_first_reply_waiting={}, read_close_entered={}, read_close_calls={}, actual_ap_exit={}, positions={:?}, original_failure={}",
             *signals.plan.lock().unwrap(),
             *signals.ready.lock().unwrap(),
             signals.accepted.load(Ordering::SeqCst),
@@ -381,6 +359,21 @@ async fn run(domain_error: bool) {
     )
     .unwrap();
     let next_activity = next.begin_result_activity().unwrap();
+    if streamed {
+        drive_until(
+            &bootstrap.process,
+            async {
+                while let Ok(lease) = tail.begin_result_activity() {
+                    drop(lease);
+                    tokio::task::yield_now().await;
+                }
+            },
+            Instant::now() + Duration::from_secs(5),
+        )
+        .await
+        .expect("the original relay sealed its producer");
+        assert!(!signals.frame_dropped.load(Ordering::SeqCst));
+    }
     signals.release.notify_one();
     drive_until(
         &bootstrap.process,
@@ -433,6 +426,20 @@ async fn run(domain_error: bool) {
             .unwrap(),
     );
     gate.release();
+    if streamed {
+        assert!(
+            futures::poll!(std::future::poll_fn(|cx| c
+                .logical
+                .as_mut()
+                .unwrap()
+                .exit
+                .as_mut()
+                .unwrap()
+                .poll_exit(cx)))
+            .is_pending()
+        );
+    }
+    drop(held_activity);
     drop(c.receiving.take());
     let mut exit = c.logical.as_mut().unwrap().exit.take().unwrap();
     let actual = drive_until(
@@ -513,9 +520,14 @@ async fn run(domain_error: bool) {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn count_only_ready_allows_another_stage_before_consumer_and_pump_exit() {
-    run(false).await;
+    run(false, false).await;
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn count_only_late_domain_error_releases_only_the_exited_consumer() {
-    run(true).await;
+    run(true, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn streamed_producer_waits_for_the_last_consumer_activity_after_ready() {
+    run(false, true).await;
 }

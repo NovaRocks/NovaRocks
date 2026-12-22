@@ -25,7 +25,7 @@ use std::{future::Future, task::Poll, time::Duration};
 
 // The original finite queue turns are driven even while the external backend
 // future is pending. No Core input, source callback or exit fact is synthesized.
-async fn drive_until<F: Future>(
+pub(crate) async fn drive_until<F: Future>(
     process: &CoordinatorAttemptRuntime,
     future: F,
     until: Instant,
@@ -1222,10 +1222,6 @@ async fn run_activation_drop_child(fault: crate::fixtures::recipe::ActivationDro
 #[cfg(all(test, novarocks_dev_controls))]
 #[path = "installed_subscription_tests/statistics_recipe.rs"]
 pub(crate) mod statistics_recipe;
-
-// The same owned computation cell across real consumer/pump exit and P=1 reuse.
-#[path = "installed_subscription_tests/p1.rs"]
-mod p1;
 
 #[path = "installed_subscription_tests/reply_wake.rs"]
 mod reply_wake;

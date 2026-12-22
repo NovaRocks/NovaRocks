@@ -112,7 +112,7 @@ impl Writer {
             }
             Effect::PrepareLocalConvergence => {
                 self.local_requested = true;
-                self.stop();
+                self.stop()?;
             }
             Effect::CloseObservations => {
                 self.observations_closed = true;
@@ -341,7 +341,7 @@ impl Writer {
     }
 
     // The queued body has not reached a runtime. A running job settles itself.
-    fn skip_send(&mut self, effect: AttemptActionId) -> Result {
+    pub(super) fn skip_send(&mut self, effect: AttemptActionId) -> Result {
         let Some(position) = self
             .output
             .jobs
@@ -350,16 +350,13 @@ impl Writer {
         else {
             return Ok(());
         };
-        let body = self.output.jobs.remove(position).unwrap();
-        self.dispose(move || drop(body));
-        let mut state = self.jobs.sends.remove(&effect).unwrap();
+        let mut body = self.output.jobs.remove(position).unwrap();
+        let Work::Send(job) = &mut body.work else {
+            unreachable!("only queued sends can be withdrawn")
+        };
+        let fact = job.cancel_before_launch(self.jobs.sends.remove(&effect).unwrap());
         self.jobs.attempt.remove(&effect);
-        for fact in state.missing(
-            &mut self.failures.sends,
-            novarocks_attempt::port_projection::owner_failure(),
-        ) {
-            self.fact(fact)?;
-        }
-        Ok(())
+        self.dispose(move || drop(body));
+        self.fact(fact)
     }
 }

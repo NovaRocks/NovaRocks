@@ -23,6 +23,8 @@ mod apply;
 mod cores;
 mod exits;
 mod logical;
+mod run;
+pub(super) use run::{Execution, Registry, run};
 mod tails;
 
 use super::{
@@ -237,9 +239,9 @@ impl Writer {
         Ok(())
     }
 
-    pub(super) fn stop(&mut self) {
+    fn stop(&mut self) -> Result {
         if self.stopped {
-            return;
+            return Ok(());
         }
         self.stopped = true;
         if let Some(active) = &self.active {
@@ -258,6 +260,21 @@ impl Writer {
                 state.withdraw();
             }
         }
+        let pending: Vec<_> = self
+            .output
+            .jobs
+            .iter()
+            .filter_map(|job| match job.key {
+                JobKey::Attempt(id) if !job.closing && matches!(job.work, Work::Send(_)) => {
+                    Some(id)
+                }
+                _ => None,
+            })
+            .collect();
+        for id in pending {
+            self.skip_send(id)?;
+        }
+        Ok(())
     }
 
     fn withdraw_memory(&mut self) {
@@ -284,3 +301,6 @@ impl Writer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

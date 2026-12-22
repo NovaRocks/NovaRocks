@@ -124,6 +124,16 @@ impl SendJob {
         )
     }
 
+    // The writer still owns the body. Consume its only report synchronously
+    // so dropping the queued body cannot enqueue a second withdrawal.
+    pub(crate) fn cancel_before_launch(
+        &mut self,
+        mut state: SendState,
+    ) -> novarocks_attempt::input::ExecutorFact {
+        self.reports.begin();
+        state.withdrawn(None, true)
+    }
+
     pub(crate) async fn run(mut self) {
         self.reports.begin();
         let deadline = Instant::now()

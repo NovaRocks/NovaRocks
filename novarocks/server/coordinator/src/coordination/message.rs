@@ -39,6 +39,8 @@ pub(super) type Applied = oneshot::Sender<Result<(), LogicalSourceClosed>>;
 pub(super) type Readiness = oneshot::Sender<Result<LogicalJoinReadiness, LogicalSourceClosed>>;
 
 pub(super) enum Message {
+    Membership(novarocks_attempt::input::MembershipView),
+    CounterClosed,
     Statement(LogicalInput, Applied),
     Registry(LogicalInput, Readiness),
     Activated(LogicalActionId),

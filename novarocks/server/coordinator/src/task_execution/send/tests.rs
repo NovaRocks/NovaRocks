@@ -52,11 +52,15 @@ fn positive(n: u64) -> NonZeroU64 {
     NonZeroU64::new(n).unwrap()
 }
 
-fn action(n: u64) -> AttemptActionId {
+pub(crate) fn action(n: u64) -> AttemptActionId {
     AttemptActionId::new(positive(n))
 }
 
-fn env(peer: &Loopback, node: NodeExecutionRef, runtime: &CoordinatorDataRuntime) -> SendEnv {
+pub(crate) fn env(
+    peer: &Loopback,
+    node: NodeExecutionRef,
+    runtime: &CoordinatorDataRuntime,
+) -> SendEnv {
     SendEnv {
         client: Client::for_backend(peer.descriptor(node.worker_process_id()), runtime.clone()),
         apply: runtime.apply_send_port().clone(),
@@ -65,7 +69,7 @@ fn env(peer: &Loopback, node: NodeExecutionRef, runtime: &CoordinatorDataRuntime
     }
 }
 
-fn bind(
+pub(crate) fn bind(
     batch: PreparedSendBatch,
     roster: &mut ClosingRoster,
     env: SendEnv,
@@ -75,7 +79,7 @@ fn bind(
     (state, job, rx)
 }
 
-fn roster(node: NodeExecutionRef, clock: Arc<dyn MonotonicClock>) -> ClosingRoster {
+pub(crate) fn roster(node: NodeExecutionRef, clock: Arc<dyn MonotonicClock>) -> ClosingRoster {
     ClosingRoster::freeze(
         [node],
         Duration::from_secs(20),
@@ -98,7 +102,7 @@ fn batch(operations: Vec<ProtocolIntent>) -> DispatchBatch {
 
 // Start a real attempt on the same priced task and header material that
 // the job will later bind. Nothing has been encoded by the transport yet.
-fn creation() -> (
+pub(crate) fn creation() -> (
     Core,
     AttemptActionId,
     DispatchBatch,
@@ -203,9 +207,53 @@ fn boot(start: AttemptStart) -> (Core, AttemptStep) {
     (core, step)
 }
 
-async fn shutdown(peer: &mut Loopback, runtime: &mut CoordinatorDataRuntime) {
+pub(crate) async fn shutdown(peer: &mut Loopback, runtime: &mut CoordinatorDataRuntime) {
     let end = std::time::Instant::now() + Duration::from_secs(5);
     runtime.drain_original_apply_until(end).await.unwrap();
     runtime.drain_original_rpc_until(end).await.unwrap();
     assert!(peer.settle().await);
+}
+
+pub(crate) fn closing_ack(
+    target: NodeExecutionRef,
+    operation: novarocks_execution_types::TaskOperationId,
+    generation: AttemptActionId,
+    end: MonotonicInstant,
+    roster: &mut ClosingRoster,
+    emit: impl Fn(SendReport) + Send + Sync + 'static,
+) -> (SendState, Box<dyn FnOnce()>) {
+    use crate::task_execution::{
+        closing::CleanupRequest,
+        intent::{AckPayload, OperationAcknowledgement},
+    };
+    use novarocks_execution_types::{
+        AbortCause, AbortNodeExecution, NodeExecutionReceipt, NodeExecutionState, OperationOutcome,
+    };
+    let request = CleanupRequest::Abort(AbortNodeExecution::new(
+        operation,
+        target,
+        AbortCause::QueryFailed,
+    ));
+    let batch = PreparedSendBatch::cleanup(request, generation, end);
+    let record = roster.bind_close(request, end, generation);
+    let state = SendState::new(&batch, Arc::default(), Some(record.clone()));
+    let mut reporter = report::Reporter::new(generation, Some(record), emit);
+    reporter.begin();
+    (
+        state,
+        Box::new(move || {
+            reporter.result(SendOutcome::Operation {
+                acknowledgement: OperationAcknowledgement::worker_receipt(
+                    operation,
+                    OperationKind::AbortNodeExecution,
+                    OperationOutcome::Accepted,
+                    AckPayload::NodeExecution(
+                        NodeExecutionReceipt::new(target, NodeExecutionState::Aborting)
+                            .with_termination_cause(Some(AbortCause::QueryFailed)),
+                    ),
+                ),
+                violation: false,
+            })
+        }),
+    )
 }

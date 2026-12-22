@@ -108,7 +108,7 @@ impl spi::ConnectorReadWireEncoder for EmptySourceEncoder {
         unreachable!("the original empty source emits no split payload")
     }
 }
-pub(super) async fn original_plan(
+pub(crate) async fn original_plan(
     root: TaskIdentity,
     fragment: u32,
     task_key: novarocks_cluster_types::UniqueId,

@@ -23,3 +23,38 @@ mod frames;
 mod opening;
 mod read_record;
 mod wire_identity;
+
+use super::read_record::{Reception, StreamKey};
+use novarocks_attempt::input::ObservationEvent;
+use std::{sync::Arc, task::Poll};
+
+impl Reception {
+    pub(crate) fn open_for_test(self: &Arc<Self>, key: StreamKey) {
+        let request = fixtures::request(key.node_execution, key.generation.get());
+        let reader = self.prepare(
+            novarocks_coordination_types::AttemptActionId::new(key.generation),
+            &request,
+        );
+        assert_eq!(reader.key(), key);
+        assert!(
+            self.poll_open(key, || Poll::Ready(Ok::<_, ()>(())))
+                .is_ready()
+        );
+    }
+
+    pub(crate) fn poll_for_test(
+        &self,
+        key: StreamKey,
+        poll: impl FnOnce() -> Poll<()>,
+    ) -> Poll<()> {
+        self.poll_frame(key, poll)
+    }
+
+    pub(crate) fn fill_for_test(
+        &self,
+        key: StreamKey,
+        event: ObservationEvent,
+    ) -> Option<tokio::sync::oneshot::Receiver<()>> {
+        self.finish(key, event, None)
+    }
+}

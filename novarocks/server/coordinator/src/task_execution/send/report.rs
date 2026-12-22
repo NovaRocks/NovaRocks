@@ -127,7 +127,11 @@ impl SendState {
         }
     }
 
-    fn withdrawn(&mut self, delivery: Option<Delivery>, unlaunched: bool) -> ExecutorFact {
+    pub(super) fn withdrawn(
+        &mut self,
+        delivery: Option<Delivery>,
+        unlaunched: bool,
+    ) -> ExecutorFact {
         let decision = if unlaunched {
             Disposition::Unlaunched
         } else {

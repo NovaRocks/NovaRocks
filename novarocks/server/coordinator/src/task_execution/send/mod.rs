@@ -38,4 +38,4 @@ pub(crate) use payloads::SendPayloads;
 pub(crate) use plan::{FrozenSendRequests, PreparedSendBatch, SendBindingError};
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -27,6 +27,7 @@ use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
 use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
 use crate::rpc::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
+use novarocks_attempt::{effect::OperationIntent, input::OperationReply};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::{OperationKind, TaskIdentity};
@@ -1442,4 +1443,54 @@ pub(crate) fn chain_queues(
             closed,
         })
         .collect()
+}
+
+pub(crate) fn accepted(op: &OperationIntent) -> OperationReply {
+    use novarocks_attempt::{
+        effect::TaskDomainIntent,
+        input::{AckPayload, OperationReplyResult},
+    };
+    use novarocks_execution_types::{
+        CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionState, OperationOutcome,
+        TaskDomainReceipt, TaskStatus, UpdateTaskReceipt, operation::OperationResult,
+    };
+    let acknowledgement = match op {
+        OperationIntent::CreationHeader { node_execution, .. } => AckPayload::NodeExecution(
+            NodeExecutionReceipt::new(*node_execution, NodeExecutionState::Active),
+        ),
+        OperationIntent::CreateTask { identity, .. } => AckPayload::Create(Box::new(
+            CreateTaskReceipt::new(*identity, TaskStatus::created(*identity)),
+        )),
+        OperationIntent::UpdateTask {
+            identity, domain, ..
+        } => {
+            let receipt = match domain.as_ref() {
+                TaskDomainIntent::OpenExchangeEdges { edges } => {
+                    TaskDomainReceipt::OpenExchangeEdges {
+                        opened: edges.clone(),
+                    }
+                }
+                TaskDomainIntent::CloseExchangeDestination { destinations } => {
+                    TaskDomainReceipt::CloseExchangeDestination {
+                        destinations: destinations.clone(),
+                    }
+                }
+                other => panic!(
+                    "no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"
+                ),
+            };
+            AckPayload::Update(UpdateTaskReceipt::new(*identity, receipt))
+        }
+        other => panic!("unexpected operation during initial subscriptions: {other:?}"),
+    };
+
+    OperationReply {
+        operation_id: op.operation_id(),
+        kind: op.kind(),
+        result: OperationReplyResult::Worker(OperationResult::Verdict {
+            outcome: OperationOutcome::Accepted,
+            detail: None,
+            acknowledgement: Some(acknowledgement),
+        }),
+    }
 }

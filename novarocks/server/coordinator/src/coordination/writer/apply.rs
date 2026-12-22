@@ -31,6 +31,8 @@ use novarocks_logical_execution::input::{ActionResult, BackendFact};
 impl Writer {
     pub(super) fn apply(&mut self, message: Message) -> Result {
         match message {
+            Message::Membership(view) => self.attempt_input(AttemptInput::Membership(view)),
+            Message::CounterClosed => self.fact(ExecutorFact::CounterObservationClosed),
             Message::Statement(input, reply) => {
                 self.output.applied.push(reply);
                 self.logical_input(input)

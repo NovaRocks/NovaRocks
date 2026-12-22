@@ -17,6 +17,8 @@
 
 //! A result is an input. Only a join retires its original job.
 
+pub(super) mod scopes;
+
 use crate::task_execution::{
     send::job::SendJob,
     subscription::{read_record::StreamKey, reader::Reader},

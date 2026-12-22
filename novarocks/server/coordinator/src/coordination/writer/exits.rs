@@ -173,8 +173,7 @@ impl Writer {
     pub(super) fn release_if_ready(&mut self) -> Result {
         if self.local_requested
             && self.observations_closed
-            && self.jobs.attempt.is_empty()
-            && self.jobs.disposals == 0
+            && self.jobs.attempt_exited()
             && self.streams.exiting.is_empty()
             && !self.awaiting_release
         {
@@ -240,7 +239,7 @@ fn after_result(exit: Exit) -> Result {
     exit.map_err(|error| infrastructure(format!("job failed after delivering its result: {error}")))
 }
 
-fn job_failure(panicked: bool) -> ExecutionFailureInput {
+pub(super) fn job_failure(panicked: bool) -> ExecutionFailureInput {
     let (reason, detail) = if panicked {
         (
             QueryFailureReason::ExecutorWorkerPanicked,
@@ -257,4 +256,10 @@ fn job_failure(panicked: bool) -> ExecutionFailureInput {
         SafeDetail::truncating(detail),
         ExecutionFailureSite::Coordinator,
     )
+}
+
+impl Jobs {
+    pub(super) fn attempt_exited(&self) -> bool {
+        self.attempt.is_empty() && self.disposals == 0
+    }
 }

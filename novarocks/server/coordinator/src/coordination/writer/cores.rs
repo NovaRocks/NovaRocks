@@ -146,7 +146,7 @@ impl Writer {
             let step = self.active().core.drive(now).map_err(attempt_fault)?;
             self.in_attempt = false;
             if step.stop_producing {
-                self.stop();
+                self.stop()?;
             }
             for effect in step.effects {
                 match effect.body {
@@ -186,12 +186,7 @@ impl Writer {
         self.logical_input(LogicalInput::AttemptPort(Box::new(message)))?;
         // Until the pure protocol drops its publication wait, acknowledge
         // the exact message as soon as its recipient has applied it.
-        use novarocks_attempt::input::PublicationApplied;
-        let applied = match original.body {
-            AttemptToLogicalBody::RootStatus(_) => Some(PublicationApplied::RootStatus),
-            AttemptToLogicalBody::SealResult { .. } => Some(PublicationApplied::SealResult),
-            _ => None,
-        };
+        let applied = port_receipt(&original.body);
         if let Some(applied) = applied {
             self.fact(ExecutorFact::PublicationApplied {
                 effect: original.action,
@@ -212,4 +207,15 @@ impl Writer {
 fn attempt_fault(original: impl std::fmt::Debug) -> QueryExecutionError {
     tracing::error!(?original, "Attempt core rejected input");
     QueryExecutionError::from_execution(port_projection::owner_failure())
+}
+
+pub(super) fn port_receipt(
+    body: &AttemptToLogicalBody<AttemptFailure>,
+) -> Option<novarocks_attempt::input::PublicationApplied> {
+    use novarocks_attempt::input::PublicationApplied;
+    match body {
+        AttemptToLogicalBody::RootStatus(_) => Some(PublicationApplied::RootStatus),
+        AttemptToLogicalBody::SealResult { .. } => Some(PublicationApplied::SealResult),
+        _ => None,
+    }
 }
