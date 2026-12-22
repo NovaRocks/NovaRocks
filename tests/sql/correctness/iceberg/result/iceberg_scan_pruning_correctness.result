@@ -112,3 +112,13 @@ cnt
 -- types	bigint
 cnt
 5
+
+-- query 39
+-- types	bigint
+files
+2
+
+-- query 40
+-- types	bigint
+cnt
+1

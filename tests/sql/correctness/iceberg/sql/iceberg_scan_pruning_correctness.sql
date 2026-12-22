@@ -167,5 +167,32 @@ SELECT count(*) FROM ${case_db}.domain_rows WHERE 10/x BETWEEN 1 AND 12 LIMIT 1;
 
 -- query 38
 -- @skip_result_check=true
-DROP TABLE ${case_db}.t_scan_pruning ;
+CREATE TABLE ${case_db}.date_rows (d DATE, x INT) WITH (format_version = 3);
+INSERT INTO ${case_db}.date_rows VALUES ROW(DATE '1994-01-01', 0);
+INSERT INTO ${case_db}.date_rows VALUES ROW(DATE '1995-01-01', 1);
+
+-- query 39
+SELECT count(*) AS files FROM ${case_db}."date_rows$files" WHERE content = 0;
+
+-- query 40
+-- Only the excluded file contains a zero divisor.
+-- @explain_contains=values=[1995-01-01,+inf) null_allowed=false
+SELECT count(*) AS cnt FROM ${case_db}.date_rows
+WHERE 100 / x > 1 AND d >= CAST('1995-01-01' AS DATE);
+
+-- query 41
+-- @skip_result_check=true
+INSERT INTO ${case_db}.date_rows VALUES ROW(DATE '1995-06-01', 0);
+
+-- query 42
+-- The third file satisfies the date range, so division must still fail.
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT count(*) AS cnt FROM ${case_db}.date_rows
+WHERE 100 / x > 1 AND d >= CAST('1995-01-01' AS DATE);
+
+-- query 43
+-- @cleanup=true
+-- @skip_result_check=true
+DROP TABLE IF EXISTS ${case_db}.date_rows;
+DROP TABLE IF EXISTS ${case_db}.t_scan_pruning;
 DROP TABLE IF EXISTS ${case_db}.domain_rows;

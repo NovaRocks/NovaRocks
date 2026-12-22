@@ -482,6 +482,57 @@ WHERE content = 1 AND file_format = 'PUFFIN';
 SELECT id FROM ${case_db}.rwm18_bucket ORDER BY id;
 
 -- query 62
+-- @skip_result_check=true
+-- The literal deletes above left July 1 and August 1.
+-- Use separate months for the folded ranges so every endpoint has live rows.
+INSERT INTO ${case_db}.rwm18_date_month VALUES
+  ROW(6, DATE '2020-09-01'), ROW(7, DATE '2020-09-30'),
+  ROW(8, DATE '2020-10-01'), ROW(9, DATE '2020-10-02'),
+  ROW(10, DATE '2020-11-01');
+
+-- query 63
+-- @skip_result_check=true
+-- @result_contains=TableDelete
+EXPLAIN DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= CAST('2020-09-01' AS DATE) AND ts < CAST('2020-10-01' AS DATE);
+
+-- query 64
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes=0
+DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= CAST('2020-09-01' AS DATE) AND ts < CAST('2020-10-01' AS DATE);
+
+-- query 65
+SELECT id FROM ${case_db}.rwm18_date_month ORDER BY id;
+
+-- query 66
+-- @skip_result_check=true
+-- @result_contains=RowLevelDelete
+EXPLAIN DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= CAST('2020-10-02' AS DATE) AND ts < CAST('2020-11-01' AS DATE);
+
+-- query 67
+-- @skip_result_check=true
+-- @expect_update_count=1
+-- @statement_stats=nodes>=1
+DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= CAST('2020-10-02' AS DATE) AND ts < CAST('2020-11-01' AS DATE);
+
+-- query 68
+SELECT id FROM ${case_db}.rwm18_date_month ORDER BY id;
+
+-- query 69
+-- @skip_result_check=true
+-- @result_contains=TableDelete
+EXPLAIN DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= TRY_CAST('2020-11-01' AS DATE) AND ts < TRY_CAST('2020-12-01' AS DATE);
+
+-- query 70
+-- @skip_result_check=true
+-- @expect_update_count=1
+-- @statement_stats=nodes=0
+DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= TRY_CAST('2020-11-01' AS DATE) AND ts < TRY_CAST('2020-12-01' AS DATE);
+
+-- query 71
+SELECT id FROM ${case_db}.rwm18_date_month ORDER BY id;
+
+-- query 72
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_day6;
