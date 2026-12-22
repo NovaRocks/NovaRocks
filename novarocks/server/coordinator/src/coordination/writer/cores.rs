@@ -49,6 +49,7 @@ impl Writer {
             .map_err(|fault| {
                 super::logical::infrastructure(format!("logical core rejected input: {fault:?}"))
             })?;
+        self.conclusion = self.logical.as_ref().unwrap().facts().conclusion();
         for effect in out.0 {
             match effect.body {
                 LogicalEffectBody::AttemptPort(message) => self.command(*message)?,
@@ -96,6 +97,10 @@ impl Writer {
 
     pub(in crate::coordination) fn attempt_input(&mut self, input: AttemptInput) -> Result {
         self.in_attempt = true;
+        #[cfg(test)]
+        if matches!(input, AttemptInput::Bootstrap) {
+            self.slot.probe.stop_at(Fault::Bootstrap);
+        }
         #[cfg(novarocks_dev_controls)]
         if let AttemptInput::Executor(ExecutorFact::Operation(observation)) = &input
             && let Some(control) = &self.control

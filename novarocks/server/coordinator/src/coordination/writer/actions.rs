@@ -43,7 +43,7 @@ impl Writer {
         });
     }
 
-    pub(super) fn dispose(&mut self, drop: impl FnOnce() + Send + 'static) {
+    pub(in crate::coordination) fn dispose(&mut self, drop: impl FnOnce() + Send + 'static) {
         self.jobs.disposals += 1;
         self.output.jobs.push_back(Request {
             key: JobKey::Dispose,
@@ -65,6 +65,8 @@ impl Writer {
             });
         }
         let sender = self.inbox.sender.clone();
+        #[cfg(test)]
+        let slot_for_report = self.slot.clone();
         let active = self.active();
         let prepared =
             PreparedSendBatch::resolve(id, &batch, &active.requests, &active.payloads)
@@ -76,8 +78,23 @@ impl Writer {
             .expect("the frozen member owns the operation")
             .1
             .clone();
+        #[cfg(test)]
+        let slot = slot_for_report;
         let (state, job) = SendJob::new(prepared, &mut active.roster, env, move |report| {
-            sender.emit(Message::Send(report))
+            #[cfg(test)]
+            let submitted = matches!(
+                report.outcome,
+                crate::task_execution::send::report::SendOutcome::Submitted
+            );
+            #[cfg(test)]
+            if submitted {
+                slot.probe.stop_at(Fault::SendBeforeReport);
+            }
+            sender.emit(Message::Send(report));
+            #[cfg(test)]
+            if submitted {
+                slot.probe.stop_at(Fault::SendAfterReport);
+            }
         });
         self.jobs.sends.insert(id, state);
         self.request(
@@ -87,6 +104,22 @@ impl Writer {
             batch.control_progress,
             closing,
         );
+        #[cfg(test)]
+        if closing {
+            if matches!(
+                batch.operations.as_ref(),
+                [OperationIntent::ReleaseNodeExecution(_)]
+            ) {
+                self.slot.probe.stop_at(Fault::ReleaseRegistered);
+            }
+        } else if matches!(
+            batch.operations.first(),
+            Some(OperationIntent::CreationHeader { .. })
+        ) {
+            if !self.slot.probe.take(Fault::FirstDispatch) {
+                self.slot.probe.stop_at(Fault::HeaderRegistered);
+            }
+        }
         Ok(())
     }
 

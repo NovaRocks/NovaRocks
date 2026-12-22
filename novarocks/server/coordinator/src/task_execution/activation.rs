@@ -43,7 +43,8 @@ use super::{
 };
 use crate::{
     query_execution::{
-        attempt_initialization::AttemptReady, logical_binding::OriginalAttemptObservation,
+        logical_binding::OriginalAttemptObservation,
+        split_assignment_round::RoundSplitAssignmentPlan,
     },
     rpc::{
         data_runtime::CoordinatorDataRuntime, task_result_transport::RpcTaskResultTransport,
@@ -82,6 +83,8 @@ pub(crate) struct ActivationRequest {
 /// The inbox carries a notification only. A failed writer cannot drop the
 /// one copy of a projection that the supervisor needs for release.
 pub(crate) struct ActivationSlot {
+    #[cfg(test)]
+    pub(crate) probe: crate::coordination::supervision::probe::Probe,
     pub(crate) request: ActivationRequest,
     material: Mutex<Option<ActivatedMaterial>>,
     result: Mutex<Option<BackendFact>>,
@@ -92,6 +95,8 @@ pub(crate) struct ActivationSlot {
 impl ActivationSlot {
     pub(crate) fn new(request: ActivationRequest) -> Arc<Self> {
         Arc::new(Self {
+            #[cfg(test)]
+            probe: Default::default(),
             request,
             material: Mutex::new(None),
             result: Mutex::new(None),
@@ -106,6 +111,17 @@ impl ActivationSlot {
 
     pub(crate) fn take_result(&self) -> Option<BackendFact> {
         self.result.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_prepared(&self, change: impl FnOnce(&mut ActivatedMaterial)) {
+        change(
+            self.material
+                .lock()
+                .unwrap()
+                .as_mut()
+                .expect("held activation"),
+        );
     }
 
     pub(crate) fn take_material(&self) -> Option<ActivatedMaterial> {
@@ -135,13 +151,14 @@ pub(crate) struct ActivatedMaterial {
 pub(crate) struct Activation<'a> {
     pub(crate) inputs: AttemptActivationInputs,
     pub(crate) prepared: PreparedManifestAttempt,
-    pub(crate) ready: &'a mut AttemptReady,
+    pub(crate) split_plan: &'a mut Option<RoundSplitAssignmentPlan>,
     pub(crate) header: &'a mut CreationHeaderMaterialPreparation,
     pub(crate) policy: AttemptPlanPolicy,
     pub(crate) process: WorkerProcessObservationService,
     pub(crate) data: &'a CoordinatorDataRuntime,
     pub(crate) clock: Arc<dyn MonotonicClock>,
-    pub(crate) transport: Arc<RpcTaskResultTransport>,
+    pub(crate) transport: Arc<dyn crate::rpc::task_result_transport::TaskResultTransport>,
+    pub(crate) rpc: Arc<RpcTaskResultTransport>,
     pub(crate) feedback: Option<Arc<RuntimeFilterFeedbackState>>,
     pub(crate) observation: Arc<OriginalAttemptObservation>,
     pub(crate) profile: Option<TaskFinalInfoCollector>,
@@ -164,8 +181,7 @@ impl Activation<'_> {
             reference
         };
         let split = self
-            .ready
-            .split_plan_mut()
+            .split_plan
             .as_ref()
             .filter(|plan| plan.has_sources())
             .map(|_| (issue(), Arc::new(OnceLock::new())));
@@ -250,7 +266,7 @@ impl Activation<'_> {
         let filters = self.feedback.zip(dynamic).map(|(feedback, reference)| {
             DynamicFilters::new(
                 reference,
-                self.transport,
+                self.rpc,
                 feedback,
                 #[cfg(novarocks_dev_controls)]
                 self.filter_observer,
@@ -270,11 +286,7 @@ impl Activation<'_> {
         // Keep opened sources on the dormant owner until all fallible
         // preparation has completed. The release slot owns them from here.
         let split = split.zip(tasks).map(|((reference, profile), tasks)| {
-            let plan = self
-                .ready
-                .split_plan_mut()
-                .take()
-                .expect("nonempty assignment plan");
+            let plan = self.split_plan.take().expect("nonempty assignment plan");
             let pump = SplitPump::prepare(
                 reference,
                 activation.execution(),

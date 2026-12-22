@@ -35,6 +35,8 @@ impl Writer {
             Message::CounterClosed => self.fact(ExecutorFact::CounterObservationClosed),
             Message::Statement(input, reply) => {
                 self.output.applied.push(reply);
+                #[cfg(test)]
+                self.slot.probe.stop_at(Fault::BeforeStatement);
                 self.logical_input(input)
             }
             Message::Registry(input, reply) => {
@@ -42,6 +44,8 @@ impl Writer {
                 self.logical_input(input)
             }
             Message::Activated(action) => {
+                #[cfg(test)]
+                self.slot.probe.stop_at(Fault::Activated);
                 let fact = self
                     .slot
                     .take_result()
@@ -91,9 +95,21 @@ impl Writer {
         }
     }
 
+    pub(super) fn release_unactivated(&mut self) -> Result {
+        // Preparation can fail after handing off the open sources but
+        // before the query accepts activation. No protocol work started.
+        self.release.nodes_settled(&self.slot.exit);
+        if let Some(material) = self.slot.take_material() {
+            self.dispose(move || drop(material));
+        }
+        self.schedule_release()
+    }
+
     fn activated(&mut self, action: LogicalActionId, fact: BackendFact) -> Result {
         self.jobs.statement.get_mut(&action).unwrap().reported = true;
-        if let Some(material) = self.slot.take_material() {
+        if !matches!(fact, BackendFact::AttemptActivated { .. }) {
+            self.release_unactivated()?;
+        } else if let Some(material) = self.slot.take_material() {
             self.active = Some(Box::new(material));
             let execution = self.activation.execution();
             let active = self.active.as_mut().unwrap();

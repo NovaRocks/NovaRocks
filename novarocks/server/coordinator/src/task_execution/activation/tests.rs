@@ -19,7 +19,7 @@
 
 use super::*;
 use crate::query_execution::{
-    lifecycle_plan::QueryCredentialLeases,
+    attempt_initialization::AttemptReady, lifecycle_plan::QueryCredentialLeases,
     split_assignment_round::failure_observation_plan_with_close,
 };
 use novarocks_attempt::start::PayloadRef;

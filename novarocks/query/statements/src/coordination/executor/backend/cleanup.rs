@@ -79,6 +79,39 @@ impl LogicalOwnerFailureObserver {
         }
     }
 
+    /// Register only the physical exit wait. The original role continues
+    /// polling cleanup independently of the data runtime and this observer.
+    pub fn register_cleanup_wait(&self, joined: impl Future<Output = bool> + Send + 'static) {
+        use crate::reclaim::QueryWorkKind;
+        if let Some(source) = self.original.upgrade()
+            && let Some(port) = self.registry.recovery().port.get()
+            && source.detach_cleanup()
+        {
+            let query = source.detached_query(QueryWorkKind::LogicalCleanup);
+            port.continue_cleanup(
+                query,
+                Box::pin(async move {
+                    let exited = joined.await;
+                    if source.finish_cleanup() && exited {
+                        Ok("logical_cleanup_finished")
+                    } else {
+                        Err(Box::new(source) as Box<dyn Send>)
+                    }
+                }),
+            );
+        }
+    }
+
+    /// Transfer the original that did not prove exit before removing this registration.
+    pub fn retain_unproven(&self, original: Box<dyn Send>) {
+        if let Some(source) = self.original.upgrade() {
+            self.registry.retain_failed_registration(&source, original);
+        } else {
+            // No source remains to prove that destruction is safe.
+            std::mem::forget(original);
+        }
+    }
+
     /// The original role runtime is already polling the only cleanup future.
     /// At the deadline transfer that future, including partially polled jobs,
     /// without recreating the operation or reporting its physical exit.

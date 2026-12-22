@@ -130,6 +130,11 @@ pub(in crate::coordination) async fn run(task: &mut Execution) -> Result {
             }
             original = poll_fn(|cx| owners.backend.poll_tail_work(cx)) => {
                 writer.tails.claimed.push_back(original);
+                #[cfg(test)]
+                if writer.tails.claimed.back().unwrap().kind()==novarocks_query::coordination::executor::OriginalTailKind::RootAck{
+                    assert!(!owners.backend.tails_exited(writer.activation));
+                    writer.slot.probe.stop_at(Fault::RootAckClaimed);
+                }
             }
             () = writer.reception.changed(), if wait_snapshot => {}
             _ = async {cancel.as_mut().unwrap().await}, if cancel.is_some() => cancel=None,
@@ -151,6 +156,8 @@ impl Execution {
                 ),
                 _ => None,
             };
+            #[cfg(test)]
+            let job = super::super::supervision::tests::interrupt_job(writer, job);
             self.scopes.spawn(job, client);
         }
         if writer.stopped {

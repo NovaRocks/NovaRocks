@@ -43,6 +43,9 @@ impl Writer {
                     if matches!(job.kind, StatementJob::StartRelay) {
                         self.relay_joined();
                     }
+                    if !job.reported && matches!(job.kind, StatementJob::Activate) {
+                        self.release_unactivated()?;
+                    }
                     if !job.reported {
                         self.logical_input(LogicalInput::ActionResult {
                             action,
@@ -56,9 +59,14 @@ impl Writer {
                 JobKey::Attempt(id) => self.attempt_exit(id, exit)?,
                 JobKey::Release => {
                     self.release_exit(exit)?;
-                    self.fact(ExecutorFact::LocalConvergenceExited)?;
+                    if self.awaiting_release {
+                        self.fact(ExecutorFact::LocalConvergenceExited)?;
+                    }
                 }
                 JobKey::Tail(_) | JobKey::RetireProducer => self.tail_exit((key, exit))?,
+                JobKey::Close(_) | JobKey::RecoverApplication => {
+                    unreachable!("recovery jobs require takeover")
+                }
                 JobKey::Dispose => {
                     self.jobs.disposals -= 1;
                     after_result(exit)?;
@@ -182,6 +190,8 @@ impl Writer {
             active
                 .diagnostics
                 .detach_lifecycle(active.publications.observation());
+            #[cfg(test)]
+            self.slot.probe.stop_at(Fault::BeforeRelease);
             self.schedule_release()?;
         }
         Ok(())
@@ -239,7 +249,7 @@ fn after_result(exit: Exit) -> Result {
     exit.map_err(|error| infrastructure(format!("job failed after delivering its result: {error}")))
 }
 
-pub(super) fn job_failure(panicked: bool) -> ExecutionFailureInput {
+pub(in crate::coordination) fn job_failure(panicked: bool) -> ExecutionFailureInput {
     let (reason, detail) = if panicked {
         (
             QueryFailureReason::ExecutorWorkerPanicked,
@@ -259,7 +269,7 @@ pub(super) fn job_failure(panicked: bool) -> ExecutionFailureInput {
 }
 
 impl Jobs {
-    pub(super) fn attempt_exited(&self) -> bool {
+    pub(in crate::coordination) fn attempt_exited(&self) -> bool {
         self.attempt.is_empty() && self.disposals == 0
     }
 }

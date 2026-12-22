@@ -56,6 +56,8 @@ pub(crate) struct LogicalAttemptBindingCell {
         novarocks_control_runtime_core::identity::ScopedWorkRef,
     )>,
     bound: OnceLock<Arc<BoundLogicalPorts>>,
+    writer: Arc<OnceLock<crate::coordination::install::Binding>>,
+    writer_observation: OnceLock<Arc<OriginalAttemptObservation>>,
     retain_profile: bool,
     lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
 }
@@ -160,6 +162,8 @@ impl LogicalAttemptBindingCell {
     ) -> Arc<Self> {
         Arc::new(Self {
             bound: OnceLock::new(),
+            writer: Arc::default(),
+            writer_observation: OnceLock::new(),
             #[cfg(test)]
             original_failure_probe: OnceLock::new(),
             #[cfg(test)]
@@ -193,7 +197,7 @@ impl LogicalAttemptBindingCell {
         &self,
         expected: ComputationReadyToken,
     ) -> Result<Option<(bool, bool, bool)>, QueryExecutionError> {
-        let row = self.bound()?.observation(expected.activation())?;
+        let row = self.observation(expected.activation())?;
         let state = row.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.registered_cut.is_some_and(|cut| cut != expected) {
             return Err(binding_error(
@@ -213,6 +217,51 @@ impl LogicalAttemptBindingCell {
             original.remote_tracking_ended,
             original.local_resources_exited,
         )))
+    }
+    #[cfg(test)]
+    pub(crate) fn writer_installer(
+        &self,
+        process: &Arc<crate::coordination::install::Process>,
+    ) -> crate::coordination::install::Installer {
+        crate::coordination::install::Installer {
+            binding: self.writer.clone(),
+            lifecycle: self.lifecycle.clone(),
+            process: Arc::downgrade(process),
+            #[cfg(novarocks_dev_controls)]
+            memory_observer: None,
+            #[cfg(novarocks_dev_controls)]
+            control: None,
+        }
+    }
+    pub(crate) fn writer_binding(&self) -> Option<&crate::coordination::install::Binding> {
+        self.writer.get()
+    }
+    #[cfg(test)]
+    pub(crate) fn bind_writer_observation(
+        &self,
+        activation: AttemptActivationIdentity,
+        observe_lifecycle: bool,
+    ) -> Arc<OriginalAttemptObservation> {
+        let row =
+            OriginalAttemptObservation::new(activation, self.retain_profile, observe_lifecycle);
+        assert!(self.writer_observation.set(row.clone()).is_ok());
+        row
+    }
+    fn observation(
+        &self,
+        activation: AttemptActivationIdentity,
+    ) -> Result<Arc<OriginalAttemptObservation>, QueryExecutionError> {
+        if self.writer_binding().is_some() {
+            return self
+                .writer_observation
+                .get()
+                .filter(|row| row.activation == activation)
+                .cloned()
+                .ok_or_else(|| {
+                    binding_error("original activation has no installed observation row")
+                });
+        }
+        self.bound()?.observation(activation)
     }
     pub(crate) fn bound(&self) -> Result<Arc<BoundLogicalPorts>, QueryExecutionError> {
         self.bound
@@ -609,7 +658,7 @@ impl BackendInstalledAttemptPort for LogicalAttemptBindingCell {
         original: ComputationReadyToken,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
         Box::pin(async move {
-            let row = self.bound()?.observation(original.activation())?;
+            let row = self.observation(original.activation())?;
             row.register_cut(original)
         })
     }
@@ -619,6 +668,15 @@ impl BackendInstalledAttemptPort for LogicalAttemptBindingCell {
         activation: AttemptActivationIdentity,
     ) -> LogicalFuture<'_, Result<(), StatementBackendHealthFailure>> {
         Box::pin(async move {
+            if let Some(binding) = self.writer_binding() {
+                if binding.activation != activation {
+                    return Err(unproven_exit(
+                        "original activation does not match resource owner",
+                        binding_error("activation identity mismatch"),
+                    ));
+                }
+                return binding.slot.exit.wait().await;
+            }
             let row = self
                 .bound()
                 .and_then(|bound| bound.observation(activation))
@@ -699,7 +757,7 @@ impl ConsumerObservationPort for LogicalAttemptBindingCell {
         deadline: MonotonicInstant,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
         Box::pin(async move {
-            let row = self.bound()?.observation(activation)?;
+            let row = self.observation(activation)?;
             let registered = row.wait_registered_cut().await?;
             loop {
                 let changed = row.changed.notified();
@@ -722,6 +780,16 @@ impl ConsumerObservationPort for LogicalAttemptBindingCell {
                 }
                 if !row.retain_profile {
                     return row.profile_published(OriginalProfilePublication::NoProfile { cut });
+                }
+                if let Some(binding) = self.writer_binding() {
+                    tokio::select! {
+                        _ = changed => continue,
+                        _ = binding.slot.exit.wait()=> {
+                            return row.state.lock().unwrap_or_else(|e| e.into_inner())
+                                .profile.clone().ok_or_else(|| binding_error("original diagnostic publisher exited without a publication receipt"))?
+                                .map(|_| ());
+                        }
+                    }
                 }
                 let mut exit = exit
                     .ok_or_else(|| binding_error("diagnostic publisher has no original HostExit"))?
@@ -751,7 +819,7 @@ impl ConsumerObservationPort for LogicalAttemptBindingCell {
         local_resources_exited: bool,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
         Box::pin(async move {
-            let row = self.bound()?.observation(activation)?;
+            let row = self.observation(activation)?;
             row.wait_registered_cut().await?;
             self.publish_registered_convergence(
                 activation,
@@ -768,7 +836,7 @@ impl ConsumerObservationPort for LogicalAttemptBindingCell {
         remote_tracking_ended: bool,
         local_resources_exited: bool,
     ) -> Result<(), QueryExecutionError> {
-        let row = self.bound()?.observation(activation)?;
+        let row = self.observation(activation)?;
         let mut state = row.state.lock().unwrap_or_else(|e| e.into_inner());
         let cut = state
             .registered_cut

@@ -183,6 +183,8 @@ enum RegistryEntry {
 }
 
 struct ReservedEntry {
+    #[cfg(novarocks_dev_controls)]
+    initial_execution: QueryExecutionId,
     generation: u64,
     node_executions: BTreeSet<NodeExecutionRef>,
     original_exit: Option<Arc<OriginalLogicalExit>>,
@@ -684,6 +686,19 @@ impl LogicalExecutionRuntimeRegistryHandle {
         }
     }
 
+    /// Inspect the original identity through reservation, installation and join.
+    #[cfg(novarocks_dev_controls)]
+    pub fn contains_execution(&self, execution: QueryExecutionId) -> bool {
+        match self.lock().entries.get(&execution.query_id()) {
+            Some(RegistryEntry::Reserved(row)) => row.initial_execution == execution,
+            Some(RegistryEntry::RuntimeInstalled(row)) => {
+                row.registration.initial_execution == execution
+            }
+            Some(RegistryEntry::Joined(row)) => row.initial_execution == execution,
+            None => false,
+        }
+    }
+
     /// Transfer a failed actor which cannot progress. Keep its original
     /// carrier and any pending local returns together without inventing a join.
     pub(super) fn retain_failed_registration(
@@ -936,6 +951,8 @@ impl LogicalExecutionRuntimeRegistryHandle {
         state.entries.insert(
             query,
             RegistryEntry::Reserved(ReservedEntry {
+                #[cfg(novarocks_dev_controls)]
+                initial_execution,
                 generation,
                 node_executions,
                 original_exit,

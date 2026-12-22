@@ -57,6 +57,7 @@ pub(super) enum Message {
 #[derive(Default)]
 struct Queue {
     closed: bool,
+    sources_closed: bool,
     items: VecDeque<Message>,
 }
 
@@ -69,7 +70,10 @@ pub(super) struct Sender {
 impl Sender {
     pub(super) fn enqueue(&self, message: Message) -> Result<(), LogicalSourceClosed> {
         let mut queue = self.queue.lock();
-        if queue.closed {
+        if queue.closed
+            || (queue.sources_closed
+                && matches!(message, Message::Statement(..) | Message::Registry(..)))
+        {
             return Err(LogicalSourceClosed);
         }
         queue.items.push_back(message);
@@ -81,6 +85,14 @@ impl Sender {
     pub(super) fn emit(&self, message: Message) {
         // An owner falling out of supervision can close ingress with jobs outstanding.
         let _ = self.enqueue(message);
+    }
+
+    pub(super) fn stop_sources(&self) {
+        self.queue.lock().sources_closed = true;
+    }
+    pub(super) fn accepting_sources(&self) -> bool {
+        let queue = self.queue.lock();
+        !queue.sources_closed && !queue.closed
     }
 
     pub(super) fn close(&self) {
@@ -158,5 +170,25 @@ impl Inbox {
             Position::Control(control) => Some(Received::Control(control)),
             Position::Waiting(_) => unreachable!(),
         }
+    }
+}
+
+impl Inbox {
+    pub(super) fn discard_positions(&mut self) {
+        for position in self.ordered.drain(..) {
+            if let Position::Filled(frame) = position {
+                release_frame(*frame);
+            }
+        }
+    }
+}
+
+pub(super) fn release_frame(frame: FrameContent) {
+    if let FrameContent::Observation {
+        permit: Some(permit),
+        ..
+    } = frame
+    {
+        permit.release();
     }
 }

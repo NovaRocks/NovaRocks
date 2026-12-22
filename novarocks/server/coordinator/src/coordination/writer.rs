@@ -18,6 +18,8 @@
 //! The synchronous half of one logical execution. All storage belongs to
 //! the outer task, including the unfinished batch and unflushed requests.
 
+pub(super) use exits::job_failure;
+pub(super) use logical::infrastructure;
 mod actions;
 mod apply;
 mod cores;
@@ -123,6 +125,7 @@ pub(super) struct Writer {
     pub(super) release: Release,
     pub(super) unproven: Option<StatementBackendHealthFailure>,
     pub(super) counter: Option<LogicalFuture<'static, ()>>,
+    pub(super) conclusion: Option<novarocks_logical_execution::start::LogicalConclusion>,
     pub(super) in_attempt: bool,
     pub(super) stopped: bool,
     pub(super) retiring: bool,
@@ -138,8 +141,8 @@ pub(super) struct Writer {
     attempt_dirty: bool,
     observations_closed: bool,
     local_requested: bool,
-    awaiting_release: bool,
-    cutoff: Option<MonotonicInstant>,
+    pub(super) awaiting_release: bool,
+    pub(super) cutoff: Option<MonotonicInstant>,
 }
 
 impl Writer {
@@ -170,6 +173,7 @@ impl Writer {
             release: Release::default(),
             unproven: None,
             counter: None,
+            conclusion: None,
             in_attempt: false,
             stopped: false,
             retiring: false,
@@ -304,3 +308,6 @@ impl Writer {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+use super::supervision::probe::Fault;

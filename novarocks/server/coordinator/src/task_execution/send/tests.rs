@@ -89,7 +89,7 @@ pub(crate) fn roster(node: NodeExecutionRef, clock: Arc<dyn MonotonicClock>) -> 
     )
 }
 
-fn batch(operations: Vec<ProtocolIntent>) -> DispatchBatch {
+pub(crate) fn batch(operations: Vec<ProtocolIntent>) -> DispatchBatch {
     let first = &operations[0];
     DispatchBatch {
         backend: first.worker_process_id(),
@@ -256,4 +256,8 @@ pub(crate) fn closing_ack(
             })
         }),
     )
+}
+
+pub(crate) fn record_header(roster: &mut ClosingRoster, node: NodeExecutionRef) {
+    roster.dispatch_header(node);
 }

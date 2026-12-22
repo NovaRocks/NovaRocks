@@ -23,7 +23,7 @@ use crate::control_runtime::installed_subscription_tests::drive_until;
 use crate::fixtures::recipe::{
     ActualLogicalCase, OriginalRecipeContext, OriginalRecipeOperands,
     PreparedOriginalRecipeProcess, ReadCloseGate, RecipeRoot, count_description,
-    install_original_recipe, prepare_original_recipe_process_with_budgets,
+    install_writer_recipe, prepare_original_recipe_process_with_budgets,
 };
 use crate::query_execution::internal_consumer::attempt_handoff::{
     AttemptHandoffClaimPort, attempt_handoff_mailbox,
@@ -244,7 +244,15 @@ async fn run(domain_error: bool, streamed: bool) {
     let (offers, claims) = attempt_handoff_mailbox();
     c.claims = Some(claims);
     let (description, plan) = count_description();
-    let (logical, ()) = install_original_recipe(
+    let process = Arc::new(crate::coordination::install::Process {
+        coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            tokio::runtime::Handle::current(),
+        ),
+        reaper: bootstrap.process.reclaimer.clone(),
+        clock: bootstrap.clock.clone(),
+        running: Default::default(),
+    });
+    let (logical, ()) = install_writer_recipe(
         OriginalRecipeContext {
             fixture: &mut bootstrap.fixture,
             process: &bootstrap.process,
@@ -264,6 +272,9 @@ async fn run(domain_error: bool, streamed: bool) {
             offers,
             output: (),
         },
+        &process,
+        None,
+        false,
     );
     // Shared installation transferred the SAME first owner through its own
     // original contract; stabilize returned pieces before any new assertion.
@@ -278,7 +289,10 @@ async fn run(domain_error: bool, streamed: bool) {
         .lock()
         .unwrap() = Some(gate.clone());
     let logical = c.logical.as_ref().unwrap();
-    let installed = bootstrap.fixture.activate_attempt(logical, (), false).await;
+    tokio::time::timeout(Duration::from_secs(5), logical.probe.wait_activated())
+        .await
+        .expect("writer prepared original attempt");
+    let installed = logical.binding.writer_binding().unwrap().slot.clone();
     let root = logical.probe.root.lock().unwrap().unwrap();
     let activation = logical.probe.activation.lock().unwrap().unwrap();
     peer.as_ref()
@@ -309,7 +323,7 @@ async fn run(domain_error: bool, streamed: bool) {
             peer.as_ref().unwrap().single_root_first_reply_waiting(),
             gate.entered(),
             gate.calls(),
-            *installed.fixture_exit.observe_actual_exit().borrow(),
+            futures::poll!(Box::pin(installed.exit.wait())).is_ready(),
             scope
                 .result_capacity()
                 .map(|capacity| capacity.snapshot().held_positions),
@@ -403,7 +417,7 @@ async fn run(domain_error: bool, streamed: bool) {
     .await;
     assert!(entered.is_some());
     assert_eq!(gate.calls(), 1);
-    assert!(!*installed.fixture_exit.observe_actual_exit().borrow());
+    assert!(!futures::poll!(Box::pin(installed.exit.wait())).is_ready());
     let logical = c.logical.as_mut().unwrap();
     assert!(
         futures::poll!(std::future::poll_fn(|cx| logical
@@ -453,8 +467,9 @@ async fn run(domain_error: bool, streamed: bool) {
         actual.is_ok(),
         "ordinary domain refusal is not unproven physical exit"
     );
-    assert!(*installed.fixture_exit.observe_actual_exit().borrow());
+    assert!(futures::poll!(Box::pin(installed.exit.wait())).is_ready());
     drop((actual, exit, installed, tail));
+    assert!(process.running.remaining().is_empty());
     drop((c.logical.take(), c.claims.take(), c.binding.take()));
     let shutdown = drive_until(
         &bootstrap.process,

@@ -85,7 +85,17 @@ impl Writer {
                     .expect("original tail was launched");
                 let outcome = result
                     .map_err(|error| Arc::new(error) as Arc<dyn std::error::Error + Send + Sync>);
-                self.executors.backend.tail_joined(joined, outcome)
+                #[cfg(test)]
+                if kind == OriginalTailKind::RootAck {
+                    assert!(!self.executors.backend.tails_exited(self.activation));
+                    assert!(outcome.is_ok());
+                }
+                self.executors.backend.tail_joined(joined, outcome)?;
+                #[cfg(test)]
+                if kind == OriginalTailKind::RootAck {
+                    self.slot.probe.ack_joined.set(()).unwrap();
+                }
+                Ok(())
             }
             JobKey::RetireProducer => {
                 self.tails.retiring = false;

@@ -58,6 +58,8 @@ pub(super) enum JobKey {
     Tail(novarocks_query::coordination::executor::OriginalTailKind),
     RetireProducer,
     Dispose,
+    Close(novarocks_execution_types::NodeExecutionRef),
+    RecoverApplication,
 }
 
 pub(super) enum Work {

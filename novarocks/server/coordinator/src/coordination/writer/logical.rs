@@ -30,7 +30,7 @@ use novarocks_logical_execution::{
 use novarocks_query::{api::ComputationReadyToken, coordination::executor::ExecutorStep};
 use std::num::NonZeroU16;
 
-pub(super) fn infrastructure(detail: impl AsRef<str>) -> QueryExecutionError {
+pub(in crate::coordination) fn infrastructure(detail: impl AsRef<str>) -> QueryExecutionError {
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         FailureFact::new(
             FailureClass::Invariant,
@@ -97,6 +97,10 @@ impl Writer {
         let sender = self.inbox.sender.clone();
         match effect.body {
             Effect::Backend(body) => {
+                #[cfg(test)]
+                if matches!(body, BackendEffect::SealRootRead { .. }) {
+                    self.slot.probe.stop_at(Fault::Seal);
+                }
                 let activation = matches!(body, BackendEffect::ActivateAttempt { .. });
                 match self.executors.backend.start(body.clone()) {
                     ExecutorStep::Done(mut fact) => {
@@ -161,17 +165,40 @@ impl Writer {
                     }),
                 }
             }
-            Effect::Consumer(body) => match self.executors.consumer.start(body) {
-                ExecutorStep::Done(fact) => self.completed(action, ActionResult::Consumer(fact))?,
-                ExecutorStep::Wait(future) => {
-                    self.waiting(action, StatementJob::Consumer, closing, async move {
-                        sender.emit(Message::Result(
-                            action,
-                            ActionResult::Consumer(future.await),
-                        ));
-                    })
+            Effect::Consumer(body) => {
+                #[cfg(test)]
+                let end = matches!(
+                    body,
+                    novarocks_logical_execution::effect::ConsumerEffect::EnqueueEnd { .. }
+                );
+                #[cfg(test)]
+                if end {
+                    self.slot.probe.stop_at(Fault::BeforeEnd);
                 }
-            },
+                match self.executors.consumer.start(body) {
+                    ExecutorStep::Done(fact) => {
+                        self.completed(action, ActionResult::Consumer(fact))?
+                    }
+                    ExecutorStep::Wait(future) => {
+                        #[cfg(test)]
+                        let slot = self.slot.clone();
+                        self.waiting(action, StatementJob::Consumer, closing, async move {
+                            #[cfg(test)]
+                            if end {
+                                slot.probe.stop_at(Fault::EndJob);
+                            }
+                            sender.emit(Message::Result(
+                                action,
+                                ActionResult::Consumer(future.await),
+                            ));
+                        });
+                        #[cfg(test)]
+                        if end {
+                            self.slot.probe.stop_at(Fault::AfterEnd);
+                        }
+                    }
+                }
+            }
             Effect::Governance(body) => {
                 let ExecutorStep::Done(fact) = self.executors.governance.start(body) else {
                     unreachable!("governance actions must complete locally")

@@ -343,6 +343,15 @@ impl RecipeObservation {
         self.released.store(true, Ordering::Release);
         self.changed.notify_waiters();
     }
+    pub(crate) async fn wait_activated(&self) {
+        loop {
+            let changed = self.changed.notified();
+            if self.activation.lock().unwrap().is_some() {
+                return;
+            }
+            changed.await;
+        }
+    }
     async fn wait_release(&self) {
         loop {
             let notified = self.changed.notified();
@@ -359,6 +368,7 @@ impl RecipeObservation {
 #[derive(Debug)]
 pub(crate) enum RecipeRoot {
     EmptyCountOnly,
+    EmptyClientRows,
     Encoded(EncodedRecipeRoot),
     ProtocolChain(ProtocolChainRecipe),
 }
@@ -510,7 +520,7 @@ impl RecipeRoot {
 
     fn fragment_id(&self) -> u32 {
         match self {
-            Self::EmptyCountOnly => 1,
+            Self::EmptyCountOnly | Self::EmptyClientRows => 1,
             Self::Encoded(original) => original.fragment.facts().fragment_id(),
             Self::ProtocolChain(original) => original.root,
         }
@@ -518,6 +528,7 @@ impl RecipeRoot {
     fn kind(&self) -> RootOutputKind {
         match self {
             Self::EmptyCountOnly => RootOutputKind::CountOnly,
+            Self::EmptyClientRows => RootOutputKind::ClientRows,
             Self::Encoded(original) => original.kind,
             Self::ProtocolChain(original) => original.kind,
         }
@@ -527,7 +538,7 @@ impl RecipeRoot {
         plan: PlanSeal,
     ) -> Arc<crate::rpc::fragment_encoder::frozen::FragmentArtifact> {
         match self {
-            Self::EmptyCountOnly => frozen_package(
+            Self::EmptyCountOnly | Self::EmptyClientRows => frozen_package(
                 1,
                 100,
                 [9; 16],
@@ -1050,56 +1061,40 @@ impl DormantAttemptOwner for RecipeDormant {
                         .is_none()
                 );
             }
-            self.handoff
-                .as_mut()
-                .unwrap()
-                .stage(
-                    actual.execution(),
-                    actual.root(),
-                    self.plan,
-                    AttemptHandoffResources::new(protocol, credentials, profile_observer),
-                )
-                .unwrap();
-            #[cfg(novarocks_dev_controls)]
-            {
-                let gate = {
-                    self.observation
-                        .handoff_binding_gate
-                        .lock()
-                        .unwrap()
-                        .clone()
-                };
-                if let Some(gate) = gate {
-                    // The producer stays in THIS same original Dormant slot,
-                    // then moves through the ordinary installer into Source
-                    // originals. Only this real async action is held here.
-                    gate.wait(OriginalHandoffStage {
-                        activation,
-                        root: actual.root(),
-                        plan: self.plan,
-                    })
-                    .await;
+            if let Some(handoff) = &mut self.handoff {
+                handoff
+                    .stage(
+                        actual.execution(),
+                        actual.root(),
+                        self.plan,
+                        AttemptHandoffResources::new(protocol, credentials, profile_observer),
+                    )
+                    .unwrap();
+                #[cfg(novarocks_dev_controls)]
+                {
+                    let gate = {
+                        self.observation
+                            .handoff_binding_gate
+                            .lock()
+                            .unwrap()
+                            .clone()
+                    };
+                    if let Some(gate) = gate {
+                        // The producer stays in THIS same original Dormant slot,
+                        // then moves through the ordinary installer into Source
+                        // originals. Only this real async action is held here.
+                        gate.wait(OriginalHandoffStage {
+                            activation,
+                            root: actual.root(),
+                            plan: self.plan,
+                        })
+                        .await;
+                    }
                 }
+                handoff.bind(activation).unwrap();
+            } else {
+                assert_eq!(kind, RootOutputKind::ClientRows);
             }
-            self.handoff.as_mut().unwrap().bind(activation).unwrap();
-            let staged = stage_subscription_endpoints(
-                &manifest
-                    .node_executions()
-                    .iter()
-                    .map(|p| crate::control_runtime::membership::FrozenMember {
-                        node_execution: p.node_execution(),
-                        endpoint: self.descriptor.endpoint().clone(),
-                        observation: None,
-                    })
-                    .collect::<Vec<_>>(),
-                FrozenSubscriptionStageInputs {
-                    backends: &backends,
-                    data: &self.data,
-                    scope: &self.scope,
-                    execution: actual.execution(),
-                },
-            )
-            .unwrap();
             let creation_header = AttemptCreationHeaderFacts::freeze(
                 CatalogSet::default(),
                 [(self.eligible[0], RuntimeFilterContribution::default())],
@@ -1107,26 +1102,6 @@ impl DormantAttemptOwner for RecipeDormant {
                 &QueryCredentialLeases::empty(),
             )
             .unwrap();
-            let logical = self.logical.bound().unwrap();
-            let mut creation_header_preparation =
-                crate::task_execution::host::transport::CreationHeaderMaterialPreparation::new();
-            creation_header_preparation
-                .freeze(
-                    &creation_header,
-                    actual.node_executions().iter().copied(),
-                    logical
-                        .start
-                        .budgets
-                        .operation_wait_caps
-                        .for_kind(novarocks_execution_types::OperationKind::CreationHeader),
-                )
-                .unwrap();
-            let process = self
-                .process
-                .upgrade()
-                .expect("same original fixture process");
-
-            let link = logical.links.borrow(activation).unwrap();
             let split_observation = { self.observation.split.lock().unwrap().take() };
             let mut split = match split_observation.as_ref() {
                 Some(observation) => Some(
@@ -1143,7 +1118,6 @@ impl DormantAttemptOwner for RecipeDormant {
                 ),
                 None => None,
             };
-            let mut inputs = logical.inputs.loan().await.unwrap();
             if self
                 .observation
                 .graph_capture_requested
@@ -1181,62 +1155,163 @@ impl DormantAttemptOwner for RecipeDormant {
                     "the original graph collector is captured once before installation"
                 );
             }
-            let installed = Arc::new(
-                InstallAttemptHost {
-                    observe_task_summaries: false,
-                    fixture_observation_budget: self.fixture_observation_budget,
-                    fixture_send_handoff: split_observation.as_ref().map(|observation| {
-                        use crate::task_execution::host::transport::{
-                            OriginalSendHandoffFixture, OriginalSendTarget,
-                        };
-                        let &[node_execution] = actual.node_executions() else {
-                            panic!("original split cancellation fixture has one node execution")
-                        };
-                        OriginalSendHandoffFixture {
-                            target: OriginalSendTarget::CreationHeader(node_execution),
-                            observation: &observation.admission_handoff,
-                        }
-                    }),
-                    initial_now: novarocks_coordination_types::MonotonicClock::now(
-                        self.clock.as_ref(),
-                    ),
-                    process: &process,
-                    data: &self.data,
-                    clock: self.clock.clone(),
-                    activation,
-                    logical: &logical,
-                    link: &link,
-                    logical_inputs: &mut inputs,
-                    original_exit: &mut self.original_exit,
-                    prepared,
-                    creation_header: &mut creation_header_preparation,
-                    subscriptions: staged,
-                    results: diagnostic_results,
-                    profile,
-                    dynamic: None,
-                    originals: AttemptSourceInputs::ProtocolFixture {
-                        activation,
-                        split: &mut split,
-                        handoff: &mut self.handoff,
+            if let Some(binding) = self.logical.writer_binding() {
+                use crate::task_execution::{
+                    activation::Activation, manifest_projection::AttemptActivationInputs,
+                    send::CreationHeaderMaterialPreparation,
+                };
+                use novarocks_coordination_types::{
+                    AttemptCompletionPolicy, AttemptLifecyclePolicy, MonotonicClock,
+                };
+                assert_eq!(activation, binding.activation);
+                let request = binding.slot.request;
+                let mut header = CreationHeaderMaterialPreparation::new();
+                header
+                    .freeze(
+                        &creation_header,
+                        actual.node_executions().iter().copied(),
+                        request
+                            .wait_caps
+                            .for_kind(novarocks_execution_types::OperationKind::CreationHeader),
+                    )
+                    .unwrap();
+                Activation {
+                    inputs: AttemptActivationInputs {
+                        identity: activation,
+                        ids: IdSeed::new(1, 100),
+                        initial_now: MonotonicClock::now(self.clock.as_ref()),
+                        lifecycle: AttemptLifecyclePolicy {
+                            completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
+                            retain_diagnostics,
+                            observe_task_summaries: false,
+                        },
+                        observe_dev_root: false,
+                        observe_lifecycle_diagnostics: false,
                     },
+                    prepared,
+                    split_plan: &mut split,
+                    header: &mut header,
                     policy: AttemptPlanPolicy {
                         coordination: CoordinationBudgets::DEFAULT,
                         retry: Default::default(),
-                        wait_caps: logical.start.budgets.operation_wait_caps,
-                        max_error_duration: logical.start.budgets.remote_cleanup_timeout,
-                        statement_deadline: logical.start.statement_deadline,
+                        wait_caps: request.wait_caps,
+                        max_error_duration: request.max_error_duration,
+                        statement_deadline: request.statement_deadline,
                     },
-                    ids: IdSeed::new(1, 100),
-                    retain_diagnostics,
-                    observe_dev_root: false,
-                    observe_lifecycle: false,
+                    process: Arc::new(CurrentPeer(self.descriptor.clone())),
+                    data: &self.data,
+                    clock: self.clock.clone(),
+                    transport: diagnostic_results,
+                    rpc: results,
+                    feedback: None,
+                    observation: self.logical.bind_writer_observation(activation, false),
+                    profile,
                     #[cfg(novarocks_dev_controls)]
                     root_observer: None,
+                    #[cfg(novarocks_dev_controls)]
+                    filter_observer: None,
                 }
-                .install()?,
-            );
-            drop(inputs);
-            drop(link);
+                .prepare(&binding.slot)?;
+                binding.slot.release.try_lock().unwrap().originals.handoff = self.handoff.take();
+            } else {
+                let staged = stage_subscription_endpoints(
+                    &manifest
+                        .node_executions()
+                        .iter()
+                        .map(|p| crate::control_runtime::membership::FrozenMember {
+                            node_execution: p.node_execution(),
+                            endpoint: self.descriptor.endpoint().clone(),
+                            observation: None,
+                        })
+                        .collect::<Vec<_>>(),
+                    FrozenSubscriptionStageInputs {
+                        backends: &backends,
+                        data: &self.data,
+                        scope: &self.scope,
+                        execution: actual.execution(),
+                    },
+                )
+                .unwrap();
+                let logical = self.logical.bound().unwrap();
+                let mut creation_header_preparation =
+                    crate::task_execution::host::transport::CreationHeaderMaterialPreparation::new(
+                    );
+                creation_header_preparation
+                    .freeze(
+                        &creation_header,
+                        actual.node_executions().iter().copied(),
+                        logical
+                            .start
+                            .budgets
+                            .operation_wait_caps
+                            .for_kind(novarocks_execution_types::OperationKind::CreationHeader),
+                    )
+                    .unwrap();
+                let process = self
+                    .process
+                    .upgrade()
+                    .expect("same original fixture process");
+
+                let link = logical.links.borrow(activation).unwrap();
+                let mut inputs = logical.inputs.loan().await.unwrap();
+                let installed = Arc::new(
+                    InstallAttemptHost {
+                        observe_task_summaries: false,
+                        fixture_observation_budget: self.fixture_observation_budget,
+                        fixture_send_handoff: split_observation.as_ref().map(|observation| {
+                            use crate::task_execution::host::transport::{
+                                OriginalSendHandoffFixture, OriginalSendTarget,
+                            };
+                            let &[node_execution] = actual.node_executions() else {
+                                panic!("original split cancellation fixture has one node execution")
+                            };
+                            OriginalSendHandoffFixture {
+                                target: OriginalSendTarget::CreationHeader(node_execution),
+                                observation: &observation.admission_handoff,
+                            }
+                        }),
+                        initial_now: novarocks_coordination_types::MonotonicClock::now(
+                            self.clock.as_ref(),
+                        ),
+                        process: &process,
+                        data: &self.data,
+                        clock: self.clock.clone(),
+                        activation,
+                        logical: &logical,
+                        link: &link,
+                        logical_inputs: &mut inputs,
+                        original_exit: &mut self.original_exit,
+                        prepared,
+                        creation_header: &mut creation_header_preparation,
+                        subscriptions: staged,
+                        results: diagnostic_results,
+                        profile,
+                        dynamic: None,
+                        originals: AttemptSourceInputs::ProtocolFixture {
+                            activation,
+                            split: &mut split,
+                            handoff: &mut self.handoff,
+                        },
+                        policy: AttemptPlanPolicy {
+                            coordination: CoordinationBudgets::DEFAULT,
+                            retry: Default::default(),
+                            wait_caps: logical.start.budgets.operation_wait_caps,
+                            max_error_duration: logical.start.budgets.remote_cleanup_timeout,
+                            statement_deadline: logical.start.statement_deadline,
+                        },
+                        ids: IdSeed::new(1, 100),
+                        retain_diagnostics,
+                        observe_dev_root: false,
+                        observe_lifecycle: false,
+                        #[cfg(novarocks_dev_controls)]
+                        root_observer: None,
+                    }
+                    .install()?,
+                );
+                drop(inputs);
+                drop(link);
+                *self.observation.installed.lock().unwrap() = Some(installed);
+            }
             *self.observation.root_port.lock().unwrap() = Some(root_port.clone());
             *self.observation.root.lock().unwrap() = Some(actual.root());
             *self.observation.node_executions.lock().unwrap() = actual.node_executions().to_vec();
@@ -1246,17 +1321,25 @@ impl DormantAttemptOwner for RecipeDormant {
                 .map(|task| task.identity())
                 .collect();
             *self.observation.activation.lock().unwrap() = Some(activation);
-            *self.observation.installed.lock().unwrap() = Some(installed.clone());
             self.observation.changed.notify_waiters();
-            let mut startup = installed.startup.clone();
-            crate::query_execution::backend_execution_adapter::wait_original_attempt_initialization(
+            let installed = { self.observation.installed.lock().unwrap().clone() };
+            if let Some(installed) = installed {
+                let mut startup = installed.startup.clone();
+                crate::query_execution::backend_execution_adapter::wait_original_attempt_initialization(
                 &mut startup,
                 self.logical.as_ref(),
                 activation,
                 &cancellation,
             )
             .await?;
+            }
             self.observation.wait_release().await;
+            if let Some(binding) = self.logical.writer_binding() {
+                binding
+                    .slot
+                    .probe
+                    .stop_at(crate::coordination::supervision::probe::Fault::ActivateJob);
+            }
             let relay_port: Arc<dyn novarocks_query::api::BoundedRootReadPort> =
                 match self.observation.read_close_gate.lock().unwrap().clone() {
                     Some(gate) => Arc::new(GatedRootRead {
@@ -1269,8 +1352,20 @@ impl DormantAttemptOwner for RecipeDormant {
                 activation,
                 RootRelayBinding {
                     port: relay_port,
-                    frontier: RootRelayFrontier::new(actual.root(), RootProfileId::V1, kind, None)
-                        .unwrap(),
+                    frontier: RootRelayFrontier::new(
+                        actual.root(),
+                        RootProfileId::V1,
+                        kind,
+                        (kind == RootOutputKind::ClientRows).then(|| {
+                            use novarocks_result_types::{ClientRowProfile, RootProfileV1};
+                            ClientRowProfile::try_new(
+                                RootProfileV1::SEGMENT_BYTES,
+                                RootProfileV1::ROW_PAYLOAD_BYTES,
+                            )
+                            .unwrap()
+                        }),
+                    )
+                    .unwrap(),
                     window: self.window.clone(),
                     max_wait: Duration::from_millis(10),
                 },
@@ -1306,6 +1401,15 @@ pub(crate) fn count_description() -> (
     novarocks_query::preparation::FrozenExecutionDescription,
     PlanSeal,
 ) {
+    empty_description(false)
+}
+
+fn empty_description(
+    client: bool,
+) -> (
+    novarocks_query::preparation::FrozenExecutionDescription,
+    PlanSeal,
+) {
     use novarocks_physical_plan::{
         FragmentBuilder, FragmentId, FragmentSink, OutputPort, PlanBuilder, PlanVersionId,
         ResultPort,
@@ -1317,20 +1421,40 @@ pub(crate) fn count_description() -> (
             FrozenEstimateUnknownReason, FrozenExecutionDescription, OutputContract,
         },
     };
-    use novarocks_result_types::{FrozenRootOutput, RootOutputContract};
+    use novarocks_result_types::FrozenRootOutput;
     let id = FragmentId::new(1);
     let mut fragment = FragmentBuilder::new(id);
     let node = fragment.reserve_node_id().unwrap();
+    let mut fields = Vec::new();
+    let mut columns = Vec::new();
+    if client {
+        use novarocks_physical_plan::{ResultField, ResultValueDomain, ValueOrigin, ValueType};
+        let ty = ValueType::new(arrow::datatypes::DataType::Int64, false);
+        let value = fragment
+            .add_value(
+                ty.clone(),
+                ValueOrigin::NodeOutput {
+                    node,
+                    output_ordinal: 0,
+                },
+            )
+            .unwrap();
+        fields.push(ResultField {
+            value,
+            ty,
+            domain: ResultValueDomain::Plain,
+            name: "value".into(),
+            alias: None,
+        });
+        columns.push(value);
+    }
     fragment
-        .add_values(node, Box::default(), Box::default())
+        .add_values(node, Box::default(), columns.clone().into())
         .unwrap();
     let fragment = fragment
         .finish_definition(
             node,
-            FragmentSink::RootResult(Box::new(RootOutputContract::new(
-                RootProfileId::V1,
-                FrozenRootOutput::CountOnly,
-            ))),
+            FragmentSink::Result,
             PipelineDopDomain {
                 min: 1,
                 max: 1,
@@ -1346,9 +1470,9 @@ pub(crate) fn count_description() -> (
         fragment: id,
         output: OutputPort {
             node,
-            columns: Box::default(),
+            columns: columns.into(),
         },
-        fields: Box::default(),
+        fields: fields.into(),
     })
     .unwrap();
     let candidate = CompletedPhysicalPlanCandidate::for_program(
@@ -1356,7 +1480,28 @@ pub(crate) fn count_description() -> (
         &novarocks_sql::compiler::SqlCompileControl::unbounded(),
     )
     .unwrap();
-    let kind = QueryExecutionKind::Statistics;
+    let (kind, output) = if client {
+        let render = novarocks_sql::compiler::client_render_schema(
+            candidate.plan(),
+            novarocks_sql::compiler::RenderFamilyRequest::TrinoJson(
+                &novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: true,
+                    variant_binary: true,
+                    number: false,
+                },
+            ),
+        )
+        .unwrap();
+        (
+            QueryExecutionKind::Read,
+            FrozenRootOutput::ClientRows(render),
+        )
+    } else {
+        (QueryExecutionKind::Statistics, FrozenRootOutput::CountOnly)
+    };
+    let candidate = candidate.freeze_root_output(output).unwrap();
     let output = OutputContract::from_completed_candidate(kind, &candidate).unwrap();
     let description = FrozenExecutionDescription::for_completed_plan(
         kind,
@@ -1368,9 +1513,12 @@ pub(crate) fn count_description() -> (
         FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
     )
-    .unwrap()
-    .into_internal_computation()
     .unwrap();
+    let description = if client {
+        description
+    } else {
+        description.into_internal_computation().unwrap()
+    };
     (description, PlanSeal::Version(version))
 }
 
@@ -1683,7 +1831,35 @@ pub(crate) fn install_original_recipe_with_diagnostics<O>(
     originals: OriginalRecipeOperands<O>,
     diagnostics: Option<OriginalRecipeDiagnostics>,
 ) -> (ActualLogicalCase, O) {
-    install_original_recipe_parts(context, originals, diagnostics, None, None, None)
+    install_original_recipe_parts(context, originals, diagnostics, None, None, None, None)
+}
+
+pub(crate) fn install_writer_recipe<O>(
+    context: OriginalRecipeContext<'_>,
+    originals: OriginalRecipeOperands<O>,
+    process: &Arc<crate::coordination::install::Process>,
+    split: Option<Arc<split::OriginalSplitObservation>>,
+    diagnostics: bool,
+) -> (ActualLogicalCase, O) {
+    let diagnostics = diagnostics.then(|| OriginalRecipeDiagnostics {
+        transport: Arc::new(
+            RpcTaskResultTransport::new(
+                Arc::from([context.descriptor.clone()]),
+                context.data.clone(),
+                TaskReadGrace::new(Duration::from_secs(1)),
+            )
+            .unwrap(),
+        ),
+    });
+    install_original_recipe_parts(
+        context,
+        originals,
+        diagnostics,
+        None,
+        None,
+        None,
+        Some((process, split)),
+    )
 }
 
 /// SAME actual assembly, using the domain's original issued reservation and
@@ -1711,12 +1887,76 @@ pub(crate) fn install_original_recipe_with_initial<O>(
         Some(reserved),
         Some(storage),
         None,
+        None,
     )
+}
+
+struct RecipeInput<O> {
+    owner: novarocks_workload_control::WorkOwner,
+    binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    description: novarocks_query::preparation::FrozenExecutionDescription,
+    plan: PlanSeal,
+    root: RecipeRoot,
+    internal: Option<(
+        Arc<dyn novarocks_query::api::InternalComputationConsumer>,
+        crate::query_execution::internal_consumer::attempt_handoff::AttemptHandoffOfferPort,
+    )>,
+    output: O,
+}
+impl<O> From<OriginalRecipeOperands<O>> for RecipeInput<O> {
+    fn from(input: OriginalRecipeOperands<O>) -> Self {
+        let OriginalRecipeOperands {
+            owner,
+            binding,
+            description,
+            plan,
+            root,
+            consumer,
+            offers,
+            output,
+        } = input;
+        Self {
+            owner,
+            binding,
+            description,
+            plan,
+            root,
+            internal: Some((consumer, offers)),
+            output,
+        }
+    }
+}
+
+pub(crate) fn install_client_recipe(
+    context: OriginalRecipeContext<'_>,
+    owner: novarocks_workload_control::WorkOwner,
+    binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+    process: &Arc<crate::coordination::install::Process>,
+) -> ActualLogicalCase {
+    let (description, plan) = empty_description(true);
+    install_original_recipe_parts(
+        context,
+        RecipeInput {
+            owner,
+            binding,
+            description,
+            plan,
+            root: RecipeRoot::EmptyClientRows,
+            internal: None,
+            output: (),
+        },
+        None,
+        None,
+        None,
+        None,
+        Some((process, None)),
+    )
+    .0
 }
 
 fn install_original_recipe_parts<O>(
     context: OriginalRecipeContext<'_>,
-    originals: OriginalRecipeOperands<O>,
+    originals: impl Into<RecipeInput<O>>,
     diagnostics: Option<OriginalRecipeDiagnostics>,
     reserved: Option<novarocks_query::api::ReservedExecutionIdentity>,
     original_credentials: Option<
@@ -1725,6 +1965,10 @@ fn install_original_recipe_parts<O>(
     fixture_observation_budget: Option<
         crate::task_execution::host::observations::ObservationBudget,
     >,
+    writer: Option<(
+        &Arc<crate::coordination::install::Process>,
+        Option<Arc<split::OriginalSplitObservation>>,
+    )>,
 ) -> (ActualLogicalCase, O) {
     assert_eq!(reserved.is_some(), original_credentials.is_some());
     let retain_diagnostics = diagnostics.is_some();
@@ -1737,26 +1981,27 @@ fn install_original_recipe_parts<O>(
         descriptor,
         client,
     } = context;
-    let OriginalRecipeOperands {
+    let RecipeInput {
         owner,
         binding: result_binding,
         description,
         plan,
         root,
-        consumer,
-        offers,
+        internal,
         output,
-    } = originals;
+    } = originals.into();
     assert!(description.matches_plan_seal(plan));
     let scope = owner.scope();
     let window = result_binding.window_alias();
     let reserved = reserved.unwrap_or_else(|| client.reserve_identity().unwrap());
     let execution = reserved.execution();
     let mut handoff = None;
-    offers
-        .reserve_view()
-        .reserve_in(execution, &mut handoff)
-        .unwrap();
+    if let Some((_, offers)) = &internal {
+        offers
+            .reserve_view()
+            .reserve_in(execution, &mut handoff)
+            .unwrap();
+    }
     let cell = LogicalAttemptBindingCell::new(
         retain_diagnostics,
         Arc::new(
@@ -1765,6 +2010,10 @@ fn install_original_recipe_parts<O>(
         ),
     );
     let probe = Arc::new(RecipeObservation::default());
+    let writer = writer.map(|(process, split)| {
+        *probe.split.lock().unwrap() = split;
+        process
+    });
     let recipe = ProtocolRecipe::new(RecipeDormant {
         process: Arc::downgrade(process),
         data: data.clone(),
@@ -1798,17 +2047,24 @@ fn install_original_recipe_parts<O>(
     let request = novarocks_query::api::QueryExecutionRequest::bind(description, recipe)
         .with_memory_control(control)
         .with_result_capacity(result_binding)
-        .unwrap()
-        .with_internal_consumer(consumer)
-        .unwrap()
-        .with_logical_runtime(novarocks_query::api::LogicalRuntimeComposition::new(
-            Arc::new(
-                crate::control_runtime::logical::LogicalRuntimeInstaller::new(
-                    process.clone(),
-                    handle,
-                    cell.clone(),
-                ),
-            ),
+        .unwrap();
+    let request = match internal {
+        Some((consumer, _)) => request.with_internal_consumer(consumer).unwrap(),
+        None => request,
+    };
+    let request =
+        request.with_logical_runtime(novarocks_query::api::LogicalRuntimeComposition::new(
+            if let Some(process) = writer {
+                Arc::new(cell.writer_installer(process))
+            } else {
+                Arc::new(
+                    crate::control_runtime::logical::LogicalRuntimeInstaller::new(
+                        process.clone(),
+                        handle,
+                        cell.clone(),
+                    ),
+                )
+            },
             cell.clone(),
             Some(cell.clone()),
             retain_diagnostics,

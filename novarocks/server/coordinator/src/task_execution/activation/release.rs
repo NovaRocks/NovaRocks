@@ -174,3 +174,15 @@ impl Release {
         }
     }
 }
+
+impl ResourceExit {
+    pub(crate) fn unproven(&self, failure: StatementBackendHealthFailure) {
+        self.0.send_if_modified(|result| {
+            if result.is_some() {
+                return false;
+            }
+            *result = Some(Err(failure));
+            true
+        });
+    }
+}

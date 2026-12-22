@@ -105,7 +105,7 @@ impl GovernanceExecutor {
     /// Installation refused before publishing a Source or issuing any action.
     /// This settles only the original uninstalled control owner; original
     /// Backend preparation/body exit remains with its independent fixed source.
-    pub(in crate::coordination) fn close_uninstalled(&self) -> Result<(), QueryExecutionError> {
+    pub fn close_uninstalled(&self) -> Result<(), QueryExecutionError> {
         let (owner, stage) = {
             let mut state = self.lock();
             if state.completed
