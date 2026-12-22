@@ -2334,9 +2334,13 @@ impl Scenario for DistributedStatisticsDataflow {
                 ))
                 .with_context(|| format!("seed wide statistics rows {low}..{high}"))?;
         }
+        // Multiple source splits can feed the same output file. Partition the
+        // distinct v0 values by the seed width so this write must produce more
+        // fragments than the narrow write, even when writers coalesce splits.
         control
             .execute(format!(
-                "CREATE TABLE {wide_target} ({wide_schema}) WITH (statistics_collect_on_write = true)"
+                "CREATE TABLE {wide_target} ({wide_schema}) WITH (statistics_collect_on_write = true, \
+                 partitioning = ARRAY['truncate(v0, {WIDE_ROWS_PER_FILE})'])"
             ))
             .context("create wide collect-on-write target")?;
 
@@ -2412,7 +2416,8 @@ impl Scenario for DistributedStatisticsDataflow {
              analyze_task_delta={analyze_task_delta:?} analyze_ndv={analyze_ndv} \
              write_task_delta={write_task_delta:?} writing_backends={:?} root_be={} \
              commit_fragments={} write_ndv={} metadata_locations={}=>{} \
-             wide_channels={} wide_root_be={} wide_partial_delta={wide_partial_delta:?}",
+             wide_channels={} wide_root_be={} wide_commit_fragments={} \
+             wide_peak_ceiling={wide_peak_ceiling} wide_partial_delta={wide_partial_delta:?}",
             delta.writing_backends,
             root,
             delta.commit_fragments,
@@ -2421,6 +2426,7 @@ impl Scenario for DistributedStatisticsDataflow {
             metadata_after.location,
             WIDE_STATISTICS_CHANNELS,
             wide_root,
+            wide_write_delta.commit_fragments,
         );
 
         await_resource_convergence(context, &baseline, "statistics dataflow")?;
