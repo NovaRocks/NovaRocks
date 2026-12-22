@@ -93,6 +93,16 @@ fn collect_compiled_batches(
     scans: ScanBindings,
     slice: Duration,
 ) -> ExecutionResult<DeliveredBatches> {
+    collect_profiled_batches(program, output_policy, scans, slice, None)
+}
+
+pub(super) fn collect_profiled_batches(
+    program: &Arc<LocalProgram>,
+    output_policy: ScanOutputPolicy,
+    scans: ScanBindings,
+    slice: Duration,
+    profiler: Option<crate::runtime::profile::Profiler>,
+) -> ExecutionResult<DeliveredBatches> {
     let runtime = test_execution_runtime_with_slice(slice);
     let result: ExecutionResult<DeliveredBatches> = (|| {
         let state = Arc::new(
@@ -113,7 +123,7 @@ fn collect_compiled_batches(
             scans,
             CompiledWriterBindings::default(),
             None,
-            None,
+            profiler,
             1,
             output_policy,
             state,

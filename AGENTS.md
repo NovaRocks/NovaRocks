@@ -596,6 +596,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。
+  `build_node` 沿本地流式输入传递有限需求。算子私有的 `exec/operators/output_batch.rs` 保存已判定前缀和待交段，
+  放大输出在复制前选段。见 [ADR-0370](docs/adr/ADR-0370-batch-operator-output-under-finite-demand.md)。
   单父树沿受保护的 `build_node` 装配。最终图决定 driver 总数，按实际数量准备唤醒队列与批次槽位。
   `GlobalDriverExecutor::submit_owned` 将原 Box 整批交给 FIFO。见 [ADR-0361](docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)。
   `binding.rs` 定义 `ExchangeBindings`、`ScanBindings`，writer bindings 在 `runtime/task`。

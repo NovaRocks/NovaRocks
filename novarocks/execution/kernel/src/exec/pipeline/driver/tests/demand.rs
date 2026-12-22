@@ -440,3 +440,89 @@ fn intermediate_control_withdrawal_retires_raw_custody_without_spending_a_data_t
         assert_eq!(owner.exits_started.load(Ordering::Acquire), 1);
     }
 }
+
+#[test]
+fn parked_filters_deliver_partial_batches_to_a_single_limit_through_local_exchange() {
+    use crate::exec::{
+        expr::fixtures::{RandArgument, input_chunk, input_project, program},
+        operators::{
+            LocalExchangeSinkOperatorFactory, LocalExchangeSourceOperatorFactory, ResultSinkBuffer,
+            ResultSinkFactory, aggregate_fixture::runtime_construction_factory,
+            compiled_expression::FilterOperatorFactory, local_exchange::LocalExchange,
+        },
+    };
+    use novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
+    let program = program(RandArgument::Input, false);
+    let (filter_node, _) = input_project(&program);
+    let target = ENGINE_OUTPUT_POLICY.max_rows.get() as usize;
+    for sizes in [vec![1], vec![target / 3, target / 3]] {
+        let rows = 2 * sizes.iter().sum::<usize>();
+        let state = Arc::new(RuntimeState::default().with_test_query_memory());
+        let construction = runtime_construction_factory(
+            LayoutProbe::new("local filter demand"),
+            state.error_state(),
+        );
+        let exchange = LocalExchange::new_handoff(2, 1, 1 << 24);
+        let filter =
+            FilterOperatorFactory::try_new(program.clone(), filter_node, state.error_state())
+                .unwrap()
+                .with_prompt(true);
+        let sender = LocalExchangeSinkOperatorFactory::new(1, exchange.clone());
+        let mut producers = [0, 1].map(|id| {
+            let owner = Arc::new(SourceOwner::default());
+            owner.exited.store(true, Ordering::Release);
+            let mut pages = Pages::new(
+                owner.clone(),
+                sizes
+                    .iter()
+                    .map(|&n| input_chunk(&program, vec![Some(i64::from(id)); n])),
+            );
+            pages.wait_when_empty = true;
+            let mut select = filter.create(2, id);
+            let mut sink = sender.create(2, id);
+            for op in [&mut select, &mut sink] {
+                op.set_construction_factory(construction.clone());
+                op.prepare().unwrap();
+                op.bind_runtime_state(&state).unwrap();
+                op.activate(&state).unwrap();
+            }
+            let mut driver = Driver::new(
+                id,
+                vec![Box::new(Source::new(pages)), select, sink],
+                None,
+                vec![],
+                state.clone(),
+                None,
+            );
+            assert_eq!(
+                driver.process(Duration::from_secs(1)),
+                DriverState::Blocked(BlockedReason::InputEmpty)
+            );
+            (owner, driver)
+        });
+        assert_eq!(exchange.remaining_producers(), 2);
+        let source = LocalExchangeSourceOperatorFactory::new(1, 1, exchange.clone()).create(1, 0);
+        let mut limit = LimitOperatorFactory::new(2, Some(rows), 0).create(1, 0);
+        limit.set_construction_factory(construction.clone());
+        limit.prepare().unwrap();
+        let output = ResultSinkBuffer::new();
+        let sink = ResultSinkFactory::new(output.clone()).create(1, 0);
+        let mut driver = Driver::new(0, vec![source, limit, sink], None, vec![], state, None);
+        assert_eq!(
+            driver.process(Duration::from_secs(1)),
+            DriverState::Finished
+        );
+        assert_eq!(
+            output.take_chunks().iter().map(Chunk::len).sum::<usize>(),
+            rows
+        );
+        for (owner, driver) in &mut producers {
+            driver.set_ready();
+            assert_eq!(
+                driver.process(Duration::from_secs(1)),
+                DriverState::Finished
+            );
+            assert_eq!(owner.polls.load(Ordering::Acquire), sizes.len() + 1);
+        }
+    }
+}

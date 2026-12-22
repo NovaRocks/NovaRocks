@@ -37,6 +37,7 @@ struct PendingRows {
     end: usize,
 }
 
+// Design: ADR-0370 (docs/adr/ADR-0370-batch-operator-output-under-finite-demand.md)
 #[derive(Default)]
 pub(super) struct BatchedOutput {
     builder: Option<OutputBatchBuilder>,
