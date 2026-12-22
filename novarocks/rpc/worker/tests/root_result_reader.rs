@@ -1898,6 +1898,22 @@ impl UnaryFixture {
     fn header_bytes(&self) -> usize {
         0
     }
+
+    fn wait_for_sealed_delivery(&self) {
+        // Encoding already dropped its original segment alias. The read fence
+        // closes before the queued segment is released outside that fence.
+        let mut sealed = None;
+        wait_until(|| {
+            sealed = self.root.try_ownership_snapshot().unwrap();
+            sealed
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.segments == 0)
+        });
+        let sealed = sealed.expect("observed actual retired segment exit");
+        assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
+        assert_eq!(sealed.retained_reservations, 0);
+        assert!(sealed.metadata_holders > 0 && sealed.metadata_bytes > 0);
+    }
 }
 
 // Same-thread component oracle only. No allocator hook allocates, logs, locks,
@@ -2284,6 +2300,7 @@ async fn unary_last_data_slice_outlives_body_and_node_execution_seal() {
     drop(data);
     fixture.seal();
     drop(body);
+    fixture.wait_for_sealed_delivery();
     assert!(!SEND_FREED.with(Cell::get));
     assert!(!fixture.root.physical_idle());
     let filler = fixture.fill_process(PROCESS - FIXED - fixture.header_bytes());
@@ -2492,6 +2509,9 @@ async fn unary_two_bodies_hold_two_read_positions_before_first_poll() {
     drop(replacement);
     fixture.seal();
     fixture.released();
+    // Releasing acknowledges closure, while the original segment and
+    // notification holders can still be exiting on the cleanup worker.
+    wait_until(|| fixture.root.physical_idle());
     assert!(fixture.root.physical_idle());
 }
 
@@ -2694,19 +2714,7 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     drop(data);
     fixture.seal();
     drop(body);
-    // Encoding already dropped its original segment alias. The read fence
-    // closes before the queued segment is released outside that fence.
-    let mut sealed = None;
-    wait_until(|| {
-        sealed = fixture.root.try_ownership_snapshot().unwrap();
-        sealed
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.segments == 0)
-    });
-    let sealed = sealed.expect("observed actual retired segment exit");
-    assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
-    assert_eq!(sealed.retained_reservations, 0);
-    assert!(sealed.metadata_holders > 0 && sealed.metadata_bytes > 0);
+    fixture.wait_for_sealed_delivery();
     let filler = fixture.fill_process(PROCESS - FIXED - fixture.header_bytes());
     for alias in [clone, short] {
         drop(alias);

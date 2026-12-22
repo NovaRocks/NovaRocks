@@ -638,6 +638,9 @@ fn check_sql_aggregate_domain(
         return Ok(());
     };
     match declaration.aggregate_semantics(&single.identity) {
+        Some(BitwiseAnd | BitwiseOr | BitwiseXor) => {
+            require_sql_aggregate_input(arguments, DataType::Int64)
+        }
         Some(Sum | Average) => require_sql_aggregate_input(arguments, DataType::Float64),
         Some(And | Or | CountIf) => require_sql_aggregate_input(arguments, DataType::Boolean),
         _ => Ok(()),

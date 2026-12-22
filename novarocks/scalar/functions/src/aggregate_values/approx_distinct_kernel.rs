@@ -15,11 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[path = "approx_distinct_hash.rs"]
-mod hash;
 #[path = "approx_distinct_sketch.rs"]
 mod sketch;
 
+use super::typed_hash::HashProfile;
 use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::aggregate_scalar::{BinaryResultBuilder, ScalarWork};
 use crate::kernel_control::invalid;
@@ -29,7 +28,6 @@ use crate::{
 };
 use arrow_array::{Array, BooleanArray};
 use arrow_schema::DataType;
-use hash::HashProfile;
 use novarocks_constant_types::ConstantError;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use sketch::Sketch;

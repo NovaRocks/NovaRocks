@@ -1105,3 +1105,194 @@ fn typeof_keeps_original_window_resolution() {
         assert_eq!(inspected.message(), direct.message());
     }
 }
+
+#[test]
+fn bitwise_window_modifiers_are_validated_before_pruning() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Window, Aggregate, Value, Numeric, Conversion];
+    for (call, expected) in [
+        (
+            "bitwise_or_agg(v) IGNORE NULLS OVER ()",
+            AnalyzeErrorKind::NullTreatmentNotAllowed,
+        ),
+        (
+            "bitwise_or_agg(v) RESPECT NULLS OVER ()",
+            AnalyzeErrorKind::NullTreatmentNotAllowed,
+        ),
+        (
+            "checksum(v) FILTER (WHERE true) RESPECT NULLS OVER ()",
+            AnalyzeErrorKind::UnsupportedExpression,
+        ),
+        (
+            "bitwise_and_agg(v ORDER BY row_number() OVER ()) RESPECT NULLS OVER ()",
+            AnalyzeErrorKind::NestedWindow,
+        ),
+        (
+            "checksum(row_number() OVER ()) OVER ()",
+            AnalyzeErrorKind::NestedWindow,
+        ),
+        (
+            "bitwise_or_agg(v ORDER BY j) OVER ()",
+            AnalyzeErrorKind::TypeMismatch,
+        ),
+        (
+            "bitwise_xor_agg(DISTINCT v ORDER BY off) ",
+            AnalyzeErrorKind::ExpressionNotInDistinct,
+        ),
+        ("bitwise_xor_agg(text)", AnalyzeErrorKind::UnknownFunction),
+    ] {
+        let sql = format!("SELECT {call} FROM source");
+        let error = analyze(&sql, &source, functions).unwrap_err();
+        assert_eq!(error.kind(), expected, "{sql}: {error}");
+        let span = error.span().expect("source span");
+        if expected == AnalyzeErrorKind::NestedWindow {
+            assert_eq!(&sql[span.start()..span.end()], "row_number() OVER ()");
+        }
+    }
+}
+
+#[test]
+fn bitwise_window_keeps_suffix_ordering_and_row_domain() {
+    let query = analyze(
+        "SELECT bitwise_xor_agg(DISTINCT off ORDER BY v DESC) OVER (
+            ORDER BY v ASC NULLS LAST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
+        ) FROM source",
+        &SourceCatalog {
+            offset_nullable: false,
+        },
+        sql_catalog![Aggregate, Conversion],
+    )
+    .unwrap();
+    let ExprKind::WindowCall {
+        args,
+        binding,
+        order_by,
+        distinct,
+        window_frame,
+        ..
+    } = &projection(&query, 0).kind
+    else {
+        panic!("aggregate window");
+    };
+    assert!(*distinct);
+    assert_eq!(args[0].value_type.data_type(), &DataType::Int64);
+    assert_eq!(binding.selected.argument_types.len(), 1);
+    assert!(order_by[0].asc);
+    assert!(!order_by[0].nulls_first);
+    let frame = window_frame.as_ref().unwrap();
+    assert_eq!(frame.start, WindowBound::CurrentRow);
+    assert_eq!(frame.end, WindowBound::UnboundedFollowing);
+}
+
+#[test]
+fn bitwise_window_grouping_checks_pruned_ordering_and_both_frame_offsets() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Aggregate, Conversion];
+    for call in [
+        "bitwise_or_agg(v ORDER BY off) OVER ()",
+        "bitwise_or_agg(v) OVER (PARTITION BY off)",
+        "bitwise_or_agg(v) OVER (ORDER BY off)",
+        "bitwise_or_agg(v) OVER (ROWS BETWEEN off PRECEDING AND CURRENT ROW)",
+        "bitwise_or_agg(v) OVER (ROWS BETWEEN CURRENT ROW AND off FOLLOWING)",
+    ] {
+        let sql = format!("SELECT {call} FROM source GROUP BY v");
+        let error = analyze(&sql, &source, functions).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::ExpressionNotAggregate,
+            "{sql}: {error}"
+        );
+    }
+}
+
+#[test]
+fn bitwise_window_accepts_only_valid_grouping_masks_before_order_pruning() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Aggregate, Conversion, Value, Numeric];
+    let query = |column: &str| {
+        format!(
+            "SELECT bitwise_or_agg(v ORDER BY grouping({column})) OVER () \
+             FROM source GROUP BY ROLLUP(v)"
+        )
+    };
+    analyze(&query("v"), &source, functions).expect("the grouping mask is a window input");
+    let error = analyze(&query("off"), &source, functions).unwrap_err();
+    assert_eq!(error.kind(), AnalyzeErrorKind::InvalidArgument);
+}
+
+#[test]
+fn bitwise_window_dynamic_offsets_check_typed_dependencies_before_frame_support() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Aggregate, Conversion, Value, Numeric];
+    for (start, end, group, expected) in [
+        (
+            "sum(v)",
+            "off64",
+            "",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+        ),
+        (
+            "source.off64",
+            "sum(v)",
+            "",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+        ),
+        (
+            "sum(v)",
+            "off64 + 1",
+            " GROUP BY v",
+            AnalyzeErrorKind::ExpressionNotAggregate,
+        ),
+        (
+            "sum(v)",
+            "source.off64",
+            " GROUP BY off64",
+            AnalyzeErrorKind::InvalidArgument,
+        ),
+        (
+            "off64 + 1",
+            "sum(v)",
+            " GROUP BY off64 + 1",
+            AnalyzeErrorKind::InvalidArgument,
+        ),
+    ] {
+        let sql = format!(
+            "SELECT bitwise_or_agg(BIGINT '1') OVER (
+             ROWS BETWEEN {start} PRECEDING AND {end} FOLLOWING) FROM source{group}"
+        );
+        let error = analyze(&sql, &source, functions).unwrap_err();
+        assert_eq!(error.kind(), expected, "{sql}: {error}");
+    }
+}
+
+#[test]
+fn bitwise_grouped_order_compares_original_column_before_bigint_widening() {
+    let source = SourceCatalog {
+        offset_nullable: false,
+    };
+    let functions = sql_catalog![Aggregate, Conversion];
+    for key in ["off", "source.off"] {
+        let sql = format!("SELECT bitwise_xor_agg(DISTINCT off ORDER BY {key}) FROM source");
+        let query = analyze(&sql, &source, functions).unwrap();
+        let ExprKind::AggregateCall {
+            args,
+            distinct,
+            order_by,
+            ..
+        } = &projection(&query, 0).kind
+        else {
+            panic!("aggregate");
+        };
+        assert!(*distinct);
+        assert_eq!(args[0].value_type.data_type(), &DataType::Int64);
+        assert!(order_by.is_empty());
+    }
+}

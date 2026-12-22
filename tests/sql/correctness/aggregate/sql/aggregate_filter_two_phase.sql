@@ -137,11 +137,39 @@ SELECT g, approx_distinct(x, IF(keep_row, DOUBLE '0.023', DOUBLE '-1'))
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 14
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT g, bitwise_and_agg(x) FILTER (WHERE keep_row) AS band,
+       bitwise_or_agg(x ORDER BY part_id DESC) AS bor,
+       bitwise_xor_agg(x) FILTER (WHERE NOT keep_row) AS bxor,
+       to_hex(checksum(IF(keep_row, x))) AS digest,
+       to_hex(checksum(x) FILTER (WHERE false)) AS empty_hash
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 15
+-- @explain_contains=HASH AGGREGATE (SINGLE,
+-- @explain_not_contains=HASH AGGREGATE (LOCAL,
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
+SELECT g, bitwise_and_agg(x) FILTER (WHERE keep_row) AS band,
+       bitwise_or_agg(x ORDER BY part_id DESC) AS bor,
+       bitwise_xor_agg(x) FILTER (WHERE NOT keep_row) AS bxor,
+       to_hex(checksum(IF(keep_row, x))) AS digest,
+       to_hex(checksum(x) FILTER (WHERE false)) AS empty_hash
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 16
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT g, count(DISTINCT x % 2) AS kinds,
+       to_hex(checksum(IF(keep_row, x % 3))) AS digest
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 17
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.filter_two_phase;
 
--- query 15
+-- query 18
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.approx_distinct_vectors (
     part_id INTEGER, g INTEGER, x BIGINT
@@ -150,7 +178,7 @@ INSERT INTO ${case_db}.approx_distinct_vectors
 SELECT CAST((x - 1) % 6 AS INTEGER), 7, x
 FROM TABLE(sequence(1, 8192)) AS vector(x);
 
--- query 16
+-- query 19
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
@@ -164,7 +192,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 17
+-- query 20
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
 WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
@@ -178,7 +206,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 18
+-- query 21
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.approx_distinct_vectors;

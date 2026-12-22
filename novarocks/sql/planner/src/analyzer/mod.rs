@@ -60,6 +60,7 @@ mod logical_output;
 pub(crate) mod query_prepass;
 mod recursive_cte;
 mod resolve_expr;
+mod window_inputs;
 pub(crate) use resolve_expr::{
     unsupported_call_facts, unsupported_control_expression_reason, unsupported_predicate_reason,
 };
@@ -675,6 +676,8 @@ struct GroupingAnalysis {
     next_mask_index: std::cell::Cell<usize>,
     from_scope: std::cell::RefCell<Option<AnalyzerScope>>,
     resolved_keys: std::cell::RefCell<Option<Vec<TypedExpr>>>,
+    grouped: std::cell::Cell<bool>,
+    frame_offsets: std::cell::RefCell<Vec<window_inputs::DeferredOffset>>,
     calls: std::cell::RefCell<Vec<GroupingCall>>,
 }
 
@@ -872,6 +875,8 @@ impl<'a> AnalyzerContext<'a> {
                     next_mask_index: std::cell::Cell::new(0),
                     from_scope: std::cell::RefCell::new(None),
                     resolved_keys: std::cell::RefCell::new(None),
+                    grouped: std::cell::Cell::new(false),
+                    frame_offsets: std::cell::RefCell::new(Vec::new()),
                     calls: std::cell::RefCell::new(Vec::new()),
                 }))
             })
@@ -1007,6 +1012,7 @@ impl<'a> AnalyzerContext<'a> {
             *state.resolved_keys.borrow_mut() = Some(keys.clone());
             keys
         };
+        self.check_frame_offsets(&state.frame_offsets.borrow(), &keys)?;
         let mut calls = state.calls.borrow().clone();
         for call in &mut calls {
             call.columns.clear();
@@ -1756,8 +1762,26 @@ impl<'a> AnalyzerContext<'a> {
             None => None,
         };
 
+        let group_by_exprs = match group_by_override {
+            Some(expressions) => expressions.to_vec(),
+            None => simple_group_by_expressions(&select.group_by).ok_or_else(|| {
+                AnalyzeError::internal(
+                    "internal error: repeat GROUP BY must be expanded before select analysis",
+                )
+            })?,
+        };
+        // --- Detect aggregation ---
+        let has_agg_in_select = self.select_has_aggregate_functions(&select.projection);
+        let has_aggregation = !group_by_exprs.is_empty()
+            || has_agg_in_select
+            || select
+                .having
+                .as_ref()
+                .is_some_and(|expr| self.expr_contains_aggregate(expr));
+
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
             *state.from_scope.borrow_mut() = Some(scope.clone());
+            state.grouped.set(has_aggregation);
             state.enabled.set(true);
         }
         // --- SELECT list (before GROUP BY so aliases are available) ---
@@ -1768,14 +1792,6 @@ impl<'a> AnalyzerContext<'a> {
             state.enabled.set(false);
         }
         // --- GROUP BY (with SELECT alias fallback) ---
-        let group_by_exprs = match group_by_override {
-            Some(expressions) => expressions.to_vec(),
-            None => simple_group_by_expressions(&select.group_by).ok_or_else(|| {
-                AnalyzeError::internal(
-                    "internal error: repeat GROUP BY must be expanded before select analysis",
-                )
-            })?,
-        };
         let mut group_by = Vec::with_capacity(group_by_exprs.len());
         for gb_expr in group_by_exprs {
             if let ast::Expr::Literal(ast::Literal {
@@ -1888,14 +1904,11 @@ impl<'a> AnalyzerContext<'a> {
             }
         }
 
-        // --- Detect aggregation ---
-        let has_agg_in_select = self.select_has_aggregate_functions(&select.projection);
-        let has_aggregation = !group_by.is_empty()
-            || has_agg_in_select
-            || select
-                .having
-                .as_ref()
-                .is_some_and(|expr| self.expr_contains_aggregate(expr));
+        if has_aggregation {
+            for item in &projection {
+                self.check_grouped_window_inputs(&item.expr, &group_by, select.span, false)?;
+            }
+        }
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
             state.enabled.set(true);

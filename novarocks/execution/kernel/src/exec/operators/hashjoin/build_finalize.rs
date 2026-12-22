@@ -568,7 +568,7 @@ impl JoinBuildFrame {
             })
             .clone()
     }
-    // Design: ADR-0364 (docs/adr/ADR-0364-resume-operator-growth-and-retain-shared-build-memory.md)
+    // Design: ADR-0365 (docs/adr/ADR-0365-resume-operator-growth-and-retain-shared-build-memory.md)
     // Pipeline preparation precedes runtime binding. Activation is the first
     // shared boundary with an original Task, before inputs can be accepted.
     pub(crate) fn activate(

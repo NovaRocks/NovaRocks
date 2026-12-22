@@ -63,6 +63,7 @@ pub(super) struct Aggregate {
     min_args: usize,
     max_args: usize,
     display: &'static [(&'static str, &'static str)],
+    description: &'static str,
     visibility: FunctionVisibility,
     semantics: Option<AggregateSemantics>,
     distinct: Option<&'static str>,
@@ -90,6 +91,7 @@ impl Aggregate {
             max_args,
             signature,
             display: &[],
+            description: "",
             visibility: FunctionVisibility::Public,
             semantics: None,
             distinct: None,
@@ -103,6 +105,10 @@ impl Aggregate {
     }
     pub(super) fn display(mut self, forms: &'static [(&'static str, &'static str)]) -> Self {
         self.display = forms;
+        self
+    }
+    pub(super) fn description(mut self, text: &'static str) -> Self {
+        self.description = text;
         self
     }
     pub(super) fn hidden(mut self) -> Self {
@@ -195,7 +201,7 @@ impl Aggregate {
             display: self
                 .display
                 .iter()
-                .map(|&(args, result)| FunctionPublicSignature::new(args, result, ""))
+                .map(|&(args, result)| FunctionPublicSignature::new(args, result, self.description))
                 .collect(),
             implementation,
             aggregate: Some((
@@ -304,6 +310,9 @@ pub(crate) struct AggregateResolver {
     pub(super) implementations: Box<[PureImplementationDeclaration]>,
 }
 impl AggregateResolver {
+    pub(super) fn primary_semantics(&self) -> Option<AggregateSemantics> {
+        self.variants[0].semantics
+    }
     pub(super) fn visibility(&self) -> FunctionVisibility {
         self.variants[0].visibility
     }
@@ -533,6 +542,31 @@ impl AggregateResolver {
             && !(declaration.min_args..=declaration.max_args).contains(&arguments.len())
         {
             return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        match declaration.semantics {
+            Some(AggregateSemantics::Checksum) => {
+                let value = arguments
+                    .value_type(0)
+                    .ok_or(FunctionBindingError::NoMatchingOverload)?;
+                if !novarocks_functions::aggregate_values::ChecksumHash::admits(value, work)? {
+                    return Err(FunctionBindingError::NoMatchingOverload);
+                }
+            }
+            Some(
+                AggregateSemantics::BitwiseAnd
+                | AggregateSemantics::BitwiseOr
+                | AggregateSemantics::BitwiseXor,
+            ) => {
+                let value = arguments
+                    .value_type(0)
+                    .ok_or(FunctionBindingError::NoMatchingOverload)?;
+                if value.logical_type() != ValueLogicalType::Physical
+                    || value.data_type() != &DataType::Int64
+                {
+                    return Err(FunctionBindingError::NoMatchingOverload);
+                }
+            }
+            _ => {}
         }
         if name == "multi_distinct_count" {
             use super::aggregate_count_distinct_kernel::{
