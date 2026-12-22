@@ -582,6 +582,7 @@ impl QueryResultCapacityBinding {
 /// receive it as a parameter. Those consumers leave with CLS-R3 and CLS-R5.
 #[derive(Clone)]
 pub struct QueryExecutionContext {
+    view_owners: ViewOwners,
     session_properties: Arc<crate::sql::session::registry::SessionPropertyInputs>,
     query_memory_limit_per_node_bytes: Option<i64>,
     prepared_parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
@@ -598,7 +599,34 @@ pub struct QueryExecutionContext {
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
 }
 
+type OwnerSubjects = std::collections::HashMap<Arc<str>, novarocks_access_control::AccessSubject>;
+
+/// Shared across all binding sets of the same statement, including DELETE probes.
+/// Only one lookup is in flight per statement. There is no cross-statement lock.
+#[derive(Default, Clone)]
+pub struct ViewOwners(Arc<tokio::sync::Mutex<OwnerSubjects>>);
+
+impl ViewOwners {
+    pub async fn resolve(
+        &self,
+        groups: &dyn novarocks_access_control::UserGroups,
+        user: &Arc<str>,
+    ) -> novarocks_access_control::AccessResult<novarocks_access_control::AccessSubject> {
+        let mut owners = self.0.lock().await;
+        if let Some(subject) = owners.get(user) {
+            return Ok(subject.clone());
+        }
+        let subject = groups.subject(user).await?;
+        owners.insert(user.clone(), subject.clone());
+        Ok(subject)
+    }
+}
+
 impl QueryExecutionContext {
+    pub fn view_owners(&self) -> &ViewOwners {
+        &self.view_owners
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_statement_nomination(
         mut self,
@@ -639,6 +667,7 @@ impl QueryExecutionContext {
         Self {
             #[cfg(novarocks_dev_controls)]
             test_statement_nomination: None,
+            view_owners: ViewOwners::default(),
             result_capacity: None,
             session_properties: Arc::default(),
             query_memory_limit_per_node_bytes: None,

@@ -437,6 +437,14 @@ pub(super) async fn capture_catalog_with_source_history(
             };
             facts.push(fact);
         }
+        crate::query_execution::completion_facts::complete_view_owners(
+            &mut facts,
+            io.view_owners(),
+            input.ports.connector_control_host().user_groups().as_ref(),
+            input.context.stop(),
+        )
+        .await
+        .map_err(MvApplicationError::from_compile)?;
         preparation = preparation
             .continue_catalog(facts.into_boxed_slice())
             .map_err(MvApplicationError::from_compile)?;

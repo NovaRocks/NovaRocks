@@ -377,7 +377,13 @@ pub enum ConnectorCatalogMutationOperation {
         expected_object_id: ConnectorTableObjectId,
         expected_properties: Vec<(Arc<str>, Option<Arc<str>>)>,
     },
+    SetViewOwner {
+        view: ConnectorViewIdentity,
+        expected_uuid: [u8; 16],
+        owner: Arc<str>,
+    },
     CreateView {
+        execution_mode: novarocks_connector_types::ViewExecutionMode,
         view: ConnectorViewIdentity,
         definition: ConnectorViewDefinition,
         comment: Option<Arc<str>>,
@@ -465,6 +471,7 @@ impl ConnectorCatalogMutationOperation {
             Self::DropTable { .. } => "drop-table",
             Self::PurgeTable { .. } => "purge-table",
             Self::CreateView { .. } => "create-view",
+            Self::SetViewOwner { .. } => "set-view-owner",
             Self::DropView { .. } => "drop-view",
             Self::MaterializedView(operation) => operation.kind(),
             Self::AlterSchema { .. } => "alter-schema",

@@ -182,6 +182,20 @@ pub enum CatalogAction {
     },
 }
 
+/// Role-local group data shared by authentication and view authorization.
+#[async_trait]
+pub trait UserGroups: Send + Sync {
+    async fn subject(&self, user: &str) -> AccessResult<AccessSubject>;
+}
+
+pub struct NoUserGroups;
+#[async_trait]
+impl UserGroups for NoUserGroups {
+    async fn subject(&self, user: &str) -> AccessResult<AccessSubject> {
+        AccessSubject::new(user, Vec::new()).map_err(|reason| AccessError::Denied(reason.into()))
+    }
+}
+
 #[async_trait]
 pub trait ConnectorAccessControl: Send + Sync {
     async fn check_catalog(

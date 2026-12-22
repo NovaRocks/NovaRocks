@@ -90,6 +90,19 @@ class Client:
         rows, columns, pages = [], [], 0
         while True:
             check(page["id"] == initial, "query id changed")
+            if self.probe.stage.startswith("view-"):
+                # Keep SQL results verbatim, excluding continuation capabilities and
+                # server failure stacks. Never persist HTTP request headers.
+                record = {k: page[k] for k in ("id", "data", "columns", "updateType", "updateCount")
+                          if k in page}
+                if "error" in page:
+                    response_error = page["error"]
+                    record["error"] = {k: response_error[k] for k in ("errorCode", "errorName", "errorType")
+                                       if k in response_error}
+                    message = response_error.get("message", "")
+                    if not re.search(r"(?i)secret|password|token|slug|https?://|bearer|basic |credential", message):
+                        record["error"]["message"] = message
+                self.probe.log(engine=self.engine, page=record)
             pages += 1
             rows.extend(page.get("data") or [])
             if page.get("columns"):
@@ -116,6 +129,12 @@ class Client:
 
     def sql(self, sql, error=None, headers=None):
         return self.finish(self.submit(sql, headers), error)
+
+    def reject(self, sql, *objects, error="PERMISSION_DENIED"):
+        self.sql(sql, error)
+        for name in objects:
+            check(name in self.last["error"]["message"],
+                  f"{self.engine}: missing {name} in {error} for {sql}")
 
     def denied(self, sql, headers=None):
         self.sql(sql, "PERMISSION_DENIED", headers)

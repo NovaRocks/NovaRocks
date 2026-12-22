@@ -69,6 +69,7 @@ pub(crate) enum CatalogPublicationRequest {
         creation: super::view_request::ViewCreate,
     },
     ReplaceView(super::view_request::ValidatedViewReplace),
+    SetViewOwner(crate::rest_protocol::mutation::CommitViewRequest),
     CommitMaterializedView(crate::rest_protocol::mutation::CommitViewRequest),
     DropView(CatalogTableName),
     RenameView {
@@ -252,7 +253,7 @@ impl CatalogPublicationRequest {
         use crate::rest_protocol::wire::{CreateNamespaceRequest, CreateTableRequest};
         let mut attribution = AttributionPlan::ObserveOnly;
         let mut stage_create = false;
-        let mut keep_document = false;
+        let mut keep_document = matches!(&self, Self::CommitMaterializedView(_));
         let mut table_create_no_op = None;
         let mut table_drop_policy = None;
         let mut table_drop_capture = None;
@@ -411,8 +412,7 @@ impl CatalogPublicationRequest {
                     encode(&CommitViewRequest::encode(&replace))?,
                 )
             }
-            Self::CommitMaterializedView(commit) => {
-                keep_document = true;
+            Self::SetViewOwner(commit) | Self::CommitMaterializedView(commit) => {
                 let target = CatalogTableName::from_identifier(commit.ident());
                 (
                     CatalogOperation::ReplaceView,

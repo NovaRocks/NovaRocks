@@ -92,7 +92,7 @@ alternative	statement	31	createMaterializedView	0	CREATE MATERIALIZED VIEW m WIT
 optional	statement	32		1	CREATE OR REPLACE VIEW v AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 optional	statement	32		2	CREATE VIEW IF NOT EXISTS v AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 optional	statement	32		3	CREATE VIEW v COMMENT 'note' AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
-optional	statement	32		4	CREATE VIEW v SECURITY INVOKER AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
+optional	statement	32		4	CREATE VIEW v SECURITY INVOKER AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 optional	statement	32		5	CREATE VIEW v WITH (a = DEFAULT) AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	32	createView	0	CREATE VIEW v AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	33	refreshMaterializedView	0	REFRESH MATERIALIZED VIEW m	supported	accept	reviewed-grammar-path	none
@@ -877,7 +877,7 @@ optional	grantObject	1		2	SHOW GRANTS ON BRANCH dev IN TABLE cat.sch.t	parsed-no
 alternative	grantObject	1		0	SHOW GRANTS ON BRANCH dev IN TABLE cat.sch.t	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	ownedEntityKind	1		0	ALTER TABLE a.b SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	ownedEntityKind	2		0	ALTER SCHEMA a.b SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	ownedEntityKind	3		0	ALTER VIEW a.b SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	ownedEntityKind	3		0	ALTER VIEW a.b SET AUTHORIZATION USER reader	supported	accept	reviewed-grammar-path	none
 alternative	ownedEntityKind	4		0	ALTER MATERIALIZED VIEW a.b SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	ownedEntityKind	5		0	ALTER custom a.b SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	qualifiedName	1		1	SELECT * FROM x . x	supported	accept	reviewed-grammar-path	none
@@ -1899,9 +1899,9 @@ alternative	statement	31		g6.b1	CREATE MATERIALIZED VIEW m WITH (refresh_policy 
 alternative	statement	32		g1.b1	CREATE OR REPLACE VIEW v AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	32		g2.b1	CREATE VIEW IF NOT EXISTS v AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	32		g3.b1	CREATE VIEW v COMMENT 'note' AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
-alternative	statement	32		g4.b1.g1.b1	CREATE VIEW v SECURITY INVOKER AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	32		g4.b1.g1.b2	CREATE VIEW v SECURITY DEFINER AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
-alternative	statement	32		g4.b1	CREATE VIEW v SECURITY INVOKER AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	32		g4.b1.g1.b1	CREATE VIEW v SECURITY INVOKER AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
+alternative	statement	32		g4.b1.g1.b2	CREATE VIEW v SECURITY DEFINER AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
+alternative	statement	32		g4.b1	CREATE VIEW v SECURITY INVOKER AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
 alternative	statement	32		g5.b1	CREATE VIEW v WITH (a = DEFAULT) AS SELECT 1 AS x	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	34		g1.b1	DROP MATERIALIZED VIEW IF EXISTS m	supported	accept	reviewed-grammar-path	none
 alternative	statement	35		g1.b1	ALTER MATERIALIZED VIEW IF EXISTS m RENAME TO n	supported	accept	reviewed-grammar-path	none

@@ -19,7 +19,7 @@
 
 use super::*;
 use novarocks_access_control::{CatalogAction, StatementAccess};
-use novarocks_sql::compiler::RelationAccess;
+use novarocks_sql::compiler::AccessRecord;
 
 #[cfg(test)]
 mod tests;
@@ -72,6 +72,7 @@ impl TableChangesFactPort for CoordinatorTableChangesFacts {
         let access = statement_access(&self.owners, &self.scope)?;
         for need in needs {
             let fact = authorize_description(
+                need.requires_early_authorization(),
                 self.scope.connector_context.stop(),
                 &access,
                 need.catalog_binding().catalog_name.as_str(),
@@ -92,12 +93,18 @@ impl TableChangesFactPort for CoordinatorTableChangesFacts {
 /// The caller has resolved the registered function. Do not poll the argument
 /// and observation future until execution is allowed, even for a cached call.
 async fn authorize_description<T>(
+    early: bool,
     stop: &novarocks_resource_api::stop::StopToken,
     access: &StatementAccess,
     catalog: &str,
     span: novarocks_sql_parser::Span,
-    describe: impl Future<Output = Result<(T, RelationAccess), SqlCompileError>>,
+    describe: impl Future<Output = Result<(T, AccessRecord), SqlCompileError>>,
 ) -> Result<T, SqlCompileError> {
+    // Stored calls produce ordered access records during analysis. The caller
+    // must not be checked here for work performed under a view owner.
+    if !early {
+        return describe.await.map(|(fact, _)| fact);
+    }
     wait_for_access(
         stop,
         span,
@@ -111,7 +118,7 @@ async fn authorize_description<T>(
     )
     .await?;
     let (fact, read) = describe.await?;
-    check_select(stop, access, &read).await?;
+    check_access_record(stop, access, &read).await?;
     Ok(fact)
 }
 

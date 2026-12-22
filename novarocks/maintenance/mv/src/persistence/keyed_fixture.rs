@@ -246,6 +246,7 @@ fn fixture_view_with_observation(
         },
         storage_catalog_present: false,
         metadata: Ok(ConnectorViewMetadataValue {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             identity,
             definition: ConnectorViewDefinition {
                 dialect: ConnectorViewDialect::Trino,

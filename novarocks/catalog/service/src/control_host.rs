@@ -45,6 +45,7 @@ use novarocks_connector_types::{
 #[derive(Clone)]
 // Design: ADR-0130 (docs/adr/ADR-0130-connector-role-binding-generation-ownership.md)
 pub struct ConnectorControlHost {
+    user_groups: Arc<dyn novarocks_access_control::UserGroups>,
     access_control: Arc<dyn novarocks_access_control::SystemAccessControl>,
     restrict_materialized_views: bool,
     generations: CatalogGenerationOwner<ControlGeneration>,
@@ -184,6 +185,7 @@ impl ConnectorControlHost {
             },
         );
         Self {
+            user_groups: Arc::new(novarocks_access_control::NoUserGroups),
             access_control: Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
             restrict_materialized_views: false,
             generations,
@@ -229,6 +231,18 @@ impl ConnectorControlHost {
         )?);
         self.restrict_materialized_views = restrict_materialized_views;
         Ok(self)
+    }
+
+    pub fn with_user_groups(
+        mut self,
+        groups: Arc<dyn novarocks_access_control::UserGroups>,
+    ) -> Self {
+        self.user_groups = groups;
+        self
+    }
+
+    pub fn user_groups(&self) -> Arc<dyn novarocks_access_control::UserGroups> {
+        self.user_groups.clone()
     }
 
     pub fn access_control(&self) -> Arc<dyn novarocks_access_control::SystemAccessControl> {

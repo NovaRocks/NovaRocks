@@ -214,7 +214,7 @@ catalogs = ["ice_rest"]
 
 [fixture_case_local_views]
 trino_definition_column_names = [{ schema = "default", view = "trc_names_case_${uuid0}" }, { schema = "default", view = "trc_names_public_${uuid0}" }]
-trino_view_schema_contract = [{ schema = "default", view = "trc_local_header_${uuid0}" }, { schema = "default", view = "trc_local_context_${uuid0}" }, { schema = "default", view = "trc_local_exists_${uuid0}" }, { schema = "default", view = "trc_local_recursive_${uuid0}" }, { schema = "default", view = "trc_local_nested_recursive_${uuid0}" }]
+trino_view_schema_contract = [{ schema = "default", view = "trc_local_security_${uuid0}" }, { schema = "default", view = "trc_local_header_${uuid0}" }, { schema = "default", view = "trc_local_context_${uuid0}" }, { schema = "default", view = "trc_local_exists_${uuid0}" }, { schema = "default", view = "trc_local_recursive_${uuid0}" }, { schema = "default", view = "trc_local_nested_recursive_${uuid0}" }]
 
 [functional]
 primary = "iceberg.ddl"

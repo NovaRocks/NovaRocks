@@ -105,6 +105,13 @@ pub enum ConnectorObjectKind {
     },
 }
 
+/// A stored view carries the literal owner name, never cached group membership.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ViewExecutionMode {
+    Definer { owner: Arc<str> },
+    Invoker,
+}
+
 /// The original Iceberg view object and numeric version. Its declaration
 /// version token is retained separately because Iceberg can reuse a version ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,6 +123,7 @@ pub struct ConnectorIcebergViewVersion {
 #[derive(Clone, Debug, Eq, PartialEq)]
 // Design: ADR-0218 (docs/adr/ADR-0218-sql-output-declarations-and-stored-view-analysis.md)
 pub struct ConnectorViewMetadataValue {
+    pub execution_mode: ViewExecutionMode,
     pub identity: ConnectorViewIdentity,
     pub definition: ConnectorViewDefinition,
     /// Immutable connector identity for the same observed definition/schema.
@@ -127,6 +135,7 @@ pub struct ConnectorViewMetadataValue {
 
 impl ConnectorViewMetadataValue {
     pub fn try_new(
+        execution_mode: ViewExecutionMode,
         identity: ConnectorViewIdentity,
         definition: ConnectorViewDefinition,
         version: Arc<str>,
@@ -199,6 +208,7 @@ impl ConnectorViewMetadataValue {
             ));
         }
         Ok(Self {
+            execution_mode,
             identity,
             definition,
             version,

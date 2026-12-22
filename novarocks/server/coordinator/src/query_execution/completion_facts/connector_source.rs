@@ -195,7 +195,7 @@ impl CoordinatorCompletionCustody {
 
     pub(crate) async fn check_relation_access(
         &self,
-        relations: &[novarocks_sql::compiler::RelationAccess],
+        relations: &[novarocks_sql::compiler::AccessRecord],
     ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
         self.analysis_facts()?
             .check_relation_access(relations)

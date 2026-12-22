@@ -18,7 +18,7 @@
 use novarocks_access_control::{AccessError, AccessSubject, StatementAccess};
 use novarocks_access_control_testkit::TestPolicy;
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_sql::compiler::RelationAccess;
+use novarocks_sql::compiler::AccessRecord;
 use std::sync::Arc;
 
 #[tokio::test]
@@ -29,11 +29,16 @@ async fn only_authorized_unrestricted_reads_consult_the_rewrite_index() {
         subject: AccessSubject::new("alice", vec![]).unwrap(),
         policy: policy.clone(),
     };
-    let relation = RelationAccess {
-        relation: TableIdentity::new("lake_b", "sales", "orders"),
-        columns: ["amount".to_owned()].into(),
-        branch: None,
+    let relation = AccessRecord {
+        context: Default::default(),
         span: novarocks_sql_parser::SYNTHETIC,
+        target: novarocks_sql::compiler::AccessTarget::Relation(
+            novarocks_sql::compiler::RelationRead {
+                relation: TableIdentity::new("lake_b", "sales", "orders"),
+                columns: ["amount".to_owned()].into(),
+                branch: None,
+            },
+        ),
     };
     for authorized in [true, false] {
         policy.decide(move |_, _| {
@@ -45,7 +50,7 @@ async fn only_authorized_unrestricted_reads_consult_the_rewrite_index() {
         });
         for restricted in [true, false] {
             let mut calls = 0;
-            let checked = crate::query_execution::completion_facts::check_select(
+            let checked = crate::query_execution::completion_facts::check_access_record(
                 &stop.view(),
                 &access,
                 &relation,

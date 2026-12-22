@@ -122,6 +122,7 @@ impl SqlMvViewDependency {
 /// Pure facts only: this value carries no catalog lease or I/O capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlViewDefinition {
+    pub execution_mode: novarocks_connector_types::ViewExecutionMode,
     pub identity: TableIdentity,
     pub origin: SqlViewOrigin,
     pub dialect: SqlViewDialect,

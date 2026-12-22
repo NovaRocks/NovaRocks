@@ -42,7 +42,7 @@ use crate::{
 };
 
 fn scalar_context<'a>(
-    catalog: &'a dyn crate::compiler::SqlCatalogSnapshot,
+    catalog: &'a dyn crate::catalog::PlannerTableProvider,
     current_database: &'a str,
     functions: &'a dyn crate::compiler::SqlFunctionCatalog,
     sql_semantics: &crate::sql_mode::SqlSemanticSettings,
@@ -60,7 +60,7 @@ fn scalar_context<'a>(
         statement_relation: None,
         prepared_parameters: None,
         table_sequence: None,
-        catalog: catalog.planner_table_provider(),
+        catalog,
         current_database,
         function_catalog: functions,
         sql_semantics: sql_semantics.clone(),
@@ -101,7 +101,7 @@ pub(crate) fn author_standalone(
     )?;
     let functions = functions.snapshot_with_execution(std::sync::Arc::clone(&sealed_functions));
     let context = scalar_context(
-        catalog,
+        catalog.planner_table_provider(),
         current_database,
         functions.as_ref(),
         sql_semantics,
@@ -169,7 +169,7 @@ fn prepare_with_eligibility(
     } = request;
     control.check()?;
     let mut context = scalar_context(
-        catalog,
+        catalog.planner_table_provider(),
         current_database,
         functions.as_ref(),
         sql_semantics,
@@ -242,9 +242,26 @@ impl super::AnalyzerContext<'_> {
         arguments: Vec<(usize, &ast::Expr)>,
         span: Span,
     ) -> Result<[i64; 3], AnalyzeError> {
+        // A saved view changes the session only for arguments evaluated during
+        // analysis. Keep its definition effect tracking on that scalar scope.
+        let settings = self.factory.borrow().access.argument_settings().cloned();
+        let scalar = settings.as_ref().map(|settings| {
+            let mut ctx = scalar_context(
+                self.catalog,
+                self.current_database,
+                self.function_catalog,
+                settings,
+                self.constant_policy,
+                self.control,
+            );
+            ctx.effects = self.effects.clone();
+            ctx.purpose = self.purpose;
+            ctx
+        });
+        let context = scalar.as_ref().unwrap_or(self);
         let typed: Vec<_> = arguments
             .iter()
-            .map(|(_, syntax)| self.analyze_sequence_argument(syntax))
+            .map(|(_, syntax)| context.analyze_sequence_argument(syntax))
             .collect::<Result<_, _>>()?;
         let mut range = [0, 0, 1];
         let mut needs_evaluation = false;
@@ -289,8 +306,8 @@ impl super::AnalyzerContext<'_> {
                 RequiredConstantEligibility::TableArgument,
                 self.function_catalog.snapshot(),
                 sealed_functions,
-                &self.sql_semantics,
-                &self.effects,
+                &context.sql_semantics,
+                &context.effects,
                 self.constant_policy,
                 self.control,
             );

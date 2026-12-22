@@ -1061,6 +1061,7 @@ async fn plan_query_for_ctas_source_async(
         internal_failure("async CTAS source requires the original admitted result capacity")
     })?;
     let scope = crate::query_execution::completion_facts::StatementFactScope::binding_only(
+        execution.view_owners(),
         Arc::clone(&table_bindings),
         connector_context.clone(),
         current_catalog,

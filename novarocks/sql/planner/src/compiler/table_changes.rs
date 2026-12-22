@@ -115,6 +115,7 @@ struct TableChangesCall {
 /// Immutable SQL occurrence retained across topology replanning.
 #[derive(Clone, Eq, PartialEq)]
 pub struct TableChangesInvocation {
+    pub(crate) subject: super::CheckSubject,
     catalog: LocalConnectorBindingKey,
     syntax: Arc<ast::TableFunctionInvocation>,
     stored_view: Option<TableIdentity>,
@@ -137,6 +138,11 @@ impl std::fmt::Debug for TableChangesNeed {
 impl TableChangesNeed {
     pub fn id(&self) -> CompileNeedId {
         self.call.id
+    }
+
+    /// A stored invocation is authorized in expansion order after analysis.
+    pub fn requires_early_authorization(&self) -> bool {
+        self.invocation().stored_view().is_none()
     }
 
     pub fn catalog_binding(&self) -> &LocalConnectorBindingKey {
@@ -281,18 +287,11 @@ impl TableChangesFact {
 
     /// The endpoint declaration includes the four event positions. A same-name
     /// business field still has its own position in the execution schema.
-    pub fn relation_access(&self) -> super::RelationAccess {
-        super::RelationAccess {
-            relation: self.table.catalog.identity.clone(),
-            branch: None,
+    pub fn relation_access(&self) -> super::AccessRecord {
+        super::AccessRecord {
+            context: super::CheckContext::default(),
             span: self.need.span(),
-            columns: self
-                .table
-                .catalog
-                .columns
-                .iter()
-                .map(|field| field.name.clone())
-                .collect(),
+            target: super::AccessTarget::Relation(super::RelationRead::table_changes(&self.table)),
         }
     }
 
@@ -316,11 +315,13 @@ impl TableChangesFact {
         invocation: &ast::TableFunctionInvocation,
         catalog: &CatalogName,
         stored_view: Option<&TableIdentity>,
+        subject: &super::CheckSubject,
     ) -> Option<ResolvedAnalyzerTable> {
         let original = self.need.invocation();
         (original.syntax.as_ref() == invocation
             && &original.catalog.catalog_name == catalog
-            && original.stored_view() == stored_view)
+            && original.stored_view() == stored_view
+            && &original.subject == subject)
             .then(|| self.table.clone())
     }
 }
@@ -397,7 +398,7 @@ pub(super) fn prepare_calls(
     current_catalog: Option<&str>,
     current_database: &str,
     parameters: Option<&SqlPreparedParameters>,
-    stored_view: Option<&TableIdentity>,
+    view: Option<(&crate::catalog::SqlViewDefinition, &super::CheckSubject)>,
     input: &TableChangesPlanningInput<'_>,
     first_id: u32,
 ) -> Result<Box<[TableChangesNeed]>, SqlCompileError> {
@@ -406,6 +407,8 @@ pub(super) fn prepare_calls(
         current_database: &'a str,
         parameters: Option<&'a SqlPreparedParameters>,
         stored_view: Option<&'a TableIdentity>,
+        subject: super::CheckSubject,
+        semantics: &'a crate::sql_mode::SqlSemanticSettings,
         input: &'a TableChangesPlanningInput<'a>,
         next_id: u32,
         needs: Vec<TableChangesNeed>,
@@ -459,7 +462,7 @@ pub(super) fn prepare_calls(
                         current_database: self.current_database,
                         functions: Arc::clone(&input.functions),
                         sealed_functions: Arc::clone(&input.sealed_functions),
-                        sql_semantics: input.semantics,
+                        sql_semantics: self.semantics,
                         constant_policy: input.policy,
                         control: input.control,
                     },
@@ -479,6 +482,7 @@ pub(super) fn prepare_calls(
                 call: Arc::new(TableChangesCall {
                     id,
                     invocation: TableChangesInvocation {
+                        subject: self.subject.clone(),
                         catalog: binding.clone(),
                         syntax: Arc::new(invocation.clone()),
                         stored_view: self.stored_view.cloned(),
@@ -503,11 +507,15 @@ pub(super) fn prepare_calls(
             ast::walk_relation(self, relation);
         }
     }
+    let settings =
+        view.map(|(definition, subject)| subject.argument_settings(definition, input.semantics));
     let mut discovery = Discovery {
         current_catalog,
         current_database,
         parameters,
-        stored_view,
+        stored_view: view.map(|(definition, _)| &definition.identity),
+        subject: view.map(|(_, subject)| subject.clone()).unwrap_or_default(),
+        semantics: settings.as_ref().unwrap_or(input.semantics),
         input,
         next_id: first_id,
         needs: Vec::new(),

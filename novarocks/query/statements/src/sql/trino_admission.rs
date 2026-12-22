@@ -328,6 +328,7 @@ pub enum TrinoStatementPreparation {
     Call(ast::TrinoCall),
     KillQuery(Box<KillQueryCall>),
     CreateView(ast::TrinoCreateView),
+    SetViewAuthorization(ast::TrinoSetAuthorization),
     DropView(ast::TrinoDropView),
     ShowCreateView(ast::TrinoShowCreate),
     ShowCreateMaterializedView(ast::TrinoShowCreate),
@@ -695,6 +696,9 @@ fn select_trino_statement_owner(
         Statement::ShowGrants(_) => return unsupported("SHOW GRANTS"),
         Statement::ShowRoles(_) => return unsupported("SHOW ROLES"),
         Statement::ShowRoleGrants(_) => return unsupported("SHOW ROLE GRANTS"),
+        Statement::SetAuthorization(node) if node.owned_entity_kind == "VIEW" => {
+            Prepare(Preparation::SetViewAuthorization(node))
+        }
         Statement::SetAuthorization(node) => {
             return Err(unsupported_statement(
                 source,

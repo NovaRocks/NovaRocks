@@ -214,6 +214,7 @@ struct State {
     scope: WorkScope,
     origin: Option<ResultWindowAlias>,
     producer: Option<LocalResultProducer>,
+    view_owners: novarocks_query::admitted_query_context::ViewOwners,
     input: Option<Box<MvExplainPreparationInput>>,
     explain: Option<Explain>,
     io: Option<Arc<MetadataIoAdmission>>,
@@ -271,6 +272,7 @@ pub(crate) fn prepare(
             scope,
             origin: Some(origin),
             producer: None,
+            view_owners: execution.view_owners().clone(),
             input: Some(request),
             explain: None,
             io: None,
@@ -447,6 +449,7 @@ impl State {
         })?;
         let gate = Arc::new(MvRefreshPreparationIo::new(
             MvRefreshPreparationServices {
+                view_owners: self.view_owners.clone(),
                 cpu: self.cpu.clone(),
                 scope: self.scope.clone(),
                 window: window.clone(),

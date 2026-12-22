@@ -265,9 +265,12 @@ async fn system_description_checks_original_columns_before_any_snapshot_or_listi
             policy: policy.clone(),
         };
         let stop = novarocks_resource_api::stop::StopSource::new();
-        let result =
-            crate::query_execution::completion_facts::check_select(&stop.view(), &access, read)
-                .await;
+        let result = crate::query_execution::completion_facts::check_access_record(
+            &stop.view(),
+            &access,
+            read,
+        )
+        .await;
         assert!(
             matches!(result,Err(SqlCompileError::Analyze(error)) if error.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::PermissionDenied && error.span() == Some(read.span))
         );

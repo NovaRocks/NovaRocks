@@ -438,6 +438,7 @@ fn quoted_partitions_analyze_a_files_view_with_the_exact_catalog_binding() {
 
 fn saved_view(need: &CatalogRelationNeed) -> Arc<SqlViewDefinition> {
     Arc::new(SqlViewDefinition {
+        execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
         identity: need.relation().clone(),
         origin: crate::catalog::SqlViewOrigin::Session,
         dialect: crate::catalog::SqlViewDialect::Trino,

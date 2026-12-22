@@ -32,6 +32,7 @@ use std::{cell::RefCell, collections::HashMap, sync::Arc};
 #[derive(Default)]
 struct Catalog {
     views: HashMap<String, SqlViewDefinition>,
+    owner: Option<novarocks_access_control::AccessSubject>,
     tables: crate::planning::catalog::PlannerMemoryCatalog,
     target: Option<TableIdentity>,
     lookup_error: Option<AnalyzeError>,
@@ -39,6 +40,11 @@ struct Catalog {
     quoted_metadata_lookups: RefCell<Vec<(String, String, String)>>,
 }
 impl PlannerTableProvider for Catalog {
+    fn view_owner(&self, user: &str) -> Option<&novarocks_access_control::AccessSubject> {
+        self.owner
+            .as_ref()
+            .filter(|subject| subject.user().as_ref() == user)
+    }
     fn resolve_view_for_analysis(
         &self,
         catalog: Option<&str>,
@@ -132,6 +138,7 @@ impl PlannerTableProvider for Catalog {
 }
 fn declaration(sql: &str, published: &str, ty: FunctionValueType) -> SqlViewDefinition {
     SqlViewDefinition {
+        execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
         identity: TableIdentity::new("caller", "db", "v"),
         origin: crate::catalog::SqlViewOrigin::Session,
         dialect: crate::catalog::SqlViewDialect::Trino,
@@ -215,6 +222,50 @@ fn stored_view_uses_caller_session_with_its_saved_name_lookup() {
             &[("ice".into(), "saved".into(), "t$files".into())],
         );
     }
+}
+
+#[test]
+fn definer_does_not_change_the_projected_session_user() {
+    let mut view = declaration(
+        "SELECT CURRENT_USER AS x",
+        "x",
+        FunctionValueType::new(D::Utf8, false),
+    );
+    view.execution_mode = novarocks_connector_types::ViewExecutionMode::Definer {
+        owner: "etl".into(),
+    };
+    let mut catalog = catalog(view);
+    catalog.owner = Some(
+        novarocks_access_control::AccessSubject::new("etl", vec!["owner-group".into()]).unwrap(),
+    );
+    let statement = crate::sql_mode::StatementSessionEnvironment::new(
+        novarocks_access_control::AccessSubject::new("reader", vec![]).unwrap(),
+        None,
+        None,
+    );
+    let (resolved, _, _) = crate::analyzer::analyze_with_function_catalog_and_sql_semantics(
+        &novarocks_sql_parser::parser::parse_query("SELECT x FROM v").unwrap(),
+        &catalog,
+        "db",
+        sql_catalog![Identity],
+        &crate::sql_mode::SqlSemanticSettings::default().with_statement_session(Some(statement)),
+        crate::constant::test_constant_policy(),
+        &crate::compiler::SqlCompileControl::unbounded(),
+    )
+    .unwrap();
+    let QueryBody::Select(outer) = resolved.body else {
+        panic!("outer SELECT")
+    };
+    let Some(Relation::Subquery { query, .. }) = outer.from else {
+        panic!("stored view")
+    };
+    let QueryBody::Select(inner) = &query.body else {
+        panic!("stored SELECT")
+    };
+    let ExprKind::Constant(user) = &inner.projection[0].expr.kind else {
+        panic!("session user")
+    };
+    assert_eq!(user.try_utf8().unwrap(), Some("reader"));
 }
 
 #[test]

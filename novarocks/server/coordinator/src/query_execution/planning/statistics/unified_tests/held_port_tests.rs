@@ -310,6 +310,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(
+        &Default::default(),
         bindings.clone(),
         context,
         Some("ice.main"),

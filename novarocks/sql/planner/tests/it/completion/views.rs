@@ -550,3 +550,85 @@ fn statement_memo_reanswers_only_the_same_pure_selection_refusal_with_the_new_ne
     .unwrap();
     assert!(original.selection_refusal_for(&current.needs()[0]).is_err());
 }
+
+#[test]
+fn immutable_view_version_cannot_change_its_execution_mode() {
+    let sql = "SELECT x FROM iceberg.db.v0";
+    let SqlCompileProgress::Incomplete(next) =
+        answer(start(DEFAULT_COMPLETION_LIMITS), sql).unwrap()
+    else {
+        panic!("saved lookup");
+    };
+    let need = one_need(&next);
+    let mut changed = definition(&need, sql);
+    Arc::make_mut(&mut changed).execution_mode =
+        novarocks_connector_types::ViewExecutionMode::Definer {
+            owner: "etl".into(),
+        };
+    let fact = CatalogRelationFact::view(&need, changed).unwrap();
+    let result = SqlCompiler::finish(
+        next,
+        SqlFactBatch::CatalogRelations(Box::new([fact])),
+        &SqlCompileControl::unbounded(),
+    );
+    assert!(
+        matches!(result,Err(SqlCompileProgressError::Compile(SqlCompileError::Compilation(reason))) if reason.contains("conflicting definition facts"))
+    );
+}
+
+#[test]
+fn blank_owner_rejects_the_outer_reference_without_preparing_the_invocation() {
+    let SqlCompileProgress::Incomplete(next) =
+        answer(start(DEFAULT_COMPLETION_LIMITS), "SELECT x FROM child").unwrap()
+    else {
+        panic!("saved lookup");
+    };
+    let need = one_need(&next);
+    let mut view = definition(
+        &need,
+        "SELECT id AS x FROM TABLE(iceberg.system.table_changes('s', 't', 1 / 0, 3))",
+    );
+    Arc::make_mut(&mut view).execution_mode =
+        novarocks_connector_types::ViewExecutionMode::Definer {
+            owner: "   ".into(),
+        };
+    let fact = CatalogRelationFact::view(&need, view).unwrap();
+    let result = SqlCompiler::finish(
+        next,
+        SqlFactBatch::CatalogRelations(Box::new([fact])),
+        &SqlCompileControl::unbounded(),
+    );
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) = result else {
+        panic!("invalid definer must prevent argument preparation");
+    };
+    assert_eq!(
+        error.kind(),
+        novarocks_sql::analyze_error::AnalyzeErrorKind::PermissionDenied
+    );
+    assert_eq!(error.span(), Some(novarocks_sql_parser::Span::new(14, 16)));
+}
+
+#[test]
+fn missing_definer_identity_is_a_contract_error() {
+    let first = start(DEFAULT_COMPLETION_LIMITS);
+    let need = one_need(&first);
+    let mut view = definition(&need, "SELECT 1 AS x");
+    Arc::make_mut(&mut view).execution_mode =
+        novarocks_connector_types::ViewExecutionMode::Definer {
+            owner: "etl".into(),
+        };
+    let fact = CatalogRelationFact::view(&need, view).unwrap();
+    let result = SqlCompiler::finish(
+        first,
+        SqlFactBatch::CatalogRelations(Box::new([fact])),
+        &SqlCompileControl::unbounded(),
+    );
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) = result else {
+        panic!("missing owner identity");
+    };
+    assert_eq!(
+        error.kind(),
+        novarocks_sql::analyze_error::AnalyzeErrorKind::Internal
+    );
+    assert!(error.message().contains("Missing owner identity"));
+}

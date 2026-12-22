@@ -219,6 +219,7 @@ impl StepSource {
         let runtime = input.services.blocking.runtime().clone();
         let context = context.with_io_admission(io.clone());
         let services = MvRefreshPreparationServices {
+            view_owners: execution.view_owners().clone(),
             cpu: cpu.clone(),
             scope: root.clone(),
             window: window.clone(),

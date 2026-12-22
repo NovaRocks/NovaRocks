@@ -477,6 +477,7 @@ fn install_dml_fact_source(
         "async mutation compilation requires its admitted result capacity".to_owned()
     })?;
     let scope = crate::query_execution::completion_facts::StatementFactScope::binding_only(
+        execution.view_owners(),
         Arc::clone(bindings),
         context.clone(),
         Some(&target.catalog),

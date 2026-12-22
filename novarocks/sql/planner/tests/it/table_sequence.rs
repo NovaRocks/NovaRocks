@@ -161,3 +161,81 @@ fn table_sequence_reports_typed_binding_errors() {
         assert!(error.span().is_some(), "{call}");
     }
 }
+
+#[test]
+fn stored_sequence_uses_the_effective_user_and_the_saved_catalog_and_schema() {
+    use novarocks_connector_types::{ConnectorIdentity, ViewExecutionMode};
+    use novarocks_sql::compiler::CatalogRelationFact;
+    use novarocks_sql::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
+    let control = SqlCompileControl::unbounded();
+    for (mode, effective) in [
+        (ViewExecutionMode::Invoker, "1"),
+        (ViewExecutionMode::Definer { owner: "2".into() }, "2"),
+    ] {
+        let settings = SqlSemanticSettings::default().with_statement_session(Some(
+            StatementSessionEnvironment::new(
+                ConnectorIdentity::new("1", vec![]).unwrap(),
+                Some("11".into()),
+                Some("12".into()),
+            ),
+        ));
+        let request = table_free_request(
+            installed![Value, Conversion, Numeric],
+            "SELECT x FROM v",
+            session(settings, true),
+            &control,
+        );
+        let SqlCompileProgress::Incomplete(catalog) =
+            SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap()
+        else {
+            panic!("catalog request")
+        };
+        let SqlNeedBatch::CatalogRelations(lookups) = catalog.needs() else {
+            panic!("stored view")
+        };
+        let mut view = novarocks_sql::testkit::completion::view_definition(
+            &lookups[0],
+            "SELECT sequential_number AS x FROM TABLE(sequence(CAST(CURRENT_USER AS BIGINT), CAST(CURRENT_CATALOG AS BIGINT), CAST(CURRENT_SCHEMA AS BIGINT)))",
+        );
+        let definition = Arc::make_mut(&mut view);
+        definition.default_catalog = "8".into();
+        definition.default_database = "3".into();
+        definition.execution_mode = mode;
+        let mut fact = CatalogRelationFact::view(&lookups[0], view).unwrap();
+        if effective == "2" {
+            fact.set_view_owner(ConnectorIdentity::new("2", vec![]).unwrap());
+        }
+        let SqlCompileProgress::Incomplete(arguments) = SqlCompiler::finish(
+            catalog,
+            SqlFactBatch::CatalogRelations(Box::new([fact])),
+            &control,
+        )
+        .unwrap() else {
+            panic!("prepared arguments")
+        };
+        let prepared = needs(&arguments);
+        let values = prepared
+            .iter()
+            .map(|need| super::table_changes::session_string(need.prepared()))
+            .collect::<Vec<_>>();
+        assert_eq!(values, [effective, "8", "3"]);
+        let facts = prepared
+            .iter()
+            .zip(values)
+            .map(|(need, value)| evaluate_fixture(need, value.parse().unwrap()))
+            .collect();
+        let SqlCompileProgress::Incomplete(access) = SqlCompiler::finish(
+            arguments,
+            SqlFactBatch::TableSequenceArguments(facts),
+            &control,
+        )
+        .unwrap() else {
+            panic!("view access")
+        };
+        let SqlNeedBatch::RelationAccess { relations, .. } = access.needs() else {
+            panic!("view access")
+        };
+        assert_eq!(relations.len(), 1);
+        assert_eq!(relations[0].relation().unwrap().relation.table, "v");
+    }
+}

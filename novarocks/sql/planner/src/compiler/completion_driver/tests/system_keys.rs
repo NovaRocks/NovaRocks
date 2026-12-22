@@ -609,6 +609,7 @@ fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
         vec!["schema_name", "payload"]
     );
     let view = Arc::new(crate::catalog::SqlViewDefinition {
+        execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
         identity: novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "v"),
         origin: crate::catalog::SqlViewOrigin::Session,
         dialect: crate::catalog::SqlViewDialect::Trino,

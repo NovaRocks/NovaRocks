@@ -258,6 +258,14 @@ pub trait ConnectorViewMetadata: Send + Sync {
         request: ConnectorViewRequest,
     ) -> Result<Option<ConnectorObjectKind>, ConnectorError>;
 
+    /// Identify the original object for an ownership change without interpreting its SQL.
+    fn identify_view(
+        &self,
+        _request: ConnectorViewRequest,
+    ) -> Result<Option<(ConnectorObjectKind, [u8; 16])>, ConnectorError> {
+        Err(unsupported_view_observation())
+    }
+
     /// Enumerate and classify all views in the namespace before returning any.
     fn list_classified_views(
         &self,
@@ -481,6 +489,7 @@ mod tests {
     #[test]
     fn spi5b_view_metadata_canonicalizes_properties() {
         let value = ConnectorViewMetadataValue::try_new(
+            novarocks_connector_types::ViewExecutionMode::Invoker,
             identity(),
             definition(),
             "same-observed-version".into(),
@@ -501,6 +510,7 @@ mod tests {
     #[test]
     fn spi5b_view_metadata_rejects_duplicate_properties() {
         let error = ConnectorViewMetadataValue::try_new(
+            novarocks_connector_types::ViewExecutionMode::Invoker,
             identity(),
             definition(),
             "same-observed-version".into(),
@@ -522,6 +532,7 @@ mod tests {
         let mut definition = definition();
         definition.default_catalog = None;
         let value = ConnectorViewMetadataValue::try_new(
+            novarocks_connector_types::ViewExecutionMode::Invoker,
             identity(),
             definition,
             "same-observed-version".into(),
@@ -618,6 +629,7 @@ mod declaration_tests {
         version: &str,
     ) -> Result<ConnectorViewMetadataValue, ConnectorError> {
         ConnectorViewMetadataValue::try_new(
+            novarocks_connector_types::ViewExecutionMode::Invoker,
             super::tests::identity(),
             definition,
             version.into(),

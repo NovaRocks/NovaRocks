@@ -552,6 +552,7 @@ fn build_coordinator_query_session_factory_from_role_products(
             Arc::clone(&catalog_service),
             Some(Arc::clone(&catalog_application)),
             Arc::clone(&connector_control),
+            connector_control_host.user_groups(),
             Arc::clone(&products.view_service),
             host.constant_policy(),
             products.system_relations.clone(),

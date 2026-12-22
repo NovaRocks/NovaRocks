@@ -23,8 +23,8 @@ use crate::api::{CommandError, StatementExternalEffectDisposition};
 use crate::persisted_query_definition::{PersistedQueryDefinition, PersistedQueryDialect};
 use crate::view::ViewCommand;
 use crate::view::{
-    CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine,
-    ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
+    CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine, ViewObject,
+    ViewObservation, ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
 use crate::view_service::QueryViewService;
 use novarocks_connector_api::connector::{
@@ -39,6 +39,9 @@ struct FakeViewEngine {
     analyze_local_sql: bool,
     tables: Mutex<HashSet<ViewTarget>>,
     views: Mutex<HashMap<ViewTarget, ResolvedExternalView>>,
+    observed_object: Option<ViewObject>,
+    observations: Mutex<Vec<(ViewTarget, ViewObservation)>>,
+    transfers: Mutex<Vec<(ViewTarget, [u8; 16], String)>>,
     created: Mutex<Vec<CreateExternalViewRequest>>,
     analyzed_count: Mutex<usize>,
     mutation_error: Option<CommandError>,
@@ -56,6 +59,7 @@ impl FakeViewEngine {
         self.views.lock().unwrap().insert(
             target,
             ResolvedExternalView {
+                execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
                 definition,
                 comment: None,
                 properties: HashMap::new(),
@@ -65,6 +69,49 @@ impl FakeViewEngine {
 }
 
 impl ViewEngine for FakeViewEngine {
+    fn observe_view(
+        &self,
+        target: &ViewTarget,
+        purpose: ViewObservation,
+        _context: &ConnectorRequestContext,
+    ) -> Result<Option<ViewObject>, CommandError> {
+        self.observations
+            .lock()
+            .unwrap()
+            .push((target.clone(), purpose));
+        if let Some(object) = &self.observed_object {
+            return Ok(Some(object.clone()));
+        }
+        if self.views.lock().unwrap().contains_key(target) {
+            return Ok(Some(ViewObject::View {
+                uuid: matches!(purpose, ViewObservation::Transfer).then_some([7; 16]),
+            }));
+        }
+        Ok(self
+            .tables
+            .lock()
+            .unwrap()
+            .contains(target)
+            .then_some(ViewObject::Table))
+    }
+
+    fn set_view_owner(
+        &self,
+        target: &ViewTarget,
+        expected_uuid: [u8; 16],
+        owner: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<(), CommandError> {
+        self.transfers
+            .lock()
+            .unwrap()
+            .push((target.clone(), expected_uuid, owner.to_owned()));
+        match &self.mutation_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(()),
+        }
+    }
+
     fn create_external_view(
         &self,
         request: CreateExternalViewRequest,
@@ -91,6 +138,7 @@ impl ViewEngine for FakeViewEngine {
         views.insert(
             request.target.clone(),
             ResolvedExternalView {
+                execution_mode: request.execution_mode.clone(),
                 definition: request.definition.clone(),
                 comment: request.comment.clone(),
                 properties: request.properties.iter().cloned().collect(),
@@ -214,7 +262,7 @@ fn admitted_trino_view_preserves_the_actual_definition_and_comment() {
         panic!("typed VIEW");
     };
     let engine = FakeViewEngine::default();
-    let command = ViewCommand::trino_create(source, &statement).unwrap();
+    let command = authorization::admitted_create(source, &statement).unwrap();
     let service = QueryViewService::new();
     assert!(matches!(
         execute_view(
@@ -275,11 +323,14 @@ fn view_command<'a>(
 ) -> Result<Option<ViewCommand<'a>>, String> {
     let command = match statement {
         TrinoStatement::CreateView(node) => {
-            ViewCommand::trino_create(source, node).map_err(|error| error.to_string())?
+            authorization::admitted_create(source, node).map_err(|error| error.to_string())?
         }
         TrinoStatement::DropView(node) => ViewCommand::Drop { source, node },
         TrinoStatement::ShowCreate(node) if node.kind == ShowCreateKind::View => {
-            ViewCommand::ShowCreate { name: &node.name }
+            ViewCommand::ShowCreate {
+                source,
+                name: &node.name,
+            }
         }
         _ => return Ok(None),
     };
@@ -728,7 +779,7 @@ fn iceberg_ddl_routes_names_and_freezes_alias_and_table_shadow_rules() {
             context(None, "db"),
         )
         .unwrap();
-    assert_eq!(*engine.analyzed_count.lock().unwrap(), analyzed_before + 1);
+    assert_eq!(*engine.analyzed_count.lock().unwrap(), analyzed_before);
 }
 
 #[test]
@@ -743,6 +794,7 @@ fn iceberg_show_create_escapes_comment_and_preserves_original_body() {
     engine.views.lock().unwrap().insert(
         target,
         ResolvedExternalView {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             definition: PersistedQueryDefinition::new(
                 "SELECT /* raw body */\n 1 AS a",
                 PersistedQueryDialect::Trino,
@@ -763,7 +815,7 @@ fn iceberg_show_create_escapes_comment_and_preserves_original_body() {
     assert_eq!(name, "v");
     assert_eq!(
         ddl,
-        "CREATE VIEW ice.db.v COMMENT 'say \"hello\"' AS\nSELECT /* raw body */\n 1 AS a"
+        "CREATE VIEW ice.db.v COMMENT 'say \"hello\"' SECURITY INVOKER AS\nSELECT /* raw body */\n 1 AS a"
     );
     let (_, body) = ddl.split_once(" AS\n").unwrap();
     assert_eq!(body, "SELECT /* raw body */\n 1 AS a");
@@ -795,5 +847,28 @@ fn dropping_external_database_does_not_remove_default_catalog_views() {
     );
 }
 
-#[path = "view_tests/declarations.rs"]
+mod authorization;
 mod declarations;
+
+#[test]
+fn show_create_reports_missing_local_and_external_views_as_user_errors() {
+    let service = QueryViewService::new();
+    let engine = FakeViewEngine::default();
+    for catalog in ["default_catalog", "ice"] {
+        let source = format!("SHOW CREATE VIEW {catalog}.db.missing");
+        let statement = crate::sql::parse_single_statement(&source).unwrap();
+        let command = view_command(&source, &statement).unwrap().unwrap();
+        let err = execute_view(
+            &service,
+            &engine,
+            &source,
+            command,
+            context(Some(catalog), "db"),
+        )
+        .expect_err("missing view");
+        assert_eq!(
+            err.user_error().unwrap().code().as_str(),
+            "sql.analyze.unknown_table"
+        );
+    }
+}

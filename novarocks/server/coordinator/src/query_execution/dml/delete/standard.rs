@@ -1469,4 +1469,97 @@ mod tests {
         };
         assert!(error.contains("DATETIME"), "{error}");
     }
+    #[tokio::test]
+    async fn delete_probe_and_position_sink_reuse_the_original_owner_groups() {
+        use crate::query_execution::{
+            compiler::test_request_context, completion_facts::complete_view_owners,
+        };
+        use novarocks_access_control_testkit::TestUserGroups;
+        use novarocks_sql::compiler::{
+            CatalogRelationFact, RootDistributionRequirement, SqlCompileIntent,
+            SqlDmlCatalogPreparation, SqlSessionContext,
+        };
+        use novarocks_sql::planning::catalog::{
+            SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin,
+        };
+        use std::sync::Arc;
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+            catalog: "ice".into(),
+            namespace: "db".into(),
+            table: "orders".into(),
+        };
+        let request = test_request_context(Some("ice"), "db");
+        let predicate = where_expr("id IN (SELECT id FROM allowed)");
+        let probe =
+            super::super::absorption::predicate_query(&target, Some(predicate.clone())).unwrap();
+        let sink = super::build_delete_position_sink_query(
+            &target,
+            &predicate,
+            &[
+                column("_file", DataType::Utf8),
+                column("_pos", DataType::Int64),
+            ],
+            "main",
+        )
+        .unwrap();
+        let groups = TestUserGroups::default();
+        groups
+            .groups
+            .lock()
+            .unwrap()
+            .insert("etl".into(), Ok(vec!["loaders".into()]));
+        let stop = novarocks_resource_api::stop::StopSource::new();
+        for query in [probe, sink] {
+            let execution = request.execution().clone();
+            let preparation = SqlDmlCatalogPreparation::try_new_for_intent(
+                execution.sql_statement_input(Box::new(query), false),
+                SqlSessionContext {
+                    sql_semantics: execution.sql_semantics().clone(),
+                    current_catalog: Some("ice".into()),
+                    current_database: "db".into(),
+                    optimizer_settings: execution.optimizer_settings().clone(),
+                },
+                crate::query_execution::planning::sql_compile_control_from_execution(&execution),
+                SqlCompileIntent::IcebergWrite {
+                    root_distribution: RootDistributionRequirement::Any,
+                },
+            )
+            .unwrap();
+            let need = preparation
+                .needs()
+                .iter()
+                .find(|need| need.relation().table == "allowed")
+                .unwrap();
+            let definition = Arc::new(SqlViewDefinition {
+                execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
+                    owner: "etl".into(),
+                },
+                identity: need.relation().clone(),
+                origin: SqlViewOrigin::Iceberg {
+                    uuid: [7; 16],
+                    version_id: 1,
+                },
+                dialect: SqlViewDialect::Trino,
+                version: "v1".into(),
+                raw_sql: "SELECT 1 AS id".into(),
+                default_catalog: "ice".into(),
+                default_database: "db".into(),
+                columns: Arc::from([SqlViewColumn {
+                    name: "id".into(),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
+                        DataType::Int32,
+                        false,
+                    ),
+                }]),
+            });
+            let mut facts = [CatalogRelationFact::view(need, definition).unwrap()];
+            complete_view_owners(&mut facts, execution.view_owners(), &groups, &stop.view())
+                .await
+                .unwrap();
+            assert_eq!(facts[0].view_owner().unwrap().groups(), ["loaders"]);
+            groups.groups.lock().unwrap().clear();
+        }
+        assert_eq!(*groups.calls.lock().unwrap(), ["etl"]);
+    }
 }

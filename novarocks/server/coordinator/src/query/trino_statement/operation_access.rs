@@ -320,6 +320,8 @@ impl<'a> CommandAccess<'a> {
                 }
                 Ok(())
             }
+            // Object classification and principal validation precede authorization.
+            Prep::SetViewAuthorization(_) => Ok(()),
             Prep::CreateView(node) => self.view(&node.name, Action::CreateView).await,
             Prep::DropView(node) => self.view(&node.name, Action::DropView).await,
             Prep::ShowCreateView(node) | Prep::ShowCreateMaterializedView(node) => {

@@ -190,6 +190,7 @@ pub(crate) async fn prepare_statistics_computation_in(
     let need = novarocks_sql::planning::dml::statistics_connector_read_need(&scan)
         .map_err(contract_violation)?;
     let scope = StatementFactScope::governed_read_io(
+        execution.view_owners(),
         bindings,
         context.clone(),
         Some(&identity.catalog),

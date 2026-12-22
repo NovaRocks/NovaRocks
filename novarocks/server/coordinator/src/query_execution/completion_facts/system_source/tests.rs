@@ -50,6 +50,7 @@ async fn source(
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(
+        &Default::default(),
         Arc::new(QueryTableBindingStore::try_new().unwrap()),
         context,
         Some("default_catalog"),

@@ -18,35 +18,46 @@
 //! Query-application-owned view DDL, metadata, and declaration service.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock, RwLockWriteGuard};
 
+use crate::api::{CommandError, CommandErrorKind};
 use crate::persisted_query_definition::{PersistedQueryDefinition, PersistedQueryDialect};
+use crate::view::errors::{already_exists, invoker_transfer, missing_view, view_conflict};
 use crate::view::{
-    CreateViewCommand, ViewCommand, ViewEngine, ViewRequestContext, ViewService,
-    ViewStatementResult,
+    CreateExternalViewRequest, CreateViewCommand, PreparedViewCreation, PreparedViewTransfer,
+    ViewCommand, ViewDefinitionAnalysisRequest, ViewEngine, ViewObject, ViewObservation,
+    ViewPublication, ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
 };
-use novarocks_catalog_types::naming::normalize_identifier;
-use novarocks_sql_parser::ast::TrinoDropView;
-
-pub(crate) const DEFAULT_CATALOG: &str = "default_catalog";
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-pub(crate) struct SessionViewKey {
-    pub(crate) catalog: String,
-    pub(crate) database: String,
-    pub(crate) view: String,
-}
+use crate::view_iceberg;
+pub(crate) use novarocks_catalog_types::naming::DEFAULT_CATALOG;
+use novarocks_catalog_types::naming::{
+    TableIdentity, normalize_identifier, resolve_catalog_table_name,
+};
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::{CreateOrReplacePolicy, ViewExecutionMode};
+use novarocks_sql::analyze_error::AnalyzeError;
+use novarocks_sql::planning::catalog::{SqlViewDefinition, SqlViewDialect, SqlViewOrigin};
+use novarocks_sql_parser::{
+    ast::{ObjectName, StatementPrincipalKind, TrinoSetAuthorization, ViewSecurity},
+    build::{ident_from_catalog, object_name},
+    printer::print_create_view_definition,
+};
 
 #[derive(Clone, Debug)]
-pub(crate) struct StoredView {
-    pub(crate) declaration: Arc<novarocks_sql::planning::catalog::SqlViewDefinition>,
+struct StoredView {
+    // Stable across replacements, unlike the declaration version.
+    uuid: [u8; 16],
+    declaration: Arc<SqlViewDefinition>,
+    comment: Option<Arc<str>>,
 }
+
+type Registry = HashMap<ViewTarget, StoredView>;
 
 /// Immutable original local view facts. Holding a snapshot neither polls a
 /// service nor grants a connector, scan, or resource capability.
 #[derive(Clone, Debug)]
 pub struct LocalViewSnapshot {
-    entries: Arc<HashMap<SessionViewKey, StoredView>>,
+    entries: Arc<Registry>,
 }
 impl LocalViewSnapshot {
     /// Names from this immutable statement snapshot; no live registry read.
@@ -61,12 +72,9 @@ impl LocalViewSnapshot {
             .map(|key| key.view.as_str())
     }
 
-    pub fn get(
-        &self,
-        identity: &novarocks_catalog_types::naming::TableIdentity,
-    ) -> Option<&Arc<novarocks_sql::planning::catalog::SqlViewDefinition>> {
+    pub fn get(&self, identity: &TableIdentity) -> Option<&Arc<SqlViewDefinition>> {
         self.entries
-            .get(&SessionViewKey {
+            .get(&ViewTarget {
                 catalog: identity.catalog.clone(),
                 database: identity.namespace.clone(),
                 view: identity.table.clone(),
@@ -90,18 +98,13 @@ impl LocalViewSnapshot {
 /// needs durable views defines them in an external catalog, whose connector owns
 /// them as its own truth.
 pub struct QueryViewService {
-    registry: RwLock<Arc<HashMap<SessionViewKey, StoredView>>>,
-    /// Serialises view DDL against other view DDL, so that a create and a drop
-    /// of the same name keep statement order instead of interleaving their
-    /// check-then-write halves.
-    mutation: Mutex<()>,
+    registry: RwLock<Arc<Registry>>,
 }
 
 impl QueryViewService {
     pub fn new() -> Self {
         Self {
             registry: RwLock::new(Arc::new(HashMap::new())),
-            mutation: Mutex::new(()),
         }
     }
 }
@@ -113,146 +116,280 @@ impl Default for QueryViewService {
 }
 
 impl QueryViewService {
-    fn create_session_view(
-        &self,
-        key: SessionViewKey,
-        declaration: Arc<novarocks_sql::planning::catalog::SqlViewDefinition>,
-        or_replace: bool,
-    ) -> Result<(), String> {
-        let _mutation = self
-            .mutation
-            .lock()
-            .map_err(|error| format!("view mutation lock: {error}"))?;
-        let mut registry = self
-            .registry
+    fn write_registry(&self) -> Result<RwLockWriteGuard<'_, Arc<Registry>>, String> {
+        self.registry
             .write()
-            .map_err(|error| format!("view registry write lock: {error}"))?;
-        if registry.contains_key(&key) && !or_replace {
-            return Err(format!(
-                "view already exists: {}.{}",
-                key.database, key.view
-            ));
-        }
-        Arc::make_mut(&mut registry).insert(key, StoredView { declaration });
-        Ok(())
+            .map_err(|error| format!("view registry write lock: {error}"))
     }
 
-    fn drop_session_view(&self, key: &SessionViewKey) -> Result<(), String> {
-        let _mutation = self
-            .mutation
-            .lock()
-            .map_err(|error| format!("view mutation lock: {error}"))?;
-        let mut registry = self
-            .registry
-            .write()
-            .map_err(|error| format!("view registry write lock: {error}"))?;
-        Arc::make_mut(&mut registry).remove(key);
+    fn create_session_view(
+        &self,
+        target: ViewTarget,
+        declaration: Arc<SqlViewDefinition>,
+        comment: Option<String>,
+        policy: CreateOrReplacePolicy,
+        expected_uuid: Option<[u8; 16]>,
+    ) -> Result<(), CommandError> {
+        let mut registry = self.write_registry()?;
+        // Another statement may have created the view while authorization was pending.
+        let existing = registry.get(&target);
+        if expected_uuid.is_some() && existing.map(|view| view.uuid) != expected_uuid {
+            return Err(view_conflict(&target.qualified_name(), None));
+        }
+        let uuid = match existing {
+            Some(current) => match policy {
+                CreateOrReplacePolicy::NoOpIfExists => return Ok(()),
+                CreateOrReplacePolicy::FailIfExists => return Err(view_exists(&target)),
+                CreateOrReplacePolicy::ReplaceIfExists => current.uuid,
+            },
+            None => *uuid::Uuid::now_v7().as_bytes(),
+        };
+        Arc::make_mut(&mut registry).insert(
+            target,
+            StoredView {
+                uuid,
+                declaration,
+                comment: comment.map(Into::into),
+            },
+        );
         Ok(())
     }
 
     fn handle_create(
         &self,
         engine: &dyn ViewEngine,
-        create_view: CreateViewCommand<'_>,
+        create: CreateViewCommand<'_>,
         context: ViewRequestContext<'_>,
-    ) -> Result<ViewStatementResult, crate::api::CommandError> {
+    ) -> Result<ViewStatementResult, CommandError> {
+        let target = mutable_target(create.name, context)?;
         let local_views = self.catalog_snapshot()?;
-        let parts = view_object_name_parts(create_view.name);
-        crate::view_iceberg::require_mutable_view_target(&parts, context)?;
-        if let Some(target) =
-            crate::view_iceberg::resolve_external_target_parts(engine, &parts, context)?
-        {
-            return crate::view_iceberg::create_external_view(
-                engine,
-                target,
-                create_view,
-                context,
-                &local_views,
-            );
-        }
-        let key = session_view_key(create_view.name, context.current_database)?;
-        let definition = query_definition(create_view.raw_query, context)?;
-        let target = crate::view::ViewTarget {
-            catalog: key.catalog.clone(),
-            database: key.database.clone(),
-            view: key.view.clone(),
-        };
-        let identity = novarocks_catalog_types::naming::TableIdentity::new(
-            &key.catalog,
-            &key.database,
-            &key.view,
-        );
-        if local_views.get(&identity).is_some() && !create_view.or_replace {
-            return Err(format!("view already exists: {}.{}", key.database, key.view).into());
+        let local = target.catalog == DEFAULT_CATALOG;
+        if local && !create.or_replace && local_views.entries.contains_key(&target) {
+            return if create.if_not_exists {
+                Ok(ViewStatementResult::Ok)
+            } else {
+                Err(view_exists(&target))
+            };
         }
         let connector_context = context.connector_context.ok_or_else(|| {
             "view definition analysis requires the admitted connector request context".to_string()
         })?;
+        if !local
+            && create.if_not_exists
+            && let Some(kind) =
+                engine.observe_view(&target, ViewObservation::CreateIfAbsent, connector_context)?
+        {
+            let label = match kind {
+                ViewObject::View { .. } => return Ok(ViewStatementResult::Ok),
+                ViewObject::Table => "Table",
+                ViewObject::MaterializedView => "Materialized view",
+            };
+            return Err(CommandError::from_user_error(already_exists(
+                &target.qualified_name(),
+                label,
+                create.source,
+                create.span,
+            )));
+        }
+        let definition = PersistedQueryDefinition::new(
+            create.raw_query,
+            PersistedQueryDialect::Trino,
+            context.current_catalog.unwrap_or(DEFAULT_CATALOG),
+            context.current_database,
+        )?;
         let (columns, reads) = engine.analyze_view_definition(
-            crate::view::ViewDefinitionAnalysisRequest {
+            ViewDefinitionAnalysisRequest {
                 catalog: &definition.resolution.default_catalog,
                 database: &definition.resolution.default_database,
                 target: &target,
-                query: create_view.query,
+                query: create.query,
                 local_views: &local_views,
                 statement_session: context.statement_session,
             },
             connector_context,
         )?;
-        let declaration = Arc::new(novarocks_sql::planning::catalog::SqlViewDefinition {
-            identity,
-            origin: novarocks_sql::planning::catalog::SqlViewOrigin::Session,
-            dialect: novarocks_sql::planning::catalog::SqlViewDialect::Trino,
-            version: uuid::Uuid::now_v7().to_string().into(),
-            raw_sql: definition.raw_query_source.as_str().into(),
-            default_catalog: definition.resolution.default_catalog.as_str().into(),
-            default_database: definition.resolution.default_database.as_str().into(),
-            columns: columns.into(),
-        });
-        declaration.validate()?;
-        Ok(ViewStatementResult::PreparedCreate(Box::new(
-            crate::view::PreparedViewCreation {
-                reads,
-                publication: crate::view::ViewPublication::Session {
-                    key,
-                    declaration,
-                    or_replace: create_view.or_replace,
+        let comment = create.comment.map(str::to_owned);
+        let publication = if local {
+            let declaration = Arc::new(SqlViewDefinition {
+                execution_mode: create.execution_mode,
+                identity: TableIdentity::new(&target.catalog, &target.database, &target.view),
+                origin: SqlViewOrigin::Session,
+                dialect: SqlViewDialect::Trino,
+                version: uuid::Uuid::now_v7().to_string().into(),
+                raw_sql: definition.raw_query_source.as_str().into(),
+                default_catalog: definition.resolution.default_catalog.as_str().into(),
+                default_database: definition.resolution.default_database.as_str().into(),
+                columns: columns.into(),
+            });
+            declaration.validate()?;
+            ViewPublication::Session {
+                expected_uuid: local_views.entries.get(&target).map(|view| view.uuid),
+                target,
+                declaration,
+                comment,
+                policy: if create.or_replace {
+                    CreateOrReplacePolicy::ReplaceIfExists
+                } else if create.if_not_exists {
+                    CreateOrReplacePolicy::NoOpIfExists
+                } else {
+                    CreateOrReplacePolicy::FailIfExists
                 },
+            }
+        } else {
+            ViewPublication::External {
+                span: create.span,
+                request: CreateExternalViewRequest {
+                    execution_mode: create.execution_mode,
+                    target,
+                    columns,
+                    definition,
+                    comment,
+                    or_replace: create.or_replace,
+                    if_not_exists: create.if_not_exists,
+                    properties: Vec::new(),
+                },
+            }
+        };
+        Ok(ViewStatementResult::PreparedCreate(Box::new(
+            PreparedViewCreation { reads, publication },
+        )))
+    }
+
+    fn prepare_transfer(
+        &self,
+        engine: &dyn ViewEngine,
+        source: &str,
+        node: &TrinoSetAuthorization,
+        context: ViewRequestContext<'_>,
+    ) -> Result<ViewStatementResult, CommandError> {
+        let target = resolve_target(&node.source, context)?;
+        let missing = || {
+            CommandError::from_user_error(missing_view(&target.qualified_name(), source, node.span))
+        };
+        if novarocks_sql::system_table::is_system_table_name(&target.catalog, &target.database) {
+            return Err(missing());
+        }
+        let expected_uuid = if target.catalog == DEFAULT_CATALOG {
+            self.catalog_snapshot()?
+                .entries
+                .get(&target)
+                .ok_or_else(missing)?
+                .uuid
+        } else {
+            let context = context
+                .connector_context
+                .ok_or_else(|| "view observation requires connector request context".to_string())?;
+            match engine.observe_view(&target, ViewObservation::Transfer, context)? {
+                Some(ViewObject::View { uuid }) => uuid
+                    .ok_or_else(|| "view transfer observation did not return a UUID".to_string())?,
+                _ => return Err(missing()),
+            }
+        };
+        let principal = &node.principal;
+        if principal.kind == StatementPrincipalKind::Role {
+            return Err(CommandError::from_user_error(
+                AnalyzeError::unsupported_query_shape(
+                    "View authorization cannot be set to a role",
+                    principal.name.span,
+                )
+                .to_user_error(Some(source)),
+            ));
+        }
+        if principal.name.value.trim().is_empty() {
+            return Err(CommandError::from_user_error(
+                AnalyzeError::invalid_argument("View owner must not be blank", principal.name.span)
+                    .to_user_error(Some(source)),
+            ));
+        }
+        Ok(ViewStatementResult::PreparedTransfer(Box::new(
+            PreparedViewTransfer {
+                target,
+                owner: principal.name.value.clone(),
+                span: node.span,
+                expected_uuid,
             },
         )))
     }
 
-    fn handle_drop(
+    fn transfer_session_view(
+        &self,
+        prepared: PreparedViewTransfer,
+        source: &str,
+    ) -> Result<(), CommandError> {
+        let mut registry = self.write_registry()?;
+        let target = prepared.target;
+        let current = registry.get(&target).ok_or_else(|| {
+            CommandError::from_user_error(missing_view(
+                &target.qualified_name(),
+                source,
+                prepared.span,
+            ))
+        })?;
+        if current.uuid != prepared.expected_uuid {
+            return Err(view_conflict(&target.qualified_name(), None));
+        }
+        let ViewExecutionMode::Definer { owner } = &current.declaration.execution_mode else {
+            return Err(CommandError::from_user_error(invoker_transfer(
+                source,
+                prepared.span,
+            )));
+        };
+        if owner.as_ref() == prepared.owner {
+            return Ok(());
+        }
+        let mut updated = current.clone();
+        Arc::make_mut(&mut updated.declaration).execution_mode = ViewExecutionMode::Definer {
+            owner: prepared.owner.into(),
+        };
+        Arc::make_mut(&mut registry).insert(target, updated);
+        Ok(())
+    }
+
+    fn show_create(
         &self,
         engine: &dyn ViewEngine,
         source: &str,
-        node: &TrinoDropView,
+        name: &ObjectName,
         context: ViewRequestContext<'_>,
-    ) -> Result<ViewStatementResult, crate::api::CommandError> {
-        let parts = view_object_name_parts(&node.name);
-        crate::view_iceberg::require_mutable_view_target(&parts, context)?;
-        if let Some(target) =
-            crate::view_iceberg::resolve_external_target_parts(engine, &parts, context)?
-        {
-            crate::view_iceberg::drop_external_view(engine, &target, source, node, context)?;
+    ) -> Result<ViewStatementResult, CommandError> {
+        let target = resolve_target(name, context)?;
+        let missing = || {
+            CommandError::from_user_error(missing_view(&target.qualified_name(), source, name.span))
+        };
+        if target.catalog == DEFAULT_CATALOG {
+            let snapshot = self.catalog_snapshot()?;
+            let view = snapshot.entries.get(&target).ok_or_else(missing)?;
+            render_definition(
+                target,
+                &view.declaration.execution_mode,
+                view.comment.as_deref(),
+                &view.declaration.raw_sql,
+            )
         } else {
-            self.drop_session_view(&session_view_key(&node.name, context.current_database)?)?;
+            let context = context
+                .connector_context
+                .ok_or_else(|| "SHOW CREATE VIEW requires connector request context".to_string())?;
+            let view = engine
+                .load_external_view(&target, context)?
+                .ok_or_else(missing)?;
+            render_definition(
+                target,
+                &view.execution_mode,
+                view.comment.as_deref(),
+                &view.definition.raw_query_source,
+            )
         }
-        Ok(ViewStatementResult::Ok)
-    }
-
-    fn registry_snapshot(&self) -> Result<Arc<HashMap<SessionViewKey, StoredView>>, String> {
-        self.registry
-            .read()
-            .map_err(|error| format!("view registry read lock: {error}"))
-            .map(|registry| registry.clone())
     }
 }
 
 impl ViewService for QueryViewService {
     fn catalog_snapshot(&self) -> Result<LocalViewSnapshot, String> {
+        let registry = self
+            .registry
+            .read()
+            .map_err(|error| format!("view registry read lock: {error}"))?;
         Ok(LocalViewSnapshot {
-            entries: self.registry_snapshot()?,
+            entries: registry.clone(),
         })
     }
 
@@ -261,12 +398,24 @@ impl ViewService for QueryViewService {
         engine: &dyn ViewEngine,
         command: ViewCommand<'_>,
         context: ViewRequestContext<'_>,
-    ) -> Result<ViewStatementResult, crate::api::CommandError> {
+    ) -> Result<ViewStatementResult, CommandError> {
         match command {
-            ViewCommand::Create(create_view) => self.handle_create(engine, create_view, context),
-            ViewCommand::Drop { source, node } => self.handle_drop(engine, source, node, context),
-            ViewCommand::ShowCreate { name } => {
-                crate::view_iceberg::show_create_view(engine, name, context)
+            ViewCommand::SetAuthorization { source, node } => {
+                self.prepare_transfer(engine, source, node, context)
+            }
+            ViewCommand::Create(create) => self.handle_create(engine, create, context),
+            ViewCommand::Drop { source, node } => {
+                let target = mutable_target(&node.name, context)?;
+                if target.catalog == DEFAULT_CATALOG {
+                    let mut registry = self.write_registry()?;
+                    Arc::make_mut(&mut registry).remove(&target);
+                } else {
+                    view_iceberg::drop_external_view(engine, &target, source, node, context)?;
+                }
+                Ok(ViewStatementResult::Ok)
+            }
+            ViewCommand::ShowCreate { source, name } => {
+                self.show_create(engine, source, name, context)
             }
         }
     }
@@ -274,21 +423,35 @@ impl ViewService for QueryViewService {
     fn publish_create(
         &self,
         engine: &dyn ViewEngine,
-        prepared: crate::view::PreparedViewCreation,
+        prepared: PreparedViewCreation,
         source: &str,
-        context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<(), crate::api::CommandError> {
+        context: &ConnectorRequestContext,
+    ) -> Result<(), CommandError> {
         match prepared.publication {
-            crate::view::ViewPublication::Session {
-                key,
+            ViewPublication::Session {
+                target,
                 declaration,
-                or_replace,
-            } => self
-                .create_session_view(key, declaration, or_replace)
-                .map_err(Into::into),
-            crate::view::ViewPublication::External { request, span } => {
-                crate::view_iceberg::publish_external_view(engine, request, source, span, context)
+                comment,
+                policy,
+                expected_uuid,
+            } => self.create_session_view(target, declaration, comment, policy, expected_uuid),
+            ViewPublication::External { request, span } => {
+                view_iceberg::publish_external_view(engine, request, source, span, context)
             }
+        }
+    }
+
+    fn publish_transfer(
+        &self,
+        engine: &dyn ViewEngine,
+        prepared: PreparedViewTransfer,
+        source: &str,
+        context: &ConnectorRequestContext,
+    ) -> Result<(), CommandError> {
+        if prepared.target.catalog == DEFAULT_CATALOG {
+            self.transfer_session_view(prepared, source)
+        } else {
+            view_iceberg::publish_transfer(engine, prepared, source, context)
         }
     }
 
@@ -298,58 +461,73 @@ impl ViewService for QueryViewService {
         }
         let catalog = normalize_identifier(catalog)?;
         let database = normalize_identifier(database)?;
-        let _mutation = self
-            .mutation
-            .lock()
-            .map_err(|error| format!("view mutation lock: {error}"))?;
-        let mut registry = self
-            .registry
-            .write()
-            .map_err(|error| format!("view registry write lock: {error}"))?;
+        let mut registry = self.write_registry()?;
         Arc::make_mut(&mut registry)
             .retain(|key, _| key.catalog != catalog || key.database != database);
         Ok(())
     }
 }
 
-fn view_object_name_parts(name: &novarocks_sql_parser::ast::ObjectName) -> Vec<String> {
-    name.parts.iter().map(|part| part.value.clone()).collect()
+fn view_exists(target: &ViewTarget) -> CommandError {
+    format!("view already exists: {}.{}", target.database, target.view).into()
 }
 
-fn session_view_key(
-    name: &novarocks_sql_parser::ast::ObjectName,
-    current_database: &str,
-) -> Result<SessionViewKey, String> {
-    let parts = view_object_name_parts(name);
-    let (catalog, database, view) = match parts.as_slice() {
-        [view] => (
-            DEFAULT_CATALOG.to_string(),
-            current_database.to_string(),
-            view.clone(),
-        ),
-        [database, view] => (DEFAULT_CATALOG.to_string(), database.clone(), view.clone()),
-        [catalog, database, view] => (catalog.clone(), database.clone(), view.clone()),
-        _ => return Err(format!("invalid view name: {}", parts.join("."))),
-    };
-    let catalog = normalize_identifier(&catalog)?;
-    if catalog != DEFAULT_CATALOG {
-        return Err(format!("unknown iceberg catalog: {catalog}"));
-    }
-    Ok(SessionViewKey {
-        catalog,
-        database: normalize_identifier(&database)?,
-        view: normalize_identifier(&view)?,
+fn resolve_target(
+    name: &ObjectName,
+    context: ViewRequestContext<'_>,
+) -> Result<ViewTarget, String> {
+    let parts = name
+        .parts
+        .iter()
+        .map(|part| part.value.clone())
+        .collect::<Vec<_>>();
+    let target = resolve_catalog_table_name(
+        &parts,
+        Some(context.current_catalog.unwrap_or(DEFAULT_CATALOG)),
+        context.current_database,
+    )?;
+    Ok(ViewTarget {
+        catalog: target.catalog,
+        database: target.namespace,
+        view: target.table,
     })
 }
 
-fn query_definition(
-    raw_query_source: &str,
+fn mutable_target(
+    name: &ObjectName,
     context: ViewRequestContext<'_>,
-) -> Result<PersistedQueryDefinition, String> {
-    PersistedQueryDefinition::new(
-        raw_query_source,
-        PersistedQueryDialect::Trino,
-        context.current_catalog.unwrap_or(DEFAULT_CATALOG),
-        context.current_database,
+) -> Result<ViewTarget, CommandError> {
+    let target = resolve_target(name, context)?;
+    if novarocks_sql::system_table::is_system_table_name(&target.catalog, &target.database) {
+        return Err(CommandError::new(
+            CommandErrorKind::Unsupported,
+            "system catalogs and information_schema are read-only",
+        ));
+    }
+    Ok(target)
+}
+
+fn render_definition(
+    target: ViewTarget,
+    mode: &ViewExecutionMode,
+    comment: Option<&str>,
+    sql: &str,
+) -> Result<ViewStatementResult, CommandError> {
+    let name = object_name(
+        [&target.catalog, &target.database, &target.view]
+            .into_iter()
+            .map(|part| ident_from_catalog(part.as_str()))
+            .collect(),
     )
+    .map_err(|error| error.to_string())?;
+    let security = match mode {
+        ViewExecutionMode::Invoker => ViewSecurity::Invoker,
+        ViewExecutionMode::Definer { .. } => ViewSecurity::Definer,
+    };
+    let ddl = print_create_view_definition(&name, comment, security, sql)
+        .map_err(|error| error.to_string())?;
+    Ok(ViewStatementResult::Definition {
+        name: target.view,
+        ddl,
+    })
 }

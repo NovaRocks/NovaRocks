@@ -276,6 +276,7 @@ impl CatalogRelationNeed {
                     selection: self.selection.clone(),
                     quoted_metadata_binding: None,
                     view_qualifications: None,
+                    view_owner: None,
                     selected_snapshot: None,
                     outcome: CatalogRelationOutcome::SelectionRefused(Box::new(error)),
                 },
@@ -1218,7 +1219,7 @@ impl SystemTableSnapshotFact {
 pub enum SqlNeedBatch {
     RelationAccess {
         id: CompileNeedId,
-        relations: Box<[super::RelationAccess]>,
+        relations: Box<[super::AccessRecord]>,
     },
     TableSequenceArguments(Box<[super::TableSequenceArgumentNeed]>),
     TableChanges(Box<[super::TableChangesNeed]>),
@@ -1297,26 +1298,43 @@ impl SqlNeedBatch {
                 std::mem::size_of::<super::TableSequenceArgumentNeed>(),
             ),
             Self::RelationAccess { relations, .. } => checked_sum([
-                checked_mul(
-                    relations.len(),
-                    std::mem::size_of::<super::RelationAccess>(),
-                ),
-                checked_sum(relations.iter().map(|read| {
-                    checked_sum([
-                        table_identity_bytes(&read.relation),
-                        checked_size(read.branch.as_ref().map_or(0, String::capacity)),
-                        checked_mul(read.columns.len(), std::mem::size_of::<String>()),
-                        checked_sum(
-                            read.columns
-                                .iter()
-                                .map(|name| checked_size(name.capacity())),
-                        ),
-                    ])
+                checked_mul(relations.len(), std::mem::size_of::<super::AccessRecord>()),
+                checked_sum(relations.iter().map(|record| {
+                    let owner = match &record.context.subject {
+                        super::CheckSubject::Statement => 0,
+                        super::CheckSubject::Owner(subject) => subject_bytes(subject)?,
+                    };
+                    let target = match &record.target {
+                        super::AccessTarget::Function {
+                            catalog,
+                            schema,
+                            function,
+                        } => checked_sum([
+                            checked_size(catalog.capacity()),
+                            checked_size(schema.capacity()),
+                            checked_size(function.capacity()),
+                        ]),
+                        super::AccessTarget::Relation(read) => checked_sum([
+                            table_identity_bytes(&read.relation),
+                            checked_size(read.branch.as_ref().map_or(0, String::capacity)),
+                            checked_mul(read.columns.len(), std::mem::size_of::<String>()),
+                            checked_sum(
+                                read.columns
+                                    .iter()
+                                    .map(|name| checked_size(name.capacity())),
+                            ),
+                        ]),
+                    }?;
+                    checked_add(owner, target)
                 })),
             ]),
-            Self::TableChanges(needs) => {
-                checked_mul(needs.len(), std::mem::size_of::<super::TableChangesNeed>())
-            }
+            Self::TableChanges(needs) => checked_sum([
+                checked_mul(needs.len(), std::mem::size_of::<super::TableChangesNeed>()),
+                checked_sum(needs.iter().map(|need| match &need.invocation().subject {
+                    super::CheckSubject::Statement => Ok(0),
+                    super::CheckSubject::Owner(subject) => subject_bytes(subject),
+                })),
+            ]),
             Self::CatalogRelations(needs) => checked_sum([
                 checked_mul(needs.len(), std::mem::size_of::<CatalogRelationNeed>()),
                 checked_sum(needs.iter().map(catalog_relation_need_bytes)),
@@ -1398,6 +1416,7 @@ pub struct CatalogRelationFact {
     selection: Option<Box<CatalogTableSelection>>,
     quoted_metadata_binding: Option<Box<novarocks_connector_types::LocalConnectorBindingKey>>,
     view_qualifications: Option<Box<super::CatalogQualifications>>,
+    view_owner: Option<novarocks_access_control::AccessSubject>,
     selected_snapshot: Option<i64>,
     outcome: CatalogRelationOutcome,
 }
@@ -1436,6 +1455,7 @@ impl CatalogRelationFact {
             selection: None,
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            view_owner: None,
             selected_snapshot: None,
             outcome: CatalogRelationOutcome::SystemTable(declaration),
         })
@@ -1470,6 +1490,7 @@ impl CatalogRelationFact {
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            view_owner: None,
             selected_snapshot: None,
             outcome: CatalogRelationOutcome::SelectionRefused(error.clone()),
         })
@@ -1578,6 +1599,7 @@ impl CatalogRelationFact {
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            view_owner: None,
             selected_snapshot,
             outcome: CatalogRelationOutcome::Resolved(Box::new(table)),
         })
@@ -1616,6 +1638,7 @@ impl CatalogRelationFact {
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            view_owner: None,
             selected_snapshot: None,
             outcome: CatalogRelationOutcome::View(definition),
         })
@@ -1652,6 +1675,7 @@ impl CatalogRelationFact {
             selection: need.selection.clone(),
             quoted_metadata_binding: need.quoted_metadata_binding.clone(),
             view_qualifications: None,
+            view_owner: None,
             selected_snapshot: None,
             outcome: CatalogRelationOutcome::Missing { kind, reason },
         })
@@ -1671,6 +1695,14 @@ impl CatalogRelationFact {
 
     pub const fn allows_local_view_shadow(&self) -> bool {
         self.local_view_shadow
+    }
+
+    pub fn view_owner(&self) -> Option<&novarocks_access_control::AccessSubject> {
+        self.view_owner.as_ref()
+    }
+
+    pub fn set_view_owner(&mut self, owner: novarocks_access_control::AccessSubject) {
+        self.view_owner = Some(owner);
     }
 
     pub fn with_view_qualifications(
@@ -4179,7 +4211,10 @@ fn catalog_fact_bytes(fact: &CatalogRelationFact) -> Result<u64, CompletionProto
             checked_size(std::mem::size_of::<crate::analyze_error::AnalyzeError>()),
             checked_size(error.message().len()),
         ])?,
-        CatalogRelationOutcome::View(view) => view_fact_bytes(view)?,
+        CatalogRelationOutcome::View(view) => checked_add(
+            view_fact_bytes(view)?,
+            fact.view_owner().map_or(Ok(0), subject_bytes)?,
+        )?,
         CatalogRelationOutcome::Resolved(table) => {
             let catalog_columns = checked_sum([
                 checked_mul(
@@ -4295,9 +4330,30 @@ fn catalog_selection_bytes(
     ])
 }
 
+fn subject_bytes(
+    subject: &novarocks_access_control::AccessSubject,
+) -> Result<u64, CompletionProtocolError> {
+    checked_sum([
+        arc_slice_bytes::<u8>(subject.user().len()),
+        checked_mul(subject.groups().len(), std::mem::size_of::<String>()),
+        checked_sum(
+            subject
+                .groups()
+                .iter()
+                .map(|group| checked_size(group.capacity())),
+        ),
+    ])
+}
+
 fn view_fact_bytes(view: &SqlViewDefinition) -> Result<u64, CompletionProtocolError> {
     checked_sum([
         arc_slice_bytes::<SqlViewDefinition>(1),
+        match &view.execution_mode {
+            novarocks_connector_types::ViewExecutionMode::Invoker => Ok(0),
+            novarocks_connector_types::ViewExecutionMode::Definer { owner } => {
+                arc_slice_bytes::<u8>(owner.len())
+            }
+        },
         table_identity_bytes(&view.identity),
         arc_slice_bytes::<u8>(view.version.len()),
         arc_slice_bytes::<u8>(view.raw_sql.len()),

@@ -328,7 +328,7 @@ fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool)
     }
 }
 
-fn mutation_reads(query: ast::Query) -> Vec<novarocks_sql::compiler::RelationAccess> {
+fn mutation_reads(query: ast::Query) -> Vec<novarocks_sql::compiler::AccessRecord> {
     use novarocks_sql::compiler::{
         CatalogRelationFact, SqlCompileControl, SqlCompileIntent, SqlDmlAnalysisProgress,
         SqlDmlCatalogPreparation, SqlSessionContext, SqlStatementInput,
@@ -446,8 +446,12 @@ async fn update_reads_only_user_references_even_when_replacing_the_whole_row() {
         .unwrap();
         let reads = mutation_reads(query);
         assert_eq!(reads.len(), 1, "{sql}");
-        assert_eq!(reads[0].columns, [column.to_owned()].into(), "{sql}");
-        let result = crate::query_execution::completion_facts::check_select(
+        assert_eq!(
+            reads[0].relation().unwrap().columns,
+            [column.to_owned()].into(),
+            "{sql}"
+        );
+        let result = crate::query_execution::completion_facts::check_access_record(
             &stop.view(),
             &access,
             &reads[0],
@@ -474,15 +478,18 @@ fn merge_keeps_the_user_source_occurrence_and_drops_generated_target_inputs() {
     let reads = mutation_reads(query);
     let source = reads
         .iter()
-        .find(|read| read.relation.table == "s")
+        .find(|read| read.relation().unwrap().relation.table == "s")
         .unwrap();
     let target = reads
         .iter()
-        .find(|read| read.relation.table == "t")
+        .find(|read| read.relation().unwrap().relation.table == "t")
         .unwrap();
     assert_ne!(source.span, SYNTHETIC);
-    assert_eq!(source.columns, ["id".to_owned(), "v".to_owned()].into());
-    assert_eq!(target.columns, ["id".to_owned()].into());
+    assert_eq!(
+        source.relation().unwrap().columns,
+        ["id".to_owned(), "v".to_owned()].into()
+    );
+    assert_eq!(target.relation().unwrap().columns, ["id".to_owned()].into());
 }
 
 #[test]
@@ -508,14 +515,18 @@ fn delete_predicate_and_isolated_update_use_the_real_target_and_branch_only_for_
         assert_eq!(reads.len(), 1);
         let read = &reads[0];
         let actual = overlay.mutation_access(read).unwrap();
-        assert_eq!(actual.relation.table, "t");
-        assert_eq!(actual.branch.as_deref(), Some("dev"));
-        assert_eq!(actual.columns, ["id".to_owned()].into());
+        assert_eq!(actual.relation().unwrap().relation.table, "t");
+        assert_eq!(actual.relation().unwrap().branch.as_deref(), Some("dev"));
+        assert_eq!(actual.relation().unwrap().columns, ["id".to_owned()].into());
         let mut user_read = read.clone();
         user_read.span = novarocks_sql_parser::Span::new(1, 3);
         assert!(overlay.mutation_access(&user_read).is_none());
         let mut other_catalog = read.clone();
-        other_catalog.relation.catalog = "elsewhere".into();
+        let novarocks_sql::compiler::AccessTarget::Relation(fields) = &mut other_catalog.target
+        else {
+            panic!()
+        };
+        fields.relation.catalog = "elsewhere".into();
         assert!(overlay.mutation_access(&other_catalog).is_none());
     }
 }

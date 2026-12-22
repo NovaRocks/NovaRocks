@@ -93,6 +93,25 @@ fn fe_worker_config() -> ClusterWorkerOpenConfig {
 struct SessionViewEngine;
 
 impl ViewEngine for SessionViewEngine {
+    fn observe_view(
+        &self,
+        _target: &ViewTarget,
+        _purpose: novarocks_query::view::ViewObservation,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<Option<novarocks_query::view::ViewObject>, novarocks_query::api::CommandError> {
+        unreachable!("unexpected view observation")
+    }
+
+    fn set_view_owner(
+        &self,
+        _target: &ViewTarget,
+        _expected_uuid: [u8; 16],
+        _owner: &str,
+        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        unreachable!("unexpected view transfer")
+    }
+
     fn create_external_view(
         &self,
         _request: CreateExternalViewRequest,
@@ -181,7 +200,7 @@ fn execute_view_statement(
     else {
         return Err("expected typed CREATE VIEW statement".to_string());
     };
-    let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement)
+    let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement, "alice".into())
         .map_err(|error| error.to_string())?;
     service
         .execute_command(engine, command, context)

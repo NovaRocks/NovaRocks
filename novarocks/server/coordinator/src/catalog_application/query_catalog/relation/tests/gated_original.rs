@@ -106,6 +106,7 @@ async fn with_gate(
     .with_io_admission(admission.clone());
     let gate = Arc::new(MvRefreshPreparationIo::new(
         MvRefreshPreparationServices {
+            view_owners: Default::default(),
             cpu: cpu.runtime(),
             scope: scope.clone(),
             window: window.clone(),
