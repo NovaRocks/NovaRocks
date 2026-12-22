@@ -1069,6 +1069,36 @@ async fn supervised_failure_preserves_end_already_handed_to_original_channel() {
 }
 
 #[tokio::test]
+async fn handed_off_end_survives_receipt_job_loss_and_executor_retirement() {
+    let owner = Arc::new(client());
+    let activation = activation(1);
+    let mut output = exposed(&owner).await;
+    output.begin_schema().unwrap().complete();
+    owner.record_end(activation, end()).unwrap();
+    assert!(matches!(
+        owner
+            .execute(ConsumerEffect::ReserveEndSlot { activation })
+            .await,
+        ConsumerFact::EndSlotReady
+    ));
+    let ExecutorStep::Wait(receipt) = owner.start(ConsumerEffect::EnqueueEnd { activation }) else {
+        panic!("expected a receipt for the published End");
+    };
+    // A receipt job can panic before its first poll. Retire the writer
+    // before the client is scheduled to read the original End.
+    drop(receipt);
+    owner.begin_supervised_failure(protocol("receipt job failed"));
+    drop(owner);
+    let ResultDelivery::End(delivery) = output.next().await.unwrap().unwrap() else {
+        panic!("the original End must survive executor retirement");
+    };
+    assert_eq!(delivery.execution_id(), activation.execution());
+    assert_eq!(delivery.root_output_rows(), Some(end().output_rows));
+    delivery.complete();
+    assert!(output.next().await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn supervised_failure_does_not_publish_an_unpolled_original_end() {
     let owner = client();
     let a = activation(1);

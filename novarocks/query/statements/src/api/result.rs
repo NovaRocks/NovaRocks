@@ -327,6 +327,10 @@ pub struct EndDelivery {
     execution_id: QueryExecutionId,
     sequence: ResultPacketSequence,
     root_output_rows: Option<u64>,
+    // A handed-off End can outlive both its receipt job and its executor.
+    // Keep the failure channel open until the client consumes or drops
+    // this End. An explicit failure still interrupts the stream.
+    _failure_owner: Option<watch::Sender<Option<QueryExecutionError>>>,
     signal: DeliverySignal,
 }
 
@@ -335,24 +339,29 @@ impl EndDelivery {
         execution_id: QueryExecutionId,
         sequence: ResultPacketSequence,
     ) -> (Self, ResultDeliveryReceipt) {
-        Self::success_eof_with_root_rows(execution_id, sequence, None)
-    }
-
-    pub(crate) fn success_eof_with_root_rows(
-        execution_id: QueryExecutionId,
-        sequence: ResultPacketSequence,
-        root_output_rows: Option<u64>,
-    ) -> (Self, ResultDeliveryReceipt) {
         let (signal, receipt) = DeliverySignal::channel();
         (
             Self {
                 execution_id,
                 sequence,
-                root_output_rows,
+                root_output_rows: None,
+                _failure_owner: None,
                 signal,
             },
             receipt,
         )
+    }
+
+    pub(crate) fn success_eof_with_root_rows(
+        execution_id: QueryExecutionId,
+        sequence: ResultPacketSequence,
+        root_output_rows: u64,
+        failure_owner: watch::Sender<Option<QueryExecutionError>>,
+    ) -> (Self, ResultDeliveryReceipt) {
+        let (mut delivery, receipt) = Self::success_eof(execution_id, sequence);
+        delivery.root_output_rows = Some(root_output_rows);
+        delivery._failure_owner = Some(failure_owner);
+        (delivery, receipt)
     }
 
     /// Checked row count of the original root plan, carried by its locally

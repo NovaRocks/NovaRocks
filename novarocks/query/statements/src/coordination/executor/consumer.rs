@@ -1303,7 +1303,7 @@ impl ConsumerExecutor {
                 if activation != owner.activation {
                     return Err(protocol("client EOF has a foreign activation"));
                 }
-                let (transport, slot, end) = {
+                let (transport, slot, end, failure_owner) = {
                     let mut state = owner.lock();
                     if let Some(error) = &state.supervision {
                         return Err(error.clone());
@@ -1326,6 +1326,9 @@ impl ConsumerExecutor {
                         .client
                         .clone()
                         .ok_or_else(|| protocol("successful client EOF has no original channel"))?;
+                    let failure_owner = state.failure.clone().ok_or_else(|| {
+                        protocol("successful client EOF has no original failure channel")
+                    })?;
                     state.client_end_publication = ClientEndPublication::Publishing;
                     (
                         transport,
@@ -1333,12 +1336,14 @@ impl ConsumerExecutor {
                             protocol("successful client EOF has no reserved position")
                         })?,
                         end,
+                        failure_owner,
                     )
                 };
                 let (delivery, receipt) = EndDelivery::success_eof_with_root_rows(
                     activation.execution(),
                     ResultPacketSequence::new(end.sequence.get() - 1),
-                    Some(end.output_rows),
+                    end.output_rows,
+                    failure_owner,
                 );
                 match (transport, slot) {
                     (Transport::Client(t), ConsumerSlot::Client(s)) => {
