@@ -1,5 +1,5 @@
 ---
-id: ADR-0366
+id: ADR-0367
 title: "Resume operator growth and retain shared build memory through consumption"
 domain: [memory-governance, pipeline-execution]
 status: active
