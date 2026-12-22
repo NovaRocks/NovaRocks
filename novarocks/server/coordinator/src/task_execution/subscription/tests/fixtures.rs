@@ -35,7 +35,7 @@ use novarocks_attempt::{
     failure::AttemptFailure,
     ids::IdSeed,
     input::{
-        AckPayload, AttemptInput, AttemptSourceId, ExecutorFact, ObservationEvent, ObservationFact,
+        AckPayload, AttemptInput, ExecutorFact, ObservationEvent, ObservationFact,
         OperationObservation, OperationReply, OperationReplyResult, PublicationApplied,
         ReceivedObservation, SubscriptionPhaseSnapshot,
     },
@@ -43,10 +43,9 @@ use novarocks_attempt::{
         SubscriptionRequest,
         controller::{CoveredSubscription, SubscriptionDirective},
     },
-    port_output::AttemptToLogicalBody,
     start::{
-        AttemptSources, AttemptStart, FrozenAttemptPlan, FrozenCreation, FrozenHeader, FrozenTask,
-        FrozenTaskGraph, OperationSize, PayloadRef,
+        AttemptStart, FrozenAttemptPlan, FrozenCreation, FrozenHeader, FrozenTask, FrozenTaskGraph,
+        OperationSize, PayloadRef,
     },
 };
 use novarocks_coordination_types::{
@@ -105,16 +104,12 @@ pub(super) fn request(node_execution: NodeExecutionRef, generation: u64) -> Subs
 }
 
 pub(super) fn control(node: NodeExecutionRef, terminal: bool) -> LogicalToAttempt {
-    let token = token(5);
     LogicalToAttempt {
         activation: AttemptActivationIdentity::from_parts(91, node.query_execution_id(), 1),
         body: if terminal {
-            LogicalToAttemptBody::TerminalControlDemand {
-                token,
-                root: task(node),
-            }
+            LogicalToAttemptBody::TerminalControlDemand { root: task(node) }
         } else {
-            LogicalToAttemptBody::SealRequest { token }
+            LogicalToAttemptBody::SealRequest
         },
     }
 }
@@ -181,10 +176,8 @@ impl Capture {
             panic!("expected root control")
         };
         match control.body {
-            LogicalToAttemptBody::SealRequest { token: t } if !terminal => assert_eq!(t, token(5)),
-            LogicalToAttemptBody::TerminalControlDemand { token: t, .. } if terminal => {
-                assert_eq!(t, token(5))
-            }
+            LogicalToAttemptBody::SealRequest if !terminal => {}
+            LogicalToAttemptBody::TerminalControlDemand { .. } if terminal => {}
             other => panic!("wrong control {other:?}"),
         }
     }
@@ -411,7 +404,6 @@ pub(super) fn activated(
         has_runtime_filter: false,
         size,
     };
-    let source = |n| AttemptSourceId(id(n));
     let limits = TransportBudget::DEFAULT.message_limits();
     let response_field = |control| {
         let method = crate::rpc::task_transport::wire::apply_method(control);
@@ -456,18 +448,6 @@ pub(super) fn activated(
         },
         ids: IdSeed::new(1, 100),
         initial_now: MonotonicInstant::ORIGIN,
-        sources: AttemptSources {
-            actor: source(1),
-            owner: source(1),
-            publication: source(2),
-            process: source(4),
-            backend_source: source(5),
-            observation: source(6),
-            membership: source(8),
-            subscription: source(9),
-            transport: source(10),
-            mailbox: [8; 4],
-        },
         observe_dev_root: false,
         observe_lifecycle_diagnostics: false,
     };
@@ -534,11 +514,6 @@ pub(super) fn drive(
             let applied = match &effect.body {
                 EffectBody::Publish(Publication::ProtocolBatch(_)) => {
                     PublicationApplied::ProtocolBatch { published: true }
-                }
-                EffectBody::Port(port)
-                    if matches!(port.body, AttemptToLogicalBody::RootStatus(_)) =>
-                {
-                    PublicationApplied::RootStatus
                 }
                 _ => return None,
             };

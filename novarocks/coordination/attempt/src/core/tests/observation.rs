@@ -119,27 +119,18 @@ fn late_status_publication_allows_prior_cleanup_receipts_to_retire() {
         .find(|e| matches!(e.body, EffectBody::Publish(Publication::ProtocolBatch(_))))
         .unwrap()
         .id;
-    assert_eq!(
-        step.selection,
-        InputSelection::Prefer(core.sources.publication)
-    );
-    let step = core
-        .turn(
-            core.now,
-            AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
-                request,
-                node_execution: p,
-                sampled_at: core.now,
-                observation: MembershipObservation::ExactOriginal,
-            }),
-        )
-        .unwrap();
+    core.turn(
+        core.now,
+        AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
+            request,
+            node_execution: p,
+            sampled_at: core.now,
+            observation: MembershipObservation::ExactOriginal,
+        }),
+    )
+    .unwrap();
     assert!(!core.convergence.requests.contains_key(&request));
-    assert_eq!(
-        step.selection,
-        InputSelection::Prefer(core.sources.publication)
-    );
-    assert_eq!(core.publishing.unwrap().0, cut);
+    assert!(core.publication.has_pending_apply());
     core.turn(
         core.now,
         AttemptInput::Executor(ExecutorFact::PublicationApplied {
@@ -148,7 +139,7 @@ fn late_status_publication_allows_prior_cleanup_receipts_to_retire() {
         }),
     )
     .unwrap();
-    assert!(core.publishing.is_none());
+    assert!(!core.publication.has_pending_apply());
 }
 
 #[test]
@@ -591,7 +582,7 @@ fn retained_failure_counters_end_with_the_original_cleanup_or_earlier_history_re
 }
 
 #[test]
-fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
+fn a_read_confirmation_extends_the_original_stream_deadline() {
     let (mut core, node_execution, _) = active();
     let opened = core.now;
     let generation = id(1);
@@ -617,17 +608,7 @@ fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
             EffectBody::ConfirmReadState { token, .. } => Some(token),
             _ => None,
         })
-        .expect("the earlier publication requested read confirmation");
-
-    // Earlier input batches can still own both publication positions.
-    // Servicing their read replies must not acknowledge this RootStatus.
-    let (root, _) = core.issue().unwrap();
-    core.publishing = Some((root, PublicationApplied::RootStatus));
-    let waiting = core.turn(due, AttemptInput::Timer).unwrap();
-    assert_eq!(
-        waiting.selection,
-        InputSelection::Prefer(core.sources.publication)
-    );
+        .expect("the original stream requested read confirmation");
     let step = core
         .turn(
             due,
@@ -654,14 +635,4 @@ fn root_publication_accepts_read_receipts_without_advancing_the_publication() {
         .unwrap();
     assert!(core.subscriptions.next_deadline().unwrap() > due);
     assert!(step.effects.is_empty());
-    assert_eq!(core.publishing.unwrap().0, root);
-    core.turn(
-        due,
-        AttemptInput::Executor(ExecutorFact::PublicationApplied {
-            effect: root,
-            result: Ok(PublicationApplied::RootStatus),
-        }),
-    )
-    .unwrap();
-    assert!(core.publishing.is_none());
 }

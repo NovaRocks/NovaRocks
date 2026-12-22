@@ -34,8 +34,8 @@ use novarocks_attempt::{
     start::{AttemptStart, FrozenHeader, OperationSize, PayloadRef},
 };
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptRequestToken, ExecutionFailure, LogicalToAttempt,
-    LogicalToAttemptBody, MonotonicInstant, QueryFailureReason,
+    AttemptActivationIdentity, ExecutionFailure, LogicalToAttempt, LogicalToAttemptBody,
+    MonotonicInstant, QueryFailureReason,
 };
 use novarocks_execution_types::{
     ExchangeDeliveryRequirement, OperationKind, PlanNodeId, SafeDetail, TaskFailure,
@@ -247,19 +247,14 @@ impl Script {
     pub fn seal(&self) -> LogicalToAttempt {
         LogicalToAttempt {
             activation: self.activation,
-            body: LogicalToAttemptBody::SealRequest {
-                token: AttemptRequestToken::new(NonZeroU64::MIN),
-            },
+            body: LogicalToAttemptBody::SealRequest,
         }
     }
 
     pub fn control(&self) -> LogicalToAttempt {
         LogicalToAttempt {
             activation: self.activation,
-            body: LogicalToAttemptBody::TerminalControlDemand {
-                token: AttemptRequestToken::new(NonZeroU64::MIN),
-                root: self.root,
-            },
+            body: LogicalToAttemptBody::TerminalControlDemand { root: self.root },
         }
     }
 
@@ -332,7 +327,6 @@ impl Script {
                         );
                     }
                     EffectBody::Port(message) => {
-                        published = super::super::cores::port_receipt(&message.body);
                         self.ports.push(message.body.clone());
                     }
                     EffectBody::Publish(Publication::ProtocolBatch(_)) => {

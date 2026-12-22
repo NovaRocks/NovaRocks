@@ -69,25 +69,11 @@ mod statement_tests;
 /// models only observe this endpoint fact. G9c's real AP Core supplies its own
 /// verdict; this helper is not part of any data/domain/publication model.
 #[cfg(test)]
-fn world_success_seal(
-    f: &mut crate::support::Fixture,
-    record: impl FnOnce(crate::support::AttemptRequestToken),
-) {
+fn world_success_seal(f: &mut crate::support::Fixture, record: impl FnOnce()) {
     use crate::support::*;
-    let token = f
-        .effects
-        .iter()
-        .find_map(|effect| match &effect.body {
-            LogicalEffectBody::AttemptPort(message) => match message.body {
-                LogicalToAttemptBody::SealRequest { token } => {
-                    assert_eq!(message.activation, activation(1));
-                    Some(token)
-                }
-                _ => None,
-            },
-            _ => None,
-        })
-        .expect("original world AP seal request");
-    record(token);
+    assert!(f.effects.iter().any(|effect| matches!(&effect.body,
+        LogicalEffectBody::AttemptPort(message) if message.activation == activation(1)
+        && matches!(message.body, LogicalToAttemptBody::SealRequest))));
+    record();
     f.seal();
 }

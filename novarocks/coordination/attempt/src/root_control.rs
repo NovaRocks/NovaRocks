@@ -18,9 +18,7 @@
 //! First-cut result control, independent of remote cleanup and reply consumption.
 
 use crate::{error::TaskExecutionError, graph::TaskGraph};
-use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptRequestToken, ResultNodeExecutionWithdrawal,
-};
+use novarocks_coordination_types::{AttemptActivationIdentity, ResultNodeExecutionWithdrawal};
 use novarocks_execution_types::{ExchangeDeliveryRequirement, NodeExecutionRef, TaskIdentity};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -83,7 +81,6 @@ pub struct SealFacts {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SealSettlement {
-    pub token: AttemptRequestToken,
     pub result: Result<Arc<[ResultNodeExecutionWithdrawal]>, RootSealRefusal>,
 }
 
@@ -92,7 +89,7 @@ pub struct SealSettlement {
 /// the ready cut selects an Arc in constant time, never walks Tasks or edges.
 #[derive(Debug)]
 pub struct RootControl {
-    pending: Option<AttemptRequestToken>,
+    pending: bool,
     sealed: bool,
     withdrawals: Arc<[ResultNodeExecutionWithdrawal]>,
     empty: Arc<[ResultNodeExecutionWithdrawal]>,
@@ -136,33 +133,32 @@ impl RootControl {
             .map(|&p| ResultNodeExecutionWithdrawal::new(activation, root, p))
             .collect::<Arc<[_]>>();
         Ok(Self {
-            pending: None,
+            pending: false,
             sealed: false,
             withdrawals,
             empty: Arc::new([]),
         })
     }
 
-    pub fn request(&mut self, token: AttemptRequestToken) -> Result<(), TaskExecutionError> {
-        if self.pending.is_some() || self.sealed {
+    pub fn request(&mut self) -> Result<(), TaskExecutionError> {
+        if self.pending || self.sealed {
             return Err(TaskExecutionError::Schedule(
                 "more than one result success-seal request reached one TaskRound".into(),
             ));
         }
-        self.pending = Some(token);
+        self.pending = true;
         Ok(())
     }
 
     pub const fn pending(&self) -> bool {
-        self.pending.is_some()
+        self.pending
     }
     pub const fn sealed(&self) -> bool {
         self.sealed
     }
 
     pub fn refuse(&mut self, reason: RootSealRefusal) -> Option<SealSettlement> {
-        self.pending.take().map(|token| SealSettlement {
-            token,
+        std::mem::take(&mut self.pending).then_some(SealSettlement {
             result: Err(reason),
         })
     }
@@ -171,15 +167,14 @@ impl RootControl {
     /// A consumed request cannot be re-evaluated against a later failure or a
     /// later strict Task completion, even while physical cleanup remains live.
     pub fn evaluate(&mut self, facts: SealFacts) -> Option<SealSettlement> {
-        self.pending?;
-        if facts.current_turn_failed {
+        if !self.pending || facts.current_turn_failed {
             return None;
         }
         if facts.terminal_control_required {
             return self.refuse(RootSealRefusal::TerminalControlRequired);
         }
         if facts.root == RootCompletion::ExactFinished && facts.failure == FailureReadiness::Empty {
-            let token = self.pending.take().expect("pending request checked above");
+            self.pending = false;
             self.sealed = true;
             let withdrawals = if facts.normal_drain_can_start {
                 &self.withdrawals
@@ -187,7 +182,6 @@ impl RootControl {
                 &self.empty
             };
             return Some(SealSettlement {
-                token,
                 result: Ok(Arc::clone(withdrawals)),
             });
         }
@@ -204,13 +198,9 @@ impl RootControl {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::num::NonZeroU64;
 
     fn graph(extra_leaf_on_producer: bool) -> (TaskGraph, AttemptActivationIdentity) {
         crate::test_support::graph_with_strict_input(extra_leaf_on_producer)
-    }
-    fn token(value: u64) -> AttemptRequestToken {
-        AttemptRequestToken::new(NonZeroU64::new(value).unwrap())
     }
     fn ready(strict_finished: bool) -> SealFacts {
         SealFacts {
@@ -226,7 +216,7 @@ mod tests {
     fn first_ready_cut_does_not_wait_for_strict_or_change_after_late_failure() {
         let (graph, activation) = graph(false);
         let mut control = RootControl::new(activation, &graph).unwrap();
-        control.request(token(1)).unwrap();
+        control.request().unwrap();
         let first = control.evaluate(ready(false)).unwrap();
         assert!(first.result.as_ref().unwrap().is_empty());
         assert!(control.sealed());
@@ -234,14 +224,14 @@ mod tests {
         later.failure = FailureReadiness::Authoritative;
         assert_eq!(control.evaluate(later), None);
         assert!(first.result.unwrap().is_empty());
-        assert!(control.request(token(2)).is_err());
+        assert!(control.request().is_err());
     }
 
     #[test]
     fn strict_input_with_only_ordinary_outputs_is_withdrawn_at_ready_cut() {
         let (graph, activation) = graph(false);
         let mut control = RootControl::new(activation, &graph).unwrap();
-        control.request(token(1)).unwrap();
+        control.request().unwrap();
         let result = control.evaluate(ready(true)).unwrap().result.unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(
@@ -256,7 +246,7 @@ mod tests {
     fn every_task_in_node_execution_needs_real_output_withdrawal() {
         let (graph, activation) = graph(true);
         let mut control = RootControl::new(activation, &graph).unwrap();
-        control.request(token(1)).unwrap();
+        control.request().unwrap();
         assert!(
             control
                 .evaluate(ready(true))
@@ -271,7 +261,7 @@ mod tests {
     fn derived_failure_keeps_same_request_pending() {
         let (graph, activation) = graph(false);
         let mut control = RootControl::new(activation, &graph).unwrap();
-        control.request(token(1)).unwrap();
+        control.request().unwrap();
         let mut facts = ready(true);
         facts.failure = FailureReadiness::DerivedPending;
         facts.root = RootCompletion::TerminalWithoutSuccess;
@@ -287,7 +277,7 @@ mod tests {
     fn failed_turn_preserves_pending_seal_until_the_original_terminal_or_observation_policy_runs() {
         let (graph, activation) = graph(false);
         let mut control = RootControl::new(activation, &graph).unwrap();
-        control.request(token(1)).unwrap();
+        control.request().unwrap();
         let mut facts = ready(true);
         facts.current_turn_failed = true;
         assert_eq!(control.evaluate(facts), None);
@@ -299,7 +289,7 @@ mod tests {
         assert!(control.evaluate(facts).unwrap().result.is_ok());
         assert!(control.sealed());
         let mut failed = RootControl::new(activation, &graph).unwrap();
-        failed.request(token(2)).unwrap();
+        failed.request().unwrap();
         assert_eq!(
             failed
                 .refuse(RootSealRefusal::AttemptCleanup)
@@ -313,7 +303,7 @@ mod tests {
     fn terminal_control_and_incomplete_ingress_refuse_once() {
         let (graph, activation) = graph(false);
         let mut control = RootControl::new(activation, &graph).unwrap();
-        control.request(token(1)).unwrap();
+        control.request().unwrap();
         let mut facts = ready(true);
         facts.terminal_control_required = true;
         assert_eq!(
@@ -321,22 +311,23 @@ mod tests {
             Err(RootSealRefusal::TerminalControlRequired)
         );
         assert_eq!(control.refuse(RootSealRefusal::IncompleteObservation), None);
-        control.request(token(2)).unwrap();
+        control.request().unwrap();
         assert_eq!(
             control
                 .refuse(RootSealRefusal::IncompleteObservation)
                 .unwrap()
-                .token,
-            token(2)
+                .result,
+            Err(RootSealRefusal::IncompleteObservation)
         );
     }
 
     #[test]
-    fn duplicate_pending_request_preserves_the_original_correlation() {
+    fn duplicate_request_preserves_the_pending_seal() {
         let (graph, activation) = graph(false);
         let mut control = RootControl::new(activation, &graph).unwrap();
-        control.request(token(1)).unwrap();
-        assert!(control.request(token(2)).is_err());
-        assert_eq!(control.evaluate(ready(true)).unwrap().token, token(1));
+        control.request().unwrap();
+        assert!(control.request().is_err());
+        assert!(control.evaluate(ready(true)).unwrap().result.is_ok());
+        assert_eq!(control.evaluate(ready(true)), None);
     }
 }

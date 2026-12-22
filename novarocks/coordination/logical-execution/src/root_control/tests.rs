@@ -22,10 +22,6 @@ use novarocks_execution_types::{
     AbortCause, SafeDetail, TaskFailure, TaskOutputFacts, TaskStatus, TaskStatusVersion,
     TerminationDetail, failure::FailureProjection,
 };
-use std::num::NonZeroU64;
-fn token(n: u64) -> AttemptRequestToken {
-    AttemptRequestToken::new(NonZeroU64::new(n).unwrap())
-}
 fn finished() -> AttemptRootProjection {
     AttemptRootProjection {
         status: TaskStatus::try_new(
@@ -66,38 +62,33 @@ fn terminal_demand_precedes_seal_and_the_lane_stays_singleflight() {
     let mut control = RootControl::new(root(1));
     control.request_seal();
     control.request_terminal();
-    let demand = control.next_request(token(1)).unwrap();
+    let demand = control.next_request().unwrap();
     assert_eq!(demand.kind, RootControlKind::TerminalDemand);
-    assert_eq!(control.next_request(token(2)), None);
+    assert_eq!(control.next_request(), None);
     assert_eq!(
-        control.settle(RootControlKind::Seal, token(1), true),
+        control.settle(RootControlKind::Seal, true),
         Err(RootControlRefusal::UnexpectedReply)
     );
     control
-        .settle(RootControlKind::TerminalDemand, token(1), true)
+        .settle(RootControlKind::TerminalDemand, true)
         .unwrap();
-    assert_eq!(
-        control.next_request(token(2)).unwrap().kind,
-        RootControlKind::Seal
-    );
+    assert_eq!(control.next_request().unwrap().kind, RootControlKind::Seal);
 }
 #[test]
 fn only_exact_finished_root_accepts_the_original_seal_reply() {
     let mut control = RootControl::new(root(1));
     control.request_seal();
-    control.next_request(token(1)).unwrap();
+    control.next_request().unwrap();
     assert_eq!(
-        control.settle(RootControlKind::Seal, token(1), true),
+        control.settle(RootControlKind::Seal, true),
         Err(RootControlRefusal::InvalidSuccessSeal)
     );
     assert!(control.in_flight().is_some());
     control.observe(finished()).unwrap();
-    control
-        .settle(RootControlKind::Seal, token(1), true)
-        .unwrap();
+    control.settle(RootControlKind::Seal, true).unwrap();
     assert!(control.sealed());
     control.request_seal();
-    assert_eq!(control.next_request(token(2)), None);
+    assert_eq!(control.next_request(), None);
 }
 #[test]
 fn root_withdrawal_waits_for_authoritative_terminal_instead_of_inventing_failure() {
@@ -195,12 +186,10 @@ fn foreign_root_observation_does_not_change_the_accepted_snapshot() {
 fn failed_control_reply_does_not_grant_success_or_create_an_unrequested_retry() {
     let mut control = RootControl::new(root(1));
     control.request_seal();
-    control.next_request(token(1)).unwrap();
-    control
-        .settle(RootControlKind::Seal, token(1), false)
-        .unwrap();
+    control.next_request().unwrap();
+    control.settle(RootControlKind::Seal, false).unwrap();
     assert!(!control.sealed());
-    assert_eq!(control.next_request(token(2)), None);
+    assert_eq!(control.next_request(), None);
 }
 
 #[test]

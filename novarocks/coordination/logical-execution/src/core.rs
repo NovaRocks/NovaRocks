@@ -33,17 +33,17 @@ use crate::{
         BackendEffect, ConsumerEffect, GovernanceEffect, LogicalEffect, LogicalEffectBody,
         RelayEffect,
     },
-    input::{LogicalInput, RegistryClose, RegistryNodeExecutionConvergence},
+    input::{LogicalInput, RegistryClose},
     ready::InternalReady,
     root_control::RootControl,
-    stand_down::NodeExecutionStandDownLedger,
+    stand_down::{NodeExecutionConvergence, NodeExecutionStandDownLedger},
     start::{LogicalConclusion, LogicalOutputMode, LogicalStart},
     state::LogicalExecutionState,
     visibility::VisibilityState,
 };
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptConvergenceMode,
-    AttemptRequestToken, MonotonicInstant, OperationIds, QueryExecutionError,
+    MonotonicInstant, OperationIds, QueryExecutionError,
 };
 use novarocks_execution_types::NodeExecutionRef;
 use std::{
@@ -68,8 +68,6 @@ struct Attempt {
     convergence: ConvergenceRecord,
     root: Option<RootControl>,
     activated: bool,
-    attempt_lost: bool,
-    supervisor_settled: bool,
     relay_started: bool,
     relay_issued: bool,
     read_owner: bool,
@@ -115,8 +113,6 @@ impl Attempt {
             ),
             root: None,
             activated: false,
-            attempt_lost: false,
-            supervisor_settled: false,
             relay_started: false,
             relay_issued: false,
             read_owner: false,
@@ -204,7 +200,6 @@ pub struct LogicalExecutionCore {
     actions: BTreeMap<LogicalActionId, Action>,
     outbox: VecDeque<LogicalEffect>,
     next_action: u64,
-    next_request: u64,
     cancellation: Option<LogicalCancellationReason>,
     scope_cancellation_requested: bool,
     logical_failure: Option<QueryExecutionError>,
@@ -258,7 +253,6 @@ impl LogicalExecutionCore {
             actions: BTreeMap::new(),
             outbox: VecDeque::new(),
             next_action: 1,
-            next_request: 1,
             cancellation: None,
             scope_cancellation_requested: false,
             logical_failure: None,
@@ -347,21 +341,6 @@ impl LogicalExecutionCore {
                 activation,
                 request,
             } => self.apply_internal(source, token, activation, request)?,
-            LogicalInput::RegistryNodeExecution {
-                activation,
-                node_execution,
-                convergence,
-            } => {
-                let now = self.now;
-                let attempt = self.attempt_mut(activation)?;
-                if !attempt.stand_down.contains(node_execution) {
-                    return Err(CoreFault::ForeignExecution);
-                }
-                attempt
-                    .stand_down
-                    .observe_registry(now, node_execution, convergence)
-                    .map_err(|_| CoreFault::UnexpectedInput)?;
-            }
             LogicalInput::Cancelled(reason) => self.cancel(reason),
             LogicalInput::RegistryClose(close) => {
                 self.close_deadline = Some(
@@ -409,9 +388,6 @@ impl LogicalExecutionCore {
                     ));
                 }
             }
-            LogicalInput::Snapshot { source, token } => {
-                self.queue(LogicalEffectBody::SnapshotReply { source, token })
-            }
             LogicalInput::Timer => {}
         }
         Ok(())
@@ -448,16 +424,6 @@ impl LogicalExecutionCore {
             .next_action
             .checked_add(1)
             .expect("logical action identity exhausted");
-        id
-    }
-    fn issue_request(&mut self) -> AttemptRequestToken {
-        let id = AttemptRequestToken::new(
-            NonZeroU64::new(self.next_request).expect("logical request identity remains nonzero"),
-        );
-        self.next_request = self
-            .next_request
-            .checked_add(1)
-            .expect("logical request identity exhausted");
         id
     }
     fn flush(&mut self, out: &mut dyn EffectSink) {

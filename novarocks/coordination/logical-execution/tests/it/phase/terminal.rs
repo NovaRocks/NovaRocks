@@ -80,7 +80,6 @@ fn concluded_request_refusal_preserves_terminal_error_without_hiding_core_servic
                         activation(1).execution(),
                         activation(1).generation(),
                     ),
-                    action: AttemptActionId::new(NonZeroU64::MIN),
                     body: AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Completed),
                 })),
                 CoreFault::ForeignActivation,
@@ -98,7 +97,6 @@ fn concluded_request_refusal_preserves_terminal_error_without_hiding_core_servic
                             foreign,
                             activation(1).generation(),
                         ),
-                        action: AttemptActionId::new(NonZeroU64::MIN),
                         body: AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Completed),
                     })),
                     CoreFault::ForeignExecution,
@@ -249,9 +247,18 @@ fn ordinary_backend_loss_retains_the_exact_reported_process_across_all_three_fai
         match ingress {
             0 => r.fail(activation(1), original.clone()),
             1 => {
-                r.f.relay(RelayRequest::DeliveryFailed(FailureReport::from_attempt(
-                    &original,
-                )));
+                // The relay only starts after the first installed Root observation.
+                r.f.finished_root();
+                let effect =
+                    r.f.take(|b| matches!(b, LogicalEffectBody::Relay(RelayEffect::Start { .. })));
+                r.f.ack(
+                    effect.action,
+                    ActionResult::Relay(RelayFact::Failed {
+                        activation: activation(1),
+                        failure: FailureReport::from_attempt(&original),
+                        all_deliveries_settled: true,
+                    }),
+                );
             }
             2 => {
                 let run = r.f.run.take().unwrap();

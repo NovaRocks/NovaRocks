@@ -1293,10 +1293,9 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
     use novarocks_attempt::{
         config::{CoordinationBudgets, FrozenTransportLimits},
         ids::IdSeed,
-        input::AttemptSourceId,
         start::{
-            AttemptSources, AttemptStart, FrozenAttemptPlan, FrozenCreation, FrozenHeader,
-            FrozenTask, FrozenTaskGraph, OperationSize, PayloadRef,
+            AttemptStart, FrozenAttemptPlan, FrozenCreation, FrozenHeader, FrozenTask,
+            FrozenTaskGraph, OperationSize, PayloadRef,
         },
     };
     use novarocks_coordination_types::{
@@ -1311,7 +1310,6 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
     let node_execution = original.node_execution();
     let activation = AttemptActivationIdentity::from_parts(92, root.query_execution_id(), 1);
     let coordination = CoordinationBudgets::DEFAULT;
-    let source = |id| AttemptSourceId(positive(id));
     AttemptStart {
         activation: AttemptActivation {
             identity: activation,
@@ -1385,18 +1383,6 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
         },
         ids: IdSeed::new(1, 100),
         initial_now: MonotonicInstant::from_origin(Duration::ZERO),
-        sources: AttemptSources {
-            actor: source(1),
-            owner: source(1),
-            publication: source(2),
-            process: source(4),
-            backend_source: source(5),
-            observation: source(6),
-            membership: source(8),
-            subscription: source(9),
-            transport: source(10),
-            mailbox: [8; 4],
-        },
         observe_dev_root: false,
         observe_lifecycle_diagnostics: false,
     }

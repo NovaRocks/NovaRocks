@@ -494,7 +494,6 @@ fn an_old_worker_receipt_is_addressed_by_operation_and_generation_even_after_a_n
     }
     let port = AttemptToLogical {
         activation: AttemptActivationIdentity::from_parts(71, target.query_execution_id(), 8),
-        action: action(31),
         body: AttemptToLogicalBody::AbortSettlement {
             abort_action: action(21),
             generation: action(6),

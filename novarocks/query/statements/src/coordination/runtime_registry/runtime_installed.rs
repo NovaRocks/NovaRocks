@@ -439,13 +439,9 @@ impl RuntimeCarrier {
             RuntimeReplyValue::Fact => unreachable!("original typed readiness reply"),
         }
     }
-    /// Close this same original ingress without claiming its explicit Join.
-    /// The installed carrier first qualifies its real owner-failure fence;
-    /// only then may commands be rejected and original pending sends drained.
-    pub(super) async fn close_ingress_after_owner_failure(
-        &self,
-    ) -> Result<(), LogicalSourceClosed> {
-        self.installed.begin_owner_failed_registry_close()?;
+    /// The execution supervisor answers requests already handed off.
+    /// Fail the remaining local tickets and collect the original reply.
+    pub(super) async fn drain_failed_source(&self) {
         let queued = {
             let mut state = self.source.lock().unwrap_or_else(|p| p.into_inner());
             state.ingress_closing = true;
@@ -456,14 +452,11 @@ impl RuntimeCarrier {
             drop(queued);
         }
         std::future::poll_fn(|cx| {
-            // Both original continuations must keep being polled: either may
-            // own the SAME sender/probe that the other is waiting to return.
-            let closed = self.installed.poll_owner_failed_registry_closed(cx);
             self.poll_source(cx);
-            match closed {
-                Poll::Ready(Ok(())) if self.source_idle() => Poll::Ready(Ok(())),
-                Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
-                _ => Poll::Pending,
+            if self.source_idle() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
             }
         })
         .await

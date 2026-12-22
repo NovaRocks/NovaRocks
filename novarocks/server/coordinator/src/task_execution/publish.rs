@@ -266,27 +266,6 @@ impl Publications {
                 }
                 Ok(PublicationApplied::ProtocolBatch { published })
             }
-            Publication::FinalTaskInfo(reference) => {
-                let profile = self
-                    .profile
-                    .as_mut()
-                    .ok_or(PublicationError::MissingProfileObserver)?;
-                let info = self.reads.information(*reference, false)?;
-                if info.key().identity() != reference.task() {
-                    return Err(PublicationError::Protocol(Box::new(
-                        TaskExecutionError::Schedule(
-                            "core diagnostic payload names a foreign Task".into(),
-                        ),
-                    )));
-                }
-                if let Some(writer) = self.protocol.statement_execution() {
-                    writer
-                        .observe_final_task_info(Arc::clone(&info))
-                        .map_err(PublicationError::Statement)?;
-                }
-                profile.collected.push(info);
-                Ok(PublicationApplied::FinalTaskInfo)
-            }
             Publication::TaskSummary(summary) => {
                 use novarocks_attempt::effect::TaskSummaryPublication;
                 let writer = self.protocol.statement_execution();

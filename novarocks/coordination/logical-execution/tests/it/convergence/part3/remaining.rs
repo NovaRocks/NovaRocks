@@ -23,7 +23,6 @@ use novarocks_coordination_types::{
 };
 use novarocks_execution_types::{NodeExecutionRef, SafeDetail, failure::FailureProjection};
 use novarocks_logical_execution::facts::AttemptFacts;
-use std::num::NonZeroU64;
 fn attempt(f: &Fixture, activation: AttemptActivationIdentity) -> AttemptFacts<'_> {
     assert_eq!(f.core.facts().attempt().activation, activation);
     f.core.facts().attempt()
@@ -31,7 +30,6 @@ fn attempt(f: &Fixture, activation: AttemptActivationIdentity) -> AttemptFacts<'
 fn port(f: &mut Fixture, activation: AttemptActivationIdentity, body: AttemptToLogicalBody) {
     f.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
         activation,
-        action: AttemptActionId::new(NonZeroU64::new(80_000 + f.steps as u64).unwrap()),
         body,
     })));
 }
@@ -97,17 +95,30 @@ fn positive(
     activation: AttemptActivationIdentity,
     participants: &[NodeExecutionRef],
 ) {
-    for (i, &node_execution) in participants.iter().enumerate() {
-        f.send(LogicalInput::RegistryNodeExecution {
-            activation,
-            node_execution,
-            convergence: if i == 0 {
-                RegistryNodeExecutionConvergence::ClosureAcknowledged
-            } else {
-                RegistryNodeExecutionConvergence::WorkerProcessReplaced
-            },
-        });
-    }
+    use novarocks_coordination_types::AttemptNodeExecutionConvergence as C;
+    let rows = participants
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            (
+                p,
+                if i == 0 {
+                    C::ClosureAcknowledged
+                } else {
+                    C::WorkerProcessReplaced
+                },
+            )
+        })
+        .collect();
+    port(
+        f,
+        activation,
+        AttemptToLogicalBody::ConvergenceProgress {
+            local_exited: false,
+            lifecycle_runtime_filters: None,
+            closure: Some(AttemptConvergenceClosure::Evidence(rows).into()),
+        },
+    );
     assert!(attempt(f, activation).all_node_executions_closed);
     // This inherited name means tracking is complete: either positive proof
     // for every member or finite observation ended with Unknown responsibility.
@@ -217,18 +228,7 @@ fn nonempty_normal_success_never_stops_or_aborts_and_waits_positive_and_original
     assert!(f.effects.iter().any(|e| matches!(&e.body, LogicalEffectBody::AttemptPort(p) if p.activation == activation(1) && matches!(p.body, LogicalToAttemptBody::BeginConvergence { mode: novarocks_coordination_types::AttemptConvergenceMode::Normal, .. }))));
     assert!(!attempt(&f, activation(1)).all_node_executions_closed);
     no_resolve_or_finish(&f, activation(1));
-    f.send(LogicalInput::RegistryNodeExecution {
-        activation: activation(1),
-        node_execution: participants[0],
-        convergence: RegistryNodeExecutionConvergence::ClosureAcknowledged,
-    });
-    assert!(!attempt(&f, activation(1)).all_node_executions_closed);
-    no_resolve_or_finish(&f, activation(1));
-    f.send(LogicalInput::RegistryNodeExecution {
-        activation: activation(1),
-        node_execution: participants[1],
-        convergence: RegistryNodeExecutionConvergence::WorkerProcessReplaced,
-    });
+    positive(&mut f, activation(1), &participants);
     assert!(attempt(&f, activation(1)).all_node_executions_closed);
     assert!(!attempt(&f, activation(1)).cleanup_complete);
     finish_positive(&mut f, activation(1), false);

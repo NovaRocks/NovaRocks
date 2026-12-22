@@ -185,19 +185,6 @@ fn protocol_publication_preserves_typed_error_without_readmodel_mutation() {
 }
 
 #[test]
-fn final_info_publication_checks_original_profile_before_resolving_a_reference() {
-    let (mut record, _, root, _) = fixture();
-    let reference = novarocks_attempt::input::FinalTaskInfoRef::new(
-        novarocks_coordination_types::AttemptRequestToken::new(std::num::NonZeroU64::MIN),
-        root,
-    );
-    assert!(matches!(
-        record.apply(&Publication::FinalTaskInfo(reference)),
-        Err(PublicationError::MissingProfileObserver)
-    ));
-}
-
-#[test]
 fn writer_returns_the_exact_publication_action_and_rich_failure() {
     let (mut record, _, root, _) = fixture();
     let result = record.publish(action(34), &batch(0, Vec::new()));
@@ -206,10 +193,15 @@ fn writer_returns_the_exact_publication_action_and_rich_failure() {
         effect,result:Ok(PublicationApplied::ProtocolBatch{published:true})
     } if effect == action(34)));
     let reference = FinalTaskInfoRef::new(request(3), root);
-    let result = record.publish(action(35), &Publication::FinalTaskInfo(reference));
-    let Some((id, PublicationError::MissingProfileObserver)) = result.cause else {
+    let summary = Publication::TaskSummary(TaskSummaryPublication::Available {
+        reference,
+        retain_for_profile: true,
+    });
+    let result = record.publish(action(35), &summary);
+    let Some((id, PublicationError::MissingInformation(missing))) = result.cause else {
         panic!("expected the original typed failure")
     };
+    assert_eq!(reference, missing);
     assert_eq!(id.0.get(), 35);
     assert!(matches!(result.fact,ExecutorFact::PublicationApplied {
         effect,result:Err(AttemptFailure::Host(HostProjectedFailure{original,kind:HostFailureKind::Execution,site:AttemptFailureSite::Attempt,..}))

@@ -32,7 +32,6 @@ use novarocks_attempt::{
         AttemptInput, ObservationBatch, ObservationEvent, ObservationFact, ObservationOpening,
         OperationObservation, ReceivedObservation,
     },
-    port_output::AttemptToLogicalBody,
 };
 use novarocks_coordination_types::{
     AttemptConvergenceMode, LogicalToAttempt, LogicalToAttemptBody,
@@ -119,14 +118,6 @@ fn apply(
                     let published = publications.publish(effect.id, value);
                     assert!(published.cause.is_none(), "{:?}", published.cause);
                     queue.push_front(AttemptInput::Executor(published.fact));
-                }
-                EffectBody::Port(port)
-                    if matches!(port.body, AttemptToLogicalBody::RootStatus(_)) =>
-                {
-                    queue.push_front(AttemptInput::Executor(ExecutorFact::PublicationApplied {
-                        effect: effect.id,
-                        result: Ok(PublicationApplied::RootStatus),
-                    }));
                 }
                 _ => out.push(effect),
             }

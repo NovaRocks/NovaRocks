@@ -138,7 +138,6 @@ pub enum PumpKind {
 pub enum Publication {
     ProtocolBatch(crate::publication::ProtocolPublication),
     Counter(novarocks_coordination_types::CounterObservation),
-    FinalTaskInfo(crate::input::FinalTaskInfoRef),
     TaskSummary(TaskSummaryPublication),
     Diagnostics(crate::publication::DiagnosticPublication),
     DevRootObservation {

@@ -204,11 +204,8 @@ pub struct BackendCleanupInventory {
     pub active: Option<BackendCleanupActive>,
 }
 impl BackendExecutor {
-    /// Called only by the original credentialed failure job after its Source
-    /// has observed OTHER original jobs/captures exiting. This closes the same
-    /// RPC body, not the App aliases, current job, actor or Registry Join.
-    /// All local markers below belong to real original cleanup operations;
-    /// absent resource Options alone never grant this close.
+    /// The original recovery job closes its backend after the other work
+    /// has exited. Body cleanup does not consume the execution join.
     pub fn close_original_body_for_cleanup(
         &self,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
@@ -221,9 +218,8 @@ impl BackendExecutor {
             if !Arc::ptr_eq(&original.backend, &self.body) {
                 return Err(protocol(Refusal::ForeignSource.detail()));
             }
-            // This existing operation verifies the SAME Registry entry,
-            // typed owner failure and actual FA receiver failure fence. It
-            // closes ingress without waiting for this caller's own HostExit.
+            // Recheck the original registration and its failure, including
+            // retirement of the registry's last outstanding readiness probe.
             self.registry
                 .close_runtime_ingress_after_owner_failure(&self.registration, &original)
                 .await
@@ -389,8 +385,7 @@ impl BackendExecutor {
         })
     }
 
-    /// Request and settle the SAME Registry ingress after original owner
-    /// failure. This does not join/retire the Registry or report a local exit.
+    /// Collect the registry's pending requests after supervision takes over.
     pub fn close_registry_ingress_after_owner_failure(
         &self,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {

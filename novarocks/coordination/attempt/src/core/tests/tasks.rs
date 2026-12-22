@@ -88,7 +88,7 @@ fn first_batch_may_be_header_only_but_every_individual_operation_must_fit() {
 }
 
 #[test]
-fn frozen_tail_preserves_suffix_verdict_and_first_error_before_qa_settlement() {
+fn same_batch_preserves_suffix_verdict_and_first_error_before_qa_settlement() {
     use crate::operation::OperationDispatchResult;
     use novarocks_execution_types::{CreateTaskReceipt, TaskStatus};
     let (mut core, step) = boot(start());
@@ -103,31 +103,26 @@ fn frozen_tail_preserves_suffix_verdict_and_first_error_before_qa_settlement() {
         .graph()
         .node_execution_on_backend(batch.backend)
         .unwrap();
-    let mut source = claim(core.sources.backend_source);
-    source.backend_cut = Some(AttemptSourceCut {
-        source: source.source,
-        tail: Some(AttemptInputId(id(2))),
-    });
-    let result = core
-        .handle(
-            core.now,
-            source,
-            AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
-                generation: send,
-                reply_contract_violation: true,
-                reply: confirmed(header),
-            })),
-        )
-        .unwrap();
-    assert_eq!(result.selection, InputSelection::Only(source.source));
+    core.apply(
+        core.now,
+        AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
+            generation: send,
+            reply_contract_violation: true,
+            reply: confirmed(header),
+        })),
+    )
+    .unwrap();
     assert!(
         core.execution
             .remote_node_execution(p)
             .unwrap()
             .acknowledged()
     );
-    assert_eq!(batches(&result).count(), 0);
-    source.input = AttemptInputId(id(2));
+    assert!(
+        core.effects
+            .iter()
+            .all(|effect| !matches!(effect.body, EffectBody::SendBatch { .. }))
+    );
     let reply = worker(
         item,
         OperationOutcome::Accepted,
@@ -137,9 +132,8 @@ fn frozen_tail_preserves_suffix_verdict_and_first_error_before_qa_settlement() {
         ))),
     );
     let result = core
-        .handle(
+        .turn(
             core.now,
-            source,
             AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
                 generation: send,
                 reply_contract_violation: false,

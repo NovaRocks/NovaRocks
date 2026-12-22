@@ -45,10 +45,7 @@ use crate::{
     runtime_filter::feedback::RuntimeFilterFeedbackState,
 };
 use novarocks_attempt::{
-    AttemptCore, Core,
-    effect::PumpKind,
-    input::{AttemptSourceId, MembershipView},
-    start::{AttemptSources, PayloadRef},
+    AttemptCore, Core, effect::PumpKind, input::MembershipView, start::PayloadRef,
 };
 use novarocks_coordination_types::{MonotonicClock, MonotonicInstant};
 use novarocks_execution_types::{NodeExecutionRef, OperationWaitCaps};
@@ -328,24 +325,6 @@ impl Activation<'_> {
             next_payload,
         });
         Ok(())
-    }
-}
-
-// The old core constructor still requires distinct role identifiers until
-// the host is retired. Ordered apply/drive never route by these values.
-pub(super) fn input_roles() -> AttemptSources {
-    let role = |n| AttemptSourceId(NonZeroU64::new(n).unwrap());
-    AttemptSources {
-        actor: role(1),
-        owner: role(2),
-        publication: role(3),
-        process: role(4),
-        backend_source: role(5),
-        transport: role(6),
-        subscription: role(7),
-        observation: role(8),
-        membership: role(9),
-        mailbox: [0; 4],
     }
 }
 

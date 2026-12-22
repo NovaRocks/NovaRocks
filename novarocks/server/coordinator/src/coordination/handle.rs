@@ -127,7 +127,6 @@ impl Handle {
                 LogicalSourceKind::Cancellation => 2,
                 LogicalSourceKind::Consumer => 3,
                 LogicalSourceKind::Registry => 4,
-                LogicalSourceKind::Snapshot => 5,
             })
             .unwrap(),
         )
@@ -203,20 +202,6 @@ impl InstalledLogicalExecution for Handle {
             flight.pending = None;
             result.map_err(|_| LogicalSourceClosed)?
         })
-    }
-
-    fn begin_owner_failed_registry_close(&self) -> Result<(), LogicalSourceClosed> {
-        if let Some(sender) = self.sender.upgrade() {
-            sender.stop_sources();
-        }
-        Ok(())
-    }
-
-    fn poll_owner_failed_registry_closed(
-        &self,
-        _: &mut Context<'_>,
-    ) -> Poll<Result<(), LogicalSourceClosed>> {
-        Poll::Ready(Ok(()))
     }
 
     fn poll_exit(&self, cx: &mut Context<'_>) -> Poll<LogicalExit> {

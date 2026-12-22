@@ -18,7 +18,7 @@
 //! Update order follows accepted installation and the original publication result.
 
 use super::fixtures::*;
-use novarocks_attempt::{InputSelection, effect::*, input::*};
+use novarocks_attempt::{effect::*, input::*};
 use novarocks_execution_types::{
     OperationOutcome, TaskDomainReceipt, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
     UpdateTaskReceipt,
@@ -39,7 +39,7 @@ fn updates(effects: &[AttemptEffect]) -> Vec<OperationIntent> {
         .collect()
 }
 #[test]
-fn only_the_actual_protocol_publication_result_releases_the_common_source() {
+fn only_the_original_publication_result_applies_the_protocol_batch() {
     let mut run = Run::start();
     let (send, batch) = run.first[1].clone();
     run.confirm(1);
@@ -59,10 +59,6 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
             reply,
         },
     )));
-    assert_eq!(
-        step.selection,
-        InputSelection::Prefer(run.sources.publication)
-    );
     let cut = step
         .effects
         .iter()
@@ -72,10 +68,6 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
         effect: send,
         result: Ok(PublicationApplied::ProtocolBatch { published: true }),
     }));
-    assert_eq!(
-        before.selection,
-        InputSelection::Prefer(run.sources.publication)
-    );
     assert!(
         before.effects.is_empty(),
         "a foreign ACK cannot advance the cut"
@@ -84,10 +76,7 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
         effect: cut.id,
         result: Ok(PublicationApplied::ProtocolBatch { published: true }),
     }));
-    assert_eq!(
-        applied.selection,
-        InputSelection::Prefer(run.sources.backend_source)
-    );
+    assert!(matches!(applied.round_result, Some(Ok(()))));
 }
 #[test]
 fn original_edge_open_waits_for_its_own_producer_create_receipt() {

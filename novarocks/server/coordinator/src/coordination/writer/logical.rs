@@ -225,7 +225,6 @@ impl Writer {
                     .observation()
                     .publish_lifecycle(&self.lifecycle, *original)?;
             }
-            Effect::SnapshotReply { .. } => {}
             Effect::Retirable => {
                 self.executors.cancel.stop();
                 self.retiring = true;

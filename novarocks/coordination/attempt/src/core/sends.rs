@@ -375,12 +375,12 @@ impl Core {
     // It can arrive before or after the final local demand disappears.
     pub(super) fn allow_normal_release(&mut self) {
         if !std::mem::replace(&mut self.normal_release_permitted, true) && self.closed_business {
-            self.close_node_executions(false);
+            self.close_node_executions();
         }
     }
-    pub(super) fn close_node_executions(&mut self, abort: bool) {
+    fn close_node_executions(&mut self) {
         for p in self.headers.keys().copied().collect::<Vec<_>>() {
-            if let Err(error) = self.close_part(p, abort) {
+            if let Err(error) = self.close_part(p, false) {
                 self.diagnostic_failure.get_or_insert(protocol(error));
             }
         }
@@ -406,7 +406,7 @@ impl Core {
             self.emit(EffectClass::Cleanup, EffectBody::Withdraw { effect })?;
         }
         if success && self.normal_release_permitted {
-            self.close_node_executions(false);
+            self.close_node_executions();
         }
         for p in self.headers.keys().copied().collect::<Vec<_>>() {
             for task in self.execution.tasks_for_node_execution(p).to_vec() {

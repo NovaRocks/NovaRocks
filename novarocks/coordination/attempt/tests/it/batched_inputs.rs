@@ -29,8 +29,7 @@ use novarocks_attempt::{
     port_output::{AttemptTerminal, AttemptToLogicalBody as Output},
 };
 use novarocks_coordination_types::{
-    AttemptFailureClass, AttemptRequestToken, LogicalToAttempt, LogicalToAttemptBody,
-    QueryFailureReason,
+    AttemptFailureClass, LogicalToAttempt, LogicalToAttemptBody, QueryFailureReason,
 };
 use novarocks_execution_types::{
     SafeDetail, TaskFailure, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
@@ -168,13 +167,12 @@ fn seal_consumes_the_first_complete_ordered_prefix() {
     // Root, seal and sibling failure can arrive from independent producers.
     for order in ["RSF", "SRF", "RFS", "SFR", "FRS", "FSR"] {
         let (mut run, streams) = streams();
-        let token = AttemptRequestToken::new(id(90));
         for item in order.chars() {
             let input = match item {
                 'R' => status(&run, &streams, 0, TaskState::Finished),
                 'S' => AttemptInput::Port(LogicalToAttempt {
                     activation: run.activation,
-                    body: LogicalToAttemptBody::SealRequest { token },
+                    body: LogicalToAttemptBody::SealRequest,
                 }),
                 'F' => status(&run, &streams, 1, TaskState::Failed),
                 _ => unreachable!(),
@@ -187,12 +185,8 @@ fn seal_consumes_the_first_complete_ordered_prefix() {
             .into_iter()
             .filter_map(|effect| {
                 if let EffectBody::Port(port) = effect.body
-                    && let Output::SealResult {
-                        token: actual,
-                        result,
-                    } = port.body
+                    && let Output::SealResult { result } = port.body
                 {
-                    assert_eq!(actual, token);
                     Some(result.is_ok())
                 } else {
                     None

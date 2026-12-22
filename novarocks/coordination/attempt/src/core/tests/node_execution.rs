@@ -19,23 +19,12 @@
 
 use super::*;
 #[test]
-fn delayed_start_keeps_original_source_bootstrap_and_duplicate_checks() {
+fn delayed_start_keeps_bootstrap_and_duplicate_checks() {
     let mut core = Core::new(start(), crate::test_support::test_budget().price).unwrap();
-    assert!(
-        core.handle(
-            core.now,
-            claim(core.sources.observation),
-            AttemptInput::StartProtocol
-        )
-        .is_err()
-    );
     let step = core.turn(core.now, AttemptInput::Bootstrap).unwrap();
     assert!(step.effects.is_empty());
     let step = core.turn(core.now, AttemptInput::StartProtocol).unwrap();
-    assert_eq!(
-        step.selection,
-        InputSelection::Prefer(core.sources.publication)
-    );
+    assert!(!step.effects.is_empty());
     assert!(core.turn(core.now, AttemptInput::StartProtocol).is_err());
 }
 #[test]
@@ -467,25 +456,7 @@ fn wrong_old_or_cached_process_reply_cannot_advance_another_original_row() {
     assert!(!core.convergence.local_exited);
 }
 #[test]
-fn membership_accepts_only_its_frozen_source() {
-    let (mut core, _) = boot(start());
-    let view = MembershipView {
-        revision: 1,
-        processes: Default::default(),
-    };
-    assert!(
-        core.handle(
-            core.now,
-            claim(core.sources.transport),
-            AttemptInput::Membership(view.clone())
-        )
-        .is_err()
-    );
-    core.turn(core.now, AttemptInput::Membership(view)).unwrap();
-}
-
-#[test]
-fn only_supervised_cleanup_takes_over_abort_even_with_an_existing_stop() {
+fn cleanup_keeps_the_original_stop_and_leaves_abort_to_logical_execution() {
     use novarocks_coordination_types::{AttemptStopReason, LogicalToAttempt};
     let (mut core, initial) = boot(start());
     let (first, batch) = batches(&initial).next().unwrap();
@@ -502,28 +473,19 @@ fn only_supervised_cleanup_takes_over_abort_even_with_an_existing_stop() {
     let step = core.turn(core.now, AttemptInput::Port(stop)).unwrap();
     assert!(batches(&step).next().is_none());
     let end = core.now.saturating_add(Duration::from_secs(2));
-    for (mode, count) in [
-        (Mode::Cleanup, 0),
-        (Mode::LogicalOwnerFailed, core.headers.len()),
-        (Mode::LogicalOwnerFailed, 0),
-    ] {
-        let msg = LogicalToAttempt {
-            activation,
-            body: Command::BeginConvergence {
-                mode,
-                remote_deadline: end,
-                computation_ready: None,
-                retain_diagnostics: false,
-            },
-        };
-        let step = core.turn(core.now, AttemptInput::Port(msg)).unwrap();
-        assert_eq!(batches(&step).count(), count);
-        assert!(
-            batches(&step)
-                .all(|(_, b)| b.items()[0].kind() == Kind::AbortNodeExecution && b.deadline <= end)
-        );
-        assert_eq!(core.terminal.stop_reason(), Some(original));
-    }
+    let mode = Mode::Cleanup;
+    let msg = LogicalToAttempt {
+        activation,
+        body: Command::BeginConvergence {
+            mode,
+            remote_deadline: end,
+            computation_ready: None,
+            retain_diagnostics: false,
+        },
+    };
+    let step = core.turn(core.now, AttemptInput::Port(msg)).unwrap();
+    assert!(batches(&step).next().is_none());
+    assert_eq!(core.terminal.stop_reason(), Some(original));
 }
 
 #[test]
@@ -534,7 +496,7 @@ fn failed_activation_before_start_reports_absence_and_waits_for_real_exit() {
     let cleanup = LogicalToAttempt {
         activation: core.activation,
         body: Command::BeginConvergence {
-            mode: Mode::LogicalOwnerFailed,
+            mode: Mode::Cleanup,
             remote_deadline: end,
             computation_ready: None,
             retain_diagnostics: false,

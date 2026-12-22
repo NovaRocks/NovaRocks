@@ -47,9 +47,6 @@ use crate::coordination::assert_shutdown_complete;
 use novarocks_coordination_types::LogicalExecutionActorId;
 use novarocks_logical_execution::input::RegistryClose;
 
-#[cfg(test)]
-use novarocks_logical_execution::input::RegistryNodeExecutionConvergence;
-
 static NEXT_REGISTRY_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct LogicalExecutionRuntimeRegistry {
@@ -970,20 +967,6 @@ impl LogicalExecutionRuntimeRegistryHandle {
     }
 
     #[cfg(test)]
-    pub(crate) async fn observe_node_execution_never_established(
-        &self,
-        registration: &LogicalExecutionRegistration,
-        node_execution: NodeExecutionRef,
-    ) -> Result<(), LogicalExecutionRuntimeRegistryError> {
-        self.observe_node_execution_convergence(
-            registration,
-            node_execution,
-            RegistryNodeExecutionConvergence::NeverEstablished,
-        )
-        .await
-    }
-
-    #[cfg(test)]
     pub(crate) async fn join_readiness(
         &self,
         registration: &LogicalExecutionRegistration,
@@ -1022,9 +1005,9 @@ impl LogicalExecutionRuntimeRegistryHandle {
             .map_err(|_| LogicalExecutionRuntimeRegistryError::RuntimeSourceClosed)
     }
 
-    /// Close only this original runtime ingress after its actual logical
-    /// owner failed. This never claims the Join or waits for the caller's own
-    /// actor exit; ordinary join/retirement still require the real HostExit.
+    /// Supervision has stopped accepting requests and will refuse any
+    /// in flight. Retire the registry's own queue before body cleanup.
+    /// The execution join is collected independently.
     pub(in crate::coordination) async fn close_runtime_ingress_after_owner_failure(
         &self,
         registration: &LogicalExecutionRegistration,
@@ -1052,10 +1035,7 @@ impl LogicalExecutionRuntimeRegistryHandle {
             }
             Arc::clone(&entry.carrier)
         };
-        carrier
-            .close_ingress_after_owner_failure()
-            .await
-            .map_err(|_| LogicalExecutionRuntimeRegistryError::RuntimeSourceClosed)?;
+        carrier.drain_failed_source().await;
         let mut state = self.lock();
         let Some(RegistryEntry::RuntimeInstalled(entry)) = state
             .entries
@@ -1348,42 +1328,6 @@ impl LogicalExecutionRuntimeRegistryHandle {
                 receipt,
             ),
         }
-    }
-
-    #[cfg(test)]
-    async fn observe_node_execution_convergence(
-        &self,
-        registration: &LogicalExecutionRegistration,
-        node_execution: NodeExecutionRef,
-        convergence: RegistryNodeExecutionConvergence,
-    ) -> Result<(), LogicalExecutionRuntimeRegistryError> {
-        if let Some(carrier) = self.runtime_carrier(registration)? {
-            let activation = {
-                let state = self.lock();
-                let Some(RegistryEntry::RuntimeInstalled(entry)) = state
-                    .entries
-                    .get(&registration.initial_execution.query_id())
-                else {
-                    return Err(LogicalExecutionRuntimeRegistryError::UnknownRegistration);
-                };
-                *entry
-                    .activations
-                    .get(&node_execution.query_execution_id())
-                    .ok_or(LogicalExecutionRuntimeRegistryError::NodeExecutionNotRegistered)?
-            };
-            let reply = carrier.enqueue_fact(LogicalHostFact::RegistryNodeExecution {
-                activation,
-                node_execution,
-                convergence,
-            });
-            return carrier
-                .wait_reply(&reply)
-                .await
-                .map(|_| ())
-                .map_err(|_| LogicalExecutionRuntimeRegistryError::RuntimeSourceClosed);
-        }
-
-        Err(LogicalExecutionRuntimeRegistryError::UnknownRegistration)
     }
 
     fn validate_registry(

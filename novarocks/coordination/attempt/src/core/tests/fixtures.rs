@@ -79,36 +79,12 @@ pub(super) fn start() -> AttemptStart {
         initial_now: Time::from_origin(Duration::from_secs(2)),
         observe_dev_root: false,
         observe_lifecycle_diagnostics: false,
-        sources: AttemptSources {
-            actor: AttemptSourceId(id(3)),
-            owner: AttemptSourceId(id(3)),
-            publication: AttemptSourceId(id(4)),
-            process: AttemptSourceId(id(6)),
-            backend_source: AttemptSourceId(id(7)),
-            observation: AttemptSourceId(id(8)),
-            membership: AttemptSourceId(id(10)),
-            subscription: AttemptSourceId(id(11)),
-            transport: AttemptSourceId(id(12)),
-            mailbox: [4; 4],
-        },
     }
 }
 
-pub(super) fn claim(source: AttemptSourceId) -> AttemptInputClaim {
-    AttemptInputClaim {
-        source,
-        input: AttemptInputId(id(1)),
-        backend_cut: None,
-        selected_cut: None,
-    }
-}
 pub(super) fn boot(start: AttemptStart) -> (Core, AttemptStep) {
     let mut core = Core::new(start, crate::test_support::test_budget().price).unwrap();
     let step = core.turn(core.now, AttemptInput::StartProtocol).unwrap();
-    assert_eq!(
-        step.selection,
-        InputSelection::Prefer(core.sources.publication)
-    );
     assert_eq!(step.effects.len(), 1);
     let step = core
         .turn(

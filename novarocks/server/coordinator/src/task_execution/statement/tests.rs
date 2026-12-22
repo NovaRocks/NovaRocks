@@ -22,9 +22,8 @@ use super::*;
 use crate::task_execution::tests::start;
 use fixtures::with_statement;
 use futures::FutureExt;
-use novarocks_coordination_types::{AttemptActionId, AttemptNodeExecutionConvergence};
+use novarocks_coordination_types::AttemptNodeExecutionConvergence;
 use novarocks_execution_types::{OperationKind, OperationOutcome, operation::OperationResult};
-use std::num::NonZeroU64;
 
 #[test]
 fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed() {
@@ -50,7 +49,6 @@ fn exact_create_refusal_is_visible_before_the_same_failure_handoff_is_consumed()
 
         let message = AttemptToLogical {
             activation: start.activation.identity,
-            action: AttemptActionId::new(NonZeroU64::MIN),
             body: AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(failure)),
         };
         let snapshot = with_statement(task, |writer| {
@@ -104,7 +102,6 @@ fn only_committed_convergence_closes_local_observation_and_keeps_the_original_se
     });
     let message = AttemptToLogical {
         activation,
-        action: AttemptActionId::new(NonZeroU64::MIN),
         body: AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
             closure: Some(Arc::new(AttemptConvergenceClosure::Evidence(vec![(

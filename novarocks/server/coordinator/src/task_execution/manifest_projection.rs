@@ -345,7 +345,6 @@ impl AttemptManifestProjection {
             )
         };
         let start = AttemptStart {
-            sources: super::activation::input_roles(),
             activation: AttemptActivation {
                 identity,
                 policy: activation.lifecycle,

@@ -184,7 +184,6 @@ struct ProfileDiagnosticPublication {
 /// nothing else. That is why a failed read is logged and skipped rather than
 /// failing a query that already completed.
 pub(crate) struct TaskFinalInfoCollector {
-    pub(crate) collected: Vec<Arc<FinalTaskInfo>>,
     expected: Arc<[TaskIdentity]>,
     expected_fragments: Arc<[(TaskIdentity, crate::query_execution::artifact::FragmentId)]>,
     expected_node_executions: Arc<[novarocks_execution_types::NodeExecutionRef]>,
@@ -287,7 +286,6 @@ impl TaskFinalInfoCollector {
     pub(crate) fn for_profile(graph: &TaskGraph) -> Self {
         let expected = graph.tasks().map(TaskNode::identity).collect();
         Self {
-            collected: Vec::new(),
             expected,
             expected_fragments: graph
                 .tasks()

@@ -58,7 +58,7 @@ use novarocks_execution_types::{
     TaskIdentity as Task, TaskOperationId as Op,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     num::NonZeroU64,
     sync::Arc,
     time::Duration,
@@ -71,21 +71,11 @@ fn protocol(err: Error) -> AttemptFailure {
     AttemptFailure::TaskProtocol(Box::new(err))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum InputSelection {
-    Prefer(AttemptSourceId),
-    Only(AttemptSourceId),
-}
 #[derive(Debug)]
 pub struct AttemptStep {
-    pub selection: InputSelection,
     pub stop_producing: bool,
     /// Transfer in order. Record HeaderDispatch before the matching SendBatch.
     pub effects: Vec<AttemptEffect>,
-    pub notice_action: Option<Action>,
-    /// The original root acknowledgement is independent of a failure
-    /// discovered while driving the same round.
-    pub root_control_processed: Option<(Action, AttemptInputId)>,
     pub diagnostic_failure: Option<AttemptFailure>,
     pub round_result: Option<Result<(), AttemptFailure>>,
 }
@@ -99,7 +89,6 @@ struct Header {
 #[derive(Debug)]
 pub struct Core {
     activation: AttemptActivationIdentity,
-    sources: AttemptSources,
     now: Time,
     caps: OperationWaitCaps,
     budget: Duration,
@@ -113,10 +102,7 @@ pub struct Core {
     root: RootControl,
     subscriptions: Subscriptions,
     publication: ProtocolPublicationCursor,
-    publishing: Option<(Action, PublicationApplied)>,
-    root_messages: VecDeque<Output<AttemptFailure>>,
     last_root: Option<AttemptRootProjection>,
-    seal_applied: bool,
     observe_dev_root: bool,
     headers: BTreeMap<Part, Header>,
     confirmed_headers: BTreeSet<Part>,
@@ -145,7 +131,6 @@ pub struct Core {
     diagnostic_failure: Option<AttemptFailure>,
     failure: Option<AttemptFailure>,
     wake: TerminalWake,
-    backend_tail: Option<AttemptInputId>,
 }
 impl Core {
     /// Observe an already accepted Task failure without selecting a terminal.
@@ -173,7 +158,6 @@ impl Core {
             plan,
             ids,
             initial_now,
-            sources,
             observe_dev_root,
             observe_lifecycle_diagnostics,
         } = start;
@@ -192,21 +176,7 @@ impl Core {
             require_all_task_terminals,
         } = plan;
         let graph = TaskGraph::from_frozen(graph)?;
-        let distinct = [
-            sources.actor,
-            sources.publication,
-            sources.process,
-            sources.backend_source,
-            sources.transport,
-            sources.subscription,
-            sources.observation,
-            sources.membership,
-        ];
-        if distinct
-            .iter()
-            .enumerate()
-            .any(|(i, s)| distinct[..i].contains(s))
-            || !headers.keys().eq(graph.node_executions())
+        if !headers.keys().eq(graph.node_executions())
             || max_error_duration.is_zero()
             || initial_now
                 .since_origin()
@@ -299,7 +269,6 @@ impl Core {
         }
         Ok(Self {
             activation: activation.identity,
-            sources,
             now: initial_now,
             caps: wait_caps,
             budget: max_error_duration,
@@ -313,10 +282,7 @@ impl Core {
             root,
             subscriptions,
             publication,
-            publishing: None,
-            root_messages: VecDeque::new(),
             last_root: None,
-            seal_applied: false,
             observe_dev_root,
             header_owner: projected.iter().map(|(&p, h)| (h.operation, p)).collect(),
             headers: projected,
@@ -345,7 +311,6 @@ impl Core {
             diagnostic_failure: None,
             failure: None,
             wake: TerminalWake::Continuation,
-            backend_tail: None,
         })
     }
     fn issue(&mut self) -> Result<(Action, Token), Error> {
@@ -361,10 +326,10 @@ impl Core {
         self.effects.push(AttemptEffect { id, class, body });
         Ok(id)
     }
-    fn port(&mut self, body: Output<AttemptFailure>) -> Result<Action, Error> {
+    fn port(&mut self, body: Output<AttemptFailure>) -> Result<(), Error> {
         let (id, _) = self.issue()?;
         self.push_port(id, body);
-        Ok(id)
+        Ok(())
     }
     fn push_port(&mut self, id: Action, body: Output<AttemptFailure>) {
         self.effects.push(AttemptEffect {
@@ -372,7 +337,6 @@ impl Core {
             class: EffectClass::Reply,
             body: EffectBody::Port(AttemptToLogical {
                 activation: self.activation,
-                action: id,
                 body,
             }),
         });

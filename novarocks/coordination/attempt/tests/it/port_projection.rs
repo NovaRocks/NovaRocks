@@ -206,7 +206,6 @@ fn abort(
     let (a, p, op) = identity();
     AttemptToLogical {
         activation: a,
-        action: action(99),
         body: AttemptToLogicalBody::AbortSettlement {
             abort_action: action(10),
             generation: action(30),
@@ -444,7 +443,6 @@ fn roundtrip_failure(original: ExecutionFailure) {
     );
     let returned = AttemptToLogical {
         activation: a,
-        action: action(11),
         body: AttemptToLogicalBody::AttemptTerminal(
             novarocks_attempt::port_output::AttemptTerminal::Failed(AttemptFailure::Logical(
                 failure,
@@ -458,7 +456,6 @@ fn roundtrip_failure(original: ExecutionFailure) {
     )
     .unwrap();
     assert_eq!(passive.activation, a);
-    assert_eq!(passive.action, action(11));
     assert!(
         matches!(passive.body,lp::AttemptToLogicalBody::AttemptTerminal(lp::AttemptTerminal::Failed(actual))if actual==original)
     );
@@ -531,7 +528,6 @@ fn authoritative_root_projection_retains_complete_selected_task_beside_original_
     });
     let message = AttemptToLogical {
         activation: a,
-        action: action(50),
         body: AttemptToLogicalBody::RootStatus(original.clone()),
     };
     let actual = project_attempt_message(

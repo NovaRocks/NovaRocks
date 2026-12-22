@@ -59,6 +59,6 @@ async fn cancelled_readiness_waiter_keeps_its_original_reply_slot() {
     handle.request_close(RegistryClose::Retire);
     assert!(!commands.borrow().committed);
     assert_eq!(commands.borrow().close, Some(RegistryClose::Shutdown));
-    handle.begin_owner_failed_registry_close().unwrap();
+    inbox.sender.stop_sources();
     assert!(handle.join_readiness(false).await.is_err());
 }

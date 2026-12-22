@@ -18,8 +18,7 @@
 //! Run the public protocol with explicit publication replies.
 
 use novarocks_attempt::{
-    AttemptCore, AttemptStep, Core, config::FrozenTransportLimits, effect::*, input::*,
-    port_output::AttemptToLogicalBody as Output, start::*,
+    AttemptCore, AttemptStep, Core, config::FrozenTransportLimits, effect::*, input::*, start::*,
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
@@ -93,18 +92,6 @@ pub(super) fn start() -> AttemptStart {
         initial_now: Time::from_origin(Duration::from_secs(2)),
         observe_dev_root: false,
         observe_lifecycle_diagnostics: false,
-        sources: AttemptSources {
-            actor: AttemptSourceId(id(3)),
-            owner: AttemptSourceId(id(3)),
-            publication: AttemptSourceId(id(4)),
-            process: AttemptSourceId(id(6)),
-            backend_source: AttemptSourceId(id(7)),
-            observation: AttemptSourceId(id(8)),
-            membership: AttemptSourceId(id(10)),
-            subscription: AttemptSourceId(id(11)),
-            transport: AttemptSourceId(id(12)),
-            mailbox: [4; 4],
-        },
     }
 }
 
@@ -226,7 +213,6 @@ fn strict_graph() -> (FrozenTaskGraph, AttemptActivationIdentity) {
 
 pub(super) struct Run {
     pub core: Core,
-    pub sources: AttemptSources,
     pub activation: AttemptActivationIdentity,
     pub now: Time,
     pub first: Vec<(Action, DispatchBatch)>,
@@ -237,7 +223,6 @@ impl Run {
     }
     pub fn from_start(input: AttemptStart) -> Self {
         let now = input.initial_now;
-        let sources = input.sources;
         let activation = input.activation.identity;
         let mut run = Self {
             core: Core::new(input, |_| {
@@ -247,7 +232,6 @@ impl Run {
                 })
             })
             .unwrap(),
-            sources,
             activation,
             now,
             first: Vec::new(),
@@ -279,11 +263,6 @@ impl Run {
                 EffectBody::Publish(Publication::ProtocolBatch(_)) => {
                     Some((e.id, PublicationApplied::ProtocolBatch { published: true }))
                 }
-                EffectBody::Port(m) => match m.body {
-                    Output::RootStatus(_) => Some((e.id, PublicationApplied::RootStatus)),
-                    Output::SealResult { .. } => Some((e.id, PublicationApplied::SealResult)),
-                    _ => None,
-                },
                 _ => None,
             });
             effects.append(&mut step.effects);
