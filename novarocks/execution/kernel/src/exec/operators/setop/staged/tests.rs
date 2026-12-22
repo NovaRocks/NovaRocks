@@ -21,3 +21,34 @@ mod fixtures;
 mod memory;
 mod preparation;
 mod stage_completion;
+
+/// Return a live source and observe its private range settlement separately
+/// from the Driver's input edge and the downstream sink's delivery count.
+pub(crate) fn two_intersect_ranges(
+    rows: usize,
+) -> (
+    Box<dyn crate::exec::pipeline::operator::Operator>,
+    impl Fn() -> bool,
+) {
+    use arrow::{array::Int32Array, datatypes::DataType};
+    use novarocks_local_program::SetOpKind;
+    use novarocks_scalar_types::FunctionValueType;
+    use std::sync::Arc;
+
+    let fixture = fixtures::Fixture::new(
+        SetOpKind::Intersect,
+        &FunctionValueType::new(DataType::Int32, false),
+        1,
+    );
+    let split = i32::try_from(rows).unwrap();
+    let prefix = Arc::new(Int32Array::from_iter_values(0..split));
+    let tail = Arc::new(Int32Array::from(vec![split]));
+    fixture.input(0, prefix.clone());
+    fixture.input(1, tail.clone());
+    fixture.finalize(&mut fixture.workers());
+    fixture.probe(0, 0, prefix);
+    fixture.probe(0, 1, tail);
+    (fixture.tail_operator(), move || {
+        fixture.frame.tails_drained().unwrap()
+    })
+}
