@@ -57,9 +57,6 @@ pub const WRITE_RELATION_COLUMN_COUNT: usize = 4;
 pub const WRITER_MULTIPLEX_SCHEMA_VERSION: u32 = 1;
 pub const ROOT_WRITE_RESULT_SCHEMA_VERSION: u32 = 3;
 pub const ROOT_WRITE_RESULT_PREFIX_COLUMNS: usize = 8;
-/// The typed tail is intentionally wide, but still bounded before allocations
-/// at every plan boundary.
-pub const MAX_WRITER_AUXILIARY_CHANNELS: usize = 4_096;
 use novarocks_connector_types::WRITE_FIELD_ALLOCATION_CHARGE;
 
 /// The first reserved id of the write relation's columns.
@@ -457,12 +454,15 @@ impl WriterMultiplexSchema {
     ) -> Result<Self, WriterSchemaCreationFailure<H>> {
         let mut construction = WriterSchemaConstruction { creation, work };
         construction.check()?;
-        if auxiliary_channels.len() > MAX_WRITER_AUXILIARY_CHANNELS {
-            return Err(WriterSchemaCreationFailure::Contract(resource_exhausted(
-                "writer auxiliary schema exceeds the channel limit",
-            )));
-        }
-        let total = auxiliary_channels.len() + WRITE_RELATION_COLUMN_COUNT;
+        let total = auxiliary_channels
+            .len()
+            .checked_add(WRITE_RELATION_COLUMN_COUNT)
+            .ok_or_else(|| {
+                WriterSchemaCreationFailure::Contract(resource_exhausted(
+                    "writer relation column count overflow",
+                ))
+            })?;
+
         let mut slot_ids = construction.set::<u32>(auxiliary_channels.len())?;
         let mut names = construction.set::<&str>(total)?;
         for name in [
@@ -1704,28 +1704,6 @@ mod tests {
             novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
         )
         .expect("legal wide name");
-
-        let channels = (0..MAX_WRITER_AUXILIARY_CHANNELS)
-            .map(|index| {
-                WriterAuxiliaryChannel::try_new(
-                    index as u32,
-                    format!("c{index}"),
-                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-                )
-                .expect("channel")
-            })
-            .collect::<Vec<_>>();
-        WriterMultiplexSchema::try_new(channels.clone()).expect("channel boundary");
-        let mut too_many = channels;
-        too_many.push(
-            WriterAuxiliaryChannel::try_new(
-                MAX_WRITER_AUXILIARY_CHANNELS as u32,
-                "overflow",
-                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-            )
-            .expect("extra channel"),
-        );
-        assert!(WriterMultiplexSchema::try_new(too_many).is_err());
 
         let nested = |levels: usize| {
             (1..levels).fold(DataType::Int32, |child, index| {

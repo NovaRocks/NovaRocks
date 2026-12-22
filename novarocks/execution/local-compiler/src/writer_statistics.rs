@@ -62,23 +62,6 @@ fn unsupported(node: &PhysicalNode, feature: &'static str) -> FragmentCompileErr
     }
 }
 
-/// The ordinal of the first relation field carrying `value` in `role`.
-fn relation_ordinal(
-    schema: &WriterRelationSchema,
-    value: ValueId,
-    role: WriterRelationFieldRole,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<usize>, FragmentCompileError> {
-    for (ordinal, field) in schema.fields.iter().enumerate() {
-        let found = field.value == value && field.role == role;
-        work.step()?;
-        if found {
-            return Ok(Some(ordinal));
-        }
-    }
-    Ok(None)
-}
-
 /// Every writer call has one logical value channel.
 fn admit_single_channel(
     node: &PhysicalNode,
@@ -104,21 +87,54 @@ fn admit_single_channel(
     Ok(())
 }
 
-fn projected_position(
-    target: &WriterTarget,
-    value: ValueId,
+/// Only auxiliary fields can carry aggregate state. Preserve the first
+/// occurrence for that role even when a prefix field has the same value.
+fn auxiliary_positions(
+    schema: &WriterRelationSchema,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<usize>, FragmentCompileError> {
-    let mut found = None;
-    for (ordinal, field) in target.target_fields.iter().enumerate() {
+) -> Result<BTreeMap<ValueId, usize>, FragmentCompileError> {
+    let mut positions = BTreeMap::new();
+    for (ordinal, field) in schema.fields.iter().enumerate() {
         work.step()?;
-        if field.projected == value && found.replace(ordinal).is_some() {
-            return Err(FragmentCompileError::Invalid(
-                "writer partial aggregate input has duplicate projected owners",
-            ));
+        if field.role == WriterRelationFieldRole::Auxiliary {
+            positions.entry(field.value).or_insert(ordinal);
         }
     }
-    Ok(found)
+    Ok(positions)
+}
+
+struct PartialPositions {
+    projected: BTreeMap<ValueId, Option<usize>>,
+    auxiliary: BTreeMap<ValueId, usize>,
+}
+impl PartialPositions {
+    fn new(
+        target: &WriterTarget,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, FragmentCompileError> {
+        let mut projected = BTreeMap::new();
+        for (ordinal, field) in target.target_fields.iter().enumerate() {
+            work.step()?;
+            // Reject ambiguity only when this projection is actually used.
+            projected
+                .entry(field.projected)
+                .and_modify(|position| *position = None)
+                .or_insert(Some(ordinal));
+        }
+        Ok(Self {
+            projected,
+            auxiliary: auxiliary_positions(&target.output_schema, work)?,
+        })
+    }
+    fn input(&self, value: ValueId) -> Result<Option<usize>, FragmentCompileError> {
+        match self.projected.get(&value) {
+            Some(None) => Err(FragmentCompileError::Invalid(
+                "writer partial aggregate input has duplicate projected owners",
+            )),
+            Some(position) => Ok(*position),
+            None => Ok(None),
+        }
+    }
 }
 
 /// Admit a writer's partial calls: each runs its Partial phase over one value
@@ -129,6 +145,7 @@ pub(crate) fn admit_partial_calls(
     target: &WriterTarget,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCompileError> {
+    let positions = PartialPositions::new(target, work)?;
     for call in target.partial_aggregates.iter() {
         work.step()?;
         if !matches!(call.binding.phase, AggregatePhase::Partial) {
@@ -138,18 +155,13 @@ pub(crate) fn admit_partial_calls(
             ));
         }
         admit_single_channel(node, call)?;
-        if projected_position(target, call.input, work)?.is_none() {
+        if positions.input(call.input)?.is_none() {
             return Err(unsupported(
                 node,
                 "writer partial aggregate over a value outside its target input",
             ));
         }
-        let output = relation_ordinal(
-            &target.output_schema,
-            call.output,
-            WriterRelationFieldRole::Auxiliary,
-            work,
-        )?;
+        let output = positions.auxiliary.get(&call.output).copied();
         if output.is_none() {
             return Err(FragmentCompileError::Invalid(
                 "writer partial aggregate output is not an auxiliary writer relation field",
@@ -166,6 +178,7 @@ pub(crate) fn admit_finish_statistics(
     spec: &WriterFinishSpec,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCompileError> {
+    let inputs = auxiliary_positions(&spec.input_schema, work)?;
     for call in spec.final_aggregates.iter() {
         work.step()?;
         if !matches!(call.binding.phase, AggregatePhase::Final) {
@@ -175,12 +188,7 @@ pub(crate) fn admit_finish_statistics(
             ));
         }
         admit_single_channel(node, call)?;
-        let input = relation_ordinal(
-            &spec.input_schema,
-            call.input,
-            WriterRelationFieldRole::Auxiliary,
-            work,
-        )?;
+        let input = inputs.get(&call.input).copied();
         if input.is_none() {
             return Err(unsupported(
                 node,
@@ -281,19 +289,21 @@ pub(crate) fn lower_partial_calls<H>(
     }
     let mut calls = Vec::new();
     reserve_vec(&mut calls, target.partial_aggregates.len(), work)?;
+    let positions = PartialPositions::new(target, work)?;
     for call in target.partial_aggregates.iter() {
-        let input = projected_position(target, call.input, work)?.ok_or(
-            FragmentCompileError::Invalid("writer partial aggregate input is not projected"),
-        )?;
-        let output = relation_ordinal(
-            &target.output_schema,
-            call.output,
-            WriterRelationFieldRole::Auxiliary,
-            work,
-        )?
-        .ok_or(FragmentCompileError::Invalid(
-            "writer partial aggregate output has no multiplex channel",
-        ))?;
+        let input = positions
+            .input(call.input)?
+            .ok_or(FragmentCompileError::Invalid(
+                "writer partial aggregate input is not projected",
+            ))?;
+        let output =
+            positions
+                .auxiliary
+                .get(&call.output)
+                .copied()
+                .ok_or(FragmentCompileError::Invalid(
+                    "writer partial aggregate output has no multiplex channel",
+                ))?;
         let (function_name, resolved) = resolved_signature(&call.binding, work)?;
         calls.push(WriterPartialAggregateCall {
             frozen: Some(crate::aggregate::freeze_binding_with_creation(
@@ -370,18 +380,17 @@ pub(crate) fn lower_finish_statistics<H>(
     let mut lowered_channels = Vec::new();
     reserve_vec(&mut calls, spec.final_aggregates.len(), work)?;
     reserve_vec(&mut lowered_channels, spec.final_aggregates.len(), work)?;
+    let inputs = auxiliary_positions(&spec.input_schema, work)?;
+    let mut outputs = BTreeMap::new();
     for (ordinal, (call, final_output_slot_id)) in
         spec.final_aggregates.iter().zip(final_slots).enumerate()
     {
-        let input = relation_ordinal(
-            &spec.input_schema,
-            call.input,
-            WriterRelationFieldRole::Auxiliary,
-            work,
-        )?
-        .ok_or(FragmentCompileError::Invalid(
-            "writer final aggregate input has no multiplex channel",
-        ))?;
+        let input = inputs
+            .get(&call.input)
+            .copied()
+            .ok_or(FragmentCompileError::Invalid(
+                "writer final aggregate input has no multiplex channel",
+            ))?;
         let (function_name, resolved) = resolved_signature(&call.binding, work)?;
         calls.push(WriterFinalAggregateCall {
             frozen: Some(crate::aggregate::freeze_binding_with_creation(
@@ -403,11 +412,7 @@ pub(crate) fn lower_finish_statistics<H>(
             call.binding.function.result_type.clone(),
         ));
         work.step()?;
-    }
-    let mut outputs = BTreeMap::new();
-    for (call, slot) in spec.final_aggregates.iter().zip(final_slots) {
-        work.step()?;
-        outputs.insert(call.output, *slot);
+        outputs.entry(call.output).or_insert(*final_output_slot_id);
     }
     let mut targets = Vec::new();
     reserve_vec(&mut targets, spec.statistics_targets.len(), work)?;

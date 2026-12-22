@@ -49,7 +49,7 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, Int32Array, new_null_array};
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_api::connector::write_stack::{
-    target_ordinal_from_wire, target_ordinal_to_wire,
+    WRITE_RELATION_COLUMN_COUNT, target_ordinal_from_wire, target_ordinal_to_wire,
 };
 use novarocks_functions::{
     AggregateCallContract, AggregateKernelPhase, AggregateStateAllocator, AggregateStateColumn,
@@ -88,12 +88,35 @@ use novarocks_scalar_types::ValueTypeStorageLifetime;
 const STATE_BLOCK_BYTES: usize = 64 * 1024;
 const MAX_STATES_PER_BLOCK: usize = 4096;
 
+/// A position belongs to the layout that supplied it.
+#[derive(Clone, Copy)]
+struct InputColumn {
+    slot: SlotId,
+    position: usize,
+}
+impl InputColumn {
+    fn binding(self, schema: &ChunkSchema) -> Option<&crate::exec::chunk::ChunkSlotSchema> {
+        schema
+            .slots()
+            .get(self.position)
+            .filter(|field| field.slot_id() == self.slot)
+    }
+    fn values(self, chunk: &Chunk) -> ExecutionResult<&ArrayRef> {
+        chunk.columns().get(self.position).ok_or_else(|| {
+            failure::contract(format_args!(
+                "writer input slot {} is absent at position {}",
+                self.slot, self.position
+            ))
+        })
+    }
+}
+
 /// One prepared writer call: its exact handle and the slot it reads.
 #[derive(Clone)]
 struct WriterCall {
     handle: PreparedAggregateHandle,
     contract: Arc<AggregateCallContract>,
-    input: SlotId,
+    input: InputColumn,
 }
 
 /// The prepared handle of one writer call site, checked against its phase.
@@ -101,7 +124,7 @@ fn writer_call(
     program: &LocalProgram,
     site: ProgramCallSite,
     phase: AggregateKernelPhase,
-    input: SlotId,
+    input: InputColumn,
 ) -> ExecutionResult<WriterCall> {
     let Some(ProgramStateTemplate::Aggregate { kernel, .. }) = program.state_template(site) else {
         return Err(failure::contract(format_args!(
@@ -124,14 +147,6 @@ fn writer_call(
         contract,
         input,
     })
-}
-
-/// The ordinal of `slot` in `layout`.
-fn ordinal(layout: &StaticLayout, slot: SlotId) -> Option<usize> {
-    layout
-        .slots()
-        .iter()
-        .position(|candidate| *candidate == slot)
 }
 
 fn statistics_work(
@@ -370,7 +385,7 @@ enum PartialCallSource {
 struct PartialCallRef<'a> {
     handle: &'a PreparedAggregateHandle,
     contract: &'a Arc<AggregateCallContract>,
-    input: SlotId,
+    input: InputColumn,
 }
 enum PartialCallIter<'a> {
     Compiled(std::slice::Iter<'a, WriterCall>),
@@ -390,7 +405,10 @@ impl<'a> Iterator for PartialCallIter<'a> {
             Self::Prepared(calls) => calls.next().map(|call| PartialCallRef {
                 handle: call.handle(),
                 contract: call.handle().contract(),
-                input: call.input(),
+                input: InputColumn {
+                    slot: call.input(),
+                    position: call.input_position(),
+                },
             }),
         }
     }
@@ -472,6 +490,10 @@ pub(crate) struct WriterPartialOperatorFactory {
 }
 
 impl WriterPartialOperatorFactory {
+    pub(super) fn output_positions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.calls.positions()
+    }
+
     #[cfg(test)]
     /// The PlanTree/local host already prepared its independent frozen calls.
     /// Create only this runtime header under the actual installed preparation
@@ -549,14 +571,14 @@ impl WriterPartialOperatorFactory {
                 node,
                 call: failure::index(IndexKind::PartialCall, ordinal_in_node)?,
             };
-            if ordinal(&projection.layout, call.input_slot_id).is_none() {
+            let Some(input) = projection.layout.slot_position(call.input_slot_id) else {
                 return Err(failure::contract(format_args!(
                     "compiled writer partial call {site:?} reads slot {} outside its projection",
                     call.input_slot_id
                 )));
-            }
-            let output = ordinal(writer_multiplex_layout, call.intermediate_slot_id)
-                .filter(|ordinal| *ordinal > 3)
+            };
+            let output = writer_multiplex_layout.slot_position(call.intermediate_slot_id)
+                .filter(|ordinal| *ordinal >= WRITE_RELATION_COLUMN_COUNT)
                 .ok_or_else(|| {
                     failure::contract(format_args!(
                         "compiled writer partial call {site:?} writes slot {} outside its auxiliary channels",
@@ -567,7 +589,10 @@ impl WriterPartialOperatorFactory {
                 program,
                 site,
                 AggregateKernelPhase::Partial,
-                call.input_slot_id,
+                InputColumn {
+                    slot: call.input_slot_id,
+                    position: input,
+                },
             )?;
             let binding = writer_multiplex_layout
                 .value_binding_at(output)
@@ -681,12 +706,11 @@ impl WriterPartialOperator {
         let mapping = vec![0usize; rows];
         let states = self.states.as_mut().expect("states were created");
         for (call, column) in self.calls.iter().zip(states.iter_mut()) {
-            let values = chunk.column_by_slot_id(call.input)?;
-            let arguments = [EvaluatedArgument::Column(&values)];
+            let values = call.input.values(chunk)?;
+            let arguments = [EvaluatedArgument::Column(values)];
             let source = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
-                chunk
-                    .chunk_schema()
-                    .slot(call.input)
+                call.input
+                    .binding(chunk.chunk_schema())
                     .ok_or_else(|| {
                         ConstructionFailure::InvalidSource(
                             "writer typed input slot is absent".into(),
@@ -874,7 +898,7 @@ impl InputEncodingPolicy for WriterPartialOperator {
     ) -> bool {
         self.calls
             .iter()
-            .filter(|call| call.input == occurrence.slot)
+            .filter(|call| call.input.slot == occurrence.slot)
             .all(|call| {
                 occurrence.path.is_empty()
                     && matches!(occurrence.carrier, DataType::Dictionary(key, values) if key.as_ref() == &DataType::Int32 && matches!(values.as_ref(), DataType::Utf8 | DataType::LargeUtf8))
@@ -921,7 +945,7 @@ pub(crate) struct CompiledFinishStatistics {
     /// by one final channel per call.
     final_layout: StaticLayout,
     final_slots: Arc<[SlotId]>,
-    grouping: SlotId,
+    grouping: InputColumn,
     positions: Arc<BTreeMap<u32, Vec<usize>>>,
     error: Arc<RuntimeErrorState>,
 }
@@ -966,7 +990,8 @@ impl CompiledFinishStatistics {
                 )));
             }
         };
-        let grouping = ordinal(writer_multiplex_layout, statistics.grouping_input_slot_id)
+        let grouping = writer_multiplex_layout
+            .slot_position(statistics.grouping_input_slot_id)
             .ok_or_else(|| invalid(format_args!("groups by a slot outside its writer relation")))?;
         if grouping != 1
             || writer_multiplex_layout.schema().field(grouping).data_type() != &DataType::Int32
@@ -986,8 +1011,9 @@ impl CompiledFinishStatistics {
                 node,
                 call: failure::index(IndexKind::FinalCall, call_ordinal)?,
             };
-            let input = ordinal(writer_multiplex_layout, call.intermediate_input_slot_id)
-                .filter(|ordinal| *ordinal > 3)
+            let input = writer_multiplex_layout
+                .slot_position(call.intermediate_input_slot_id)
+                .filter(|ordinal| *ordinal >= WRITE_RELATION_COLUMN_COUNT)
                 .ok_or_else(|| {
                     invalid(format_args!(
                         "final call {call_ordinal} reads slot {} outside its auxiliary channels",
@@ -998,7 +1024,10 @@ impl CompiledFinishStatistics {
                 program,
                 site,
                 AggregateKernelPhase::Final,
-                call.intermediate_input_slot_id,
+                InputColumn {
+                    slot: call.intermediate_input_slot_id,
+                    position: input,
+                },
             )?;
             if writer_multiplex_layout.schema().field(input).data_type()
                 != prepared.contract.intermediate_type().data_type()
@@ -1020,7 +1049,7 @@ impl CompiledFinishStatistics {
             .map(|(position, slot)| (slot, position))
             .collect();
         let mut positions = BTreeMap::new();
-        let mut mappings = Vec::new();
+
         for target in &statistics.targets {
             let mut selected = Vec::with_capacity(target.final_output_slots.len());
             for (ordinal, slot) in target.final_output_slots.iter().enumerate() {
@@ -1043,7 +1072,6 @@ impl CompiledFinishStatistics {
                     )));
                 }
                 selected.push(position);
-                mappings.push((target.write_target_ordinal, *slot));
             }
             if positions
                 .insert(target.write_target_ordinal, selected)
@@ -1055,14 +1083,18 @@ impl CompiledFinishStatistics {
                 )));
             }
         }
-        let coverage = FinishStatisticsCoverage::new(
-            final_aggregates
-                .calls
-                .iter()
-                .map(|call| (call.intermediate_input_slot_id, call.final_output_slot_id))
-                .collect(),
-            Some(mappings),
-        );
+        let positions = Arc::new(positions);
+        let mut channel_to_call =
+            vec![None; writer_multiplex_layout.slots().len() - WRITE_RELATION_COLUMN_COUNT];
+        for (ordinal, call) in calls.iter().enumerate() {
+            let channel = call.input.position - WRITE_RELATION_COLUMN_COUNT;
+            channel_to_call[channel].get_or_insert(ordinal);
+        }
+        let coverage = FinishStatisticsCoverage {
+            calls: calls.len(),
+            channel_to_call: channel_to_call.into(),
+            positions: Arc::clone(&positions),
+        };
         Ok(Some((
             coverage,
             Arc::new(Self {
@@ -1070,8 +1102,11 @@ impl CompiledFinishStatistics {
                 calls: Arc::from(calls),
                 final_layout: writer_multiplex_layout.clone(),
                 final_slots: Arc::from(slots),
-                grouping: statistics.grouping_input_slot_id,
-                positions: Arc::new(positions),
+                grouping: InputColumn {
+                    slot: statistics.grouping_input_slot_id,
+                    position: grouping,
+                },
+                positions,
                 error,
             }),
         )))
@@ -1307,7 +1342,14 @@ fn prepared_final_in(
                 calls: calls.clone(),
             },
             calls: FinalCallSource::Prepared(calls),
-            grouping: grouping_input,
+            grouping: InputColumn {
+                slot: grouping_input,
+                position: input_schema.index_of(grouping_input).ok_or_else(|| {
+                    ConstructionFailure::InvalidSource(
+                        "writer final grouping source is absent".into(),
+                    )
+                })?,
+            },
             output_layout: None,
             input_schema: Some(input_schema),
             _creation: Some(owner.storage_lifetime()),
@@ -1327,7 +1369,7 @@ type WriterFinalAggregationStep = Transform<WriterFinalAggregationOperator, Hydr
 struct WriterFinalAggregationOperator {
     name: String,
     calls: FinalCallSource,
-    grouping: SlotId,
+    grouping: InputColumn,
     output_layout: Option<StaticLayout>,
     input_schema: Option<ChunkSchemaRef>,
     _creation: Option<ValueTypeStorageLifetime>,
@@ -1369,7 +1411,7 @@ impl WriterFinalAggregationOperator {
     /// Each row's target group, creating a target's group with one initial
     /// state per call on its first row.
     fn assign_groups(&mut self, chunk: &Chunk) -> ExecutionResult<Vec<usize>> {
-        let targets = chunk.column_by_slot_id(self.grouping)?;
+        let targets = self.grouping.values(chunk)?;
         let targets = targets
             .as_any()
             .downcast_ref::<Int32Array>()
@@ -1412,7 +1454,7 @@ impl WriterFinalAggregationOperator {
             )
             .into());
         }
-        let grouping = chunk.chunk_schema().slot(self.grouping).ok_or_else(|| {
+        let grouping = self.grouping.binding(chunk.chunk_schema()).ok_or_else(|| {
             ConstructionFailure::InvalidSource("writer final grouping occurrence is absent".into())
         })?;
         if grouping.typed_binding().value_type().kind()
@@ -1424,7 +1466,7 @@ impl WriterFinalAggregationOperator {
             .into());
         }
         for call in self.calls.iter() {
-            let slot = chunk.chunk_schema().slot(call.input).ok_or_else(|| {
+            let slot = call.input.binding(chunk.chunk_schema()).ok_or_else(|| {
                 ConstructionFailure::InvalidSource("writer final state occurrence is absent".into())
             })?;
             let actual = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
@@ -1459,7 +1501,7 @@ impl WriterFinalAggregationOperator {
                 )
                 .into());
             }
-            let values = chunk.column_by_slot_id(call.input)?;
+            let values = call.input.values(chunk)?;
             // A NULL channel carries no state of this call on that row.
             let selected = (0..rows)
                 .filter(|row| !values.is_null(*row))
@@ -1473,7 +1515,7 @@ impl WriterFinalAggregationOperator {
             let input = SelectedAggregateMergeInput::try_new(
                 call.contract.as_ref(),
                 selection,
-                EvaluatedArgument::Column(&values),
+                EvaluatedArgument::Column(values),
                 &self.control,
             )?;
             let mut frame = column.prepare_merge_batch_evaluation(&groups, input, &self.control)?;
@@ -1582,7 +1624,7 @@ impl OperatorLifecycle for WriterFinalAggregationOperator {
             }
         };
         if let Some(input) = &self.input_schema {
-            let grouping = input.slot(self.grouping).ok_or_else(|| {
+            let grouping = self.grouping.binding(input).ok_or_else(|| {
                 ConstructionFailure::InvalidSource("writer final grouping source is absent".into())
             })?;
             if grouping.typed_binding().value_type().kind()
@@ -1601,7 +1643,7 @@ impl OperatorLifecycle for WriterFinalAggregationOperator {
                     )
                     .into());
                 }
-                let source = input.slot(call.input).ok_or_else(|| {
+                let source = call.input.binding(input).ok_or_else(|| {
                     ConstructionFailure::InvalidSource("writer final state input is absent".into())
                 })?;
                 let actual = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(

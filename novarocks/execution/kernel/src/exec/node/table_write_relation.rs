@@ -484,13 +484,10 @@ impl WriterMultiplexRelationTemplate {
                 "compiled writer relation requires complete bindings",
             ));
         }
-        if layout.slots().len() < WRITE_RELATION_COLUMN_COUNT
-            || layout.slots().len() - WRITE_RELATION_COLUMN_COUNT
-                > novarocks_connector_api::connector::write_stack::MAX_WRITER_AUXILIARY_CHANNELS
-        {
+        if layout.slots().len() < WRITE_RELATION_COLUMN_COUNT {
             return Err(relation_failure(
                 WriteRelationViolation::Layout,
-                "writer relation column count exceeds its frozen contract",
+                "writer relation lacks its fixed prefix",
             ));
         }
         novarocks_connector_api::connector::write_stack::relation::validate_writer_prefix_schema(

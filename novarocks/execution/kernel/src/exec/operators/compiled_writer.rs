@@ -93,8 +93,7 @@ pub(crate) fn compiled_table_writer_factory(
         )));
     };
     let partial_aggregate_factory =
-        WriterPartialOperatorFactory::try_new(program, id, Arc::clone(error))?
-            .map(|factory| Arc::new(factory) as Arc<dyn OperatorFactory>);
+        WriterPartialOperatorFactory::try_new(program, id, Arc::clone(error))?;
     let projection = CompiledWriterProjection::try_new(Arc::clone(program), id, Arc::clone(error))?;
     let relation = WriterMultiplexRelationTemplate::try_new(writer_multiplex_layout)?;
     if relation.slots() != node.output_layout().slots() {

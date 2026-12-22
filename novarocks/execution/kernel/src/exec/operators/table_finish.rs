@@ -46,9 +46,7 @@ fn finish_connector(source: novarocks_connector_types::ConnectorError) -> Execut
     .into()
 }
 
-#[cfg(test)]
-use std::collections::BTreeMap;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -99,56 +97,13 @@ use crate::exec::pipeline::step::{NextStep, StepResult};
 use crate::runtime::profile::{OperatorProfiles, ProfileUnit};
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 
-#[derive(Clone, Debug, Default)]
-struct FinishCoverageCalls(
-    Vec<(
-        novarocks_local_program::SlotId,
-        novarocks_local_program::SlotId,
-    )>,
-);
-impl FinishCoverageCalls {
-    fn len(&self) -> usize {
-        self.0.len()
-    }
-    fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-    fn iter(
-        &self,
-    ) -> impl Iterator<
-        Item = (
-            novarocks_local_program::SlotId,
-            novarocks_local_program::SlotId,
-        ),
-    > + '_ {
-        self.0.iter().copied()
-    }
-}
-
-/// The slot facts a finish's statistics are checked against: each final
-/// call's intermediate input and final output channel, in call order, and
-/// each target and the final outputs it selects.
-/// Coverage, completeness and channel mapping are judged from these alone,
-/// identically for every statistics owner.
+/// Channels index the writer relation tail. Grouped positions also include
+/// the target ordinal at zero and are shared with the Root row producer.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FinishStatisticsCoverage {
-    calls: FinishCoverageCalls,
-    mappings: Option<Vec<(u32, novarocks_local_program::SlotId)>>,
-}
-
-impl FinishStatisticsCoverage {
-    pub(crate) fn new(
-        calls: Vec<(
-            novarocks_local_program::SlotId,
-            novarocks_local_program::SlotId,
-        )>,
-        mappings: Option<Vec<(u32, novarocks_local_program::SlotId)>>,
-    ) -> Self {
-        Self {
-            calls: FinishCoverageCalls(calls),
-            mappings,
-        }
-    }
+    pub(super) channel_to_call: Arc<[Option<usize>]>,
+    pub(super) calls: usize,
+    pub(super) positions: Arc<BTreeMap<u32, Vec<usize>>>,
 }
 
 /// The compiled owner of a finish's statistics supplies the
@@ -373,18 +328,6 @@ impl TableFinishOperatorFactory {
             statistics: self.statistics.clone(),
             #[cfg(novarocks_dev_controls)]
             aggregate_guard: Arc::clone(&self.aggregate_guard),
-            channel_to_call: self
-                .writer_schema
-                .slots()
-                .iter()
-                .skip(novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT)
-                .map(|slot| {
-                    self.coverage
-                        .calls
-                        .iter()
-                        .position(|(input, _)| input == *slot)
-                })
-                .collect(),
             parallelism_error,
             rows: WriteRowCountAccumulator::new(),
             logical_rows: None,
@@ -605,7 +548,6 @@ struct TableFinishOperator {
     statistics: Option<Arc<dyn FinishStatisticsFactory>>,
     #[cfg(novarocks_dev_controls)]
     aggregate_guard: Arc<dyn TableWriteAggregateFaultHook>,
-    channel_to_call: Vec<Option<usize>>,
     parallelism_error: Option<ExecutionFailure>,
     rows: WriteRowCountAccumulator,
     // Set only by the finish-owned logical input after both inputs reach EOS.
@@ -763,20 +705,10 @@ impl TableFinishOperator {
         let row_count = (!columns.row_counts.is_null(row)).then(|| columns.row_counts.value(row));
         let fragment_len =
             (!columns.fragments.is_null(row)).then(|| columns.fragments.value(row).len());
-        let auxiliary_non_null = self
-            .writer_schema
-            .schema()?
-            .contract()
-            .auxiliary_channels()
+        let auxiliary_non_null = chunk.columns()
+            [novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT..]
             .iter()
-            .map(|channel| {
-                let slot = novarocks_local_program::SlotId::new(channel.slot_id());
-                let index = chunk
-                    .chunk_schema()
-                    .index_of(slot)
-                    .expect("exact writer schema contains every auxiliary slot");
-                !chunk.columns()[index].is_null(row)
-            })
+            .map(|array| !array.is_null(row))
             .collect::<Vec<_>>();
         validate_writer_multiplex_row(
             self.writer_schema.schema()?.contract(),
@@ -819,7 +751,7 @@ impl TableFinishOperator {
                 Ok(())
             }
             WriterRowKind::AggregatePartial => {
-                if self.coverage.calls.is_empty() {
+                if self.coverage.calls == 0 {
                     return Err(finish_contract(
                         FinishContractSite::Coverage,
                         "table finish received aggregate partials without a final aggregate plan",
@@ -828,10 +760,10 @@ impl TableFinishOperator {
                 let coverage = self
                     .aggregate_coverage
                     .entry(target.get())
-                    .or_insert_with(|| vec![false; self.coverage.calls.len()]);
+                    .or_insert_with(|| vec![false; self.coverage.calls]);
                 for (channel, non_null) in auxiliary_non_null.into_iter().enumerate() {
                     if non_null {
-                        let index = self.channel_to_call[channel].ok_or_else(|| {
+                        let index = self.coverage.channel_to_call[channel].ok_or_else(|| {
                             finish_contract(
                                 FinishContractSite::Coverage,
                                 "table finish writer auxiliary channel has no final aggregate",
@@ -846,47 +778,24 @@ impl TableFinishOperator {
     }
 
     fn validate_coverage(&self) -> ExecutionResult<()> {
-        let Some(mappings) = self.coverage.mappings.as_ref() else {
-            return if self.coverage.calls.is_empty() {
-                Ok(())
-            } else {
-                Err(finish_contract(
-                    FinishContractSite::Coverage,
-                    "table finish final aggregates are missing statistics selection",
-                ))
-            };
-        };
-        let call_by_output = self
-            .coverage
-            .calls
-            .iter()
-            .enumerate()
-            .map(|(index, (_, output))| (output, index))
-            .collect::<HashMap<_, _>>();
-        for (grouping_key, input_value_slot_id) in mappings {
-            let call = call_by_output
-                .get(input_value_slot_id)
-                .copied()
-                .ok_or_else(|| {
-                    finish_contract(
+        for (grouping_key, positions) in self.coverage.positions.iter() {
+            for &position in positions {
+                let call = position - 1;
+                if !self
+                    .aggregate_coverage
+                    .get(grouping_key)
+                    .and_then(|coverage| coverage.get(call))
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    return Err(finish_contract(
                         FinishContractSite::Coverage,
-                        "table finish statistics selection references an unknown final output",
-                    )
-                })?;
-            if !self
-                .aggregate_coverage
-                .get(grouping_key)
-                .and_then(|coverage| coverage.get(call))
-                .copied()
-                .unwrap_or(false)
-            {
-                return Err(finish_contract(
-                    FinishContractSite::Coverage,
-                    format_args!(
-                        "table finish target {} has no non-null aggregate partial for channel {}",
-                        grouping_key, call
-                    ),
-                ));
+                        format_args!(
+                            "table finish target {} has no non-null aggregate partial for channel {}",
+                            grouping_key, call
+                        ),
+                    ));
+                }
             }
         }
         Ok(())
@@ -958,10 +867,9 @@ impl TableFinishOperator {
     fn validate_final_groups_complete(&self) -> ExecutionResult<()> {
         let expected = self
             .coverage
-            .mappings
-            .iter()
-            .flatten()
-            .map(|(grouping_key, _)| *grouping_key)
+            .positions
+            .keys()
+            .copied()
             .collect::<HashSet<_>>();
         if expected == self.final_groups_seen {
             return Ok(());
@@ -1043,15 +951,18 @@ impl OperatorLifecycle for TableFinishOperator {
             self.phase = FinishPhase::Failed;
             return Err(error);
         }
-        if self.coverage.calls.is_empty() != self.coverage.mappings.is_none() {
+        if (self.coverage.calls == 0) != self.coverage.positions.is_empty() {
             self.phase = FinishPhase::Failed;
             return Err(finish_contract(
                 FinishContractSite::Coverage,
                 "table finish final aggregate and statistics selection must be both empty or both present",
             ));
         }
-        if self.channel_to_call.iter().any(Option::is_none)
-            || self.channel_to_call.len() != self.coverage.calls.len()
+        if self.coverage.channel_to_call.iter().any(Option::is_none)
+            || self.coverage.channel_to_call.len() != self.coverage.calls
+            || self.writer_schema.slots().len().checked_sub(
+                novarocks_connector_api::connector::write_stack::WRITE_RELATION_COLUMN_COUNT,
+            ) != Some(self.coverage.calls)
         {
             self.phase = FinishPhase::Failed;
             return Err(finish_contract(
@@ -1082,7 +993,7 @@ impl OperatorLifecycle for TableFinishOperator {
         }
 
         self.grouped_control = Some(control);
-        if self.coverage.calls.is_empty() {
+        if self.coverage.calls == 0 {
             return Ok(());
         }
         let mut aggregate = match self.statistics.as_ref() {

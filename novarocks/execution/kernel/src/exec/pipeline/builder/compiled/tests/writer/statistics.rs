@@ -284,7 +284,14 @@ fn with_requests<'a>(
 
 /// The two-fragment plan of `INSERT INTO t VALUES <rows>` into write
 /// target `target`, collecting a Theta sketch of each column.
-fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
+#[derive(Clone, Copy)]
+enum Channels {
+    Ordered,
+    Sparse,
+    Permuted,
+}
+
+fn plan(target: u32, rows: &[(i64, Option<&str>)], layout: Channels) -> (PhysicalPlan, NodeId) {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
     let catalog = theta_catalog();
@@ -359,7 +366,12 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
         .unwrap();
     let writer = builder.reserve_node_id().unwrap();
     let mut fields = relation_fields(&mut builder, writer, None).into_vec();
-    for channel in 0..2 {
+    let (positions, width) = match layout {
+        Channels::Ordered => (&[4, 5][..], 2),
+        Channels::Sparse => (&[6, 4][..], 3),
+        Channels::Permuted => (&[6, 4, 5][..], 3),
+    };
+    for channel in 0..width {
         let value = builder
             .add_value(
                 ty(DataType::Binary, true),
@@ -377,11 +389,11 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
         });
     }
     let partial = AggregatePhase::Partial;
-    let partial_aggregates = (0..2)
+    let partial_aggregates = (0..positions.len())
         .map(|channel| WriterAggregateCall {
-            input: values[channel],
-            binding: theta_binding(&catalog, &inputs()[channel], partial),
-            output: fields[4 + channel].value,
+            input: values[channel % 2],
+            binding: theta_binding(&catalog, &inputs()[channel % 2], partial),
+            output: fields[positions[channel]].value,
         })
         .collect::<Box<[_]>>();
     let draft = draft();
@@ -527,11 +539,11 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
         })
         .unwrap();
     let finish = builder.reserve_node_id().unwrap();
-    let outputs = relation_fields(&mut builder, finish, Some(2));
+    let outputs = relation_fields(&mut builder, finish, Some(positions.len()));
     let final_phase = AggregatePhase::Final;
-    let final_aggregates = (0..2)
+    let mut final_aggregates = (0..positions.len())
         .map(|channel| {
-            let binding = theta_binding(&catalog, &inputs()[channel], final_phase);
+            let binding = theta_binding(&catalog, &inputs()[channel % 2], final_phase);
             let output = builder
                 .add_value(
                     binding.function.result_type.clone(),
@@ -542,12 +554,16 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
                 )
                 .unwrap();
             WriterAggregateCall {
-                input: imported[4 + channel].value,
+                input: imported[positions[channel]].value,
                 binding,
                 output,
             }
         })
         .collect::<Box<[_]>>();
+    let final_outputs = final_aggregates.iter().map(|call| call.output).collect();
+    if matches!(layout, Channels::Permuted) {
+        final_aggregates.swap(0, 1);
+    }
     builder
         .insert_node_unchecked(PhysicalNode {
             expressions: None,
@@ -578,7 +594,7 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
                 final_aggregates: final_aggregates.clone(),
                 statistics_targets: Box::from([WriterStatisticsTarget {
                     write_target_ordinal: ordinal,
-                    final_outputs: final_aggregates.iter().map(|call| call.output).collect(),
+                    final_outputs,
                 }]),
             }),
         })
@@ -681,9 +697,24 @@ fn compiled_with_finish_package(
     finish_dop: usize,
     finish_package: impl FnOnce(FragmentPackage) -> FragmentPackage,
 ) -> Compiled {
+    compile_statistics_plan(
+        plan(target, rows, Channels::Ordered),
+        target,
+        writer_dop,
+        finish_dop,
+        finish_package,
+    )
+}
+
+fn compile_statistics_plan(
+    (plan, receiver): (PhysicalPlan, NodeId),
+    target: u32,
+    writer_dop: usize,
+    finish_dop: usize,
+    finish_package: impl FnOnce(FragmentPackage) -> FragmentPackage,
+) -> Compiled {
     let catalog = theta_catalog();
     let ordinal = WriteTargetOrdinal::try_new(target).unwrap();
-    let (plan, receiver) = plan(target, rows);
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
         admissions.insert(id, admission());
@@ -1872,5 +1903,92 @@ fn root_positive_source_structural_compiled_statistics_canonical_owner() {
             )
             .expect("canonical schema and actual batch carriers");
         }
+    }
+}
+
+#[test]
+fn statistics_bind_sparse_channels_and_reordered_final_calls_in_manifest_order() {
+    let rows = [(12, Some("one")), (23, None), (42, Some("one"))];
+    for layout in [Channels::Sparse, Channels::Permuted] {
+        let compiled = compile_statistics_plan(plan(0, &rows, layout), 0, 1, 1, |package| package);
+        let state = statistics_state(theta_function_set());
+        let recorded = Arc::new(Mutex::new(Recorded::default()));
+        let writer = compiled_table_writer_factory(
+            &compiled.writer,
+            compiled.writer.graph().root(),
+            0,
+            &binding(&recorded),
+            &state.error_state(),
+            crate::exec::pipeline::driver_step::WorkPages::ENGINE,
+        )
+        .unwrap();
+        let output = run_writer(&writer, &[vec![page(&compiled.writer, &rows)]], &state);
+        let [number, text] = expected_theta(&rows);
+        let partial = output[0]
+            .iter()
+            .find(|chunk| {
+                chunk.columns()[0]
+                    .as_any()
+                    .downcast_ref::<Int8Array>()
+                    .unwrap()
+                    .value(0)
+                    == WriterRowKind::AggregatePartial.to_wire()
+            })
+            .unwrap();
+        let channel = |i: usize| {
+            partial.columns()[i]
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+        };
+        assert_eq!(channel(4).value(0), text);
+        assert_eq!(channel(6).value(0), number);
+        if matches!(layout, Channels::Sparse) {
+            assert!(channel(5).is_null(0));
+            continue;
+        }
+        assert_eq!(channel(5).value(0), number);
+
+        let root = compiled.finish.graph().root();
+        let ProgramNodeKind::TableFinish {
+            final_aggregates,
+            writer_multiplex_layout,
+            ..
+        } = compiled.finish.graph().nodes()[root.index()].kind()
+        else {
+            panic!("actual finish")
+        };
+        let statistics = final_aggregates.statistics.as_ref().unwrap();
+        assert_eq!(
+            writer_multiplex_layout.slot_position(statistics.grouping_input_slot_id),
+            Some(1)
+        );
+        assert_eq!(
+            statistics.targets[0].final_output_slots,
+            [
+                final_aggregates.calls[1].final_output_slot_id,
+                final_aggregates.calls[0].final_output_slot_id,
+                final_aggregates.calls[2].final_output_slot_id
+            ]
+        );
+        let finish = compiled_table_finish_factory(
+            &compiled.finish,
+            root,
+            0,
+            &TableFinishRuntimeBinding::new(Arc::new(AcceptCarriers)),
+            &state.error_state(),
+        )
+        .unwrap();
+        let result = run_finish(
+            &finish,
+            &compiled_relation(&compiled.finish),
+            &output[0],
+            &state,
+        )
+        .unwrap();
+        assert_eq!(
+            bodies(&result),
+            [(0, 0, number.clone()), (0, 1, text), (0, 2, number)]
+        );
     }
 }

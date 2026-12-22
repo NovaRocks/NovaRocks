@@ -101,6 +101,9 @@ fn source() -> Source {
         calls.push(PreparedWriterAggregateCall::new(
             kernel.clone(),
             call.intermediate_input_slot_id,
+            writer_multiplex_layout
+                .slot_position(call.intermediate_input_slot_id)
+                .unwrap(),
             call.final_output_slot_id,
             ordinal + 1,
             owner.storage_lifetime(),
@@ -184,6 +187,10 @@ fn prepared_statistics_preserve_large_and_small_bodies_in_one_target_row() {
         .unwrap()
         .unwrap();
 
+    assert_eq!(statistics.grouping.position, 1);
+    assert_eq!(statistics.positions[&0], [1, 2]);
+    assert_eq!(statistics.calls[0].input.position, 4);
+    assert_eq!(statistics.calls[1].input.position, 5);
     // The compiled layout supplies the original writer relation to the
     // final aggregate. Build its actual grouped output declaration here.
     let owner = construction
