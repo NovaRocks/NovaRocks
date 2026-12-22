@@ -18,12 +18,12 @@
 //! Core-selected diagnostic cut publication through the original owner.
 
 use super::*;
-use crate::task_execution::error::TaskExecutionError;
-use crate::task_execution::graph::TaskGraph;
-use crate::task_execution::host::publication::{
+use crate::task_execution::diagnostics::{
     DiagnosticPayloadAddress, DiagnosticSourceSnapshot, OriginalDiagnosticBinding,
     OriginalDiagnosticPayload, OriginalDiagnosticRecords,
 };
+use crate::task_execution::error::TaskExecutionError;
+use crate::task_execution::graph::TaskGraph;
 use novarocks_attempt::publication::{
     DiagnosticClosure, DiagnosticMissing, DiagnosticPublication, DiagnosticSources,
     DiagnosticTaskObservation, RuntimeFilterDiagnostic, SplitDiagnosticObservation,

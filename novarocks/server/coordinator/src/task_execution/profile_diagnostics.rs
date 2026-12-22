@@ -206,7 +206,7 @@ fn resolve_selected_diagnostic_sources(
     original: novarocks_coordination_types::AttemptComputationCut,
     binding: DiagnosticSelectionBinding<'_>,
     cut: &novarocks_attempt::publication::DiagnosticPublication,
-    sources: super::host::publication::DiagnosticSourceSnapshot,
+    sources: super::diagnostics::DiagnosticSourceSnapshot,
 ) -> Result<
     (
         NodeExecutionRuntimeFilterContributions,
@@ -294,6 +294,18 @@ impl TaskFinalInfoCollector {
         wake: Arc<dyn StatusIntakeWake>,
     ) -> Self {
         let _ = (transport, wake);
+        if enabled {
+            Self::for_profile(graph)
+        } else {
+            Self::from_frozen_graph(graph, false)
+        }
+    }
+
+    pub(crate) fn for_profile(graph: &TaskGraph) -> Self {
+        Self::from_frozen_graph(graph, true)
+    }
+
+    fn from_frozen_graph(graph: &TaskGraph, enabled: bool) -> Self {
         let expected: Arc<[TaskIdentity]> = if enabled {
             graph.tasks().map(TaskNode::identity).collect()
         } else {
@@ -370,7 +382,7 @@ impl TaskFinalInfoCollector {
         &mut self,
         ready: ComputationReadyToken,
         cut: &novarocks_attempt::publication::DiagnosticPublication,
-        sources: super::host::publication::DiagnosticSourceSnapshot,
+        sources: super::diagnostics::DiagnosticSourceSnapshot,
         mut resolve: impl FnMut(
             novarocks_attempt::input::FinalTaskInfoRef,
         ) -> Result<Arc<FinalTaskInfo>, super::error::TaskExecutionError>,
