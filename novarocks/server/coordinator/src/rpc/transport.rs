@@ -15,8 +15,20 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ApplyEvent {
+    Waiting,
+    Ready,
+    Materialize,
+    Encode,
+    Submitted,
+}
+
 #[derive(Clone)]
 pub(crate) struct Client {
+    #[cfg(test)]
+    pub(crate) observe: Option<Arc<dyn Fn(ApplyEvent) + Send + Sync>>,
     calls: calls::Client,
     #[cfg(novarocks_dev_controls)]
     control_rpc: Option<Arc<crate::test_session::control_rpc::ControlRpc>>,
@@ -30,12 +42,21 @@ impl std::ops::Deref for Client {
 }
 
 impl Client {
+    #[cfg(test)]
+    pub(crate) fn observe_apply(&self, event: ApplyEvent) {
+        if let Some(observe) = &self.observe {
+            observe(event);
+        }
+    }
+
     pub(crate) fn for_backend_in(
         roster: Arc<[FrozenBackendDescriptor]>,
         index: usize,
         runtime: CoordinatorDataRuntime,
     ) -> Self {
         Self {
+            #[cfg(test)]
+            observe: None,
             calls: calls::Client::for_backend_in(roster, index, runtime.calls),
             #[cfg(novarocks_dev_controls)]
             control_rpc: runtime.control_rpc,
@@ -56,6 +77,8 @@ impl Client {
         runtime: CoordinatorDataRuntime,
     ) -> Self {
         Self {
+            #[cfg(test)]
+            observe: None,
             calls: calls::Client::endpoint_for_test(endpoint, domain, peer, runtime.calls),
             #[cfg(novarocks_dev_controls)]
             control_rpc: runtime.control_rpc,
@@ -64,6 +87,8 @@ impl Client {
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn observation_probe(&self) -> Self {
         Self {
+            #[cfg(test)]
+            observe: None,
             calls: self.calls.observation_probe(),
             control_rpc: None,
         }

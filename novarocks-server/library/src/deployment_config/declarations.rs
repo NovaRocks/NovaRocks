@@ -448,6 +448,14 @@ macro_rules! role_inputs {
 pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     owner: SERVER,
     properties: role_inputs! {
+    Plugin, "access-control.name", Both, Supported(Enum(&["default", "allow-all", "read-only", "file"])), Required,
+        "System access control implementation";
+    Plugin, "security.config-file", Both, Supported(NonEmptyText), Required,
+        "Authorization JSON file or URL", true;
+    Plugin, "security.json-pointer", Both, Supported(Text), Trino(""),
+        "JSON Pointer to the authorization rules";
+    Plugin, "security.refresh-period", Both, Supported(Duration), Unavailable,
+        "Authorization rules refresh interval";
     Plugin, "password-authenticator.name", Both, Supported(Enum(&["file", "ldap"])), Required,
         "PASSWORD authenticator implementation";
     Plugin, "ldap.url", Both, Supported(NonEmptyText), Required,
@@ -614,10 +622,16 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Sampled whole-query total memory, currently equal to user memory" => "Enforce combined query and revocable memory across execution processes";
     Server, "memory.heap-headroom-per-node", Be, Resource(ProtectionKey::HeapHeadroom.request()), Unavailable,
         "Reserve for untracked allocations" => "Reserve process headroom outside governed capacity";
+    Server, "task.max-local-exchange-buffer-size", Be, Supported(DataSize), Trino("128MB"),
+        "Shared retained byte watermark per local exchange or fan-in queue";
+    Server, "exchange.max-response-size", Be, Supported(DataSize), Trino("16MB"),
+        "Preferred Exchange delivery size advertised by the receiving Worker";
+    Server, "exchange.http-client.max-response-content-length", Be, Supported(DataSize), Trino("64MB"),
+        "Maximum Exchange delivery protobuf length on the receiving Worker";
     Server, "exchange.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
         "Outstanding wire payload bytes per exchange receive instance";
     Server, "sink.max-buffer-size", Be, Supported(DataSize), Trino("32MB"),
-        "Exchange send buffer soft threshold in bytes per output";
+        "Soft threshold in bytes for each Exchange output group and Root queue";
     Server, "driver.max-page-partitioning-buffer-size", Be, Supported(DataSize), Trino("32MB"),
         "Partitioned output buffer budget used to derive the byte target per destination";
     Server, "log.enable-console", Both, Supported(Boolean), Fixed("true"),
@@ -748,14 +762,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Bytes";
     Sidecar, "novarocks.runtime.io-coalesce-read-max-distance-size", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
-    Sidecar, "novarocks.runtime.local-exchange-buffer-mem-limit-per-driver", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.local-exchange-max-buffered-rows", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
     Sidecar, "novarocks.runtime.mem-limit", Both, Supported(Text), Unavailable,
         "Process memory bound";
-    Sidecar, "novarocks.runtime.operator-buffer-chunks", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
     Sidecar, "novarocks.runtime.optimizer-query-mem-limit-bytes", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Bytes";
     Sidecar, "novarocks.runtime.pipeline-exec-thread-pool-thread-num", Both, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -780,10 +788,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.runtime.query-control-task-update-rpc-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.result-retained-bytes-per-process", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.runtime.result-retained-bytes-per-root", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
     Sidecar, "novarocks.runtime.root-result-producer-positions", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.runtime.root-result-producer-stack-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),

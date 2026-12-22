@@ -54,9 +54,8 @@ fn main() {
     // cloning an untracked Vec for every poll.
     config.bytes([
         ".novarocks.result.RootData.body",
-        ".novarocks.CreateTaskRequest.frozen_fragment",
-        ".novarocks.CreateTaskRequest.creation_metadata",
-        ".novarocks.FrozenFragment.package",
+        ".novarocks.CreateTaskRequest.fragment_package",
+        ".novarocks.CreateTaskRequest.deployment",
         ".novarocks.ExchangeUnitData.payload",
     ]);
     let descriptors = config

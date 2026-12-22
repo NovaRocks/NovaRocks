@@ -20,7 +20,8 @@
 use crate::control::HeaderFacts;
 use crate::creation::RequestReplyTag;
 use crate::domain::{
-    CredentialState, NodeExecutionDomainInput, NodeExecutionDomains, TaskDomainInput, TaskDomains,
+    CredentialState, NodeExecutionDomainInput, NodeExecutionDomains, TaskDomainDecision,
+    TaskDomainInput, TaskDomains,
 };
 use crate::{
     conclusion::{adjudicate, terminal_state, terminating_state},
@@ -37,7 +38,7 @@ use novarocks_execution_types::{
 };
 use novarocks_execution_types::{
     CancelReason, DomainProgression, DomainVersion, ExchangeEdgeId, OperationDomainFailure,
-    PlanNodeId, TaskOutputFacts, TaskResourceFacts,
+    TaskDomainApplication, TaskOutputFacts, TaskResourceFacts,
 };
 use novarocks_execution_types::{
     DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS, FinalTaskInfo, FinalTaskInfoKey,
@@ -47,8 +48,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 use std::sync::Arc;
 
-mod initial_creation;
-pub(crate) use initial_creation::InitialCreation;
+mod installation;
 
 mod answers;
 mod compact;
@@ -191,7 +191,6 @@ pub enum PhysicalFact {
 }
 #[derive(Clone, Debug, Default)]
 pub struct TaskShape {
-    pub split_nodes: BTreeSet<PlanNodeId>,
     pub edges: BTreeSet<ExchangeEdgeId>,
     pub destinations: BTreeSet<(ExchangeEdgeId, TaskIdentity)>,
 }
@@ -199,7 +198,7 @@ pub struct TaskShape {
 struct PendingTaskUpdate {
     request: NonZeroU64,
     payload: PayloadId,
-    transaction: crate::domain::TaskDomainTransaction,
+    update: TaskDomainInput,
 }
 #[derive(Debug)]
 struct PendingNodeExecutionUpdate {
@@ -263,7 +262,7 @@ pub enum NodeExecutionCommand {
     UpdateTask {
         task: TaskIdentity,
         payload: PayloadId,
-        updates: Vec<TaskDomainInput>,
+        update: TaskDomainInput,
     },
     UpdateNodeExecution {
         payload: PayloadId,
@@ -465,7 +464,7 @@ pub enum NodeExecutionInput {
     TaskUpdateApplied {
         request: NonZeroU64,
         task: TaskIdentity,
-        result: Result<Vec<Option<u64>>, TaskUpdateRefusal>,
+        result: Result<TaskDomainApplication, TaskUpdateRefusal>,
     },
     NodeExecutionUpdateApplied {
         request: NonZeroU64,
@@ -511,22 +510,20 @@ pub enum NodeExecutionInput {
         task: TaskIdentity,
         result: Result<CreationCost, AdmissionRefusal>,
     },
-    /// The same original Loader reports its complete frozen neutral shape and
-    /// initial domains. No independent host-side domain authority is created.
+    /// The original loader reports the static exchange membership.
     LoadedTask {
         task: TaskIdentity,
         result: Result<CreationCost, AdmissionRefusal>,
         shape: TaskShape,
-        initial_domains: Vec<TaskDomainInput>,
     },
     Installed {
         task: TaskIdentity,
     },
-    /// Real queued depths from applying the Core's original initial plan.
+    /// Complete queue membership captured before enabling the sampler.
     InstalledTask {
+        withdrawable_edges: BTreeSet<ExchangeEdgeId>,
         split_progress: novarocks_execution_types::SplitProgressSnapshot,
         task: TaskIdentity,
-        initial_queued: Vec<Option<u64>>,
     },
     Running {
         task: TaskIdentity,
@@ -582,6 +579,7 @@ pub enum NodeExecutionEffect {
     /// The original NodeExecution's own retention horizon elapsed. This is no
     /// physical host-removal proof; Control continues its actual cleanup.
     Expired {
+        decision: NodeExecutionClose,
         node_execution: NodeExecutionRef,
         close_epoch: NonZeroU64,
     },
@@ -629,11 +627,11 @@ pub enum NodeExecutionEffect {
         node_execution: NodeExecutionRef,
     },
 
-    ApplyTaskDomains {
+    ApplyTaskDomain {
         request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
-        progressions: Arc<Vec<DomainProgression>>,
+        change: Arc<TaskDomainInput>,
     },
     WaitTaskDomain {
         request: NonZeroU64,
@@ -698,15 +696,6 @@ pub enum NodeExecutionEffect {
         task: TaskIdentity,
         payload: PayloadId,
         reservation: NonZeroU64,
-        initial_progressions: Arc<Vec<DomainProgression>>,
-        initial_pending: bool,
-    },
-    /// Complete the original Accepted preparation's neutral initial plan.
-    /// This grants no second Work, reservation, or Task acceptance.
-    InitialPreparationReady {
-        task: TaskIdentity,
-        progressions: Arc<Vec<DomainProgression>>,
-        refusal: Option<novarocks_execution_types::DomainConflict>,
     },
     PublishTask {
         task: TaskIdentity,
@@ -782,6 +771,7 @@ pub enum NodeExecutionEffect {
         convergence: crate::convergence::TaskConvergenceSnapshot,
     },
     RetainNodeExecution {
+        decision: NodeExecutionClose,
         node_execution: NodeExecutionRef,
         close_epoch: NonZeroU64,
         inventory: crate::retention::RetainedNodeExecutionInventory,
@@ -809,7 +799,7 @@ impl NodeExecutionStep {
             matches!(
                 effect,
                 NodeExecutionEffect::ApplyNodeExecutionDomain { request, .. }
-                    | NodeExecutionEffect::ApplyTaskDomains { request, .. }
+                    | NodeExecutionEffect::ApplyTaskDomain { request, .. }
                     if *request == token
             )
         })
@@ -867,7 +857,7 @@ pub enum FilterSeal {
 }
 
 #[derive(Debug)]
-// Design: ADR-0350 (docs/adr/ADR-0350-create-node-executions-with-tasks-and-confirm-closure-independently.md)
+// Design: ADR-0350 (docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)
 pub struct NodeExecutionCore {
     identity: NodeExecutionRef,
     generation: NonZeroU64,
@@ -1050,10 +1040,20 @@ impl NodeExecutionCore {
         {
             let mut step = NodeExecutionStep::default();
             self.expire_retention(&mut step);
-            step.requests.push(NodeExecutionRequestSettlement::verdict(
+            let body = if matches!(
+                command,
+                NodeExecutionCommand::Abort { .. } | NodeExecutionCommand::Release
+            ) {
+                let mut view = answers::AnswerView::from_live(self);
+                view.state = NodeExecutionState::Gone;
+                NodeExecutionReplyBody::NodeExecution(view.acknowledgement(OperationOutcome::Gone))
+            } else {
+                NodeExecutionReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::Gone))
+            };
+            step.requests.push(NodeExecutionRequestSettlement::new(
                 request,
                 task,
-                RequestResult::Outcome(OperationOutcome::Gone),
+                Arc::new(body),
             ));
             step.effects.extend(refused_domain);
             return Ok(step);
@@ -1154,7 +1154,7 @@ impl NodeExecutionCore {
         let mut step = NodeExecutionStep::default();
         self.expire_retention(&mut step);
         if self.abandonment_deadline().is_some_and(|at| now >= at) {
-            self.begin_abort(None, NodeExecutionAbortOrigin::LocalAbandonment, &mut step)?;
+            self.begin_abort(NodeExecutionAbortOrigin::LocalAbandonment, &mut step)?;
         }
 
         match input {
@@ -1251,7 +1251,6 @@ impl NodeExecutionCore {
             }
             NodeExecutionInput::OwnerFenced | NodeExecutionInput::HostWorkFailed => {
                 self.begin_abort(
-                    None,
                     NodeExecutionAbortOrigin::RequestOrPolicy {
                         cause: AbortCause::QueryFailed,
                     },
@@ -1461,19 +1460,12 @@ impl NodeExecutionCore {
             }
             NodeExecutionInput::BindTaskShape { task, shape } => {
                 let record = self.tasks.get(&task).ok_or(CoreError::UnknownTask)?;
-                if record.phase != CreationPhase::Loading
-                    || self.task_domains.contains_key(&task)
-                    || record.initial_creation.is_some()
-                {
+                if record.phase != CreationPhase::Loading || self.task_domains.contains_key(&task) {
                     return Err(CoreError::IllegalFact);
                 }
                 self.task_domains.insert(
                     task,
-                    TaskDomains::from_frozen_shape(
-                        shape.split_nodes,
-                        shape.edges,
-                        shape.destinations,
-                    ),
+                    TaskDomains::from_frozen_shape(shape.edges, shape.destinations),
                 );
             }
             NodeExecutionInput::TaskUpdateApplied {
@@ -1524,7 +1516,6 @@ impl NodeExecutionCore {
                         // before returning the original refusal; never keep
                         // using a host whose state may have advanced.
                         self.begin_abort(
-                            None,
                             NodeExecutionAbortOrigin::RequestOrPolicy {
                                 cause: AbortCause::QueryFailed,
                             },
@@ -1724,7 +1715,6 @@ impl NodeExecutionCore {
                         // The operation's domain facts remain independent.
                         if self.state != NodeExecutionState::Releasing {
                             self.begin_abort(
-                                None,
                                 NodeExecutionAbortOrigin::RequestOrPolicy {
                                     cause: AbortCause::QueryFailed,
                                 },
@@ -1774,40 +1764,25 @@ impl NodeExecutionCore {
                 });
             }
             NodeExecutionInput::Loaded { task, result } => {
-                if self
-                    .tasks
-                    .get(&task)
-                    .is_some_and(|record| record.initial_creation.is_some())
-                {
-                    return Err(CoreError::IllegalFact);
-                }
-                self.loaded(task, result, Arc::new(Vec::new()), capacity, &mut step)?
+                self.loaded(task, result, capacity, &mut step)?
             }
             NodeExecutionInput::LoadedTask {
                 task,
                 result,
                 shape,
-                initial_domains,
             } => {
-                self.loaded_task(task, result, shape, initial_domains, capacity, &mut step)?;
+                self.loaded_task(task, result, shape, capacity, &mut step)?;
             }
             NodeExecutionInput::Installed { task } => {
-                if self
-                    .tasks
-                    .get(&task)
-                    .is_some_and(|record| record.initial_creation.is_some())
-                {
-                    return Err(CoreError::IllegalFact);
-                }
                 self.validate_installation(task, &mut step)?;
                 self.publish_installation(task, &mut step)?;
             }
             NodeExecutionInput::InstalledTask {
+                withdrawable_edges,
                 split_progress,
                 task,
-                initial_queued,
             } => {
-                self.installed_task(task, initial_queued, split_progress, &mut step)?;
+                self.installed_task(task, split_progress, withdrawable_edges, &mut step)?;
             }
             NodeExecutionInput::Running { task } | NodeExecutionInput::Flushing { task } => {
                 let target = if matches!(input, NodeExecutionInput::Running { .. }) {
@@ -1921,7 +1896,6 @@ impl NodeExecutionCore {
                     before,
                     &mut step,
                 )?;
-                self.resume_initial_after_preparation_exit(task, &mut step)?;
                 self.try_finish_completion_intent(task, &mut step)?;
                 self.retire_if_ready(task, &mut step)?;
             }
@@ -2108,8 +2082,8 @@ impl NodeExecutionCore {
             NodeExecutionCommand::UpdateTask {
                 task,
                 payload,
-                updates,
-            } => self.update_task(request, task, payload, updates, step)?,
+                update,
+            } => self.update_task(request, task, payload, update, step)?,
             NodeExecutionCommand::UpdateNodeExecution { payload, update } => {
                 self.update_node_execution(request, payload, update, step)?
             }
@@ -2202,24 +2176,13 @@ impl NodeExecutionCore {
                     NodeExecutionReplyBody::Verdict(RequestResult::Outcome(outcome)),
                 );
             }
-            NodeExecutionCommand::Abort { cause } => self.begin_abort(
-                Some(request),
-                NodeExecutionAbortOrigin::RequestOrPolicy { cause },
+            NodeExecutionCommand::Abort { cause } => self.request_close(
+                request,
+                NodeExecutionClose::Abort(NodeExecutionAbortOrigin::RequestOrPolicy { cause }),
                 step,
             )?,
             NodeExecutionCommand::Release => {
-                let first = self.closing.is_none();
-                if first {
-                    self.begin_close(NodeExecutionClose::Release, step)?;
-                }
-                step.reply(
-                    request,
-                    self.release_reply(if first {
-                        novarocks_execution_types::ReleaseOutcome::Released
-                    } else {
-                        novarocks_execution_types::ReleaseOutcome::AlreadyTerminal
-                    }),
-                );
+                self.request_close(request, NodeExecutionClose::Release, step)?
             }
         }
         Ok(())
@@ -2282,12 +2245,6 @@ impl NodeExecutionCore {
     fn header_acknowledgement(&self, outcome: OperationOutcome) -> NodeExecutionAcknowledgement {
         answers::AnswerView::from_live(self).header_acknowledgement(outcome)
     }
-    fn release_reply(
-        &self,
-        release: novarocks_execution_types::ReleaseOutcome,
-    ) -> NodeExecutionReplyBody {
-        answers::AnswerView::from_live(self).release(release)
-    }
     fn closed_outcome(&self) -> OperationOutcome {
         answers::AnswerView::from_live(self).closed_outcome()
     }
@@ -2322,13 +2279,10 @@ impl NodeExecutionCore {
                 } else {
                     NodeExecutionReplyBody::Create {
                         outcome: OperationOutcome::Idempotent,
-                        receipt: Arc::new(
-                            novarocks_execution_types::CreateTaskReceipt::from_shared(
-                                t.identity,
-                                t.initial_domain_receipts.clone(),
-                                t.published.clone(),
-                            ),
-                        ),
+                        receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::new(
+                            t.identity,
+                            t.published.clone(),
+                        )),
                     }
                 };
                 step.reply(request, body);
@@ -2399,7 +2353,6 @@ impl NodeExecutionCore {
         &mut self,
         task: TaskIdentity,
         result: Result<CreationCost, AdmissionRefusal>,
-        initial_progressions: Arc<Vec<DomainProgression>>,
         capacity: &mut impl AdmissionPort,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
@@ -2477,8 +2430,8 @@ impl NodeExecutionCore {
             // The runtime must bind this action's started dependency to the
             // preceding publication's actual commit/completion evidence.
             // The same batch transfers its actual Accepted reservation.
-            // Initial-domain classification may finish later; the original
-            // queued holder parks until that neutral plan is ready.
+            // The preparation owner derives the installed shape from
+            // the compiled package and the accepted deployment.
             step.effects.push(NodeExecutionEffect::EnqueuePreparation {
                 measured_bytes: measured_bytes.expect("Accepted with a measured input"),
                 task,
@@ -2486,8 +2439,6 @@ impl NodeExecutionCore {
                 reservation: t
                     .preparation_reservation
                     .expect("accepted preparation reservation"),
-                initial_progressions,
-                initial_pending: t.initial_creation.is_some(),
             });
         }
         t.creation_reply = Some(Arc::new(match &t.creation_refusal {
@@ -2499,9 +2450,8 @@ impl NodeExecutionCore {
             }
             _ if outcome == OperationOutcome::Accepted => NodeExecutionReplyBody::Create {
                 outcome,
-                receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::from_shared(
+                receipt: Arc::new(novarocks_execution_types::CreateTaskReceipt::new(
                     t.identity,
-                    t.initial_domain_receipts.clone(),
                     t.published.clone(),
                 )),
             },
@@ -2554,7 +2504,6 @@ impl NodeExecutionCore {
             && t.retirement_ready()
             && !self.pending_task_updates.contains_key(&task)
             && !self.task_domain_waiters.contains_key(&task)
-            && t.initial_creation.is_none()
             && t.scheduled_close_generation.is_none()
         {
             t.convergence.retire().map_err(|_| CoreError::IllegalFact)?;
@@ -2742,26 +2691,31 @@ impl NodeExecutionCore {
         }
         Ok(())
     }
+    fn request_close(
+        &mut self,
+        token: NonZeroU64,
+        decision: NodeExecutionClose,
+        step: &mut NodeExecutionStep,
+    ) -> Result<(), CoreError> {
+        let outcome = if self.closing.is_none() {
+            self.begin_close(decision, step)?;
+            OperationOutcome::Accepted
+        } else {
+            OperationOutcome::NodeExecutionTerminalReceipt
+        };
+        step.reply(
+            token,
+            NodeExecutionReplyBody::NodeExecution(self.node_execution_acknowledgement(outcome)),
+        );
+        Ok(())
+    }
     fn begin_abort(
         &mut self,
-        request: Option<NonZeroU64>,
         origin: NodeExecutionAbortOrigin,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
-        let first = self.closing.is_none();
-        if first {
+        if self.closing.is_none() {
             self.begin_close(NodeExecutionClose::Abort(origin), step)?;
-        }
-        if let Some(token) = request {
-            let outcome = if first {
-                OperationOutcome::Accepted
-            } else {
-                OperationOutcome::NodeExecutionTerminalReceipt
-            };
-            step.reply(
-                token,
-                NodeExecutionReplyBody::NodeExecution(self.node_execution_acknowledgement(outcome)),
-            );
         }
         Ok(())
     }
@@ -2912,7 +2866,7 @@ impl NodeExecutionCore {
         request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
-        updates: Vec<TaskDomainInput>,
+        update: TaskDomainInput,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
         if !matches!(self.state, NodeExecutionState::Active) {
@@ -2938,12 +2892,18 @@ impl NodeExecutionCore {
             return Ok(());
         }
         self.try_finish_completion_intent(task, step)?;
-        if self.tasks[&task].state.is_terminal() {
+        let record = &self.tasks[&task];
+        let refusal = if record.state.is_terminal() || record.conclusion.accepted.is_some() {
+            Some(OperationOutcome::TerminalRejected)
+        } else if !record.installed {
+            Some(OperationOutcome::InvalidStateOrRequest)
+        } else {
+            None
+        };
+        if let Some(outcome) = refusal {
             step.reply(
                 request,
-                NodeExecutionReplyBody::Verdict(RequestResult::Outcome(
-                    OperationOutcome::TerminalRejected,
-                )),
+                NodeExecutionReplyBody::Verdict(RequestResult::Outcome(outcome)),
             );
             step.effects
                 .push(NodeExecutionEffect::DomainRequestCompleted {
@@ -2954,14 +2914,13 @@ impl NodeExecutionCore {
             return Ok(());
         }
         if self.pending_task_updates.contains_key(&task)
-            || self.tasks[&task].initial_creation.is_some()
             || self.task_domain_waiters.contains_key(&task)
         {
             self.task_domain_waiters.entry(task).or_default().push_back(
                 domain_waiters::TaskDomainWaiter::Request {
                     request,
                     payload,
-                    updates,
+                    update,
                 },
             );
             step.effects.push(NodeExecutionEffect::WaitTaskDomain {
@@ -2972,17 +2931,17 @@ impl NodeExecutionCore {
             self.refresh_task_domain_waiter(task);
             return Ok(());
         }
-        self.start_task_domain(request, task, payload, updates, step)
+        self.start_task_domain(request, task, payload, update, step)
     }
     fn start_task_domain(
         &mut self,
         request: NonZeroU64,
         task: TaskIdentity,
         payload: PayloadId,
-        updates: Vec<TaskDomainInput>,
+        update: TaskDomainInput,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
-        let Some(domains) = self.task_domains.remove(&task) else {
+        let Some(domains) = self.task_domains.get(&task) else {
             step.reply(
                 request,
                 NodeExecutionReplyBody::Verdict(RequestResult::Outcome(
@@ -3010,33 +2969,35 @@ impl NodeExecutionCore {
         } else {
             None
         };
-        let mut transaction = crate::domain::TaskDomainTransaction::new(domains, updates);
-        let refusal = if let Some(blocked) = refusal {
+        let body = if let Some(blocked) = refusal {
             blocked
         } else {
-            match transaction.project() {
-                Ok(()) => {
-                    step.effects.push(NodeExecutionEffect::ApplyTaskDomains {
+            match domains.decide(&update) {
+                Ok(TaskDomainDecision::Apply(change)) => {
+                    step.effects.push(NodeExecutionEffect::ApplyTaskDomain {
                         request,
                         task,
                         payload,
-                        progressions: transaction.progressions(),
+                        change: Arc::new(change),
                     });
                     self.pending_task_updates.insert(
                         task,
                         PendingTaskUpdate {
                             request,
                             payload,
-                            transaction,
+                            update,
                         },
                     );
                     return Ok(());
                 }
+                Ok(TaskDomainDecision::Replay(receipt)) => NodeExecutionReplyBody::TaskDomain {
+                    outcome: OperationOutcome::Idempotent,
+                    receipt: Arc::new(receipt),
+                },
                 Err(conflict) => NodeExecutionReplyBody::Domain(DomainRefusal::policy(conflict)),
             }
         };
-        self.task_domains.insert(task, transaction.rollback());
-        step.reply(request, refusal);
+        step.reply(request, body);
         self.complete_task_domain_source(task, request, payload);
         step.effects
             .push(NodeExecutionEffect::WakeTaskDomains { task });
@@ -3047,7 +3008,7 @@ impl NodeExecutionCore {
         &mut self,
         request: NonZeroU64,
         task: TaskIdentity,
-        result: Result<Vec<Option<u64>>, TaskUpdateRefusal>,
+        result: Result<TaskDomainApplication, TaskUpdateRefusal>,
         step: &mut NodeExecutionStep,
     ) -> Result<(), CoreError> {
         self.flush(task, step)?;
@@ -3064,44 +3025,29 @@ impl NodeExecutionCore {
         {
             return Err(CoreError::IllegalFact);
         }
-        if result
-            .as_ref()
-            .is_ok_and(|q| !pending.transaction.can_commit(q))
-        {
-            return Err(CoreError::IllegalFact);
-        }
         let original = self
             .pending_task_updates
             .remove(&task)
             .expect("validated update");
-        let (domains, body) = match result {
-            Ok(queued) => {
-                let (domains, receipts, applied) = original.transaction.commit(queued);
-                let outcome = if applied {
-                    OperationOutcome::Accepted
-                } else {
-                    OperationOutcome::Idempotent
-                };
-                (
-                    domains,
-                    NodeExecutionReplyBody::TaskDomain {
-                        outcome,
-                        receipts: Arc::new(receipts),
-                    },
-                )
+        let body = match result {
+            Ok(applied) => {
+                let domains = self
+                    .task_domains
+                    .get_mut(&task)
+                    .ok_or(CoreError::UnknownTask)?;
+                let receipt = domains
+                    .commit(original.update, applied)
+                    .ok_or(CoreError::IllegalFact)?;
+                NodeExecutionReplyBody::TaskDomain {
+                    outcome: OperationOutcome::Accepted,
+                    receipt: Arc::new(receipt),
+                }
             }
-            Err(TaskUpdateRefusal::Terminal) => (
-                original.transaction.rollback(),
-                NodeExecutionReplyBody::Verdict(RequestResult::Outcome(
-                    OperationOutcome::TerminalRejected,
-                )),
+            Err(TaskUpdateRefusal::Terminal) => NodeExecutionReplyBody::Verdict(
+                RequestResult::Outcome(OperationOutcome::TerminalRejected),
             ),
-            Err(TaskUpdateRefusal::Domain(failure)) => (
-                original.transaction.rollback(),
-                NodeExecutionReplyBody::Domain(*failure),
-            ),
+            Err(TaskUpdateRefusal::Domain(failure)) => NodeExecutionReplyBody::Domain(*failure),
         };
-        self.task_domains.insert(task, domains);
         step.reply(request, body);
         self.complete_task_domain_source(task, request, original.payload);
         step.effects

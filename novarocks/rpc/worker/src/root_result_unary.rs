@@ -21,7 +21,7 @@
 //! lane/stream/request/header/future resources. Closed and refused routes use
 //! that control capacity. Tonic allocates the encoding backing as transport
 //! headroom. The response body and H2 DATA aliases keep the original Root
-//! delivery and metadata owner until their actual exit.
+//! delivery owner until their actual exit.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -116,14 +116,6 @@ struct RootReplyHandoff {
     ownership: Option<RpcRootSendOwnership>,
 }
 
-/// Each send covers its DATA owner record and the DTO's backend UUID.
-/// Tonic owns the encoding buffer.
-pub fn rpc_root_unary_metadata_bytes() -> usize {
-    novarocks_worker::guarded_bytes::guarded_owner_bytes::<Bytes, RpcRootSendOwnership>()
-        .checked_add(16)
-        .expect("fixed root unary metadata fits usize")
-}
-
 /// Actual Tonic unary decode/call/encode, followed in the same poll by a
 /// concrete body handoff. No await can expose the intermediate BoxBody after
 /// the admitted service returns. The finite lane owner is supplied by the
@@ -184,10 +176,7 @@ impl<'a> UnaryService<wire::FetchRootResultRequest> for RootService<'a> {
         Box::pin(async move {
             let read = decode_read(request.get_ref(), FieldPath::root("root_read"))
                 .map_err(|_| Status::new(Code::InvalidArgument, "invalid frozen root read"))?;
-            let (message, ownership) = match reader
-                .read_with_transport_metadata(&read, rpc_root_unary_metadata_bytes())
-                .await
-            {
+            let (message, ownership) = match reader.read(&read).await {
                 RpcRootReadResponse::Owned(reply) => {
                     let ownership = reply.ownership();
                     let message = ownership
@@ -218,7 +207,7 @@ impl<'a> UnaryService<wire::FetchRootResultRequest> for RootService<'a> {
                     (message, None)
                 }
             };
-            // Projection follows the same metadata pregrant. Publish the
+            // Publish the
             // strong handoff before returning Ready to Tonic's map_response,
             // which allocates its encoding buffer before the first body poll.
             *handoff.lock().expect("root unary handoff lock") = Some(RootReplyHandoff {

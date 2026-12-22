@@ -817,6 +817,41 @@ mod tests {
     }
 
     #[test]
+    fn authorization_source_is_not_an_execution_input_or_a_rule_body_digest() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
+        let declaration = |mode: &str| {
+            let properties = format!(
+                concat!(
+                    "connector.name=iceberg\niceberg.catalog.type=REST\n",
+                    "iceberg.rest-catalog.uri=https://rest.invalid\n",
+                    "iceberg.security={}\nsecurity.config-file=rules.json\n",
+                    "security.json-pointer=/policy\nsecurity.refresh-period=1ms\n",
+                ),
+                mode
+            );
+            prepare(root.path(), "ice", &properties, None).unwrap()
+        };
+        let a = declaration("FILE");
+        fs::write(
+            root.path().join("rules.json"),
+            r#"{"policy":{"tables":[]}}"#,
+        )
+        .unwrap();
+        let b = declaration("file");
+        assert_eq!(a.handle(), b.handle());
+        let worker = b
+            .resolve_role_inputs(registry, ClusterRole::Worker, None, |_| {
+                panic!("unexpected lookup")
+            })
+            .unwrap();
+        for key in iceberg::FILE_SECURITY_KEYS {
+            assert_eq!(worker.not_applied()[*key], RuntimeState::OtherRole);
+            assert!(worker.for_connector(key).is_none());
+        }
+    }
+
+    #[test]
     fn local_profiles_select_only_their_own_conditional_keys() {
         let root = tempfile::tempdir().unwrap();
         let registry = DeclarationRegistry::trino_484().unwrap();

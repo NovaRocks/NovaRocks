@@ -102,7 +102,11 @@ impl std::error::Error for FailurePublicationError {
     }
 }
 
-impl FailureContext {
+impl FailurePublications {
+    pub(crate) fn remote_deadline(&self) -> Option<novarocks_coordination_types::MonotonicInstant> {
+        self.ports.get()?.remote_deadline()
+    }
+
     /// The same running failure Work keeps its unique session across actual
     /// credit waits. Root ACKs remain in their original Source jobs; this
     /// failure path never manufactures another Seal or terminal decision.
@@ -111,11 +115,14 @@ impl FailureContext {
         runtime: &ActorRuntime<CoordinatorActor>,
         ticket: &EffectTicket<CoordinatorEffect>,
         unresolved_actions: Box<[AttemptActionId]>,
+        unknown_node_executions: Box<[novarocks_execution_types::NodeExecutionRef]>,
+        reports: Vec<super::failure_lifecycle::CloseReports>,
+        finished: tokio::sync::oneshot::Receiver<()>,
     ) -> (
         Result<(), Arc<FailurePublicationError>>,
         Option<Result<(), Arc<super::publication::PublicationError>>>,
     ) {
-        let Some(ports) = self.publications.ports.get() else {
+        let Some(ports) = self.ports.get() else {
             return (
                 Err(Arc::new(FailurePublicationError::Runtime(
                     ActorTurnError::PublicationTargetMismatch,
@@ -127,20 +134,44 @@ impl FailureContext {
             Ok(session) => session,
             Err(error) => return (Err(Arc::new(FailurePublicationError::Runtime(error))), None),
         };
-        let message = novarocks_coordination_types::logical_port::AttemptToLogical {
+        use novarocks_coordination_types::logical_port::{AttemptToLogical, AttemptToLogicalBody};
+        let message = AttemptToLogical {
             activation: ports.activation(),
             action: AttemptActionId::new(NonZeroU64::new(ticket.descriptor.id.get()).unwrap()),
-            body: novarocks_coordination_types::logical_port::AttemptToLogicalBody::AttemptLost {
+            body: AttemptToLogicalBody::AttemptLost {
                 failure: novarocks_coordination_types::ExecutionFailure::from_input(
                     novarocks_attempt::port_projection::owner_failure(),
                 ),
-                unknown_node_executions: self.lifecycle.started_node_executions(),
+                unknown_node_executions,
                 unresolved_actions,
             },
         };
+        let activation = message.activation;
+        let action = message.action;
+        if let Err(original) = ports
+            .facts
+            .publish_supervisor(runtime, &mut session, message)
+            .await
+        {
+            return (Err(Arc::new(FailurePublicationError::Port(original))), None);
+        }
+        // Loss must be visible immediately. The same paid position then
+        // reports decisions independently of slow transport retirement.
+        if let Some(end) = reports.iter().map(|r| r.deadline()).max() {
+            let _ = tokio::time::timeout_at(end, finished).await;
+        }
+        let confirmed = reports
+            .into_iter()
+            .filter_map(|r| r.confirmed().map(|closure| (r.node, closure)))
+            .collect();
+        let settled = AttemptToLogical {
+            activation,
+            action,
+            body: AttemptToLogicalBody::SupervisorSettled { confirmed },
+        };
         let result = ports
             .facts
-            .publish_owner_lost(runtime, &mut session, message)
+            .publish_supervisor(runtime, &mut session, settled)
             .await
             .map_err(|original| Arc::new(FailurePublicationError::Port(original)));
         (result, None)

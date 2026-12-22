@@ -87,7 +87,6 @@ pub struct DecidedTask {
     pub(crate) custody_payload: crate::creation::PayloadId,
     pub(crate) custody_epoch: NonZeroU64,
     pub(crate) status: novarocks_execution_types::TaskStatus,
-    pub(crate) initial_domains: std::sync::Arc<Vec<novarocks_execution_types::TaskDomainReceipt>>,
     pub(crate) final_info: Option<FrozenFinalTaskInfo>,
     pub(crate) diagnostics: crate::proposal_summary::Diagnostics,
     pub(crate) convergence: crate::convergence::TaskConvergenceSnapshot,

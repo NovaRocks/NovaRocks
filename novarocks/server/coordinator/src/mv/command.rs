@@ -18,9 +18,12 @@
 //! Closed typed executor for Iceberg MV statements.
 
 mod trino;
-pub(crate) use trino::TrinoMvPropertyPreparation;
 #[cfg(test)]
-pub(crate) use trino::{create_query_source, resolve_trino_target};
+pub(crate) use trino::create_query_source;
+pub(crate) use trino::{TrinoMvPropertyPreparation, resolve_trino_target};
+
+pub(crate) const CROSS_CATALOG_MV_RENAME: &str =
+    "Materialized View rename across catalogs is not supported";
 
 use crate::mv::domain::application::{
     MvAlterAction, MvAlterStatement, MvCreateStatement, MvDropStatement, MvRefreshRequest,
@@ -408,6 +411,10 @@ impl MvCommandExecutor {
         request: &RequestContext,
         connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Option<StatementResult>, novarocks_query::api::CommandError> {
+        #[cfg(novarocks_dev_controls)]
+        crate::mv::domain::iceberg_guard::check_mv_data_operation(
+            self.ports.connector_control_host(),
+        )?;
         #[cfg(novarocks_dev_controls)]
         return crate::mv::domain::execute_typed_novarocks_imv_stateless_rebuild(
             self.ports.connector_control(),

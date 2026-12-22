@@ -284,7 +284,7 @@ pub(crate) fn validate<E>(
         );
         for branch in sink.branches() {
             (validation.observe)()?;
-            let input = match (sink, branch.multicast().map(|branch| branch.input())) {
+            let input = match (sink, branch.multicast()) {
                 (
                     StaticSinkProgram::MultiCastDataStream {
                         retained: Some(retained),

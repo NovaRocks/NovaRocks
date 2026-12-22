@@ -158,23 +158,49 @@ impl BackendReceiptInput {
         }
     }
 
+    pub(super) fn original_ack(&self) -> &OperationAcknowledgement {
+        match self.receipt.as_ref().expect("recorded receipt") {
+            Receipt::Prepared { original, .. } | Receipt::Submitted { original, .. } => original,
+        }
+    }
+
     /// The actual fill decides Backend FIFO order. On runtime refusal retain
     /// both originals, including the already materialized passive input.
-    pub(crate) fn submit(&mut self) -> Result<InputId, ActorTurnError> {
+    pub(crate) fn submit(
+        &mut self,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<InputId, ActorTurnError> {
         let Some(receipt) = self.receipt.take() else {
             return Err(ActorTurnError::InputNotReserved);
         };
         match receipt {
-            Receipt::Prepared { original, value } => match self.position.fill(value) {
-                Ok(input) => {
-                    self.receipt = Some(Receipt::Submitted { original, input });
-                    Ok(input)
+            Receipt::Prepared { original, value } => {
+                let delivery = if let Some(end) = deadline {
+                    let late = CoordinatorInput::Attempt(Box::new(AttemptInput::Executor(
+                        ExecutorFact::LateClosure {
+                            generation: self.key.generation,
+                            operation_id: self.key.operation,
+                        },
+                    )));
+                    if tokio::time::Instant::now() >= end {
+                        self.position.fill(late)
+                    } else {
+                        self.position.fill_before(end.into_std(), value, late)
+                    }
+                } else {
+                    self.position.fill(value)
+                };
+                match delivery {
+                    Ok(input) => {
+                        self.receipt = Some(Receipt::Submitted { original, input });
+                        Ok(input)
+                    }
+                    Err((error, value)) => {
+                        self.receipt = Some(Receipt::Prepared { original, value });
+                        Err(error)
+                    }
                 }
-                Err((error, value)) => {
-                    self.receipt = Some(Receipt::Prepared { original, value });
-                    Err(error)
-                }
-            },
+            }
             Receipt::Submitted { input, .. } => {
                 self.receipt = Some(receipt);
                 Ok(input)
@@ -256,21 +282,32 @@ mod tests {
             let CoordinatorInput::Attempt(value) = value else {
                 panic!("expected a backend receipt")
             };
-            let AttemptInput::Executor(ExecutorFact::Operation(receipt)) = *value else {
-                panic!("expected the passive operation observation")
+            let (generation, outcome) = match *value {
+                AttemptInput::Executor(ExecutorFact::Operation(receipt)) => {
+                    (receipt.generation, receipt.reply.worker_outcome())
+                }
+                AttemptInput::Executor(ExecutorFact::LateClosure { generation, .. }) => {
+                    (generation, None)
+                }
+                _ => panic!("expected a backend receipt"),
             };
             let cut = step.input_source_cut().expect("original backend cut");
-            self.0.lock().unwrap().push((
-                envelope,
-                cut.tail,
-                receipt.generation,
-                receipt.reply.worker_outcome(),
-            ));
+            self.0
+                .lock()
+                .unwrap()
+                .push((envelope, cut.tail, generation, outcome));
         }
     }
 
     #[test]
     fn exact_backend_input_keeps_fill_order_and_original_ack_until_retirement() {
+        observe_receipt_order(None);
+    }
+    #[tokio::test(start_paused = true)]
+    async fn the_mailbox_fill_selects_close_evidence_before_the_timer_is_polled() {
+        observe_receipt_order(Some(tokio::time::Instant::now()));
+    }
+    fn observe_receipt_order(cut: Option<tokio::time::Instant>) {
         let ledger = RuntimeLedger::new(ResourceVector::default());
         let epoch = Generation::new(1).unwrap();
         let scope = ledger.open_scope_next(None, epoch).unwrap();
@@ -306,7 +343,11 @@ mod tests {
             )
             .unwrap_or_else(|(error, _)| panic!("{error}"));
         let operation = novarocks_execution_types::testkit::task_operation_id();
-        let kind = OperationKind::CreateTask;
+        let kind = if cut.is_some() {
+            OperationKind::ReleaseNodeExecution
+        } else {
+            OperationKind::CreateTask
+        };
         let key = |n| SendKey {
             operation,
             generation: AttemptActionId::new(NonZeroU64::new(n).unwrap()),
@@ -332,13 +373,20 @@ mod tests {
             .record(key(1), unknown.clone(), false, None)
             .unwrap_err();
         assert!(matches!(refused, BackendReceiptError::WrongSend));
-        old.record(key(1), returned, false, None).unwrap();
+        let first = if cut.is_some() {
+            positive.clone()
+        } else {
+            returned
+        };
+        old.record(key(1), first.clone(), false, None).unwrap();
         latest
             .record(key(2), positive.clone(), false, None)
             .unwrap();
-        let latest_input = latest.submit().unwrap();
-        let old_input = old.submit().unwrap();
-        assert_eq!(latest.submit().unwrap(), latest_input);
+        let latest_input = latest
+            .submit(cut.map(|t| t + std::time::Duration::from_secs(1)))
+            .unwrap();
+        let old_input = old.submit(cut).unwrap();
+        assert_eq!(latest.submit(None).unwrap(), latest_input);
         assert_ne!(latest_input, old_input);
         work.body_exited().unwrap();
         work.captures_exited().unwrap();
@@ -364,7 +412,7 @@ mod tests {
                 assert_eq!((*generation, *verdict), (exact_generation, exact_verdict));
             }
         }
-        for (mut receipt, expected) in [(latest, positive), (old, unknown)] {
+        for (mut receipt, expected) in [(latest, positive), (old, first)] {
             let Poll::Ready(Some(retired)) = receipt.retire_ready_after_exit().unwrap() else {
                 panic!("the same committed original acknowledgement");
             };

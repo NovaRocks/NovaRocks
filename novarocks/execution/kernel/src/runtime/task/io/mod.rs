@@ -1,5 +1,6 @@
 //! Host capability ports used by a prepared fragment.
 
+pub mod buffer_pressure;
 pub mod error;
 pub mod events;
 pub mod exchange;
@@ -16,18 +17,14 @@ pub use error::{TaskIoError, TaskIoErrorKind, TaskIoOperation};
 pub use events::{NoopTaskEventSink, TaskEvent, TaskEventSink, TaskProfileSnapshot, TaskProgress};
 pub use exchange::ExchangeFrameTransmitter;
 pub use exchange_edge::{
-    EdgeOpenAccepted, EdgeSendGate, EdgeSendState, ExchangeDestinationKey, ExchangeEdgeGateError,
-    ExchangeEdgeGates,
+    EdgeSendGate, EdgeSendState, ExchangeDestinationKey, ExchangeEdgeGateError, ExchangeEdgeGates,
 };
 pub use exchange_receiver::{
     ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
     ExecutionRuntimeExchangeReceiverPort, UnavailableExchangeReceiverPort,
 };
 pub use result::{
-    ResultAbort, ResultInputMetadata, ResultPresentation, ResultProjection, ResultWriteAdmission,
-    ResultWriteCredit, ResultWriteFailure, ResultWriteSpec, RootFailureObservation,
-    RootInputAdmission, RootInputAuthority, RootInputPermit, RootInputReadinessNotifier,
-    RootInputReservation, RootInputReservationAdmission, RootProducerState, RootResultInput,
-    RootResultSession, RootResultWriteSpec, RootResultWriter, RootWorkExitProgress,
-    TaskResultSession, TaskResultWriter,
+    ResultAbort, RootFailureObservation, RootInputAdmission, RootInputAuthority, RootInputPermit,
+    RootInputReadinessNotifier, RootProducerState, RootResultInput, RootResultSession,
+    RootResultWriteSpec, RootResultWriter, RootWorkExitProgress,
 };

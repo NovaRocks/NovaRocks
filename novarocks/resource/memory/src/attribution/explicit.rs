@@ -106,6 +106,16 @@ impl ExplicitOwner {
         queue.reserve(additional);
     }
 
+    /// Attempts a batch reservation under the same owner as ordinary queue growth.
+    pub fn try_reserve_deque<T>(
+        &self,
+        queue: &mut std::collections::VecDeque<T>,
+        additional: usize,
+    ) -> Result<(), std::collections::TryReserveError> {
+        let _binding = self.bind();
+        queue.try_reserve(additional)
+    }
+
     /// Calls an allocation operation through the wrapped global allocator using
     /// this exact requested layout. Ok must mean a real successful allocation;
     /// it must publish neither additional small facts nor a duplicate token.

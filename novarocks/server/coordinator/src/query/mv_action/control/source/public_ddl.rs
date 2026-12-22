@@ -393,7 +393,7 @@ impl ControlSource {
                 }
                 if target.catalog_name != view.catalog_name {
                     return Err(ddl_failure(CatalogDdlFailure::NotSupported(
-                        "Materialized View rename across catalogs is not supported".into(),
+                        crate::mv::command::CROSS_CATALOG_MV_RENAME.into(),
                     )));
                 }
                 if target.namespace != view.namespace {

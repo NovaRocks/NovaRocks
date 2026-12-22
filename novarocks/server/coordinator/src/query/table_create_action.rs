@@ -64,6 +64,68 @@ use std::{
     time::Instant,
 };
 
+use novarocks_access_control::{AccessResult, CatalogAction, StatementAccess, TableName};
+use novarocks_connector_types::ConnectorTableIdentity;
+
+/// Resolve the target probe before opening any LIKE source or preparing a write.
+pub(super) fn should_create(
+    source: &str,
+    node: &TrinoCreateTable,
+    table: &ConnectorTableIdentity,
+    exists: bool,
+) -> Result<bool, QueryServiceError> {
+    if !exists {
+        return Ok(true);
+    }
+    if node.save_mode == StatementSaveMode::Ignore {
+        return Ok(false);
+    }
+    Err(QueryServiceError::from_user_error(
+        DmlAdmissionError::TableAlreadyExists.to_user_error(
+            source,
+            node.span,
+            format!(
+                "Table '{}.{}.{}' already exists",
+                table.catalog_name.as_str(),
+                table.namespace,
+                table.table
+            ),
+        ),
+    ))
+}
+
+pub(super) async fn authorize_create(
+    access: &StatementAccess,
+    target: &ConnectorTableIdentity,
+    like: Option<(&ConnectorTableIdentity, &arrow::datatypes::Schema)>,
+) -> AccessResult {
+    let name = |table: &ConnectorTableIdentity| {
+        TableName::new(table.namespace.as_ref(), table.table.as_ref())
+    };
+    if let Some((source, schema)) = like {
+        // LIKE observes the whole source declaration before the copying step
+        // removes hidden fields.
+        access
+            .check_select_from_columns(
+                source.catalog_name.as_str(),
+                name(source),
+                None,
+                schema
+                    .fields()
+                    .iter()
+                    .map(|field| field.name().clone())
+                    .collect(),
+            )
+            .await?;
+    }
+    access
+        .check_catalog(
+            target.catalog_name.as_str(),
+            CatalogAction::CreateTable(name(target)),
+        )
+        .await
+}
+
 enum Prepared {
     Like(Vec<TableColumnDef>),
     Table(PreparedTableMutationInput),
@@ -182,6 +244,8 @@ struct Action {
     exists: Option<TableExistsSource>,
     continued_io: Option<Arc<MetadataIoAdmission>>,
     trino_like: Option<Box<PreparedTrinoTableLike>>,
+    access: StatementAccess,
+    create_target: Option<ConnectorTableIdentity>,
     compiler: CoordinatorQueryCompiler,
     interpreter: Arc<RequiredConstantInterpreter>,
     router: ProductCommandRouter,
@@ -213,6 +277,8 @@ impl Action {
         let window = owner
             .result_window_alias()
             .ok_or_else(|| internal_error("table properties have no original result window"))?;
+        self.create_target =
+            matches!(&syntax, TrinoTablePropertySyntax::Create(_)).then(|| binding.table().clone());
         let input = TrinoTablePropertyCpuInput {
             source: self.source.clone(),
             syntax,
@@ -234,10 +300,22 @@ impl Action {
         let tail = self.tail.as_mut().expect("original table residual");
         let cpu = tail.cpu.clone();
         assert!(tail.preparation.is_none() && tail.prepared.is_none());
+        let access = self.access.clone();
+        let target = self.create_target.clone();
+        let cancellation = self.cancellation.clone();
         tail.preparation = Some(Box::pin(async move {
-            cpu.trino_table_properties(input)
-                .await
-                .map(|r| r.map(Prepared::Trino))
+            let output = cpu.trino_table_properties(input).await?;
+            if let (Some(target), Ok(TrinoTablePropertyOutput::Mutation(_))) = (target, &output) {
+                let result = tokio::select! {
+                    biased;
+                    reason = cancellation.cancelled() => Err(super::cancellation_error(reason)),
+                    checked = authorize_create(&access, &target, None) => checked.map_err(QueryServiceError::from),
+                };
+                if let Err(error) = result {
+                    return Ok(Err(error));
+                }
+            }
+            Ok(output.map(Prepared::Trino))
         }));
         self.phase = Phase::TrinoProperties;
         Ok(())
@@ -335,24 +413,9 @@ impl Action {
                         unreachable!("same CREATE TABLE for the original target");
                     };
                     let target = self.target.take().expect("original table target");
-                    if exists {
-                        if node.save_mode == StatementSaveMode::Ignore {
-                            self.phase = Phase::NoOp;
-                            return Poll::Ready(Ok(()));
-                        }
-                        let table = target.table();
-                        return Poll::Ready(Err(QueryServiceError::from_user_error(
-                            DmlAdmissionError::TableAlreadyExists.to_user_error(
-                                &self.source,
-                                node.span,
-                                format!(
-                                    "Table '{}.{}.{}' already exists",
-                                    table.catalog_name.as_str(),
-                                    table.namespace,
-                                    table.table
-                                ),
-                            ),
-                        )));
+                    if !should_create(&self.source, node, target.table(), exists)? {
+                        self.phase = Phase::NoOp;
+                        return Poll::Ready(Ok(()));
                     }
                     let (table, pin) = target.into_parts();
                     let binding = CatalogTablePropertyBinding::try_new(table, pin)
@@ -391,7 +454,22 @@ impl Action {
                         control: self.control.clone(),
                     };
                     let cpu = tail.cpu.clone();
+                    let access = self.access.clone();
+                    let target = self.create_target.take().expect("CREATE TABLE LIKE target");
+                    let cancellation = self.cancellation.clone();
                     tail.preparation = Some(Box::pin(async move {
+                        let result = tokio::select! {
+                            biased;
+                            reason = cancellation.cancelled() => Err(super::cancellation_error(reason)),
+                            checked = authorize_create(
+                                &access,
+                                &target,
+                                Some((&input.metadata.identity, input.metadata.schema())),
+                            ) => checked.map_err(QueryServiceError::from),
+                        };
+                        if let Err(error) = result {
+                            return Ok(Err(error));
+                        }
                         cpu.like_columns(input).await.map(|r| r.map(Prepared::Like))
                     }));
                     self.phase = Phase::LikeColumns;
@@ -573,6 +651,8 @@ impl CoordinatorQuerySession {
             exists: None,
             continued_io: None,
             trino_like: None,
+            access: self.access.clone(),
+            create_target: None,
             compiler: self.service.query_compiler.clone(),
             interpreter: self.service.required_constant_interpreter.clone(),
             router: self.service.product_command_router.clone(),

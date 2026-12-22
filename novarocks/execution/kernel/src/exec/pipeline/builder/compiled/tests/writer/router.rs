@@ -360,17 +360,17 @@ fn source_package_with_input(
 }
 
 fn compile_source(rows: &[i64]) -> Arc<LocalProgram> {
-    compile_source_package(source_package(rows))
+    compile_source_package(source_package(rows), 4)
 }
 
-fn compile_source_package(package: p::FragmentPackage) -> Arc<LocalProgram> {
+fn compile_source_package(package: p::FragmentPackage, dop: usize) -> Arc<LocalProgram> {
     let connectors =
         PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
         validate_fragment_connectors(Arc::new(package), &connectors, &FixtureControl).unwrap();
     let mut config = options(None);
-    config.pipeline_dop = NonZeroUsize::new(4).unwrap();
+    config.pipeline_dop = NonZeroUsize::new(dop).unwrap();
     Arc::new(
         compile_fragment(
             validated,
@@ -533,10 +533,14 @@ fn receiver_projection(
 }
 
 fn source_runtime_case(rows: &[i64]) {
-    source_runtime_case_with_input(rows, false);
+    source_runtime_case_with_input(rows, false, 4);
 }
 
-fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
+fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool, dop: usize) {
+    run_source(Fixture::new(), rows, from_exchange, dop);
+}
+
+fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usize) {
     let (program, upstream) = if from_exchange {
         let (fragment, source_value) = upstream_fragment(rows);
         let (package, receiver, imported) = source_package_with_input(&[], Some(source_value));
@@ -544,12 +548,15 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
             upstream_package(fragment, source_value, receiver, imported),
             None,
         );
-        (compile_source_package(package), Some((upstream, receiver)))
+        (
+            compile_source_package(package, dop),
+            Some((upstream, receiver)),
+        )
     } else {
         (compile_source(rows), None)
     };
-    let actual_width = if from_exchange { 4 } else { 1 };
-    assert_eq!(program.graph().profile().pipeline_dop().get(), 4);
+    let actual_width = if from_exchange { dop } else { 1 };
+    assert_eq!(program.graph().profile().pipeline_dop().get(), dop);
     assert!(program.graph().profile().root_sink_dop().is_none());
     if from_exchange {
         let (id, input) = program.exchange_inputs().iter().next().unwrap();
@@ -588,14 +595,13 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
         novarocks_result_types::SummaryKind::WriteCounts
     );
     let summary_branch = branches.len();
-    let fixture = Fixture::new();
     let port = fixture.port.clone();
     let mut keys = Vec::new();
     let mut groups = Vec::new();
     for (index, branch) in program.graph().stream_branches().enumerate() {
         let instance = UniqueId::new(0x762, index as i64 + 1);
         let key = ExchangeReceiverKey {
-            task_key: instance,
+            task: fixture.task(instance),
             node_id: branch.dest_node_id(),
         };
         let layout = if index == summary_branch {
@@ -620,20 +626,16 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
         })
         .unwrap();
         fixture.bind(key, &[SOURCE]);
-        groups.push(vec![fixture.destination(instance, SOURCE, 0, 1)]);
+        groups.push(vec![fixture.destination(instance, 0, 1)]);
         keys.push(key);
     }
-    let assignment = TaskSinkAssignment::DestinationGroups {
-        groups,
-        sender_id: None,
-    };
+    let assignment = TaskSinkAssignment::DestinationGroups { groups };
     let baseline = fixture.state(SOURCE);
     let state = Arc::new(RuntimeState::new(
         Some(crate::runtime::query_options::QueryOptions {
             query_max_run_time_ms: Some(5_000),
             ..Default::default()
         }),
-        None,
         None,
         None,
         None,
@@ -645,14 +647,14 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
         assert_eq!(program.exchange_inputs().len(), 1);
         let materialized = materialize_compiled_exchange_receivers(
             &program,
-            SOURCE,
+            Some(fixture.task(SOURCE)),
             &assignments(receiver),
             Arc::clone(&port),
             Some(&creation),
         )
         .expect("the Router binds its original checked ExchangeSource input");
         let input_key = ExchangeReceiverKey {
-            task_key: SOURCE,
+            task: fixture.task(SOURCE),
             node_id: i32::try_from(receiver.get()).unwrap(),
         };
         for registration in materialized.registrations {
@@ -663,15 +665,13 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
         let assignment = TaskSinkAssignment::StreamDestinations {
             destinations: vec![
                 TaskDestination::new(
-                    SOURCE,
+                    fixture.task(SOURCE),
                     RuntimeEndpoint::new("127.0.0.1", 9030).unwrap(),
-                    UPSTREAM,
                     0,
                     1,
                 )
                 .unwrap(),
             ],
-            sender_id: None,
         };
         let sink = fixture
             .sink(
@@ -733,7 +733,7 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
         crate::runtime::task::CompiledWriterBindings::default(),
         task_key(SOURCE),
         None,
-        4,
+        i32::try_from(dop).unwrap(),
         novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY,
         Arc::clone(&state),
         Arc::new(NoopTaskEventSink),
@@ -767,7 +767,7 @@ fn source_runtime_case_with_input(rows: &[i64], from_exchange: bool) {
     }
     let mut outputs = Vec::new();
     for key in &keys {
-        let stream = fixture.stream(SOURCE, key.task_key, key.node_id, 0);
+        let stream = fixture.stream(SOURCE, fixture.instance(key.task), key.node_id, 0);
         assert!(
             matches!(
                 port.stream_close_facts(*key, &[stream]).unwrap()[0].disposition,
@@ -855,10 +855,39 @@ fn compiled_router_empty_values_emits_one_zero_summary_through_the_original_batc
 
 #[test]
 fn compiled_router_exchange_uses_four_real_contributors_and_one_summary_driver() {
-    source_runtime_case_with_input(&[7, 11, 19, 23, 31, 41, 47, 53], true);
+    source_runtime_case_with_input(&[7, 11, 19, 23, 31, 41, 47, 53], true, 4);
 }
 
 #[test]
 fn compiled_router_empty_exchange_finishes_all_four_contributors_with_one_zero_summary() {
-    source_runtime_case_with_input(&[], true);
+    source_runtime_case_with_input(&[], true, 4);
+}
+
+#[test]
+fn two_exchange_contributors_and_one_write_counts_source_share_three_slots() {
+    source_runtime_case_with_input(&[5, 8, 13, 5], true, 2);
+}
+
+// The real compiled graph binds both connector routes to one output and
+// owns a separate summary driver. Every nonempty unit can cross this limit.
+#[test]
+fn compiled_router_and_summary_complete_with_a_single_byte_output_watermark() {
+    use crate::runtime::execution_runtime::{
+        ExecutionRuntime, test_execution_function_set, test_execution_runtime, test_memory_manager,
+    };
+    let mut config = test_execution_runtime().config().clone();
+    config.exchange_send_buffer_bytes = 1;
+    config.partitioning_buffer_bytes = 1;
+    let runtime = Arc::new(
+        ExecutionRuntime::new(config, test_execution_function_set(), test_memory_manager())
+            .unwrap(),
+    );
+    run_source(
+        Fixture::with_runtime(runtime.clone()),
+        &[7, 11, 19, 23, 31, 41, 47, 53],
+        true,
+        4,
+    );
+    assert_eq!(runtime.exchange_send_buffer_retained_bytes(), 0);
+    runtime.shutdown_driver_execution().unwrap();
 }

@@ -16,18 +16,15 @@
 // under the License.
 
 //! The global allocator observes the original backing through its final
-//! deallocation so tests can check when the guard returns its credit.
+//! deallocation so tests can check when the guard drops.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use novarocks_execution::runtime::task::io::{ResultWriteAdmission, ResultWriteCredit};
 use novarocks_result_types::RootProfileV1;
 use novarocks_worker::guarded_bytes::bytes_with_exit_guard;
-use novarocks_worker::result_buffer::ResultRetainedBudget;
 
 // Same-thread component oracle only. No allocator hook allocates, logs, locks,
 // panics, or retains any body bytes. Eight actual allocations are the hard cap.
@@ -293,20 +290,11 @@ impl Drop for BackingCapture {
 fn backing_snapshot() -> PhysicalProbe {
     BACKING_PROBE.with(Cell::get)
 }
-fn process_credit(budget: &Arc<ResultRetainedBudget>, bytes: usize) -> ResultWriteCredit {
-    let ResultWriteAdmission::Granted(credit) = budget.try_reserve_process(bytes).unwrap() else {
-        panic!("original process budget must grant fixture capacity")
-    };
-    credit
-}
-// This owns the original credit, not a replacement release callback. Its Drop
-// samples the allocator's post-System.dealloc fact; fields release afterwards.
-struct ObservedOriginalCredit {
-    _credit: ResultWriteCredit,
+struct ObservedExitGuard {
     allocation: usize,
     saw_post_dealloc: Arc<AtomicBool>,
 }
-impl Drop for ObservedOriginalCredit {
+impl Drop for ObservedExitGuard {
     fn drop(&mut self) {
         let state = backing_snapshot();
         self.saw_post_dealloc.store(
@@ -317,12 +305,8 @@ impl Drop for ObservedOriginalCredit {
 }
 
 #[test]
-fn actual_large_backing_short_alias_keeps_original_credit_until_post_dealloc() {
-    // Component fixture cap only; no production limit or wallet is changed.
-    const PROCESS: usize = 512 * 1024 * 1024;
-    let budget = ResultRetainedBudget::new(NonZeroUsize::new(PROCESS).unwrap());
+fn actual_large_backing_short_alias_keeps_exit_guard_until_post_dealloc() {
     let released_after_dealloc = Arc::new(AtomicBool::new(false));
-    let credit = process_credit(&budget, RootProfileV1::SEGMENT_BYTES);
     let capture = BackingCapture::begin(RootProfileV1::SEGMENT_BYTES);
     let mut backing = Vec::with_capacity(RootProfileV1::SEGMENT_BYTES);
     backing.extend_from_slice(b"abcd");
@@ -336,11 +320,9 @@ fn actual_large_backing_short_alias_keeps_original_credit_until_post_dealloc() {
         backing.as_ptr() as usize
     );
     assert_eq!(before.records[allocation].bytes, backing.capacity());
-    assert_eq!(backing.capacity(), credit.bytes());
     let bytes = bytes_with_exit_guard(
         backing,
-        ObservedOriginalCredit {
-            _credit: credit,
+        ObservedExitGuard {
             allocation,
             saw_post_dealloc: Arc::clone(&released_after_dealloc),
         },
@@ -354,25 +336,18 @@ fn actual_large_backing_short_alias_keeps_original_credit_until_post_dealloc() {
     );
     assert_eq!(last.len(), 1);
     assert!(before.records[allocation].bytes >= last.len() * 1024 * 1024);
-    let filler = process_credit(&budget, PROCESS - before.records[allocation].bytes);
     drop(bytes);
     drop(clone);
     drop(short);
     assert_eq!(&last[..], b"c");
     assert!(!backing_snapshot().records[allocation].dealloc_returned);
     assert!(!released_after_dealloc.load(Ordering::SeqCst));
-    assert!(matches!(
-        budget.try_reserve_process(1).unwrap(),
-        ResultWriteAdmission::Blocked
-    ));
     drop(last);
     let after = backing_snapshot();
     assert!(!after.invalid);
     assert!(after.records[allocation].dealloc_returned);
     assert!(after.all_deallocated());
     assert!(released_after_dealloc.load(Ordering::SeqCst));
-    drop(process_credit(&budget, before.records[allocation].bytes));
-    drop(filler);
 }
 
 #[test]

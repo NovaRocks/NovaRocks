@@ -90,6 +90,18 @@ pub struct QueryServiceError {
     external_effect_disposition: Option<StatementExternalEffectDisposition>,
 }
 
+impl From<novarocks_access_control::AccessError> for QueryServiceError {
+    fn from(error: novarocks_access_control::AccessError) -> Self {
+        use novarocks_access_control::AccessError;
+        let kind = match error {
+            AccessError::Denied(_) => QueryServiceErrorKind::PermissionDenied,
+            AccessError::SourceUnavailable(_) => QueryServiceErrorKind::Unavailable,
+            AccessError::NotSupported(_) => QueryServiceErrorKind::Unsupported,
+        };
+        Self::new(kind, error.to_string())
+    }
+}
+
 impl QueryServiceError {
     pub const COORDINATOR_DRAINING_MESSAGE: &'static str =
         "COORDINATOR_DRAINING: coordinator is draining; retry on another coordinator";

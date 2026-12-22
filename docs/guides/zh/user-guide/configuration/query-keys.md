@@ -179,6 +179,14 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 `config.properties` · BE · 正数据量 · 默认值为 `32MB`。示例为 `driver.max-page-partitioning-buffer-size=32MB`。
 
+### `task.max-local-exchange-buffer-size`
+
+<!-- doc:config config.properties -->
+
+每个本地交换的所有分区共用一个字节水位。UNION ALL 和 Writer 的每条汇聚队列分别应用同一设置。达到水位后暂停接收新批次，降到水位以下后恢复。增加并行度不会提高水位。
+
+`config.properties` · BE · 正数据量 · 默认值为 `128MB`。示例为 `task.max-local-exchange-buffer-size=128MB`。
+
 ### `exchange.max-buffer-size`
 
 <!-- doc:config config.properties -->
@@ -186,6 +194,28 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 限制每个交换接收实例的在途载荷字节。接收慢时对照上下游等待，避免直接乘为进程总预算。
 
 `config.properties` · BE · 正数据量 · 默认值为 `32MB`。示例为 `exchange.max-buffer-size=32MB`。
+
+### `exchange.max-response-size`
+
+<!-- doc:config config.properties -->
+
+接收 Worker 在登记响应中返回本项与消息上限的较小值，作为发送方的合包目标。计入完整的 protobuf 信封、数据项、结束和后续需求。若订阅先送达信用，或首项连信封已超过目标，发送端先单独发送该项。调小目标只影响合包。
+
+`config.properties` · BE · 至少 `1MB` · 默认值为 `16MB`。例如 `exchange.max-response-size=1.5MB` 表示 1,572,864 字节。
+
+### `exchange.http-client.max-response-content-length`
+
+<!-- doc:config config.properties -->
+
+接收 Worker 对每条 Exchange 推送请求执行的硬上限，含 protobuf 信封，另计五字节 gRPC 帧头。登记时按单项扣除必要信封，超限会使查询因资源不足失败。生产端按编码后 2 MiB 的目标重切多行批次，单行可以超过目标。过小的接收上限也可能拒绝每行单独都能放下的多行批次。
+
+`config.properties` · BE · 大于单项必要信封且不超过 4,294,967,295 字节 · 默认值为 `64MB`。此前通过普通请求上限放宽投递到 128 MiB 的部署，升级时请在接收端设置 `exchange.http-client.max-response-content-length=128MB`。同理，若要收紧到 32 MiB，请设置 `32MB`。
+
+### `exchange.http-client.max-content-length`
+
+<!-- doc:config config.properties -->
+
+[Exchange 消息上限](#exchangehttp-clientmax-response-content-length)的别名。两个拼写只能选一个。
 
 ### `sink.max-buffer-size`
 

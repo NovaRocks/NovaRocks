@@ -289,9 +289,6 @@ impl BackendPreparationChild {
         state.root_birth = RootBirth::Building;
         Ok(())
     }
-    pub(crate) fn root_birth_metadata_bytes() -> usize {
-        std::mem::size_of::<RootBirth>()
-    }
     /// A typed failed try_open returned no channel. Panic or lost construction
     /// remains Building and cannot manufacture NoOutputCreated.
     pub(crate) fn root_birth_refused(&self) {

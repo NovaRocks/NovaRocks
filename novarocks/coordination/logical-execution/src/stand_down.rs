@@ -22,7 +22,7 @@ use novarocks_coordination_types::AttemptIssueSettlement as Dispatch;
 use novarocks_coordination_types::{
     ABORT_RETRY_BACKOFF, AttemptActionId, AttemptActivationIdentity, MonotonicInstant,
     OperationIds,
-    logical_port::{AbortIssueSettlement, AbortWorkerClosure},
+    logical_port::{AbortIssueSettlement, WorkerClosure},
 };
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, NodeExecutionRef, OperationOutcome, TaskOperationId,
@@ -177,7 +177,7 @@ impl novarocks_execution_types::failure::FailureProjection for NodeExecutionStan
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum WorkerBranch {
-    Aborting,
+    Aborting(AbortCause),
     Releasing,
 }
 
@@ -251,6 +251,7 @@ struct Record {
     header: Header,
     current_action: Option<AttemptActionId>,
     retry_at: Option<MonotonicInstant>,
+    backoff: std::time::Duration,
     worker_branch: Option<WorkerBranch>,
     registry_fenced: bool,
 }
@@ -320,6 +321,7 @@ impl NodeExecutionStandDownLedger {
                             issue_state: None,
                             current_action: None,
                             retry_at: None,
+                            backoff: ABORT_RETRY_BACKOFF,
                             worker_branch: None,
                             registry_fenced: false,
                         },
@@ -511,7 +513,6 @@ impl NodeExecutionStandDownLedger {
                 if !matches!(
                     outcome,
                     OperationOutcome::Accepted
-                        | OperationOutcome::Idempotent
                         | OperationOutcome::NodeExecutionTerminalReceipt
                         | OperationOutcome::Gone
                 ) {
@@ -542,7 +543,11 @@ impl NodeExecutionStandDownLedger {
                 match record.issue_state {
                     Some(AbortNodeExecutionIssueState::AwaitingSettlement) => {
                         record.issue_state = Some(next);
-                        record.retry_at = Some(now.saturating_add(ABORT_RETRY_BACKOFF));
+                        record.retry_at = Some(
+                            now.saturating_add(record.backoff)
+                                .min(self.remote_deadline.expect("stand-down has started")),
+                        );
+                        record.backoff = record.backoff.saturating_mul(2);
                     }
                     Some(existing) if existing == next => {} // Replay cannot renew the original retry deadline.
                     Some(AbortNodeExecutionIssueState::FailedClosed) => {}
@@ -573,6 +578,25 @@ impl NodeExecutionStandDownLedger {
         if fact == RegistryNodeExecutionConvergence::NeverEstablished && record.header.possible() {
             return Err(NodeExecutionStandDownError::ClosureRegression);
         }
+        Ok(())
+    }
+
+    pub(crate) fn observe_supervisor(
+        &mut self,
+        p: NodeExecutionRef,
+        closure: WorkerClosure,
+    ) -> Result<(), NodeExecutionStandDownError> {
+        let old = self.record_flags(p)?;
+        let record = self.records.get_mut(&p).unwrap();
+        if record.registry_fenced {
+            return Ok(());
+        }
+        let (next, branch) = worker_transition(record, closure)?;
+        record.closure = next;
+        record.worker_branch = branch;
+        record.registry_fenced = true;
+        record.retry_at = None;
+        self.reindex(p, Some(old));
         Ok(())
     }
 
@@ -708,21 +732,21 @@ impl NodeExecutionStandDownLedger {
 
 fn worker_transition(
     record: &Record,
-    closure: AbortWorkerClosure,
+    closure: WorkerClosure,
 ) -> Result<(NodeExecutionClosureState, Option<WorkerBranch>), NodeExecutionStandDownError> {
     use NodeExecutionClosureState as C;
-    let (next, observed) = match closure {
-        AbortWorkerClosure::Aborting => (C::Aborting, Some(WorkerBranch::Aborting)),
-        AbortWorkerClosure::Releasing => (C::Releasing, Some(WorkerBranch::Releasing)),
-        AbortWorkerClosure::TerminalRetained => (C::TerminalRetained, None),
-        AbortWorkerClosure::Gone => (C::Gone, None),
+    let next = match closure {
+        WorkerClosure::Aborting(_) => C::Aborting,
+        WorkerClosure::Releasing => C::Releasing,
+        WorkerClosure::TerminalRetained(_) => C::TerminalRetained,
+        WorkerClosure::Gone(_) => C::Gone,
     };
-    let branch = match (record.worker_branch, observed) {
-        (Some(current), Some(observed)) if current != observed => {
-            return Err(NodeExecutionStandDownError::ConflictingWorkerSettlement);
-        }
-        (current, observed) => current.or(observed),
-    };
+    let branch = closure
+        .abort_cause()
+        .map_or(WorkerBranch::Releasing, WorkerBranch::Aborting);
+    if record.worker_branch.is_some_and(|prior| prior != branch) {
+        return Err(NodeExecutionStandDownError::ConflictingWorkerSettlement);
+    }
     let closure = match (record.closure, next) {
         (current, next) if current == next => current,
         (C::AbortPending | C::AbortFailed, next) => next,
@@ -732,7 +756,7 @@ fn worker_transition(
         | (C::Gone, C::Aborting | C::Releasing | C::TerminalRetained) => record.closure,
         _ => return Err(NodeExecutionStandDownError::ClosureRegression),
     };
-    Ok((closure, branch))
+    Ok((closure, Some(branch)))
 }
 
 #[cfg(test)]

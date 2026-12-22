@@ -191,7 +191,7 @@ impl RootReplyFaultBounds {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub enum RootReplyMutation {
-    ProfileTwo,
+    UnsupportedProfile,
     ClientRowsFalse,
     FourBytePrefixOnly,
     ValidRowPrefixOnlySuffix,
@@ -4362,7 +4362,12 @@ async fn inject_reply(
         unreachable!("closed root action")
     };
     match mutation {
-        RootReplyMutation::ProfileTwo => wire.profile_id = 2,
+        RootReplyMutation::UnsupportedProfile => {
+            wire.profile_id = (1..=u32::MAX)
+                .rev()
+                .find(|id| novarocks_result_types::RootProfileId::try_from_wire(*id).is_err())
+                .expect("unsupported Root profile")
+        }
         RootReplyMutation::ClientRowsFalse => {
             wire.output_kind = Some(result_wire::RootOutputKind {
                 kind: Some(result_wire::root_output_kind::Kind::ClientRows(false)),
@@ -5269,8 +5274,9 @@ mod tests {
             {
                 let mut state = core.state.lock().unwrap();
                 state.deadline = Some(deadline);
-                state.armed_action =
-                    is_not_ready.then_some(RootReplyAction::Mutate(RootReplyMutation::ProfileTwo));
+                state.armed_action = is_not_ready.then_some(RootReplyAction::Mutate(
+                    RootReplyMutation::UnsupportedProfile,
+                ));
                 state.target_attempts = 1;
             }
             let mut trailers = HeaderMap::new();
@@ -5774,7 +5780,7 @@ mod tests {
                         "different full RPC acquired a cancellation declaration");
                 }
                 ensure!(c.arm_exact_hold(expected.root_task(), caller, 0).is_err()
-                    && c.arm_exact(expected.root_task(), caller, 0, RootReplyMutation::ProfileTwo).is_err()
+                    && c.arm_exact(expected.root_task(), caller, 0, RootReplyMutation::UnsupportedProfile).is_err()
                     && c.begin_capture(deadline).is_err(), "overlapping capture/action was accepted");
                 ensure!(serde_json::to_value(c.observation().original_hold)? == before,
                     "a rejected control call changed the original hold");

@@ -18,6 +18,7 @@
 //! A finite BE root producer; publication and consumption have separate owners.
 
 use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionResult};
+use novarocks_result_render::BoundedClientRowEncoder;
 use std::mem::ManuallyDrop;
 #[cfg(novarocks_dev_controls)]
 use std::sync::OnceLock;
@@ -32,32 +33,31 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use novarocks_execution::runtime::exchange::TestEventObserver;
 
 use novarocks_execution::exec::chunk::Chunk;
-use novarocks_execution::exec::chunk::{RootArrayStorageLimits, borrowed_root_chunk_storage};
+use novarocks_execution::exec::chunk::validate_root_chunk;
 use novarocks_execution::runtime::observable::{Observable, ObserverSubscription};
 use novarocks_execution::runtime::task::io::{
-    ResultAbort, ResultWriteAdmission, ResultWriteCredit, RootFailureObservation,
-    RootInputAdmission, RootInputAuthority, RootInputPermit, RootInputReservationAdmission,
+    ResultAbort, RootFailureObservation, RootInputAdmission, RootInputAuthority, RootInputPermit,
     RootProducerState, RootResultSession, RootResultWriteSpec, RootWorkExitProgress, TaskIoError,
     TaskIoErrorKind, TaskIoOperation,
 };
+use novarocks_execution::runtime::{
+    node_memory::NodeMemory, task::io::buffer_pressure::TaskInputWait,
+};
 use novarocks_execution_types::root_lifetime::RootRetentionClose;
 use novarocks_memory::LaneShards;
-use novarocks_result_render::{
-    BoundedClientRowEncoder, ClientRowEncoder, RenderTurn, RenderTurnStatus,
-};
+use novarocks_result_render::{ClientRowEncoder, RenderTurn, RenderTurnStatus};
 use novarocks_result_types::{
     DeleteVerificationCounts, FrozenRootOutput, InternalResultDomain, RootContractError,
     RootOutputKind, RootProfileV1,
 };
 use novarocks_worker::root_result_channel::{
-    RootMetadataReservation, RootProducerExit, RootResultChannel, RootSegmentBuilder,
+    RootProducerExit, RootProducerHolder, RootResultChannel, RootSegmentBuilder,
 };
 
 use crate::root_producer_pool::{
     RootCleanupPlan, RootCleanupPredecessors, RootCleanupProgress, RootExitOwner,
     RootProducerExitObservation, RootProducerExitStatus, RootProducerJob, RootProducerRegistration,
-    RootProducerReserveFailure, RootProducerTurn, RootProducerWake, root_exit_metadata_bytes,
-    weak_core_backing_bytes,
+    RootProducerTurn, RootProducerWake,
 };
 pub use crate::root_producer_pool::{RootProducerLimits, RootProducerPool};
 
@@ -69,9 +69,6 @@ use novarocks_rpc_codec::root_write_commit_codec::WriteCommitTotals;
 #[derive(Debug)]
 enum RootSessionFailure {
     StatePoisoned,
-    StatisticsScratch,
-    WriteScratch,
-    RendererScratch,
     NoInputCursor,
     InputClosed,
     ForeignPermit,
@@ -87,11 +84,6 @@ impl std::fmt::Display for RootSessionFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::StatePoisoned => f.write_str("root producer state was poisoned"),
-            Self::StatisticsScratch => {
-                f.write_str("statistics cursor scratch exceeds its pregrant")
-            }
-            Self::WriteScratch => f.write_str("write commit cursor scratch exceeds its pregrant"),
-            Self::RendererScratch => f.write_str("root renderer scratch exceeds its pregrant"),
             Self::NoInputCursor => f.write_str("root purpose has no input cursor"),
             Self::InputClosed => f.write_str("root input is closed"),
             Self::ForeignPermit => {
@@ -119,9 +111,6 @@ impl novarocks_execution_types::failure::FailureProjection for RootSessionFailur
         use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::StatePoisoned => (FailureClass::Unexpected, 500),
-            Self::StatisticsScratch => (FailureClass::Invariant, 501),
-            Self::WriteScratch => (FailureClass::Invariant, 502),
-            Self::RendererScratch => (FailureClass::Invariant, 504),
             Self::NoInputCursor => (FailureClass::Invariant, 505),
             Self::InputClosed => (FailureClass::Control, 512),
             Self::ForeignPermit => (FailureClass::Invariant, 513),
@@ -255,17 +244,15 @@ fn deletion_verification_receipt(
 enum InputExitPhase {
     Encoder,
     Chunk,
-    Scratch,
-    Permit,
+    Position,
 }
 impl InputExitPhase {
-    const ALL: [Self; 4] = [Self::Encoder, Self::Chunk, Self::Scratch, Self::Permit];
+    const ALL: [Self; 3] = [Self::Encoder, Self::Chunk, Self::Position];
     fn index(self) -> usize {
         match self {
             Self::Encoder => 0,
             Self::Chunk => 1,
-            Self::Scratch => 2,
-            Self::Permit => 3,
+            Self::Position => 2,
         }
     }
 }
@@ -283,26 +270,26 @@ enum InputExecution {
     Rendering,
 }
 struct Input {
+    first_segment: bool,
     encoder: Option<std::mem::ManuallyDrop<InputEncoder>>,
-    scratch: Option<std::mem::ManuallyDrop<ResultWriteCredit>>,
     chunk: Option<std::mem::ManuallyDrop<novarocks_execution::exec::chunk::Chunk>>,
     _permit:
         Option<std::mem::ManuallyDrop<novarocks_execution::runtime::task::io::RootInputPermit>>,
     retiring: bool,
     execution: InputExecution,
-    exits: [InputOwnerExit; 4],
+    exits: [InputOwnerExit; 3],
 }
 impl Input {
     fn new(submitted: novarocks_execution::runtime::task::io::RootResultInput) -> Self {
         let (chunk, permit) = submitted.into_cleanup_parts();
         Self {
+            first_segment: true,
             encoder: None,
-            scratch: None,
             chunk: Some(std::mem::ManuallyDrop::new(chunk)),
             _permit: Some(std::mem::ManuallyDrop::new(permit)),
             retiring: false,
             execution: InputExecution::Idle,
-            exits: [InputOwnerExit::NotStarted; 4],
+            exits: [InputOwnerExit::NotStarted; 3],
         }
     }
     fn chunk(&self) -> &novarocks_execution::exec::chunk::Chunk {
@@ -333,18 +320,15 @@ impl Input {
         if self.exits[phase.index()] != InputOwnerExit::NotStarted {
             return None;
         }
-        if matches!(phase, InputExitPhase::Scratch | InputExitPhase::Permit) && !self.data_exited()
-        {
-            // These are protection responsibilities for the unknown data
-            // holder, not independent siblings eligible for early cleanup.
+        if phase == InputExitPhase::Position && !self.data_exited() {
+            // Never return a position while either original data holder is unresolved.
             return None;
         }
         self.exits[phase.index()] = InputOwnerExit::Started;
         Some(match phase {
             InputExitPhase::Encoder => InputExitAction::Encoder(self.encoder.take()),
             InputExitPhase::Chunk => InputExitAction::Chunk(self.chunk.take()),
-            InputExitPhase::Scratch => InputExitAction::Scratch(self.scratch.take()),
-            InputExitPhase::Permit => InputExitAction::Permit(self._permit.take()),
+            InputExitPhase::Position => InputExitAction::Permit(self._permit.take()),
         })
     }
     fn note_exit(&mut self, phase: InputExitPhase) {
@@ -355,7 +339,6 @@ impl Input {
 enum InputExitAction {
     Encoder(Option<std::mem::ManuallyDrop<InputEncoder>>),
     Chunk(Option<std::mem::ManuallyDrop<novarocks_execution::exec::chunk::Chunk>>),
-    Scratch(Option<std::mem::ManuallyDrop<ResultWriteCredit>>),
     Permit(Option<std::mem::ManuallyDrop<novarocks_execution::runtime::task::io::RootInputPermit>>),
 }
 enum InputExitOutcome {
@@ -367,12 +350,11 @@ impl InputExitAction {
         match self {
             Self::Encoder(owner) => drop(owner.map(std::mem::ManuallyDrop::into_inner)),
             Self::Chunk(owner) => drop(owner.map(std::mem::ManuallyDrop::into_inner)),
-            Self::Scratch(owner) => drop(owner.map(std::mem::ManuallyDrop::into_inner)),
             Self::Permit(Some(mut owner)) => match owner.retire() {
                 RootWorkExitProgress::Exited => drop(std::mem::ManuallyDrop::into_inner(owner)),
                 RootWorkExitProgress::Unresolved => return InputExitOutcome::RetainedPermit(owner),
                 RootWorkExitProgress::Pending => {
-                    unreachable!("synchronous grant exit has a final exact receipt")
+                    unreachable!("synchronous input exit has a final exact receipt")
                 }
             },
             Self::Permit(None) => {}
@@ -499,6 +481,7 @@ impl Drop for FailureSourceAction<'_> {
 }
 
 struct ProducerState {
+    pool_wait: Option<TaskInputWait>,
     input: Option<Input>,
     /// Reuse a proof only for the same immutable typed input owner. The cursor
     /// also retains the proof; no whole input or query is kept by this cache.
@@ -554,7 +537,7 @@ struct WakeBridge {
     channel: std::sync::Weak<RootResultChannel>,
     wake: RootProducerWake,
     input_readiness: novarocks_execution::runtime::task::io::RootInputReadinessNotifier,
-    _metadata: Arc<RootMetadataReservation>,
+    _metadata: Arc<RootProducerHolder>,
 }
 impl WakeBridge {
     fn notify(&self) {
@@ -580,6 +563,7 @@ type RootFailureReporter = Arc<novarocks_execution::runtime::task_control::TaskE
 /// The composition retains the pool and explicitly shuts it down before its
 /// driver executor. Runtime Task owners retain the channel, not this session.
 struct RootSessionState {
+    node: Arc<NodeMemory>,
     channel: Arc<RootResultChannel>,
     authority: RootInputAuthority,
     state: Mutex<ProducerState>,
@@ -599,7 +583,7 @@ struct RootSessionState {
     before_pool_turn: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     #[cfg(test)]
     after_cleanup_close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    _metadata: Arc<RootMetadataReservation>,
+    _metadata: Arc<RootProducerHolder>,
 }
 pub struct RpcRootResultSession {
     shared: Arc<RootSessionState>,
@@ -625,6 +609,7 @@ struct RootAsyncCompletion<'a> {
     task: novarocks_execution_types::TaskIdentity,
     stream: novarocks_execution_types::ordered_retained_stream::RetainedStreamSnapshot,
     before_accounted: i64,
+    before_queued: usize,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -633,11 +618,12 @@ impl RootAsyncCompletion<'_> {
         self,
         stream: novarocks_execution_types::ordered_retained_stream::RetainedStreamSnapshot,
         after_accounted: i64,
+        after_queued: usize,
     ) {
         use std::fmt::Write;
 
         struct Line {
-            bytes: [u8; 512],
+            bytes: [u8; 1024],
             len: usize,
         }
         impl Write for Line {
@@ -655,28 +641,28 @@ impl RootAsyncCompletion<'_> {
             return;
         };
         let mut line = Line {
-            bytes: [0; 512],
+            bytes: [0; 1024],
             len: 0,
         };
         let execution = self.task.query_execution_id();
         let query = execution.query_id();
         if write!(line,
-            "{} execution_id={}:{}:{} stage={} task={} backend={} query_generation={} input_sealed=true limit={} before_accounted={} after_accounted={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={}",
+            "{} execution_id={}:{}:{} stage={} task={} backend={} query_generation={} input_sealed=true limit={} before_accounted={} after_accounted={} before_produced={} after_produced={} before_offered={} before_consumed={} after_consumed={} before_positions={} after_positions={} end_sequence={} before_queued={} after_queued={}",
             novarocks_observation_markers::ROOT_ASYNC_MEMORY_COMPLETED,
             query.high(), query.low(), execution.attempt_id().get(), self.task.stage_id().get(),
             self.task.task_id().get(), self.task.worker_process_id(), self.query.generation(),
             self.query.limit_bytes(), self.before_accounted, after_accounted, self.stream.produced_through,
             stream.produced_through, self.stream.offered_through, self.stream.consumed_through,
-            stream.consumed_through, self.stream.data_positions, stream.data_positions, end,
+            stream.consumed_through, self.stream.data_positions, stream.data_positions, end,self.before_queued,after_queued,
         ).is_ok() {
             self.observer.observe(std::str::from_utf8(&line.bytes[..line.len]).expect("formatting preserved UTF-8"));
         }
     }
 }
 
-// Four distinct input phases allow independent data holders to exit even if
-// another destructor unwinds. The original protection grants depend on both.
-const ROOT_CLEANUP_PHASES: &[u16] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 14, 15, 9, 10, 11, 12, 13];
+// Three distinct input phases allow independent data holders to exit even if
+// another destructor unwinds. The producer and input owners depend on both.
+const ROOT_CLEANUP_PHASES: &[u16] = &[0, 1, 2, 3, 4, 5, 6, 7, 13, 14, 8, 9, 10, 11, 12];
 const ROOT_CLEANUP: RootCleanupPlan = RootCleanupPlan::new(ROOT_CLEANUP_PHASES);
 
 /// Empty payload fields are not exit receipts: their destructors may have
@@ -752,6 +738,7 @@ impl RpcRootResultSession {
             crate::worker_task_execution::prepared_owner::BackendPreparationChild,
         >,
         observation: &LaneShards,
+        node: Arc<NodeMemory>,
     ) -> Result<Arc<Self>, TaskIoError> {
         let control = preparation.runtime_control();
         if control.identity() != channel.spec().task
@@ -769,6 +756,7 @@ impl RpcRootResultSession {
             preparation_child,
             preparation.readiness_waker(),
             observation,
+            node,
         )
     }
 
@@ -779,35 +767,9 @@ impl RpcRootResultSession {
         preparation: &Arc<crate::worker_task_execution::prepared_owner::BackendPreparationChild>,
         readiness: std::task::Waker,
         observation: &LaneShards,
+        node: Arc<NodeMemory>,
     ) -> Result<Arc<Self>, TaskIoError> {
-        // All fixed session/issuer/callback scaffolds are covered before
-        // creating them. Cursor/batch-clone heaps use separate scratch credit.
-        let metadata_bytes = std::mem::size_of::<Self>()
-            + std::mem::size_of::<RootSessionState>()
-            + std::mem::size_of::<RpcRootWork>()
-            + std::mem::size_of::<RpcRootPreparationChild>()
-            + root_exit_metadata_bytes(ROOT_CLEANUP).map_err(|source| {
-                io_error(RootProducerReserveFailure::Layout {
-                    steps: ROOT_CLEANUP_PHASES.len(),
-                    source,
-                })
-            })?
-            + novarocks_execution::exec::operators::RootResultSinkOperatorFactory::metadata_capacity_bytes(
-                novarocks_execution_types::root_result::MAX_ROOT_DRIVERS as usize,
-            )
-            .map_err(io_error)?
-            + RootInputAuthority::initial_backing_bytes()
-            + std::mem::size_of::<WakeBridge>()
-            + std::mem::size_of::<Arc<dyn Fn() + Send + Sync>>()
-            + 2 * std::mem::size_of::<std::sync::Weak<Arc<dyn Fn() + Send + Sync>>>()
-            + std::mem::size_of::<RootMetadataReservation>()
-            + weak_core_backing_bytes()
-            // Two persistent summaries plus one serial freeze action's
-            // bounded rendering/normalization temporaries, never a source.
-            + 4 * novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES;
-        let metadata = channel
-            .try_reserve_metadata(metadata_bytes)
-            .map_err(io_error)?;
+        let metadata = channel.hold_producer().map_err(io_error)?;
         let origin = channel.memory_context().cloned();
         let create = move || {
             let metadata = Arc::new(metadata);
@@ -834,15 +796,17 @@ impl RpcRootResultSession {
             }
             let exit_observable = Arc::new(
                 Observable::try_bounded_retained(
-                    novarocks_execution_types::root_result::MAX_ROOT_DRIVERS as usize,
+                    1,
                     Arc::clone(&metadata) as Arc<dyn std::any::Any + Send + Sync>,
                 )
                 .map_err(io_error)?,
             );
             let shared = Arc::new(RootSessionState {
+                node,
                 channel,
                 authority,
                 state: Mutex::new(ProducerState {
+                    pool_wait: None,
                     input: None,
                     client_types: None,
                     builder: None,
@@ -888,7 +852,7 @@ impl RpcRootResultSession {
                 .try_subscribe_retained(
                     Arc::new(move || {
                         // No session/job mutex is taken here. Readiness callbacks can run
-                        // synchronously while a producer destroys input or returns credit.
+                        // synchronously while a producer destroys input or releases a segment.
                         bridge.notify();
                     }),
                     Arc::clone(&shared._metadata) as Arc<dyn std::any::Any + Send + Sync>,
@@ -1233,22 +1197,9 @@ impl RootSessionState {
                 return Ok(RootProducerTurn::Yielded);
             }
             if input.encoder.is_none() {
-                let capacity = novarocks_worker::root_result_channel::ROOT_SCRATCH_BYTES as usize;
-                let credit = match self.channel.try_reserve(capacity) {
-                    Ok(ResultWriteAdmission::Granted(credit)) => credit,
-                    Ok(ResultWriteAdmission::Blocked) => return Ok(RootProducerTurn::Blocked),
-                    Err(cause) => return Err(cause.into_execution()),
-                };
-                input.scratch = Some(std::mem::ManuallyDrop::new(credit));
-                // This clone only allocates the finite columns Vec. Original
-                // Chunk accounting/source capabilities remain live in input.
-                let cloning = input.chunk().record_batch().num_columns()
-                    * std::mem::size_of::<arrow::array::ArrayRef>();
                 input.execution = InputExecution::Constructing;
                 let construction = self.begin_encoder(
                     input,
-                    capacity,
-                    cloning,
                     &mut state.single_record_rows,
                     state.statistics_totals,
                     state.write_totals,
@@ -1260,8 +1211,14 @@ impl RootSessionState {
                 return Ok(RootProducerTurn::Yielded);
             }
             if state.builder.is_none() {
-                match self.channel.try_segment() {
+                let next = if input.first_segment {
+                    self.channel.first_segment().map(Some)
+                } else {
+                    self.channel.try_segment()
+                };
+                match next {
                     Ok(Some(builder)) => {
+                        input.first_segment = false;
                         state.builder = Some(builder);
                         state.used = 0;
                     }
@@ -1271,11 +1228,14 @@ impl RootSessionState {
             }
             input.execution = InputExecution::Rendering;
             let rendering = self.run_root_memory(|| {
-                input
-                    .encoder
-                    .as_mut()
-                    .unwrap()
-                    .step(state.builder.as_mut().unwrap().output_at(state.used))
+                input.encoder.as_mut().unwrap().step(
+                    state
+                        .builder
+                        .as_mut()
+                        .unwrap()
+                        .output_at(state.used)
+                        .map_err(|error| error.into_execution())?,
+                )
             });
             input.execution = InputExecution::Idle;
             let turn = rendering?;
@@ -1338,43 +1298,30 @@ impl RootSessionState {
         Ok(RootProducerTurn::Idle)
     }
     /// One cursor for one original input, chosen by the frozen root purpose.
-    /// Validate each cursor layout against the retained scratch window.
     fn begin_encoder(
         &self,
         input: &Input,
-        capacity: usize,
-        cloning: usize,
         single_record_rows: &mut u8,
         statistics_totals: StatisticsCodecTotals,
         write_totals: WriteCommitTotals,
         client_types: &mut Option<novarocks_result_render::ValidatedClientInput>,
     ) -> ExecutionResult<InputEncoder> {
-        let fits = |inline: usize| inline.checked_add(cloning).is_some_and(|n| n <= capacity);
         match self.spec().contract.output() {
-            FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1) => {
-                // Fixed cursor storage plus the finite columns Vec clone.
-                if !fits(StatisticsArtifactEncoder::inline_capacity_bytes()) {
-                    return Err(RootSessionFailure::StatisticsScratch.into());
-                }
-                self.run_root_memory(|| {
+            FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1) => self
+                .run_root_memory(|| {
                     StatisticsArtifactEncoder::try_new(
                         input.chunk().record_batch().clone(),
                         statistics_totals,
                     )
                     .map(|encoder| InputEncoder::Statistics(Box::new(encoder)))
                     .map_err(ExecutionFailure::from_domain)
-                })
-            }
-            FrozenRootOutput::InternalFacts(InternalResultDomain::PreparedWriteCommitV1) => {
-                if !fits(WriteCommitEncoder::inline_capacity_bytes()) {
-                    return Err(RootSessionFailure::WriteScratch.into());
-                }
-                self.run_root_memory(|| {
+                }),
+            FrozenRootOutput::InternalFacts(InternalResultDomain::PreparedWriteCommitV1) => self
+                .run_root_memory(|| {
                     WriteCommitEncoder::try_new(input.chunk().record_batch().clone(), write_totals)
                         .map(|encoder| InputEncoder::WriteCommit(Box::new(encoder)))
                         .map_err(ExecutionFailure::from_domain)
-                })
-            }
+                }),
             FrozenRootOutput::InternalFacts(InternalResultDomain::DeleteVerificationV1) => {
                 if *single_record_rows != 0 {
                     return Err(ExecutionFailure::from_domain(
@@ -1420,13 +1367,6 @@ impl RootSessionState {
                         input.chunk().record_batch().clone(),
                     )
                     .map_err(ExecutionFailure::from_domain)?;
-                    if !encoder
-                        .scratch_capacity_bytes()
-                        .checked_add(size_of::<ClientRowEncoder>())
-                        .is_some_and(fits)
-                    {
-                        return Err(RootSessionFailure::RendererScratch.into());
-                    }
                     Ok(InputEncoder::Client(Box::new(encoder)))
                 })
             }
@@ -1467,46 +1407,40 @@ impl RootResultSession for RpcRootResultSession {
         self.shared.authority.observable()
     }
     fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError> {
-        {
-            let state = self.shared.state();
-            if state.failed.is_some() {
-                return Err(io_error(RootSessionFailure::ProducerClosed));
-            }
-            if self.shared.channel.is_closed() || state.sealed || state.cleanup_started {
-                return Err(io_error(RootSessionFailure::InputClosed));
-            }
+        let mut state = self.shared.state();
+        if state.failed.is_some() {
+            return Err(io_error(RootSessionFailure::ProducerClosed));
         }
-        if self.shared.state().input.is_some() {
+        if self.shared.channel.is_closed() || state.sealed || state.cleanup_started {
+            return Err(io_error(RootSessionFailure::InputClosed));
+        }
+        if state.input.is_some() {
             return Ok(RootInputAdmission::Blocked);
         }
-        let RootInputReservationAdmission::Granted(mut reservation) =
-            self.shared.authority.try_reserve()?
-        else {
-            return Ok(RootInputAdmission::Blocked);
-        };
-        let mut credit = match self
-            .shared
-            .channel
-            .try_reserve(reservation.required_bytes())
-        {
-            Ok(ResultWriteAdmission::Granted(credit)) => Some(credit),
-            Ok(ResultWriteAdmission::Blocked) => {
-                reservation.release_unfunded();
-                return Ok(RootInputAdmission::Blocked);
+        // Register once per restricted interval. The driver already sampled
+        // readiness, so recovery racing registration cannot be missed.
+        let writable = self.shared.channel.input_writable();
+        if let Some(task) = self.shared.channel.memory_context() {
+            if !task.is_task_restricted() {
+                state.pool_wait = None;
             }
-            Err(cause) => return Err(io_error(cause)),
-        };
-        match reservation.try_bind(&mut credit) {
-            Ok(RootInputAdmission::Granted(permit)) => Ok(RootInputAdmission::Granted(permit)),
-            Ok(RootInputAdmission::Blocked) => {
-                reservation.retire_credit(&mut credit);
-                Ok(RootInputAdmission::Blocked)
-            }
-            Err(cause) => {
-                reservation.retire_credit(&mut credit);
-                Err(cause)
+            if state.pool_wait.is_none() {
+                state.pool_wait = TaskInputWait::register(
+                    &self.shared.node,
+                    task,
+                    self.shared.authority.readiness_notifier(),
+                );
             }
         }
+        let blocked = state.pool_wait.is_some();
+        self.shared.channel.observe_pool_wait(blocked);
+        if blocked {
+            return Ok(RootInputAdmission::PoolBlocked);
+        }
+        if !writable {
+            return Ok(RootInputAdmission::Blocked);
+        }
+        self.shared.authority.try_acquire()
     }
 
     fn submit_input(
@@ -1525,19 +1459,7 @@ impl RootResultSession for RpcRootResultSession {
                 return Err(io_error(cause));
             }
         }
-        // Bounded structural inspection only: no render/hydrate/row counting
-        // in the driver. An oversized/unknown original cannot enter the queue.
-        let cap = original.permit().original_backing_bytes();
-        if let Err(error) = borrowed_root_chunk_storage(
-            original.chunk(),
-            RootArrayStorageLimits {
-                bytes: cap,
-                nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
-                depth: RootProfileV1::MAX_DEPTH,
-            },
-        ) {
-            return Err(io_error(error));
-        }
+        validate_root_chunk(original.chunk()).map_err(io_error)?;
         let mut state = self.shared.state();
         if let Some(cause) = self.shared.input_refusal(&state) {
             drop(state);
@@ -1569,6 +1491,8 @@ impl RootResultSession for RpcRootResultSession {
             return Err(io_error(RootSessionFailure::ProducerClosed));
         }
         self.shared.start(&mut state)?;
+        state.pool_wait = None;
+        self.shared.channel.observe_pool_wait(false);
         state.sealed = true;
         #[cfg(test)]
         {
@@ -1635,7 +1559,7 @@ impl RootProducerJob for RpcRootWork {
             }
         }
         let mut state = self.shared.state();
-        let before = self.shared.channel.snapshot();
+        let (before, _before_queued) = self.shared.channel.queue_snapshot();
         state.completed |= before.end_sequence.is_some();
         if state.completed {
             assert!(
@@ -1656,6 +1580,7 @@ impl RootProducerJob for RpcRootWork {
                 query,
                 task: self.shared.spec().task,
                 stream: before,
+                before_queued: _before_queued,
                 before_accounted: query.accounted_bytes(),
             })
         })();
@@ -1671,7 +1596,7 @@ impl RootProducerJob for RpcRootWork {
                 RootProducerTurn::Complete
             }
         };
-        let after = self.shared.channel.snapshot();
+        let (after, _after_queued) = self.shared.channel.queue_snapshot();
         let published_end = turn_has_published_end(turn, after.end_sequence);
         state.completed |= published_end;
         let retire =
@@ -1688,7 +1613,7 @@ impl RootProducerJob for RpcRootWork {
         if let Some((committed, sample)) = completion_observation
             && sample.observer.is_active()
         {
-            sample.emit(after, committed);
+            sample.emit(after, committed, _after_queued);
         }
         if !retire {
             return turn;
@@ -1729,12 +1654,12 @@ impl RootProducerJob for RpcRootWork {
         // leave the shared CPU pool. Empty slots need only a metadata check.
         let dispatch = match phase {
             1 => !self.shared.state().completed,
-            2..=5 => self.shared.state().input.is_some(),
-            6 => self.shared.state().client_types.is_some(),
-            7 => self.shared.state().builder.is_some(),
-            14 => self.shared.state().failed.is_some(),
-            15 => self.shared.state().cleanup_failure.is_some(),
-            12 | 13 => cfg!(test),
+            2..=4 => self.shared.state().input.is_some(),
+            5 => self.shared.state().client_types.is_some(),
+            6 => self.shared.state().builder.is_some(),
+            13 => self.shared.state().failed.is_some(),
+            14 => self.shared.state().cleanup_failure.is_some(),
+            11 | 12 => cfg!(test),
             _ => true,
         };
         if dispatch {
@@ -1910,6 +1835,8 @@ impl RootSessionState {
                 {
                     let mut state = self.state();
                     state.cleanup_started = true;
+                    state.pool_wait = None;
+                    self.channel.observe_pool_wait(false);
                     state.sealed = true;
                     state.completed |= self.channel.snapshot().end_sequence.is_some();
                 }
@@ -1930,12 +1857,12 @@ impl RootSessionState {
                     }
                 }
             }
-            2..=5 => return self.exit_input_phase(InputExitPhase::ALL[(phase - 2) as usize]),
-            6 => {
+            2..=4 => return self.exit_input_phase(InputExitPhase::ALL[(phase - 2) as usize]),
+            5 => {
                 let owner = self.state().client_types.take();
                 drop(owner);
             }
-            7 => {
+            6 => {
                 let owner = {
                     let mut state = self.state();
                     state.used = 0;
@@ -1943,7 +1870,7 @@ impl RootSessionState {
                 };
                 drop(owner);
             }
-            8 => {
+            7 => {
                 // Unknown data must retain its encoder responsibility. The
                 // pool already owns the failed phase and its original work.
                 let producer = {
@@ -1964,37 +1891,37 @@ impl RootSessionState {
                     return self.retire_failure_source(FailureRecordKind::Primary);
                 }
             }
-            14 | 15 => {
+            13 | 14 => {
                 // These fixed source actions cannot use field emptiness or a
                 // logical terminal as the missing data/capture exit proof.
                 if !predecessors.all_exited() {
                     return RootCleanupProgress::Unresolved;
                 }
-                return self.retire_failure_source(if phase == 14 {
+                return self.retire_failure_source(if phase == 13 {
                     FailureRecordKind::Primary
                 } else {
                     FailureRecordKind::Cleanup
                 });
             }
-            9 => {
+            8 => {
                 let owner = self.failure_reporter.lock().unwrap().take();
                 drop(owner);
             }
-            10 => {
+            9 => {
                 let terminal = self.state().take_terminal_observation();
                 if let Some(terminal) = terminal {
                     self.observe_terminal(terminal);
                 }
             }
-            11 => self.authority.notify_readiness(),
-            12 => {
+            10 => self.authority.notify_readiness(),
+            11 => {
                 #[cfg(test)]
                 {
                     let owner = self.before_finish_wake.lock().unwrap().take();
                     drop(owner);
                 }
             }
-            13 => {
+            12 => {
                 #[cfg(test)]
                 {
                     let owner = self.before_pool_turn.lock().unwrap().take();

@@ -842,26 +842,34 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
             panic!("expected an admitted USE");
         };
         assert_eq!(kind, StatementKind::Use);
-        let result = resolve_database_context(
-            &resolver,
-            current,
-            SessionNamespace {
-                catalog: catalog.as_ref(),
-                schema: &schema,
-                source,
-                span,
-            },
-            ConnectorRequestContext::try_new(
-                Instant::now() + Duration::from_secs(30),
-                stop.view(),
-                1024,
-                2048,
-                novarocks_connector_types::testkit::statement_operation_identity(),
+        let result =
+            resolve_database_context(
+                &resolver,
+                &novarocks_access_control::StatementAccess {
+                    subject: novarocks_access_control::AccessSubject::new("test", vec![]).unwrap(),
+                    policy: std::sync::Arc::new(
+                        novarocks_access_control_testkit::TestPolicy::default(),
+                    ),
+                },
+                &novarocks_query::cancellation::QueryCancellationSource::new().view(),
+                current,
+                SessionNamespace {
+                    catalog: catalog.as_ref(),
+                    schema: &schema,
+                    source,
+                    span,
+                },
+                ConnectorRequestContext::try_new(
+                    Instant::now() + Duration::from_secs(30),
+                    stop.view(),
+                    1024,
+                    2048,
+                    novarocks_connector_types::testkit::statement_operation_identity(),
+                )
+                .unwrap(),
+                &capacity,
             )
-            .unwrap(),
-            &capacity,
-        )
-        .await;
+            .await;
         match expected {
             Ok((catalog, database)) => {
                 let context = result.unwrap();

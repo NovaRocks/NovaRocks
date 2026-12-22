@@ -34,9 +34,9 @@ use crate::exec::pipeline::operator::{InputEncodingPolicy, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::{
     driver_step::DriverStep,
-    input::{PreparedInput, RawInput},
+    input::PreparedInput,
     shape::{ControlStep, SinkKernel, SinkStep, Transform},
-    step::{AdmissionNext, NextStep, WaitFact, WaitReason},
+    step::{NextStep, WaitFact, WaitReason},
 };
 use std::sync::Arc;
 
@@ -131,20 +131,16 @@ impl SinkKernel for UnionAllSinkOperator {
     ) -> Option<Arc<crate::exec::pipeline::schedule::observer::Observable>> {
         Some(self.state.observable())
     }
-    fn admission(
-        &self,
-        _: &mut DriverStep<'_>,
-        _: &RawInput,
-    ) -> ExecutionResult<Option<AdmissionNext>> {
+    fn upstream_wait(&self) -> ExecutionResult<Option<WaitFact>> {
         let observable = self.state.observable();
         let observed_generation = observable.generation();
         if !self.state.need_input() && !self.state.consumer_closed() {
-            Ok(Some(AdmissionNext::Wait(WaitFact {
+            Ok(Some(WaitFact {
                 reason: WaitReason::Output,
                 observable,
                 observed_generation,
                 deadline: None,
-            })))
+            }))
         } else {
             Ok(None)
         }

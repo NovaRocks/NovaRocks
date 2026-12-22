@@ -35,7 +35,7 @@ use novarocks_cluster_harness::test_sessions::{
 use novarocks_cluster_harness::{
     CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, TestClusterOwner,
 };
-use novarocks_cluster_types::{CoordinatorProcessId, UniqueId, WorkerProcessId};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_dev_controls::{session::DomainGrant, target_binding::RoleProcessReceipt};
 use novarocks_execution_types::task_execution::domain::ExchangeEdgeId;
 use novarocks_observation_markers::{EXCHANGE_SNAPSHOT, ObservationAction};
@@ -333,30 +333,11 @@ impl SameProducerNormalClose {
                 task_id: 3,
                 worker_process_id: producer_base.node_execution.worker_process_id.clone(),
             };
-            let producer_finst = common::UniqueId {
-                hi: 0x5b,
-                lo: producer_base.kernel_key_low,
-            };
-            let receiver_a = receiver(
-                a,
-                1,
-                false,
-                &producer_identity,
-                producer_finst,
-                self.multicast,
-            )?;
-            let receiver_b = receiver(
-                b,
-                2,
-                true,
-                &producer_identity,
-                producer_finst,
-                self.multicast,
-            )?;
+            let receiver_a = receiver(a, 1, false, &producer_identity, self.multicast)?;
+            let receiver_b = receiver(b, 2, true, &producer_identity, self.multicast)?;
             let producer = producer(
                 &producer_base,
                 producer_identity,
-                producer_finst,
                 &receiver_a,
                 &receiver_b,
                 context,
@@ -373,7 +354,7 @@ impl SameProducerNormalClose {
                 producer.accept_and_await_installed(context, p, true)?;
             }
             context.action(format!(
-                "{}: froze attempt={:?} P={:?} task_key={producer_finst:?} A={:?} B={:?}; P Installed with edges Closed; multicast={}",
+                "{}: froze attempt={:?} P={:?} A={:?} B={:?}; P Installed with edges Closed; multicast={}",
                 timing.artifact_directory(), producer.identity.query_execution_id, producer.identity, receiver_a.identity, receiver_b.identity, self.multicast,
             ));
             let edges = runtime_edges(self.multicast)?;
@@ -522,14 +503,9 @@ fn open_producer(
             operation: Some(proto::task_operation::Operation::UpdateTask(
                 proto::UpdateTaskRequest {
                     identity: Some(producer.identity.clone()),
-                    domains: vec![proto::TaskDomainUpdate {
-                        domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
-                            proto::OpenExchangeEdgesDomain {
-                                version: 1,
-                                edge_ids,
-                            },
-                        )),
-                    }],
+                    update: Some(proto::update_task_request::Update::OpenExchangeEdges(
+                        proto::OpenExchangeEdgesDomain { edge_ids },
+                    )),
                 },
             )),
         },
@@ -611,8 +587,6 @@ fn await_granted_data(
 
     let a = decode_task_identity(&receiver.identity, FieldPath::root("receiver"))?;
     let p = decode_task_identity(&producer.identity, FieldPath::root("producer"))?;
-    let a_key = UniqueId::new(receiver.task_key.hi, receiver.task_key.lo);
-    let p_key = UniqueId::new(producer.task_key.hi, producer.task_key.lo);
     let candidate = loop {
         context.remaining("observe the original granted P-to-A Data Unit")?;
         capture_healthy(fault)?;
@@ -622,10 +596,8 @@ fn await_granted_data(
                 candidate.backend_index == receiver_session.index
                     && candidate.caller == producer_session.backend
                     && stream.destination() == a
-                    && stream.destination_task_key() == a_key
                     && stream.destination_node().get() == NODE
                     && stream.source().task() == p
-                    && stream.source().task_key() == p_key
                     && stream.source().sender_ordinal() == 0
                     && candidate.target.sequence().is_some(),
                 "captured data is not the exact original P-to-A Unit: {candidate:?}"
@@ -684,7 +656,6 @@ fn retain(root: &Path, name: &str, evidence: &impl Serialize) -> Result<()> {
 struct FrozenTask {
     operation: proto::TaskOperation,
     identity: proto::TaskIdentity,
-    task_key: common::UniqueId,
 }
 
 impl FrozenTask {
@@ -703,6 +674,14 @@ impl FrozenTask {
             outcome(&accepted)? == proto::TaskOperationOutcome::Accepted,
             "fixture Create was not Accepted: {accepted:?}"
         );
+        self.await_installed(context, session)
+    }
+
+    fn await_installed(
+        &self,
+        context: &mut ScenarioContext,
+        session: &RawBackendSession,
+    ) -> Result<()> {
         loop {
             let receipt = session.apply(
                 self.operation.clone(),
@@ -741,28 +720,42 @@ impl FrozenTask {
     }
 }
 
-fn carriers(base: &RawCreate) -> Result<(proto::FrozenFragment, proto::CreationMetadata)> {
+pub(super) fn open_installed_sender(
+    context: &mut ScenarioContext,
+    session: &RawBackendSession,
+    operation: proto::TaskOperation,
+    identity: proto::TaskIdentity,
+    edge: u32,
+) -> Result<()> {
+    let sender = FrozenTask {
+        operation,
+        identity,
+    };
+    sender.await_installed(context, session)?;
+    open_producer(session, &sender, vec![edge])
+}
+
+fn carriers(base: &RawCreate) -> Result<(bytes::Bytes, proto::TaskDescriptor)> {
     let operation = base.operation();
     let Some(proto::task_operation::Operation::CreateTask(create)) = operation.operation else {
         unreachable!()
     };
     Ok((
-        proto::FrozenFragment::decode(create.frozen_fragment)?,
-        proto::CreationMetadata::decode(create.creation_metadata)?,
+        create.fragment_package,
+        proto::TaskDescriptor::decode(create.deployment)?,
     ))
 }
 
-fn freeze(frozen: proto::FrozenFragment, metadata: proto::CreationMetadata) -> FrozenTask {
-    let descriptor = metadata.descriptor.as_ref().expect("fixture descriptor");
+fn freeze(frozen: bytes::Bytes, metadata: proto::TaskDescriptor) -> FrozenTask {
+    let descriptor = &metadata;
     FrozenTask {
         identity: descriptor.identity.clone().expect("fixture identity"),
-        task_key: descriptor.task_key.expect("fixture task_key"),
         operation: proto::TaskOperation {
             envelope: Some(raw_operation_envelope(15_000)),
             operation: Some(proto::task_operation::Operation::CreateTask(
                 proto::CreateTaskRequest {
-                    frozen_fragment: frozen.encode_to_vec().into(),
-                    creation_metadata: metadata.encode_to_vec().into(),
+                    fragment_package: frozen,
+                    deployment: metadata.encode_to_vec().into(),
                 },
             )),
         },
@@ -772,8 +765,8 @@ fn freeze(frozen: proto::FrozenFragment, metadata: proto::CreationMetadata) -> F
 pub(super) fn install_prepared_exchange_task(
     context: &mut ScenarioContext,
     session: &RawBackendSession,
-    frozen: proto::FrozenFragment,
-    metadata: proto::CreationMetadata,
+    frozen: bytes::Bytes,
+    metadata: proto::TaskDescriptor,
     first: bool,
 ) -> Result<()> {
     freeze(frozen, metadata).accept_and_await_installed(context, session, first)
@@ -784,7 +777,6 @@ fn receiver(
     id: u32,
     result: bool,
     source: &proto::TaskIdentity,
-    source_task_key: common::UniqueId,
     multicast: bool,
 ) -> Result<FrozenTask> {
     let mut base = RawCreate::values(session, id);
@@ -809,24 +801,17 @@ fn receiver(
         &[],
     );
     metadata
-        .descriptor
-        .as_mut()
-        .expect("fixture descriptor")
         .identity
         .as_mut()
         .expect("fixture identity")
         .stage_id = fragment_id;
     let inbound = &mut metadata
-        .descriptor
-        .as_mut()
-        .expect("fixture descriptor")
         .topology
         .as_mut()
         .expect("fixture topology")
         .inbound[0];
     inbound.sources = vec![proto::TaskExchangeSource {
         task: Some(source.clone()),
-        task_key: Some(source_task_key),
         sender_ordinal: 0,
     }];
     Ok(freeze(frozen, metadata))
@@ -835,7 +820,6 @@ fn receiver(
 fn producer(
     base: &RawCreate,
     identity: proto::TaskIdentity,
-    task_key: common::UniqueId,
     a: &FrozenTask,
     b: &FrozenTask,
     context: &mut ScenarioContext,
@@ -845,15 +829,13 @@ fn producer(
     base.pipeline_dop = 1;
     let (_, mut metadata) = carriers(&base)?;
     let frozen = compiled_fragment(2, 1, None, RawSink::Stream { multicast }, &ROWS);
-    let descriptor = metadata.descriptor.as_mut().expect("fixture descriptor");
+    let descriptor = &mut metadata;
     descriptor.identity = Some(identity);
-    descriptor.task_key = Some(task_key);
     let mut destination =
         |task: &FrozenTask, index: usize| -> Result<proto::TaskExchangeDestination> {
             let endpoint = context.handle().rpc_be_endpoint(index)?;
             Ok(proto::TaskExchangeDestination {
                 task: Some(task.identity.clone()),
-                task_key: Some(task.task_key),
                 destination_node_id: NODE,
                 endpoint: Some(proto::QueryControlEndpoint {
                     host: endpoint.host().into(),
@@ -882,11 +864,6 @@ fn producer(
     } else {
         vec![edge(edges[0], vec![destination(a, 0)?, destination(b, 1)?])]
     };
-    metadata
-        .assignment
-        .as_mut()
-        .expect("fixture assignment")
-        .sink_edge_ids = edges;
     Ok(freeze(frozen, metadata))
 }
 
@@ -902,7 +879,7 @@ fn fetch_rows(
 
     let request = |wanted_sequence, consumed_sequence| proto::FetchRootResultRequest {
         root_task: Some(identity.clone()),
-        profile_id: 1,
+        profile_id: novarocks_result_types::RootProfileId::V1.get(),
         output_kind: Some(result_proto::RootOutputKind {
             kind: Some(result_proto::root_output_kind::Kind::ClientRows(true)),
         }),
@@ -1080,7 +1057,7 @@ fn fetch_rows(
                     && census["sealed"] == 0
                     && census["data_positions"] == 0
                     && census["payload_bytes"] == 0
-                    && census["metadata_bytes"] > 0,
+                    && census["queued_bytes"] == 0,
                 "the original Context Root census changed its acknowledged ownership: {census:?}"
             );
             break;
@@ -1111,11 +1088,19 @@ fn await_normal_close_marker(
         let log = context.handle().be_log_contents(session.index)?;
         let destination = format!(
             "destination_task_key={} ",
-            novarocks_cluster_types::UniqueId::new(a.task_key.hi, a.task_key.lo)
+            novarocks_rpc_codec::identity::decode_task_identity(
+                &a.identity,
+                novarocks_rpc_codec::FieldPath::root("receiver")
+            )?
+            .task_key()
         );
         let source = format!(
             "sender_task_key={} ",
-            novarocks_cluster_types::UniqueId::new(p.task_key.hi, p.task_key.lo)
+            novarocks_rpc_codec::identity::decode_task_identity(
+                &p.identity,
+                novarocks_rpc_codec::FieldPath::root("producer")
+            )?
+            .task_key()
         );
         let query = a
             .identity
@@ -1270,12 +1255,11 @@ mod observation_authorization_tests {
             // Decode the same checked compiled-only source the scenario sends.
             // No legacy tree or second, handwritten constant namespace is used.
             let frozen = compiled_fragment(2, 1, None, RawSink::Stream { multicast }, &ROWS);
-            let wire = novarocks_proto::physical_package_v2::FragmentPackage::decode(
-                frozen.package.as_ref(),
-            )
-            .unwrap();
+            let wire =
+                novarocks_proto::physical_package_v2::FragmentPackage::decode(frozen.as_ref())
+                    .unwrap();
             let package = decode_fragment_package(
-                frozen.package.as_ref(),
+                frozen.as_ref(),
                 &model,
                 &PackageDecodeLimits::FROZEN,
                 &control,

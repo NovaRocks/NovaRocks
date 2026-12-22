@@ -55,7 +55,9 @@ impl Expectation {
             return None;
         };
         let requirement = match fault.kind {
-            Fault::TaskUpdateTerminalAckDrop if meta.task_update_replay_barrier == Some(true) => {
+            Fault::TaskUpdateTerminalAckDrop
+                if meta.hold_task_status_until_replay == Some(true) =>
+            {
                 Requirement::MatchedReplay
             }
             Fault::TaskUpdateTerminalAckDrop

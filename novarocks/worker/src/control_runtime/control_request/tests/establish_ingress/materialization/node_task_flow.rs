@@ -42,7 +42,6 @@ use crate::{
         },
     },
 };
-use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_execution::runtime::task::scan::CompiledScanSources;
 use novarocks_execution::{
@@ -52,21 +51,18 @@ use novarocks_execution::{
         function_set::ExecutionFunctionSetBuilder,
         query_options::QueryOptions,
         task::{
-            CompiledTaskSubmission, ExchangeInputAssignments, InstanceOrdinal, LocalTaskOutcome,
-            LocalTaskPrepareContext, PreparedTaskExecution, RunningTaskExecution, ScanAssignments,
-            TaskCancelDetail, TaskInstanceSpec, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
-            io::{
-                ExchangeFrameTransmitter, NoopTaskEventSink, ResultWriteSpec, TaskIoError,
-                TaskResultSession, TaskResultWriter,
-            },
+            CompiledTaskSubmission, ExchangeInputAssignments, LocalTaskOutcome,
+            LocalTaskPrepareContext, PreparedTaskExecution, RunningTaskExecution, TaskCancelDetail,
+            TaskInstanceSpec, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
+            io::{ExchangeFrameTransmitter, NoopTaskEventSink, TaskIoError},
             prepare_compiled_task,
         },
     },
 };
 use novarocks_execution_types::{
-    AbortCause, CancelReason, CreateTask, CreationContent, ExchangeTopology, FragmentSinkKind,
-    FrozenBytes, PreparedTaskFacts, TaskCreationInput, TaskDescriptor, TaskDomainUpdate,
-    TaskIdentity, TaskOutputFacts, TaskState,
+    AbortCause, CancelReason, CreateTask, ExchangeTopology, FragmentSinkKind, FrozenBytes,
+    PreparedTaskFacts, TaskCreationInput, TaskDescriptor, TaskDomainUpdate, TaskIdentity,
+    TaskOutputFacts, TaskState,
 };
 use novarocks_execution_types::{StageId, TaskId};
 use novarocks_local_compiler::{
@@ -232,9 +228,7 @@ fn execution_runtime() -> Arc<ExecutionRuntime> {
                     novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1024,
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1024,
-                local_exchange_max_buffered_rows: 1,
+                local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
@@ -257,9 +251,9 @@ use crate::root_result_channel::{RootProducerExit, RootResultChannel};
 use novarocks_execution::runtime::{
     observable::Observable,
     task::io::{
-        ResultAbort, ResultWriteAdmission, RootInputAdmission, RootInputAuthority,
-        RootInputReservationAdmission, RootProducerState, RootResultInput, RootResultSession,
-        RootResultWriteSpec, RootWorkExitProgress, TaskIoErrorKind, TaskIoOperation,
+        ResultAbort, RootInputAdmission, RootInputAuthority, RootProducerState, RootResultInput,
+        RootResultSession, RootResultWriteSpec, RootWorkExitProgress, TaskIoErrorKind,
+        TaskIoOperation,
     },
 };
 use std::task::Waker;
@@ -268,7 +262,7 @@ struct CountSession {
     authority: RootInputAuthority,
     encoder: Mutex<Option<RootProducerExit>>,
     exited: Arc<Observable>,
-    _metadata: Arc<crate::root_result_channel::RootMetadataReservation>,
+    _metadata: Arc<crate::root_result_channel::RootProducerHolder>,
     observed: Arc<Observations>,
 }
 fn root_io(error: crate::root_result_channel::RootChannelError) -> TaskIoError {
@@ -284,12 +278,7 @@ impl CountSession {
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
         observed: Arc<Observations>,
     ) -> Arc<Self> {
-        let bytes = RootInputAuthority::initial_backing_bytes()
-            + std::mem::size_of::<Self>()
-            + std::mem::size_of::<crate::root_result_channel::RootMetadataReservation>()
-            + std::mem::size_of::<Observable>()
-            + Observable::bounded_backing_bytes(1).unwrap();
-        let metadata = Arc::new(channel.try_reserve_metadata(bytes).unwrap());
+        let metadata = Arc::new(channel.hold_producer().unwrap());
         let authority =
             RootInputAuthority::try_new_retained(channel.spec(), health, metadata.clone()).unwrap();
         let exited = Arc::new(Observable::try_bounded_retained(1, metadata.clone()).unwrap());
@@ -309,27 +298,7 @@ impl RootResultSession for CountSession {
         self.channel.spec()
     }
     fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError> {
-        let RootInputReservationAdmission::Granted(mut reservation) =
-            self.authority.try_reserve()?
-        else {
-            return Ok(RootInputAdmission::Blocked);
-        };
-        let credit = self
-            .channel
-            .try_reserve(reservation.required_bytes())
-            .map_err(root_io)?;
-        let ResultWriteAdmission::Granted(credit) = credit else {
-            let _actual_reservation_exit = reservation.release_unfunded();
-            return Ok(RootInputAdmission::Blocked);
-        };
-        let mut credit = Some(credit);
-        match reservation.try_bind(&mut credit) {
-            Ok(admission) => Ok(admission),
-            Err(error) => {
-                reservation.retire_credit(&mut credit);
-                Err(error)
-            }
-        }
+        self.authority.try_acquire()
     }
     fn writable_observable(&self) -> Arc<Observable> {
         self.authority.observable()
@@ -464,24 +433,6 @@ impl ExchangeFrameTransmitter for Ports {
         panic!("CountOnly Root fixture attempted Unit retry")
     }
 }
-impl TaskResultWriter for Ports {
-    fn open(&self, _: ResultWriteSpec) -> Result<Arc<dyn TaskResultSession>, TaskIoError> {
-        panic!("Noop has no result output")
-    }
-}
-#[derive(Debug)]
-struct Assignment;
-impl CreationContent for Assignment {
-    fn encoded_len(&self) -> usize {
-        0
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        self
-    }
-}
 #[derive(Default)]
 struct RunnableState {
     dormant: Option<PreparedTaskExecution>,
@@ -520,14 +471,6 @@ impl crate::TaskProtocolObserver for Observations {
 impl crate::TaskExecutionMetrics for Observations {
     fn record_task_created(&self) {
         self.created.fetch_add(1, Ordering::SeqCst);
-    }
-}
-impl crate::TaskResultLifecycle for Observations {
-    fn discard_task(&self, identity: TaskIdentity) {
-        crate::result_buffer::discard_task(identity);
-    }
-    fn retire_task_result(&self, identity: TaskIdentity) {
-        crate::result_buffer::retire_task_result(identity);
     }
 }
 struct Runnable {
@@ -831,8 +774,6 @@ struct CompiledTaskHost {
     completion: Arc<crate::TaskCompletionSupervisor>,
     tasks: Mutex<BTreeMap<TaskIdentity, Arc<Runnable>>>,
     observed: Arc<Observations>,
-    result_budget: Arc<crate::result_buffer::ResultRetainedBudget>,
-    result_limits: crate::WorkerResultRetainedLimits,
     bundle: Option<Arc<BundleFixture>>,
     completion_contract: Mutex<Option<Arc<completion_contracts::CompletionFixture>>>,
 }
@@ -862,9 +803,8 @@ impl TaskExecutionHost for CompiledTaskHost {
                 window.after_original_roles();
             }
         }
-        let (fragment, assignment) = input.into_parts();
+        let fragment = input.into_package();
         assert_eq!(fragment.bytes().as_ref(), b"root");
-        assert!(assignment.into_stored().downcast::<Assignment>().is_ok());
         let control = preparation.runtime_control();
         let TaskPreparationCapture {
             completion_work,
@@ -890,12 +830,10 @@ impl TaskExecutionHost for CompiledTaskHost {
             FragmentContractVersion::CURRENT,
             descriptor.identity().query_execution_id().query_id(),
             TaskKey::new(descriptor.task_key()),
-            ScanAssignments::default(),
             ExchangeInputAssignments::default(),
             TaskSinkAssignment::None,
-            TaskRuntimeOptions::new(QueryOptions::default(), false),
+            TaskRuntimeOptions::new(QueryOptions::default()),
             NonZeroUsize::new(1).unwrap(),
-            InstanceOrdinal::try_new(1).unwrap(),
         );
         let submission = CompiledTaskSubmission::try_new(
             self.program.clone(),
@@ -909,8 +847,7 @@ impl TaskExecutionHost for CompiledTaskHost {
                 task: descriptor.identity(),
                 contract: Arc::new(root_contract()),
             },
-            self.result_budget.clone(),
-            self.result_limits,
+            32 << 20,
             health.clone(),
         )
         .unwrap();
@@ -921,7 +858,6 @@ impl TaskExecutionHost for CompiledTaskHost {
         let node_execution = LocalTaskPrepareContext::new(
             None,
             None,
-            Arc::new(Ports),
             Arc::new(Ports),
             Arc::new(NoopTaskEventSink),
             descriptor.identity(),
@@ -1067,7 +1003,7 @@ impl TaskExecutionHost for CompiledTaskHost {
         _: &TaskDescriptor,
         update: &TaskDomainUpdate,
         _: TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
         assert!(matches!(
             update,
             TaskDomainUpdate::TaskDynamicFilter {
@@ -1075,7 +1011,7 @@ impl TaskExecutionHost for CompiledTaskHost {
                 ..
             }
         ));
-        Ok(None)
+        Ok(novarocks_execution_types::TaskDomainApplication::Applied)
     }
 }
 fn loading_body(job: LoadingHostJob) {
@@ -1225,23 +1161,12 @@ fn start_task_pools(
         .build()
         .unwrap();
     let completion = crate::TaskCompletionSupervisor::start(async_runtime.handle().clone());
-    let result_bytes = usize::try_from(
-        crate::root_result_channel::ROOT_FIXED_BYTES
-            + novarocks_execution_types::root_result::ROOT_INPUT_BYTES,
-    )
-    .unwrap();
-    let result_limits =
-        crate::WorkerResultRetainedLimits::try_new(result_bytes, result_bytes).unwrap();
-    let result_budget =
-        crate::result_buffer::ResultRetainedBudget::new(result_limits.per_process());
     let host = Arc::new(CompiledTaskHost {
         program: compiled_count_root(),
         execution: execution_runtime(),
         completion,
         tasks: Mutex::new(BTreeMap::new()),
         observed,
-        result_budget,
-        result_limits,
         bundle,
         completion_contract: Mutex::new(None),
     });
@@ -1250,7 +1175,6 @@ fn start_task_pools(
         close_handoff_gate: host.bundle.as_ref().map(|bundle| bundle.close.clone()),
         protocol_events: Some(crate::TaskExecutionPorts::new(
             novarocks_execution::runtime::termination::Termination::worker(Duration::from_secs(1)),
-            host.observed.clone(),
             host.observed.clone(),
             host.observed.clone(),
             host.execution.execution_health(),
@@ -1354,24 +1278,17 @@ fn submit_compiled_root_create_then(
     after_submit: impl FnOnce() -> Result<(), Failure>,
 ) -> Result<(), Failure> {
     *scene.diagnostic_task.lock().unwrap() = Some((node_execution, task));
-    let descriptor = TaskDescriptor::try_new(
+    let descriptor = TaskDescriptor::new(
         task,
-        UniqueId::new(77, 88),
+        node_execution.coordinator_process_id(),
         NonZeroUsize::new(1).unwrap(),
-        vec![],
         ExchangeTopology::default(),
-    )
-    .unwrap();
-    let request = Arc::new(
-        CreateTask::try_new(operation_number(21), node_execution, descriptor, vec![]).unwrap(),
     );
+    let request = Arc::new(CreateTask::new(operation_number(21), descriptor));
     let payload = TaskCreatePayload {
         id: PayloadId(9),
         request,
-        input: TaskCreationInput::new(
-            FrozenBytes::freeze_encoded(b"root".to_vec()),
-            Box::new(Assignment),
-        ),
+        input: TaskCreationInput::new(FrozenBytes::freeze_encoded(b"root".to_vec())),
         ingress_retained_bytes: 0,
     };
     let ingress_gate = Arc::new(tokio::sync::Semaphore::new(1));
@@ -2300,7 +2217,7 @@ fn exercise_retired_task_update(
     let original = novarocks_execution_types::UpdateTask::try_new(
         operation_number(31),
         task,
-        vec![TaskDomainUpdate::TaskDynamicFilter {
+        TaskDomainUpdate::TaskDynamicFilter {
             version: novarocks_execution_types::DomainVersion::FIRST,
             payload: Arc::new(LateUpdateContent {
                 getters: getters.clone(),
@@ -2308,7 +2225,7 @@ fn exercise_retired_task_update(
                 drop_entered: drop_entered.clone(),
                 disposal: disposal.clone(),
             }),
-        }],
+        },
     )
     .unwrap();
     let ingress_gate = Arc::new(tokio::sync::Semaphore::new(1));

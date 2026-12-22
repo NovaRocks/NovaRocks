@@ -14,20 +14,11 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Borrowed storage inspection for the closed standard Arrow carrier set.
-//!
-//! This is deliberately only the array/Buffer portion of the root input
-//! proof. Field/DataType/schema metadata and source ownership receipts are
-//! separate prerequisites; this value must never stand in for a Chunk proof.
-
-use std::alloc::Layout;
 use std::mem::{size_of, size_of_val};
 
 use arrow::array::*;
-use arrow::buffer::Buffer;
-use arrow::datatypes::{ByteViewType, DataType, TimeUnit};
+use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_result_types::RootProfileV1;
-use novarocks_scalar_types::owned_resources::layout::arc_layout;
 
 /// No String allocation is needed on the inspection/failure path.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -37,7 +28,6 @@ pub enum RootArrayStorageError {
     CarrierDowncastMismatch,
     CarrierOuterOwnerMismatch,
     UnknownMetadataOwner,
-    CapacityExceeded,
     WorkExceeded,
 }
 
@@ -51,7 +41,6 @@ impl std::fmt::Display for RootArrayStorageError {
             }
             Self::CarrierOuterOwnerMismatch => "root storage carrier has a different outer owner",
             Self::UnknownMetadataOwner => "root storage metadata has no exact owner proof",
-            Self::CapacityExceeded => "root storage inspection exceeds its byte bound",
             Self::WorkExceeded => "root storage inspection exceeds its structural work bound",
         })
     }
@@ -80,283 +69,87 @@ impl novarocks_failure_types::FailureProjection for RootArrayStorageError {
                 FailureClass::Invariant,
                 ExecutionReason::RootStorageOuterOwner,
             ),
-            Self::CapacityExceeded => (
-                FailureClass::Resource,
-                ExecutionReason::RootStorageByteBound,
-            ),
             Self::WorkExceeded => (
                 FailureClass::Resource,
                 ExecutionReason::RootStorageWorkBound,
             ),
         };
-        // The borrowed inspector does not retain the caller's limit or the
-        // first rejected request, so their exact quantities remain unknown.
         FailureFact::new(class, reason.reason())
     }
 }
 
-/// Finite structural work. This never scans rows, offsets, dictionary keys,
-/// values, or computes logical nulls, even for CountOnly.
-#[derive(Clone, Copy, Debug)]
-pub struct RootArrayStorageLimits {
-    pub bytes: usize,
-    pub nodes: usize,
-    pub depth: usize,
-}
-
-/// Sum full allocation capacities reported by upstream Arrow, including
-/// sliced-away backing and complete dictionary values. A fixed identity cache
-/// counts the union of same-base declared prefixes; uncached aliases remain
-/// conservative. This does not infer a custom allocation's complete owner.
-/// No growable table, Arrow
-/// to_data(), hydration, or allocation is used. Variable DataType/Field/schema
-/// allocations are excluded and require a separate construction-origin proof.
-pub fn borrowed_root_array_storage(
-    array: &dyn Array,
-    limits: RootArrayStorageLimits,
-) -> Result<usize, RootArrayStorageError> {
-    // Callers may tighten these limits; they cannot enlarge the frozen
-    // profile's structural work or original input backing allowance.
-    let limits = RootArrayStorageLimits {
-        bytes: limits.bytes.min(96 * 1024 * 1024),
-        nodes: limits.nodes.min(2 * RootProfileV1::SCHEMA_TYPE_NODES),
-        depth: limits.depth.min(RootProfileV1::MAX_DEPTH),
-    };
-    let mut no_types = |_: &DataType| Ok(());
-    let mut state = Inspection {
-        limits,
-        bytes: 0,
-        nodes: 0,
-        backing: [None; 64],
-        inspect_type: &mut no_types,
-    };
-    state.array(array, 0)?;
-    Ok(state.bytes)
-}
-
-/// Inspect one batch's complete column-vector backing and all standard array
-/// storage under a single shared work/byte budget. Schema and DataType metadata
-/// remain separate source-origin obligations, exactly as for one array above.
-pub fn borrowed_root_batch_storage(
+/// Check standard Arrow representations without scanning rows or buffers.
+pub(super) fn validate_carriers(
     batch: &RecordBatch,
-    limits: RootArrayStorageLimits,
-) -> Result<usize, RootArrayStorageError> {
-    borrowed_root_batch_storage_with_types(batch, limits, &mut |_| Ok(()))
-}
-
-/// The type visitor runs only after a carrier's exact standard downcast was
-/// validated. It sees every physical array's own immutable DataType, including
-/// map entries, dictionary keys, and complete dictionary values.
-pub(crate) fn borrowed_root_batch_storage_with_types(
-    batch: &RecordBatch,
-    limits: RootArrayStorageLimits,
     inspect_type: &mut dyn FnMut(&DataType) -> Result<(), RootArrayStorageError>,
-) -> Result<usize, RootArrayStorageError> {
+) -> Result<(), RootArrayStorageError> {
     if batch.num_columns() > RootProfileV1::MAX_COLUMNS {
         return Err(RootArrayStorageError::WorkExceeded);
     }
-    let limits = RootArrayStorageLimits {
-        bytes: limits.bytes.min(96 * 1024 * 1024),
-        nodes: limits.nodes.min(2 * RootProfileV1::SCHEMA_TYPE_NODES),
-        depth: limits.depth.min(RootProfileV1::MAX_DEPTH),
-    };
     let mut state = Inspection {
-        limits,
-        bytes: 0,
         nodes: 0,
-        backing: [None; 64],
         inspect_type,
     };
-    state.charge(size_of::<RecordBatch>())?;
-    // Upstream Arrow does not expose the column Vec's spare capacity; the
-    // visible column count is charged, and spare entries stay with the
-    // producer that built the batch.
-    state.charge(
-        batch
-            .num_columns()
-            .checked_mul(size_of::<ArrayRef>())
-            .ok_or(RootArrayStorageError::CapacityExceeded)?,
-    )?;
     for array in batch.columns() {
         state.array(array.as_ref(), 0)?;
     }
-    Ok(state.bytes)
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum BackingBase {
-    Buffer(usize),
-    ViewBufferTable(usize),
+    Ok(())
 }
 
 struct Inspection<'a> {
-    inspect_type: &'a mut dyn FnMut(&DataType) -> Result<(), RootArrayStorageError>,
-    limits: RootArrayStorageLimits,
-    bytes: usize,
     nodes: usize,
-    // All inspected buffers remain borrowed and alive throughout inspection,
-    // so a nonempty allocation cannot be freed/reused under this identity.
-    // Each entry is one exact base and its largest charged declared prefix,
-    // not an allocation-owner identity. Overflow never skips capacity.
-    backing: [Option<(BackingBase, usize)>; 64],
+    inspect_type: &'a mut dyn FnMut(&DataType) -> Result<(), RootArrayStorageError>,
 }
-
 impl Inspection<'_> {
-    fn charge(&mut self, bytes: usize) -> Result<(), RootArrayStorageError> {
-        self.bytes = self
-            .bytes
-            .checked_add(bytes)
-            .filter(|bytes| *bytes <= self.limits.bytes)
-            .ok_or(RootArrayStorageError::CapacityExceeded)?;
-        Ok(())
-    }
-
-    fn buffer(&mut self, buffer: &Buffer) -> Result<(), RootArrayStorageError> {
-        // A standard allocation reports its complete Layout, including bytes
-        // sliced away by this view. A custom allocation (for example an IPC
-        // slice of a received message) reports its declared region; the
-        // complete message backing is accounted by the owner that received it.
-        self.retained_prefix(
-            BackingBase::Buffer(buffer.data_ptr().as_ptr() as usize),
-            buffer.capacity(),
-        )?;
-        Ok(())
-    }
-
-    /// Return true when this immutable allocation was already fully counted.
-    /// When the fixed cache fills, charge and traverse uncached aliases again.
-    fn retained_prefix(
-        &mut self,
-        base: BackingBase,
-        capacity: usize,
-    ) -> Result<bool, RootArrayStorageError> {
-        if let Some(index) = self
-            .backing
-            .iter()
-            .position(|entry| entry.is_some_and(|(known, _)| known == base))
-        {
-            let (_, charged) = self.backing[index].expect("matched declared prefix");
-            if capacity <= charged {
-                return Ok(true);
-            }
-            // Distinct custom buffers can declare larger same-base prefixes.
-            self.charge(capacity - charged)?;
-            self.backing[index] = Some((base, capacity));
-        } else {
-            self.charge(capacity)?;
-            if let Some(slot) = self.backing.iter_mut().find(|slot| slot.is_none()) {
-                *slot = Some((base, capacity));
-            }
-        }
-        Ok(false)
-    }
-
-    fn view<T: ByteViewType + ?Sized>(
-        &mut self,
-        array: &GenericByteViewArray<T>,
-    ) -> Result<(), RootArrayStorageError> {
-        self.object(array)?;
-        self.buffer(array.views().inner())?;
-        self.nulls(array)?;
-        let table = array.data_buffers();
-        let payload = Layout::array::<Buffer>(table.len())
-            .map_err(|_| RootArrayStorageError::CapacityExceeded)?;
-        let bytes = arc_layout(payload)
-            .map_err(|_| RootArrayStorageError::CapacityExceeded)?
-            .size();
-        if !self.retained_prefix(BackingBase::ViewBufferTable(table.as_ptr() as usize), bytes)? {
-            // Pay for the complete table before visiting it. Every entry
-            // remains mounted, even when no visible descriptor references it.
-            for buffer in table.iter() {
-                self.buffer(buffer)?;
-            }
-        }
-        Ok(())
-    }
-
     fn array(&mut self, array: &dyn Array, depth: usize) -> Result<(), RootArrayStorageError> {
         self.enter_node(depth)?;
-        // The standard carriers keep physical nulls directly. Do not call
-        // logical_nulls(), which can allocate/scan complete dictionaries.
-        // Only inspect nulls after the concrete standard downcast below.
-        macro_rules! primitive {
+        macro_rules! standard {
             ($ty:ty) => {{
-                let a = exact::<$ty>(array)?;
-                self.object(a)?;
-                self.buffer(a.values().inner())?;
-                self.nulls(a)?;
-            }};
-        }
-        macro_rules! bytes {
-            ($ty:ty) => {{
-                let a = exact::<$ty>(array)?;
-                self.object(a)?;
-                self.buffer(a.offsets().inner().inner())?;
-                self.buffer(a.values())?;
-                self.nulls(a)?;
+                exact::<$ty>(array)?;
             }};
         }
         macro_rules! list {
             ($ty:ty) => {{
-                let a = exact::<$ty>(array)?;
-                self.object(a)?;
-                self.buffer(a.offsets().inner().inner())?;
-                self.nulls(a)?;
-                self.array(a.values().as_ref(), depth + 1)?;
+                self.array(exact::<$ty>(array)?.values().as_ref(), depth + 1)?;
             }};
         }
         match array.data_type() {
-            DataType::Null => {
-                self.object(exact::<NullArray>(array)?)?;
-            }
-            DataType::Boolean => {
-                let a = exact::<BooleanArray>(array)?;
-                self.object(a)?;
-                self.buffer(a.values().inner())?;
-                self.nulls(a)?;
-            }
-            DataType::Int8 => primitive!(Int8Array),
-            DataType::Int16 => primitive!(Int16Array),
-            DataType::Int32 => primitive!(Int32Array),
-            DataType::Int64 => primitive!(Int64Array),
-            DataType::UInt8 => primitive!(UInt8Array),
-            DataType::UInt16 => primitive!(UInt16Array),
-            DataType::UInt32 => primitive!(UInt32Array),
-            DataType::UInt64 => primitive!(UInt64Array),
-            DataType::Float32 => primitive!(Float32Array),
-            DataType::Float64 => primitive!(Float64Array),
-            DataType::Decimal128(_, _) => primitive!(Decimal128Array),
-            DataType::Decimal256(_, _) => primitive!(Decimal256Array),
-            DataType::Date32 => primitive!(Date32Array),
-            DataType::Date64 => primitive!(Date64Array),
-            DataType::Time32(TimeUnit::Second) => primitive!(Time32SecondArray),
-            DataType::Time32(TimeUnit::Millisecond) => primitive!(Time32MillisecondArray),
-            DataType::Time64(TimeUnit::Microsecond) => primitive!(Time64MicrosecondArray),
-            DataType::Time64(TimeUnit::Nanosecond) => primitive!(Time64NanosecondArray),
-            DataType::Timestamp(TimeUnit::Second, _) => primitive!(TimestampSecondArray),
-            DataType::Timestamp(TimeUnit::Millisecond, _) => primitive!(TimestampMillisecondArray),
-            DataType::Timestamp(TimeUnit::Microsecond, _) => primitive!(TimestampMicrosecondArray),
-            DataType::Timestamp(TimeUnit::Nanosecond, _) => primitive!(TimestampNanosecondArray),
-            DataType::Utf8 => bytes!(StringArray),
-            DataType::LargeUtf8 => bytes!(LargeStringArray),
-            DataType::Utf8View => self.view(exact::<StringViewArray>(array)?)?,
-            DataType::Binary => bytes!(BinaryArray),
-            DataType::LargeBinary => bytes!(LargeBinaryArray),
-            DataType::BinaryView => self.view(exact::<BinaryViewArray>(array)?)?,
-            DataType::FixedSizeBinary(_) => {
-                let a = exact::<FixedSizeBinaryArray>(array)?;
-                self.object(a)?;
-                self.buffer(a.values())?;
-                self.nulls(a)?;
-            }
+            DataType::Null => standard!(NullArray),
+            DataType::Boolean => standard!(BooleanArray),
+            DataType::Int8 => standard!(Int8Array),
+            DataType::Int16 => standard!(Int16Array),
+            DataType::Int32 => standard!(Int32Array),
+            DataType::Int64 => standard!(Int64Array),
+            DataType::UInt8 => standard!(UInt8Array),
+            DataType::UInt16 => standard!(UInt16Array),
+            DataType::UInt32 => standard!(UInt32Array),
+            DataType::UInt64 => standard!(UInt64Array),
+            DataType::Float32 => standard!(Float32Array),
+            DataType::Float64 => standard!(Float64Array),
+            DataType::Decimal128(_, _) => standard!(Decimal128Array),
+            DataType::Decimal256(_, _) => standard!(Decimal256Array),
+            DataType::Date32 => standard!(Date32Array),
+            DataType::Date64 => standard!(Date64Array),
+            DataType::Time32(TimeUnit::Second) => standard!(Time32SecondArray),
+            DataType::Time32(TimeUnit::Millisecond) => standard!(Time32MillisecondArray),
+            DataType::Time64(TimeUnit::Microsecond) => standard!(Time64MicrosecondArray),
+            DataType::Time64(TimeUnit::Nanosecond) => standard!(Time64NanosecondArray),
+            DataType::Timestamp(TimeUnit::Second, _) => standard!(TimestampSecondArray),
+            DataType::Timestamp(TimeUnit::Millisecond, _) => standard!(TimestampMillisecondArray),
+            DataType::Timestamp(TimeUnit::Microsecond, _) => standard!(TimestampMicrosecondArray),
+            DataType::Timestamp(TimeUnit::Nanosecond, _) => standard!(TimestampNanosecondArray),
+            DataType::Utf8 => standard!(StringArray),
+            DataType::LargeUtf8 => standard!(LargeStringArray),
+            DataType::Utf8View => standard!(StringViewArray),
+            DataType::Binary => standard!(BinaryArray),
+            DataType::LargeBinary => standard!(LargeBinaryArray),
+            DataType::BinaryView => standard!(BinaryViewArray),
+            DataType::FixedSizeBinary(_) => standard!(FixedSizeBinaryArray),
             DataType::List(_) => list!(ListArray),
             DataType::LargeList(_) => list!(LargeListArray),
             DataType::Struct(_) => self.structure(exact::<StructArray>(array)?, depth)?,
             DataType::Map(_, _) => {
                 let a = exact::<MapArray>(array)?;
-                self.object(a)?;
-                self.buffer(a.offsets().inner().inner())?;
-                self.nulls(a)?;
                 // Map entries is an inline physical Struct, not an extra
                 // semantic nesting level. Count its work but let key/value
                 // children consume the one Map semantic level.
@@ -369,7 +162,6 @@ impl Inspection<'_> {
                     && matches!(value.as_ref(), DataType::Utf8 | DataType::LargeUtf8) =>
             {
                 let a = exact::<DictionaryArray<arrow::datatypes::Int32Type>>(array)?;
-                self.object(a)?;
                 self.array(a.keys(), depth)?;
                 // All values retain their original backing, irrespective of
                 // which keys the visible root rows happen to reference.
@@ -384,24 +176,10 @@ impl Inspection<'_> {
         self.nodes = self
             .nodes
             .checked_add(1)
-            .filter(|nodes| *nodes <= self.limits.nodes)
+            .filter(|nodes| *nodes <= 2 * RootProfileV1::SCHEMA_TYPE_NODES)
             .ok_or(RootArrayStorageError::WorkExceeded)?;
-        if depth > self.limits.depth {
+        if depth > RootProfileV1::MAX_DEPTH {
             return Err(RootArrayStorageError::WorkExceeded);
-        }
-        Ok(())
-    }
-
-    fn object<T>(&mut self, value: &T) -> Result<(), RootArrayStorageError> {
-        // Includes Arc control words/alignment even for inline keys/entries;
-        // overcount is intentional and does not infer an allocation identity.
-        self.charge(size_of_val(value))?;
-        self.charge(4 * size_of::<usize>())
-    }
-
-    fn nulls(&mut self, array: &dyn Array) -> Result<(), RootArrayStorageError> {
-        if let Some(nulls) = array.nulls() {
-            self.buffer(nulls.buffer())?;
         }
         Ok(())
     }
@@ -411,14 +189,6 @@ impl Inspection<'_> {
         array: &StructArray,
         depth: usize,
     ) -> Result<(), RootArrayStorageError> {
-        self.object(array)?;
-        self.charge(
-            array
-                .num_columns()
-                .checked_mul(size_of::<ArrayRef>())
-                .ok_or(RootArrayStorageError::CapacityExceeded)?,
-        )?;
-        self.nulls(array)?;
         for child in array.columns() {
             self.array(child.as_ref(), depth + 1)?;
         }
@@ -440,3 +210,14 @@ fn exact<T: Array + 'static>(array: &dyn Array) -> Result<&T, RootArrayStorageEr
     }
     Ok(value)
 }
+
+#[cfg(test)]
+pub(crate) fn validate_array(array: &dyn Array) -> Result<(), RootArrayStorageError> {
+    Inspection {
+        nodes: 0,
+        inspect_type: &mut |_| Ok(()),
+    }
+    .array(array, 0)
+}
+#[cfg(test)]
+mod tests;

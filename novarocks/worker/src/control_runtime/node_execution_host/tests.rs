@@ -540,7 +540,6 @@ impl Harness {
                 node_execution: self.identity,
                 payload: PayloadId(1),
                 semantics: HeaderFacts {
-                    requires_task_catalogs: false,
                     catalog: ContentFingerprint::from_bytes([1; 16]),
                     shared_filter: ContentFingerprint::from_bytes([2; 16]),
                     identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -708,6 +707,7 @@ impl Harness {
         assert!(
             self.command(
                 ControlInput::ExecutionRetired {
+                    decision: None,
                     node_execution: self.identity,
                     retirement: retirement.local()
                 },
@@ -736,6 +736,7 @@ impl Harness {
             .retirement_identity
             .expect("actual Core close or Actor failure proof");
         let ticket = self.one_control_effect(ControlInput::ExecutionRetired {
+            decision: None,
             node_execution: self.identity,
             retirement: retirement.local(),
         });

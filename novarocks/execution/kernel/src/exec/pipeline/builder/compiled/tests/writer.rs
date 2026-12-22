@@ -800,7 +800,7 @@ fn run_insert(
         bindings,
     } = materialize_compiled_exchange_receivers(
         &insert.finish,
-        FINISH_FINST,
+        Some(fixture.task(FINISH_FINST)),
         &ExchangeInputAssignments::new(BTreeMap::from([(
             FragmentNodeId::new(i32::try_from(insert.receiver.get()).unwrap()),
             ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
@@ -820,15 +820,13 @@ fn run_insert(
             &TaskSinkAssignment::StreamDestinations {
                 destinations: vec![
                     TaskDestination::new(
-                        FINISH_FINST,
+                        fixture.task(FINISH_FINST),
                         RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-                        WRITER_FINST,
                         0,
                         1,
                     )
                     .expect("destination"),
                 ],
-                sender_id: None,
             },
             WRITER_FINST,
             fixture.transport.clone(),
@@ -1075,4 +1073,32 @@ fn compiled_writer_bindings_cover_exactly_the_programs_writer_family() {
     let finish_root = root_of(&insert.finish);
     assert!(finish.finisher(finish_root).is_some());
     assert!(finish.writer(finish_root).is_none());
+}
+
+/// Inspect the writer factory before a driver acquires the Task's writer.
+#[test]
+fn writer_assembly_keeps_values_and_writer_origins_distinct() {
+    let insert = insert(&[(Some(1), "a")], 1);
+    let recorded = Arc::new(Mutex::new(Recorded::default()));
+    let program = &insert.writer;
+    let error = super::assemble(program, Default::default(), 1)
+        .err()
+        .expect("missing writer");
+    assert!(error.to_string().contains("table writers"), "{error}");
+    let graph = super::assemble(program, writer_bindings(program, &recorded), 1).unwrap();
+    let [pipeline] = graph.pipelines.as_slice() else {
+        panic!("one writer pipeline")
+    };
+    let nodes = program.graph().nodes();
+    let first = pipeline.factories.first().unwrap();
+    let last = pipeline.factories.last().unwrap();
+    assert_eq!(first.measurement_operator_name(), Some("ValuesSource"));
+    assert_eq!(
+        first.compiled_operator_profile().unwrap().sources.as_ref(),
+        nodes[0].physical_sources()
+    );
+    assert_eq!(
+        last.compiled_operator_profile().unwrap().sources.as_ref(),
+        nodes[root_of(program).index()].physical_sources()
+    );
 }

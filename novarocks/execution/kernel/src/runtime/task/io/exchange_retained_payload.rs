@@ -22,11 +22,22 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::Bytes;
 
+use super::buffer_pressure::BufferPressure;
 use crate::runtime::observable::Observable;
+
+#[cfg(novarocks_dev_controls)]
+struct PressureObservation {
+    observer: Arc<dyn crate::runtime::exchange::TestEventObserver>,
+    // The first bound stream identifies this shared output across its drivers,
+    // including other streams in a coupled multicast or writer router.
+    stream: novarocks_execution_types::ExchangeStreamIdentity,
+}
 
 /// The send threshold and retained bytes for one frozen output backpressure domain.
 pub(crate) struct ExchangeSendBuffer {
-    limit: usize,
+    pressure: BufferPressure,
+    #[cfg(novarocks_dev_controls)]
+    observation: std::sync::OnceLock<PressureObservation>,
     retained: AtomicUsize,
     process_retained: Arc<AtomicUsize>,
     observable: Observable,
@@ -35,20 +46,68 @@ pub(crate) struct ExchangeSendBuffer {
 impl ExchangeSendBuffer {
     pub(crate) fn new(limit: usize, process_retained: Arc<AtomicUsize>) -> Self {
         Self {
-            limit,
+            pressure: BufferPressure::new(limit),
+            #[cfg(novarocks_dev_controls)]
+            observation: std::sync::OnceLock::new(),
             retained: AtomicUsize::new(0),
             process_retained,
             observable: Observable::new(),
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn snapshot(&self) -> (usize, usize) {
-        (self.retained.load(Ordering::Acquire), self.limit)
+        (
+            self.retained.load(Ordering::Acquire),
+            self.pressure.watermark(),
+        )
     }
 
-    pub(crate) fn can_start_publication(&self) -> bool {
-        self.retained.load(Ordering::Acquire) < self.limit
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn bind_observer(
+        &self,
+        observer: Arc<dyn crate::runtime::exchange::TestEventObserver>,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
+    ) {
+        self.observation
+            .get_or_init(|| PressureObservation { observer, stream });
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn observe(&self, event: &str, retained: usize, driver: Option<i32>) {
+        let Some(scope) = self
+            .observation
+            .get()
+            .filter(|scope| scope.observer.is_active())
+        else {
+            return;
+        };
+        let stream = scope.stream;
+        let source = stream.source();
+        let identity = source.task();
+        let execution = identity.query_execution_id();
+        let key = identity.task_key();
+        let dest = stream.destination().task_key();
+        let driver = driver
+            .map(|id| format!(" driver_id={id}"))
+            .unwrap_or_default();
+        scope.observer.observe(&format!(
+            "{} event={event} execution_id={}:{}:{} stage={} task={} backend={} task_key={:x}:{:x} output={:x}:{:x} node_id={} retained_bytes={retained} watermark_bytes={}{driver}",
+            novarocks_observation_markers::EXCHANGE_SEND_PRESSURE,
+            execution.query_id().high(), execution.query_id().low(), execution.attempt_id().get(),
+            identity.stage_id().get(), identity.task_id().get(), identity.worker_process_id(),
+            key.high(), key.low(), dest.high(), dest.low(), stream.destination_node().get(),
+            self.pressure.watermark(),
+        ));
+    }
+
+    pub(crate) fn writable(&self, _driver: i32, _blocked_event: &str) -> bool {
+        let retained = self.retained.load(Ordering::Acquire);
+        let writable = self.pressure.writable(retained);
+        #[cfg(novarocks_dev_controls)]
+        if !writable {
+            self.observe(_blocked_event, retained, Some(_driver));
+        }
+        writable
     }
 
     pub(crate) fn observable(&self) -> &Observable {
@@ -65,6 +124,8 @@ impl ExchangeSendBuffer {
         Some(Arc::new(SendBufferObligation {
             buffer: self.clone(),
             bytes,
+            #[cfg(novarocks_dev_controls)]
+            accepted: std::sync::atomic::AtomicBool::new(false),
         }))
     }
 }
@@ -74,6 +135,15 @@ impl ExchangeSendBuffer {
 pub(super) struct SendBufferObligation {
     buffer: Arc<ExchangeSendBuffer>,
     bytes: usize,
+    #[cfg(novarocks_dev_controls)]
+    accepted: std::sync::atomic::AtomicBool,
+}
+
+#[cfg(novarocks_dev_controls)]
+impl SendBufferObligation {
+    pub(super) fn mark_accepted(&self) {
+        self.accepted.store(true, Ordering::Relaxed);
+    }
 }
 
 impl Drop for SendBufferObligation {
@@ -82,7 +152,18 @@ impl Drop for SendBufferObligation {
         self.buffer
             .process_retained
             .fetch_sub(self.bytes, Ordering::Relaxed);
-        if previous >= self.buffer.limit && previous - self.bytes < self.buffer.limit {
+        let remaining = previous - self.bytes;
+        if self.buffer.pressure.reopened(previous, remaining) {
+            #[cfg(novarocks_dev_controls)]
+            self.buffer.observe(
+                if self.accepted.load(Ordering::Relaxed) {
+                    "released"
+                } else {
+                    "unpublished"
+                },
+                remaining,
+                None,
+            );
             self.buffer.observable.notify_observers();
         }
     }
@@ -122,62 +203,4 @@ impl ExchangeRetainedPayload {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn original_allocation_survives_custody_and_every_actual_rpc_alias() {
-        let mut storage = Vec::with_capacity(128);
-        storage.extend_from_slice(b"original wire bytes");
-        let pointer = storage.as_ptr();
-        let payload = ExchangeRetainedPayload::new(storage);
-        let rpc = payload.bytes().clone();
-        let replay = rpc.clone();
-        drop(payload);
-        assert_eq!(rpc.as_ptr(), pointer);
-        drop(rpc);
-        assert_eq!(replay.as_ptr(), pointer);
-        assert_eq!(&replay[..], b"original wire bytes");
-    }
-    #[test]
-    fn soft_task_threshold_observes_actual_allocations_and_last_custody_holder() {
-        const KIB: usize = 1024;
-        let process_retained = Arc::new(AtomicUsize::new(0));
-        let buffer = Arc::new(ExchangeSendBuffer::new(10 * KIB, process_retained.clone()));
-        let wakes = Arc::new(AtomicUsize::new(0));
-        let seen = wakes.clone();
-        buffer.observable().add_observer(Arc::new(move || {
-            seen.fetch_add(1, Ordering::Relaxed);
-        }));
-        let publish = |size| {
-            let mut payload = ExchangeRetainedPayload::new(vec![0; size * KIB]);
-            assert!(payload.charge_send_buffer(&buffer));
-            assert!(payload.charge_send_buffer(&buffer));
-            payload
-        };
-        let first = publish(3);
-        let second = publish(1);
-        let third = publish(4);
-        assert!(buffer.can_start_publication());
-        let fourth = publish(5);
-        let first_custody = first.send_buffer_obligation().unwrap();
-        let first_rpc = first.bytes().clone();
-        assert_eq!(buffer.snapshot(), (13 * KIB, 10 * KIB));
-        assert_eq!(process_retained.load(Ordering::Acquire), 13 * KIB);
-        assert!(!buffer.can_start_publication());
-        drop(first);
-        assert_eq!(buffer.snapshot(), (13 * KIB, 10 * KIB));
-        drop(first_custody);
-        assert_eq!(buffer.snapshot(), (10 * KIB, 10 * KIB));
-        assert!(!buffer.can_start_publication());
-        assert_eq!(wakes.load(Ordering::Relaxed), 0);
-        drop(second);
-        assert_eq!(buffer.snapshot(), (9 * KIB, 10 * KIB));
-        assert!(buffer.can_start_publication());
-        assert_eq!(wakes.load(Ordering::Relaxed), 1);
-        assert_eq!(first_rpc.len(), 3 * KIB);
-        drop((third, fourth, first_rpc));
-        assert_eq!(buffer.snapshot(), (0, 10 * KIB));
-        assert_eq!(process_retained.load(Ordering::Acquire), 0);
-        assert_eq!(wakes.load(Ordering::Relaxed), 1);
-    }
-}
+mod tests;

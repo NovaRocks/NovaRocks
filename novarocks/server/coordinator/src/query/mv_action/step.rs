@@ -828,24 +828,16 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             requested = counts.requested(),
                             matched = counts.matched(),
                             insufficient_keys = counts.insufficient_keys(),
-                            coverage = distributed_phase.verified_coverage(),
                             "MV Distributed reported its independent deletion verification"
                         );
                     }
                     match source.requires_result_withdrawals() {
                         Ok(false) => {}
                         Ok(true) => {
-                            let result = if distributed_phase.verified_coverage() {
-                                aggregate::verify_aggregate_withdrawals(
-                                    "the result table",
-                                    distributed_phase.delete_verification(),
-                                )
-                            } else {
-                                Err(service(
-                                    "Aggregate MV result computation has incomplete split coverage",
-                                ))
-                            };
-                            if let Err(error) = result {
+                            if let Err(error) = aggregate::verify_aggregate_withdrawals(
+                                "the result table",
+                                distributed_phase.delete_verification(),
+                            ) {
                                 self.execution.reject_execution(error);
                                 return Poll::Ready(());
                             }
@@ -857,11 +849,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             return Poll::Ready(());
                         }
                     }
-                    match verify_refresh(
-                        required,
-                        distributed_phase.verified_coverage(),
-                        distributed_phase.delete_verification(),
-                    ) {
+                    match verify_refresh(required, distributed_phase.delete_verification()) {
                         Ok(()) => self.execution.phase = Phase::PreCommit,
                         Err(error) => {
                             self.execution.reject_execution(QueryServiceError::new(

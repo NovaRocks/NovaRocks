@@ -230,7 +230,11 @@ SQL client
 
 - `novarocks/coordination/runtime/src/**` 提供角色协调运行时和独占的 JobScope。
   `novarocks/resource/api/src/stop.rs` 传播停止。FE 的 `topology/membership.rs` 单写成员状态，
-  `novarocks/rpc/coordinator/src/transport.rs` 把控制首拨与连接驱动交给协调运行时。
+  `novarocks/rpc/coordinator/src/data_runtime/dial.rs` 按池槽登记独立限时首拨，
+  `transport/dial.rs` 按用途选择运行时，FE 的 DialOwner 收取原作业。
+  生命周期控制和长订阅的调用与连接驱动在协调运行时，普通发送、短观察和 Root 数据在数据运行时。
+  attempt 宿主在交出作业前登记创建头和原 Release，失效后由
+  `task_execution/host/failure_supervisor.rs` 按节点独立推进关闭和失败交付。见 [ADR-0360](docs/adr/ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md)。
   BE 的 `worker_announce.rs` 逐目的地监督公告。查询回收的轮询和析构仍在原数据运行时。
   进程按各角色剩余期限保管两类运行时，见 [ADR-0355](docs/adr/ADR-0355-supervise-role-coordination-separately-from-query-execution.md)。
 
@@ -328,7 +332,7 @@ SQL client
 
 - `novarocks/query/statements/src/cpu/bounded_worker.rs` 管理真实线程和队列。普通 Full 可取消等待。
   `novarocks/coordination/attempt/src/core/sends.rs` 将共享创建头随首次普通 Apply 发出。
-  `effect.rs::requires_control_progress` 决定控制推进，Update 仅非空纯关闭走控制。
+  `effect.rs::requires_control_progress` 决定控制推进，Task 更新一次只做一种业务，撤回目的端经控制路径独立推进。
   普通发送在原期限内等连接就绪，按原参与发送历史中止。`novarocks/rpc/coordinator/src/data_runtime/subscription.rs`
   为长订阅按需扩展连接，短观察独立。订阅依源修订号续接，见 ADR-0315、ADR-0328 和 ADR-0350。
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
@@ -406,7 +410,11 @@ SQL client
   `physical_type_v2.rs` 与 `physical_expression_v2.rs` 拥有对应 frozen vocabulary。
 
 - `idl/novarocks/{service.proto,execution_shared.proto,physical_package_v2.proto}`
-  `FrozenFragment` 仅携带 opaque package；旧计划树字段永久 reserved。
+  `CreateTaskRequest` 分开携带共享物理包与逐 Task 部署。接管与安装分别观察。
+  `novarocks/execution/worker/src/worker_task_execution/catalog_authority.rs` 在 Provider I/O 前核对实际编译出的目录子集。
+  `novarocks/server/coordinator/src/query_execution/split_assignment/round.rs` 按源关好再交末批。
+  `novarocks/execution/kernel/src/connector/scan_queue.rs` 以入队前缀、封口和需求回答重放。
+  `novarocks/coordination/attempt/src/port_projection.rs` 按实际节点回执判断关闭，失效重试沿原截止点，见 ADR-0360。
   `execution_shared.proto` 保留 RF 与类型共享消息的 `novarocks.plan` namespace；
   Rust `plan` 模块仍存在不代表存在 v1 decoder。
 
@@ -581,6 +589,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。
+  单父树沿受保护的 `build_node` 装配。最终图决定 driver 总数，按实际数量准备唤醒队列与批次槽位。
+  `GlobalDriverExecutor::submit_owned` 将原 Box 整批交给 FIFO。见 [ADR-0361](docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)。
   `binding.rs` 定义 `ExchangeBindings`、`ScanBindings`，writer bindings 在 `runtime/task`。
 
 - `novarocks/execution/kernel/src/exec/shared_stage/**` 提供共享阶段件，`novarocks/execution/kernel/src/exec/operators/setop/staged/**` 拥有 DISTINCT 集合运算的构建、探测与导出。见 [ADR-0243](docs/adr/ADR-0243-set-operation-shared-stages-and-exactly-once-placement.md)。
@@ -653,6 +663,13 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 
 ### 4.6 Exchange and Runtime
+
+- `novarocks/execution/kernel/src/runtime/task/io/buffer_pressure.rs` 负责字节水位和原 Task 的输入等待。
+  本地交换与汇聚按队列共享水位，远端发送按输出组累计留存，每个 Root 单独计算未确认容量。
+  `novarocks/execution/worker/src/root_result_session.rs` 只在接手新输入时检查池限制。
+  `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队。
+  `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认。
+  见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md)。
 
 - `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
   接收实例保存准确 roster 和累计信用，窗口独立推进。每个 Unit 具有独立对齐 backing，

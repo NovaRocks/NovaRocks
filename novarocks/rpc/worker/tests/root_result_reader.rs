@@ -36,7 +36,7 @@ use novarocks_worker::{
     WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig, WorkerNodeExecutionReplyBody,
     WorkerNodeRuntime, WorkerTaskControl,
 };
-use std::any::Any;
+
 use std::future::{Future, poll_fn};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -46,9 +46,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
-use novarocks_execution::runtime::task::io::{
-    ResultWriteAdmission, ResultWriteCredit, RootResultWriteSpec,
-};
+use novarocks_execution::runtime::task::io::RootResultWriteSpec;
 use novarocks_execution_types::TaskOutputFacts;
 use novarocks_execution_types::failure::{
     FailureClass, FailureFact, FailureReason, ResourceDimension, ResourceFacts, ResourceScope,
@@ -59,14 +57,13 @@ use novarocks_execution_types::root_result::{
     RootResultEnd, RootResultRead, RootResultReply,
 };
 use novarocks_execution_types::task_execution::creation::{
-    CreationContent, FrozenBytes, PreparedTaskFacts, TaskCreationInput,
+    FrozenBytes, PreparedTaskFacts, TaskCreationInput,
 };
 use novarocks_execution_types::task_execution::descriptor::{
     ExchangeTopology, FragmentSinkKind, TaskDescriptor,
 };
 use novarocks_execution_types::task_execution::domain::{
-    CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, PlanNodeId,
+    CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId, CredentialEpoch,
 };
 use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::{
@@ -80,39 +77,21 @@ use novarocks_result_types::{
     ClientRenderSchema, FrozenRootOutput, RenderColumn, RenderField, RenderPresentation,
     RenderType, RootOutputContract, RootOutputKind, RootProfileId, RootProfileV1,
 };
-use novarocks_worker::result_buffer::ResultRetainedBudget;
 use novarocks_worker::root_result_channel::RootResultChannel;
 use novarocks_worker::{
     FinalNodeExecutionEvidence, HostRejection, ManualClock, PreparedTaskInstallation, RunnableTask,
     SharedFactsRequest, TaskExecutionHost, TaskExecutionMetrics, TaskExecutionPorts,
-    TaskProtocolEvent, TaskProtocolObserver, TaskResultLifecycle, TaskStatusReporter,
-    WorkerResultRetainedLimits,
+    TaskProtocolEvent, TaskProtocolObserver, TaskStatusReporter,
 };
 use novarocks_worker_rpc::root_result_reader::{
-    RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply, rpc_root_send_metadata_bytes,
+    RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply,
 };
 
-const FIXED: usize = RootProfileV1::SCHEMA_BACKING_BYTES;
 const SEGMENT: usize = RootProfileV1::SEGMENT_BYTES + RootProfileV1::ENVELOPE_BYTES;
-const ROOT: usize = 256 * 1024 * 1024;
-const PROCESS: usize = 512 * 1024 * 1024;
 
 #[path = "root_result_reader/node_retention.rs"]
 mod node_retention;
 
-#[derive(Debug)]
-struct Assignment;
-impl CreationContent for Assignment {
-    fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
-    }
-    fn encoded_len(&self) -> usize {
-        8
-    }
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-        self
-    }
-}
 #[derive(Debug)]
 struct Content;
 impl CodecOwnedContent for Content {
@@ -170,10 +149,6 @@ impl NodeExecutionHostInstance for FixtureNodeExecutionHost {
 struct Noop;
 impl TaskProtocolObserver for Noop {
     fn observe(&self, _: TaskProtocolEvent) {}
-}
-impl TaskResultLifecycle for Noop {
-    fn discard_task(&self, _: TaskIdentity) {}
-    fn retire_task_result(&self, _: TaskIdentity) {}
 }
 impl TaskExecutionMetrics for Noop {
     fn record_task_created(&self) {}
@@ -551,8 +526,8 @@ impl TaskExecutionHost for Host {
         _: &TaskDescriptor,
         _: &TaskDomainUpdate,
         _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<Option<u64>, HostRejection> {
-        Ok(None)
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
+        Ok(novarocks_execution_types::TaskDomainApplication::Applied)
     }
 }
 struct ComponentIngressBacking;
@@ -565,7 +540,6 @@ struct Fixture {
     release: Mutex<Option<std::thread::JoinHandle<NodeExecutionState>>>,
     reader: RpcRootResultReader,
     root: Arc<RootResultChannel>,
-    budget: Arc<ResultRetainedBudget>,
     host: Arc<Host>,
     clock: Arc<ManualClock>,
     node_execution: NodeExecutionRef,
@@ -627,8 +601,6 @@ impl Fixture {
                 .unwrap(),
             )
         };
-        let limits = WorkerResultRetainedLimits::try_new(ROOT, PROCESS).unwrap();
-        let budget = ResultRetainedBudget::new(limits.per_process());
         let health =
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default());
         let root = RootResultChannel::try_open_with_memory(
@@ -636,10 +608,8 @@ impl Fixture {
                 task: identity,
                 contract: Arc::new(RootOutputContract::new(RootProfileId::V1, output)),
             },
-            Arc::clone(&budget),
-            limits,
+            32 << 20,
             Arc::clone(&health),
-            0,
             None,
         )
         .unwrap();
@@ -689,7 +659,6 @@ impl Fixture {
             completion_runtime: Some(completion_runtime),
             release: Mutex::new(None),
             root,
-            budget,
             host,
             clock,
             node_execution,
@@ -701,27 +670,19 @@ impl Fixture {
         ))
     }
     fn install(&self) {
-        let descriptor = TaskDescriptor::try_new(
+        let descriptor = TaskDescriptor::new(
             self.root.spec().task,
-            UniqueId::new(1, 1),
+            self.node_execution.coordinator_process_id(),
             NonZeroUsize::new(1).unwrap(),
-            vec![PlanNodeId::new(1).unwrap()],
             ExchangeTopology::default(),
-        )
-        .unwrap();
-        let create = CreateTask::try_new(
+        );
+        let create = CreateTask::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            self.node_execution,
             descriptor,
-            Vec::new(),
-        )
-        .unwrap();
+        );
         let reply = await_original(self.control.create(
             Arc::new(create),
-            TaskCreationInput::new(
-                FrozenBytes::freeze(Bytes::from_static(b"root")),
-                Box::new(Assignment),
-            ),
+            TaskCreationInput::new(FrozenBytes::freeze(Bytes::from_static(b"root"))),
             0,
             deadline(&self.control),
             self.ingress_responsibility(),
@@ -770,7 +731,7 @@ impl Fixture {
             self.root.publish_end().unwrap();
         } else {
             let mut builder = self.root.try_segment().unwrap().unwrap();
-            builder.output()[..frame.len()].copy_from_slice(frame);
+            builder.output_at(0).unwrap()[..frame.len()].copy_from_slice(frame);
             self.root
                 .publish_segment(builder, frame.len(), true)
                 .unwrap();
@@ -794,9 +755,6 @@ impl Fixture {
                 .is_ok_and(|c| c.actual_stopped() && c.resources_converged())
         });
     }
-    fn fill_process(&self, bytes: usize) -> ResultWriteCredit {
-        granted(self.budget.try_reserve_process(bytes).unwrap())
-    }
     fn seal(&self) {
         let control = self.control.clone();
         let node_execution = self.node_execution;
@@ -809,8 +767,11 @@ impl Fixture {
                 deadline(&control),
             ))
             .unwrap();
+            let novarocks_worker::WorkerCloseDelivery::Hosted(reply) = reply else {
+                panic!("expected a hosted close")
+            };
             match reply.body() {
-                WorkerNodeExecutionReplyBody::Release { state, .. } => *state,
+                WorkerNodeExecutionReplyBody::NodeExecution(ack) => ack.receipt.state(),
                 other => panic!("unexpected release {other:?}"),
             }
         }));
@@ -919,7 +880,6 @@ fn start_node(
             ),
             Arc::new(Noop),
             Arc::new(Noop),
-            Arc::new(Noop),
             health,
         ),
         control: NodeControlConfig {
@@ -977,12 +937,6 @@ fn observation_projection() -> ObservationProjection {
     }
 }
 
-fn granted(admission: ResultWriteAdmission) -> ResultWriteCredit {
-    match admission {
-        ResultWriteAdmission::Granted(credit) => credit,
-        ResultWriteAdmission::Blocked => panic!("expected capacity"),
-    }
-}
 fn owned(response: RpcRootReadResponse) -> RpcRootResultReply {
     match response {
         RpcRootReadResponse::Owned(reply) => reply,
@@ -1031,18 +985,6 @@ fn read_holders_busy() -> RootReadDeferral {
     })
 }
 
-fn send_metadata_busy(requested: usize, committed: usize) -> RootReadDeferral {
-    RootReadDeferral::SendMetadataBusy(ResourceFacts {
-        request_scope: Some(ResourceScope::Request),
-        constraint_scope: Some(ResourceScope::Task),
-        dimension: ResourceDimension::Bytes,
-        requested: Some(requested as u64),
-        required_growth: None,
-        limit: Some(FIXED as u64),
-        live: None,
-        committed: Some(committed as u64),
-    })
-}
 fn root_refusal_fact(code: u16) -> FailureFact {
     FailureFact::new(
         FailureClass::Data,
@@ -1239,8 +1181,11 @@ mod root_observation_tests {
             deadline(&fixture.control),
         ))
         .unwrap();
+        let novarocks_worker::WorkerCloseDelivery::Hosted(replay) = replay else {
+            panic!("expected a hosted close")
+        };
         assert!(
-            matches!(replay.body(),WorkerNodeExecutionReplyBody::Release{node_execution,release:novarocks_execution_types::ReleaseOutcome::AlreadyTerminal,state:NodeExecutionState::Releasing,..}if *node_execution==fixture.node_execution)
+            matches!(replay.body(),WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none() && ack.receipt.node_execution()==fixture.node_execution)
         );
         drop(replay);
         let reply = owned(
@@ -1423,7 +1368,6 @@ async fn long_poll_cancellation_releases_original_admission_and_pregrants() {
     assert!(!fixture.root.physical_idle());
     drop(read);
     assert!(fixture.root.physical_idle());
-    drop(fixture.fill_process(PROCESS - FIXED));
 }
 
 #[tokio::test]
@@ -1449,7 +1393,7 @@ async fn two_send_positions_follow_last_exported_owner() {
 }
 
 #[tokio::test]
-async fn root_metadata_and_delivery_stay_until_actual_owner_drop() {
+async fn root_delivery_stays_until_actual_owner_drop() {
     let fixture = Fixture::new(false);
     let baseline = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     let reply = owned(fixture.reader.read(&fixture.request(Some(1), 0, 1)).await);
@@ -1458,13 +1402,6 @@ async fn root_metadata_and_delivery_stay_until_actual_owner_drop() {
 
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     assert_eq!(held.deliveries, 1);
-    assert_eq!(held.retained_reservations, 0);
-    assert_eq!(held.metadata_holders, 1);
-    assert_eq!(
-        held.metadata_bytes,
-        baseline.metadata_bytes + rpc_root_send_metadata_bytes()
-    );
-    let filler = fixture.fill_process(PROCESS - FIXED);
     assert!(!fixture.root.physical_idle());
     drop(owner);
     assert!(fixture.root.physical_idle());
@@ -1472,149 +1409,42 @@ async fn root_metadata_and_delivery_stay_until_actual_owner_drop() {
         fixture.root.try_ownership_snapshot().unwrap().unwrap(),
         baseline
     );
-    drop(filler);
 }
 
 #[tokio::test]
-async fn published_data_is_readable_with_a_full_process_or_root_wallet() {
+async fn published_data_and_delivery_share_the_segment() {
     let fixture = Fixture::new(false);
     fixture.finish();
     let request = fixture.request(Some(1), 0, 1);
 
-    let process = fixture.fill_process(PROCESS - FIXED - SEGMENT);
     let reply = owned(fixture.reader.read(&request).await);
     assert!(matches!(reply.reply().outcome, RootReadOutcome::Data(_)));
-    assert!(matches!(
-        fixture.budget.try_reserve_process(1).unwrap(),
-        ResultWriteAdmission::Blocked
-    ));
-    let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (held.segments, held.retained_reservations, held.deliveries),
-        (1, 0, 1)
-    );
-    drop(reply);
-    drop(process);
 
-    let root = granted(fixture.root.try_reserve(ROOT - FIXED - SEGMENT).unwrap());
-    assert!(matches!(
-        fixture.root.try_reserve(1).unwrap(),
-        ResultWriteAdmission::Blocked
-    ));
-    let spare = fixture.fill_process(PROCESS - ROOT);
-    let reply = owned(fixture.reader.read(&request).await);
-    assert!(matches!(reply.reply().outcome, RootReadOutcome::Data(_)));
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (held.segments, held.retained_reservations, held.deliveries),
-        (1, 1, 1)
-    );
+    assert_eq!((held.segments, held.deliveries), (1, 1));
     drop(reply);
-    drop(spare);
-    drop(root);
 }
 
 #[tokio::test]
-async fn full_budget_ack_only_uses_fixed_control_metadata() {
+async fn ack_only_retires_the_original_data() {
     let fixture = Fixture::new(false);
     fixture.finish();
     let data = owned(fixture.reader.read(&fixture.request(Some(1), 0, 1)).await);
     drop(data);
-    let filler = fixture.fill_process(PROCESS - FIXED - SEGMENT);
     let ack = owned(fixture.reader.read(&fixture.request(None, 1, 1)).await);
     assert_eq!(ack.reply().accepted_consumed, 1);
     assert_eq!(ack.reply().outcome, RootReadOutcome::AckOnly);
     drop(ack);
-    drop(fixture.fill_process(SEGMENT));
-    drop(filler);
 }
 
 #[tokio::test]
-async fn fixed_metadata_refusal_does_not_apply_ack_or_keep_admission() {
+async fn two_ack_only_sends_hold_distinct_positions() {
     let fixture = Fixture::new(false);
-    fixture.finish();
-    drop(owned(
-        fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
-    ));
-    // Reserve almost all fixed metadata, independently of data capacity.
-    let baseline = fixture
-        .root
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap()
-        .metadata_bytes;
-    let metadata = fixture.root.try_reserve_metadata(FIXED - baseline).unwrap();
-    let request = fixture.request(None, 1, 1);
-    #[cfg(novarocks_dev_controls)]
-    {
-        let response =
-            novarocks_worker_rpc::root_result_reader::testkit::read_with_transport_metadata(
-                &fixture.reader,
-                &request,
-                usize::MAX,
-            )
-            .await;
-        assert_eq!(
-            refused(response, &request).fact().class(),
-            FailureClass::Invariant
-        );
-        assert_eq!(fixture.root.snapshot().consumed_through, 0);
-    }
-    // The data read and overflow probe retire asynchronously. Return both
-    // positions before isolating the fixed metadata limit on the next read.
-    wait_until(|| fixture.control.metrics_snapshot().requests == 0);
-    let committed = fixture
-        .root
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap()
-        .metadata_bytes;
-    assert_eq!(
-        deferred(fixture.reader.read(&request).await, &request),
-        send_metadata_busy(rpc_root_send_metadata_bytes(), committed,)
-    );
-    assert_eq!(fixture.root.snapshot().consumed_through, 0);
-    drop(metadata);
-    // Refusal drops the caller's holder; the original R still retires its
-    // input, captures and report asynchronously before its position returns.
-    wait_until(|| fixture.control.metrics_snapshot().requests == 0);
-    assert!(
-        !fixture.root.physical_idle(),
-        "unacknowledged Data remains owned"
-    );
-    let ack = owned(fixture.reader.read(&request).await);
-    assert_eq!(ack.reply().accepted_consumed, 1);
-    drop(ack);
-    assert!(fixture.root.physical_idle());
-    drop(fixture.fill_process(PROCESS - FIXED));
-}
-
-#[tokio::test]
-async fn two_ack_only_sends_share_one_fixed_reservation_each() {
-    let fixture = Fixture::new(false);
-    let filler = fixture.fill_process(PROCESS - FIXED);
     let request = fixture.request(None, 0, 1);
-    let baseline = fixture
-        .root
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap()
-        .metadata_bytes;
     let first = owned(fixture.reader.read(&request).await);
     let second = owned(fixture.reader.read(&request).await);
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (
-            held.deliveries,
-            held.metadata_holders,
-            held.retained_reservations
-        ),
-        (2, 2, 0)
-    );
-    assert_eq!(
-        held.metadata_bytes,
-        baseline + 2 * rpc_root_send_metadata_bytes()
-    );
+    assert_eq!(held.deliveries, 2);
     assert_eq!(
         deferred(fixture.reader.read(&request).await, &request),
         read_holders_busy()
@@ -1624,10 +1454,10 @@ async fn two_ack_only_sends_share_one_fixed_reservation_each() {
     // Keep the second response alive while waiting for their actual exit.
     wait_until(|| fixture.control.metrics_snapshot().requests <= 1);
     let remaining = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!((remaining.deliveries, remaining.metadata_holders), (1, 1));
+    assert_eq!(remaining.deliveries, 1);
     let replacement = owned(fixture.reader.read(&request).await);
     assert_eq!(replacement.reply().accepted_consumed, request.consumed());
-    drop((replacement, second, filler));
+    drop((replacement, second));
     assert!(fixture.root.physical_idle());
 }
 
@@ -1638,14 +1468,11 @@ async fn ack_and_fetch_retire_original_backing_and_return_end() {
     drop(owned(
         fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
     ));
-    let filler = fixture.fill_process(PROCESS - FIXED - SEGMENT);
     let end = owned(fixture.reader.read(&fixture.request(Some(2), 1, 1)).await);
     assert_eq!(end.reply().accepted_consumed, 1);
     assert!(matches!(end.reply().outcome, RootReadOutcome::End(_)));
-    let released = fixture.fill_process(SEGMENT);
+    assert_eq!(fixture.root.queue_snapshot().1, 0);
     drop(end);
-    drop(released);
-    drop(filler);
 }
 
 #[tokio::test]
@@ -1658,7 +1485,6 @@ async fn acknowledged_original_alias_keeps_its_own_backing_until_exit() {
         _ => panic!("Data"),
     };
     drop(reply);
-    let filler = fixture.fill_process(PROCESS - FIXED - SEGMENT);
     let request = fixture.request(Some(2), 1, 1);
     let end = owned(fixture.reader.read(&request).await);
     assert_eq!(end.reply().accepted_consumed, 1);
@@ -1673,14 +1499,9 @@ async fn acknowledged_original_alias_keeps_its_own_backing_until_exit() {
             .segments,
         1
     );
-    assert!(matches!(
-        fixture.budget.try_reserve_process(1).unwrap(),
-        ResultWriteAdmission::Blocked
-    ));
+
     drop(alias);
-    drop(fixture.fill_process(SEGMENT));
     drop(end);
-    drop(filler);
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1778,12 +1599,10 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
                     deadline(&control),
                 ))
                 .unwrap();
+let novarocks_worker::WorkerCloseDelivery::Hosted(result)=result else{panic!("expected a hosted close")};
                 assert!(matches!(
                     result.body(),
-                    WorkerNodeExecutionReplyBody::Release {
-                        state: NodeExecutionState::Releasing,
-                        ..
-                    }
+                    WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
                 ));
             }));
             wait_until(|| root.upgrade().unwrap().is_closed());
@@ -1908,13 +1727,24 @@ impl std::ops::Deref for UnaryFixture {
     }
 }
 impl UnaryFixture {
+    fn wait_for_sealed_delivery(&self) {
+        // Encoding already dropped its original segment alias. The read fence
+        // closes before the queued segment is released outside that fence.
+        let mut sealed = None;
+        wait_until(|| {
+            sealed = self.root.try_ownership_snapshot().unwrap();
+            sealed
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.segments == 0)
+        });
+        let sealed = sealed.expect("observed actual retired segment exit");
+        assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
+    }
+
     fn new(count_only: bool) -> Self {
         Self {
             inner: Fixture::new(count_only),
         }
-    }
-    fn header_bytes(&self) -> usize {
-        0
     }
 }
 
@@ -2227,16 +2057,11 @@ async fn unary_unpolled_body_holds_exact_encoding_buffer_without_copy_credit() {
     let read = fixture.request(Some(1), 0, 1);
     let framed_bytes = framed_data_reply_len(&read, Bytes::copy_from_slice(&frame));
     let request = unary_request(&read);
-    let filler = fixture.fill_process(PROCESS - FIXED - SEGMENT - fixture.header_bytes());
     let capture = SendCapture::begin(framed_bytes);
     let response = root_result_unary(&fixture.reader, request).await;
     capture.stop();
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (held.segments, held.deliveries, held.retained_reservations),
-        (1, 1, 0)
-    );
-    assert_eq!(held.metadata_holders, 1);
+    assert_eq!((held.segments, held.deliveries), (1, 1));
     let before = send_snapshot();
     assert!(!before.invalid, "{before:?}");
     let mut live = before.records[..before.used]
@@ -2251,18 +2076,11 @@ async fn unary_unpolled_body_holds_exact_encoding_buffer_without_copy_credit() {
     );
     assert_eq!(backing.bytes, framed_bytes + ATTRIBUTION_TOKEN_BYTES);
     assert!(!backing.reallocated);
-    assert!(matches!(
-        fixture.budget.try_reserve_process(1).unwrap(),
-        ResultWriteAdmission::Blocked
-    ));
+
     drop(response);
     assert!(send_snapshot().all_deallocated());
     let exited = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (exited.segments, exited.deliveries, exited.metadata_holders),
-        (1, 0, 0)
-    );
-    drop(filler);
+    assert_eq!((exited.segments, exited.deliveries), (1, 0));
 }
 
 #[tokio::test]
@@ -2302,27 +2120,22 @@ async fn unary_last_data_slice_outlives_body_and_node_execution_seal() {
     drop(data);
     fixture.seal();
     drop(body);
+    fixture.wait_for_sealed_delivery();
     assert!(!SEND_FREED.with(Cell::get));
     assert!(!fixture.root.physical_idle());
-    let filler = fixture.fill_process(PROCESS - FIXED - fixture.header_bytes());
-    assert!(matches!(
-        fixture.budget.try_reserve_process(1).unwrap(),
-        ResultWriteAdmission::Blocked
-    ));
+
     drop(tail);
     assert!(SEND_FREED.with(Cell::get));
     assert!(fixture.root.physical_idle());
-    drop(filler);
 }
 
 #[tokio::test]
-async fn unary_ack_only_encodes_with_no_extra_root_credit_when_process_data_pool_is_full() {
+async fn unary_ack_only_encodes_after_data_retirement() {
     let fixture = UnaryFixture::new(false);
     fixture.finish();
     drop(owned(
         fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
     ));
-    let filler = fixture.fill_process(PROCESS - FIXED - SEGMENT - fixture.header_bytes());
     let read = fixture.request(None, 1, 1);
     let request = unary_request(&read);
     let framed_bytes = framed_reply_len(&read, 1, RootReadOutcome::AckOnly);
@@ -2340,84 +2153,11 @@ async fn unary_ack_only_encodes_with_no_extra_root_credit_when_process_data_pool
         message.outcome,
         Some(wire::root_read_receipt::Outcome::AckOnly(true))
     );
-    let returned_segment = fixture.fill_process(SEGMENT);
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (held.segments, held.retained_reservations, held.deliveries),
-        (0, 0, 1)
-    );
-    assert_eq!(held.metadata_holders, 1);
+    assert_eq!((held.segments, held.deliveries), (0, 1));
     drop(body);
     assert!(!fixture.root.physical_idle());
     drop(data);
-    assert!(fixture.root.physical_idle());
-    drop(returned_segment);
-    drop(filler);
-}
-
-#[tokio::test]
-async fn unary_extra_metadata_is_pregranted_before_ack_or_projection() {
-    let fixture = UnaryFixture::new(false);
-    fixture.finish();
-    drop(owned(
-        fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
-    ));
-    let reader_metadata = rpc_root_send_metadata_bytes();
-    // Core owner layout is independent of the wire envelope. Account the
-    // actual already reserved metadata at this cut, then leave exactly the
-    // reader-only demand; the unary transport's additional demand must fail.
-    let committed_metadata = fixture
-        .root
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap()
-        .metadata_bytes;
-    let metadata = fixture
-        .root
-        .try_reserve_metadata(FIXED - committed_metadata - reader_metadata)
-        .unwrap();
-    drop(owned(
-        fixture.reader.read(&fixture.request(None, 0, 1)).await,
-    ));
-    wait_until(|| fixture.control.metrics_snapshot().requests == 0);
-    let committed = fixture
-        .root
-        .try_ownership_snapshot()
-        .unwrap()
-        .unwrap()
-        .metadata_bytes;
-    let read = fixture.request(None, 1, 1);
-    let response = root_result_unary(&fixture.reader, unary_request(&read)).await;
-    assert!(!response.headers().contains_key("grpc-status"));
-    assert_eq!(fixture.root.snapshot().consumed_through, 0);
-    let mut body = response.into_body();
-    let data = unary_data(&mut body).await;
-    let response = unary_decoded_response(&data, &read, 1);
-    assert_eq!(
-        response,
-        RootReadResponse::Deferred(
-            novarocks_execution_types::root_result::RootReadDeferred::for_request(
-                &read,
-                send_metadata_busy(
-                    reader_metadata
-                        + novarocks_worker_rpc::root_result_unary::rpc_root_unary_metadata_bytes(),
-                    committed,
-                ),
-            ),
-        )
-    );
-    assert_eq!(fixture.root.snapshot().consumed_through, 0);
-    drop(data);
-    drop(body);
-    drop(metadata);
-    let mut body = root_result_unary(&fixture.reader, unary_request(&fixture.request(None, 1, 1)))
-        .await
-        .into_body();
-    assert_eq!(
-        unary_receipt(unary_message(&unary_data(&mut body).await)).accepted_consumed_sequence,
-        1
-    );
-    drop(body);
     assert!(fixture.root.physical_idle());
 }
 
@@ -2428,26 +2168,24 @@ async fn unary_cancellation_of_admitted_long_poll_exits_all_original_grants() {
     let mut future = Box::pin(root_result_unary(&fixture.reader, request));
     pending(future.as_mut()).await;
     assert!(!fixture.root.physical_idle());
-    let filler = fixture.fill_process(PROCESS - FIXED - fixture.header_bytes());
-    assert!(matches!(
-        fixture.budget.try_reserve_process(1).unwrap(),
-        ResultWriteAdmission::Blocked
-    ));
+
     drop(future);
     assert!(fixture.root.physical_idle());
-    drop(filler);
 }
 
 #[tokio::test]
 async fn unary_closed_route_preserves_actual_ack_without_new_root_holder() {
     let fixture = UnaryFixture::new(false);
     fixture.finish();
-    drop(owned(
-        fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
-    ));
-    // Keep the existing node execution in Releasing rather than its already retired
-    // horizon, where lookup correctly becomes UnknownRoot.
-    let old_credit = granted(fixture.root.try_reserve(1).unwrap());
+    // Keep the original delivery alive after the queue drops its segment.
+    let read = fixture.request(Some(1), 0, 1);
+    let mut original = root_result_unary(&fixture.reader, unary_request(&read))
+        .await
+        .into_body();
+    let data = unary_data(&mut original).await;
+    let last = data.slice(5..6);
+    drop(data);
+    drop(original);
     fixture.seal();
     assert!(
         fixture.root.is_closed(),
@@ -2460,25 +2198,38 @@ async fn unary_closed_route_preserves_actual_ack_without_new_root_holder() {
             .root
             .try_ownership_snapshot()
             .unwrap()
-            .is_some_and(|s| s.segments == 0 && s.deliveries == 0 && s.retained_reservations == 1)
+            .is_some_and(|s| {
+                s.segments == 0
+                    && s.data_positions == 0
+                    && s.payload_bytes == 0
+                    && s.deliveries == 1
+                    && s.producers_exited == 1
+            })
     });
-    let filler = fixture.fill_process(PROCESS - FIXED - 1 - fixture.header_bytes());
-    let mut body = root_result_unary(&fixture.reader, unary_request(&fixture.request(None, 1, 1)))
-        .await
-        .into_body();
-    let message = unary_receipt(unary_message(&unary_data(&mut body).await));
-    assert_eq!(message.accepted_consumed_sequence, 0);
-    assert_eq!(
-        message.outcome,
-        Some(wire::root_read_receipt::Outcome::AwaitTerminalControl(true))
-    );
-    drop(old_credit);
+    for _ in 0..2 {
+        let mut body =
+            root_result_unary(&fixture.reader, unary_request(&fixture.request(None, 1, 1)))
+                .await
+                .into_body();
+        let message = unary_receipt(unary_message(&unary_data(&mut body).await));
+        assert_eq!(message.accepted_consumed_sequence, 0);
+        assert_eq!(
+            message.outcome,
+            Some(wire::root_read_receipt::Outcome::AwaitTerminalControl(true))
+        );
+        drop(body);
+        let sealed = fixture.root.try_ownership_snapshot().unwrap().unwrap();
+        assert_eq!(
+            (sealed.segments, sealed.deliveries, sealed.ends_acknowledged),
+            (0, 1, 0)
+        );
+        assert_eq!(sealed.payload_bytes, 0);
+    }
+    drop(last);
     assert!(
         fixture.root.physical_idle(),
         "closed route never reopens root resources"
     );
-    drop(body);
-    drop(filler);
 }
 
 #[tokio::test]
@@ -2510,6 +2261,9 @@ async fn unary_two_bodies_hold_two_read_positions_before_first_poll() {
     drop(replacement);
     fixture.seal();
     fixture.released();
+    // Releasing acknowledges closure, while the original segment and
+    // notification holders can still be exiting on the cleanup worker.
+    wait_until(|| fixture.root.physical_idle());
     assert!(fixture.root.physical_idle());
 }
 
@@ -2522,9 +2276,9 @@ async fn unary_maximum_segment_is_one_copy_without_buffer_growth() {
     let mut builder = fixture.root.try_segment().unwrap().unwrap();
     let count = RootProfileV1::SEGMENT_BYTES;
     for offset in (0..count).step_by(RootProfileV1::EMIT_BYTES_PER_TURN) {
-        builder.output_at(offset).fill(b'x');
+        builder.output_at(offset).unwrap().fill(b'x');
     }
-    builder.output()[..4].copy_from_slice(&((count - 4) as u32).to_le_bytes());
+    builder.output_at(0).unwrap()[..4].copy_from_slice(&((count - 4) as u32).to_le_bytes());
     fixture.root.publish_segment(builder, count, true).unwrap();
     assert!(producer.finish_encoder().is_none());
     let read = fixture.request(Some(1), 0, 1);
@@ -2674,8 +2428,6 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     capture.stop();
     let open = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     assert_eq!((open.segments, open.deliveries), (1, 1));
-    assert_eq!(open.retained_reservations, 0);
-    assert!(open.metadata_holders > 0 && open.metadata_bytes > 0);
     let before = send_snapshot();
     assert!(!before.invalid, "{before:?}");
     let allocation = before.live_alias(data.as_ptr(), data.len());
@@ -2712,20 +2464,7 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     drop(data);
     fixture.seal();
     drop(body);
-    // Encoding already dropped its original segment alias. The read fence
-    // closes before the queued segment is released outside that fence.
-    let mut sealed = None;
-    wait_until(|| {
-        sealed = fixture.root.try_ownership_snapshot().unwrap();
-        sealed
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.segments == 0)
-    });
-    let sealed = sealed.expect("observed actual retired segment exit");
-    assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
-    assert_eq!(sealed.retained_reservations, 0);
-    assert!(sealed.metadata_holders > 0 && sealed.metadata_bytes > 0);
-    let filler = fixture.fill_process(PROCESS - FIXED - fixture.header_bytes());
+    fixture.wait_for_sealed_delivery();
     for alias in [clone, short] {
         drop(alias);
         let state = send_snapshot();
@@ -2734,12 +2473,6 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
         assert!(!fixture.root.physical_idle());
         let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
         assert_eq!((held.segments, held.deliveries), (0, 1));
-        assert_eq!(held.retained_reservations, 0);
-        assert!(held.metadata_holders > 0 && held.metadata_bytes > 0);
-        assert!(matches!(
-            fixture.budget.try_reserve_process(1).unwrap(),
-            ResultWriteAdmission::Blocked
-        ));
     }
     assert_eq!(last.len(), 1);
     drop(last);
@@ -2749,16 +2482,7 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     assert!(after.all_deallocated());
     assert!(fixture.root.physical_idle());
     let exited = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (
-            exited.segments,
-            exited.deliveries,
-            exited.retained_reservations,
-            exited.metadata_holders
-        ),
-        (0, 0, 0, 0)
-    );
-    drop(filler);
+    assert_eq!((exited.segments, exited.deliveries), (0, 0));
 }
 
 #[tokio::test]
@@ -2768,7 +2492,6 @@ async fn unary_ack_exact_frame_backing_follows_last_data_alias() {
     drop(owned(
         fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
     ));
-    let filler = fixture.fill_process(PROCESS - FIXED - SEGMENT - fixture.header_bytes());
     let read = fixture.request(None, 1, 1);
     let request = unary_request(&read);
     let framed_bytes = framed_reply_len(&read, 1, RootReadOutcome::AckOnly);
@@ -2799,22 +2522,12 @@ async fn unary_ack_exact_frame_backing_follows_last_data_alias() {
     assert!(!middle.records[send_id].dealloc_returned);
     assert!(!fixture.root.physical_idle());
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
-    assert_eq!(
-        (
-            held.deliveries,
-            held.metadata_holders,
-            held.retained_reservations
-        ),
-        (1, 1, 0)
-    );
-    let returned_segment = fixture.fill_process(SEGMENT);
+    assert_eq!(held.deliveries, 1);
     drop(last);
     let after = send_snapshot();
     assert!(!after.invalid);
     assert!(after.records[send_id].dealloc_returned);
     assert!(fixture.root.physical_idle());
-    drop(returned_segment);
-    drop(filler);
 }
 
 #[tokio::test]
@@ -2827,7 +2540,6 @@ async fn unary_ack_and_end_advance_while_the_original_segment_alias_is_live() {
     };
     let alias = data.body().clone();
     drop(original);
-    let filler = fixture.fill_process(PROCESS - FIXED - SEGMENT - fixture.header_bytes());
     let read = fixture.request(Some(2), 1, 1);
     let mut body = root_result_unary(&fixture.reader, unary_request(&read))
         .await
@@ -2848,10 +2560,7 @@ async fn unary_ack_and_end_advance_while_the_original_segment_alias_is_live() {
             .segments,
         1
     );
-    assert!(matches!(
-        fixture.budget.try_reserve_process(1).unwrap(),
-        ResultWriteAdmission::Blocked
-    ));
+
     drop(raw);
     drop(body);
     drop(alias);
@@ -2861,8 +2570,6 @@ async fn unary_ack_and_end_advance_while_the_original_segment_alias_is_live() {
     assert!(matches!(replay.reply().outcome, RootReadOutcome::End(_)));
     drop(replay);
     assert!(fixture.root.physical_idle());
-    drop(fixture.fill_process(SEGMENT));
-    drop(filler);
 }
 
 #[tokio::test]
@@ -2904,7 +2611,6 @@ async fn unary_unknown_root_refusal_carries_original_domain_fact_without_ack() {
     );
     drop(data);
     drop(body);
-    drop(fixture.fill_process(PROCESS - FIXED - fixture.header_bytes()));
 }
 
 #[cfg(all(novarocks_dev_controls, unix))]
@@ -3108,7 +2814,7 @@ mod end_observation {
             wait_until(|| fixture.control.metrics_snapshot().requests == 0);
             fixture.root.note_rows(1).unwrap();
             let mut builder = fixture.root.try_segment().unwrap().unwrap();
-            builder.output()[..7].copy_from_slice(b"\x03\0\0\0[1]");
+            builder.output_at(0).unwrap()[..7].copy_from_slice(b"\x03\0\0\0[1]");
             fixture.root.publish_segment(builder, 7, false).unwrap();
             let reply = owned(
                 fixture
@@ -3138,7 +2844,7 @@ mod end_observation {
         fixture.root.note_rows(1).unwrap();
         fixture.root.request_finish().unwrap();
         let mut builder = fixture.root.try_segment().unwrap().unwrap();
-        builder.output()[..7].copy_from_slice(b"\x03\0\0\0[1]");
+        builder.output_at(0).unwrap()[..7].copy_from_slice(b"\x03\0\0\0[1]");
         fixture.root.publish_segment(builder, 7, true).unwrap();
         assert!(producer.finish_encoder().is_none());
         let data = owned(fixture.reader.read(&fixture.request(Some(3), 2, 1)).await);

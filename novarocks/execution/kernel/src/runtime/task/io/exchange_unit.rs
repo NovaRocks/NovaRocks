@@ -49,8 +49,6 @@ pub struct ExchangeUnitFrame {
 pub struct ExchangeUnitReceiverFrame {
     pub stream: ExchangeStreamIdentity,
     pub sender_count: u32,
-    pub sender_id: i32,
-    pub backend_number: i32,
     pub units: Vec<ExchangeUnitPayload>,
     pub terminal_end: Option<ExchangeEnd>,
     pub backlog: Option<ExchangeBacklog>,
@@ -81,8 +79,6 @@ impl ExchangeUnitReceiverFrame {
         Self {
             stream,
             sender_count,
-            sender_id: stream.source().sender_ordinal() as i32,
-            backend_number: 0,
             units: vec![ExchangeUnitPayload { range, payload }],
             terminal_end: end.then(|| ExchangeEnd {
                 sequence: range.sequence.checked_next().unwrap(),
@@ -102,10 +98,9 @@ pub struct ExchangeUnitPayload {
 /// The transport owns the encoded length of its envelope, without seeing the
 /// original byte backing or holding a sender state capability.
 pub struct ExchangeDeliverySizing<'a> {
+    pub target_bytes: usize,
     pub stream: ExchangeStreamIdentity,
     pub sender_count: u32,
-    pub sender_id: i32,
-    pub backend_number: i32,
     pub units: &'a [ExchangeUnitRange],
     pub terminal_end: Option<ExchangeEnd>,
     pub backlog: Option<&'a ExchangeBacklog>,
@@ -182,6 +177,7 @@ pub enum ExchangeDemandCallOutcome {
     /// SenderStopped, Consumed or proof that local request captures exited.
     RouteRetired(ExchangeStreamIdentity),
     Observed(
+        std::num::NonZeroUsize,
         Vec<(
             ExchangeStreamIdentity,
             Result<ExchangeStreamFacts, FailureFact>,

@@ -87,7 +87,7 @@ fn compiled_unpivot_output_and_slot_retain_actual_creator_after_operator_exit() 
     let program = unpivot_program();
     let program_weak = Arc::downgrade(&program);
     let tracker = LayoutProbe::new("compiled Unpivot last output owner");
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None, None);
     let error = state.error_state();
     let error_weak = Arc::downgrade(&error);
     let factory = runtime_factory(&tracker, &error);
@@ -153,7 +153,7 @@ fn compiled_unpivot_output_and_slot_retain_actual_creator_after_operator_exit() 
 fn compiled_unpivot_candidate_refusal_preserves_typed_limit_and_original_input() {
     let program = unpivot_program();
     let tracker = LayoutProbe::new("compiled Unpivot candidate refusal");
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None, None);
     let error = state.error_state();
     let factory = runtime_factory(&tracker, &error);
     let source = input(&program, factory.as_ref(), error.clone());
@@ -228,7 +228,7 @@ fn compiled_unpivot_candidate_refusal_preserves_typed_limit_and_original_input()
 fn compiled_unpivot_cancel_preserves_original_caller_cause_before_candidate_creation() {
     let program = unpivot_program();
     let tracker = LayoutProbe::new("compiled Unpivot original cancellation cause");
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None, None);
     let error = state.error_state();
     let factory = runtime_factory(&tracker, &error);
     let source = input(&program, factory.as_ref(), error.clone());

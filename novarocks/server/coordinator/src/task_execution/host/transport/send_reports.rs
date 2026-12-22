@@ -83,6 +83,7 @@ impl BackendProgressInput {
 }
 
 pub(crate) struct SendMemberReport {
+    lifecycle: Option<super::super::failure_lifecycle::LifecycleReport>,
     receipt: Option<BackendReceiptInput>,
     abort_receipt: Option<Arc<AbortReceiptSlot>>,
     failures: FailureRecords,
@@ -92,6 +93,7 @@ pub(crate) struct SendMemberReport {
 impl SendMemberReport {
     pub(crate) fn new(receipt: BackendReceiptInput, failures: FailureRecords) -> Self {
         Self {
+            lifecycle: None,
             receipt: Some(receipt),
             abort_receipt: None,
             failures,
@@ -157,10 +159,19 @@ impl SendMemberReport {
                         .entry(reference)
                         .or_insert(cause);
                 }
-                let delivery = receipt.submit();
+                let delivery =
+                    receipt.submit(self.lifecycle.as_ref().and_then(|report| report.deadline()));
+                if let Some(report) = self.lifecycle.take() {
+                    report.complete(receipt.original_ack(), delivery.is_ok());
+                }
                 self.receipt_delivery = Some(delivery);
             }
-            Err(refusal) => self.refused_receipt = Some(refusal),
+            Err(refusal) => {
+                if let Some(report) = self.lifecycle.take() {
+                    report.complete(&refusal.1, false);
+                }
+                self.refused_receipt = Some(refusal);
+            }
         }
     }
 }
@@ -200,7 +211,8 @@ pub(crate) struct ActorSendReports {
 pub(super) struct SingleSendReply {
     pub(super) key: SendKey,
     pub(super) kind: novarocks_execution_types::OperationKind,
-    pub(super) value: Mutex<Option<OperationAcknowledgement>>,
+    pub(super) reports: crate::task_execution::host::failure_lifecycle::CloseReports,
+    pub(super) value: Mutex<Option<(OperationAcknowledgement, bool)>>,
     pub(super) outcome: Mutex<Option<super::source_ports::BodyOutcome>>,
 }
 
@@ -225,7 +237,9 @@ impl SendReports {
                 assert_eq!(key, reply.key);
                 assert_eq!(ack.operation_id(), key.operation);
                 assert_eq!(ack.kind(), reply.kind);
-                assert!(reply.value.lock().unwrap().replace(ack).is_none());
+                let mut original = reply.value.lock().unwrap();
+                let eligible = !violation && reply.reports.submit(&ack);
+                assert!(original.replace((ack, eligible)).is_none());
             }
         }
     }
@@ -254,6 +268,7 @@ impl SendReports {
                     // unused batch on its original start position. The Core
                     // retains prior unknown sends and all original identities.
                     let actor = self.actor().unwrap();
+                    actor.report_unused();
                     let mut loan = actor.loan();
                     loan.rows
                         .as_mut()
@@ -397,6 +412,28 @@ impl ActorSendReports {
                 ))
             })
             .collect()
+    }
+
+    pub(super) fn bind_lifecycle(
+        &self,
+        lifecycle: &mut super::super::failure_lifecycle::FailureLifecycle,
+        batch: &novarocks_attempt::effect::DispatchBatch,
+        clock: &dyn novarocks_coordination_types::MonotonicClock,
+    ) {
+        let mut loan = self.loan();
+        let rows = loan.rows.as_mut().unwrap();
+        for (member, operation) in rows.members.iter_mut().zip(&batch.operations) {
+            member.lifecycle = lifecycle.bind(operation, batch.deadline, clock, self.effect.get());
+        }
+    }
+
+    pub(super) fn report_unused(&self) {
+        let mut loan = self.loan();
+        for member in &mut loan.rows.as_mut().unwrap().members {
+            if let Some(report) = member.lifecycle.take() {
+                report.unused();
+            }
+        }
     }
 
     fn loan(&self) -> RowLoan<'_> {

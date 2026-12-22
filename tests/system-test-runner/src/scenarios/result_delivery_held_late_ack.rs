@@ -73,7 +73,7 @@ const SAMPLES: usize = 51;
 const RECEIPT_BYTES: usize = 131_072;
 const WHOLE: Duration = Duration::from_secs(20);
 const PROTOCOL: Duration = Duration::from_secs(5);
-const ROOT_FIELDS: [&str; 14] = [
+const ROOT_FIELDS: [&str; 15] = [
     "channels",
     "terminal_task_records",
     "producers_running",
@@ -85,9 +85,10 @@ const ROOT_FIELDS: [&str; 14] = [
     "payload_bytes",
     "segments",
     "deliveries",
-    "retained_reservations",
-    "metadata_holders",
-    "metadata_bytes",
+    "queued_bytes",
+    "watermark_bytes",
+    "output_blocked",
+    "pool_blocked",
 ];
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -416,26 +417,35 @@ fn roots_match(
         && root["producers_exited"] == 1
         && root["ends_published"] == 1
         && root["ends_acknowledged"] == 0
-        && root["sealed"] == u64::from(sealed)
-        && root["retained_reservations"] == 0;
-    if !common {
+        && root["sealed"] == u64::from(sealed);
+    if !common
+        || root["watermark_bytes"] == 0
+        || root["output_blocked"] != 0
+        || root["pool_blocked"] != 0
+    {
         return Ok(false);
     }
     // The completed unary encode owns its transport backing, so seal retires
-    // both Worker segments even while the held send owns delivery and metadata.
-    // The exited producer has already returned its input and scratch credits.
+    // both Worker segments even while the held send holds its delivery position.
     if sealed {
-        if root["data_positions"] != 0 || root["payload_bytes"] != 0 || root["segments"] != 0 {
+        if root["data_positions"] != 0
+            || root["payload_bytes"] != 0
+            || root["queued_bytes"] != 0
+            || root["segments"] != 0
+        {
             return Ok(false);
         }
-    } else if root["data_positions"] != 2 || root["payload_bytes"] != S + 8 || root["segments"] != 2
+    } else if root["data_positions"] != 2
+        || root["payload_bytes"] != S + 8
+        || root["segments"] != 2
+        || root["queued_bytes"] < S + 8
     {
         return Ok(false);
     }
     if positive_holder {
-        Ok(root["deliveries"] > 0 && root["metadata_holders"] > 0 && root["metadata_bytes"] > 0)
+        Ok(root["deliveries"] > 0)
     } else {
-        Ok(root["deliveries"] == 0 && root["metadata_holders"] == 0)
+        Ok(root["deliveries"] == 0)
     }
 }
 fn same_target(
@@ -986,7 +996,7 @@ fn run_owned(
         "selected_worker_process_memory":{"before":facts.root_backend.and_then(|index|facts.memory_baseline.get(index)),"held_open":facts.memory_held_open,"sealed_held":facts.memory_sealed_held,"after_original_exits":facts.memory_after_exit},
         "failed_source_slots":errors.each_ref().map(Option::is_some),
         "failure_facts":errors.each_ref().map(|error|error.as_ref().map(error_fact)),"raw_error_formatter_invoked":false,
-        "scope":"Context-owned unique Root encoded replay delivery and metadata holders with zero retained reservations; proxy copy is separate; excludes allocator deallocation, final Arc alias and full Closing pool"});
+        "scope":"Context-owned unique Root encoded replay delivery and metadata holders after producer exit; proxy copy is separate; excludes allocator deallocation, final Arc alias and full Closing pool"});
     if let Err(error) = proxy_before {
         retain_secondary(&mut errors[11], error.into());
     }

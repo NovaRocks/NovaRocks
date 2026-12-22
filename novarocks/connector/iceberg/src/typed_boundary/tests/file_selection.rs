@@ -98,3 +98,612 @@ fn ordinary_table_selects_files_in_one_manifest_before_range_expansion() {
             .contains("load manifest")
     );
 }
+
+mod mv_target_selection {
+    use super::*;
+    use bytes::Bytes;
+
+    fn fixture() -> (
+        TableMetadata,
+        ConnectorMvTargetPartitionSelection,
+        IcebergReadSnapshot,
+    ) {
+        let schema = Arc::new(
+            Schema::builder()
+                .with_fields(vec![Arc::new(NestedField::required(
+                    1,
+                    "region",
+                    Type::Primitive(PrimitiveType::String),
+                ))])
+                .build()
+                .expect("schema"),
+        );
+        let spec = PartitionSpec::builder(schema.clone())
+            .with_spec_id(7)
+            .add_partition_field("region", "region_part", Transform::Identity)
+            .expect("partition field")
+            .build()
+            .expect("partition spec");
+        let builder = crate::iceberg::spec::TableMetadataBuilder::new(
+            schema.as_ref().clone(),
+            spec,
+            crate::iceberg::spec::SortOrder::unsorted_order(),
+            "file:///mv-target-selection".to_string(),
+            FormatVersion::V2,
+            HashMap::new(),
+        )
+        .expect("metadata builder");
+        let snapshot = crate::iceberg::spec::Snapshot::builder()
+            .with_snapshot_id(41)
+            .with_parent_snapshot_id(None)
+            .with_sequence_number(1)
+            .with_timestamp_ms(1_700_000_000_000)
+            .with_manifest_list("file:///mv-target-selection/metadata/snap-41.avro".to_string())
+            .with_summary(crate::iceberg::spec::Summary {
+                operation: crate::iceberg::spec::Operation::Append,
+                additional_properties: HashMap::new(),
+            })
+            .build();
+        let metadata = builder
+            .add_snapshot(snapshot)
+            .expect("snapshot")
+            .build()
+            .expect("metadata")
+            .metadata;
+        let spec = metadata
+            .partition_spec_by_id(metadata.default_partition_spec_id())
+            .expect("default spec");
+        let field = &spec.fields()[0];
+        let selection = ConnectorMvTargetPartitionSelection::try_new(
+            novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from(
+                metadata.uuid().to_string(),
+            ))
+            .expect("object id"),
+            crate::storage_inspector::exact_partition_spec_version(spec.spec_id()),
+            vec![
+                novarocks_connector_api::connector::MvExactPartitionField::try_new(
+                    Bytes::copy_from_slice(&field.field_id.to_be_bytes()),
+                    Bytes::copy_from_slice(&field.source_id.to_be_bytes()),
+                    MvExactPartitionTransform::Identity,
+                )
+                .expect("field"),
+            ],
+            vec![vec![ConnectorMvPartitionValue::String(Arc::from("emea"))]],
+            41,
+        )
+        .expect("selection");
+        let domain = crate::read_snapshot::mint_read_domain(&metadata, 41, &schema).unwrap();
+        let index = crate::delete_semantics::DeleteCandidateIndex::try_new(
+            domain,
+            crate::delete_semantics::DeleteObservation::from_manifests([]).unwrap(),
+        )
+        .unwrap();
+        let file = |path: &str, value: Option<Literal>, spec_id: i32| {
+            let values = Struct::from_iter([value]);
+            let data = crate::delete_semantics::DataFileFact::try_new(
+                path,
+                crate::delete_semantics::DataSequenceNumber::try_new(1).unwrap(),
+                crate::delete_semantics::TypedPartition::bind(spec, &schema, &values).unwrap(),
+                1,
+                crate::delete_semantics::FileMetrics::default(),
+            )
+            .unwrap();
+            IcebergReadFile {
+                path: path.to_string(),
+                size: 1,
+                record_count: Some(1),
+                column_stats: None,
+                partition_spec_id: Some(spec_id),
+                partition_key: None,
+                partition_values: Some(values),
+                manifest_path: None,
+                first_row_id: None,
+                data_sequence_number: Some(1),
+                manifest: Arc::new(DataFileManifestFacts {
+                    file_format: DataFileFormat::Parquet,
+                    split_offsets: Vec::new(),
+                    key_metadata: Vec::new(),
+                    value_counts: HashMap::new(),
+                    null_value_counts: HashMap::new(),
+                    nan_value_counts: HashMap::new(),
+                    lower_bounds: HashMap::new(),
+                    upper_bounds: HashMap::new(),
+                }),
+                deletes: index
+                    .for_data(&data)
+                    .unwrap()
+                    .load_view(crate::delete_semantics::StatisticsPolicy::Disabled),
+            }
+        };
+        let snapshot = IcebergReadSnapshot {
+            snapshot_id: Some(41),
+            files: vec![
+                file(
+                    "file:///emea.parquet",
+                    Some(Literal::string("emea")),
+                    spec.spec_id(),
+                ),
+                file(
+                    "file:///apac.parquet",
+                    Some(Literal::string("apac")),
+                    spec.spec_id(),
+                ),
+            ],
+        };
+        (metadata, selection, snapshot)
+    }
+
+    #[test]
+    fn same_observation_delete_explain_resolves_branch_instead_of_current() {
+        use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
+
+        let (metadata, _, _) = fixture();
+        let metadata = metadata
+            .into_builder(None)
+            .upgrade_format_version(FormatVersion::V3)
+            .unwrap()
+            .set_ref(
+                "dev",
+                SnapshotReference::new(41, SnapshotRetention::branch(None, None, None)),
+            )
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        assert_eq!(metadata.current_snapshot_id(), None);
+        let (snapshot_id, schema) = super::read_only_delete_ref(&metadata, "dev").unwrap();
+        assert_eq!(snapshot_id, Some(41));
+        assert_eq!(schema.schema_id(), metadata.current_schema_id());
+        assert!(super::read_only_delete_ref(&metadata, "missing").is_err());
+    }
+
+    #[test]
+    fn exact_target_partition_selection_pins_only_matching_files() {
+        let (metadata, selection, snapshot) = fixture();
+        validate_mv_target_partition_selection(&metadata, &selection).expect("exact target");
+        let pinned = select_mv_target_files(&metadata, &snapshot, &selection).expect("pinned");
+        assert_eq!(pinned.len(), 1);
+        assert!(pinned.contains("file:///emea.parquet"));
+        assert!(!pinned.contains("file:///apac.parquet"));
+    }
+
+    #[test]
+    fn partition_replacement_source_slice_prunes_complete_to_and_rejects_unaligned_spec() {
+        use crate::typed_read::exact_source_slice::IcebergExactSourcePartitionSlice;
+        use novarocks_connector_types::{
+            ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
+        };
+        use novarocks_connector_types::{
+            ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice,
+        };
+
+        let (_executor, _warehouse, boundary, _) =
+            super::prepared_source_relation_tests::inventory_fixture();
+        let (metadata, selection, snapshot) = fixture();
+        let context = ConnectorRequestContext::try_new(
+            std::time::Instant::now() + std::time::Duration::from_secs(30),
+            novarocks_resource_api::stop::StopSource::new().view(),
+            1024,
+            16 * 1024,
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap();
+        let predicate = |transform| {
+            ConnectorExactSourcePartitionSlice::try_new(
+                vec![ConnectorExactSourcePartitionField {
+                    source_field_id: selection.partition_fields()[0]
+                        .source_target_field_id()
+                        .clone(),
+                    transform,
+                }],
+                vec![vec![ConnectorChangePartitionValue::String("emea".into())]].into(),
+            )
+            .unwrap()
+        };
+        let exact = IcebergExactSourcePartitionSlice::prove(
+            predicate(ConnectorChangePartitionTransform::Identity),
+            &metadata,
+            &snapshot.files,
+            &context,
+        )
+        .unwrap();
+        assert_eq!(exact.volume().record_count, 1);
+        assert_eq!(exact.volume().file_size_in_bytes, 1);
+        let schema = projection_schema_for_pinned_snapshot(&metadata, 41).unwrap();
+        let name = SchemaTableName::try_new("db", "source").unwrap();
+        let handle = pinned_table_handle_with_schema(&name, &metadata, Some(41), schema, None)
+            .unwrap()
+            .with_exact_source_slice(exact);
+        let planned = boundary
+            .planned_files_from_observation(
+                &handle,
+                41,
+                snapshot.files.clone(),
+                &Constraint::of_summary(TupleDomain::all()),
+                &BTreeSet::new(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].read_file.path, "file:///emea.parquet");
+        let rejected = IcebergExactSourcePartitionSlice::prove(
+            predicate(ConnectorChangePartitionTransform::Bucket {
+                buckets: 16.try_into().unwrap(),
+            }),
+            &metadata,
+            &snapshot.files,
+            &context,
+        )
+        .unwrap_err();
+        assert_eq!(rejected.kind(), ConnectorErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn partition_selection_and_static_empty_keep_only_matching_files() {
+        let (_executor, _warehouse, boundary, _) =
+            super::prepared_source_relation_tests::inventory_fixture();
+        let (metadata, selection, snapshot) = fixture();
+        let name = SchemaTableName::try_new("db", "target").unwrap();
+        let schema = projection_schema_for_pinned_snapshot(&metadata, 41).unwrap();
+        let pinned = select_mv_target_files(&metadata, &snapshot, &selection).unwrap();
+        let partitioned = pinned_table_handle_with_schema(
+            &name,
+            &metadata,
+            Some(41),
+            schema.clone(),
+            Some(pinned),
+        )
+        .unwrap()
+        .with_mv_partition_selection();
+        let planned = boundary
+            .planned_files_from_observation(
+                &partitioned,
+                41,
+                snapshot.files.clone(),
+                &Constraint::of_summary(TupleDomain::all()),
+                &BTreeSet::new(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(planned.len(), 1);
+        assert_eq!(planned[0].read_file.path, "file:///emea.parquet");
+
+        let full =
+            pinned_table_handle_with_schema(&name, &metadata, Some(41), schema, None).unwrap();
+        let planned = boundary
+            .planned_files_from_observation(
+                &full,
+                41,
+                snapshot.files,
+                &Constraint::of_summary(TupleDomain::none()),
+                &BTreeSet::new(),
+                None,
+            )
+            .unwrap();
+        assert!(planned.is_empty());
+    }
+
+    #[test]
+    fn frozen_target_requires_exact_object_snapshot_and_empty_state() {
+        let (metadata, selection, _) = fixture();
+        assert_eq!(metadata.current_snapshot_id(), None);
+        validate_mv_target_pin(&metadata, selection.object_id(), None).unwrap();
+        validate_mv_target_pin(&metadata, selection.object_id(), Some(41)).unwrap();
+        let missing =
+            validate_mv_target_pin(&metadata, selection.object_id(), Some(42)).unwrap_err();
+        assert_eq!(missing.kind(), ConnectorErrorKind::NotFound);
+        assert!(
+            missing
+                .to_string()
+                .contains("not present in this refs observation")
+        );
+        let other = ConnectorTableObjectId::try_new(Bytes::from_static(b"other-object")).unwrap();
+        assert_eq!(
+            validate_mv_target_pin(&metadata, &other, Some(41))
+                .unwrap_err()
+                .kind(),
+            ConnectorErrorKind::InvalidRequest
+        );
+        let metadata = metadata
+            .into_builder(None)
+            .set_ref(
+                "main",
+                crate::iceberg::spec::SnapshotReference::new(
+                    41,
+                    crate::iceberg::spec::SnapshotRetention::branch(None, None, None),
+                ),
+            )
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+        assert_eq!(metadata.current_snapshot_id(), Some(41));
+        assert_eq!(
+            validate_mv_target_pin(&metadata, selection.object_id(), None)
+                .unwrap_err()
+                .kind(),
+            ConnectorErrorKind::InvalidRequest
+        );
+        validate_mv_target_pin(&metadata, selection.object_id(), Some(41)).unwrap();
+    }
+
+    #[test]
+    fn target_partition_selection_rejects_different_object_spec_or_field() {
+        let (metadata, selection, _) = fixture();
+        let make = |object_id, spec_version, fields| {
+            ConnectorMvTargetPartitionSelection::try_new(
+                object_id,
+                spec_version,
+                fields,
+                selection.keys().to_vec(),
+                selection.snapshot_id(),
+            )
+            .expect("selection shape")
+        };
+        let other_object = make(
+            novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from_static(
+                b"different-object",
+            ))
+            .expect("other object"),
+            selection.partition_spec_version().clone(),
+            selection.partition_fields().to_vec(),
+        );
+        assert!(validate_mv_target_partition_selection(&metadata, &other_object).is_err());
+
+        let other_spec = make(
+            selection.object_id().clone(),
+            Bytes::copy_from_slice(&999_i32.to_le_bytes()),
+            selection.partition_fields().to_vec(),
+        );
+        assert!(validate_mv_target_partition_selection(&metadata, &other_spec).is_err());
+
+        let other_field = make(
+            selection.object_id().clone(),
+            selection.partition_spec_version().clone(),
+            vec![
+                novarocks_connector_api::connector::MvExactPartitionField::try_new(
+                    Bytes::copy_from_slice(&999_i32.to_be_bytes()),
+                    selection.partition_fields()[0]
+                        .source_target_field_id()
+                        .clone(),
+                    MvExactPartitionTransform::Identity,
+                )
+                .expect("other field"),
+            ],
+        );
+        assert!(validate_mv_target_partition_selection(&metadata, &other_field).is_err());
+    }
+
+    #[test]
+    fn empty_known_target_partition_selection_pins_no_files() {
+        let (metadata, selection, snapshot) = fixture();
+        let empty = ConnectorMvTargetPartitionSelection::try_new(
+            selection.object_id().clone(),
+            selection.partition_spec_version().clone(),
+            selection.partition_fields().to_vec(),
+            Vec::new(),
+            selection.snapshot_id(),
+        )
+        .expect("empty selection");
+        let pinned = select_mv_target_files(&metadata, &snapshot, &empty).expect("pinned empty");
+        assert!(pinned.is_empty());
+    }
+
+    #[test]
+    fn target_partition_selection_abandons_oversized_file_set() {
+        let (metadata, selection, mut snapshot) = fixture();
+        let seed = snapshot.files.remove(0);
+        snapshot.files = (0..=crate::typed_read::table_handle::MAX_PINNED_DATA_FILES)
+            .map(|ordinal| {
+                let mut file = seed.clone();
+                file.path = format!("file:///emea-{ordinal}.parquet");
+                file
+            })
+            .collect();
+        assert!(select_mv_target_files(&metadata, &snapshot, &selection).is_none());
+    }
+
+    #[test]
+    fn historical_or_uncomparable_file_abandons_entire_target_selection() {
+        let (metadata, selection, mut snapshot) = fixture();
+        snapshot.files[1].partition_spec_id = Some(metadata.default_partition_spec_id() - 1);
+        assert!(select_mv_target_files(&metadata, &snapshot, &selection).is_none());
+
+        snapshot.files[1].partition_spec_id = Some(metadata.default_partition_spec_id());
+        snapshot.files[1].partition_values = Some(Struct::from_iter([Some(Literal::Primitive(
+            PrimitiveLiteral::Binary(vec![1, 2, 3]),
+        ))]));
+        assert!(select_mv_target_files(&metadata, &snapshot, &selection).is_none());
+    }
+}
+
+mod manifest_scan_pruning {
+    use super::*;
+    use crate::read_snapshot::manifest_scan_pruning_tests::{
+        pruning_predicate, scan_pruning_table,
+    };
+    use novarocks_connector_api::connector::read_stack::adapter::{
+        TypedConnectorSplitManager, TypedConnectorSplitOpenRequest,
+    };
+
+    #[test]
+    fn a_disjoint_manifest_is_skipped_only_when_the_predicate_excludes_it() {
+        let (executor, _warehouse, template, _) =
+            super::prepared_source_relation_tests::inventory_fixture();
+        let physical = executor.block_on(scan_pruning_table(3));
+        let metadata = physical.metadata();
+        let name = SchemaTableName::try_new("db", "t").unwrap();
+        let handle = pinned_table_handle_with_schema(
+            &name,
+            metadata,
+            Some(77),
+            metadata.current_schema().clone(),
+            None,
+        )
+        .unwrap()
+        .with_static_manifest_pruning();
+        let predicate = pruning_predicate(&physical);
+        let context = template.prepared_source_request_context().unwrap();
+        let boundary = Arc::new(template.for_request(context));
+        boundary
+            .request_pinned_physical_tables
+            .as_ref()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .insert(name, IcebergPhysicalTable::new(physical.clone()));
+        let session =
+            ConnectorSession::try_new("q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        let open = |predicate: TupleDomain<IcebergColumnHandle>| {
+            let mut owner = None;
+            let future = Arc::clone(&boundary)
+                .begin_get_splits(
+                    TypedConnectorSplitOpenRequest {
+                        session: session.clone(),
+                        table: Arc::new(crate::typed_read::IcebergRuntimeRelation::Table(
+                            handle.clone(),
+                        )),
+                        columns: Vec::new(),
+                        dynamic_filter_columns: BTreeSet::new(),
+                        constraint: Constraint::of_summary(predicate),
+                        preparation: None,
+                    },
+                    &mut owner,
+                )
+                .unwrap();
+            assert!(owner.is_none());
+            executor.block_on(future)
+        };
+
+        let mut ordinary = open(predicate.clone()).unwrap();
+        let batch = ordinary
+            .next_batch(64, &DynamicFilterSnapshot::all_complete())
+            .unwrap();
+        assert!(batch.is_empty() && batch.no_more_splits());
+        ordinary.close().unwrap();
+
+        let mut all = open(TupleDomain::all()).unwrap();
+        let batch = all
+            .next_batch(64, &DynamicFilterSnapshot::all_complete())
+            .unwrap();
+        assert!(batch.no_more_splits());
+        assert_eq!(batch.splits().len(), 3);
+        all.close().unwrap();
+
+        executor
+            .block_on(physical.file_io().delete("memory:///manifest-0.avro"))
+            .unwrap();
+        let error = open(TupleDomain::all()).err().unwrap();
+        assert!(error.message().contains("load manifest"));
+        let mut ordinary = open(predicate).unwrap();
+        ordinary.close().unwrap();
+    }
+}
+
+mod known_empty_prepared_source {
+    use super::*;
+    use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest;
+
+    fn request(
+        summary: TupleDomain<IcebergColumnHandle>,
+    ) -> TypedConnectorSplitOpenRequest<IcebergTypedBoundary> {
+        TypedConnectorSplitOpenRequest {
+            session: ConnectorSession::try_new(
+                "q",
+                "u",
+                "UTC",
+                "en_US",
+                std::time::SystemTime::UNIX_EPOCH,
+            )
+            .unwrap(),
+            table: Arc::new(crate::typed_read::IcebergRuntimeRelation::Table(
+                super::final_static_facts_tests::table_handle(),
+            )),
+            columns: Vec::new(),
+            dynamic_filter_columns: BTreeSet::new(),
+            constraint: Constraint::of_summary(summary),
+            preparation: None,
+        }
+    }
+    #[test]
+    fn exact_none_uses_empty_source_but_nonempty_still_requires_the_original_open() {
+        let request = request(TupleDomain::none());
+        let mut source =
+            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
+                .unwrap()
+                .expect("exact None has no read");
+        let batch = source
+            .next_batch(1, &DynamicFilterSnapshot::all_complete())
+            .unwrap();
+        assert!(batch.no_more_splits());
+        assert!(batch.into_splits().is_empty());
+        source.close().unwrap();
+        assert!(
+            known_empty_prepared_table_source(
+                &self::request(TupleDomain::all()),
+                IcebergSplitEnumeratorOptions::default()
+            )
+            .unwrap()
+            .is_none()
+        );
+    }
+    #[test]
+    fn a_scan_limit_can_be_pushed_only_on_the_ordinary_input() {
+        use crate::typed_read::IcebergRuntimeRelation;
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
+        let (_executor, _warehouse, boundary, _) =
+            prepared_source_relation_tests::inventory_fixture();
+        let request = request(TupleDomain::all());
+        let IcebergRuntimeRelation::Table(handle) = request.table.as_ref() else {
+            unreachable!()
+        };
+        let offer = |table| {
+            boundary
+                .apply_limit(&request.session, &IcebergRuntimeRelation::Table(table), 0)
+                .unwrap()
+        };
+        assert!(offer(handle.clone()).is_some());
+        assert!(offer(handle.clone().with_mv_content_target()).is_none());
+    }
+
+    #[test]
+    fn content_target_keeps_its_original_open_even_for_an_empty_summary() {
+        let mut request = request(TupleDomain::none());
+        let crate::typed_read::IcebergRuntimeRelation::Table(handle) = request.table.as_ref()
+        else {
+            unreachable!();
+        };
+        request.table = Arc::new(crate::typed_read::IcebergRuntimeRelation::Table(
+            handle.clone().with_mv_content_target(),
+        ));
+        assert!(
+            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn known_empty_does_not_hide_the_original_projection_refusal() {
+        let mut request = request(TupleDomain::none());
+        let crate::typed_read::IcebergRuntimeRelation::Table(handle) = request.table.as_ref()
+        else {
+            unreachable!();
+        };
+        let column =
+            IcebergColumnHandle::base_column_of(&handle.parse_table_schema().unwrap(), 1).unwrap();
+        let assignment = Assignment::try_new("same", column, ConnectorValueType::BigInt).unwrap();
+        request.columns = vec![assignment.clone(), assignment];
+        let Err(error) =
+            known_empty_prepared_table_source(&request, IcebergSplitEnumeratorOptions::default())
+        else {
+            panic!("known-empty read skipped original projection validation");
+        };
+        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+        assert_eq!(
+            error.message(),
+            "connector assignment variables must be unique"
+        );
+    }
+}

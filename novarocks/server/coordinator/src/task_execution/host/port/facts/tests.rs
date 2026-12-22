@@ -914,6 +914,7 @@ fn original_remote_tracking_ended_receipt_preserves_unknown_instead_of_positive_
     };
     let closure = Arc::new(AttemptConvergenceClosure::RemoteTrackingEnded {
         exact_node_executions: vec![rows[0].0].into(),
+        resolved: Default::default(),
     });
     let ticket = f.emit(false, convergence_effect(40, Some(closure.clone())));
     let mut loan = bank.try_loan(FactRole::Lifecycle).unwrap();
@@ -923,7 +924,7 @@ fn original_remote_tracking_ended_receipt_preserves_unknown_instead_of_positive_
     assert!(Arc::ptr_eq(receipt.closure(), &closure));
     assert!(
         matches!(receipt.closure().as_ref(), AttemptConvergenceClosure::RemoteTrackingEnded {
-        exact_node_executions } if exact_node_executions.as_ref() == [rows[0].0])
+        exact_node_executions,.. } if exact_node_executions.as_ref() == [rows[0].0])
     );
     drop(loan);
     f.runtime.effect_completed(ticket).unwrap();
@@ -1644,7 +1645,7 @@ async fn original_ap_failure_session_waits_for_its_own_credit_without_stealing_l
             async move {
                 let mut session = runtime.claim_failure_publication(original_ticket).unwrap();
                 bank_view
-                    .publish_owner_lost(&runtime, &mut session, lost)
+                    .publish_supervisor(&runtime, &mut session, lost)
                     .await
                     .unwrap();
             },

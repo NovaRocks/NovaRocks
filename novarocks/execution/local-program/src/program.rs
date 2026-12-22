@@ -40,15 +40,6 @@ use crate::{
     StaticFilterConsumer, StaticFilterProducer, StaticLayout, StaticSinkProgram, StaticValues,
 };
 
-/// Limit for the portion of a LocalProgram path that uses recursive pipeline
-/// construction. Linear projection and aggregate steps use a worklist.
-pub const MAX_RECURSIVE_PIPELINE_BUILD_DEPTH: usize = 64;
-pub const MAX_PROGRAM_NODES: usize = 65_536;
-/// A flat DAG must also bound its expanded execution shape; sharing nodes must
-/// not permit exponential pipeline construction.
-pub const MAX_PROGRAM_EXPANDED_OCCURRENCES: usize =
-    novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowAssertion {
     Eq,
@@ -596,6 +587,10 @@ pub struct ProgramContentApply {
 }
 
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Both join kinds keep their three layouts in the fallibly reserved node array without extra per-join allocations"
+)]
 pub enum ProgramNodeKind {
     AssertNumRows {
         input: ProgramNodeId,
@@ -742,7 +737,6 @@ pub enum ProgramNodeKind {
     TableWriter {
         input: ProgramNodeId,
         target: WriteTargetOrdinal,
-        expected_layout: StaticLayout,
         projection: StaticWriterProjection,
         writer_multiplex_layout: StaticLayout,
         partial_aggregates: Vec<WriterPartialAggregateCall>,
@@ -1131,12 +1125,9 @@ pub struct LocalProgramGraph {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LocalProgramError {
     Empty,
-    TooManyNodes,
     InvalidRoot,
     InvalidChild,
     UnreachableNode,
-    TooDeep,
-    ExpandedLimit,
     InvalidExpression,
     InvalidNodeShape,
     LayoutMismatch,
@@ -1223,58 +1214,12 @@ impl ProgramWork<'_> {
         self.flush()?;
         Ok(result)
     }
-    fn identity(
+    fn layouts_match(
         &mut self,
-        layout: &StaticLayout,
-    ) -> Result<crate::LayoutIdentity, ProgramCompileError> {
-        self.flush()?;
-        let result = if let Some(work) = &self.0 {
-            layout
-                .identity_for_compile(work.control())
-                .map_err(|error| match error {
-                    LayoutCompileError::Control(cause) => ProgramCompileError::Control(cause),
-                    LayoutCompileError::Layout(source) => {
-                        ProgramCompileError::Program(LocalProgramError::Layout(source))
-                    }
-                })
-        } else {
-            layout
-                .identity()
-                .map_err(|source| LocalProgramError::Layout(source).into())
-        };
-        if matches!(&result, Err(ProgramCompileError::Control(_))) {
-            return result;
-        }
-        self.flush()?;
-        result
-    }
-    fn writer_projection_matches(
-        &mut self,
-        execution: &StaticLayout,
-        connector: &StaticLayout,
+        actual: &StaticLayout,
+        expected: &StaticLayout,
     ) -> Result<bool, ProgramCompileError> {
-        if !execution.is_typed() || !connector.is_typed() {
-            // Explicit expansion fixtures retain their original exact law.
-            return Ok(self.identity(execution)? == self.identity(connector)?);
-        }
-        self.flush()?;
-        let result = if let Some(work) = &self.0 {
-            execution
-                .writer_projection_matches_for_compile(connector, work.control())
-                .map_err(|error| match error {
-                    LayoutCompileError::Control(cause) => ProgramCompileError::Control(cause),
-                    LayoutCompileError::Layout(source) => LocalProgramError::Layout(source).into(),
-                })
-        } else {
-            execution
-                .writer_projection_matches(connector)
-                .map_err(|source| LocalProgramError::Layout(source).into())
-        };
-        if matches!(&result, Err(ProgramCompileError::Control(_))) {
-            return result;
-        }
-        self.flush()?;
-        result
+        actual.matches_exactly_observed(expected, || self.step())
     }
     fn projection_matches(
         &mut self,
@@ -1317,7 +1262,7 @@ impl ProgramWork<'_> {
                 .map_err(LocalProgramError::Layout)?
         };
         self.flush()?;
-        Ok(self.identity(&projected)? == self.identity(expected)?)
+        self.layouts_match(&projected, expected)
     }
     fn sink(
         &mut self,
@@ -1481,52 +1426,26 @@ impl LocalProgramGraph {
         if empty {
             return Err(LocalProgramError::Empty.into());
         }
-        let too_many = nodes.len() > MAX_PROGRAM_NODES;
-        work.step()?;
-        if too_many {
-            return Err(LocalProgramError::TooManyNodes.into());
-        }
         let bad_root = root.index() >= nodes.len();
         work.step()?;
         if bad_root {
             return Err(LocalProgramError::InvalidRoot.into());
         }
-        let mut depths = Vec::with_capacity(nodes.len());
-        let mut expansions = Vec::with_capacity(nodes.len());
+        let mut consumed = vec![false; nodes.len()];
         for (index, node) in nodes.iter().enumerate() {
             let same = node.local_id().index() == index;
             work.step()?;
             if !same {
                 return Err(LocalProgramError::InvalidNodeShape.into());
             }
-            let recursive_step = usize::from(node.kind.linear_pipeline_input().is_none());
-            let mut depth = recursive_step;
-            let mut expanded = 1usize;
             node.kind.try_for_each_child(|child| {
                 let valid = child.index() < index;
                 work.step()?;
-                if !valid {
+                if !valid || std::mem::replace(&mut consumed[child.index()], true) {
                     return Err(LocalProgramError::InvalidChild.into());
                 }
-                depth = depth.max(depths[child.index()] + recursive_step);
-                let next = expanded.checked_add(expansions[child.index()]);
-                work.step()?;
-                expanded = next.ok_or(LocalProgramError::ExpandedLimit)?;
                 Ok::<(), ProgramCompileError>(())
             })?;
-            let too_deep = depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH;
-            work.step()?;
-            if too_deep {
-                return Err(LocalProgramError::TooDeep.into());
-            }
-            let too_expanded = expanded > MAX_PROGRAM_EXPANDED_OCCURRENCES;
-            work.step()?;
-            if too_expanded {
-                return Err(LocalProgramError::ExpandedLimit.into());
-            }
-            depths.push(depth);
-            expansions.push(expanded);
-            work.step()?;
             node.kind.try_for_each_expression(|expr, demand| {
                 let valid = expr.is_none_or(|id| {
                     crate::unit_refs::root_type(units, id).is_some()
@@ -1543,28 +1462,14 @@ impl LocalProgramGraph {
             validate_shape(node, work)?;
             validate_relationships(node, &nodes, work)?;
         }
-        let mut reachable = vec![false; nodes.len()];
-        let mut pending = vec![root];
-        while let Some(node) = pending.pop() {
-            let seen = std::mem::replace(&mut reachable[node.index()], true);
+        // Consumer indices strictly increase. Every path therefore ends at
+        // an unconsumed node, which must be the declared root alone.
+        for (index, used) in consumed.into_iter().enumerate() {
             work.step()?;
-            if seen {
-                continue;
-            }
-            nodes[node.index()].kind.try_for_each_child(|child| {
-                pending.push(child);
-                work.step()
-            })?;
-        }
-        for seen in &reachable {
-            let seen = *seen;
-            work.step()?;
-            if !seen {
+            let needs_consumer = index != root.index();
+            if used != needs_consumer {
                 return Err(LocalProgramError::UnreachableNode.into());
             }
-        }
-        if work.identity(&nodes[root.index()].output_layout)? != profile.layout() {
-            return Err(LocalProgramError::LayoutMismatch.into());
         }
         let mut required_scans = BTreeSet::new();
         let mut required_exchanges = BTreeSet::new();
@@ -1578,7 +1483,7 @@ impl LocalProgramGraph {
             work.step()?;
             match requirement {
                 BindingRequirement::ResultSink { layout } => {
-                    if work.identity(layout)? != profile.layout() {
+                    if !work.layouts_match(layout, &nodes[root.index()].output_layout)? {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     }
                 }
@@ -1597,7 +1502,7 @@ impl LocalProgramGraph {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     };
                     let same_header = work.opaque(|| relation == source.relation_header())?;
-                    if !same_header || work.identity(layout)? != work.identity(output_layout)? {
+                    if !same_header || !work.layouts_match(layout, output_layout)? {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     }
                     required_scans.insert(node.index());
@@ -1660,9 +1565,7 @@ impl LocalProgramGraph {
                     required_finishes.insert(node.index());
                     work.step()?;
                 }
-                BindingRequirement::ExchangeOutput { layout, .. } => {
-                    work.identity(layout)?;
-                }
+                BindingRequirement::ExchangeOutput { .. } => {}
             }
         }
         for (index, node) in nodes.iter().enumerate() {
@@ -1730,14 +1633,6 @@ impl LocalProgramGraph {
         }
         if sink.is_none() && !summaries.is_empty() {
             return Err(LocalProgramError::InvalidSink.into());
-        }
-        if sink
-            .as_ref()
-            .map_or(0, |sink| sink.branches().len())
-            .checked_add(summaries.len())
-            .is_none_or(|count| count > crate::MAX_STATIC_SINK_BRANCHES)
-        {
-            return Err(LocalProgramError::Sink(crate::StaticSinkError::TooManyBranches).into());
         }
         let mut seen_summaries = novarocks_result_types::PerKind::<()>::empty();
         for summary in &summaries {
@@ -2061,7 +1956,7 @@ fn validate_retained_multicast(
     for branch in branches {
         work.step()?;
         let multicast = branch.multicast().ok_or(LocalProgramError::InvalidSink)?;
-        if let crate::StaticMulticastInput::Retained { output_sources } = multicast.input() {
+        if let crate::StaticMulticastInput::Retained { output_sources } = multicast {
             for (&source, &output) in output_sources.iter().zip(branch.output_columns()) {
                 work.step()?;
                 let source = layout
@@ -2094,7 +1989,7 @@ fn check_node_layout(
     let found = found.ok_or(LocalProgramError::InvalidRequirement)?;
     let correct_kind = expected_kind(&found.kind);
     work.step()?;
-    if !correct_kind || work.identity(layout)? != work.identity(&found.output_layout)? {
+    if !correct_kind || !work.layouts_match(layout, &found.output_layout)? {
         return Err(LocalProgramError::InvalidRequirement.into());
     }
     Ok(())
@@ -2182,7 +2077,7 @@ fn layout_matches(
     expected: &StaticLayout,
     work: &mut ProgramWork<'_>,
 ) -> Result<bool, ProgramCompileError> {
-    Ok(work.identity(&nodes[child.index()].output_layout)? == work.identity(expected)?)
+    work.layouts_match(&nodes[child.index()].output_layout, expected)
 }
 fn validate_relationships(
     node: &ProgramNode,
@@ -2382,7 +2277,7 @@ fn validate_relationships(
                     return Err(LocalProgramError::LayoutMismatch.into());
                 }
             }
-            if work.identity(&node.output_layout)? != work.identity(root_result_layout)? {
+            if !work.layouts_match(&node.output_layout, root_result_layout)? {
                 return Err(LocalProgramError::LayoutMismatch.into());
             }
         }
@@ -2419,12 +2314,12 @@ fn validate_shape(
             }
         }
         ProgramNodeKind::SystemRelation { batches } => {
-            if work.identity(batches.layout())? != work.identity(&node.output_layout)? {
+            if !work.layouts_match(batches.layout(), &node.output_layout)? {
                 return Err(LocalProgramError::LayoutMismatch.into());
             }
         }
         ProgramNodeKind::Values { values } => {
-            if work.identity(values.layout())? != work.identity(&node.output_layout)? {
+            if !work.layouts_match(values.layout(), &node.output_layout)? {
                 return Err(LocalProgramError::LayoutMismatch.into());
             }
         }
@@ -2686,19 +2581,12 @@ fn validate_shape(
                 }
             }
         }
-        ProgramNodeKind::TableWriter {
-            projection,
-            expected_layout,
-            ..
-        } => {
+        ProgramNodeKind::TableWriter { projection, .. } => {
             let bad = projection.storage_types.len() != projection.expressions.len()
                 || projection.expressions.is_empty()
                 || projection.expressions.len() != projection.layout.slots().len();
             work.step()?;
             if bad {
-                return Err(LocalProgramError::InvalidNodeShape.into());
-            }
-            if !work.writer_projection_matches(&projection.layout, expected_layout)? {
                 return Err(LocalProgramError::InvalidNodeShape.into());
             }
         }

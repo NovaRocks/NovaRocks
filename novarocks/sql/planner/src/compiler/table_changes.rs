@@ -279,6 +279,23 @@ impl TableChangesFact {
         self.need.id()
     }
 
+    /// The endpoint declaration includes the four event positions. A same-name
+    /// business field still has its own position in the execution schema.
+    pub fn relation_access(&self) -> super::RelationAccess {
+        super::RelationAccess {
+            relation: self.table.catalog.identity.clone(),
+            branch: None,
+            span: self.need.span(),
+            columns: self
+                .table
+                .catalog
+                .columns
+                .iter()
+                .map(|field| field.name.clone())
+                .collect(),
+        }
+    }
+
     pub fn resolved(&self) -> &ResolvedAnalyzerTable {
         &self.table
     }

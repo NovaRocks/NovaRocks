@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Send and supervise the original failure Abort on the control path.
+//! Send and supervise the original failure cleanup on the control path.
 
 use super::{
-    SendContext, SendKey, send,
+    ActorTransportExecutor, SendContext, SendKey, send,
     send_reports::{SendReports, SingleSendReply},
     send_source::control_work_resources,
     source_ports::{BodyOutcome, TransportCompletionObligation, TransportLeg},
@@ -28,10 +28,12 @@ use crate::task_execution::{
         CustodyRefusal, OriginalTransportJoinObligation, TransportRetirement,
         TransportRetirementError, TransportRetirementStep,
     },
-    host::failure_supervisor::{FailureCleanupPort, FailureCleanupRequest},
-    intent::{AckPayload, OperationAcknowledgement, OperationIntent},
+    host::failure_lifecycle::{self, CleanupRequest, Decision, Disposition, NodeCleanup},
+    host::failure_supervisor::{FailureCleanupPort, FailureCleanupRequest, NodeResult},
+    intent::{OperationAcknowledgement, OperationIntent},
     operation::OperationDispatchResult,
 };
+use futures::future::BoxFuture;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_control_runtime::{
     completion::ReportSlot,
@@ -40,14 +42,10 @@ use novarocks_control_runtime::{
     transaction::{RuntimeError, ScopeHandle},
 };
 use novarocks_control_runtime_core::{identity::ReservationId, scope::WorkKind};
-use novarocks_coordination_types::AttemptActionId;
-use novarocks_execution_types::{
-    AbortNodeExecution, NodeExecutionState, TaskOperationId, operation::OperationResult,
-};
+use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
 use novarocks_workload_control::WorkError;
 use std::{
     collections::BTreeMap,
-    convert::Infallible,
     future::{Future, poll_fn},
     num::NonZeroU64,
     pin::Pin,
@@ -55,36 +53,34 @@ use std::{
 };
 use tokio::{runtime::Handle, task::JoinError, time::Instant};
 
-/// A one-operation projection of its actual reply. It keeps the Worker header
-/// and node execution state without retaining a second canonical reply owner.
-#[allow(
-    dead_code,
-    reason = "Failure convergence retains the original typed abort verdict with the attempt."
-)]
-pub(crate) struct AbortReceipt {
-    pub(crate) operation: TaskOperationId,
+/// The actual original generation and classified outcome at reply handoff.
+pub(crate) struct CleanupReceipt {
+    pub(crate) key: SendKey,
+    pub(crate) verdict: Disposition,
     pub(crate) dispatch: OperationDispatchResult,
-    pub(crate) worker: Option<OperationResult<Infallible>>,
-    pub(crate) node_execution_state: Option<NodeExecutionState>,
-    pub(crate) governance: Option<WorkError>,
+    governance: Option<WorkError>,
 }
-impl AbortReceipt {
-    fn observe(ack: &OperationAcknowledgement) -> Self {
+impl CleanupReceipt {
+    fn observe(
+        request: CleanupRequest,
+        key: SendKey,
+        ack: &OperationAcknowledgement,
+        eligible: bool,
+    ) -> Self {
         Self {
-            operation: ack.operation_id(),
-            dispatch: ack.dispatch_result(),
-            worker: ack.worker_header(),
-            node_execution_state: match ack.payload() {
-                AckPayload::NodeExecution(receipt) => Some(receipt.state()),
-                _ => None,
+            key,
+            verdict: if eligible {
+                failure_lifecycle::disposition(request, ack)
+            } else {
+                Disposition::Unconfirmed
             },
+            dispatch: ack.dispatch_result(),
             governance: ack.governance_failure().cloned(),
         }
     }
 }
-
 pub(crate) struct SingleSendResult {
-    pub(crate) receipt: Option<AbortReceipt>,
+    pub(crate) receipt: Option<CleanupReceipt>,
     pub(crate) body: Option<BodyOutcome>,
     pub(crate) handoff_failure: Option<PanicPayload>,
     pub(crate) join_failure: Option<JoinError>,
@@ -140,9 +136,31 @@ impl std::fmt::Debug for SingleSendError {
     }
 }
 
-pub(crate) struct FailureAbortAttempt {
-    pub(crate) request: AbortNodeExecution,
+pub(crate) struct FailureAttempt {
+    pub(crate) request: CleanupRequest,
+    pub(crate) original: Option<Disposition>,
     pub(crate) result: Result<SingleSendResult, SingleSendError>,
+}
+
+impl FailureAttempt {
+    pub(crate) fn confirmed(&self) -> bool {
+        if matches!(self.original, Some(Disposition::Confirmed(_))) {
+            return true;
+        }
+        let result = match &self.result {
+            Ok(result)
+            | Err(
+                SingleSendError::Retire(_, _, result)
+                | SingleSendError::Header(_, _, result)
+                | SingleSendError::DrivePanic(_, _, result),
+            ) => result,
+            Err(_) => return false,
+        };
+        result
+            .receipt
+            .as_ref()
+            .is_some_and(|receipt| matches!(receipt.verdict, Disposition::Confirmed(_)))
+    }
 }
 
 /// The original logical owner takes raw local failures and exact Backend
@@ -151,15 +169,14 @@ pub(crate) trait FailureResidualPort: Send + 'static {
     fn finish(
         self: Box<Self>,
         original: FailureCleanupRequest,
-        attempts: Vec<FailureAbortAttempt>,
+        attempts: Vec<FailureAttempt>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>>;
 }
 
 pub(crate) struct BackendFailureCleanup {
     targets: Arc<BTreeMap<WorkerProcessId, SendContext>>,
     parent: ReservationId,
-    executor: Handle,
-    attempts: Vec<FailureAbortAttempt>,
+    executor: ActorTransportExecutor,
     residual: Box<dyn FailureResidualPort>,
 }
 
@@ -167,51 +184,128 @@ impl BackendFailureCleanup {
     pub(crate) fn new(
         targets: Arc<BTreeMap<WorkerProcessId, SendContext>>,
         parent: ReservationId,
-        executor: Handle,
+        executor: ActorTransportExecutor,
         residual: Box<dyn FailureResidualPort>,
     ) -> Self {
-        let attempts = Vec::with_capacity(targets.len());
         Self {
             targets,
             parent,
             executor,
-            attempts,
             residual,
         }
     }
 }
 
 impl FailureCleanupPort for BackendFailureCleanup {
-    fn abort_once(
-        &mut self,
-        request: AbortNodeExecution,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+    fn prepare(
+        &self,
+        mut node: NodeCleanup,
+        cut: Option<MonotonicInstant>,
+    ) -> BoxFuture<'static, NodeResult> {
+        let request = node.request;
+        let context = self
+            .targets
+            .get(&request.node_execution().worker_process_id())
+            .cloned();
+        if let (Some(ctx), Some(cut)) = (&context, cut) {
+            let now = Instant::now();
+            let remaining = cut.saturating_duration_since(ctx.clock.now());
+            node.deadline = now + remaining.min(node.deadline.saturating_duration_since(now));
+        }
+        node.reports.shorten(node.deadline);
+        let reports = node.reports.clone();
+        let executor = self.executor.clone();
+        let parent = self.parent;
         Box::pin(async move {
-            let result = if let Some(context) = self
-                .targets
-                .get(&request.node_execution().worker_process_id())
-            {
-                BackendAbortSender {
-                    context,
-                    parent: self.parent,
-                    executor: &self.executor,
+            let sender = context.as_ref().map(|context| BackendCleanupSender {
+                context,
+                parent,
+                reports,
+                executor: &executor,
+            });
+            let sender = sender.as_ref();
+            run_node(node, |key, deadline| async move {
+                match sender {
+                    Some(sender) => sender.send(request, key, deadline).await,
+                    None => Err(SingleSendError::WrongOwner),
                 }
-                .send(request)
-                .await
-            } else {
-                Err(SingleSendError::WrongOwner)
-            };
-            self.attempts.push(FailureAbortAttempt { request, result });
+            })
+            .await
         })
     }
-
     fn finish(
         self: Box<Self>,
         original: FailureCleanupRequest,
-    ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
-        Box::pin(async move {
-            self.residual.finish(original, self.attempts).await;
-        })
+        attempts: Vec<FailureAttempt>,
+    ) -> BoxFuture<'static, ()> {
+        self.residual.finish(original, attempts)
+    }
+}
+
+async fn run_node<Job: Future<Output = Result<SingleSendResult, SingleSendError>>>(
+    mut node: NodeCleanup,
+    mut send: impl FnMut(SendKey, Instant) -> Job,
+) -> NodeResult {
+    let request = node.request;
+    let mut delay = node.retry.initial_backoff();
+    let mut decision = node.decide().await;
+    let mut last = None;
+    loop {
+        match decision {
+            Decision::Closed => return NodeResult::Closed,
+            Decision::Unconfirmed => {
+                tracing::warn!(node=?request.node_execution(),expired=Instant::now()>=node.deadline,"Worker closure tracking stopped without confirmation");
+                return last.map_or(NodeResult::Unconfirmed(request), NodeResult::Attempt);
+            }
+            Decision::Send => {}
+        }
+        let now = Instant::now();
+        if now >= node.deadline {
+            return last.map_or(NodeResult::Unconfirmed(request), NodeResult::Attempt);
+        }
+        node.generation = node
+            .generation
+            .checked_add(1)
+            .expect("cleanup send generation exhausted");
+        let key = SendKey {
+            operation: request.envelope().operation_id(),
+            generation: AttemptActionId::new(NonZeroU64::new(node.generation).unwrap()),
+        };
+        let end = node.deadline.min(now + request.envelope().max_wait().get());
+        let result = send(key, end).await;
+        let replay = match &result {
+            Ok(sent) => {
+                if let Some(receipt) = &sent.receipt {
+                    tracing::debug!(node=?request.node_execution(),send=?receipt.key,dispatch=?receipt.dispatch,verdict=?receipt.verdict,governance=?receipt.governance,"Worker closure send settled");
+                }
+                sent.receipt
+                    .as_ref()
+                    .is_some_and(|r| r.verdict == Disposition::Retry)
+                    && matches!(sent.body, Some(BodyOutcome::ReceiptsRecorded))
+                    && sent.join_failure.is_none()
+                    && sent.handoff_failure.is_none()
+                    && sent.work_panic.is_none()
+                    && sent.cleanup_panic.is_none()
+            }
+            Err(_) => false,
+        };
+        let original = node.take_original();
+        let attempt = Box::new(FailureAttempt {
+            request,
+            original,
+            result,
+        });
+        if !replay
+            || matches!(
+                original,
+                Some(Disposition::Confirmed(_) | Disposition::Unconfirmed)
+            )
+        {
+            return NodeResult::Attempt(attempt);
+        }
+        last = Some(attempt);
+        decision = node.backoff(delay).await;
+        delay = delay.saturating_mul(2).min(node.retry.max_backoff());
     }
 }
 
@@ -224,23 +318,27 @@ impl TransportCompletionObligation for SingleSendBodyReport {
 
 /// Uses the original target's authenticated control client and a live cleanup
 /// payer in the failed Scope.
-struct BackendAbortSender<'a> {
+struct BackendCleanupSender<'a> {
+    reports: failure_lifecycle::CloseReports,
     context: &'a SendContext,
     parent: ReservationId,
-    executor: &'a Handle,
+    executor: &'a ActorTransportExecutor,
 }
-impl BackendAbortSender<'_> {
-    async fn send(&self, request: AbortNodeExecution) -> Result<SingleSendResult, SingleSendError> {
+impl BackendCleanupSender<'_> {
+    async fn send(
+        &self,
+        request: CleanupRequest,
+        key: SendKey,
+        deadline: Instant,
+    ) -> Result<SingleSendResult, SingleSendError> {
         let ctx = self.context;
         let gates = ctx.scope.gates().map_err(SingleSendError::Runtime)?;
         if !ctx.registration.matches_scope(&ctx.scope) || !gates.failed {
             return Err(SingleSendError::WrongOwner);
         }
-        let deadline = Instant::now() + request.envelope().max_wait().get();
-        let operation = OperationIntent::AbortNodeExecution(request);
-        let key = SendKey {
-            operation: request.envelope().operation_id(),
-            generation: AttemptActionId::new(NonZeroU64::MIN),
+        let operation = match request {
+            CleanupRequest::Abort(r) => OperationIntent::AbortNodeExecution(r),
+            CleanupRequest::Release(r) => OperationIntent::ReleaseNodeExecution(r),
         };
         let guard = ctx
             .scope
@@ -251,11 +349,11 @@ impl BackendAbortSender<'_> {
                 WorkKind::Settlement,
             )
             .map_err(SingleSendError::Runtime)?;
-        let (work, mut capacity) = guard.bind(WorkKind::Settlement).expect("abort work");
+        let (work, mut capacity) = guard.bind(WorkKind::Settlement).expect("cleanup work");
         let header = work.retirement_observer();
         let report = ReportSlot::reserve_exit_observer_for_admitted(&mut capacity, ctx.observer)
-            .expect("abort exit observer");
-        let original = ReportedWork::try_new(work, capacity, report).expect("same abort work");
+            .expect("cleanup exit observer");
+        let original = ReportedWork::try_new(work, capacity, report).expect("same cleanup work");
         let panic = PanicSink::new();
         let (owner, exit, launch) =
             OriginalTransportJoinObligation::prepare(original, ctx.observer, panic.clone())
@@ -263,6 +361,7 @@ impl BackendAbortSender<'_> {
         let reply = Arc::new(SingleSendReply {
             key,
             kind: operation.kind(),
+            reports: self.reports.clone(),
             value: Mutex::new(None),
             outcome: Mutex::new(None),
         });
@@ -273,12 +372,11 @@ impl BackendAbortSender<'_> {
             client: ctx.client.clone(),
             reports: SendReports::Single(reply.clone()),
             clock: ctx.clock.clone(),
-            lifecycle: None,
             generation: gates.generation,
             deadline,
         };
         let retirement = Box::new(TransportRetirement::new(owner));
-        let _ = launch.spawn(self.executor, exit, |exit, _| {
+        let _ = launch.spawn_transport(&self.executor.control, exit, |exit, _| {
             control.run(TransportLeg {
                 exit,
                 handoff: Arc::new(HandoffCell::new()),
@@ -286,11 +384,21 @@ impl BackendAbortSender<'_> {
                 result: Box::new(SingleSendBodyReport(reply.clone())),
             })
         });
-        finish_abort(self.executor, &ctx.scope, header, panic, retirement, reply).await
+        finish_cleanup(
+            request,
+            &self.executor.data,
+            &ctx.scope,
+            header,
+            panic,
+            retirement,
+            reply,
+        )
+        .await
     }
 }
 
-async fn finish_abort(
+async fn finish_cleanup(
+    request: CleanupRequest,
     executor: &Handle,
     scope: &ScopeHandle,
     header: novarocks_control_runtime::obligation::WorkRetirementObserver,
@@ -324,11 +432,11 @@ async fn finish_abort(
                 .take()
                 .or_else(|| retirement.original().take_work_panic());
             result.cleanup_panic = result.cleanup_panic.take().or_else(|| panic.take_cleanup());
-            if let Some(ack) = reply.value.lock().unwrap().take() {
+            if let Some((ack, eligible)) = reply.value.lock().unwrap().take() {
                 assert!(
                     result
                         .receipt
-                        .replace(AbortReceipt::observe(&ack))
+                        .replace(CleanupReceipt::observe(request, reply.key, &ack, eligible))
                         .is_none()
                 );
             }
@@ -357,3 +465,6 @@ async fn finish_abort(
         Err(panic) => Err(SingleSendError::DrivePanic(panic, retirement, result)),
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -50,7 +50,14 @@ pub(crate) async fn describe_merge(
         &target.signed,
         target.binding.metadata(),
         target.binding.planning_pin(),
-    )?;
+    )?
+    .with_mutation_target(
+        &target.target.table,
+        statement
+            .table
+            .branch_is_explicit()
+            .then_some(target.reference),
+    );
     let assignments = describe_mutation_write_assignments(
         &query,
         &kind,

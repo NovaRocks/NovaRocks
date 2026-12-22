@@ -43,7 +43,7 @@ pub struct SqlDmlCatalogPreparation {
 
 /// The original DML analysis may need statement-scoped table arguments.
 pub enum SqlDmlAnalysisProgress {
-    Ready(Box<SqlAnalyzedQuery>),
+    Ready(Box<super::SqlBoundQuery>),
     TableSequence(Box<SqlDmlTableSequenceAnalysis>),
 }
 
@@ -65,7 +65,7 @@ impl SqlDmlTableSequenceAnalysis {
     pub fn resume(
         self,
         facts: Box<[TableSequenceArgumentFact]>,
-    ) -> Result<SqlAnalyzedQuery, SqlCompileError> {
+    ) -> Result<super::SqlBoundQuery, SqlCompileError> {
         let pass = TableSequencePass::resume(self.occurrences, facts, &self.preparation.control)?;
         let analyzed = self
             .preparation
@@ -211,7 +211,8 @@ impl SqlDmlCatalogPreparation {
                 SqlCompileError::InvalidRequest(
                     "DML source did not complete its table sequence arguments".into(),
                 )
-            })
+            })?
+            .plan()
     }
 
     pub fn begin_analysis(
@@ -259,7 +260,7 @@ impl SqlDmlCatalogPreparation {
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: ConstantValidation,
         pass: Option<&TableSequencePass>,
-    ) -> Result<Option<SqlAnalyzedQuery>, SqlCompileError> {
+    ) -> Result<Option<super::SqlBoundQuery>, SqlCompileError> {
         self.control.check()?;
         let catalog = self.catalog.fact_catalog(facts)?;
         let snapshot = SqlPlannerTableSnapshot::new(&catalog);
@@ -302,9 +303,7 @@ impl SqlDmlCatalogPreparation {
             Some(assignments) => request.with_write_assignments(Arc::clone(assignments))?,
             None => request,
         };
-        SqlCompiler::analyze_with_table_sequence(request)?
-            .map(super::SqlAnalyzeOutput::into_pending)
-            .transpose()
+        SqlCompiler::bind_query(request)
     }
 }
 
@@ -443,7 +442,7 @@ mod tests {
                 TableSequenceArgumentFact::from_evaluated(need, value).unwrap()
             })
             .collect();
-        let analyzed = pending.resume(facts).unwrap();
+        let analyzed = pending.resume(facts).unwrap().plan().unwrap();
         assert!(matches!(
             analyzed.intent,
             SqlCompileIntent::IcebergWrite { .. }

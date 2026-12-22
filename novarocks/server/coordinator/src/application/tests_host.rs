@@ -19,8 +19,8 @@ use super::{CoordinatorApplicationError, CoordinatorApplicationHost, Coordinator
 use crate::topology::ClusterWorkerOpenConfig;
 use novarocks_query::reclaim::QueryReclaimer;
 use novarocks_query::view::{
-    CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine,
-    ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
+    CreateExternalViewRequest, ResolvedExternalView, ViewEngine, ViewRequestContext, ViewService,
+    ViewStatementResult, ViewTarget,
 };
 use novarocks_rpc_trust::RpcClientTransport;
 use novarocks_rpc_trust::{
@@ -122,7 +122,7 @@ impl ViewEngine for SessionViewEngine {
         &self,
         request: novarocks_query::view::ViewDefinitionAnalysisRequest<'_>,
         _context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError> {
+    ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
         let preparation =
             novarocks_sql::compiler::SqlCapturedCatalogPreparation::try_new_definition(
                 request.query.clone(),
@@ -138,13 +138,13 @@ impl ViewEngine for SessionViewEngine {
         assert!(preparation.needs().is_empty(), "literal definition fixture");
         let sealed = crate::fixtures::functions::identity_only();
         preparation
-            .analyze_view_definition(
+            .analyze_view_definition_with_access(
                 sealed.metadata(),
                 sealed.clone(),
                 crate::application::test_constant_policy(),
                 request.statement_session,
             )
-            .map(|columns| columns.into_vec())
+            .map(|(columns, reads)| (columns.into_vec(), reads))
     }
 }
 
@@ -185,6 +185,18 @@ fn execute_view_statement(
         .map_err(|error| error.to_string())?;
     service
         .execute_command(engine, command, context)
+        .and_then(|result| match result {
+            ViewStatementResult::PreparedCreate(prepared) => {
+                service.publish_create(
+                    engine,
+                    *prepared,
+                    sql,
+                    context.connector_context.unwrap(),
+                )?;
+                Ok(ViewStatementResult::Ok)
+            }
+            other => Ok(other),
+        })
         .map_err(|error| error.to_string())
 }
 

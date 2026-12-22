@@ -55,10 +55,10 @@ use crate::planning::dml::DmlStatisticsEvidence;
 
 /// UEA-4 completion limits shared by every physical-plan producer.
 pub const DEFAULT_COMPLETION_LIMITS: CompletionLimits = CompletionLimits {
-    // A query can use all six fixed phases: MV discovery, initial catalog,
-    // table changes, sequence arguments, statistics, and connector inputs.
+    // A query can use all seven fixed phases: initial catalog, read authorization,
+    // table changes, sequence arguments, MV discovery, statistics, and connector inputs.
     // Catalog follow-ups that discover new dependencies are counted separately.
-    max_rounds: 6,
+    max_rounds: 7,
     max_distinct_needs: 4096,
     max_exchange_bytes: 32 * 1024 * 1024,
 };
@@ -120,6 +120,7 @@ impl CompileNeedId {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NeedKind {
     TableSequenceArgument,
+    RelationAccess,
     TableChanges,
     CatalogRelation,
     Statistics,
@@ -1215,6 +1216,10 @@ impl SystemTableSnapshotFact {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SqlNeedBatch {
+    RelationAccess {
+        id: CompileNeedId,
+        relations: Box<[super::RelationAccess]>,
+    },
     TableSequenceArguments(Box<[super::TableSequenceArgumentNeed]>),
     TableChanges(Box<[super::TableChangesNeed]>),
     CatalogRelations(Box<[CatalogRelationNeed]>),
@@ -1231,6 +1236,7 @@ impl SqlNeedBatch {
     pub const fn kind(&self) -> NeedKind {
         match self {
             Self::TableSequenceArguments(_) => NeedKind::TableSequenceArgument,
+            Self::RelationAccess { .. } => NeedKind::RelationAccess,
             Self::TableChanges(_) => NeedKind::TableChanges,
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
@@ -1243,6 +1249,7 @@ impl SqlNeedBatch {
     pub fn len(&self) -> usize {
         match self {
             Self::TableSequenceArguments(needs) => needs.len(),
+            Self::RelationAccess { .. } => 1,
             Self::TableChanges(needs) => needs.len(),
             Self::CatalogRelations(needs) => needs.len(),
             Self::Statistics(needs) => needs.len(),
@@ -1264,6 +1271,7 @@ impl SqlNeedBatch {
             Self::TableSequenceArguments(needs) => {
                 Box::new(needs.iter().map(super::TableSequenceArgumentNeed::id))
             }
+            Self::RelationAccess { id, .. } => Box::new(std::iter::once(*id)),
             Self::TableChanges(needs) => Box::new(needs.iter().map(super::TableChangesNeed::id)),
             Self::CatalogRelations(needs) => Box::new(needs.iter().map(CatalogRelationNeed::id)),
             Self::Statistics(needs) => Box::new(needs.iter().map(StatisticsNeed::id)),
@@ -1288,6 +1296,24 @@ impl SqlNeedBatch {
                 needs.len(),
                 std::mem::size_of::<super::TableSequenceArgumentNeed>(),
             ),
+            Self::RelationAccess { relations, .. } => checked_sum([
+                checked_mul(
+                    relations.len(),
+                    std::mem::size_of::<super::RelationAccess>(),
+                ),
+                checked_sum(relations.iter().map(|read| {
+                    checked_sum([
+                        table_identity_bytes(&read.relation),
+                        checked_size(read.branch.as_ref().map_or(0, String::capacity)),
+                        checked_mul(read.columns.len(), std::mem::size_of::<String>()),
+                        checked_sum(
+                            read.columns
+                                .iter()
+                                .map(|name| checked_size(name.capacity())),
+                        ),
+                    ])
+                })),
+            ]),
             Self::TableChanges(needs) => {
                 checked_mul(needs.len(), std::mem::size_of::<super::TableChangesNeed>())
             }
@@ -2191,6 +2217,7 @@ impl ConnectorReadFact {
 
 #[derive(Debug)]
 pub enum SqlFactBatch {
+    RelationAccess(CompileNeedId),
     TableSequenceArguments(Box<[super::TableSequenceArgumentFact]>),
     TableChanges(Box<[super::TableChangesFact]>),
     CatalogRelations(Box<[CatalogRelationFact]>),
@@ -2207,6 +2234,7 @@ impl SqlFactBatch {
     pub const fn kind(&self) -> NeedKind {
         match self {
             Self::TableSequenceArguments(_) => NeedKind::TableSequenceArgument,
+            Self::RelationAccess(_) => NeedKind::RelationAccess,
             Self::TableChanges(_) => NeedKind::TableChanges,
             Self::CatalogRelations(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
@@ -2219,6 +2247,7 @@ impl SqlFactBatch {
     fn len(&self) -> usize {
         match self {
             Self::TableSequenceArguments(facts) => facts.len(),
+            Self::RelationAccess(_) => 1,
             Self::TableChanges(facts) => facts.len(),
             Self::CatalogRelations(facts) => facts.len(),
             Self::Statistics(facts) => facts.len(),
@@ -2236,6 +2265,7 @@ impl SqlFactBatch {
             Self::TableSequenceArguments(facts) => {
                 Box::new(facts.iter().map(super::TableSequenceArgumentFact::id))
             }
+            Self::RelationAccess(id) => Box::new(std::iter::once(*id)),
             Self::TableChanges(facts) => Box::new(facts.iter().map(super::TableChangesFact::id)),
             Self::CatalogRelations(facts) => Box::new(facts.iter().map(CatalogRelationFact::id)),
             Self::Statistics(facts) => Box::new(facts.iter().map(StatisticsFact::id)),
@@ -2259,6 +2289,7 @@ impl SqlFactBatch {
                 facts.len(),
                 std::mem::size_of::<super::TableSequenceArgumentFact>(),
             )?),
+            Self::RelationAccess(_) => Ok(std::mem::size_of::<CompileNeedId>() as u64),
             Self::TableChanges(facts) => {
                 let bytes = checked_sum(facts.iter().map(|fact| Ok(fact.retained_bytes())))?;
                 Ok(bytes)
@@ -2484,10 +2515,11 @@ impl CatalogExchangeBudget {
 /// capability or is visible to an application.
 pub(crate) enum CompilerContinuation {
     TableSequence(Box<super::completion_driver::SqlTableSequenceCompletionState>),
+    RelationAccess(Box<super::SqlPostAnalysisState<super::SqlBoundQuery>>),
     TableChanges(Box<super::SqlCatalogCompletionState>),
     Catalog(Box<super::SqlCatalogCompletionState>),
     Statistics(Box<super::SqlStatisticsCompletionState>),
-    MaterializedView(Box<super::SqlMaterializedViewCompletionState>),
+    MaterializedView(Box<super::SqlPostAnalysisState>),
     ConnectorRead(Box<super::SqlConnectorReadCompletionState>),
     #[cfg(test)]
     Test(NeedKind),
@@ -2502,7 +2534,7 @@ impl CompilerContinuation {
         Self::Statistics(Box::new(state))
     }
 
-    pub(super) fn materialized_view(state: super::SqlMaterializedViewCompletionState) -> Self {
+    pub(super) fn materialized_view(state: super::SqlPostAnalysisState) -> Self {
         Self::MaterializedView(Box::new(state))
     }
 
@@ -2745,6 +2777,9 @@ impl SqlCompiler {
                 CompilerContinuation::TableSequence(state),
                 SqlFactBatch::TableSequenceArguments(facts),
             ) => super::completion_driver::resume_table_sequence(*state, facts, control)?,
+            (CompilerContinuation::RelationAccess(state), SqlFactBatch::RelationAccess(_)) => {
+                super::completion_driver::resume_relation_access(*state, control)?
+            }
             (CompilerContinuation::TableChanges(state), SqlFactBatch::TableChanges(facts)) => {
                 super::completion_driver::resume_table_changes(*state, facts, control)?
             }
@@ -2793,6 +2828,7 @@ impl CompilerContinuation {
     const fn kind(&self) -> NeedKind {
         match self {
             Self::TableSequence(_) => NeedKind::TableSequenceArgument,
+            Self::RelationAccess(_) => NeedKind::RelationAccess,
             Self::TableChanges(_) => NeedKind::TableChanges,
             Self::Catalog(_) => NeedKind::CatalogRelation,
             Self::Statistics(_) => NeedKind::Statistics,
@@ -3478,6 +3514,7 @@ fn validate_fact_semantics(
     facts: &SqlFactBatch,
 ) -> Result<(), CompletionProtocolError> {
     match (needs, facts) {
+        (SqlNeedBatch::RelationAccess { .. }, SqlFactBatch::RelationAccess(_)) => {}
         (SqlNeedBatch::TableChanges(needs), SqlFactBatch::TableChanges(facts)) => {
             let expected = needs
                 .iter()

@@ -43,11 +43,6 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeMap, fmt, sync::Arc};
 
-/// Independent channel-definition bound, not the invocation/use-reference
-/// budget. Repeated wide schemas under distinct actual node positions count
-/// as distinct channels and must not consume the 65,536-call control budget.
-pub const MAX_PROGRAM_TYPED_CHANNELS: usize = 4 * 1024 * 1024;
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ProgramChannelLayoutRole {
     NodeOutput,
@@ -75,7 +70,9 @@ pub enum ProgramChannelTypeError {
     Control(CompileControlError),
     ValueType(ValueTypeError),
     Kernel(KernelFailure),
-    TooManyChannels,
+    PositionOverflow,
+    CountOverflow,
+    Ordinal(crate::ProgramOrdinalFailure),
     DuplicateSite,
     MissingSite(ProgramChannelSite),
     InvalidSite,
@@ -98,7 +95,17 @@ impl fmt::Display for ProgramChannelTypeError {
         write!(f, "invalid complete local channel types: {self:?}")
     }
 }
-impl std::error::Error for ProgramChannelTypeError {}
+impl std::error::Error for ProgramChannelTypeError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Control(source) => Some(source),
+            Self::ValueType(source) => Some(source),
+            Self::Kernel(source) => Some(source),
+            Self::Ordinal(source) => Some(source),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug)]
 struct ChannelFacts<T> {
@@ -176,9 +183,6 @@ impl ProgramTypedChannels {
     ) -> Result<Self, ProgramCreationFailure<ProgramChannelTypeError, H>> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
         let mut creation = ProgramCreation { creator };
-        if channels.len() > MAX_PROGRAM_TYPED_CHANNELS {
-            return Err(ProgramChannelTypeError::TooManyChannels.into());
-        }
         let mut expected_count = 0usize;
         for node in program.nodes() {
             work.step()?;
@@ -615,13 +619,7 @@ impl ChannelValidation<'_> {
                             contract.intermediate_type()
                         };
                         same_value(
-                            self.output(
-                                node_id,
-                                group_by
-                                    .len()
-                                    .checked_add(ordinal)
-                                    .ok_or(ProgramChannelTypeError::TooManyChannels)?,
-                            )?,
+                            self.output(node_id, output_position(group_by.len(), ordinal)?)?,
                             output,
                             false,
                             work,
@@ -1069,12 +1067,16 @@ fn visit_layouts<E>(
 fn add_count(count: &mut usize, amount: usize) -> Result<(), ProgramChannelTypeError> {
     *count = count
         .checked_add(amount)
-        .filter(|n| *n <= MAX_PROGRAM_TYPED_CHANNELS)
-        .ok_or(ProgramChannelTypeError::TooManyChannels)?;
+        .ok_or(ProgramChannelTypeError::CountOverflow)?;
     Ok(())
 }
+fn output_position(prefix: usize, ordinal: usize) -> Result<usize, ProgramChannelTypeError> {
+    prefix
+        .checked_add(ordinal)
+        .ok_or(ProgramChannelTypeError::PositionOverflow)
+}
 fn ordinal_id(ordinal: usize) -> Result<u32, ProgramChannelTypeError> {
-    u32::try_from(ordinal).map_err(|_| ProgramChannelTypeError::TooManyChannels)
+    crate::checked_program_ordinal(ordinal).map_err(ProgramChannelTypeError::Ordinal)
 }
 fn validate_entry(
     entries: &BTreeMap<ProgramChannelSite, FunctionValueType>,

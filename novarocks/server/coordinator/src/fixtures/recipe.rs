@@ -25,9 +25,7 @@ pub(crate) mod split;
 use super::{CoordinatorFixture, ProgressBudget, ProgressSelection};
 use crate::control_runtime::CoordinatorAttemptRuntime;
 use crate::query_execution::{
-    artifact::{
-        PlacementAssignment, TaskManifestBinding, ValidatedSubmission, task_key_for_contract_test,
-    },
+    artifact::{TaskManifestBinding, ValidatedSubmission},
     lifecycle_plan::QueryCredentialLeases,
     schedule::{SchedulingPlan, TaskPlacement},
 };
@@ -887,10 +885,23 @@ impl DormantAttemptOwner for RecipeDormant {
             assert_eq!(actual.execution(), activation.execution());
             let fragment_id = self.root.fragment_id();
             let kind = self.root.kind();
-            let task_key =
-                task_key_for_contract_test(actual.execution().query_id(), fragment_id, 0);
             let fragments = self.root.fragments_for_protocol(self.plan);
             let edges = self.root.protocol_edges();
+            // This fixture schedules exactly one task in each stage.
+            let keys = fragments
+                .keys()
+                .enumerate()
+                .map(|(index, &fragment)| {
+                    let ordinal = u32::try_from(index + 1).unwrap();
+                    (
+                        fragment,
+                        actual.execution().task_key(
+                            novarocks_execution_types::StageId::new(ordinal).unwrap(),
+                            novarocks_execution_types::TaskId::new(ordinal).unwrap(),
+                        ),
+                    )
+                })
+                .collect::<BTreeMap<_, _>>();
             let placements = SchedulingPlan {
                 root_fragment_id: fragment_id,
                 by_fragment: fragments
@@ -902,19 +913,15 @@ impl DormantAttemptOwner for RecipeDormant {
                             vec![TaskPlacement {
                                 fragment_id,
                                 instance_index: 0,
-                                task_key: task_key_for_contract_test(
-                                    actual.execution().query_id(),
-                                    fragment_id,
-                                    0,
-                                ),
+                                task_key: keys[&fragment_id],
                                 worker_index: 0,
                                 endpoint: self.descriptor.endpoint().clone(),
-                                scan_ranges: BTreeMap::new(),
+                                scan_nodes: Vec::new(),
                             }],
                         )
                     })
                     .collect(),
-                root_task_key: task_key,
+                root_task_key: keys[&fragment_id],
                 root_worker_index: 0,
             };
             let manifest = TaskManifestBinding::protocol_fixture_with_schedule_for_test(
@@ -934,10 +941,15 @@ impl DormantAttemptOwner for RecipeDormant {
                 .map(|(fragment_id, fragment)| {
                     ValidatedSubmission::new(
                         0,
-                        task_key_for_contract_test(actual.execution().query_id(), fragment_id, 0),
+                        manifest
+                            .tasks()
+                            .iter()
+                            .find(|task| task.fragment_id() == fragment_id)
+                            .unwrap()
+                            .task_key(),
                         actual.execution(),
                         fragment,
-                        PlacementAssignment::new(0, NonZeroUsize::MIN, BTreeMap::new()),
+                        NonZeroUsize::MIN,
                     )
                 })
                 .collect();
@@ -1121,7 +1133,7 @@ impl DormantAttemptOwner for RecipeDormant {
                     split::original_plan(
                         actual.root(),
                         fragment_id,
-                        task_key,
+                        keys[&fragment_id],
                         &self.scope,
                         &self.window,
                         &self.data,

@@ -1613,9 +1613,7 @@ pub(crate) mod tests {
                     driver_time_slice: crate::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                     exchange_send_buffer_bytes: 1024,
                     partitioning_buffer_bytes,
-                    operator_buffer_chunks: 1,
-                    local_exchange_buffer_mem_limit_per_driver: 1024,
-                    local_exchange_max_buffered_rows: 1024,
+                    local_exchange_buffer_bytes: 1024,
                     runtime_filter_scan_wait_time_ms_override: None,
                     runtime_filter_wait_timeout_ms_override: None,
                     sink_io_worker_threads: 1,
@@ -1626,7 +1624,7 @@ pub(crate) mod tests {
             )
             .expect("test execution runtime"),
         );
-        RuntimeState::for_local_execution(None, None, None, None, None, Some(runtime))
+        RuntimeState::for_local_execution(None, None, None, None, Some(runtime))
     }
 
     fn install_construction(operator: &mut dyn Operator, state: &RuntimeState) {
@@ -4514,7 +4512,6 @@ pub(crate) mod tests {
         let fragment = Arc::new(TaskContext::new(
             None,
             Arc::clone(&runtime_state),
-            None,
             None,
             None,
             None,

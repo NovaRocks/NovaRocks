@@ -85,6 +85,7 @@ sql.analyze.ambiguous_function_call	Analyze	Active
 sql.analyze.ambiguous_name	Analyze	Active
 sql.analyze.duplicate_column_name	Analyze	Active
 sql.analyze.duplicate_parameter_name	Analyze	Active
+sql.analyze.expression_not_aggregate	Analyze	Active
 sql.analyze.expression_not_constant	Analyze	Active
 sql.analyze.expression_not_in_distinct	Analyze	Active
 sql.analyze.expression_not_scalar	Analyze	Active
@@ -105,8 +106,11 @@ sql.analyze.mismatched_column_aliases	Analyze	Active
 sql.analyze.missing_argument	Analyze	Active
 sql.analyze.missing_column_name	Analyze	Active
 sql.analyze.missing_order_by	Analyze	Active
+sql.analyze.nested_window	Analyze	Active
+sql.analyze.null_treatment_not_allowed	Analyze	Active
 sql.analyze.numeric_out_of_range	Analyze	Active
 sql.analyze.operator_not_found	Analyze	Active
+sql.analyze.permission_denied	Analyze	Active
 sql.analyze.table_reference_catalog_not_found	Analyze	Active
 sql.analyze.table_reference_not_found	Analyze	Active
 sql.analyze.table_reference_schema_not_found	Analyze	Active

@@ -952,7 +952,13 @@ pub fn statistics_fixture(
     implementation: &str,
     state_format: &str,
 ) -> StatisticsFixture {
-    let catalog = theta_catalog(bundle, implementation, state_format);
+    statistics_with_catalog(theta_catalog(bundle, implementation, state_format), name)
+}
+
+pub fn statistics_with_catalog(
+    catalog: PureEngineFunctionCatalog,
+    name: &str,
+) -> StatisticsFixture {
     let draft = draft();
     let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
     let mut constants = novarocks_physical_plan::ConstantPools::empty();

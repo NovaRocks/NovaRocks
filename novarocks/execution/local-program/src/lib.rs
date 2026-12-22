@@ -53,8 +53,8 @@ pub use compiled::{
 pub use compiled_origins::CompiledOriginsError;
 pub use contract::{
     CompileProfile, FragmentProgramOptions, FragmentSinkAssignmentKind,
-    FragmentSinkAssignmentRequirement, KernelAbiVersion, LayoutIdentity, RuntimeFilterContract,
-    RuntimeFilterId, ScanAssignmentKind, ScanSourceContract,
+    FragmentSinkAssignmentRequirement, KernelAbiVersion, RuntimeFilterContract, RuntimeFilterId,
+    ScanAssignmentKind, ScanSourceContract,
 };
 pub use creation::ProgramCreationFailure;
 pub use layout::{LayoutCompileError, LayoutCreationFailure, LayoutError, StaticLayout};
@@ -74,16 +74,15 @@ pub use program::{
     AggregateTopNFilter, AnalyticOutputColumn, AssertRowsMode, ChangeEventOutputExpr,
     ChangeEventSpec, FilterConsumerAtExpr, FilterConsumerAtJoinKey, FilterProducerAtExpr,
     JoinDistributionMode, JoinType, LimitScope, LocalProgramError, LocalProgramGraph,
-    LocalSortMode, MAX_PROGRAM_EXPANDED_OCCURRENCES, MAX_PROGRAM_NODES,
-    MAX_RECURSIVE_PIPELINE_BUILD_DEPTH, NestedLoopJoinType, PartitionRank,
-    ProgramAssertionApplicability, ProgramCompileError, ProgramContentApply,
-    ProgramContentApplyTarget, ProgramJoinCondition, ProgramJoinKey, ProgramNode, ProgramNodeKind,
-    ProgramPositionShardInput, ProgramScanSource, ProgramWriteLayoutEffects, ProjectExpressionSlot,
-    ProjectExpressionSlots, RowAssertion, SetOpKind, SortExpression, StaticAggregateCall,
-    StaticAggregateOrder, StaticAggregateTypeSignature, StaticWindowFunction,
-    StaticWriterProjection, StreamingPreaggregationMode, TableFunctionOutputSlot, UnpivotConstant,
-    UnpivotMapping, UnpivotPassthrough, WindowBoundary, WindowFrame, WindowFunctionKind,
-    WindowType, WriterFinalAggregateCall, WriterFinalAggregatePlan, WriterGroupedUnpivotMapping,
+    LocalSortMode, NestedLoopJoinType, PartitionRank, ProgramAssertionApplicability,
+    ProgramCompileError, ProgramContentApply, ProgramContentApplyTarget, ProgramJoinCondition,
+    ProgramJoinKey, ProgramNode, ProgramNodeKind, ProgramPositionShardInput, ProgramScanSource,
+    ProgramWriteLayoutEffects, ProjectExpressionSlot, ProjectExpressionSlots, RowAssertion,
+    SetOpKind, SortExpression, StaticAggregateCall, StaticAggregateOrder,
+    StaticAggregateTypeSignature, StaticWindowFunction, StaticWriterProjection,
+    StreamingPreaggregationMode, TableFunctionOutputSlot, UnpivotConstant, UnpivotMapping,
+    UnpivotPassthrough, WindowBoundary, WindowFrame, WindowFunctionKind, WindowType,
+    WriterFinalAggregateCall, WriterFinalAggregatePlan, WriterGroupedUnpivotMapping,
     WriterGroupedUnpivotPlan, WriterPartialAggregateCall,
 };
 pub use provenance::*;
@@ -103,11 +102,10 @@ pub use runtime_filter::{
     temporal_order_key_type_bytes, visit_filter_key_type, visit_ordered_filter_key_type,
 };
 pub use sink::{
-    MAX_STATIC_SINK_BRANCHES, MAX_STATIC_SINK_COLUMNS, MAX_STATIC_SINK_EXPRESSIONS,
-    ProgramOutputRole, ProgramWriteLayoutPreference, SinkCompileError, StaticMulticastBranch,
-    StaticMulticastInput, StaticRetainedOutput, StaticRouterRoute, StaticSinkError,
-    StaticSinkProgram, StaticStreamBranch, StaticStreamContract, StaticStreamRouting,
-    StaticSummaryAuthor, StaticSummaryBranch, validate_summary_layout,
+    ProgramOutputRole, SinkCompileError, StaticMulticastInput, StaticRetainedOutput,
+    StaticRouterRoute, StaticSinkError, StaticSinkProgram, StaticStreamBranch,
+    StaticStreamContract, StaticStreamRouting, StaticSummaryAuthor, StaticSummaryBranch,
+    validate_summary_layout,
 };
 pub use typed_channels::*;
 pub use values::{

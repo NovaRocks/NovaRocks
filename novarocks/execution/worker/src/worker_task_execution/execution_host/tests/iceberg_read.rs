@@ -298,7 +298,7 @@ fn run_installed(
 ) {
     let source = Source::new();
     let frozen = source.frozen(large);
-    let (package, receiver) = scan_package_for(frozen.clone());
+    let (package, receiver, ordinal) = scan_package_for(frozen.clone());
     let connector = source.adapter.binding().connector_name().clone();
     let connectors = PureConnectorProgramCatalog::<ConnectorCodecError>::try_new(
         &[PureConnectorManifestEntry::new(
@@ -341,12 +341,8 @@ fn run_installed(
         )),
     );
     let task = identity(4104, 1, 1);
-    let descriptor = producer_descriptor(task, receiver, &[SCAN_NODE]);
-    let input = scan_input(
-        &descriptor,
-        package_carrier(&package),
-        vec![empty_scan_ranges(SCAN_NODE)],
-    );
+    let descriptor = producer_descriptor(task, receiver, ordinal);
+    let input = TaskCreationInput::new(package_carrier(&package));
     drop(package);
     let prepared = host.clone();
     // Return assertions to the test thread so a failed check still lets
@@ -450,7 +446,7 @@ fn apply<const BODY: usize>(case: Case) {
         move |host, descriptor, runtime, source, _, deadline| {
             // No driver has been submitted. Only this test can poll the installed
             // queue between acceptance and original receiver retirement.
-            let queue = runtime.splits.queue(SCAN_NODE);
+            let queue = runtime.splits.queue(SCAN_NODE).unwrap();
             let split = source.scheduled(BODY);
             assert!(split.encoded_len() > BODY && split.encoded_len() < 64 << 20);
             let update = split_intent(
@@ -501,7 +497,10 @@ fn apply<const BODY: usize>(case: Case) {
                 "private decoder was not reached: {result:?}"
             );
             if matches!(case, Case::Success) {
-                assert_eq!(result.unwrap(), Some(1));
+                let accepted_prefix = result.unwrap();
+                assert!(
+                    matches!(accepted_prefix,novarocks_execution_types::TaskDomainApplication::Split{watermark,no_demand:false} if watermark.no_more_splits() && watermark.accepted_through().unwrap().get()==1)
+                );
                 let accepted = memory.accounted_bytes();
                 let decode_peak = peak.load(Ordering::Relaxed);
                 assert!(accepted - initial >= BODY as i64);
@@ -512,7 +511,7 @@ fn apply<const BODY: usize>(case: Case) {
                 assert_eq!(queue.stats().max_accepted_sequence, Some(1));
                 assert!(queue.no_more_splits());
                 let decoded = calls.load(Ordering::Relaxed);
-                assert_eq!(apply().unwrap(), Some(1));
+                assert_eq!(apply().unwrap(), accepted_prefix);
                 assert_eq!(
                     calls.load(Ordering::Relaxed),
                     decoded,

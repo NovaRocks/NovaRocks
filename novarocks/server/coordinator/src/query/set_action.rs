@@ -66,13 +66,42 @@ struct SetTail {
     health: Option<StatementBackendHealthFailure>,
 }
 impl SetTail {
+    #[cfg(test)]
     fn start(&mut self, input: SessionPropertyCpuInput) {
+        self.start_checked(
+            input,
+            novarocks_access_control::StatementAccess {
+                subject: novarocks_access_control::AccessSubject::new("test", vec![]).unwrap(),
+                policy: Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
+            },
+            novarocks_query::cancellation::QueryCancellationSource::new().view(),
+        );
+    }
+
+    fn start_checked(
+        &mut self,
+        input: SessionPropertyCpuInput,
+        access: novarocks_access_control::StatementAccess,
+        cancellation: novarocks_query::cancellation::QueryCancellationView,
+    ) {
         assert!(
             self.preparation.is_none() && self.prepared.is_none(),
             "one original SET CPU turn"
         );
         let cpu = Arc::clone(&self.planning_cpu);
-        self.preparation = Some(Box::pin(async move { cpu.session_properties(input).await }));
+        self.preparation = Some(Box::pin(async move {
+            let result = cpu.session_properties(input).await?;
+            if let Ok(prepared) = &result {
+                tokio::select! {
+                    biased;
+                    reason = cancellation.cancelled() => return Ok(Err(novarocks_query::session_outcome::cancellation_error(reason))),
+                    check = prepared.effects.check_access(&access) => if let Err(error) = check {
+                        return Ok(Err(error.into()));
+                    },
+                }
+            }
+            Ok(result)
+        }));
     }
 
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
@@ -130,6 +159,7 @@ impl GovernedStatementResidual for SetTail {
 }
 
 struct SetStatementAction {
+    access: novarocks_access_control::StatementAccess,
     source: Arc<str>,
     mutation: Option<SessionPropertyMutation>,
     live: Arc<Mutex<SessionSqlState>>,
@@ -186,7 +216,7 @@ impl SetStatementAction {
                             owner.scope().clone(),
                             window,
                         );
-                        tail.start(input);
+                        tail.start_checked(input, self.access.clone(), owner.query_cancellation());
                     }
                 }
             }
@@ -316,6 +346,7 @@ impl CoordinatorQuerySession {
         let cancellation = statement.query_cancellation();
         let control = SqlCompileControl::new(deadline, sql_cancellation_observation(cancellation));
         let action = SetStatementAction {
+            access: self.access.clone(),
             source,
             mutation: Some(mutation),
             live: Arc::clone(&self.state),

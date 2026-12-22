@@ -34,9 +34,7 @@ pub struct ExecutionRuntimeConfig {
     pub exchange_send_buffer_bytes: usize,
     /// Soft buffer budget apportioned among the destinations of an output.
     pub partitioning_buffer_bytes: usize,
-    pub operator_buffer_chunks: usize,
-    pub local_exchange_buffer_mem_limit_per_driver: usize,
-    pub local_exchange_max_buffered_rows: i64,
+    pub local_exchange_buffer_bytes: usize,
     pub runtime_filter_scan_wait_time_ms_override: Option<i64>,
     pub runtime_filter_wait_timeout_ms_override: Option<i64>,
     pub sink_io_worker_threads: usize,
@@ -52,10 +50,9 @@ impl ExecutionRuntimeConfig {
                 self.exchange_send_buffer_bytes,
             ),
             ("partitioning_buffer_bytes", self.partitioning_buffer_bytes),
-            ("operator_buffer_chunks", self.operator_buffer_chunks),
             (
-                "local_exchange_buffer_mem_limit_per_driver",
-                self.local_exchange_buffer_mem_limit_per_driver,
+                "local_exchange_buffer_bytes",
+                self.local_exchange_buffer_bytes,
             ),
             ("sink_io_worker_threads", self.sink_io_worker_threads),
             (
@@ -66,11 +63,6 @@ impl ExecutionRuntimeConfig {
             if value == 0 {
                 return Err(ExecutionRuntimeConfigError::invalid_field(name));
             }
-        }
-        if self.local_exchange_max_buffered_rows == 0 {
-            return Err(ExecutionRuntimeConfigError::invalid_field(
-                "local_exchange_max_buffered_rows",
-            ));
         }
         Ok(())
     }
@@ -216,7 +208,6 @@ impl ExecutionRuntime {
             .run(|| {
                 ExchangeUnitSendScheduler::try_new(
                     peer_calls,
-                    exchange_flow_limits.max_unit_payload_bytes(),
                     Some(exchange_scheduler_observation.clone()),
                 )
             })
@@ -324,9 +315,14 @@ impl ExecutionRuntime {
         Arc::clone(&self.exchange_unit_scheduler)
     }
 
+    /// Each exchange or Root output uses this Worker setting independently.
+    pub fn sink_buffer_watermark(&self) -> usize {
+        self.config.exchange_send_buffer_bytes
+    }
+
     pub(crate) fn new_exchange_send_buffer(&self) -> Arc<ExchangeSendBuffer> {
         Arc::new(ExchangeSendBuffer::new(
-            self.config.exchange_send_buffer_bytes,
+            self.sink_buffer_watermark(),
             self.exchange_send_buffer_total.clone(),
         ))
     }
@@ -382,9 +378,7 @@ fn test_execution_config(driver_time_slice: Duration) -> ExecutionRuntimeConfig 
         exchange_send_buffer_bytes: DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
         partitioning_buffer_bytes:
             crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-        operator_buffer_chunks: 1,
-        local_exchange_buffer_mem_limit_per_driver: 1024,
-        local_exchange_max_buffered_rows: 1024,
+        local_exchange_buffer_bytes: 1024,
         runtime_filter_scan_wait_time_ms_override: None,
         runtime_filter_wait_timeout_ms_override: None,
         sink_io_worker_threads: 1,
@@ -509,9 +503,7 @@ mod tests {
             exchange_send_buffer_bytes: 1,
             partitioning_buffer_bytes:
                 crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-            operator_buffer_chunks: 1,
-            local_exchange_buffer_mem_limit_per_driver: 1,
-            local_exchange_max_buffered_rows: 1,
+            local_exchange_buffer_bytes: 1,
             runtime_filter_scan_wait_time_ms_override: None,
             runtime_filter_wait_timeout_ms_override: None,
             sink_io_worker_threads: 1,
@@ -534,10 +526,6 @@ mod tests {
         )
         .expect("explicit exchange limits construct a runtime");
         assert_eq!(runtime.exchange_flow_limits(), limits);
-        assert_eq!(
-            runtime.exchange_unit_scheduler().max_unit_bytes(),
-            limits.max_unit_payload_bytes()
-        );
     }
 
     #[test]
@@ -586,18 +574,6 @@ mod tests {
             runtime.exchange_flow_limits(),
             ExchangeFlowLimits::default()
         );
-    }
-
-    #[test]
-    fn accepts_negative_one_for_unbounded_local_exchange_rows() {
-        let mut config = config();
-        config.local_exchange_max_buffered_rows = -1;
-        ExecutionRuntime::new(
-            config,
-            test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_manager(),
-        )
-        .expect("-1 preserves the unlimited local exchange contract");
     }
 
     #[test]

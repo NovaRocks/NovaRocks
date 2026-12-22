@@ -151,17 +151,10 @@ fn a_deferred_push_preserves_its_input_while_another_edge_advances() {
         .unwrap();
     let execution = QueryExecutionId::new(query_id, AttemptId::new(1).unwrap()).unwrap();
     let binding = QueryMemoryBinding::for_worker_context(execution, manager, scope).unwrap();
-    let state = RuntimeState::for_local_execution(
-        None,
-        None,
-        Some(query_id),
-        None,
-        None,
-        Some(runtime.clone()),
-    )
-    .with_query_memory(Some(binding));
-    let exchange =
-        LocalExchange::new_with_limits(1, 1, LocalExchangePartitionSpec::Single, 1 << 20, 100);
+    let state =
+        RuntimeState::for_local_execution(None, None, Some(query_id), None, Some(runtime.clone()))
+            .with_query_memory(Some(binding));
+    let exchange = LocalExchange::with_watermark(1, 1, LocalExchangePartitionSpec::Single, 1 << 20);
     exchange.accept(chunk(1)).unwrap();
     let upstream_accepted = Arc::new(AtomicUsize::new(0));
     let offers = Arc::new(AtomicUsize::new(0));

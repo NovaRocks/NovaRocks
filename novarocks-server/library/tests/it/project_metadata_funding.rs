@@ -425,7 +425,6 @@ fn project_original_compile_and_schema_aliases_keep_tagged_origin_to_cross_threa
 }
 #[test]
 fn native_install_refuses_retained_projection_metadata_at_the_original_task_limit() {
-    use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime::execution_runtime::{
         DEFAULT_DRIVER_TIME_SLICE, ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig,
     };
@@ -465,9 +464,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
                 driver_time_slice: DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1 << 20,
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1 << 20,
-                local_exchange_max_buffered_rows: 4096,
+                local_exchange_buffer_bytes: 1 << 20,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
@@ -481,7 +478,8 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
     );
     // A stream needs no prepaid Root backing before publication. The fixture
     // stops the dormant task before it can send to this declared peer.
-    let edge = ExchangeEdgeId::new(1).unwrap();
+    let physical = EdgeId::new(1);
+    let edge = ExchangeEdgeId::from_physical_ordinal(physical.get()).unwrap();
     let destination_node = FragmentNodeId::new(11);
     let destination_task = novarocks_execution_types::TaskIdentity::new(
         binding.execution(),
@@ -495,7 +493,6 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
         DataStreamPartitionType::Unpartitioned,
         vec![ExchangeDestination::new(
             destination_task,
-            UniqueId::new(1, 3),
             RuntimeEndpoint::new("127.0.0.1", 1).unwrap(),
             destination_node,
         )],
@@ -516,7 +513,7 @@ fn native_install_refuses_retained_projection_metadata_at_the_original_task_limi
             nested(),
             0,
             Some((
-                EdgeId::new(edge.get()),
+                physical,
                 NodeId::new(u32::try_from(destination_node.get()).unwrap()),
             )),
         ),

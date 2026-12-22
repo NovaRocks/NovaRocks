@@ -1261,14 +1261,14 @@ fn rfo_8r2_fault_and_structured_assertions_parse_without_log_text_contracts() {
 #[test]
 fn parse_meta_replay_barrier_is_explicit_and_rejects_repeated_or_malformed_input() {
     let re = Regex::new(r"^--\s*@([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*(.*)$").unwrap();
-    let meta = parse_meta(&["-- @task_update_replay_barrier=true".into()], &re).unwrap();
-    assert_eq!(meta.task_update_replay_barrier, Some(true));
-    assert!(parse_meta(&["-- @task_update_replay_barrier=maybe".into()], &re).is_err());
+    let meta = parse_meta(&["-- @hold_task_status_until_replay=true".into()], &re).unwrap();
+    assert_eq!(meta.hold_task_status_until_replay, Some(true));
+    assert!(parse_meta(&["-- @hold_task_status_until_replay=maybe".into()], &re).is_err());
     assert!(
         parse_meta(
             &[
-                "-- @task_update_replay_barrier=true".into(),
-                "-- @task_update_replay_barrier=true".into()
+                "-- @hold_task_status_until_replay=true".into(),
+                "-- @hold_task_status_until_replay=true".into()
             ],
             &re
         )

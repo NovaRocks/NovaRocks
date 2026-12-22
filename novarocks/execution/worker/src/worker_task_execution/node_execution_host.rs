@@ -1885,9 +1885,9 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
     fn validate_task_catalogs(
         &self,
         execution: QueryExecutionId,
-        handles: Option<&[novarocks_connector_types::CatalogHandle]>,
+        handles: &[novarocks_connector_types::CatalogHandle],
     ) -> Result<bool, HostRejection> {
-        let Some(mode) = self.catalog_management_mode else {
+        let Some(_) = self.catalog_management_mode else {
             return Ok(false);
         };
         let node_execution = self
@@ -1910,32 +1910,16 @@ impl TaskNodeExecutionFacts for WorkerNodeExecutionHost {
             }
             facts.catalog_authority.clone()
         };
-        let (Some(authority), Some(handles)) = (authority, handles) else {
+        let Some(authority) = authority else {
             return Err(catalog_authority::rejection(
                 CatalogAuthorityFailure::TaskSubset,
             ));
         };
-        for handle in handles {
-            if authority.handles.binary_search(handle).is_err() {
-                return Err(catalog_authority::rejection(
-                    CatalogAuthorityFailure::TaskSubset,
-                ));
-            }
-            if self
-                .catalog_manager
+        authority.validate_task_catalogs(handles, |handle| {
+            self.catalog_manager
                 .resolve_for_query(execution, handle)
-                .is_none()
-            {
-                let failure = if mode == CatalogManagementMode::Static {
-                    CatalogAuthorityFailure::Static(
-                        novarocks_worker::StaticCatalogDefinitionError::Missing(handle.clone()),
-                    )
-                } else {
-                    CatalogAuthorityFailure::TaskSubset
-                };
-                return Err(catalog_authority::rejection(failure));
-            }
-        }
+                .is_some()
+        })?;
         Ok(true)
     }
 

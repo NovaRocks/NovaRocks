@@ -37,7 +37,7 @@ is the NIDL-0 baseline; later NIDL tasks add the staged packages below.
 ## Package layout
 
 - `novarocks`（`service.proto`）：gRPC envelope 与 `WorkerService`，RPC 路径为
-  `/novarocks.WorkerService/*`；FrozenFragment 只携带 opaque package。
+  `/novarocks.WorkerService/*`。创建请求的 `fragment_package` 与 `deployment` 分别承载共享物理包和逐 Task 部署。
 - `novarocks.physical_package_v2`（`physical_package_v2.proto`）：唯一静态 package，
   共享 types、constants、function/aggregate bindings、connector facts 与关系声明。
 - `novarocks.physical_type_v2`、`novarocks.physical_control_v2`、

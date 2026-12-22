@@ -145,6 +145,9 @@ impl AttemptPortEndpoints {
     pub(crate) fn startup(&self) -> super::startup::AttemptStartup {
         self.startup.clone()
     }
+    pub(crate) fn remote_deadline(&self) -> Option<novarocks_coordination_types::MonotonicInstant> {
+        self.control.remote_deadline()
+    }
     pub(crate) fn logical(&self) -> &ActorRegistration {
         &self.logical
     }

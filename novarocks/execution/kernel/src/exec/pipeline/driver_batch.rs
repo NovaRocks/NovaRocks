@@ -169,7 +169,7 @@ impl Phase {
 }
 
 enum Work {
-    Prepared(Box<ManuallyDrop<DriverRunner>>),
+    Prepared(ManuallyDrop<Box<DriverRunner>>),
     Retiring(Box<Retirement>),
     Transferred,
 }
@@ -183,10 +183,10 @@ struct Slot {
     activate_control_drop: Phase,
 }
 impl Slot {
-    fn new(runner: DriverRunner) -> Self {
+    fn new(runner: Box<DriverRunner>) -> Self {
         let activation = runner.completion.clone();
         Self {
-            work: Work::Prepared(Box::new(ManuallyDrop::new(runner))),
+            work: Work::Prepared(ManuallyDrop::new(runner)),
             attachment: Phase::new(),
             activation: Some(ManuallyDrop::new(activation)),
             activation_held: false,
@@ -207,18 +207,24 @@ struct State {
     retirement_done: Vec<bool>,
     retirement_unresolved: bool,
     busy: usize,
-    metadata: [Option<Phase>; 6],
+    metadata: [Option<Phase>; 8],
     initial_failure: Option<ManuallyDrop<ExecutionFailure>>,
     metadata_complete: bool,
     metadata_unknown: bool,
     submission_started: bool,
 }
 
+#[cfg(test)]
+type ReserveBatch =
+    fn(&ExecutorShared, &mut VecDeque<Box<DriverRunner>>, usize) -> Result<(), TryReserveError>;
+
 /// Prepared owns one handle. Reaper continuations borrow the same original Arc.
 /// There is no new per-poll allocation, Task conclusion port or global park map.
 pub(crate) struct DriverBatch {
     inner: Arc<BatchOwner>,
     drop_drain: bool,
+    #[cfg(test)]
+    pub(crate) test_reserve: Option<ReserveBatch>,
 }
 pub(super) struct BatchOwner {
     state: Mutex<State>,
@@ -226,20 +232,36 @@ pub(super) struct BatchOwner {
     count: usize,
 }
 impl DriverBatch {
-    pub(crate) fn new(tasks: Vec<DriverRunner>) -> Self {
-        let count = tasks.len();
-        Self {
+    fn reserve(
+        count: usize,
+        memory: Option<&crate::runtime::query_memory::QueryMemoryBinding>,
+    ) -> ExecutionResult<Self> {
+        use crate::exec::pipeline::executor::{allocation_failure, reserve_task_array};
+        let mut slots = Vec::new();
+        reserve_task_array::<Option<Slot>>(
+            memory,
+            count,
+            slots.len(),
+            slots.capacity(),
+            "reserve Task driver slots",
+            |additional| slots.try_reserve_exact(additional),
+        )?;
+        let flags = || {
+            let mut flags = Vec::new();
+            flags
+                .try_reserve_exact(count)
+                .map_err(|source| allocation_failure("reserve driver lifecycle flags", source))?;
+            Ok::<_, ExecutionFailure>(flags)
+        };
+        Ok(Self {
             inner: Arc::new(BatchOwner {
                 state: Mutex::new(State {
-                    loaned: vec![false; count],
+                    loaned: flags()?,
                     drain_started: false,
-                    retirement_done: vec![false; count],
+                    retirement_done: flags()?,
                     retirement_unresolved: false,
                     busy: 0,
-                    slots: tasks
-                        .into_iter()
-                        .map(|runner| Some(Slot::new(runner)))
-                        .collect(),
+                    slots,
                     metadata: std::array::from_fn(|_| Some(Phase::new())),
                     initial_failure: None,
                     metadata_complete: false,
@@ -247,11 +269,65 @@ impl DriverBatch {
                     submission_started: false,
                 }),
                 pin: Mutex::new(None),
-                count,
+                count: 0,
             }),
             drop_drain: true,
+            #[cfg(test)]
+            test_reserve: None,
+        })
+    }
+
+    /// No fallible work or operator callbacks remain. The private owner takes
+    /// each prepared slot immediately so unwind drains only the filled prefix.
+    fn fill(&mut self, runners: impl Iterator<Item = Box<DriverRunner>>) {
+        let owner = Arc::get_mut(&mut self.inner).expect("unpublished batch");
+        let state = owner.state.get_mut().expect("private batch");
+        for runner in runners {
+            state.slots.push(Some(Slot::new(runner)));
+            state.loaned.push(false);
+            state.retirement_done.push(false);
+            owner.count = state.slots.len();
         }
     }
+
+    pub(crate) fn from_drivers(
+        drivers: Vec<Driver>,
+        ctx: &Arc<TaskContext>,
+        time_slice: Duration,
+    ) -> ExecutionResult<(Self, Arc<DriverGroupCompletion>)> {
+        let memory = ctx.runtime_state().query_memory();
+        let count = drivers.len();
+        let mut batch = Self::reserve(count, memory)?;
+        ctx.check_preparation()?;
+        if let Some(binding) = memory {
+            binding.check_publication()?;
+        }
+        let completion =
+            DriverGroupCompletion::new_prepared(count, ctx.runtime_state().error_state());
+        batch.fill(drivers.into_iter().map(|driver| {
+            DriverRunner::new(driver, Arc::clone(&completion), Arc::clone(ctx), time_slice)
+        }));
+        Ok((batch, completion))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(tasks: DriverRunners) -> Self {
+        let mut batch = Self::reserve(tasks.len(), None).unwrap();
+        batch.fill(tasks.into_iter());
+        batch
+    }
+
+    #[cfg(test)]
+    pub(crate) fn prepared_prefix(
+        count: usize,
+        first: Box<DriverRunner>,
+    ) -> (Self, impl Fn() -> bool) {
+        let mut batch = Self::reserve(count, None).unwrap();
+        batch.fill(std::iter::once(first));
+        let owner = Arc::downgrade(&batch.inner);
+        (batch, move || owner.strong_count() == 0)
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.inner.count
     }
@@ -263,7 +339,7 @@ impl DriverBatch {
             .filter_map(Option::as_ref)
             .find_map(|slot| match &slot.work {
                 Work::Prepared(runner) => Some(runner.completion.control.clone()),
-                Work::Retiring(r) => r.completion.as_ref().map(|c| c.control.clone()),
+                Work::Retiring(r) => r.control.as_deref().cloned(),
                 Work::Transferred => None,
             })
     }
@@ -345,7 +421,9 @@ impl DriverBatch {
             1 => ExecutionReason::DriverStartInitialFailurePublication,
             2 => ExecutionReason::DriverStartInitialFailureCaptureDrop,
             3 => ExecutionReason::DriverStartExecutorAdmission,
-            _ => unreachable!("only the original four start metadata phases are issued"),
+            6 => ExecutionReason::DriverStartExecutorAdmission,
+            7 => ExecutionReason::DriverStartInitialFailureCaptureDrop,
+            _ => unreachable!("invalid start metadata phase"),
         };
         let result = phase.run(control, reason.code().get(), action);
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -408,6 +486,9 @@ impl DriverBatch {
         )
     }
     pub(crate) fn dispose_initial_failure(&self, control: &RuntimeErrorState) -> bool {
+        self.dispose_failure(control, 2)
+    }
+    fn dispose_failure(&self, control: &RuntimeErrorState, phase: usize) -> bool {
         let error = self
             .inner
             .state
@@ -416,9 +497,27 @@ impl DriverBatch {
             .initial_failure
             .take();
         error.is_none_or(|error| {
-            self.metadata(2, control, || drop(ManuallyDrop::into_inner(error)))
+            self.metadata(phase, control, || drop(ManuallyDrop::into_inner(error)))
                 .is_some()
         })
+    }
+    pub(super) fn report_queue_failure(
+        &self,
+        control: &RuntimeErrorState,
+        source: TryReserveError,
+    ) -> bool {
+        let failure = crate::exec::pipeline::executor::allocation_failure(
+            "reserve executor ready queue",
+            source,
+        );
+        let proposal = self.install_initial_failure(failure);
+        if self
+            .metadata(6, control, || control.set_error(proposal))
+            .is_none()
+        {
+            return false;
+        }
+        self.dispose_failure(control, 7)
     }
     pub(crate) fn begin_submission(&self) -> bool {
         self.inner.pin();
@@ -431,6 +530,7 @@ impl DriverBatch {
     }
     /// The caller may use this only for audited Core metadata mutation. A
     /// panic restores the slot before an enclosing catch releases its locks.
+    #[cfg(test)]
     pub(crate) fn borrow_prepared<T: Copy>(
         &self,
         index: usize,
@@ -477,11 +577,10 @@ impl DriverBatch {
     /// phase. The queue lock covers only pure ownership moves and Core counters.
     pub(crate) fn move_to_queue(
         &self,
-        queue: &mut VecDeque<DriverRunner>,
+        queue: &mut VecDeque<Box<DriverRunner>>,
         shared: &Arc<ExecutorShared>,
     ) {
         let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        shared.reserve_queue(queue, self.inner.count);
         state.metadata_complete = true;
         for entry in &mut state.slots {
             let Some(slot) = entry.as_mut() else {
@@ -492,7 +591,7 @@ impl DriverBatch {
                 else {
                     unreachable!("matched original prepared slot")
                 };
-                let mut runner = ManuallyDrop::into_inner(*runner);
+                let mut runner = ManuallyDrop::into_inner(runner);
                 runner.driver_live_guard = Some(LiveDriverGuard::acquire(shared));
                 ExecutorShared::push_ready(queue, runner, ReadyEnqueueCause::FirstDispatch);
             }
@@ -500,8 +599,6 @@ impl DriverBatch {
                 *entry = None;
             }
         }
-        drop(state);
-        self.inner.release_if_finished();
     }
     pub(crate) fn drain(&self, shutdown_failure: bool) {
         self.inner.pin();
@@ -521,7 +618,6 @@ impl DriverBatch {
                 shutdown_failure,
             });
         }
-        self.inner.release_if_finished();
     }
 }
 impl Drop for DriverBatch {
@@ -610,7 +706,7 @@ impl BatchOwner {
                 unreachable!("matched original prepared slot")
             };
             slot.work = Work::Retiring(Box::new(Retirement::new(
-                ManuallyDrop::into_inner(*runner),
+                ManuallyDrop::into_inner(runner),
                 shutdown_failure,
             )));
         }
@@ -630,7 +726,6 @@ impl BatchOwner {
             }
         }
         drop(loan);
-        self.release_if_finished();
         result
     }
     fn poll_batch(self: &Arc<Self>, shutdown_failure: bool) -> Poll {
@@ -652,6 +747,8 @@ impl BatchOwner {
                 state.retirement_unresolved |= result == Poll::Unresolved;
             }
         }
+        // A single sweep also covers the reaper's last returned loan.
+        self.release_if_finished();
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.retirement_done.iter().any(|done| !done) {
             Poll::Pending
@@ -687,7 +784,7 @@ pub(crate) enum Poll {
 }
 
 pub(crate) struct Retirement {
-    driver: Option<ManuallyDrop<Driver>>,
+    runner: Option<ManuallyDrop<Box<DriverRunner>>>,
     measurement_phase: super::super::driver::DriverMeasurementPhase,
     completion: Option<ManuallyDrop<Arc<DriverGroupCompletion>>>,
     context: Option<ManuallyDrop<Arc<TaskContext>>>,
@@ -697,62 +794,50 @@ pub(crate) struct Retirement {
     health: crate::runtime::task_control::ExecutionExitReporter,
     custody: Arc<super::super::driver_retirement::DriverExitCustody>,
     proposal: Option<ManuallyDrop<ExecutionFailure>>,
-    time_slice: Duration,
-    queued_at: Option<Instant>,
     scheduler: Option<ManuallyDrop<Arc<super::super::schedule::event_scheduler::EventScheduler>>>,
     last: bool,
     shutdown_failure: bool,
     unresolved: bool,
 }
 impl Retirement {
-    fn new(runner: DriverRunner, shutdown_failure: bool) -> Self {
-        let DriverRunner {
-            driver,
-            completion,
-            task_ctx,
-            driver_live_guard,
-            time_slice,
-            queued_at,
-        } = runner;
-        let scheduler = task_ctx.event_scheduler();
-        let custody = driver.exit_custody();
-        let control = completion.control.clone();
+    fn new(runner: Box<DriverRunner>, shutdown_failure: bool) -> Self {
+        let scheduler = runner.task_ctx.event_scheduler();
+        let custody = runner.driver.exit_custody();
+        let control = runner.completion.control.clone();
         let health = control.exit_health_reporter();
         Self {
             control: Some(ManuallyDrop::new(control)),
             health,
             custody,
             proposal: None,
-            time_slice,
-            queued_at,
             scheduler: Some(ManuallyDrop::new(scheduler)),
             last: false,
-            driver: Some(ManuallyDrop::new(driver)),
+            runner: Some(ManuallyDrop::new(runner)),
             measurement_phase: super::super::driver::DriverMeasurementPhase::Prepared,
-            completion: Some(ManuallyDrop::new(completion)),
-            context: Some(ManuallyDrop::new(task_ctx)),
-            live_guard: Some(ManuallyDrop::new(driver_live_guard)),
+            completion: None,
+            context: None,
+            live_guard: None,
             phases: std::array::from_fn(|_| Phase::new()),
             shutdown_failure,
             unresolved: false,
         }
     }
-    pub(super) fn on_worker_shutdown(runner: DriverRunner) -> Option<DriverRunner> {
+    pub(super) fn on_worker_shutdown(runner: Box<DriverRunner>) -> Option<Box<DriverRunner>> {
         Self::on_worker_inner(runner, true, None, true)
     }
     pub(super) fn on_worker(
-        runner: DriverRunner,
+        runner: Box<DriverRunner>,
         abort: bool,
         proposal: Option<ExecutionFailure>,
-    ) -> Option<DriverRunner> {
+    ) -> Option<Box<DriverRunner>> {
         Self::on_worker_inner(runner, abort, proposal, false)
     }
     fn on_worker_inner(
-        runner: DriverRunner,
+        runner: Box<DriverRunner>,
         abort: bool,
         proposal: Option<ExecutionFailure>,
         shutdown_failure: bool,
-    ) -> Option<DriverRunner> {
+    ) -> Option<Box<DriverRunner>> {
         let mut retirement = Self::new(runner, shutdown_failure);
         retirement.proposal = proposal.map(ManuallyDrop::new);
         if retirement.proposal.is_none() && !shutdown_failure {
@@ -777,29 +862,12 @@ impl Retirement {
         }
     }
     fn can_return_pending(&self) -> bool {
-        self.driver.is_some()
-            && self.context.is_some()
-            && self.completion.is_some()
-            && self.live_guard.is_some()
+        self.runner.is_some()
             && self.proposal.is_none()
             && !self.phases.iter().any(|phase| phase.unknown)
-            && !self.phases[3].started
-            && !self.phases[4].started
-            && !self.phases[5].started
     }
-    fn into_pending(mut self) -> DriverRunner {
-        assert!(
-            self.can_return_pending(),
-            "only intact healthy original holders transfer"
-        );
-        let runner = DriverRunner {
-            driver: ManuallyDrop::into_inner(self.driver.take().unwrap()),
-            completion: ManuallyDrop::into_inner(self.completion.take().unwrap()),
-            task_ctx: ManuallyDrop::into_inner(self.context.take().unwrap()),
-            driver_live_guard: ManuallyDrop::into_inner(self.live_guard.take().unwrap()),
-            time_slice: self.time_slice,
-            queued_at: self.queued_at,
-        };
+    fn into_pending(mut self) -> Box<DriverRunner> {
+        let runner = ManuallyDrop::into_inner(self.runner.take().expect("intact pending driver"));
         // These redundant clones cannot be last: the intact task above owns
         // the same exact context/control. No foreign capture can retire here.
         drop(ManuallyDrop::into_inner(self.control.take().unwrap()));
@@ -812,13 +880,15 @@ impl Retirement {
         }
         let control: &RuntimeErrorState = self.control.as_ref().expect("original control holder");
         let observation = self
-            .context
-            .as_deref()
+            .runner
+            .as_ref()
+            .map(|runner| &runner.task_ctx)
+            .or(self.context.as_deref())
             .and_then(|context| context.runtime_state().memory_observation())
             .cloned();
         let observation = observation.as_ref();
         if !self.phases[0].started {
-            let context = self.context.as_ref().expect("original context");
+            let context = &self.runner.as_ref().expect("intact driver").task_ctx;
             // A hint: a delayed stop only causes an extra losing proposal.
             // Repeated handoff preserves this retirement's causal exit order.
             let needs_failure = self.shutdown_failure && !control.is_stopped();
@@ -852,7 +922,7 @@ impl Retirement {
             );
         }
         if !self.phases[1].started {
-            let driver = self.driver.as_mut().expect("original driver");
+            let driver = &mut self.runner.as_mut().expect("original driver").driver;
             self.phases[1].run(
                 control,
                 ExecutionReason::DriverRetirementSchedulerForget
@@ -869,8 +939,8 @@ impl Retirement {
             self.unresolved = true;
             return Poll::Unresolved;
         }
-        if self.driver.is_some() {
-            let driver = self.driver.as_mut().expect("original driver");
+        if let Some(runner) = self.runner.as_mut() {
+            let driver = &mut runner.driver;
             match self.phases[2].run(
                 control,
                 ExecutionReason::DriverRetirementPendingFinish.code().get(),
@@ -890,7 +960,19 @@ impl Retirement {
                     return Poll::Unresolved;
                 }
             }
-            let driver = self.driver.take().expect("one actual driver destructor");
+            // Only now has the original worker lost the option to requeue.
+            // Transfer each remaining owner to its once-only disposal phase.
+            let DriverRunner {
+                driver,
+                completion,
+                task_ctx,
+                driver_live_guard,
+                ..
+            } = *ManuallyDrop::into_inner(self.runner.take().expect("original driver"));
+            self.completion = Some(ManuallyDrop::new(completion));
+            self.context = Some(ManuallyDrop::new(task_ctx));
+            self.live_guard = Some(ManuallyDrop::new(driver_live_guard));
+            let driver = ManuallyDrop::new(driver);
             self.measurement_phase = driver.measurement_phase();
             self.phases[3].run(
                 control,
@@ -1036,7 +1118,7 @@ pub(super) enum ReaperEntry {
     Driver(Arc<super::super::driver_retirement::DriverExitCustody>),
 }
 impl ReaperEntry {
-    pub(super) fn from_pending(runner: DriverRunner) -> Self {
+    pub(super) fn from_pending(runner: Box<DriverRunner>) -> Self {
         let mut retirement = Retirement::new(runner, false);
         retirement.phases[0].started = true;
         retirement.phases[0].returned = true;
@@ -1173,7 +1255,7 @@ mod tests {
         }
     }
     struct Fixture {
-        runner: DriverRunner,
+        runner: Box<DriverRunner>,
         storage: Weak<Data>,
         data_drops: Arc<AtomicUsize>,
         kernel_drops: Arc<AtomicUsize>,
@@ -1200,7 +1282,6 @@ mod tests {
     ) -> Fixture {
         let control = completion.control.clone();
         let runtime = Arc::new(RuntimeState::new(
-            None,
             None,
             None,
             None,
@@ -1321,7 +1402,7 @@ mod tests {
             observable,
         } = fixture(2, completion.clone(), false, true);
         let batch = DriverBatch::new(vec![first, second]);
-        let refused = !executor.submit_owned(&batch);
+        let refused = !executor.submit_owned(&batch, false);
         let requested = cancelled.load(Ordering::SeqCst) && observed.load(Ordering::SeqCst);
         let no_forged_stop = completion.stopped_fact().is_none();
         pending.store(false, Ordering::SeqCst);
@@ -1378,7 +1459,7 @@ mod tests {
         );
         assert!(control.is_stopped());
         assert!(batch.dispose_initial_failure(&control));
-        assert!(executor.submit_owned(&batch));
+        assert!(executor.submit_owned(&batch, true));
         let exited = until(|| completion.stopped_fact().is_some());
         executor.shutdown().unwrap();
         assert!(exited);
@@ -1506,9 +1587,8 @@ mod tests {
         dependency: Option<Arc<AtomicBool>>,
         release_all: Arc<AtomicBool>,
         minimum_observations: usize,
-    ) -> (DriverRunner, CleanupProbe) {
+    ) -> (Box<DriverRunner>, CleanupProbe) {
         let runtime = Arc::new(RuntimeState::new(
-            None,
             None,
             None,
             None,
@@ -1520,7 +1600,6 @@ mod tests {
             None,
             runtime.clone(),
             Some((4301, id.into())),
-            None,
             None,
             None,
         ));

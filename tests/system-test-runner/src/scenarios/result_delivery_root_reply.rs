@@ -71,7 +71,7 @@ enum Case {
 impl Case {
     fn mutation(self) -> RootReplyMutation {
         match self {
-            Self::Profile => RootReplyMutation::ProfileTwo,
+            Self::Profile => RootReplyMutation::UnsupportedProfile,
             Self::Kind => RootReplyMutation::ClientRowsFalse,
             Self::Prefix => RootReplyMutation::FourBytePrefixOnly,
             Self::PrefixSuffix => RootReplyMutation::ValidRowPrefixOnlySuffix,
@@ -554,7 +554,7 @@ impl Scenario for RootReplyRefusal {
                                 evidence["exact_target"] = json!({"backend_index":backend,"worker_process":processes[*backend].to_string(),
                                     "task":task.to_string(),"coordinator_process":coordinator.to_string(),"client_query_id":query_id,
                                     "installed_status_version":installed.status_version.get(),"independent_markers":appended_markers(&before,&after)?,
-                                    "known_root_profile":1,"known_root_kind":"ClientRows","independent_value_length":64,
+                                    "known_root_profile":novarocks_result_types::RootProfileId::V1.get(),"known_root_kind":"ClientRows","independent_value_length":64,
                                     "candidate_request_sha256":candidate.request_sha256});
                                 control.arm_exact(
                                     task,
@@ -782,7 +782,7 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
         .as_ref()
         .context("no emitted mutation evidence")?;
     ensure!(
-        old["profile"] == 1
+        old["profile"] == novarocks_result_types::RootProfileId::V1.get()
             && old["kind"] == "ClientRows"
             && old["sequence"] == 1
             && old["accepted_consumed"] == 0
@@ -803,7 +803,11 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
     }
     match case {
         Case::Profile => ensure!(
-            new["profile"] == 2
+            new["profile"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .is_some_and(|id| id != 0
+                    && novarocks_result_types::RootProfileId::try_from_wire(id).is_err())
                 && new["output_kind"]
                     .as_str()
                     .is_some_and(|s| s.contains("ClientRows(true)"))
@@ -811,7 +815,7 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
             "profile mutation differs"
         ),
         Case::Kind => ensure!(
-            new["profile"] == 1
+            new["profile"] == novarocks_result_types::RootProfileId::V1.get()
                 && new["output_kind"]
                     .as_str()
                     .is_some_and(|s| s.contains("ClientRows(false)"))
@@ -819,7 +823,7 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
             "kind mutation differs"
         ),
         Case::Prefix => ensure!(
-            new["profile"] == 1
+            new["profile"] == novarocks_result_types::RootProfileId::V1.get()
                 && new["output_kind"]
                     .as_str()
                     .is_some_and(|s| s.contains("ClientRows(true)"))
@@ -830,7 +834,7 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
         Case::PrefixSuffix => {
             validate_suffix_freeze(freeze, case)?;
             ensure!(
-                new["profile"] == 1
+                new["profile"] == novarocks_result_types::RootProfileId::V1.get()
                     && new["output_kind"]
                         .as_str()
                         .is_some_and(|s| s.contains("ClientRows(true)"))
@@ -1483,10 +1487,10 @@ mod root_reply_predicate_tests {
     // These immutable observations test the runner predicate only. They do
     // not assert that a real FE consumed the RPC payload bytes or establish identity.
     fn data_fixture(end: Value, freeze: &Freeze) -> RootReplyFaultObservation {
-        let original = json!({"task":"test-only-task","profile":1,"kind":"ClientRows","sequence":1,
+        let original = json!({"task":"test-only-task","profile":novarocks_result_types::RootProfileId::V1.get(),"kind":"ClientRows","sequence":1,
             "accepted_consumed":0,"body_bytes":72,"body_sha256":freeze.expected_body_sha256,"end_after_data":end});
-        let mutated = json!({"task":"test-only-task","profile":2,"output_kind":"Some(ClientRows(true))","sequence":1,
-            "accepted_consumed":0,"mutation":"ProfileTwo","body_sha256":freeze.expected_body_sha256,
+        let mutated = json!({"task":"test-only-task","profile":(1..=u32::MAX).rev().find(|id|novarocks_result_types::RootProfileId::try_from_wire(*id).is_err()).expect("unsupported Root profile"),"output_kind":"Some(ClientRows(true))","sequence":1,
+            "accepted_consumed":0,"mutation":"UnsupportedProfile","body_sha256":freeze.expected_body_sha256,
             "end_after_data":original["end_after_data"]});
         RootReplyFaultObservation {
             active_listeners: 3,
@@ -1555,7 +1559,7 @@ mod root_reply_predicate_tests {
             let mut observed = data_fixture(end, &freeze);
             let mutated = observed.mutated.as_mut().unwrap();
             mutated["mutation"] = json!("ValidRowPrefixOnlySuffix");
-            mutated["profile"] = json!(1);
+            mutated["profile"] = json!(novarocks_result_types::RootProfileId::V1.get());
             mutated["output_kind"] = json!("ClientRows(true)");
             mutated["body_bytes"] = json!(76);
             mutated["body_sha256"] = json!(digest);

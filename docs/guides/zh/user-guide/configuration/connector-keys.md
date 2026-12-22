@@ -79,9 +79,33 @@ REST 会话模式。目录访问身份取各进程的部署，不能在此启用
 
 <!-- doc:config catalog/*.properties -->
 
-Iceberg 目录安全模式。使用此值不产生独立的 SQL 授权或对象存储凭据。
+Iceberg 目录安全模式。两角色保留相同声明，只有 FE 加载实例策略。系统策略和实例策略都要放行。SYSTEM 暂不支持。外部存储凭据单独配置。
 
-`catalog/*.properties` · FE、BE · 仅 ALLOW_ALL · 默认值为 `ALLOW_ALL`。示例为 `iceberg.security=ALLOW_ALL`。
+`catalog/*.properties` · FE、BE · ALLOW_ALL、READ_ONLY、FILE · 默认值为 `ALLOW_ALL`。示例为 `iceberg.security=ALLOW_ALL`。
+
+### `security.config-file`
+
+<!-- doc:config catalog/*.properties -->
+
+选择 FILE 的单个 Iceberg 实例规则。部署者控制该来源，使用受信目录或 HTTPS。规则与[披露示例](../security/access.md#核对列和清单)对应。
+
+`catalog/*.properties` · FE · 本地路径或 HTTP(S) URL · FILE 必填。示例为 `security.config-file=/etc/novarocks/lake.json`。
+
+### `security.json-pointer`
+
+<!-- doc:config catalog/*.properties -->
+
+从该 JSON 文档选择规则对象。指向缺失字段或非对象会导致加载失败。
+
+`catalog/*.properties` · FE · JSON Pointer · 默认取根对象。示例为 `security.json-pointer=/lake`。
+
+### `security.refresh-period`
+
+<!-- doc:config catalog/*.properties -->
+
+期限从成功加载起算。到期后首次检查等待刷新，读取失败时该检查报错，后续检查可重试。
+
+`catalog/*.properties` · FE · 时长，至少 1ms · 默认沿用初装版本。示例为 `security.refresh-period=1m`。
 
 ### `hive.metastore.authentication.type`
 

@@ -24,19 +24,41 @@ use arrow_schema::{DataType, Field};
 use novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES;
 
 #[test]
-fn schema_channel_positions_use_an_independent_checked_definition_budget() {
-    let mut count = MAX_PROGRAM_TYPED_CHANNELS - 1;
+fn channel_count_position_and_ordinal_preserve_their_own_boundaries() {
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+    use std::error::Error;
+    let mut count = usize::MAX - 1;
     add_count(&mut count, 1).unwrap();
-    assert_eq!(count, MAX_PROGRAM_TYPED_CHANNELS);
-    assert_eq!(
-        add_count(&mut count, 1),
-        Err(ProgramChannelTypeError::TooManyChannels)
-    );
-    let mut overflow = usize::MAX;
-    assert_eq!(
-        add_count(&mut overflow, 1),
-        Err(ProgramChannelTypeError::TooManyChannels)
-    );
+    let error = add_count(&mut count, 1).unwrap_err();
+    assert_eq!(count, usize::MAX);
+    assert_eq!(error, ProgramChannelTypeError::CountOverflow);
+    assert_eq!(output_position(usize::MAX - 1, 1).unwrap(), usize::MAX);
+    let position = output_position(usize::MAX, 1).unwrap_err();
+    assert_eq!(position, ProgramChannelTypeError::PositionOverflow);
+    assert_ne!(position.failure_fact(), error.failure_fact());
+    assert_eq!(ordinal_id(u32::MAX as usize).unwrap(), u32::MAX);
+    if let Some(n) = (u32::MAX as usize).checked_add(1) {
+        let failure = ordinal_id(n).unwrap_err();
+        assert_eq!(failure.failure_fact().class(), FailureClass::Representation);
+        assert_eq!(
+            failure.failure_fact(),
+            crate::checked_program_ordinal(n)
+                .unwrap_err()
+                .failure_fact()
+        );
+        assert!(
+            failure
+                .source()
+                .unwrap()
+                .source()
+                .unwrap()
+                .is::<std::num::TryFromIntError>()
+        );
+    }
+}
+
+#[test]
+fn schema_channel_positions_are_independent_of_expression_uses() {
     // Actual schema width beyond the invocation budget remains legal. Each
     // entry is a channel position, not an expression use or selected call.
     let width = MAX_CONTROL_USE_REFERENCES + 1;

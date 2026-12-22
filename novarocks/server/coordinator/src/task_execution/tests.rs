@@ -22,9 +22,7 @@ use super::error::TaskExecutionError;
 use super::graph::{
     TaskGraph, TaskNode, TaskPlanFacts, TaskPlanSource, build_task_graph_from_manifest,
 };
-use crate::query_execution::artifact::{
-    FragmentId, PlacementAssignment, TaskManifestBinding, task_key_for_contract_test,
-};
+use crate::query_execution::artifact::{FragmentId, TaskManifestBinding};
 use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
 use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
@@ -209,8 +207,7 @@ impl TaskPlanSource for FakePlans<'_> {
         fragment_id: FragmentId,
         instance_index: usize,
     ) -> Result<TaskPlanFacts, TaskExecutionError> {
-        let placement = self
-            .schedule
+        self.schedule
             .by_fragment
             .get(&fragment_id)
             .and_then(|placements| placements.get(instance_index))
@@ -231,11 +228,7 @@ impl TaskPlanSource for FakePlans<'_> {
         );
         Ok(TaskPlanFacts {
             fragment,
-            assignment: PlacementAssignment::new(
-                u32::try_from(instance_index).expect("a test instance ordinal fits"),
-                NonZeroUsize::new(2).expect("two is nonzero"),
-                placement.scan_ranges.clone(),
-            ),
+            pipeline_dop: NonZeroUsize::new(2).expect("two is nonzero"),
         })
     }
 }
@@ -259,6 +252,8 @@ fn backends(count: usize) -> BTreeMap<usize, WorkerProcessId> {
 }
 
 fn placements(
+    stage: u32,
+    preceding: usize,
     fragment_id: FragmentId,
     backend_indexes: &[usize],
     scan_nodes: &[i32],
@@ -269,17 +264,16 @@ fn placements(
         .map(|(instance_index, &worker_index)| TaskPlacement {
             fragment_id,
             instance_index,
-            task_key: task_key_for_contract_test(
-                execution_id().query_id(),
-                fragment_id,
-                instance_index,
+            task_key: execution_id().task_key(
+                novarocks_execution_types::StageId::new(stage).unwrap(),
+                novarocks_execution_types::TaskId::new(
+                    u32::try_from(preceding + instance_index + 1).unwrap(),
+                )
+                .unwrap(),
             ),
             worker_index,
             endpoint: endpoint(worker_index),
-            scan_ranges: scan_nodes
-                .iter()
-                .map(|&node_id| (node_id, Vec::new()))
-                .collect(),
+            scan_nodes: scan_nodes.to_vec(),
         })
         .collect()
 }
@@ -302,13 +296,28 @@ fn chain_schedule(leaf_backends: &[usize], middle_backends: &[usize]) -> Schedul
     let mut by_fragment = BTreeMap::new();
     by_fragment.insert(
         LEAF_FRAGMENT,
-        placements(LEAF_FRAGMENT, leaf_backends, &[SCAN_NODE]),
+        placements(1, 0, LEAF_FRAGMENT, leaf_backends, &[SCAN_NODE]),
     );
     by_fragment.insert(
         MIDDLE_FRAGMENT,
-        placements(MIDDLE_FRAGMENT, middle_backends, &[]),
+        placements(
+            2,
+            leaf_backends.len(),
+            MIDDLE_FRAGMENT,
+            middle_backends,
+            &[],
+        ),
     );
-    by_fragment.insert(ROOT_FRAGMENT, placements(ROOT_FRAGMENT, &[0], &[]));
+    by_fragment.insert(
+        ROOT_FRAGMENT,
+        placements(
+            3,
+            leaf_backends.len() + middle_backends.len(),
+            ROOT_FRAGMENT,
+            &[0],
+            &[],
+        ),
+    );
     let root = by_fragment[&ROOT_FRAGMENT][0].clone();
     SchedulingPlan {
         root_fragment_id: ROOT_FRAGMENT,
@@ -344,35 +353,28 @@ fn descriptor_of(
         .expect("a built graph derives every descriptor")
 }
 
-fn frozen_metadata(graph: TaskGraph) -> BTreeMap<TaskId, wire::CreationMetadata> {
+fn frozen_deployments(graph: TaskGraph) -> BTreeMap<TaskId, wire::TaskDescriptor> {
     let (_graph, seeds) = graph.into_seeds();
     seeds
         .into_iter()
         .map(|(task_id, seed)| {
-            let priced = seed.lengths().expect("a seed prices its creation");
+            let priced = seed
+                .size_without_projection()
+                .expect("a seed prices its creation");
             let parts = seed.freeze(priced).expect("a seed freezes at its price");
-            let metadata = wire::CreationMetadata::decode(parts.metadata().bytes().clone())
-                .expect("frozen creation metadata decodes");
-            (task_id, metadata)
+            let deployment = wire::TaskDescriptor::decode(parts.deployment().bytes().clone())
+                .expect("frozen deployment decodes");
+            (task_id, deployment)
         })
         .collect()
 }
 
-fn sink_edge_ids(metadata: &wire::CreationMetadata) -> Vec<u32> {
-    metadata
-        .assignment
-        .as_ref()
-        .expect("every creation carries its assignment")
-        .sink_edge_ids
-        .clone()
-}
-
 #[test]
-fn every_instance_of_one_fragment_shares_its_frozen_plan_and_keeps_its_own_assignment() {
+fn every_instance_of_one_fragment_shares_its_frozen_plan_and_keeps_its_own_deployment() {
     let processes = backends(3);
     let schedule = chain_schedule(&[0, 1, 2], &[0, 1]);
     let freezes = frozen_tests::freezes_on_this_thread();
-    let metadata_freezes = creation_tests::metadata_freezes_on_this_thread();
+    let deployment_freezes = creation_tests::deployment_freezes_on_this_thread();
     let graph = build_graph(&schedule, &chain_edges(), &processes, 64).expect("a legal graph");
     assert_eq!(
         frozen_tests::freezes_on_this_thread() - freezes,
@@ -380,9 +382,9 @@ fn every_instance_of_one_fragment_shares_its_frozen_plan_and_keeps_its_own_assig
         "each of the three fragments is frozen once, however many instances it has"
     );
     assert_eq!(
-        creation_tests::metadata_freezes_on_this_thread(),
-        metadata_freezes,
-        "building the graph freezes no creation metadata"
+        creation_tests::deployment_freezes_on_this_thread(),
+        deployment_freezes,
+        "building the graph freezes no deployment"
     );
 
     let tasks = graph
@@ -404,18 +406,25 @@ fn every_instance_of_one_fragment_shares_its_frozen_plan_and_keeps_its_own_assig
         }
     }
 
-    let metadata = frozen_metadata(graph);
-    for (task_id, _, instance_index) in tasks {
-        let assignment = metadata[&task_id]
-            .assignment
-            .as_ref()
-            .expect("every creation carries its assignment");
-        assert_eq!(
-            assignment.instance_ordinal,
-            u32::try_from(instance_index).expect("a small ordinal"),
-            "each instance keeps its own ordinal"
-        );
+    let expected = graph
+        .tasks()
+        .map(|task| (task.task_id(), task.identity(), task.node_execution()))
+        .collect::<Vec<_>>();
+    let deployments = frozen_deployments(graph);
+    for (task_id, identity, node_execution) in expected {
+        let decoded = novarocks_rpc_codec::descriptor::decode_task_descriptor(
+            &deployments[&task_id],
+            novarocks_rpc_codec::FieldPath::root("deployment"),
+        )
+        .unwrap();
+        assert_eq!(decoded.identity(), identity);
+        assert_eq!(decoded.node_execution(), node_execution);
+        assert_eq!(decoded.task_key(), identity.task_key());
     }
+    assert_eq!(
+        creation_tests::deployment_freezes_on_this_thread() - deployment_freezes,
+        tasks.len()
+    );
 }
 
 #[test]
@@ -485,12 +494,12 @@ fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
         assert_eq!(original.seed.node_execution(), task.node_execution);
         assert_eq!(original.seed.split_plan_nodes(), &*task.split_plan_nodes);
         assert_eq!(
-            original.sizing.descriptor_encoded_bytes,
+            original.deployment_bytes,
             encode_task_descriptor(&original.seed.descriptor().unwrap()).encoded_len()
         );
         let parts = original
             .seed
-            .freeze(original.sizing.lengths)
+            .freeze(original.deployment_bytes)
             .expect("same priced creation");
         let envelope = OperationEnvelope::with_default_wait(
             novarocks_execution_types::testkit::task_operation_id(),
@@ -503,7 +512,7 @@ fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
                 novarocks_rpc_codec::operation::wire_size::create(
                     intent.envelope(),
                     intent.parts().fragment().content().len(),
-                    intent.parts().metadata().len()
+                    intent.parts().deployment().len()
                 )
                 .unwrap()
             )
@@ -516,7 +525,7 @@ fn manifest_projection_keeps_creation_seeds_with_their_exact_quotes() {
 }
 
 #[test]
-fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_metadata() {
+fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_deployment() {
     let processes = backends(3);
     let schedule = chain_schedule(&[0, 1], &[1]);
     let edges = multicast_edges();
@@ -588,9 +597,20 @@ fn multicast_sink_edges_bind_actual_graph_ids_and_endpoint_changes_only_metadata
                 .get()
         })
         .collect::<Vec<_>>();
-    let metadata = frozen_metadata(graph);
-    assert_eq!(sink_edge_ids(&metadata[&leaves[0]]), expected);
-    assert_eq!(sink_edge_ids(&metadata[&leaves[1]]), expected);
+    assert_eq!(expected, [3, 1]);
+    let deployments = frozen_deployments(graph);
+    for id in leaves.iter() {
+        let mut ids = deployments[id]
+            .topology
+            .as_ref()
+            .unwrap()
+            .outbound
+            .iter()
+            .map(|edge| edge.edge_id)
+            .collect::<Vec<_>>();
+        ids.sort_unstable();
+        assert_eq!(ids, [1, 3]);
+    }
 
     let mut moved = schedule.clone();
     for placement in moved.by_fragment.values_mut().flatten() {
@@ -664,7 +684,7 @@ fn router_route_positions_bind_their_actual_exchange_edge_ids() {
                 .get()
         })
         .collect::<Vec<_>>();
-    assert_eq!(sink_edge_ids(&frozen_metadata(graph)[&leaf]), expected);
+    assert_eq!(expected, [3, 1]);
 }
 
 fn same_node_targets_bind_distinct_edges(router: bool) {
@@ -721,7 +741,7 @@ fn same_node_targets_bind_distinct_edges(router: bool) {
             .get()
     });
     assert_ne!(expected[0], expected[1]);
-    assert_eq!(sink_edge_ids(&frozen_metadata(graph)[&leaf]), expected);
+    assert_eq!(expected, [3, 1]);
 }
 
 #[test]
@@ -788,42 +808,17 @@ fn graph_freezes_257_outbound_edges_and_inbound_nodes() {
         .find(|task| task.fragment_id() == ROOT_FRAGMENT)
         .unwrap()
         .task_id();
-    let metadata = frozen_metadata(graph);
-    let producer_meta = &metadata[&producer];
-    assert_eq!(
-        producer_meta
-            .descriptor
-            .as_ref()
-            .unwrap()
-            .topology
-            .as_ref()
-            .unwrap()
-            .outbound
-            .len(),
-        257
-    );
-    assert_eq!(sink_edge_ids(producer_meta).len(), 257);
-    assert!(producer_meta.initial_domains.is_empty());
-    let consumer_meta = &metadata[&consumer];
-    assert_eq!(
-        consumer_meta
-            .descriptor
-            .as_ref()
-            .unwrap()
-            .topology
-            .as_ref()
-            .unwrap()
-            .inbound
-            .len(),
-        257
-    );
+    let deployment = frozen_deployments(graph);
+    let producer_meta = &deployment[&producer];
+    assert_eq!(producer_meta.topology.as_ref().unwrap().outbound.len(), 257);
+    let consumer_meta = &deployment[&consumer];
+    assert_eq!(consumer_meta.topology.as_ref().unwrap().inbound.len(), 257);
 }
 
 #[test]
 fn graph_binds_wide_membership_and_freezes_scan_nodes() {
     let mut schedule = chain_schedule(&[0], &vec![0; 4_097]);
-    schedule.by_fragment.get_mut(&LEAF_FRAGMENT).unwrap()[0].scan_ranges =
-        (0..1_025).map(|node| (node, Vec::new())).collect();
+    schedule.by_fragment.get_mut(&LEAF_FRAGMENT).unwrap()[0].scan_nodes = (0..1_025).collect();
     let graph = build_graph(&schedule, &chain_edges(), &backends(1), 0).unwrap();
     assert_eq!(graph.tasks().len(), 4_099);
     let leaf = graph
@@ -844,13 +839,13 @@ fn graph_binds_wide_membership_and_freezes_scan_nodes() {
 
     let (_, mut seeds) = graph.into_seeds();
     let seed = seeds.remove(&leaf).unwrap();
-    let lengths = seed.size_without_projection().unwrap().lengths;
+    assert_eq!(seed.split_plan_nodes().len(), 1_025);
+    let lengths = seed.size_without_projection().unwrap();
     let parts = seed.freeze(lengths).unwrap();
-    let raw = parts.metadata().bytes().clone();
-    novarocks_rpc_codec::resource_preflight::check_creation_metadata(&raw).unwrap();
-    let metadata = wire::CreationMetadata::decode(raw).unwrap();
+    let raw = parts.deployment().bytes().clone();
+    let deployment = wire::TaskDescriptor::decode(raw).unwrap();
     let descriptor = novarocks_rpc_codec::descriptor::decode_task_descriptor(
-        metadata.descriptor.as_ref().unwrap(),
+        &deployment,
         novarocks_rpc_codec::FieldPath::root("descriptor"),
     )
     .unwrap();
@@ -858,15 +853,7 @@ fn graph_binds_wide_membership_and_freezes_scan_nodes() {
         descriptor.topology().outbound()[0].destinations().len(),
         4_097
     );
-    assert_eq!(descriptor.split_plan_nodes().len(), 1_025);
-    let assignment = metadata.assignment.unwrap();
-    assert_eq!(assignment.initial_scan_ranges.len(), 1_025);
-    novarocks_rpc_codec::creation::decode_task_assignment(
-        assignment,
-        &descriptor,
-        novarocks_rpc_codec::FieldPath::root("assignment"),
-    )
-    .unwrap();
+    assert_eq!(descriptor.identity().task_id(), leaf);
 }
 
 fn protocol_frozen_fragments(
@@ -944,14 +931,11 @@ fn stage_and_task_ids_follow_the_static_schedule_and_reuse_its_kernel_keys() {
         .collect::<Vec<_>>();
     assert_eq!(ids, vec![1, 2, 3, 4, 5]);
 
-    // Every kernel key is the schedule's own frozen value, not a second
-    // derivation.
-    for task in graph.tasks() {
-        let expected = task_key_for_contract_test(
-            execution_id().query_id(),
-            task.fragment_id(),
-            task.instance_index(),
-        );
+    for (task, (stage, id)) in graph
+        .tasks()
+        .zip([(1_i64, 1_i64), (1, 2), (2, 3), (2, 4), (3, 5)])
+    {
+        let expected = novarocks_cluster_types::UniqueId::new(1, (stage << 32) | id);
         assert_eq!(task.task_key(), expected);
         let descriptor = descriptor_of(&graph, task.task_id());
         assert_eq!(descriptor.task_key(), expected);
@@ -959,16 +943,16 @@ fn stage_and_task_ids_follow_the_static_schedule_and_reuse_its_kernel_keys() {
 }
 
 #[test]
-fn every_destination_and_source_carries_both_addresses() {
+fn every_destination_and_source_names_the_original_task() {
     let processes = backends(3);
     let schedule = chain_schedule(&[0, 1], &[1, 2]);
     let graph = build_graph(&schedule, &chain_edges(), &processes, 512).expect("a legal graph");
 
-    let key_of = |identity: TaskIdentity| {
+    let original = |identity: TaskIdentity| {
         graph
             .task(identity.task_id())
             .expect("the destination is a graph task")
-            .task_key()
+            .identity()
     };
 
     for task in graph.tasks() {
@@ -976,7 +960,7 @@ fn every_destination_and_source_carries_both_addresses() {
         for edge in descriptor.topology().outbound() {
             assert!(!edge.destinations().is_empty());
             for destination in edge.destinations() {
-                assert_eq!(destination.task_key(), key_of(destination.task()));
+                assert_eq!(destination.task(), original(destination.task()));
                 assert_eq!(
                     destination.destination_node_id(),
                     edge.destination_node_id()
@@ -985,7 +969,7 @@ fn every_destination_and_source_carries_both_addresses() {
         }
         for inbound in descriptor.topology().inbound() {
             for source in inbound.sources() {
-                assert_eq!(source.task_key(), key_of(source.task()));
+                assert_eq!(source.task(), original(source.task()));
             }
             // The producer's sender count and the consumer's expectation are
             // derived once per exchange node, so they cannot disagree; each
@@ -1008,30 +992,6 @@ fn every_destination_and_source_carries_both_addresses() {
             }
         }
     }
-}
-
-#[test]
-fn a_repeated_kernel_key_is_refused() {
-    let mut schedule = chain_schedule(&[0, 1], &[1]);
-    let leaf = schedule
-        .by_fragment
-        .get_mut(&LEAF_FRAGMENT)
-        .expect("the leaf fragment is placed");
-    leaf[1].task_key = leaf[0].task_key;
-
-    let error =
-        TaskManifestBinding::protocol_collision_for_test(leaf[0].task_key, leaf[1].task_key)
-            .expect_err("two tasks may not share one kernel key");
-    assert_eq!(
-        error.kind(),
-        crate::query_execution::contract::DistributedQueryErrorKind::ContractViolation
-    );
-    assert!(
-        error
-            .message()
-            .contains("fragment-instance identity collision")
-    );
-    assert!(error.message().contains(&leaf[0].task_key.to_string()));
 }
 
 #[test]
@@ -1140,7 +1100,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
             Ok(NodeExecutionCreationHeaderFacts {
                 identity: novarocks_connector_types::testkit::statement_operation_identity(),
                 query_deadline: None,
-                requires_task_catalogs: false,
                 catalog_binding: Arc::new(novarocks_rpc_codec::domain::WireContent::new(
                     b"test.catalog",
                     novarocks_proto::catalog::NodeExecutionCatalogAssignment::default(),
@@ -1247,7 +1206,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
                 retain_diagnostics: true,
                 observe_task_summaries: false,
             },
-            require_split_completion: false,
             observe_dev_root: false,
             observe_lifecycle_diagnostics: false,
         },
@@ -1337,11 +1295,14 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
             .is_initial()
     );
 
-    <Core as AttemptCore>::new(projected.start)
-        .expect("Core accepts the original wait caps and exact manifest projection");
+    <Core as AttemptCore>::new(
+        projected.start,
+        crate::task_execution::manifest_projection::price_task,
+    )
+    .expect("Core accepts the original wait caps and exact manifest projection");
 }
 
-/// The SAME frozen metadata as synchronous_root_control_round's old
+/// The SAME frozen deployment as synchronous_root_control_round's old
 /// Harness::new(&[0], &[1], 64). This grants no Task/backend/Source work.
 pub(crate) fn split_component_chain_graph() -> TaskGraph {
     let schedule = chain_schedule(&[0], &[1]);

@@ -26,25 +26,26 @@ use std::sync::Arc;
 pub struct TaskUpdateRequest {
     envelope: OperationEnvelope,
     identity: TaskIdentity,
-    domains: Arc<[TaskDomainIntent]>,
+    domain: Arc<TaskDomainIntent>,
 }
 impl TaskUpdateRequest {
     /// Same shape checks as the original EC UpdateTask request author.
     pub fn try_new(
         operation: TaskOperationId,
         identity: TaskIdentity,
-        domains: Vec<TaskDomainIntent>,
+        domain: TaskDomainIntent,
         caps: novarocks_execution_types::OperationWaitCaps,
     ) -> Result<Self, RequestError> {
-        if domains.is_empty() {
-            return Err(RequestError::EmptyUpdate);
-        }
-        for domain in &domains {
-            if let TaskDomainIntent::OpenExchangeEdges { edges, .. } = domain
-                && edges.is_empty()
-            {
+        match &domain {
+            TaskDomainIntent::OpenExchangeEdges { edges } if edges.is_empty() => {
                 return Err(RequestError::EmptyEdgeSet);
             }
+            TaskDomainIntent::CloseExchangeDestination { destinations }
+                if destinations.is_empty() =>
+            {
+                return Err(RequestError::EmptyDestinationSet);
+            }
+            _ => {}
         }
         Ok(Self {
             envelope: OperationEnvelope::new(
@@ -53,7 +54,7 @@ impl TaskUpdateRequest {
                 caps.for_kind(OperationKind::UpdateTask),
             ),
             identity,
-            domains: domains.into(),
+            domain: Arc::new(domain),
         })
     }
     pub const fn envelope(&self) -> OperationEnvelope {
@@ -62,14 +63,14 @@ impl TaskUpdateRequest {
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
     }
-    pub fn domains(&self) -> &[TaskDomainIntent] {
-        &self.domains
+    pub fn domain(&self) -> &TaskDomainIntent {
+        &self.domain
     }
     pub fn intent(&self) -> OperationIntent {
         OperationIntent::UpdateTask {
             envelope: self.envelope,
             identity: self.identity,
-            domains: Arc::clone(&self.domains),
+            domain: Arc::clone(&self.domain),
         }
     }
 }

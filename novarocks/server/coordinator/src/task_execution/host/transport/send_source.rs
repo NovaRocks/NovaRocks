@@ -28,7 +28,6 @@ use crate::{
         transport_withdrawal::AttemptEffectEnvelope,
     },
     rpc::{apply_send_owner::ApplySendPort, transport::Client},
-    task_execution::host::failure_lifecycle::LifecycleStarts,
 };
 use novarocks_attempt::effect::EffectBody;
 use novarocks_control_runtime::{
@@ -103,7 +102,6 @@ pub(crate) struct PreparedActorSend {
     batch: PreparedSendBatch,
     context: SendContext,
     reports: Arc<ActorSendReports>,
-    lifecycle: Option<LifecycleStarts>,
 }
 
 impl PreparedActorSend {
@@ -156,15 +154,13 @@ impl PreparedActorSend {
                 batch,
                 context,
                 reports,
-                lifecycle: None,
             }),
             Err(error) => Err((error, context, reports)),
         }
     }
 
-    pub(super) fn with_lifecycle(mut self, original: LifecycleStarts) -> Self {
-        self.lifecycle = Some(original);
-        self
+    pub(super) fn reports(&self) -> &Arc<ActorSendReports> {
+        &self.reports
     }
 
     pub(super) fn bind_tracked(
@@ -241,7 +237,6 @@ impl PreparedActorSend {
                 apply: context.apply,
                 reports: super::send_reports::SendReports::Actor(self.reports),
                 clock: context.clock,
-                lifecycle: self.lifecycle,
             }))
         })
         .unwrap_or_else(|refused| std::panic::resume_unwind(Box::new(refused)));

@@ -111,7 +111,6 @@ fn operator_program(source: &Program) -> novarocks_local_program::LocalProgram {
         CompileProfile::new(
             NonZeroUsize::new(1).unwrap(),
             None,
-            output.identity().unwrap(),
             KernelAbiVersion::CURRENT,
         ),
         BindingRequirements::try_new(vec![BindingRequirement::ResultSink { layout: output }])

@@ -6,7 +6,5 @@
 mod runtime;
 mod scope;
 
-pub use runtime::{
-    ControlTransportExecutor, CoordinationExecutor, CoordinationRuntime, JobExecutor,
-};
+pub use runtime::{CoordinationExecutor, CoordinationRuntime, JobExecutor, TransportExecutor};
 pub use scope::{JobExit, JobScope, OutstandingJobs, ReadAbort, WaitStatus};

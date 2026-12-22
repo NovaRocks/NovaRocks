@@ -97,13 +97,21 @@ pub trait StepOperator: Send {
     fn source_drain(&mut self) -> ExecutionResult<Option<SourceDrain>> {
         Ok(None)
     }
-    /// Ordinary outputs have their own allocation owner. A root receiver
-    /// overrides this to acquire its finite input overlap before production.
+    /// A fanout can inspect live branch pressure without taking a grant.
+    fn upstream_wait(&self) -> ExecutionResult<Option<super::step::WaitFact>> {
+        Ok(None)
+    }
+    /// Recheck live output capacity before the producer pulls. A Root
+    /// receiver also acquires its single input position here.
     fn reserve_upstream(
         &mut self,
         _ctx: &mut DriverStep<'_>,
     ) -> ExecutionResult<super::step::UpstreamPull> {
-        Ok(super::step::UpstreamPull::Uncovered)
+        use super::step::UpstreamPull;
+        Ok(match self.upstream_wait()? {
+            Some(wait) => UpstreamPull::Wait(wait),
+            None => UpstreamPull::Uncovered,
+        })
     }
     /// Only an exact root materializer uses this borrowed grant for allocation.
     /// Ordinary producers retain their own funding and finish in one call.
@@ -344,6 +352,10 @@ pub trait TransformKernel: Send {
     fn start(&self) -> TransformStart {
         TransformStart::NeedInput
     }
+    /// A cached NeedInput does not reserve space in a shared buffer.
+    fn upstream_wait(&self) -> ExecutionResult<Option<super::step::WaitFact>> {
+        Ok(None)
+    }
     /// Inspect readiness with the raw envelope still owned by the edge. Only
     /// metadata is public here; prepared columns are available in apply.
     fn admission(
@@ -498,6 +510,9 @@ impl<K: TransformKernel, P: InputPreparation<K>> StepOperator for Transform<K, P
     }
     fn initial_step(&self) -> NextStep {
         self.next.clone()
+    }
+    fn upstream_wait(&self) -> ExecutionResult<Option<super::step::WaitFact>> {
+        self.kernel.upstream_wait()
     }
     fn try_push(&mut self, ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
         if let Some(failure) = &self.failure {

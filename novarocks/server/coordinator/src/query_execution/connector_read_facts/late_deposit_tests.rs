@@ -797,6 +797,7 @@ fn original_connector_completion_fixture(
     let host = Arc::new(ConnectorControlHost::new());
     host.register_role_binding(
         ConnectorControlRoleBinding::try_new(
+            std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
             NormalizedCatalogProperties::try_new(props).unwrap(),
             generic,
             Some(ConnectorControlReadBinding::new(
@@ -1288,6 +1289,7 @@ fn frozen_mv_target_routing_preserves_exact_connector_facts_and_generic_history(
     let host = ConnectorControlHost::new();
     host.register_role_binding(
         ConnectorControlRoleBinding::try_new(
+            std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
             NormalizedCatalogProperties::try_new(props).unwrap(),
             generic,
             Some(ConnectorControlReadBinding::new(
@@ -1596,6 +1598,7 @@ fn original_prepared_source_routing_uses_to_and_refuses_missing_or_foreign_facts
     let host = ConnectorControlHost::new();
     host.register_role_binding(
         ConnectorControlRoleBinding::try_new(
+            std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
             NormalizedCatalogProperties::try_new(props).unwrap(),
             generic,
             Some(ConnectorControlReadBinding::new(

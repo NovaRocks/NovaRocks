@@ -18,7 +18,7 @@
 //! Checked diagnostic provenance for the actual local execution entities.
 //! Diagnostic sources never replace an exact runtime binding identity.
 
-use crate::{MAX_PROGRAM_NODES, ProgramNodeId};
+use crate::ProgramNodeId;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
@@ -102,9 +102,6 @@ pub struct LocalOperatorProvenance {
     pub metrics: OperatorMetricAggregation,
 }
 
-pub const MAX_PROFILE_OPERATORS: usize = MAX_PROGRAM_NODES;
-pub const MAX_PROFILE_REFERENCES: usize = 262_144;
-
 #[derive(Clone, Debug)]
 pub struct ProgramProvenance {
     operators: Arc<BTreeMap<LocalOperatorId, LocalOperatorProvenance>>,
@@ -152,28 +149,14 @@ impl ProgramProvenance {
         control: &dyn PureCompileControl,
     ) -> Result<Self, ProvenanceError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
-        if operators.len() > MAX_PROFILE_OPERATORS
-            || lowered_node_count > MAX_PROGRAM_NODES
-            || allowed_sources.len() > MAX_PROGRAM_NODES
-        {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         if operators.is_empty() {
             return Err(ProvenanceError::Empty);
         }
-        let mut reference_count = 0usize;
-        // Bound the complete graph before indexes/normalization allocations.
-        for operator in &operators {
-            reference_count = reference_count
-                .checked_add(operator.lowered_nodes.len())
-                .and_then(|n| n.checked_add(operator.sources.len()))
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            if reference_count > MAX_PROFILE_REFERENCES {
-                return Err(CompileControlError::ResourceExhausted.into());
-            }
-            work.step()?;
-        }
-        let mut covered = vec![false; lowered_node_count];
+        let mut covered = Vec::new();
+        covered
+            .try_reserve_exact(lowered_node_count)
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        covered.resize(lowered_node_count, false);
         let mut indexed = BTreeMap::new();
         let mut split_pieces = BTreeSet::new();
         let mut direct_sources = BTreeSet::new();

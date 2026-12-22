@@ -48,11 +48,10 @@ pub fn values() -> (StaticValues, StaticLayout) {
     )
 }
 
-pub fn profile(layout: &StaticLayout) -> CompileProfile {
+pub fn profile() -> CompileProfile {
     CompileProfile::new(
         NonZeroUsize::new(1).unwrap(),
         None,
-        layout.identity().unwrap(),
         KernelAbiVersion::CURRENT,
     )
 }

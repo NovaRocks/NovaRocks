@@ -108,7 +108,7 @@ pub(crate) fn create_external_view(
         context.current_catalog.unwrap_or(DEFAULT_CATALOG),
         context.current_database,
     )?;
-    let columns = engine.analyze_view_definition(
+    let (columns, reads) = engine.analyze_view_definition(
         crate::view::ViewDefinitionAnalysisRequest {
             catalog: &definition.resolution.default_catalog,
             database: &definition.resolution.default_database,
@@ -119,30 +119,38 @@ pub(crate) fn create_external_view(
         },
         connector_context,
     )?;
-    let name = qualified_view_name(&target);
-    engine
-        .create_external_view(
-            CreateExternalViewRequest {
-                target,
-                columns,
-                definition,
-                comment: statement.comment.map(str::to_owned),
-                or_replace: statement.or_replace,
-                if_not_exists: statement.if_not_exists,
-                properties: Vec::new(),
+    Ok(ViewStatementResult::PreparedCreate(Box::new(
+        crate::view::PreparedViewCreation {
+            reads,
+            publication: crate::view::ViewPublication::External {
+                span: statement.span,
+                request: CreateExternalViewRequest {
+                    target,
+                    columns,
+                    definition,
+                    comment: statement.comment.map(str::to_owned),
+                    or_replace: statement.or_replace,
+                    if_not_exists: statement.if_not_exists,
+                    properties: Vec::new(),
+                },
             },
-            connector_context,
-        )
+        },
+    )))
+}
+
+pub(crate) fn publish_external_view(
+    engine: &dyn ViewEngine,
+    request: CreateExternalViewRequest,
+    source: &str,
+    span: novarocks_sql_parser::Span,
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+) -> Result<(), crate::api::CommandError> {
+    let name = qualified_view_name(&request.target);
+    engine
+        .create_external_view(request, context)
         .map_err(|error| {
-            present_view_mutation_error(
-                error,
-                ViewMutation::Create,
-                &name,
-                statement.source,
-                statement.span,
-            )
-        })?;
-    Ok(ViewStatementResult::Ok)
+            present_view_mutation_error(error, ViewMutation::Create, &name, source, span)
+        })
 }
 
 pub(crate) fn drop_external_view(

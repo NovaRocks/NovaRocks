@@ -113,7 +113,7 @@ fn controlled_grants(
         parameters["task_selector"] = serde_json::json!("remote-writer-sender");
     }
     if replay {
-        parameters["hold_split_consumption_until_replay"] = serde_json::json!(true);
+        parameters["hold_terminal_status_until_replay"] = serde_json::json!(true);
     }
     let mut domain_grants = vec![DomainGrant {
         domain: "native".into(),

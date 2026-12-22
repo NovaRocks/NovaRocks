@@ -48,6 +48,9 @@
 | [`s3.path-style-access`](../storage/properties.md#s3path-style-access) | coordinator, worker | supported |
 | [`s3.region`](../storage/properties.md#s3region) | coordinator, worker | supported |
 | [`s3.security-mapping.enabled`](../storage/properties.md#s3security-mappingenabled) | coordinator, worker | supported |
+| [`security.config-file`](connector-keys.md#securityconfig-file) | coordinator | required |
+| [`security.json-pointer`](connector-keys.md#securityjson-pointer) | coordinator | supported |
+| [`security.refresh-period`](connector-keys.md#securityrefresh-period) | coordinator | supported |
 
 ## `config.properties`
 
@@ -65,7 +68,10 @@
 | [`enable-dynamic-filtering`](query-keys.md#enable-dynamic-filtering) | coordinator | supported |
 | [`event-listener.config-files`](http-keys.md#event-listenerconfig-files) | coordinator | supported |
 | [`exchange-manager.config-file`](http-keys.md#exchange-managerconfig-file) | coordinator, worker | supported |
+| [`exchange.http-client.max-content-length`](query-keys.md#exchangehttp-clientmax-content-length) | worker | supported |
+| [`exchange.http-client.max-response-content-length`](query-keys.md#exchangehttp-clientmax-response-content-length) | worker | supported |
 | [`exchange.max-buffer-size`](query-keys.md#exchangemax-buffer-size) | worker | supported |
+| [`exchange.max-response-size`](query-keys.md#exchangemax-response-size) | worker | supported |
 | [`http-server.authentication.allow-insecure-over-http`](http-keys.md#http-serverauthenticationallow-insecure-over-http) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.file`](http-keys.md#http-serverauthenticationinsecureuser-mappingfile) | coordinator, worker | supported |
 | [`http-server.authentication.insecure.user-mapping.pattern`](http-keys.md#http-serverauthenticationinsecureuser-mappingpattern) | coordinator, worker | supported |
@@ -86,18 +92,24 @@
 | [`http-server.https.ssl-context.refresh-time`](http-keys.md#http-serverhttpsssl-contextrefresh-time) | coordinator, worker | supported |
 | [`http-server.net.max-idle-time`](http-keys.md#http-servernetmax-idle-time) | coordinator, worker | supported |
 | [`http-server.process-forwarded`](http-keys.md#http-serverprocess-forwarded) | coordinator, worker | supported |
+| [`http.authentication.jwt.key-file`](http-keys.md#httpauthenticationjwtkey-file) | coordinator, worker | supported |
+| [`http.authentication.jwt.required-audience`](http-keys.md#httpauthenticationjwtrequired-audience) | coordinator, worker | supported |
+| [`http.authentication.jwt.required-issuer`](http-keys.md#httpauthenticationjwtrequired-issuer) | coordinator, worker | supported |
 | [`internal-communication.https.required`](node-keys.md#internal-communicationhttpsrequired) | coordinator, worker | supported |
 | [`internal-communication.shared-secret`](node-keys.md#internal-communicationshared-secret) | coordinator, worker | required |
 | [`log.enable-console`](http-keys.md#logenable-console) | coordinator, worker | supported |
 | [`log.levels-file`](http-keys.md#loglevels-file) | coordinator, worker | supported |
 | [`log.max-size`](http-keys.md#logmax-size) | coordinator, worker | supported |
 | [`log.max-total-size`](http-keys.md#logmax-total-size) | coordinator, worker | supported |
+| [`log.output-file`](http-keys.md#logoutput-file) | coordinator, worker | supported |
 | [`log.path`](http-keys.md#logpath) | coordinator, worker | supported |
 | [`management.user`](http-keys.md#managementuser) | coordinator, worker | supported |
 | [`management.user.https-enabled`](http-keys.md#managementuserhttps-enabled) | coordinator, worker | supported |
 | [`max-recursion-depth`](query-keys.md#max-recursion-depth) | coordinator | supported |
 | [`memory.heap-headroom-per-node`](query-keys.md#memoryheap-headroom-per-node) | worker | resource-protection (delete if unavailable) |
+| [`node.ip`](node-keys.md#nodeip) | coordinator, worker | supported |
 | [`password-authenticator.config-files`](http-keys.md#password-authenticatorconfig-files) | coordinator, worker | supported |
+| [`plugin.config-dir`](node-keys.md#pluginconfig-dir) | coordinator, worker | supported |
 | [`query.client.timeout`](query-keys.md#queryclienttimeout) | coordinator | supported |
 | [`query.low-memory-killer.policy`](query-keys.md#querylow-memory-killerpolicy) | coordinator | supported |
 | [`query.max-concurrent-queries`](query-keys.md#querymax-concurrent-queries) | coordinator | supported |
@@ -114,6 +126,7 @@
 | [`sql.forced-session-time-zone`](query-keys.md#sqlforced-session-time-zone) | coordinator | supported |
 | [`task.client.timeout`](query-keys.md#taskclienttimeout) | worker | supported |
 | [`task.info.max-age`](query-keys.md#taskinfomax-age) | worker | supported |
+| [`task.max-local-exchange-buffer-size`](query-keys.md#taskmax-local-exchange-buffer-size) | worker | supported |
 | [`task.termination-timeout`](query-keys.md#tasktermination-timeout) | coordinator, worker | supported |
 
 ## `node.properties`
@@ -126,6 +139,7 @@
 | [`node.id`](lookup.md#nodeid) | coordinator, worker | supported |
 | [`node.internal-address`](node-keys.md#nodeinternal-address) | coordinator, worker | supported |
 | [`node.internal-address-source`](node-keys.md#nodeinternal-address-source) | coordinator, worker | supported |
+| [`node.ip`](node-keys.md#nodeip) | coordinator, worker | supported |
 | [`node.prefer-ipv6-address`](node-keys.md#nodeprefer-ipv6-address) | coordinator, worker | supported |
 
 ## `novarocks.properties`
@@ -184,11 +198,8 @@
 | [`novarocks.runtime.io-coalesce-read-enable`](runtime-keys.md#novarocksruntimeio-coalesce-read-enable) | coordinator, worker | supported |
 | [`novarocks.runtime.io-coalesce-read-max-buffer-size`](runtime-keys.md#novarocksruntimeio-coalesce-read-max-buffer-size) | coordinator, worker | supported |
 | [`novarocks.runtime.io-coalesce-read-max-distance-size`](runtime-keys.md#novarocksruntimeio-coalesce-read-max-distance-size) | coordinator, worker | supported |
-| [`novarocks.runtime.local-exchange-buffer-mem-limit-per-driver`](runtime-keys.md#novarocksruntimelocal-exchange-buffer-mem-limit-per-driver) | worker | supported |
-| [`novarocks.runtime.local-exchange-max-buffered-rows`](runtime-keys.md#novarocksruntimelocal-exchange-max-buffered-rows) | worker | supported |
 | [`novarocks.runtime.mem-limit`](query-keys.md#novarocksruntimemem-limit) | coordinator, worker | supported |
 | [`novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms`](runtime-keys.md#novarocksruntimemv-rewrite-index-reconciliation-interval-ms) | coordinator | supported |
-| [`novarocks.runtime.operator-buffer-chunks`](runtime-keys.md#novarocksruntimeoperator-buffer-chunks) | worker | supported |
 | [`novarocks.runtime.optimizer-query-mem-limit-bytes`](query-keys.md#novarocksruntimeoptimizer-query-mem-limit-bytes) | coordinator | supported |
 | [`novarocks.runtime.pipeline-exec-thread-pool-thread-num`](runtime-keys.md#novarocksruntimepipeline-exec-thread-pool-thread-num) | coordinator, worker | supported |
 | [`novarocks.runtime.prefetch-input-bytes-per-stream`](runtime-keys.md#novarocksruntimeprefetch-input-bytes-per-stream) | worker | supported |
@@ -201,8 +212,6 @@
 | [`novarocks.runtime.query-control-task-update-retry-initial-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-initial-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-retry-max-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-max-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-rpc-timeout-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-rpc-timeout-ms) | coordinator | supported |
-| [`novarocks.runtime.result-retained-bytes-per-process`](runtime-keys.md#novarocksruntimeresult-retained-bytes-per-process) | worker | supported |
-| [`novarocks.runtime.result-retained-bytes-per-root`](runtime-keys.md#novarocksruntimeresult-retained-bytes-per-root) | worker | supported |
 | [`novarocks.runtime.root-result-producer-positions`](runtime-keys.md#novarocksruntimeroot-result-producer-positions) | worker | supported |
 | [`novarocks.runtime.root-result-producer-stack-bytes`](runtime-keys.md#novarocksruntimeroot-result-producer-stack-bytes) | worker | supported |
 | [`novarocks.runtime.root-result-producer-threads`](runtime-keys.md#novarocksruntimeroot-result-producer-threads) | worker | supported |
@@ -248,6 +257,7 @@
 
 | 键 | 声明角色 | 状态 |
 |---|---|---|
+| [`access-control.name`](http-keys.md#access-controlname) | coordinator, worker | required |
 | [`file.auth-token-cache.max-size`](http-keys.md#fileauth-token-cachemax-size) | coordinator, worker | supported |
 | [`file.group-file`](http-keys.md#filegroup-file) | coordinator, worker | required |
 | [`file.password-file`](http-keys.md#filepassword-file) | coordinator, worker | required |
@@ -268,3 +278,6 @@
 | [`ldap.user-base-dn`](http-keys.md#ldapuser-base-dn) | coordinator, worker | supported |
 | [`ldap.user-bind-pattern`](http-keys.md#ldapuser-bind-pattern) | coordinator, worker | supported |
 | [`password-authenticator.name`](http-keys.md#password-authenticatorname) | coordinator, worker | required |
+| [`security.config-file`](http-keys.md#securityconfig-file) | coordinator, worker | required |
+| [`security.json-pointer`](http-keys.md#securityjson-pointer) | coordinator, worker | supported |
+| [`security.refresh-period`](http-keys.md#securityrefresh-period) | coordinator, worker | supported |

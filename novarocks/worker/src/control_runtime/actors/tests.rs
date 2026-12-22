@@ -81,7 +81,6 @@ pub(in crate::control_runtime) fn initial_establishment()
         payload: PayloadId(1),
         elected_at: MonotonicInstant::ORIGIN,
         semantics: novarocks_worker_decisions::control::HeaderFacts {
-            requires_task_catalogs: false,
             catalog: ContentFingerprint::from_bytes([1; 16]),
             shared_filter: ContentFingerprint::from_bytes([2; 16]),
             identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -109,31 +108,15 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
         PreparationOutcome, PreparationQueue,
     };
     use crate::task_port::TaskPendingNotice;
-    use novarocks_execution_types::{CreationContent, FrozenBytes, TaskCreationInput};
-    use std::{any::Any, sync::Arc};
+    use novarocks_execution_types::{FrozenBytes, TaskCreationInput};
+    use std::sync::Arc;
     struct Pending;
     impl TaskPendingNotice for Pending {
         fn pending(&self) {}
     }
-    #[derive(Debug)]
-    struct Assignment;
-    impl CreationContent for Assignment {
-        fn encoded_len(&self) -> usize {
-            0
-        }
-        fn retained_bytes(&self) -> usize {
-            0
-        }
-        fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-            self
-        }
-    }
     let mut f = Fixture::new();
     let task = task(f.identity, 1);
-    let input = TaskCreationInput::new(
-        FrozenBytes::freeze(bytes::Bytes::new()),
-        Box::new(Assignment),
-    );
+    let input = TaskCreationInput::new(FrozenBytes::freeze_encoded(b"owned".to_vec()));
     let cost = CreationCost {
         input_retained_bytes: u64::try_from(input.retained_bytes()).unwrap(),
         ingress_retained_bytes: 2,
@@ -227,8 +210,7 @@ fn actual_accepted_guard_moves_once_to_the_host_preparation_queue_and_retains_cl
     f.drain(loaded);
     assert!(matches!(
         queue.pop().unwrap().run(|input, _| {
-            let (_, assignment) = input.into_parts();
-            assert!(assignment.into_stored().downcast::<Assignment>().is_ok());
+            assert_eq!(input.into_package().bytes().as_ref(), b"owned");
         }),
         PreparationOutcome::Returned(())
     ));
@@ -1014,34 +996,17 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
     };
     use novarocks_control_runtime::transaction::RuntimeError;
     use novarocks_control_runtime_core::scope::ScopeError;
-    use novarocks_execution_types::{CreationContent, FrozenBytes, TaskCreationInput};
-    use std::{
-        any::Any,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
+    use novarocks_execution_types::{FrozenBytes, TaskCreationInput};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     };
 
     #[derive(Debug)]
-    struct Assignment {
-        reads: Arc<AtomicUsize>,
+    struct PackageCustody {
         drops: Arc<AtomicUsize>,
     }
-    impl CreationContent for Assignment {
-        fn encoded_len(&self) -> usize {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            5
-        }
-        fn retained_bytes(&self) -> usize {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            7
-        }
-        fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-            self
-        }
-    }
-    impl Drop for Assignment {
+    impl Drop for PackageCustody {
         fn drop(&mut self) {
             self.drops.fetch_add(1, Ordering::SeqCst);
         }
@@ -1056,32 +1021,24 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
     assert_eq!(elected.storage, 8);
     assert_eq!(elected.work, node_execution_headers + 8);
 
-    let reads = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
-    let assignment = Box::new(Assignment {
-        reads: reads.clone(),
-        drops: drops.clone(),
-    });
-    let assignment_pointer = std::ptr::from_ref(assignment.as_ref());
-    let frozen = FrozenBytes::freeze(bytes::Bytes::from(vec![3, 5, 7]));
-    let input = TaskCreationInput::new(frozen.clone(), assignment);
-    let descriptor = novarocks_execution_types::TaskDescriptor::try_new(
-        task,
-        novarocks_cluster_types::UniqueId::new(1, 1),
-        std::num::NonZeroUsize::new(1).unwrap(),
-        vec![],
-        novarocks_execution_types::ExchangeTopology::try_new(vec![], vec![]).unwrap(),
-    )
-    .unwrap();
-    let request = Arc::new(
-        novarocks_execution_types::CreateTask::try_new(
-            operation(1),
-            f.identity,
-            descriptor,
-            vec![],
-        )
-        .unwrap(),
+    let frozen = FrozenBytes::freeze_encoded_with_custody(
+        vec![3, 5, 7],
+        PackageCustody {
+            drops: drops.clone(),
+        },
     );
+    let input = TaskCreationInput::new(frozen.clone());
+    let descriptor = novarocks_execution_types::TaskDescriptor::new(
+        task,
+        f.identity.coordinator_process_id(),
+        std::num::NonZeroUsize::new(1).unwrap(),
+        novarocks_execution_types::ExchangeTopology::try_new(vec![], vec![]).unwrap(),
+    );
+    let request = Arc::new(novarocks_execution_types::CreateTask::new(
+        operation(1),
+        descriptor,
+    ));
     let payload = TaskCreatePayload {
         id: PayloadId(1),
         request: request.clone(),
@@ -1103,10 +1060,9 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
     assert!(
         returned
             .input
-            .static_fragment()
+            .fragment_package()
             .shares_backing_with(&frozen)
     );
-    assert_eq!(reads.load(Ordering::SeqCst), 0);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert!(host.loader().is_none());
 
@@ -1216,16 +1172,12 @@ fn stopped_loader_returns_unread_input_and_reaps_only_original_unused_roles() {
         request: returned_request,
         ..
     } = returned;
-    let (returned_frozen, assignment) = input.into_parts();
+    let returned_frozen = input.into_package();
     assert!(returned_frozen.shares_backing_with(&frozen));
-    let assignment = assignment.into_stored().downcast::<Assignment>().unwrap();
-    assert_eq!(std::ptr::from_ref(assignment.as_ref()), assignment_pointer);
-    assert_eq!(reads.load(Ordering::SeqCst), 0);
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
-    drop(assignment);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
     drop(returned_frozen);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
     drop(frozen);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
     drop(returned_request);
     drop(request);
     drop(owned_port);
@@ -1732,7 +1684,6 @@ fn process_control_and_node_execution_share_one_scheduler_with_independent_origi
         f.drain_for(target, input)
     };
     let semantics = HeaderFacts {
-        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([2; 16]),
         identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -1769,7 +1720,6 @@ fn process_control_and_node_execution_share_one_scheduler_with_independent_origi
                                 novarocks_execution_types::NodeExecutionState::Active,
                             ),
                         ),
-                        termination_cause: None,
                     },
                 ),
                 decided_at: MonotonicInstant::from_origin(Duration::from_nanos(1)),
@@ -2089,7 +2039,7 @@ fn exercise_fragment_roles_with_preparation(
         task_port::TaskPendingNotice,
     };
     use novarocks_control_runtime_core::identity::ConsumerId;
-    use novarocks_execution_types::{CreationContent, FrozenBytes, TaskCreationInput};
+    use novarocks_execution_types::{FrozenBytes, TaskCreationInput};
     use std::{
         any::Any,
         sync::{
@@ -2109,19 +2059,6 @@ fn exercise_fragment_roles_with_preparation(
         }
         fn unused(self: Box<Self>) {
             self.0.fetch_add(2, Ordering::SeqCst);
-        }
-    }
-    #[derive(Debug)]
-    struct Assignment;
-    impl CreationContent for Assignment {
-        fn encoded_len(&self) -> usize {
-            0
-        }
-        fn retained_bytes(&self) -> usize {
-            0
-        }
-        fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-            self
         }
     }
     let mut f = Fixture::with_policy();
@@ -2203,37 +2140,26 @@ fn exercise_fragment_roles_with_preparation(
     notice.unused();
     assert_eq!(registration.load(Ordering::SeqCst), 2);
     registration.store(0, Ordering::SeqCst);
-    let input = TaskCreationInput::new(
-        FrozenBytes::freeze(bytes::Bytes::new()),
-        Box::new(Assignment),
-    );
+    let input = TaskCreationInput::new(FrozenBytes::freeze(bytes::Bytes::new()));
     let inbound = novarocks_execution_types::ExchangeInbound::try_new(
         novarocks_execution_types::FragmentNodeId::new(7),
         vec![novarocks_execution_types::ExchangeSource::new(
             self::task(f.identity, 2),
-            novarocks_cluster_types::UniqueId::new(2, 2),
             0,
         )],
         novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
     )
     .unwrap();
-    let descriptor = novarocks_execution_types::TaskDescriptor::try_new(
+    let descriptor = novarocks_execution_types::TaskDescriptor::new(
         task,
-        novarocks_cluster_types::UniqueId::new(1, 1),
+        f.identity.coordinator_process_id(),
         std::num::NonZeroUsize::new(1).unwrap(),
-        vec![],
         novarocks_execution_types::ExchangeTopology::try_new(vec![], vec![inbound]).unwrap(),
-    )
-    .unwrap();
-    let request = Arc::new(
-        novarocks_execution_types::CreateTask::try_new(
-            operation(1),
-            f.identity,
-            descriptor,
-            vec![],
-        )
-        .unwrap(),
     );
+    let request = Arc::new(novarocks_execution_types::CreateTask::new(
+        operation(1),
+        descriptor,
+    ));
     let request_weak = Arc::downgrade(&request);
     let loader = host
         .begin_loader(crate::control_runtime::loading::TaskCreatePayload {

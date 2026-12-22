@@ -83,7 +83,6 @@ fn node_execution_actor() -> ActorId {
 }
 fn semantics() -> HeaderFacts {
     HeaderFacts {
-        requires_task_catalogs: false,
         catalog: ContentFingerprint::from_bytes([1; 16]),
         shared_filter: ContentFingerprint::from_bytes([1; 16]),
         identity: novarocks_execution_types::operation_identity_fingerprint(
@@ -168,14 +167,6 @@ impl crate::TaskProtocolObserver for ConflictObservation {
             "the original replay owes exactly its NodeExecutionConflict event"
         );
         assert_eq!(self.calls.fetch_add(1, Ordering::SeqCst), 0);
-    }
-}
-impl crate::TaskResultLifecycle for ConflictObservation {
-    fn discard_task(&self, _: novarocks_execution_types::TaskIdentity) {
-        panic!("this NodeExecution-only replay admitted no Task result");
-    }
-    fn retire_task_result(&self, _: novarocks_execution_types::TaskIdentity) {
-        panic!("this NodeExecution-only replay admitted no Task result");
     }
 }
 impl crate::TaskExecutionMetrics for ConflictObservation {
@@ -622,7 +613,6 @@ impl RouteFixture {
             ),
             observed.clone(),
             observed.clone(),
-            observed.clone(),
             Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::new()),
         );
         let original_job = self
@@ -731,6 +721,7 @@ impl RouteFixture {
         assert_eq!(self.f.root.reap_ready_requests(32).unwrap(), 1);
         let retained = self.f.host_input(
             ControlInput::ExecutionRetired {
+                decision: None,
                 node_execution: self.f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },
@@ -744,6 +735,7 @@ impl RouteFixture {
         // Root retention timer. This model has already removed that child.
         let expired = self.f.host_input(
             ControlInput::NodeExecutionExpired {
+                decision: None,
                 node_execution: self.f.node_execution,
                 retirement: crate::control_runtime::request_endpoint::local_key(generation().get()),
             },

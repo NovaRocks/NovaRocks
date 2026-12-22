@@ -20,7 +20,7 @@
 /// The frozen program site's index width is a representation limit, not an
 /// allocator budget or a component invariant. The original standard refusal
 /// remains available to every caller, including kernel and driver shells.
-#[derive(Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProgramOrdinalFailure {
     value: usize,
     source: std::num::TryFromIntError,

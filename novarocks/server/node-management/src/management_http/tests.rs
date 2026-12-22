@@ -264,3 +264,71 @@ fn primary_start_failure_closes_every_listener_before_returning() {
         TcpListener::bind(addr).unwrap();
     }
 }
+
+#[tokio::test]
+async fn both_primary_listeners_share_one_authorization_service() {
+    use super::{PrimaryHttpServers, test_http};
+    use axum::{Extension, Router, routing::get};
+    use novarocks_http_access::Authenticator;
+    use novarocks_http_security::{outbound::client_tls, tls::HttpTls};
+    use std::time::Duration;
+    use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+    async fn request(mut stream: impl AsyncRead + AsyncWrite + Unpin) {
+        stream
+            .write_all(b"GET /check HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let pem = dir.path().join("identity.pem");
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+    std::fs::write(&pem, cert.cert.pem() + &cert.key_pair.serialize_pem()).unwrap();
+    let mut cfg = test_http(0);
+    cfg.https_port = Some(0);
+    cfg.tls = Some(HttpTls::prepare(None, Some(pem.clone()), Duration::ZERO).unwrap());
+    let (send, mut seen) = tokio::sync::mpsc::unbounded_channel();
+    let servers = PrimaryHttpServers::start(&cfg, || {
+        let send = send.clone();
+        let check = get(
+            move |Extension(auth): Extension<Arc<dyn Authenticator>>| async move {
+                send.send(auth.access_control()).unwrap();
+            },
+        );
+        (
+            Router::new().route("/check", check),
+            ManagementWork::default(),
+        )
+    })
+    .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let connect = |secure| {
+            tokio::net::TcpStream::connect((
+                std::net::Ipv4Addr::LOCALHOST,
+                servers.advertised(secure).1,
+            ))
+        };
+        request(connect(false).await.unwrap()).await;
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(client_tls(Some(&pem), None).unwrap()));
+        request(
+            tls.connect(
+                "localhost".try_into().unwrap(),
+                connect(true).await.unwrap(),
+            )
+            .await
+            .unwrap(),
+        )
+        .await;
+        let first = seen.recv().await.unwrap();
+        let second = seen.recv().await.unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+    })
+    .await
+    .unwrap();
+    servers.stop().unwrap();
+}

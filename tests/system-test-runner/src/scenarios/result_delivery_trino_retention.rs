@@ -252,7 +252,7 @@ impl Scenario for RetainedRoot {
                             && r["data_positions"] == 2
                             && r["segments"] == 2
                             && r["payload_bytes"] == shape.bytes() as u64
-                            && r["metadata_bytes"] > 0
+                            && r["queued_bytes"] >= r["payload_bytes"]
                     })
                 });
                 census_samples.push(json!({"elapsed_micros":epoch.elapsed().as_micros(),"roots":roots,"matches":matches}));

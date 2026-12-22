@@ -122,14 +122,14 @@ fn real_node_late_update_after_normal_task_retirement_returns_original_terminal_
             let request = UpdateTask::try_new(
                 operation,
                 task,
-                vec![TaskDomainUpdate::TaskDynamicFilter {
+                TaskDomainUpdate::TaskDynamicFilter {
                     version: DomainVersion::FIRST,
                     payload: Arc::new(OriginalDomainContent {
                         bytes: Some(vec![91; 64]),
                         observed: observed.clone(),
                         drop_gate: None,
                     }),
-                }],
+                },
             )
             .unwrap();
             let ingress_gate = Arc::new(tokio::sync::Semaphore::new(1));
@@ -225,14 +225,14 @@ fn original_update(
     UpdateTask::try_new(
         operation,
         task,
-        vec![TaskDomainUpdate::TaskDynamicFilter {
+        TaskDomainUpdate::TaskDynamicFilter {
             version: DomainVersion::FIRST,
             payload: Arc::new(OriginalDomainContent {
                 bytes: Some(vec![91; 64]),
                 observed,
                 drop_gate,
             }),
-        }],
+        },
     )
     .unwrap()
 }
@@ -721,11 +721,9 @@ fn exercise_control_progress(check_handoffs: bool) {
             let close = UpdateTask::try_new(
                 operation_number(164),
                 missing,
-                vec![TaskDomainUpdate::CloseExchangeDestination {
-                    version: DomainVersion::FIRST,
-                    edge: ExchangeEdgeId::new(1).unwrap(),
-                    destination: task,
-                }],
+                TaskDomainUpdate::CloseExchangeDestination {
+                    destinations: vec![(ExchangeEdgeId::new(1).unwrap(), task)],
+                },
             )
             .unwrap();
             let (closing, ingress) = original_ingress();

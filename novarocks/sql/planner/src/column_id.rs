@@ -108,6 +108,7 @@ pub(crate) struct ColumnRefFactory {
 
     columns: Vec<Option<ColumnMeta>>,
     ambiguous_table_changes_columns: std::collections::HashSet<ColumnId>,
+    pub(crate) access: Box<crate::analyzer::access_columns::AccessColumns>,
     pub(crate) prepared_description: Option<Box<crate::compiler::DescriptionAnalysis>>,
 }
 
@@ -118,6 +119,7 @@ impl ColumnRefFactory {
             next_local_binding: 0,
             columns: Vec::new(),
             ambiguous_table_changes_columns: std::collections::HashSet::new(),
+            access: Box::default(),
             prepared_description: None,
         }
     }

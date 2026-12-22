@@ -102,12 +102,10 @@ fn routes() -> Arc<[StaticRouterRoute]> {
     vec![
         StaticRouterRoute {
             branch: 0,
-            layout: novarocks_local_program::ProgramWriteLayoutPreference::None,
             accepted_effects: Arc::from([Effect::Insert, Effect::Replace]),
         },
         StaticRouterRoute {
             branch: 1,
-            layout: novarocks_local_program::ProgramWriteLayoutPreference::None,
             accepted_effects: Arc::from([Effect::Delete, Effect::Replace]),
         },
     ]
@@ -159,8 +157,16 @@ fn change_router_logical_nine_physical_five_and_seven_across_driver_and_batch_bo
             calls.signal_eos().unwrap();
             calls.collect_until_finished().unwrap();
         }
-        assert_eq!(data.lock().unwrap().len(), 5);
-        assert_eq!(deletes.lock().unwrap().len(), 7);
+        let ordered = (0..dop).flat_map(|driver| events.iter().copied().skip(driver).step_by(dop));
+        let inserts_and_replacements = ordered
+            .clone()
+            .filter(|&effect| effect == 3 || effect == 2)
+            .collect::<Vec<_>>();
+        let deletes_and_replacements = ordered
+            .filter(|&effect| effect == 1 || effect == 2)
+            .collect::<Vec<_>>();
+        assert_eq!(*data.lock().unwrap(), inserts_and_replacements);
+        assert_eq!(*deletes.lock().unwrap(), deletes_and_replacements);
         // The real summary source, independent of all connector counters.
         let state = RuntimeState::default();
         let mut source = super::super::logical_change_summary::SummarySourceOperatorFactory::new(
@@ -262,7 +268,6 @@ fn insert_only_routes_refuse_a_delete_effect() {
         SlotId(301),
         Arc::from([StaticRouterRoute {
             branch: 0,
-            layout: novarocks_local_program::ProgramWriteLayoutPreference::None,
             accepted_effects: Arc::from([Effect::Insert]),
         }]),
         vec![Arc::new(RecordFactory {

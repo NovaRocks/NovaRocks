@@ -154,12 +154,7 @@ fn adjacent_projects() -> Arc<LocalProgram> {
         nodes,
         id(2),
         &units,
-        CompileProfile::new(
-            NonZeroUsize::MIN,
-            None,
-            result.identity().unwrap(),
-            KernelAbiVersion::CURRENT,
-        ),
+        CompileProfile::new(NonZeroUsize::MIN, None, KernelAbiVersion::CURRENT),
         BindingRequirements::try_new(vec![BindingRequirement::ResultSink { layout: result }])
             .unwrap(),
         Some(StaticSinkProgram::Result),
@@ -599,7 +594,6 @@ fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
             construction: None,
             control: kernel,
             instances: None,
-            root_rows: None,
         });
         let tracker = LayoutProbe::new("actual dictionary retention");
 

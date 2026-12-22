@@ -70,7 +70,7 @@ enum RefusalResponseContract {
 #[serde(deny_unknown_fields)]
 struct RefusalCase {
     name: String,
-    profile_id: u32,
+    profile: String,
     kind: String,
     wanted_sequence: u64,
     grpc_status: u16,
@@ -118,7 +118,15 @@ fn refusal_request(
     };
     Ok(proto::FetchRootResultRequest {
         root_task: Some(root_task.clone()),
-        profile_id: case.profile_id,
+        profile_id: match case.profile.as_str() {
+            "current" => novarocks_result_types::RootProfileId::V1.get(),
+            "absent" => 0,
+            "unsupported" => (1..=u32::MAX)
+                .rev()
+                .find(|id| novarocks_result_types::RootProfileId::try_from_wire(*id).is_err())
+                .expect("unsupported Root profile"),
+            _ => anyhow::bail!("unknown Root profile case"),
+        },
         output_kind: kind.map(|kind| result_proto::RootOutputKind { kind: Some(kind) }),
         wanted_sequence: Some(case.wanted_sequence),
         consumed_sequence: 0,
@@ -336,7 +344,7 @@ impl Scenario for RootReadRefusal {
 }
 
 const WORKERS: usize = 3;
-const ROOT_RESOURCES: [&str; 14] = [
+const ROOT_RESOURCES: [&str; 15] = [
     "channels",
     "terminal_task_records",
     "producers_running",
@@ -348,9 +356,10 @@ const ROOT_RESOURCES: [&str; 14] = [
     "payload_bytes",
     "segments",
     "deliveries",
-    "retained_reservations",
-    "metadata_holders",
-    "metadata_bytes",
+    "queued_bytes",
+    "watermark_bytes",
+    "output_blocked",
+    "pool_blocked",
 ];
 
 pub(super) fn root_census(rows: &[serde_json::Value]) -> Result<Option<BTreeMap<String, u64>>> {
@@ -462,7 +471,14 @@ mod root_refusal_v3_tests {
         for mode in 0..6 {
             let mut changed = original.clone();
             match mode {
-                0 => changed.profile_id = 2,
+                0 => {
+                    changed.profile_id = (1..=u32::MAX)
+                        .rev()
+                        .find(|id| {
+                            novarocks_result_types::RootProfileId::try_from_wire(*id).is_err()
+                        })
+                        .expect("unsupported Root profile")
+                }
                 1 => changed.root_task.as_mut().unwrap().task_id += 1,
                 2 => changed.result = None,
                 3 => {

@@ -20,7 +20,6 @@ novarocks-local-program.workspace = true
 novarocks-worker-decisions.workspace = true
 novarocks-control-runtime.workspace = true
 novarocks-control-runtime-core.workspace = true
-novarocks-dev-controls.workspace = true
 novarocks-process-stop.workspace = true
 novarocks-observation-markers.workspace = true
 arrow.workspace = true

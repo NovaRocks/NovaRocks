@@ -45,9 +45,7 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
                 driver_time_slice: novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 4096,
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 4096,
-                local_exchange_max_buffered_rows: 32,
+                local_exchange_buffer_bytes: 4096,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
@@ -230,7 +228,8 @@ impl novarocks_worker::TaskExecutionHost for UnusedPreparationHost {
         _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
         _: &novarocks_execution_types::task_execution::operation::TaskDomainUpdate,
         _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<Option<u64>, novarocks_worker::HostRejection> {
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, novarocks_worker::HostRejection>
+    {
         panic!("metrics fixture must not advance a task")
     }
 }

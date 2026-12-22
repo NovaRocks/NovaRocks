@@ -21,7 +21,7 @@
 use super::{
     auxiliary::AttemptRawFailurePublisher,
     failure_supervisor::FailureCleanupRequest,
-    transport::{FailureAbortAttempt, FailureResidualPort},
+    transport::{FailureAttempt, FailureResidualPort},
 };
 use crate::control_runtime::membership::FrozenMember;
 use novarocks_control_runtime::actor_turn::ActorRegistration;
@@ -40,7 +40,7 @@ use std::{
 
 pub(crate) struct OriginalFailureResidual {
     pub(crate) request: FailureCleanupRequest,
-    pub(crate) attempts: Vec<FailureAbortAttempt>,
+    pub(crate) attempts: Vec<FailureAttempt>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ResidualVerdict {
@@ -160,9 +160,24 @@ impl FailureResidualPort for ResidualSink {
     fn finish(
         self: Box<Self>,
         request: FailureCleanupRequest,
-        attempts: Vec<FailureAbortAttempt>,
+        attempts: Vec<FailureAttempt>,
     ) -> Pin<Box<dyn Future<Output = ()> + Send>> {
         Box::pin(async move {
+            if !request.unconfirmed.is_empty() {
+                tracing::warn!(unconfirmed=?request.unconfirmed,"Worker closure tracking ended without confirmation");
+                for attempt in attempts.iter().filter(|a| !a.confirmed()) {
+                    match &attempt.result {
+                        Ok(result) => {
+                            if let Some(last) = &result.receipt {
+                                tracing::warn!(send=?last.key, dispatch=?last.dispatch, verdict=?last.verdict, "Last unconfirmed worker closure send");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(?error,request=?attempt.request,"Worker closure send failed")
+                        }
+                    }
+                }
+            }
             let original = ManuallyDrop::new(OriginalFailureResidual { request, attempts });
             let Some(slot) = self.0.upgrade() else {
                 std::panic::resume_unwind(Box::new(RefusedResidual {
@@ -372,8 +387,7 @@ impl FailureResidualReceiveObligation {
                     .request
                     .root_reply
                     .as_ref()
-                    .is_some_and(Result::is_err)
-                || original.request.unknown_node_executions.len() != original.attempts.len();
+                    .is_some_and(Result::is_err);
             // This is the original queued/tail disposal proof, not a business
             // rejection. Its Err never certifies that those local captures exited.
             self.unresolved = original.request.observation_drain.is_err();
@@ -383,28 +397,25 @@ impl FailureResidualReceiveObligation {
             .lock()
             .expect("original residual local facts");
         let original = held.as_ref().expect("same retained raw original");
-        let exact = &original.request.unknown_node_executions;
-        let count = exact.len().max(original.attempts.len());
+        let count = original.attempts.len();
         while self.cursor < count && out.units < budget {
             let index = self.cursor;
             self.cursor += 1;
             out.units += 1;
-            let node_execution = exact.get(index).copied();
-            let attempt = original.attempts.get(index);
-            self.typed_refusal |= node_execution.is_none()
-                || node_execution.is_some_and(|p| {
-                    (index > 0 && exact[index - 1] >= p)
-                        || self
-                            .members
-                            .binary_search_by_key(&p, |m| m.node_execution)
-                            .is_err()
-                })
-                || attempt.is_none()
-                || attempt.is_some_and(|a| Some(a.request.node_execution()) != node_execution);
+            let attempt = &original.attempts[index];
+            let node = attempt.request.node_execution();
+            self.typed_refusal |= (index > 0
+                && original.attempts[index - 1].request.node_execution() >= node)
+                || self
+                    .members
+                    .binary_search_by_key(&node, |m| m.node_execution)
+                    .is_err();
             // A refusal or unknown remote verdict is not by itself evidence
             // that this original transport still has live local work.
             self.unresolved |= attempt
-                .is_some_and(|a| a.result.as_ref().is_err_and(|error| error.exit_unproven()));
+                .result
+                .as_ref()
+                .is_err_and(|error| error.exit_unproven());
         }
         drop(held);
         if self.cursor == count && supervisor_exited.is_some() {
@@ -529,7 +540,7 @@ mod tests {
                 publication: Ok(()),
                 root_reply: None,
                 observation_drain: Ok(()),
-                unknown_node_executions: Box::new([]),
+                unconfirmed: Box::new([]),
             },
             address,
         )
@@ -711,7 +722,7 @@ mod tests {
             auxiliary.raw_failure_publisher(),
         );
         let (mut original, _) = request(&drops);
-        original.unknown_node_executions = members.iter().map(|m| m.node_execution).collect();
+        use super::super::failure_lifecycle::CleanupRequest;
         let publication_refusal = Arc::new(
             super::super::failure_publication::FailurePublicationError::Runtime(
                 novarocks_control_runtime::actor_turn::ActorTurnError::Closed,
@@ -721,15 +732,17 @@ mod tests {
         let attempts = members
             .iter()
             .enumerate()
-            .map(|(n, member)| FailureAbortAttempt {
-                request: AbortNodeExecution::new(
+            .map(|(n, member)| FailureAttempt {
+                original: None,
+                request: CleanupRequest::Abort(AbortNodeExecution::new(
                     OperationIds::new(IdSeed::new(n as u128 + 100, 27)).issue(),
                     member.node_execution,
                     AbortCause::QueryFailed,
-                ),
+                )),
                 result: Err(SingleSendError::WrongOwner),
             })
-            .collect();
+            .collect::<Vec<_>>();
+        original.unconfirmed = attempts.iter().map(|a| a.request).collect();
         sink.finish(original, attempts).await;
         assert_eq!(receiver.progress(1, None).units, 1); // Same payload received.
         assert_eq!(receiver.progress(1, None).units, 1); // Same raw record published.
@@ -780,7 +793,12 @@ mod tests {
                 .all(|a| matches!(a.result, Err(SingleSendError::WrongOwner)))
         );
         assert_eq!(
-            &*original.request.unknown_node_executions,
+            &original
+                .request
+                .unconfirmed
+                .iter()
+                .map(|r| r.node_execution())
+                .collect::<Vec<_>>(),
             &members.iter().map(|m| m.node_execution).collect::<Vec<_>>()
         );
         assert!(Arc::ptr_eq(

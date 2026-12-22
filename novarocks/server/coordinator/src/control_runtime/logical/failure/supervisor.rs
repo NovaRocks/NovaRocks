@@ -680,6 +680,7 @@ fn closure_matches_roster(
         }
         AttemptConvergenceClosure::RemoteTrackingEnded {
             exact_node_executions,
+            ..
         } => {
             exact_node_executions.len() == expected.len()
                 && exact_node_executions.iter().collect::<BTreeSet<_>>() == frozen

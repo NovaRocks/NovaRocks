@@ -246,6 +246,7 @@ impl Scenario for TrinoProtocol {
             Case::QueryObservation => query_observation::apply_coordinator_overrides(overlay),
             Case::QueryHistory => query_observation::apply_history_overrides(overlay),
             Case::Delete => {
+                super::execution_failure_streaming::keep_visible_prefix_producer_live(overlay);
                 launch.fault_proxies.backend_retained_byte_limits =
                     (0..WORKERS).map(|index| (index, 64 * 1024)).collect();
             }
@@ -1876,7 +1877,7 @@ fn same_worker_finished(context: &mut ScenarioContext, index: usize, process: &s
         proto::TaskState::Finished,
     )?;
     ensure!(
-        next.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+        next.release(context)? == proto::TaskOperationOutcome::Accepted,
         "fresh same-worker NodeExecution did not release"
     );
     Ok(())

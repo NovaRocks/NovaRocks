@@ -1,0 +1,133 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Original SQL reads, independent of scan pruning and optimizer rewrites.
+
+use std::collections::HashMap;
+
+use novarocks_access_control::Names;
+use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_sql_parser::{SYNTHETIC, Span};
+
+use crate::column_id::ColumnId;
+
+/// One bound relation occurrence. COUNT(*) still reads the relation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationAccess {
+    pub relation: TableIdentity,
+    pub span: Span,
+    pub columns: Names,
+    pub branch: Option<String>,
+}
+
+/// Analysis shares the column factory across scopes, including isolated view
+/// bodies. Bind the declared name before aliases and record uses at resolution.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AccessColumns {
+    origins: HashMap<ColumnId, (usize, String)>,
+    reads: Vec<RelationAccess>,
+    generated_targets: Vec<usize>,
+    views: Vec<usize>,
+}
+
+impl AccessColumns {
+    pub(super) fn bind<'a>(
+        &mut self,
+        relation: TableIdentity,
+        span: Span,
+        columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
+    ) -> usize {
+        let index = self.reads.len();
+        self.reads.push(RelationAccess {
+            relation,
+            // Stored definitions have their own coordinates. Diagnostics on
+            // their dependencies point to the outer SQL reference.
+            span: self
+                .views
+                .first()
+                .map_or(span, |&outer| self.reads[outer].span),
+            columns: Names::new(),
+            branch: None,
+        });
+        self.extend(index, columns);
+        index
+    }
+
+    pub(super) fn extend<'a>(
+        &mut self,
+        index: usize,
+        columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
+    ) {
+        for (id, name) in columns {
+            self.origins.insert(id, (index, name.to_owned()));
+        }
+    }
+
+    pub(super) fn enter_view(&mut self, identity: &TableIdentity, span: Span) {
+        let occurrence = self.bind(identity.clone(), span, []);
+        self.views.push(occurrence);
+    }
+
+    pub(super) fn expose_view<'a>(
+        &mut self,
+        columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
+    ) {
+        let occurrence = self.views.pop().expect("view binding precedes its columns");
+        self.extend(occurrence, columns);
+    }
+
+    pub(super) fn set_branch(&mut self, occurrence: usize, branch: &str) {
+        self.reads[occurrence].branch = Some(branch.to_owned());
+    }
+
+    /// DML composes a synthetic target scan with original expressions.
+    /// A user-supplied source (even the same table) has its own occurrence.
+    pub(super) fn generated_target(&mut self, index: usize) {
+        self.generated_targets.push(index);
+    }
+
+    pub(super) fn reference(&mut self, id: ColumnId, span: Span) {
+        if span == SYNTHETIC
+            && self
+                .origins
+                .get(&id)
+                .is_some_and(|(index, _)| self.generated_targets.contains(index))
+        {
+            return;
+        }
+        self.user_reference(id);
+    }
+
+    pub(super) fn user_reference(&mut self, id: ColumnId) {
+        if let Some((index, name)) = self.origins.get(&id) {
+            self.reads[*index].columns.insert(name.clone());
+        }
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<RelationAccess> {
+        let mut state = std::mem::take(self);
+        for index in state.generated_targets.into_iter().rev() {
+            if state.reads[index].columns.is_empty() {
+                state.reads.remove(index);
+            }
+        }
+        state.reads
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -706,6 +706,7 @@ impl SourceFixture {
         let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
         host.register_role_binding(
             ConnectorControlRoleBinding::try_new(
+                std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
                 NormalizedCatalogProperties::try_new(control.catalog_properties().unwrap().clone())
                     .unwrap(),
                 Arc::new(control),

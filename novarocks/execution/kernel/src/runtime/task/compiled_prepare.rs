@@ -22,7 +22,6 @@
 //! thaws an expression arena or takes expression semantics from the query
 //! options: those come from the compiled program alone.
 
-use crate::runtime::task::io::ResultPresentation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -35,7 +34,6 @@ use crate::exec::fragment::error::{
 use crate::exec::fragment::program::FragmentSinkKind;
 use crate::exec::node::table_finish::TableFinishRuntimeBinding;
 use crate::exec::node::table_writer::TableWriterRuntimeBinding;
-use crate::exec::operators::ResultBufferSinkOperatorFactory;
 use crate::exec::pipeline::executor::prepare_compiled_program_with_sink_materializer;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::task::exchange::materialize_compiled_exchange_receivers;
@@ -353,7 +351,7 @@ impl CompiledTaskSubmission {
         }
         // A scan without its Task source, or a source or assignment without
         // its scan, is refused before anything is registered.
-        validate_compiled_scan_sources(&program, &scans, &instance)?;
+        validate_compiled_scan_sources(&program, &scans)?;
         writers.validate(&program)?;
         let sink_kind = compiled_sink_kind(program.graph().sink())?;
         Ok(Self {
@@ -520,29 +518,10 @@ fn prepare_compiled_task_in(
     );
     resources.hold_query_task(context.query_task.take());
     let prepare_result = (|| {
-        let mut result_spec = context.result_spec.clone().unwrap_or_else(|| {
-            ResultWriteSpec::new(
-                instance_task_key,
-                ResultPresentation::ArrowIpc,
-                None,
-                instance.runtime_options().typed_result_sink(),
-            )
-        });
-        if let Some(identity) = context.result_identity {
-            result_spec = result_spec.with_task_identity(identity);
-        }
-        if let Some(binding) = &context.query_memory {
-            result_spec = result_spec.with_query_memory(binding);
-        }
         resources.acquire_root_result_for_static(
             program.graph().sink(),
             context.root_result_session.clone(),
             context.result_identity,
-        )?;
-        resources.acquire_result_for_static(
-            program.graph().sink(),
-            &context.result_writer,
-            result_spec,
         )?;
         context.fail_if_injected(PrepareFailurePoint::AfterResult)?;
         let runtime_state = build_runtime_state(RuntimeStateInputs {
@@ -552,7 +531,6 @@ fn prepare_compiled_task_in(
             ),
             query_id: Some(query_id),
             task_key: Some(instance_task_key),
-            instance_ordinal: Some(instance.instance_ordinal().get()),
 
             runtime_filter_session: context.runtime_filter.clone(),
             execution_runtime: context.execution_runtime.clone(),
@@ -613,7 +591,7 @@ fn prepare_compiled_task_in(
             };
         let receivers = materialize_compiled_exchange_receivers(
             program,
-            instance_task_key,
+            context.result_identity,
             instance.exchange_inputs(),
             Arc::clone(&context.exchange_receiver_port),
             receiver_creation.as_ref(),
@@ -668,28 +646,9 @@ fn prepare_compiled_task_in(
                     })? as Box<dyn OperatorFactory>,
                 )
             }
-            Some(StaticSinkProgram::Result) => {
-                let session = resources.result_session().ok_or_else(|| {
-                    LocalTaskLaunchError::from_failure(
-                        LocalTaskLaunchStage::Materialize,
-                        LocalTaskLaunchErrorKind::Materialization,
-                        FragmentBindingError::new(
-                            FragmentBindingTarget::Sink,
-                            FragmentBindingErrorKind::MissingAssignment,
-                            "compiled RESULT_SINK requires an opened Fragment result session",
-                        )
-                        .into(),
-                    )
-                })?;
-                Some(
-                    Box::new(ResultBufferSinkOperatorFactory::new(session, None))
-                        as Box<dyn OperatorFactory>,
-                )
-            }
             _ => None,
         };
-        let scan_bindings =
-            materialize_compiled_scan_bindings(program, &submission.scans, instance)?;
+        let scan_bindings = materialize_compiled_scan_bindings(program, &submission.scans)?;
         let output_policy = novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
         let work_pages = crate::exec::pipeline::driver_step::WorkPages::new(output_policy);
         prepare_compiled_program_with_sink_materializer(
@@ -757,5 +716,5 @@ fn prepare_compiled_task_in(
 }
 
 #[cfg(test)]
-#[path = "compiled_prepare_tests.rs"]
+#[path = "compiled_prepare/tests.rs"]
 pub(in crate::runtime::task) mod tests;

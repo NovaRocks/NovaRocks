@@ -90,17 +90,17 @@ impl Open {
 }
 
 fn release(session: &RawBackendSession, abandoned: bool) -> Result<()> {
-    let ack = release_session(session)?;
+    let (verdict, ack) = release_session(session)?;
     let (expected, cause) = if abandoned {
         (
-            proto::ReleaseNodeExecutionOutcome::AlreadyTerminal,
+            proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
             Some(proto::NodeExecutionAbortCause::Abandoned as i32),
         )
     } else {
-        (proto::ReleaseNodeExecutionOutcome::Released, None)
+        (proto::TaskOperationOutcome::Accepted, None)
     };
     ensure!(
-        ack.outcome == expected as i32 && ack.termination_cause == cause,
+        verdict == expected && ack.termination_cause == cause,
         "release for {:?} expected {expected:?} with {cause:?}: {ack:?}",
         session.query_id
     );

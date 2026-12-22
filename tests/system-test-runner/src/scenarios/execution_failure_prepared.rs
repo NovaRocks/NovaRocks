@@ -176,7 +176,7 @@ impl Scenario for AcceptedPreparedFailureDelayedExit {
                 }
             }
             match owner.release(context) {
-                Ok(proto::ReleaseNodeExecutionOutcome::Released) => {}
+                Ok(proto::TaskOperationOutcome::Accepted) => {}
                 Ok(other) => cleanup_failures.push(anyhow::anyhow!(
                     "prepared scenario node execution release did not complete: {other:?}"
                 )),
@@ -978,7 +978,7 @@ mod node_execution_owner_panic {
                 "owner failure replaced a role process instead of isolating its NodeExecution"
             );
             ensure!(
-                sibling.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+                sibling.release(context)? == proto::TaskOperationOutcome::Accepted,
                 "the independent same-BE NodeExecution did not really release"
             );
             context.action("an independent NodeExecution on the SAME BE Finished and actually stopped, public SQL returned exact rows, and its original Release completed without replacing a role");
@@ -1062,7 +1062,7 @@ mod node_execution_owner_panic {
             ensure_accepted(&recovered, &replacement)?;
             await_installed(context, &recovered, &replacement)?;
             ensure!(
-                recovered.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+                recovered.release(context)? == proto::TaskOperationOutcome::Accepted,
                 "recovered receiver did not complete its real normal release"
             );
             await_resource_convergence(context, &baseline)?;
@@ -1178,7 +1178,7 @@ mod node_execution_owner_panic {
                 proto::TaskState::Finished,
             )?;
             ensure!(
-                retained.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+                retained.release(context)? == proto::TaskOperationOutcome::Accepted,
                 "the original completed NodeExecution did not normally release before its cold panic"
             );
             let retired_line = loop {
@@ -1206,9 +1206,9 @@ mod node_execution_owner_panic {
             )?;
             ensure!(
                 outcome(&normal)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt
-                    && matches!(&receipt_verdict(&normal)?.ack,Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack))
+                    && matches!(&receipt_verdict(&normal)?.ack,Some(proto::task_operation_verdict::Ack::NodeExecution(ack))
  if ack.node_execution.as_ref()==Some(&retained.node_execution_under(retained.coordinator,1)) &&
- ack.outcome==proto::ReleaseNodeExecutionOutcome::AlreadyTerminal as i32 && ack.termination_cause.is_none()),
+ matches!(proto::NodeExecutionState::try_from(ack.state)?,proto::NodeExecutionState::Releasing|proto::NodeExecutionState::TerminalRetained) && ack.termination_cause.is_none()),
                 "the normally released retained NodeExecution changed its terminal decision: {normal:?}"
             );
             ensure!(
@@ -1288,7 +1288,7 @@ mod node_execution_owner_panic {
                 proto::TaskState::Finished,
             )?;
             ensure!(
-                sibling.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+                sibling.release(context)? == proto::TaskOperationOutcome::Accepted,
                 "the same-BE sibling NodeExecution did not normally release after the cold panic"
             );
             let mut connection =
@@ -1403,14 +1403,9 @@ mod node_execution_owner_panic {
                     operation: Some(proto::task_operation::Operation::UpdateTask(
                         proto::UpdateTaskRequest {
                             identity: Some(raw_create_identity(completed)),
-                            domains: vec![proto::TaskDomainUpdate {
-                                domain: Some(proto::task_domain_update::Domain::OpenExchangeEdges(
-                                    proto::OpenExchangeEdgesDomain {
-                                        version: 1,
-                                        edge_ids: vec![7],
-                                    },
-                                )),
-                            }],
+                            update: Some(proto::update_task_request::Update::OpenExchangeEdges(
+                                proto::OpenExchangeEdgesDomain { edge_ids: vec![7] },
+                            )),
                         },
                     )),
                 },
@@ -1646,7 +1641,7 @@ mod node_execution_owner_panic {
             raw_operation_envelope(15_000),
             "retained work failure",
         )?;
-        let Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(ack)) =
+        let Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) =
             receipt_verdict(&terminal)?.ack.as_ref()
         else {
             bail!("retained work failure lost the original NodeExecution acknowledgement");
@@ -1675,7 +1670,7 @@ mod node_execution_owner_panic {
             proto::TaskState::Finished,
         )?;
         ensure!(
-            next.release(context)? == proto::ReleaseNodeExecutionOutcome::Released,
+            next.release(context)? == proto::TaskOperationOutcome::Accepted,
             "same-BE Task after local work failure did not release"
         );
         let mut connection =

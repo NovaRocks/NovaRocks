@@ -20,7 +20,7 @@
 use super::*;
 #[test]
 fn delayed_start_keeps_original_source_bootstrap_and_duplicate_checks() {
-    let mut core = Core::new(start()).unwrap();
+    let mut core = Core::new(start(), crate::test_support::test_budget().price).unwrap();
     assert!(
         core.handle(
             core.now,
@@ -57,7 +57,7 @@ fn delayed_start_keeps_original_source_bootstrap_and_duplicate_checks() {
 fn admission_epochs_must_cover_every_original_process() {
     let mut input = start();
     input.plan.headers.pop_first();
-    assert!(Core::new(input).is_err());
+    assert!(Core::new(input, crate::test_support::test_budget().price).is_err());
 }
 #[test]
 fn older_header_confirmation_survives_newer_unsent_without_a_second_activation() {
@@ -343,7 +343,7 @@ fn original_create_unknown_keeps_the_same_tasks_admitted_split_out_of_dispatch()
 #[test]
 fn delayed_original_start_after_stop_never_reopens_business_or_replaces_its_failure() {
     use novarocks_coordination_types::{AttemptStopReason, LogicalToAttempt};
-    let mut core = Core::new(start()).unwrap();
+    let mut core = Core::new(start(), crate::test_support::test_budget().price).unwrap();
     let failure = crate::test_support::logical_failure("original stop");
     let msg = LogicalToAttempt {
         activation: core.activation,
@@ -408,7 +408,10 @@ fn definitive_older_abort_withdraws_pending_replay_without_reusing_grant() {
     let success = worker(
         &item,
         OperationOutcome::Accepted,
-        AckPayload::NodeExecution(NodeExecutionReceipt::new(p, NodeExecutionState::Aborting)),
+        AckPayload::NodeExecution(
+            NodeExecutionReceipt::new(p, NodeExecutionState::Aborting)
+                .with_termination_cause(Some(request.cause())),
+        ),
     );
     core.receive(send, op, Some(success)).unwrap();
     assert!(core.execution.remote_node_execution(p).unwrap().closed());
@@ -578,7 +581,7 @@ fn only_supervised_cleanup_takes_over_abort_even_with_an_existing_stop() {
 #[test]
 fn failed_activation_before_start_reports_absence_and_waits_for_real_exit() {
     use novarocks_coordination_types::{AttemptConvergenceClosure, LogicalToAttempt};
-    let mut core = Core::new(start()).unwrap();
+    let mut core = Core::new(start(), crate::test_support::test_budget().price).unwrap();
     let end = core.now.saturating_add(Duration::from_secs(1));
     let cleanup = LogicalToAttempt {
         activation: core.activation,

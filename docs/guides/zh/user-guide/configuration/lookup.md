@@ -50,7 +50,7 @@ under the License.
 | `resource-protection (delete if unavailable)` | 先检查相应资源保护能否建立，评估移除后失去的限制。不要为了通过启动检查直接删除内存保护 |
 | `unsupported (delete explicit key)` | 该显式键不受支持。即使值写为 false 也可能被拒绝，先找受支持的替代项或确认不再依赖原功能 |
 
-`fs.hadoop.enabled`、`fs.local.enabled`、`fs.gcs.enabled`、`fs.azure.enabled` 和 `fs.cache.enabled` 均不能设为 true。Trino 的文件缓存开关与 NovaRocks [BE 数据缓存](../administration/resources.md)分开配置。`iceberg.security` 当前只接受 `ALLOW_ALL`，`hive.metastore.authentication.type` 与 `iceberg.rest-catalog.session` 仅接受 `NONE`。连接身份与目录访问见[安全边界](../security/README.md)。
+`fs.hadoop.enabled`、`fs.local.enabled`、`fs.gcs.enabled`、`fs.azure.enabled` 和 `fs.cache.enabled` 均不能设为 true。Trino 的文件缓存开关与 NovaRocks [BE 数据缓存](../administration/resources.md)分开配置。`iceberg.security` 的实例策略见[目录授权](connector-keys.md#icebergsecurity)，`hive.metastore.authentication.type` 与 `iceberg.rest-catalog.session` 仅接受 `NONE`。连接身份与目录访问见[安全边界](../security/README.md)。
 
 ## 声明角色和允许设置的角色
 

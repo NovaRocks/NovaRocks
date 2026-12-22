@@ -63,7 +63,17 @@ impl<K, T: 'static> OutstandingJobs<K, T> {
 
     /// Cancellation safe. No await separates removing the job and its identity.
     pub async fn next(&mut self) -> Option<JobExit<K, T>> {
-        let (id, result) = match self.jobs.join_next_with_id().await? {
+        let exit = self.jobs.join_next_with_id().await?;
+        Some(self.remove(exit))
+    }
+
+    pub fn try_next(&mut self) -> Option<JobExit<K, T>> {
+        let exit = self.jobs.try_join_next_with_id()?;
+        Some(self.remove(exit))
+    }
+
+    fn remove(&mut self, exit: Result<(Id, T), JoinError>) -> JobExit<K, T> {
+        let (id, result) = match exit {
             Ok((id, output)) => (id, Ok(output)),
             Err(error) => (error.id(), Err(error)),
         };
@@ -71,7 +81,7 @@ impl<K, T: 'static> OutstandingJobs<K, T> {
             .keys
             .remove(&id)
             .expect("every collected job was registered");
-        Some((key, result))
+        (key, result)
     }
 
     /// Deliver each result before awaiting the next one. Dropping this wait
@@ -140,6 +150,11 @@ impl<K, T: Send + 'static> JobScope<K, T> {
 
     pub fn close(&mut self, deadline: Instant) {
         self.original.close(deadline);
+    }
+
+    /// Collect an already finished job without parking the registering caller.
+    pub fn try_next(&mut self) -> Option<JobExit<K, T>> {
+        self.original.try_next()
     }
 
     pub async fn next(&mut self) -> Option<JobExit<K, T>> {

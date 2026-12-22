@@ -20,6 +20,8 @@
 //! This module performs name resolution, type inference, and scope management
 //! without producing any physical plan concepts (tuple_id, slot_id, etc.).
 
+pub(crate) mod access_columns;
+
 /// A view TypeId carries no value NULL promises. Reuse the original recursive
 /// declaration author without changing the analyzed source or its domains.
 pub(crate) fn view_value_type(
@@ -58,6 +60,7 @@ mod logical_output;
 pub(crate) mod query_prepass;
 mod recursive_cte;
 mod resolve_expr;
+mod window_inputs;
 pub(crate) use resolve_expr::{
     unsupported_call_facts, unsupported_control_expression_reason, unsupported_predicate_reason,
 };
@@ -438,7 +441,7 @@ pub(crate) fn describe_prepared_query(
         .prepared_description
         .take()
         .expect("description state belongs to the original analysis");
-    Ok(description.into_description(resolved.output_columns))
+    Ok(description.into_description(resolved.output_columns, factory.access.take()))
 }
 
 /// Test-only analysis helper that threads an existing [`ColumnRefFactory`] so that
@@ -673,6 +676,8 @@ struct GroupingAnalysis {
     next_mask_index: std::cell::Cell<usize>,
     from_scope: std::cell::RefCell<Option<AnalyzerScope>>,
     resolved_keys: std::cell::RefCell<Option<Vec<TypedExpr>>>,
+    grouped: std::cell::Cell<bool>,
+    frame_offsets: std::cell::RefCell<Vec<window_inputs::DeferredOffset>>,
     calls: std::cell::RefCell<Vec<GroupingCall>>,
 }
 
@@ -870,6 +875,8 @@ impl<'a> AnalyzerContext<'a> {
                     next_mask_index: std::cell::Cell::new(0),
                     from_scope: std::cell::RefCell::new(None),
                     resolved_keys: std::cell::RefCell::new(None),
+                    grouped: std::cell::Cell::new(false),
+                    frame_offsets: std::cell::RefCell::new(Vec::new()),
                     calls: std::cell::RefCell::new(Vec::new()),
                 }))
             })
@@ -1005,6 +1012,7 @@ impl<'a> AnalyzerContext<'a> {
             *state.resolved_keys.borrow_mut() = Some(keys.clone());
             keys
         };
+        self.check_frame_offsets(&state.frame_offsets.borrow(), &keys)?;
         let mut calls = state.calls.borrow().clone();
         for call in &mut calls {
             call.columns.clear();
@@ -1328,7 +1336,7 @@ impl<'a> AnalyzerContext<'a> {
                 let (from, scope) = self.analyze_table_query(table)?;
                 let mut projection = Vec::new();
                 let mut columns = Vec::new();
-                self.append_wildcard_projection(&scope, &mut projection, &mut columns)?;
+                self.append_wildcard_projection(table.span, &scope, &mut projection, &mut columns)?;
                 Ok((
                     QueryBody::Select(ResolvedSelect {
                         from: Some(from),
@@ -1754,8 +1762,26 @@ impl<'a> AnalyzerContext<'a> {
             None => None,
         };
 
+        let group_by_exprs = match group_by_override {
+            Some(expressions) => expressions.to_vec(),
+            None => simple_group_by_expressions(&select.group_by).ok_or_else(|| {
+                AnalyzeError::internal(
+                    "internal error: repeat GROUP BY must be expanded before select analysis",
+                )
+            })?,
+        };
+        // --- Detect aggregation ---
+        let has_agg_in_select = self.select_has_aggregate_functions(&select.projection);
+        let has_aggregation = !group_by_exprs.is_empty()
+            || has_agg_in_select
+            || select
+                .having
+                .as_ref()
+                .is_some_and(|expr| self.expr_contains_aggregate(expr));
+
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
             *state.from_scope.borrow_mut() = Some(scope.clone());
+            state.grouped.set(has_aggregation);
             state.enabled.set(true);
         }
         // --- SELECT list (before GROUP BY so aliases are available) ---
@@ -1766,14 +1792,6 @@ impl<'a> AnalyzerContext<'a> {
             state.enabled.set(false);
         }
         // --- GROUP BY (with SELECT alias fallback) ---
-        let group_by_exprs = match group_by_override {
-            Some(expressions) => expressions.to_vec(),
-            None => simple_group_by_expressions(&select.group_by).ok_or_else(|| {
-                AnalyzeError::internal(
-                    "internal error: repeat GROUP BY must be expanded before select analysis",
-                )
-            })?,
-        };
         let mut group_by = Vec::with_capacity(group_by_exprs.len());
         for gb_expr in group_by_exprs {
             if let ast::Expr::Literal(ast::Literal {
@@ -1886,14 +1904,11 @@ impl<'a> AnalyzerContext<'a> {
             }
         }
 
-        // --- Detect aggregation ---
-        let has_agg_in_select = self.select_has_aggregate_functions(&select.projection);
-        let has_aggregation = !group_by.is_empty()
-            || has_agg_in_select
-            || select
-                .having
-                .as_ref()
-                .is_some_and(|expr| self.expr_contains_aggregate(expr));
+        if has_aggregation {
+            for item in &projection {
+                self.check_grouped_window_inputs(&item.expr, &group_by, select.span, false)?;
+            }
+        }
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
             state.enabled.set(true);
@@ -2834,6 +2849,7 @@ impl<'a> AnalyzerContext<'a> {
                     }
                     let Some(target) = &columns.target else {
                         self.append_wildcard_projection(
+                            columns.span,
                             scope,
                             &mut projection,
                             &mut output_columns,
@@ -2879,6 +2895,10 @@ impl<'a> AnalyzerContext<'a> {
                     {
                         self.check_control()?;
                         found = true;
+                        self.factory
+                            .borrow_mut()
+                            .access
+                            .reference(*col_id, columns.span);
                         let typed = TypedExpr {
                             kind: ExprKind::ColumnRef {
                                 column_id: *col_id,
@@ -2918,12 +2938,14 @@ impl<'a> AnalyzerContext<'a> {
 
     fn append_wildcard_projection(
         &self,
+        span: novarocks_sql_parser::Span,
         scope: &AnalyzerScope,
         projection: &mut Vec<ProjectItem>,
         output_columns: &mut Vec<OutputColumn>,
     ) -> Result<(), AnalyzeError> {
         for (qualifier, col_name, col_id, value_type, field_name) in scope.iter_columns() {
             self.check_control()?;
+            self.factory.borrow_mut().access.reference(*col_id, span);
             let (typed, id) = if let Some(expr) = field_name
                 .as_deref()
                 .and_then(|name| scope.computed_column_for(name))
@@ -2990,6 +3012,10 @@ impl<'a> AnalyzerContext<'a> {
                     for (qualifier, col_name, col_id, value_type, field_name) in
                         wildcard_scope.iter_columns()
                     {
+                        self.factory
+                            .borrow_mut()
+                            .access
+                            .reference(*col_id, columns.span);
                         self.check_control()?;
                         let typed = TypedExpr {
                             kind: ExprKind::ColumnRef {
@@ -3622,6 +3648,7 @@ impl<'a> AnalyzerContext<'a> {
                 let column_id = if inside_agg {
                     match from_scope.resolve_value_type(qualifier.as_deref(), &column) {
                         Ok((base_id, base_type)) => {
+                            self.factory.borrow_mut().access.user_reference(base_id);
                             value_type = base_type;
                             base_id
                         }

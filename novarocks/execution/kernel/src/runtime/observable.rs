@@ -324,11 +324,6 @@ impl Observable {
         Ok(std::mem::size_of::<ObserverRegistration>())
     }
 
-    /// One transient snapshot per occupied registration during notification.
-    pub(crate) fn snapshot_payload_bytes() -> usize {
-        std::mem::size_of::<Option<BoundedSnapshot>>()
-    }
-
     /// Returns the monotonic transition generation observed by waiters.
     pub fn generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)

@@ -243,8 +243,13 @@ async fn final_business_error_prevents_a_management_receipt_before_execution_exi
         QueryServiceErrorKind::InvalidValue,
         "original business error"
     )));
-    let receipt = service
-        .request_query_cancellation(
+    let access = novarocks_access_control::StatementAccess {
+        subject: novarocks_access_control::AccessSubject::new("guest", vec![]).unwrap(),
+        policy: std::sync::Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
+    };
+    let checked = service
+        .authorize_query_cancellation(
+            &access,
             registration.id().as_str(),
             ManagementCancellationRequest::Kill {
                 user: "guest".into(),
@@ -252,6 +257,10 @@ async fn final_business_error_prevents_a_management_receipt_before_execution_exi
             },
             ClientQueryTime::now(),
         )
+        .await
+        .unwrap();
+    let receipt = service
+        .cancel_authorized_query(checked, ClientQueryTime::now())
         .unwrap();
     assert!(receipt.is_none());
     assert!(service.client_query_cancellation(&registration).is_none());

@@ -123,9 +123,23 @@ fn lost_attempt_preserves_unknown_node_executions_and_unsettled_sends() {
         unknown_node_executions: Box::new([participant(1, 2)]),
         unresolved_actions: Box::new([first.send]),
     });
-    assert!(aborted(&r, participant(1, 1)) && aborted(&r, participant(1, 2)));
+    // The failure supervisor now owns the only active sequence of sends.
+    assert!(!aborted(&r, participant(1, 1)) && !aborted(&r, participant(1, 2)));
+    assert!(!r.f.core.facts().attempt().all_node_executions_closed);
     r.settle(first, Dispatch::Worker(OperationOutcome::Accepted))
         .unwrap();
+    r.f.now = r.f.core.facts().attempt().remote_deadline.unwrap();
+    r.f.send(LogicalInput::Timer);
+    assert!(r.f.core.facts().attempt().cleanup_path.is_none());
+    r.f.port(AttemptToLogicalBody::SupervisorSettled {
+        confirmed: Box::new([(
+            participant(1, 1),
+            novarocks_coordination_types::logical_port::WorkerClosure::Releasing,
+        )]),
+    });
+    assert!(!r.f.core.facts().attempt().all_node_executions_closed);
+    assert!(r.f.core.facts().attempt().remote_tracking_ended);
+    assert!(!aborted(&r, participant(1, 1)) && !aborted(&r, participant(1, 2)));
     assert_eq!(r.f.core.facts().failure(), Some(failure.error()));
 }
 #[test]
@@ -160,7 +174,7 @@ fn contacted() -> (Fixture, NodeExecutionRef) {
 }
 #[test]
 fn registry_close_shortens_the_existing_remote_bound_without_claiming_local_exit() {
-    let (mut f, _) = contacted();
+    let (mut f, p) = contacted();
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
     ));
@@ -168,6 +182,17 @@ fn registry_close_shortens_the_existing_remote_bound_without_claiming_local_exit
     f.now = MonotonicInstant::from_origin(Duration::from_millis(20));
     assert!(f.now < first);
     f.send(LogicalInput::RegistryClose(RegistryClose::Shutdown));
+    assert!(!f.core.facts().attempt().remote_tracking_ended);
+    f.port(AttemptToLogicalBody::ConvergenceProgress {
+        local_exited: false,
+        lifecycle_runtime_filters: None,
+        closure: Some(std::sync::Arc::new(
+            AttemptConvergenceClosure::RemoteTrackingEnded {
+                exact_node_executions: vec![p].into(),
+                resolved: Default::default(),
+            },
+        )),
+    });
     let attempt = f.core.facts().attempt();
     assert_eq!(attempt.remote_deadline, Some(f.now));
     assert!(attempt.remote_tracking_ended);
@@ -338,4 +363,56 @@ fn original_worker_failures_never_authorize_success_or_erase_prior_unknown() {
         );
         assert!(aborted(&r, p));
     }
+}
+
+#[test]
+fn logical_deadline_waits_for_the_original_backend_cut_before_choosing_governance() {
+    let (mut f, p) = contacted();
+    f.send(LogicalInput::Cancelled(
+        LogicalCancellationReason::Requested,
+    ));
+    f.now = f.core.facts().attempt().remote_deadline.unwrap();
+    f.send(LogicalInput::Timer);
+    assert!(f.core.facts().attempt().cleanup_path.is_none());
+    f.port(AttemptToLogicalBody::ConvergenceProgress {
+        local_exited: false,
+        lifecycle_runtime_filters: None,
+        closure: Some(std::sync::Arc::new(AttemptConvergenceClosure::Evidence(
+            vec![(
+                p,
+                novarocks_coordination_types::AttemptNodeExecutionConvergence::ClosureAcknowledged,
+            )],
+        ))),
+    });
+    assert!(f.core.facts().attempt().all_node_executions_closed);
+    assert!(f.effects.iter().any(|e| matches!(
+        e.body,
+        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+    )));
+}
+
+#[test]
+fn original_supervisor_can_resolve_an_attempt_even_if_logical_polling_runs_after_the_cut() {
+    let (mut f, p) = contacted();
+    let failure = crate::fixtures::attempt::backend_failure(1, "attempt lost after header");
+    f.port(AttemptToLogicalBody::AttemptLost {
+        failure: failure.clone(),
+        unknown_node_executions: Box::new([p]),
+        unresolved_actions: Box::new([]),
+    });
+    f.now = f.core.facts().attempt().remote_deadline.unwrap();
+    f.send(LogicalInput::Timer);
+    assert!(f.core.facts().attempt().cleanup_path.is_none());
+    f.port(AttemptToLogicalBody::SupervisorSettled {
+        confirmed: Box::new([(
+            p,
+            novarocks_coordination_types::logical_port::WorkerClosure::Releasing,
+        )]),
+    });
+    assert!(f.core.facts().attempt().all_node_executions_closed);
+    assert!(f.effects.iter().any(|e| matches!(
+        e.body,
+        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+    )));
+    assert_eq!(f.core.facts().failure(), Some(failure.error()));
 }

@@ -1092,7 +1092,7 @@ async fn publication_host_returns_original_result_and_typed_failure() {
             kind: CoordinatorActorKind::Test,
             config: WithdrawalInbox::CONFIG,
             policy: CoordinatorLanePolicy::attempt(),
-            executor: Arc::new(ActorTransportExecutor(handle.clone())),
+            executor: Arc::new(ActorTransportExecutor::for_test(handle.clone())),
             source: Box::new(CallFixtureSource {
                 source: source.clone(),
                 process: None,
@@ -1335,7 +1335,7 @@ async fn read_confirmation_host_holds_the_exact_stream_through_executor_capture_
             kind: CoordinatorActorKind::Test,
             config: WithdrawalInbox::CONFIG,
             policy: CoordinatorLanePolicy::attempt(),
-            executor: Arc::new(ActorTransportExecutor(handle.clone())),
+            executor: Arc::new(ActorTransportExecutor::for_test(handle.clone())),
             source: Box::new(CallFixtureSource {
                 source: source.clone(),
                 process: None,
@@ -1985,7 +1985,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
                 ..WithdrawalInbox::CONFIG
             },
             policy: CoordinatorLanePolicy::attempt(),
-            executor: Arc::new(ActorTransportExecutor(handle.clone())),
+            executor: Arc::new(ActorTransportExecutor::for_test(handle.clone())),
             source: Box::new(PortCalls {
                 scope: fixture.scope.clone(),
                 calls: calls.clone(),
@@ -1993,7 +1993,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
 
                 bank: bank.clone(),
 
-                executor: ActorTransportExecutor(handle.clone()),
+                executor: ActorTransportExecutor::for_test(handle.clone()),
                 published: published.clone(),
                 loan: None,
                 selected: None,
@@ -2026,7 +2026,7 @@ async fn original_header_dispatch_and_settlement_share_one_retained_fact_positio
                 scope: logical_scope.clone(),
                 closing: false,
             }),
-            executor: Arc::new(ActorTransportExecutor(handle)),
+            executor: Arc::new(ActorTransportExecutor::for_test(handle)),
             transport: None,
             startup: None,
 

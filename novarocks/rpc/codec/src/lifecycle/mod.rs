@@ -10,7 +10,6 @@ pub mod credential_lease;
 pub mod identity;
 pub mod manifest;
 pub mod query_options;
-pub mod scan_range;
 pub mod terminal;
 
 /// Why one node execution stopped.
@@ -30,7 +29,6 @@ pub use identity::{
 };
 pub use manifest::{QueryControlEndpoint, RuntimeFilterContribution};
 pub use query_options::QueryOptions;
-pub use scan_range::{FileScanRange, ScanRange, ScanRangeParams};
 pub use terminal::{
     QueryTerminalProfileContributionTelemetry, QueryTerminalProfileContributionV1,
     TerminalTelemetryUnavailable,

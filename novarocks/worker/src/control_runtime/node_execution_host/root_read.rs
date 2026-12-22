@@ -503,14 +503,6 @@ pub(crate) struct NodeRootDelivery {
     _holder: RootReadDataGuard,
 }
 impl NodeRootRead {
-    // These forward the same admitted read. The RPC adapter can reserve metadata before
-    // applying the actual caller ACK, then read the original payload.
-    pub(crate) fn try_reserve_send_metadata(
-        &self,
-        bytes: usize,
-    ) -> Result<crate::root_result_channel::RootMetadataReservation, RootChannelError> {
-        self.read.try_reserve_send_metadata(bytes)
-    }
     pub(crate) fn apply_consumed(&self) -> Result<u64, RootChannelError> {
         self.read.apply_consumed()
     }

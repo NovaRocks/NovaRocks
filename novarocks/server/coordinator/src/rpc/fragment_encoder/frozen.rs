@@ -44,7 +44,6 @@ use novarocks_physical_plan::{
     Edge, EdgeId, Fragment, FragmentPackage, FragmentSink, NodeId, NodeKind, PipelineDopDomain,
     WriteTargetOrdinal,
 };
-use novarocks_proto::novarocks as wire;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
     ValueTypeStorageLifetime,
@@ -54,7 +53,7 @@ use novarocks_workload_control::WorkScope;
 use crate::metrics::task_creation::static_fragment_frozen;
 use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::package_freeze::{
-    PackageFreezeError, encode_checked_package_with_creator, encode_freeze_buffer,
+    PackageFreezeError, encode_checked_package_with_creator,
 };
 
 /// One static sink branch, in the order the static plan declares it.
@@ -230,14 +229,8 @@ impl FragmentArtifact {
         Self::freeze_package(package, edges, carrier, control)
     }
 
-    /// Encodes one fragment's checked v2 package, once, as a compiled
-    /// carrier.
-    ///
-    /// The bytes are a `FrozenFragment` whose only field is the package: the
-    /// package owns its plan identity and DOP domain, so
-    /// nothing beside it restates them. The facts are read from the same
-    /// package's physical fragment, and its sink branches from the plan
-    /// edges that sink names, in declared order.
+    /// Freeze one original package. Retain the branch facts in physical plan
+    /// order alongside the same allocation used by every deployment and replay.
     pub(crate) fn freeze_package(
         package: &FragmentPackage,
         edges: &BTreeMap<EdgeId, Edge>,
@@ -317,11 +310,8 @@ impl FragmentArtifact {
             // node execution itself; no binding table is attached to it later.
             carries_runtime_filter_bindings: true,
         };
-        let frozen = wire::FrozenFragment {
-            package: encode_checked_package_with_creator(package, carrier, control, &mut creation)?
-                .into(),
-        };
-        let encoded = encode_freeze_buffer(&frozen, &mut creation)?;
+        let encoded =
+            encode_checked_package_with_creator(package, carrier, control, &mut creation)?;
         let retained = static_fragment_frozen(encoded.len());
         let content = FrozenBytes::freeze_encoded_with_custody(encoded, retained);
         #[cfg(test)]
@@ -444,8 +434,6 @@ fn package_sink_targets(
 pub(crate) mod tests {
     use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use prost::Message;
 
     use super::*;
 
@@ -727,11 +715,10 @@ pub(crate) mod tests {
             None,
             0,
         );
-        let wire = wire::FrozenFragment::decode(original.content().bytes().clone()).unwrap();
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
         let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
         decode_fragment_package(
-            &wire.package,
+            original.content().bytes(),
             &model,
             &PackageDecodeLimits::FROZEN,
             &control,
@@ -907,9 +894,8 @@ pub(crate) mod tests {
         assert!(!facts.declares_table_writer());
         assert!(facts.summary_outputs().is_empty());
         assert!(facts.carries_runtime_filter_bindings());
-        let frozen = wire::FrozenFragment::decode(artifact.content().bytes().clone())
-            .expect("FrozenFragment");
-        assert!(!frozen.package.is_empty());
+        let frozen = artifact.content();
+        assert!(!frozen.is_empty());
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
         let model =
             novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(
@@ -917,7 +903,7 @@ pub(crate) mod tests {
             )
             .expect("decode model");
         let decoded = novarocks_plan_codec::physical_package_v2::decode_fragment_package(
-            &frozen.package,
+            frozen.bytes(),
             &model,
             &novarocks_plan_codec::physical_package_v2::testkit::decode_limits(),
             &control,

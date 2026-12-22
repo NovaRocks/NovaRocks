@@ -168,6 +168,17 @@ fn positive_buffer_bytes(
     key: &str,
     default: usize,
 ) -> Result<usize, Diagnostic> {
+    checked_buffer_bytes(input, key, default, |_| Ok(())).map(|(bytes, _)| bytes)
+}
+
+/// Return the sensitivity along with the effective size so derived settings
+/// can preserve the original value's visibility.
+fn checked_buffer_bytes(
+    input: &mut RoleDirectory,
+    key: &str,
+    default: usize,
+    check: impl FnOnce(usize) -> Result<(), &'static str>,
+) -> Result<(usize, bool), Diagnostic> {
     let declaration = public_declaration(key);
     if let Some(value) = input.take_public(declaration)? {
         let error = || invalid(input, &value, "Expected a positive data size in bytes");
@@ -177,13 +188,14 @@ fn positive_buffer_bytes(
             .and_then(std::num::NonZeroUsize::new)
             .ok_or_else(error)?
             .get();
+        check(bytes).map_err(|reason| invalid(input, &value, reason))?;
         public_record(input, key, &value, bytes, declaration.description);
-        Ok(bytes)
+        Ok((bytes, value.is_sensitive()))
     } else {
         if crate::deployment_config::roles_include(declaration.roles, input.role()) {
             public_default(input, key, default, declaration.description);
         }
-        Ok(default)
+        Ok((default, false))
     }
 }
 
@@ -291,6 +303,59 @@ pub(crate) fn apply_runtime_and_state(
         "task.info.max-age",
         &mut runtime.task_info_max_age_ms,
     )?;
+    runtime.local_exchange_buffer_bytes = positive_buffer_bytes(
+        input,
+        "task.max-local-exchange-buffer-size",
+        runtime.local_exchange_buffer_bytes,
+    )?;
+    use novarocks_rpc_codec::budget::ExchangeReceiveLimits;
+    let exchange = &mut runtime.native_ingress.exchange;
+    let (response_size, soft_private) = checked_buffer_bytes(
+        input,
+        "exchange.max-response-size",
+        exchange.response_size,
+        |bytes| {
+            (bytes >= ExchangeReceiveLimits::MIN_RESPONSE_SIZE)
+                .then_some(())
+                .ok_or("Exchange response size must be at least 1MB")
+        },
+    )?;
+    let (content_length, hard_private) = checked_buffer_bytes(
+        input,
+        "exchange.http-client.max-response-content-length",
+        exchange.content_length,
+        |bytes| {
+            if !ExchangeReceiveLimits::content_length_fits_frame(bytes) {
+                return Err("Exchange content length must fit a gRPC frame");
+            }
+            novarocks_rpc_codec::exchange_unit_codec::grantable_delivery_payload_bytes(bytes)
+                .map(|_| ())
+                .ok_or("Exchange content length must exceed the delivery envelope")
+        },
+    )?;
+    *exchange = ExchangeReceiveLimits {
+        response_size,
+        content_length,
+    };
+    if input.role() == ClusterRole::Worker {
+        let target_private = hard_private || soft_private;
+        let target = exchange.target_bytes().get();
+        let payload = runtime.exchange_flow_limits()?.max_unit_payload_bytes();
+        input.record_default(
+            FilePurpose::Sidecar,
+            "novarocks.effective.exchange.target-bytes",
+            memory_state(u64::from(target), target_private),
+            DefaultSource::DerivedByOwner,
+            "Packing target returned by Exchange demand registration",
+        );
+        input.record_default(
+            FilePurpose::Sidecar,
+            "novarocks.effective.exchange.max-unit-payload-bytes",
+            memory_state(payload as u64, hard_private),
+            DefaultSource::DerivedByOwner,
+            "Maximum grantable Exchange Unit payload after the delivery envelope",
+        );
+    }
     runtime.exchange_receive_window_bytes = positive_buffer_bytes(
         input,
         "exchange.max-buffer-size",
@@ -383,11 +448,6 @@ pub(crate) fn apply_runtime_and_state(
         "catalog-bind-provider-max-concurrent" => catalog_bind_connector_max_concurrent: "Count",
         "catalog-bind-provider-min-interval-ms" => catalog_bind_connector_min_interval_ms: "Milliseconds",
         "task-preparation-max-workers" => task_preparation_max_workers: "Count",
-        "result-retained-bytes-per-root" => result_retained_bytes_per_root: "Bytes",
-        "result-retained-bytes-per-process" => result_retained_bytes_per_process: "Bytes",
-        "local-exchange-buffer-mem-limit-per-driver" => local_exchange_buffer_mem_limit_per_driver: "Count",
-        "local-exchange-max-buffered-rows" => local_exchange_max_buffered_rows: "Count",
-        "operator-buffer-chunks" => operator_buffer_chunks: "Count",
         "root-result-producer-threads" => root_result_producer_threads: "Count",
         "root-result-producer-positions" => root_result_producer_positions: "Count",
         "root-result-producer-stack-bytes" => root_result_producer_stack_bytes: "Bytes",

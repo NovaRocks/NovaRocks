@@ -40,7 +40,6 @@ use novarocks_connector_types::{
     ConnectorReadStaticFacts, ConnectorValueType, Domain, PureConnectorCompileError,
     StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
 };
-use novarocks_execution::exec::node::scan::BoundScanRanges;
 use novarocks_resource_api::stop::StopSource;
 
 use novarocks_local_program::SlotId;
@@ -607,10 +606,7 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
         }
     );
     // The connector opens only once admission installed the Task memory context.
-    let early = source
-        .bind(BoundScanRanges::None)
-        .err()
-        .expect("no connector before admission");
+    let early = source.bind().err().expect("no connector before admission");
     assert_eq!(
         novarocks_execution_types::failure::FailureProjection::failure_fact(&early),
         novarocks_execution_types::failure::FailureProjection::failure_fact(
@@ -641,14 +637,8 @@ fn a_compiled_read_binds_the_installed_execution_of_its_binding() {
         .install_connector_resource_binding(&binding)
         .expect("admission installs the Task memory scope");
     source
-        .bind(BoundScanRanges::None)
-        .expect("a split-driven scan binds its empty range binding");
-    assert!(
-        source
-            .bind(BoundScanRanges::SchemaSelection { should_scan: true })
-            .is_err(),
-        "a frozen range is not a split-driven scan's assignment"
-    );
+        .bind()
+        .expect("a split-driven scan binds to its installed input");
 }
 
 #[test]
@@ -860,16 +850,16 @@ fn reads_a_compiled_scan_cannot_run_are_refused_before_registration() {
 
 /// The v2 bytes of a producer package `SELECT v0, v1 FROM t WHERE v0 > 7`
 /// over the fixture connector, streaming to a Gather receiver. Returns the
-/// bytes and the receiver node.
-pub(crate) fn scan_producer_package() -> (Vec<u8>, u32) {
+/// bytes, receiver node and physical edge ordinal.
+pub(crate) fn scan_producer_package() -> (Vec<u8>, u32, u32) {
     scan_producer_package_kind(ConnectorReadRelationKind::Table)
 }
 
-pub(crate) fn system_scan_producer_package() -> (Vec<u8>, u32) {
+pub(crate) fn system_scan_producer_package() -> (Vec<u8>, u32, u32) {
     scan_producer_package_kind(ConnectorReadRelationKind::SystemTable)
 }
 
-fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32) {
+fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32, u32) {
     scan_package_for(frozen_read_kind(
         "fixture",
         TupleDomain::all(),
@@ -878,7 +868,7 @@ fn scan_producer_package_kind(kind: ConnectorReadRelationKind) -> (Vec<u8>, u32)
     ))
 }
 
-pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
+pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32) {
     use novarocks_expression_types::{ExprKind, RootScope};
     use novarocks_physical_plan::*;
     use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
@@ -1207,7 +1197,7 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32) {
     let bytes = encode_fragment_package(&package, &Unbounded)
         .expect("v2 bytes")
         .encode_to_vec();
-    (bytes, RECEIVER.get())
+    (bytes, RECEIVER.get(), EDGE.get())
 }
 
 // Reuses the actual admitted-binding fixture and public Worker owner, without

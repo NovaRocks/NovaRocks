@@ -188,7 +188,7 @@ impl QueryViewService {
         let connector_context = context.connector_context.ok_or_else(|| {
             "view definition analysis requires the admitted connector request context".to_string()
         })?;
-        let columns = engine.analyze_view_definition(
+        let (columns, reads) = engine.analyze_view_definition(
             crate::view::ViewDefinitionAnalysisRequest {
                 catalog: &definition.resolution.default_catalog,
                 database: &definition.resolution.default_database,
@@ -210,8 +210,16 @@ impl QueryViewService {
             columns: columns.into(),
         });
         declaration.validate()?;
-        self.create_session_view(key, declaration, create_view.or_replace)?;
-        Ok(ViewStatementResult::Ok)
+        Ok(ViewStatementResult::PreparedCreate(Box::new(
+            crate::view::PreparedViewCreation {
+                reads,
+                publication: crate::view::ViewPublication::Session {
+                    key,
+                    declaration,
+                    or_replace: create_view.or_replace,
+                },
+            },
+        )))
     }
 
     fn handle_drop(
@@ -259,6 +267,27 @@ impl ViewService for QueryViewService {
             ViewCommand::Drop { source, node } => self.handle_drop(engine, source, node, context),
             ViewCommand::ShowCreate { name } => {
                 crate::view_iceberg::show_create_view(engine, name, context)
+            }
+        }
+    }
+
+    fn publish_create(
+        &self,
+        engine: &dyn ViewEngine,
+        prepared: crate::view::PreparedViewCreation,
+        source: &str,
+        context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    ) -> Result<(), crate::api::CommandError> {
+        match prepared.publication {
+            crate::view::ViewPublication::Session {
+                key,
+                declaration,
+                or_replace,
+            } => self
+                .create_session_view(key, declaration, or_replace)
+                .map_err(Into::into),
+            crate::view::ViewPublication::External { request, span } => {
+                crate::view_iceberg::publish_external_view(engine, request, source, span, context)
             }
         }
     }

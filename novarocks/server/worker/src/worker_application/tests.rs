@@ -32,7 +32,7 @@ use novarocks_execution::runtime::execution_runtime::ExecutionRuntimeConfig;
 use novarocks_proto::novarocks as protocol;
 use novarocks_proto::novarocks::{HeartbeatRequest, HeartbeatResponse};
 use novarocks_rpc_transport::generated::worker_service_client::WorkerServiceClient;
-use novarocks_worker::{CatalogManagerConfig, WorkerResultRetainedLimits};
+use novarocks_worker::CatalogManagerConfig;
 use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress;
 use novarocks_worker_rpc::worker_test_support::test_backend_rpc_trust;
 use novarocks_worker_rpc::{WorkerDataRuntime, WorkerRpcTransport};
@@ -57,9 +57,7 @@ fn execution_runtime_config() -> ExecutionRuntimeConfig {
         exchange_send_buffer_bytes: 1,
         partitioning_buffer_bytes:
             novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-        operator_buffer_chunks: 1,
-        local_exchange_buffer_mem_limit_per_driver: 1,
-        local_exchange_max_buffered_rows: -1,
+        local_exchange_buffer_bytes: 1,
         runtime_filter_scan_wait_time_ms_override: None,
         runtime_filter_wait_timeout_ms_override: None,
         sink_io_worker_threads: 1,
@@ -77,7 +75,7 @@ fn test_data_runtime() -> WorkerDataRuntime {
 fn the_production_timer_expires_the_original_early_abort() {
     use novarocks_execution_types::{AbortCause, AbortNodeExecution, OperationOutcome};
     use novarocks_execution_types::{QueryExecutionId, QueryId};
-    use novarocks_worker::{WorkerAbortDelivery, WorkerControlReplyBody};
+    use novarocks_worker::{WorkerCloseDelivery, WorkerControlReplyBody};
     use novarocks_worker_execution::worker_task_execution::node_test_support::{
         RpcNodeFixture, await_original, factory_from_host,
     };
@@ -106,14 +104,14 @@ fn the_production_timer_expires_the_original_early_abort() {
         node_execution,
         AbortCause::QueryFailed,
     );
-    let WorkerAbortDelivery::Directory(delivery) =
+    let WorkerCloseDelivery::Directory(delivery) =
         await_original(node.control.abort(request, node.deadline()))
             .expect("original abort delivery")
     else {
         panic!("no host exists")
     };
     assert!(
-        matches!(delivery.body(),WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted && ack.termination_cause==Some(AbortCause::QueryFailed))
+        matches!(delivery.body(),WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted && ack.receipt.termination_cause()==Some(AbortCause::QueryFailed))
     );
     drop(delivery);
     let initial_deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -206,11 +204,6 @@ fn worker_config_with_ports(
         function_set: novarocks_execution_testkit::execution_function_set(),
         rpc_transport: WorkerRpcTransport::Plaintext,
         announce: super::WorkerAnnounceConfig::prepare(&[]).expect("no announcement destinations"),
-        result_retained_limits: WorkerResultRetainedLimits::try_new(
-            16 * 1024 * 1024,
-            novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize,
-        )
-        .expect("valid test result retained-byte limits"),
         termination_timeout:
             novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         root_producer_limits: super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
@@ -295,11 +288,6 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
             Arc::clone(&local_memory),
         )
         .with_exchange_flow_limits(exchange_flow_limits),
-        WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
-            .expect("valid test result retained-byte limits"),
-        novarocks_worker::result_buffer::ResultRetainedBudget::new(
-            std::num::NonZeroUsize::new(32 * 1024 * 1024).unwrap(),
-        ),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
         Duration::from_secs(30),
@@ -423,28 +411,6 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
 }
 
 #[test]
-fn insufficient_joint_root_process_capacity_refuses_before_listener_binds() {
-    let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
-    let data_port = unused_port();
-    let mut config = worker_config(data_port, data_port);
-    let control_port = config.control_grpc_port;
-    let metrics_port = config.primary_http.http_port.unwrap();
-    let required = novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES as usize;
-    config.result_retained_limits =
-        WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
-    let error = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
-    assert_eq!(error.kind(), WorkerApplicationErrorKind::Configuration);
-    assert!(
-        error
-            .to_string()
-            .contains("cannot cover the frozen bounded root profile")
-    );
-    let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
-    let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();
-    let _metrics = TcpListener::bind(("127.0.0.1", metrics_port)).unwrap();
-}
-
-#[test]
 fn unallocatable_root_producer_pool_refuses_before_listener_binds() {
     let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
     let reservations: [TcpListener; 3] =
@@ -491,11 +457,6 @@ fn rpc_port_validation_precedes_rpc_budget_and_all_listener_binds() {
         config.grpc_port = configured_data_port;
         config.control_grpc_port = configured_control_port;
         config.primary_http.http_port = Some(metrics_port);
-        // An insufficient retained budget exposes validation moved behind
-        // the bounded root capacity check.
-        let required = config.result_retained_limits.per_process().get();
-        config.result_retained_limits =
-            WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, required - 1).unwrap();
         let error = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
         assert_eq!(error.kind(), WorkerApplicationErrorKind::Configuration);
         assert!(
@@ -946,11 +907,6 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
             metadata,
             Arc::clone(&local_memory),
         ),
-        WorkerResultRetainedLimits::try_new(16 * 1024 * 1024, 32 * 1024 * 1024)
-            .expect("valid test result retained-byte limits"),
-        novarocks_worker::result_buffer::ResultRetainedBudget::new(
-            std::num::NonZeroUsize::new(32 * 1024 * 1024).unwrap(),
-        ),
         novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
         Duration::from_secs(30),
@@ -996,21 +952,11 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         TaskId::new(1).expect("nonzero task"),
         services.worker_process_id,
     );
-    let metadata = protocol::CreationMetadata {
-        node_execution: Some(encode_node_execution_ref(node_execution)),
-        descriptor: Some(protocol::TaskDescriptor {
-            identity: Some(encode_task_identity(identity)),
-            task_key: Some(novarocks_proto::common::UniqueId { hi: 41, lo: 42 }),
-            pipeline_dop: 1,
-            split_plan_nodes: Vec::new(),
-            topology: Some(protocol::TaskExchangeTopology::default()),
-            catalog_handles: None,
-        }),
-        initial_domains: Vec::new(),
-        assignment: Some(protocol::TaskAssignment::default()),
-    };
-    let carrier = protocol::FrozenFragment {
-        package: vec![0; 65].into(),
+    let deployment = protocol::TaskDescriptor {
+        identity: Some(encode_task_identity(identity)),
+        coordinator_process_id: encode_node_execution_ref(node_execution).coordinator_process_id,
+        pipeline_dop: 1,
+        topology: Some(Default::default()),
     };
     // Exercise the composed decoder under an actual RPC ingress permit
     // and its original arrival deadline, as the production handler does.
@@ -1029,8 +975,8 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
             }),
             operation: Some(protocol::task_operation::Operation::CreateTask(
                 protocol::CreateTaskRequest {
-                    frozen_fragment: carrier.encode_to_vec().into(),
-                    creation_metadata: metadata.encode_to_vec().into(),
+                    fragment_package: vec![0; 65].into(),
+                    deployment: deployment.encode_to_vec().into(),
                 },
             )),
         }],
@@ -1095,7 +1041,7 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
     assert!(
         error
             .message()
-            .contains("create_task.frozen_fragment.package (out of range)"),
+            .contains("create_task.fragment_package (out of range)"),
         "unexpected message: {}",
         error.message()
     );

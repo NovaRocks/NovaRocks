@@ -83,7 +83,7 @@ mod completed_router_placement_fixture {
                 let prepared =
                     PreparedManifestFacts::from_template(&bound_template.template).unwrap();
                 assert!(
-                    prepared.scans.is_empty(),
+                    prepared.scans.values().all(BTreeMap::is_empty),
                     "literal SQL acquires no connector scans"
                 );
                 let processes: [WorkerProcessId; 3] =
@@ -125,7 +125,7 @@ mod completed_router_placement_fixture {
                             identity,
                             node_execution,
                             instance_index,
-                            scan_work: Vec::new(),
+                            scans: Box::default(),
                         });
                     }
                     tasks_by_fragment.insert(
@@ -191,11 +191,7 @@ mod completed_router_placement_fixture {
                     .iter()
                     .enumerate()
                     .map(|(index, &process)| {
-                        super::live_target(
-                            index,
-                            process,
-                            u16::try_from(19010 + index).unwrap(),
-                        )
+                        super::live_target(index, process, u16::try_from(19010 + index).unwrap())
                     })
                     .collect();
                 let (revision, backends, eligible) = FrozenAttemptTopology::capture(

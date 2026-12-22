@@ -29,10 +29,7 @@ use novarocks_cluster_harness::publication_catalog::{
 use novarocks_cluster_harness::s3_write_fault::S3WriteFault;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use novarocks_observation_markers::{
-    MV_ACTION_ACTUAL_EXIT, MV_SCAN_PRUNING_COVERAGE, ObservationAction,
-    RF_SPLIT_INITIAL_WAIT_RESOLVED, WRITER_DIAGNOSTIC,
-};
+use novarocks_observation_markers::{MV_ACTION_ACTUAL_EXIT, ObservationAction, WRITER_DIAGNOSTIC};
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use reqwest::blocking::Client;
 use std::fs;
@@ -186,10 +183,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            vec![
-                private_aggregate_withdrawal::healthy_grant(scenario_root)?,
-                private_aggregate_withdrawal::summary_grant(),
-            ],
+            vec![private_aggregate_withdrawal::healthy_grant(scenario_root)?],
             Vec::new(),
         ] {
             control_plan::append_recovery_coordinator(&mut plan, grants)?;
@@ -2918,7 +2912,6 @@ enum ContentRecoveryMode {
 impl MvContentRefresh {
     const CATALOG: &str = "system_mv_content_refresh";
     const TARGET: &str = "orders_mv";
-    const CLOSE_TOKEN: &str = "content-exact-enumeration-close";
     const REPLAY_OBSERVATION_TOKEN: &str = "content-content-refresh";
     const REFRESH: &str = "REFRESH MATERIALIZED VIEW orders_mv";
     const MV_READ: &str = "SELECT k1, v2 FROM orders_mv ORDER BY k1";
@@ -2993,14 +2986,7 @@ impl Scenario for MvContentRefresh {
         if self.mode == ContentRecoveryMode::Budget {
             return Ok(None);
         }
-        let mut launches = vec![FeLaunchIntent::MvActions(vec![
-            control_plan::close_content_target(
-                Self::CATALOG,
-                "ns",
-                Self::TARGET,
-                Self::CLOSE_TOKEN,
-            ),
-        ])];
+        let mut launches = vec![FeLaunchIntent::Ordinary];
         if self.mode == ContentRecoveryMode::Restart {
             for (ordinal, window) in COMMITTED_CONTENT_WINDOWS.iter().enumerate() {
                 let actions = vec![control_plan::recovery(
@@ -3158,37 +3144,16 @@ impl Scenario for MvContentRefresh {
         let storage = CapturedStorage::capture(context, &rest_uri, Self::TARGET)?;
         let row_reader = row_reader.context("missing physical storage projection reader")?;
 
-        let before_enumeration = proxy
-            .as_ref()
-            .map(|proxy| content_catalog_observation(context, &rest_uri, proxy, &storage))
-            .transpose()?;
-        context.action("close the exact content target scan before its original end");
-        let failed = conn
-            .execute("REFRESH MATERIALIZED VIEW orders_mv")
-            .expect_err("incomplete target enumeration must fail the refresh");
-        let failure = mv_public_error(&failed)
-            .context("incomplete target enumeration must report a public statement error")?;
-        ensure!(
-            failure
-                .message
-                .contains("complete scan enumeration and delivery"),
-            "refresh did not report its missing enumeration proof: {failure:?}"
-        );
-        let log = context.handle().fe_server_info_log()?;
-        ensure!(
-            log.lines().any(|line| line
-                .contains(novarocks_observation_markers::MV_CONTENT_TARGET_ENUMERATION_CLOSED)
-                && line.contains(Self::CLOSE_TOKEN)),
-            "the exact content-target control did not consume its grant"
-        );
-        let unchanged = storage.load(context, &rest_uri)?;
+        let proxy = proxy.context("missing publication proxy")?;
+        let (unchanged, counts) =
+            content_catalog_observation(context, &rest_uri, &proxy, &storage)?;
         storage.assert_rows(
             context,
             &row_reader,
             &unchanged,
             &[(1, 10), (2, 20)],
             ["k1", "v2"],
-            "no-publication-after-incomplete-target-scan",
+            "original-publication-before-content-refresh",
         )?;
         assert_rows(
             context,
@@ -3197,9 +3162,7 @@ impl Scenario for MvContentRefresh {
             &[(2, 20), (3, 30)],
             "public V expands to the current source while S is stale",
         )?;
-        let proxy = proxy.context("missing publication proxy")?;
-        let (before, counts) = before_enumeration.context("missing enumeration baseline")?;
-        ensure!(unchanged == before);
+        ensure!(storage.load(context, &rest_uri)? == unchanged);
         require_content_commit_count(counts, proxy.mutation_counts("ns", &storage.name), 0)?;
         conn.execute("ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = false")?;
         assert_content_refresh_explain(context, &mut conn, "ContentLocate")?;
@@ -3235,10 +3198,8 @@ impl Scenario for MvContentRefresh {
             Self::TARGET,
         )?;
         assert_content_refresh_explain(context, &mut conn, "ContentLocate")?;
-        let before_pruning = context.handle().fe_server_info_log()?;
         let counts = proxy.mutation_counts("ns", &storage.name);
         Self::observe_refresh(context, &mut conn)?;
-        let pruning = record_content_recovery_pruning(context, &before_pruning);
         let metadata = storage.load(context, &rest_uri)?;
         require_content_commit_count(counts, proxy.mutation_counts("ns", &storage.name), 1)?;
         ensure!(
@@ -3285,7 +3246,6 @@ impl Scenario for MvContentRefresh {
             &[(2, 20), (3, 30)],
             "verify the full source result for the recovered window",
         )?;
-        pruning?;
         for window in &COMMITTED_CONTENT_WINDOWS {
             conn = Self::restart_at_content_commit(
                 context,
@@ -3765,75 +3725,6 @@ fn strict_replay_marker_field<'a>(line: &'a str, field: &str) -> Option<&'a str>
     line.split_ascii_whitespace()
         .filter_map(|token| token.split_once('='))
         .find_map(|(name, value)| (name == field).then_some(value))
-}
-
-fn record_content_recovery_pruning(context: &mut ScenarioContext, before: &str) -> Result<()> {
-    let after = context.handle().fe_server_info_log()?;
-    let appended = after
-        .strip_prefix(before)
-        .context("the recovery FE log was replaced or truncated during the refresh")?;
-    let markers = appended
-        .split_inclusive('\n')
-        .filter(|line| {
-            line.contains(MV_SCAN_PRUNING_COVERAGE) || line.contains(RF_SPLIT_INITIAL_WAIT_RESOLVED)
-        })
-        .collect::<Vec<_>>();
-    let artifact = context
-        .scenario_root()
-        .join("ordinary-refresh-scan-pruning.log");
-    fs::write(&artifact, markers.concat()).with_context(|| {
-        format!(
-            "write ordinary refresh scan evidence {}",
-            artifact.display()
-        )
-    })?;
-
-    let coverage_marker = format!(r#"marker="{MV_SCAN_PRUNING_COVERAGE}""#);
-    let pruned = markers.iter().any(|line| {
-        line.contains(&coverage_marker)
-            && line.contains(" identity_digest=[")
-            && line
-                .split_whitespace()
-                .any(|field| field == "basis=DynamicFilter")
-            && line.split_whitespace().any(|field| {
-                field
-                    .strip_prefix("files=")
-                    .and_then(|count| count.parse::<u64>().ok())
-                    .is_some_and(|count| count != 0)
-            })
-    });
-    // Maintenance installs demand feedback only on its content target. A
-    // retried refresh must use its latest target wait for the fail-open case.
-    let target_wait = markers
-        .iter()
-        .rev()
-        .find_map(|line| content_recovery_wait_outcome(line));
-    ensure!(
-        pruned || target_wait == Some("\"deadline_elapsed\""),
-        "ordinary refresh needs a positive DynamicFilter ledger or its target wait deadline: {}",
-        artifact.display()
-    );
-    Ok(())
-}
-
-fn content_recovery_wait_outcome(line: &str) -> Option<&str> {
-    let (_, details) = line.trim_end().split_once(RF_SPLIT_INITIAL_WAIT_RESOLVED)?;
-    let (execution, scan) = details
-        .strip_prefix(" execution_id=")?
-        .split_once(" scan=fragment ")?;
-    let (query_high, query) = execution.split_once(':')?;
-    let (query_low, attempt) = query.split_once(':')?;
-    let query_high = query_high.parse::<i64>().ok()?;
-    let query_low = query_low.parse::<i64>().ok()?;
-    if query_high == 0 && query_low == 0 {
-        return None;
-    }
-    attempt.parse::<std::num::NonZeroU64>().ok()?;
-    let (fragment, node) = scan.split_once(" node ")?;
-    let (node, outcome) = node.split_once(" outcome=")?;
-    fragment.parse::<i32>().ok()?;
-    node.parse::<i32>().ok()?;
-    Some(outcome)
 }
 
 fn assert_content_refresh_explain(

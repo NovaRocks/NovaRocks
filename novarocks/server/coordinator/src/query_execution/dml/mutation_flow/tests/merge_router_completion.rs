@@ -516,13 +516,8 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     let mut decoded_assertions = 0;
     for fragment in encoded.compiled_fragments.fragment_ids() {
         let artifact = encoded.compiled_fragments.get(fragment).unwrap();
-        let carried = novarocks_rpc_codec::creation::decode_static_package(
-            artifact.content(),
-            novarocks_rpc_codec::FieldPath::root("merge_freeze_component"),
-        )
-        .unwrap();
         let package = novarocks_plan_codec::physical_package_v2::decode_fragment_package(
-            carried.package(),
+            artifact.content().bytes(),
             &model,
             &novarocks_plan_codec::physical_package_v2::testkit::decode_limits(),
             &control,

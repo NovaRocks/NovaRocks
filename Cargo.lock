@@ -407,7 +407,6 @@ version = "60.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e7574c4175cc731e0d26a8384bc25d455c5e220250988a772c1af843592444b"
 dependencies = [
- "serde",
  "serde_core",
  "serde_json",
 ]
@@ -3183,6 +3182,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-access-control"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "novarocks-access-control-testkit",
+ "novarocks-connector-types",
+ "tokio",
+]
+
+[[package]]
+name = "novarocks-access-control-rules"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "novarocks-access-control",
+ "novarocks-access-control-testkit",
+ "novarocks-config-value",
+ "regex",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "novarocks-access-control-testkit"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "novarocks-access-control",
+ "tokio",
+]
+
+[[package]]
 name = "novarocks-aggregate-functions"
 version = "0.1.0"
 dependencies = [
@@ -3267,6 +3301,9 @@ dependencies = [
  "bytes",
  "futures",
  "hex",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
  "novarocks-connector-api",
@@ -3385,6 +3422,7 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
+ "novarocks-access-control",
  "novarocks-connector-types",
  "novarocks-failure-types",
  "novarocks-resource-api",
@@ -3481,6 +3519,9 @@ dependencies = [
  "hex",
  "loom",
  "mime",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
  "novarocks-aggregate-functions",
  "novarocks-arrow-batch-codec",
  "novarocks-attempt",
@@ -3564,6 +3605,7 @@ dependencies = [
  "bytes",
  "futures",
  "h2",
+ "loom",
  "novarocks-cluster-types",
  "novarocks-coordination-runtime",
  "novarocks-coordination-types",
@@ -3666,6 +3708,7 @@ dependencies = [
  "once_cell",
  "prometheus",
  "rand 0.8.8",
+ "recursive",
  "roaring 0.10.12",
  "sha2 0.10.9",
  "tokio",
@@ -3830,6 +3873,8 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "novarocks-access-control",
+ "novarocks-access-control-testkit",
  "serde",
  "tokio",
  "tower 0.5.2",
@@ -3850,6 +3895,9 @@ dependencies = [
  "hyper-util",
  "ldap3",
  "lru",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
  "novarocks-cluster-types",
  "novarocks-http-access",
  "novarocks-memory",
@@ -3896,6 +3944,8 @@ dependencies = [
  "iceberg",
  "iceberg-catalog-hms",
  "iceberg-catalog-rest",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
  "novarocks-config-declaration",
@@ -4007,7 +4057,6 @@ dependencies = [
  "novarocks-numeric-functions",
  "novarocks-result-types",
  "novarocks-scalar-types",
- "serde_json",
  "sha2 0.10.9",
 ]
 
@@ -4119,6 +4168,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tokio-util",
  "tower 0.5.2",
@@ -4148,6 +4198,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "futures",
+ "novarocks-access-control-rules",
  "novarocks-config-declaration",
  "novarocks-connector-api",
  "novarocks-connector-types",
@@ -4246,6 +4297,8 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
+ "novarocks-access-control",
+ "novarocks-access-control-testkit",
  "novarocks-aggregate-functions",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
@@ -4416,12 +4469,15 @@ dependencies = [
  "anyhow",
  "arrow",
  "arrow-schema",
+ "async-trait",
  "bytes",
  "chrono",
  "hex",
  "http",
  "iana-time-zone",
  "libc",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
  "novarocks-attempt",
  "novarocks-builtin-functions",
  "novarocks-catalog",
@@ -4472,6 +4528,8 @@ dependencies = [
  "novarocks-workload-control",
  "parquet",
  "prost 0.13.5",
+ "rcgen",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4481,6 +4539,7 @@ dependencies = [
  "tikv-jemalloc-sys",
  "tikv-jemallocator",
  "tokio",
+ "tokio-rustls",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -4497,6 +4556,7 @@ dependencies = [
  "bytes",
  "chrono",
  "hex",
+ "novarocks-access-control",
  "novarocks-aggregate-functions",
  "novarocks-catalog-types",
  "novarocks-collection-functions",
@@ -4604,6 +4664,7 @@ dependencies = [
  "arrow",
  "bytes",
  "futures",
+ "novarocks-access-control-rules",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-resource-api",
@@ -4841,6 +4902,9 @@ dependencies = [
  "hmac 0.12.1",
  "hyper",
  "loom",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
@@ -4926,7 +4990,6 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
- "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
  "novarocks-functions",

@@ -183,6 +183,54 @@ fn both_roles_apply_the_termination_minimum_before_rounding() {
 }
 
 #[test]
+fn worker_exchange_target_and_hard_limit_follow_the_receiving_role() {
+    const SOFT: &str = "exchange.max-response-size";
+    const HARD: &str = "exchange.http-client.max-response-content-length";
+    const ALIAS: &str = "exchange.http-client.max-content-length";
+    let fixture = Directory::role("be");
+    for (settings, soft, hard) in [
+        (String::new(), 16 << 20, 64 << 20),
+        (format!("{SOFT}=1MB\n{HARD}=128MB\n"), 1 << 20, 128 << 20),
+        (format!("{SOFT}=1.5MB\n{ALIAS}=512kB\n"), 1_572_864, 524_288),
+    ] {
+        fixture.config("be", &settings);
+        for preview in [true, false] {
+            let ResolvedServerLaunch::Be(worker) = fixture.prepare_launch(preview).unwrap() else {
+                panic!("expected Worker")
+            };
+            let ingress = &worker.config.runtime.native_ingress;
+            assert_eq!(ingress.exchange.response_size, soft);
+            assert_eq!(ingress.exchange.content_length, hard);
+            assert_eq!(
+                ingress.exchange.target_bytes().get() as usize,
+                soft.min(hard)
+            );
+            assert_eq!(ingress.ordinary_request_max_bytes, 64 << 20);
+            assert_eq!(
+                worker
+                    .config
+                    .runtime
+                    .exchange_flow_limits()
+                    .unwrap()
+                    .max_unit_payload_bytes(),
+                hard - novarocks_rpc_codec::exchange_unit_codec::max_delivery_non_payload_bytes()
+            );
+        }
+    }
+    for (key, size) in [(SOFT, "1048575B"), (HARD, "1B"), (HARD, "4GB")] {
+        fixture.config("be", &format!("{key}={size}\n"));
+        fixture.refuses("be", DiagnosticKind::InvalidValue, Some(key));
+        assert!(fixture.prepare_launch(true).is_err());
+    }
+    fixture.config("be", &format!("{ALIAS}=32MB\n{HARD}=32MB\n"));
+    let error = fixture.prepare("be").err().unwrap();
+    assert_eq!(
+        error.downcast_ref::<Diagnostic>().unwrap().kind,
+        DiagnosticKind::AliasConflict
+    );
+}
+
+#[test]
 fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     let fixture = Directory::role("be");
     let ResolvedServerLaunch::Be(default) = fixture.prepare("be").unwrap() else {
@@ -191,6 +239,10 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     assert_eq!(
         default.config.runtime.exchange_send_buffer_bytes,
         33_554_432
+    );
+    assert_eq!(
+        default.config.runtime.local_exchange_buffer_bytes,
+        134_217_728
     );
     assert_eq!(default.config.runtime.partitioning_buffer_bytes, 33_554_432);
     assert_eq!(
@@ -206,6 +258,7 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     fixture.config(
         "be",
         concat!(
+            "task.max-local-exchange-buffer-size=1B\n",
             "exchange.max-buffer-size=1.5MB\n",
             "sink.max-buffer-size=256kB\n",
             "driver.max-page-partitioning-buffer-size=3MB\n",
@@ -215,6 +268,7 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
         panic!("Expected worker role configuration");
     };
     assert_eq!(explicit.config.runtime.exchange_send_buffer_bytes, 262_144);
+    assert_eq!(explicit.config.runtime.local_exchange_buffer_bytes, 1);
     assert_eq!(explicit.config.runtime.partitioning_buffer_bytes, 3_145_728);
     assert_eq!(
         explicit
@@ -228,6 +282,9 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
 
     let coordinator = Directory::role("fe");
     for key in [
+        "task.max-local-exchange-buffer-size",
+        "exchange.max-response-size",
+        "exchange.http-client.max-response-content-length",
         "exchange.max-buffer-size",
         "sink.max-buffer-size",
         "driver.max-page-partitioning-buffer-size",
@@ -362,7 +419,6 @@ fn worker_prepares_exchange_and_ingress_limits() {
             "novarocks.internal-communication.control-port=19082\n",
             "novarocks.runtime.coordination-runtime-worker-threads=2\n",
             "novarocks.runtime.exchange-transport-timeout-ms=71\n",
-            "novarocks.runtime.operator-buffer-chunks=3\n",
             "novarocks.runtime.internal-communication-ingress.worker-threads=12\n",
             "novarocks.runtime.internal-communication-ingress.max-blocking-threads=16\n",
             "novarocks.runtime.internal-communication-ingress.control-worker-threads=6\n",
@@ -373,7 +429,6 @@ fn worker_prepares_exchange_and_ingress_limits() {
         panic!("Expected worker role configuration");
     };
     let runtime = &worker.config.runtime;
-    assert_eq!(runtime.operator_buffer_chunks, 3);
     assert_eq!(
         runtime.exchange_flow_limits().unwrap().transport_timeout(),
         std::time::Duration::from_millis(71)
@@ -438,8 +493,8 @@ fn explicit_security_plugin_replaces_default_path_even_when_missing() {
     let default = fixture.write("access-control.properties", "access-control.name=file\n");
     let denied = fixture.refuses(
         "fe",
-        DiagnosticKind::UnsupportedPlugin(Impact::Security),
-        None,
+        DiagnosticKind::MissingValue,
+        Some("security.config-file"),
     );
     assert_eq!(denied.source.path, default.canonicalize().unwrap());
 
@@ -452,8 +507,8 @@ fn explicit_security_plugin_replaces_default_path_even_when_missing() {
     assert_eq!(missing.source.path, file.canonicalize().unwrap());
     let denied = fixture.refuses(
         "fe",
-        DiagnosticKind::UnsupportedPlugin(Impact::Security),
-        None,
+        DiagnosticKind::MissingValue,
+        Some("security.config-file"),
     );
     assert_eq!(denied.source.path, file.canonicalize().unwrap());
 }

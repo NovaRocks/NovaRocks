@@ -302,3 +302,109 @@ fn selected_named_source_retains_only_its_definition_after_snapshot_exit() {
     drop(error_alias);
     assert!(selected_text.upgrade().is_none());
 }
+
+#[test]
+fn stored_sql_keeps_with_session_assignments_for_each_current_execution_or_description() {
+    let sql = "WITH SESSION enable_dynamic_filtering = false SELECT 1";
+    let prepare = admit(
+        &format!("PREPARE p FROM {sql}"),
+        &PreparedStatementSnapshot::default(),
+    )
+    .unwrap();
+    let TrinoStatementAction::Session(TrinoSessionAction::Prepare { sql: stored, .. }) =
+        prepare.action
+    else {
+        panic!("expected an unevaluated definition")
+    };
+    let snapshot = one_definition("p", &stored);
+    for source in [
+        "EXECUTE p",
+        "DESCRIBE INPUT p",
+        "DESCRIBE OUTPUT p",
+        &format!("EXECUTE IMMEDIATE '{sql}'"),
+    ] {
+        let statement = admit(source, &snapshot).unwrap();
+        let target = match statement.action {
+            TrinoStatementAction::Describe(description) => *description.target,
+            action => action,
+        };
+        let TrinoStatementAction::Query(TrinoQueryAction::Read(query)) = target else {
+            panic!("expected original query for {source}")
+        };
+        assert_eq!(query.session_properties.len(), 1);
+        assert_eq!(
+            query.session_properties[0].name.parts[0].value,
+            "enable_dynamic_filtering"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_execute_grant_does_not_freeze_the_later_table_decision() {
+    use novarocks_access_control::{AccessError, CatalogAction, SystemAction, TableName};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_query::{
+        identity::StatementIdentity, session::StatementSessionRequest, session_value::SessionValue,
+    };
+    let (_, service, _) = super::fixtures::governed_control();
+    let policy = Arc::new(TestPolicy::default());
+    let id = service.mint_client_query_id();
+    let value = SessionValue::try_new(
+        None,
+        None,
+        vec![],
+        None,
+        novarocks_result_types::ClientPresentationFamily::TrinoJson(
+            novarocks_result_types::TrinoJsonFacts::default(),
+        ),
+    )
+    .unwrap()
+    .with_prepared_statements(one_definition("p", "SELECT amount FROM lake.sales.orders"));
+    let request = StatementSessionRequest::new(
+        id.clone(),
+        StatementIdentity::declared("alice").unwrap(),
+        value,
+        policy.clone(),
+    );
+    let access = request.access();
+    request
+        .execution_authorization()
+        .check(&access, &Default::default())
+        .await
+        .unwrap();
+    let (_, _, value) = request.into_parts();
+    let prepared = admit("EXECUTE p", value.prepared_statements()).unwrap();
+    assert_eq!(
+        prepared.source.sql().as_ref(),
+        "SELECT amount FROM lake.sales.orders"
+    );
+    policy.decide(|_, _| Err(AccessError::Denied("revoked".into())));
+    let table = TableName::new("sales", "orders");
+    let columns = std::collections::BTreeSet::from(["amount".to_owned()]);
+    assert_eq!(
+        access
+            .check_select_from_columns("lake", table.clone(), None, columns.clone())
+            .await,
+        Err(AccessError::Denied("revoked".into()))
+    );
+    assert_eq!(
+        policy.calls(),
+        [
+            (
+                access.subject.clone(),
+                Call::System(SystemAction::ExecuteQuery(id.as_str().into()))
+            ),
+            (
+                access.subject,
+                Call::Catalog(
+                    "lake".into(),
+                    CatalogAction::SelectFromColumns {
+                        table,
+                        branch: None,
+                        columns
+                    }
+                )
+            ),
+        ]
+    );
+}

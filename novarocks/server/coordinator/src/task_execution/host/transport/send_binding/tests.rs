@@ -25,30 +25,30 @@ fn split_quote(requests: &FrozenSendRequests, passive: &ProtocolIntent) -> usize
     let ProtocolIntent::UpdateTask {
         envelope,
         identity,
-        domains,
+        domain,
     } = passive
     else {
         panic!("original update")
     };
-    let [TaskDomainIntent::SplitAssignment { payload, .. }] = &**domains else {
+    let TaskDomainIntent::SplitAssignment { payload, .. } = &**domain else {
         panic!("one original split")
     };
     let original = &requests.split_payloads[payload].assignment;
     wire_size::update_parts(
         *envelope,
         *identity,
-        [wire_size::split_assignment(original)],
+        wire_size::split_assignment(original).unwrap(),
         false,
     )
     .unwrap()
 }
-use crate::rpc::task_transport::wire::encode_operation;
+
 use novarocks_execution_types::{
     AttemptId, NodeExecutionRef, OperationKind, QueryExecutionId, QueryId,
 };
 #[test]
 fn core_exchange_updates_preserve_original_wire_request_on_replay() {
-    use novarocks_execution_types::{DomainVersion, EdgeOpenVersion, ExchangeEdgeId};
+    use novarocks_execution_types::ExchangeEdgeId;
     use novarocks_execution_types::{StageId, TaskId};
 
     let execution =
@@ -66,48 +66,44 @@ fn core_exchange_updates_preserve_original_wire_request_on_replay() {
     let requests = FrozenSendRequests::default();
     for (passive, original) in [
         (
-            TaskDomainIntent::OpenExchangeEdges {
-                version: EdgeOpenVersion::FIRST,
-                edges: vec![edge],
-            },
-            TaskDomainUpdate::OpenExchangeEdges {
-                version: EdgeOpenVersion::FIRST,
-                edges: vec![edge],
-            },
+            TaskDomainIntent::OpenExchangeEdges { edges: vec![edge] },
+            TaskDomainUpdate::OpenExchangeEdges { edges: vec![edge] },
         ),
         (
             TaskDomainIntent::CloseExchangeDestination {
-                version: DomainVersion::FIRST,
-                edge,
-                destination,
+                destinations: vec![(edge, destination)],
             },
             TaskDomainUpdate::CloseExchangeDestination {
-                version: DomainVersion::FIRST,
-                edge,
-                destination,
+                destinations: vec![(edge, destination)],
             },
         ),
     ] {
         let operation = novarocks_execution_types::testkit::task_operation_id();
-        let original = UpdateTask::try_new(operation, producer, vec![original]).unwrap();
+        let original = UpdateTask::try_new(operation, producer, original).unwrap();
         let passive = ProtocolIntent::UpdateTask {
             envelope: original.envelope(),
             identity: producer,
-            domains: Arc::from([passive]),
+            domain: Arc::new(passive),
         };
-        let original = encode_operation(&OperationIntent::UpdateTask(Arc::new(original))).unwrap();
-        for _ in 0..2 {
-            let projected = requests.resolve(&passive).unwrap();
-            assert_eq!(projected.operation_id(), operation);
-            assert_eq!(encode_operation(&projected).unwrap(), original);
-            // The ordinary DTO is an intermediate carrier. Control closes
-            // lose its domain oneof wrapper in the final method request.
-            let request = crate::rpc::task_transport::wire::encode_apply_batch(
-                std::slice::from_ref(&projected),
+        let encode = |op: &OperationIntent| {
+            crate::rpc::task_transport::wire::encode_apply_batch(
+                std::slice::from_ref(op),
                 novarocks_rpc_codec::TransportBudget::DEFAULT,
             )
             .unwrap()
-            .request;
+            .request
+        };
+        let original = encode(&OperationIntent::UpdateTask(Arc::new(original)));
+        for _ in 0..2 {
+            let projected = requests.resolve(&passive).unwrap();
+            assert_eq!(projected.operation_id(), operation);
+            let request = encode(&projected);
+            use crate::rpc::task_transport::wire::EncodedMethodRequest as M;
+            match (&request, &original) {
+                (M::Control(a), M::Control(b)) => assert_eq!(a, b),
+                (M::Ordinary(a), M::Ordinary(b)) => assert_eq!(a, b),
+                _ => panic!("different update methods"),
+            }
             let limit = NonZeroU64::new(request.response_max_bytes()).unwrap();
             let actual = match request {
                 crate::rpc::task_transport::wire::EncodedMethodRequest::Ordinary(request) => {
@@ -178,12 +174,12 @@ fn split_backend_request_keeps_its_original_binding_through_replay_and_alias_exi
     let passive = ProtocolIntent::UpdateTask {
         envelope,
         identity: task,
-        domains: Arc::from([TaskDomainIntent::SplitAssignment {
+        domain: Arc::new(TaskDomainIntent::SplitAssignment {
             node,
             offer: SplitOffer::Seal,
             payload,
             queued_bytes: original.encoded_len(),
-        }]),
+        }),
     };
     let quoted = split_quote(store.requests, &passive);
     assert!(
@@ -199,7 +195,7 @@ fn split_backend_request_keeps_its_original_binding_through_replay_and_alias_exi
     let OperationIntent::UpdateTask(replay) = store.requests.resolve(&passive).unwrap() else {
         panic!("split replay")
     };
-    let [TaskDomainUpdate::SplitAssignment(assignment)] = first.domains() else {
+    let TaskDomainUpdate::SplitAssignment(assignment) = first.domain() else {
         panic!("original split assignment")
     };
     assert!(Arc::ptr_eq(assignment.payload(), &original));

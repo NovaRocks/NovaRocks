@@ -38,7 +38,9 @@ use crate::exec::{
             ConstructionFailure, DriverBlockDeadline, InputConstructionFactory,
             InputEncodingPolicy, Operator,
         },
-        step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact, WaitReason},
+        step::{
+            AdmissionNext, InputResult, NextStep, StepResult, UpstreamPull, WaitFact, WaitReason,
+        },
     },
 };
 #[cfg(test)]
@@ -714,6 +716,34 @@ impl<R: FanoutRouter> Fanout<R> {
         StepResult::new(None, next, rows)
     }
 
+    // A child reporting NeedInput can share its buffer with another
+    // producer. Only a new parent polls all current destinations. Once
+    // accepted, its cursor keeps routing the same input on each retry.
+    fn parent_admission(&mut self) -> ExecutionResult<Option<AdmissionNext>> {
+        let generation = self.observable.generation();
+        if self.control_scan.is_none() && self.admission_generation == Some(generation) {
+            for (index, branch) in self.branches.iter().enumerate() {
+                if !branch.input_closed
+                    && matches!(branch.next, NextStep::NeedInput)
+                    && self.router.accepts_branch(index)
+                    && let Some(wait) = branch.operator.upstream_wait()?
+                {
+                    // The driver's control cover includes the fanout. Preserve
+                    // the exact child wait as well, including its deadline.
+                    if self.observable.generation() == generation {
+                        return Ok(Some(AdmissionNext::Wait(wait)));
+                    }
+                    break;
+                }
+            }
+            if self.observable.generation() == generation {
+                return Ok(None);
+            }
+        }
+        self.next = NextStep::Runnable;
+        Ok(Some(AdmissionNext::ResumeExisting))
+    }
+
     fn idle_result(&mut self, sweep: ChildSweep) -> StepResult {
         let next = if sweep.all_finished {
             NextStep::Finished
@@ -998,6 +1028,13 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
         })();
         result.map_err(|failure| self.fail(ctx, failure))
     }
+    fn reserve_upstream(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<UpstreamPull> {
+        Ok(match self.parent_admission()? {
+            Some(AdmissionNext::Wait(wait)) => UpstreamPull::Wait(wait),
+            Some(AdmissionNext::ResumeExisting) => UpstreamPull::Busy,
+            None => UpstreamPull::Uncovered,
+        })
+    }
     fn try_push(&mut self, ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
         if let Some(failure) = self.failure.clone().or_else(|| ctx.checkpoint().err()) {
             return InputResult::Rejected { input, failure };
@@ -1024,14 +1061,15 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
                 next: AdmissionNext::ResumeExisting,
             };
         }
-        if self.control_scan.is_some()
-            || self.admission_generation != Some(self.observable.generation())
-        {
-            self.next = NextStep::Runnable;
-            return InputResult::Deferred {
-                input,
-                next: AdmissionNext::ResumeExisting,
-            };
+        match self.parent_admission() {
+            Ok(None) => {}
+            Ok(Some(next)) => return InputResult::Deferred { input, next },
+            Err(failure) => {
+                return InputResult::Rejected {
+                    input,
+                    failure: self.fail(ctx, failure),
+                };
+            }
         }
         let rows = input.rows() as u64;
         let result = self.receiver.try_accept(ctx, input, &self.router);

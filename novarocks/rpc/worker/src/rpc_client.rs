@@ -431,7 +431,7 @@ fn client_from_channel<'a>(
     method: RpcMethod,
     submitted: &'a AtomicBool,
 ) -> AuthenticatedWorkerServiceClient<'a> {
-    let limits = method.limits(limits);
+    let limits = method.client_limits(limits);
     WorkerServiceClient::with_interceptor(
         PeerSubmission { channel, submitted },
         trust.client_interceptor(),

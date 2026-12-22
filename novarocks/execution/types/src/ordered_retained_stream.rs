@@ -17,35 +17,13 @@
 
 //! Pure ordered retention semantics shared by carrier owners.
 //!
-//! This kernel retains only bounded item metadata. Payloads, allocation
-//! leases, exact identities, delivery receipts and transport lifetimes remain
+//! This kernel retains only item metadata. Payloads, byte watermarks,
+//! identities, delivery receipts and transport lifetimes remain
 //! with the composing owner. Retiring an item is not physical reclamation.
 
 use std::collections::VecDeque;
-use std::num::NonZeroUsize;
 
 pub mod exchange;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RetainedStreamWindow {
-    data_positions: NonZeroUsize,
-    payload_bytes: NonZeroUsize,
-}
-
-impl RetainedStreamWindow {
-    pub fn try_new(data_positions: usize, payload_bytes: usize) -> Result<Self, StreamError> {
-        Ok(Self {
-            data_positions: NonZeroUsize::new(data_positions).ok_or(StreamError::InvalidWindow)?,
-            payload_bytes: NonZeroUsize::new(payload_bytes).ok_or(StreamError::InvalidWindow)?,
-        })
-    }
-    pub const fn data_positions(self) -> usize {
-        self.data_positions.get()
-    }
-    pub const fn payload_bytes(self) -> usize {
-        self.payload_bytes.get()
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RetainedItemKind {
@@ -66,6 +44,34 @@ pub struct RetainedStreamItem {
 pub struct PublishedStreamRange {
     pub data_sequence: Option<u64>,
     pub end_sequence: Option<u64>,
+}
+
+/// A tentative append. The owner can build its payload for this range before
+/// publication. Dropping the preparation does not advance the stream.
+#[derive(Debug)]
+#[must_use]
+pub struct PreparedStreamPublication {
+    first: RetainedStreamItem,
+    adjacent_end: Option<u64>,
+}
+
+impl PreparedStreamPublication {
+    pub fn range(&self) -> PublishedStreamRange {
+        match self.first.kind {
+            RetainedItemKind::Data { .. } => PublishedStreamRange {
+                data_sequence: Some(self.first.sequence),
+                end_sequence: self.adjacent_end,
+            },
+            RetainedItemKind::End => PublishedStreamRange {
+                data_sequence: None,
+                end_sequence: Some(self.first.sequence),
+            },
+        }
+    }
+
+    fn positions(&self) -> usize {
+        1 + usize::from(self.adjacent_end.is_some())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -92,8 +98,7 @@ pub enum AcknowledgementTransition {
     Older,
 }
 
-/// Logical metadata retirement only. The payload owner must retain its lease
-/// until its last real payload/job/transport alias exits.
+/// Logical metadata retirement only. Payload aliases can outlive acknowledgement.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StreamRetirement {
     pub transition: AcknowledgementTransition,
@@ -116,11 +121,9 @@ pub struct RetainedStreamSnapshot {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StreamError {
-    InvalidWindow,
     MetadataArithmetic,
     MetadataBacking(novarocks_failure_types::SharedFailureCause),
-    PayloadTooLarge,
-    WindowFull,
+    PublicationChanged,
     SequenceOverflow,
     ProducerEnded,
     Sealed,
@@ -132,11 +135,9 @@ pub enum StreamError {
 impl std::fmt::Display for StreamError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::InvalidWindow => "ordered stream window limits must be positive",
-            Self::MetadataArithmetic => "ordered stream metadata position arithmetic overflowed",
+            Self::MetadataArithmetic => "ordered stream metadata arithmetic overflowed",
             Self::MetadataBacking(cause) => return cause.fmt(f),
-            Self::PayloadTooLarge => "ordered stream item exceeds the payload window",
-            Self::WindowFull => "ordered stream data window is full",
+            Self::PublicationChanged => "ordered stream append no longer matches the prepared tail",
             Self::SequenceOverflow => "ordered stream sequence would overflow",
             Self::ProducerEnded => "ordered stream producer already published End",
             Self::Sealed => "ordered stream reads and publication are sealed",
@@ -161,12 +162,8 @@ impl novarocks_failure_types::FailureProjection for StreamError {
         use novarocks_failure_types::*;
         let (class, code) = match self {
             Self::MetadataBacking(cause) => return cause.failure_fact(),
-            Self::InvalidWindow => (FailureClass::Invariant, 200),
             Self::MetadataArithmetic => (FailureClass::Resource, 201),
-            Self::PayloadTooLarge => (FailureClass::Resource, 202),
-            // Full is an owner control signal. Projection does not authorize
-            // its promotion into a Task failure, cancellation or retry.
-            Self::WindowFull => (FailureClass::Control, 203),
+            Self::PublicationChanged => (FailureClass::Invariant, 211),
             Self::SequenceOverflow => (FailureClass::Representation, 204),
             Self::ProducerEnded => (FailureClass::Control, 205),
             Self::Sealed => (FailureClass::Control, 206),
@@ -234,7 +231,6 @@ impl novarocks_failure_types::FailureProjection for StreamMetadataBackingFailure
 }
 
 pub struct OrderedRetainedStream {
-    window: RetainedStreamWindow,
     items: VecDeque<RetainedStreamItem>,
     next_sequence: u64,
     produced_through: u64,
@@ -246,29 +242,18 @@ pub struct OrderedRetainedStream {
     sealed: bool,
 }
 
-impl OrderedRetainedStream {
-    /// Actual allocation retained by this pure metadata queue, including
-    /// spare capacity. Payloads and composing owner objects are excluded.
-    pub fn metadata_backing_bytes(&self) -> usize {
-        self.items.capacity() * std::mem::size_of::<RetainedStreamItem>()
+impl Default for OrderedRetainedStream {
+    fn default() -> Self {
+        Self::new()
     }
-    pub fn try_new(window: RetainedStreamWindow) -> Result<Self, StreamError> {
-        let capacity = window
-            .data_positions()
-            .checked_add(1)
-            .ok_or(StreamError::MetadataArithmetic)?;
-        let mut items = VecDeque::new();
-        items.try_reserve_exact(capacity).map_err(|source| {
-            StreamError::MetadataBacking(novarocks_failure_types::SharedFailureCause::new(
-                StreamMetadataBackingFailure {
-                    requested: capacity,
-                    source,
-                },
-            ))
-        })?;
-        Ok(Self {
-            window,
-            items,
+}
+
+impl OrderedRetainedStream {
+    /// A metadata queue that grows only for actual publications. The owner
+    /// controls admission using its retained capacity, not logical lengths.
+    pub fn new() -> Self {
+        Self {
+            items: VecDeque::new(),
             next_sequence: 1,
             produced_through: 0,
             offered_through: 0,
@@ -277,7 +262,106 @@ impl OrderedRetainedStream {
             payload_bytes: 0,
             end_sequence: None,
             sealed: false,
+        }
+    }
+
+    /// Actual allocation retained by this pure metadata queue, including
+    /// spare capacity. Payloads and composing owner objects are excluded.
+    pub fn metadata_backing_bytes(&self) -> usize {
+        self.items.capacity() * std::mem::size_of::<RetainedStreamItem>()
+    }
+
+    fn backing_failure(requested: usize, source: std::collections::TryReserveError) -> StreamError {
+        StreamError::MetadataBacking(novarocks_failure_types::SharedFailureCause::new(
+            StreamMetadataBackingFailure { requested, source },
+        ))
+    }
+
+    fn reserve_metadata(&mut self, additional: usize) -> Result<(), StreamError> {
+        let requested = self
+            .items
+            .len()
+            .checked_add(additional)
+            .ok_or(StreamError::MetadataArithmetic)?;
+        self.items
+            .try_reserve(additional)
+            .map_err(|source| Self::backing_failure(requested, source))
+    }
+
+    fn next_payload_bytes(&self, payload_bytes: usize) -> Result<usize, StreamError> {
+        self.payload_bytes
+            .checked_add(payload_bytes)
+            .ok_or(StreamError::MetadataArithmetic)
+    }
+
+    /// Prepare both entries together. Even nonterminal Data must leave a
+    /// representable sequence for the eventual End.
+    pub fn prepare_data(
+        &mut self,
+        payload_bytes: usize,
+        end_after_data: bool,
+    ) -> Result<PreparedStreamPublication, StreamError> {
+        self.check_publication()?;
+        self.next_payload_bytes(payload_bytes)?;
+        let following = self
+            .next_sequence
+            .checked_add(1)
+            .ok_or(StreamError::SequenceOverflow)?;
+        let prepared = PreparedStreamPublication {
+            first: RetainedStreamItem {
+                sequence: self.next_sequence,
+                kind: RetainedItemKind::Data {
+                    payload_bytes,
+                    end_after_data,
+                },
+            },
+            adjacent_end: end_after_data.then_some(following),
+        };
+        self.reserve_metadata(prepared.positions())?;
+        Ok(prepared)
+    }
+
+    pub fn prepare_end(&mut self) -> Result<PreparedStreamPublication, StreamError> {
+        self.check_publication()?;
+        self.reserve_metadata(1)?;
+        Ok(PreparedStreamPublication {
+            first: RetainedStreamItem {
+                sequence: self.next_sequence,
+                kind: RetainedItemKind::End,
+            },
+            adjacent_end: None,
         })
+    }
+
+    /// Commit under the payload owner's publication lock, after authorization.
+    /// An intervening ACK can only free slots. Append to the current live
+    /// suffix without restoring the retired counts or allocating again.
+    pub fn commit(
+        &mut self,
+        prepared: PreparedStreamPublication,
+    ) -> Result<PublishedStreamRange, StreamError> {
+        self.check_publication()?;
+        if self.next_sequence != prepared.first.sequence
+            || self.items.capacity() - self.items.len() < prepared.positions()
+        {
+            return Err(StreamError::PublicationChanged);
+        }
+        let range = prepared.range();
+        if let RetainedItemKind::Data { payload_bytes, .. } = prepared.first.kind {
+            self.payload_bytes = self.next_payload_bytes(payload_bytes)?;
+            self.data_positions += 1;
+            self.next_sequence += 1;
+        }
+        self.items.push_back(prepared.first);
+        if let Some(sequence) = prepared.adjacent_end {
+            self.items.push_back(RetainedStreamItem {
+                sequence,
+                kind: RetainedItemKind::End,
+            });
+        }
+        self.end_sequence = range.end_sequence;
+        self.produced_through = range.end_sequence.unwrap_or(prepared.first.sequence);
+        Ok(range)
     }
 
     /// Publishes immutable Data and optionally its adjacent End in one cut.
@@ -287,101 +371,38 @@ impl OrderedRetainedStream {
         payload_bytes: usize,
         end_after_data: bool,
     ) -> Result<PublishedStreamRange, StreamError> {
-        self.publish_data_with(payload_bytes, end_after_data, || {
-            Ok::<(), std::convert::Infallible>(())
-        })
-        .map(|outcome| match outcome {
-            Ok(range) => range,
-            Err(never) => match never {},
-        })
+        let prepared = self.prepare_data(payload_bytes, end_after_data)?;
+        self.commit(prepared)
     }
 
-    /// Validate the original window and sequence under the caller's lock.
-    /// A refused authorization leaves every stream fact and slot untouched.
+    /// Authorization runs after all metadata growth and before visibility.
     pub fn publish_data_with<E>(
         &mut self,
         payload_bytes: usize,
         end_after_data: bool,
         authorize: impl FnOnce() -> Result<(), E>,
     ) -> Result<Result<PublishedStreamRange, E>, StreamError> {
-        self.check_publication()?;
-        if payload_bytes > self.window.payload_bytes() {
-            return Err(StreamError::PayloadTooLarge);
-        }
-        let total = self
-            .payload_bytes
-            .checked_add(payload_bytes)
-            .ok_or(StreamError::PayloadTooLarge)?;
-        if self.data_positions == self.window.data_positions()
-            || total > self.window.payload_bytes()
-        {
-            return Err(StreamError::WindowFull);
-        }
-        // Even nonterminal Data must leave a representable sequence for End.
-        let following = self
-            .next_sequence
-            .checked_add(1)
-            .ok_or(StreamError::SequenceOverflow)?;
+        let prepared = self.prepare_data(payload_bytes, end_after_data)?;
         if let Err(error) = authorize() {
             return Ok(Err(error));
         }
-        let sequence = self.next_sequence;
-        self.items.push_back(RetainedStreamItem {
-            sequence,
-            kind: RetainedItemKind::Data {
-                payload_bytes,
-                end_after_data,
-            },
-        });
-        self.data_positions += 1;
-        self.payload_bytes = total;
-        self.next_sequence = following;
-        self.produced_through = sequence;
-        let end_sequence = if end_after_data {
-            self.items.push_back(RetainedStreamItem {
-                sequence: following,
-                kind: RetainedItemKind::End,
-            });
-            self.end_sequence = Some(following);
-            self.produced_through = following;
-            Some(following)
-        } else {
-            None
-        };
-        Ok(Ok(PublishedStreamRange {
-            data_sequence: Some(sequence),
-            end_sequence,
-        }))
+        self.commit(prepared).map(Ok)
     }
 
-    /// The reserved terminal position remains available even with full Data.
     pub fn publish_end(&mut self) -> Result<PublishedStreamRange, StreamError> {
-        self.publish_end_with(|| Ok::<(), std::convert::Infallible>(()))
-            .map(|outcome| match outcome {
-                Ok(range) => range,
-                Err(never) => match never {},
-            })
+        let prepared = self.prepare_end()?;
+        self.commit(prepared)
     }
 
     pub fn publish_end_with<E>(
         &mut self,
         authorize: impl FnOnce() -> Result<(), E>,
     ) -> Result<Result<PublishedStreamRange, E>, StreamError> {
-        self.check_publication()?;
+        let prepared = self.prepare_end()?;
         if let Err(error) = authorize() {
             return Ok(Err(error));
         }
-        let sequence = self.next_sequence;
-        self.items.push_back(RetainedStreamItem {
-            sequence,
-            kind: RetainedItemKind::End,
-        });
-        self.end_sequence = Some(sequence);
-        self.produced_through = sequence;
-        Ok(Ok(PublishedStreamRange {
-            data_sequence: None,
-            end_sequence: Some(sequence),
-        }))
+        self.commit(prepared).map(Ok)
     }
 
     pub fn offer(&mut self, wanted: u64) -> Result<OfferOutcome, StreamError> {
@@ -400,12 +421,10 @@ impl OrderedRetainedStream {
         if wanted > self.offered_through.saturating_add(1) {
             return Err(StreamError::OfferGap);
         }
-        let Some(item) = self
-            .items
-            .iter()
-            .find(|item| item.sequence == wanted)
-            .copied()
-        else {
+        // ACK removes a contiguous prefix; the suffix starts at consumed + 1.
+        let index = usize::try_from(wanted - self.consumed_through - 1)
+            .map_err(|_| StreamError::MetadataArithmetic)?;
+        let Some(item) = self.items.get(index).copied() else {
             return Ok(OfferOutcome::NotReady {
                 wanted,
                 accepted_consumed: self.consumed_through,
@@ -510,171 +529,4 @@ impl OrderedRetainedStream {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    fn stream() -> OrderedRetainedStream {
-        OrderedRetainedStream::try_new(RetainedStreamWindow::try_new(2, 10).unwrap()).unwrap()
-    }
-
-    #[test]
-    fn count_and_bytes_bound_data_but_leave_a_terminal_position() {
-        let mut s = stream();
-        s.publish_data(6, false).unwrap();
-        assert_eq!(s.publish_data(5, false), Err(StreamError::WindowFull));
-        s.publish_data(4, false).unwrap();
-        assert_eq!(s.publish_data(0, false), Err(StreamError::WindowFull));
-        assert_eq!(s.publish_end().unwrap().end_sequence, Some(3));
-        assert_eq!(s.publish_end(), Err(StreamError::ProducerEnded));
-        assert_eq!(s.snapshot().payload_bytes, 10);
-    }
-
-    #[test]
-    fn data_and_end_offer_is_atomic_and_replay_is_immutable() {
-        let mut s = stream();
-        s.publish_data(7, true).unwrap();
-        let first = s.offer(1).unwrap();
-        assert!(matches!(
-            first,
-            OfferOutcome::Ready {
-                end: Some(RetainedStreamItem { sequence: 2, .. }),
-                replay: false,
-                ..
-            }
-        ));
-        assert_eq!(s.snapshot().offered_through, 2);
-        assert!(matches!(
-            s.offer(1).unwrap(),
-            OfferOutcome::Ready { replay: true, .. }
-        ));
-        let retirement = s.acknowledge(2).unwrap();
-        assert_eq!(retirement.retired_payload_bytes, 7);
-        assert!(retirement.retired_end);
-        assert_eq!(s.snapshot().payload_bytes, 0);
-        assert!(matches!(
-            s.offer(1).unwrap(),
-            OfferOutcome::Retired {
-                accepted_consumed: 2,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn ack_cannot_cross_unoffered_data_and_remains_applied_on_not_ready() {
-        let mut s = stream();
-        s.publish_data(5, false).unwrap();
-        s.publish_data(5, false).unwrap();
-        assert_eq!(s.offer(2), Err(StreamError::OfferGap));
-        assert_eq!(
-            s.acknowledge(1),
-            Err(StreamError::AcknowledgementBeyondOffered)
-        );
-        s.offer(1).unwrap();
-        assert_eq!(
-            s.acknowledge(2),
-            Err(StreamError::AcknowledgementBeyondOffered)
-        );
-        s.acknowledge(1).unwrap();
-        s.offer(2).unwrap();
-        s.acknowledge(2).unwrap();
-        assert_eq!(
-            s.offer(3).unwrap(),
-            OfferOutcome::NotReady {
-                wanted: 3,
-                accepted_consumed: 2
-            }
-        );
-        assert_eq!(
-            s.acknowledge(1).unwrap().transition,
-            AcknowledgementTransition::Older
-        );
-    }
-
-    #[test]
-    fn late_end_never_modifies_a_published_data_flag() {
-        let mut s = stream();
-        s.publish_data(1, false).unwrap();
-        let first = s.offer(1).unwrap();
-        s.publish_end().unwrap();
-        let replay = s.offer(1).unwrap();
-        assert!(matches!(first, OfferOutcome::Ready { end: None, .. }));
-        assert!(matches!(replay, OfferOutcome::Ready { end: None, .. }));
-        assert_eq!(s.snapshot().offered_through, 1);
-        assert!(matches!(
-            s.offer(2).unwrap(),
-            OfferOutcome::Ready {
-                item: RetainedStreamItem {
-                    kind: RetainedItemKind::End,
-                    ..
-                },
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn empty_terminal_and_seal_do_not_forge_consumption() {
-        let mut s = stream();
-        s.publish_end().unwrap();
-        s.offer(1).unwrap();
-        s.seal();
-        assert_eq!(s.snapshot().consumed_through, 0);
-        assert_eq!(s.offer(1), Err(StreamError::Sealed));
-        assert_eq!(s.acknowledge(1), Err(StreamError::Sealed));
-        assert_eq!(s.publish_data(1, false), Err(StreamError::Sealed));
-    }
-
-    #[test]
-    fn zero_payload_still_uses_a_data_position_and_sequence_never_wraps() {
-        let mut s = stream();
-        s.publish_data(0, false).unwrap();
-        assert_eq!(s.snapshot().data_positions, 1);
-        assert_eq!(s.offer(0), Err(StreamError::WantedZero));
-        let mut s = stream();
-        s.next_sequence = u64::MAX;
-        let before = s.snapshot();
-        assert_eq!(s.publish_data(1, true), Err(StreamError::SequenceOverflow));
-        assert_eq!(s.snapshot(), before);
-        assert_eq!(s.publish_end().unwrap().end_sequence, Some(u64::MAX));
-    }
-}
-
-#[cfg(test)]
-mod stream_backing_source_tests {
-    use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    use std::error::Error;
-    #[test]
-    fn actual_queue_backing_width_refusal_keeps_the_sdk_cause_and_is_not_an_arrow_extent() {
-        let window = RetainedStreamWindow::try_new(usize::MAX - 1, 1).unwrap();
-        let cause = OrderedRetainedStream::try_new(window)
-            .err()
-            .expect("metadata item layout exceeds the addressable request");
-        assert!(matches!(cause, StreamError::MetadataBacking(_)));
-        let fact = cause.failure_fact();
-        assert_eq!(fact.class(), FailureClass::Resource);
-        assert_eq!(fact.reason().code(), 210);
-        assert_eq!(
-            fact.resource().unwrap().requested,
-            u64::try_from(usize::MAX).ok()
-        );
-        assert_eq!(fact.representation(), None);
-        let mut source = cause.source();
-        let mut saw_sdk = false;
-        while let Some(error) = source {
-            saw_sdk |= error
-                .downcast_ref::<std::collections::TryReserveError>()
-                .is_some();
-            source = error.source();
-        }
-        assert!(saw_sdk);
-        let window = RetainedStreamWindow::try_new(usize::MAX, 1).unwrap();
-        let cause = OrderedRetainedStream::try_new(window)
-            .err()
-            .expect("metadata position addition overflows before reserve");
-        assert_eq!(cause, StreamError::MetadataArithmetic);
-        assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
-        assert_eq!(cause.failure_fact().reason().code(), 201);
-        assert_eq!(cause.failure_fact().representation(), None);
-    }
-}
+mod tests;

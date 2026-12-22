@@ -5,7 +5,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use super::data_runtime::RpcDialReservation;
+use super::data_runtime::ChannelRoute;
 use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
 use tokio::time::Instant as DialDeadline;
 use tonic::Request;
@@ -31,6 +31,7 @@ use novarocks_rpc_transport::rpc_lane::{RpcLane, RpcLaneChannel, configure_rpc_e
 mod catalog_manifest;
 #[cfg(test)]
 mod cold_dial;
+mod dial;
 mod dispatch;
 mod memory_info;
 
@@ -61,8 +62,14 @@ pub fn prune_catalogs(
         data_runtime.clone(),
     );
     let response = data_runtime.block_on(async {
-        tokio::time::timeout(timeout, async {
-            let mut grpc = client.grpc(RpcMethod::PruneCatalogs).await?;
+        let deadline = DialDeadline::now()
+            .checked_add(timeout)
+            .ok_or_else(|| "prune_catalogs rpc deadline overflow".to_owned())?;
+        tokio::time::timeout_at(deadline, async {
+            let (mut grpc, _) = client
+                .grpc_with_channel_identity_until(RpcMethod::PruneCatalogs, Some(deadline))
+                .await
+                .map_err(|error| error.to_string())?;
             grpc.prune_catalogs(Request::new(request.as_proto().clone()))
                 .await
                 .map(|response| response.into_inner())
@@ -384,7 +391,7 @@ impl Client {
             ));
         };
         let endpoint = self.endpoint_for(method)?.clone();
-        let registered = if lane == novarocks_rpc_codec::rpc::CoordinatorRpcLane::LifecycleControl {
+        let registered = if lane == CoordinatorRpcLane::LifecycleControl {
             self.data_runtime.registered_heartbeat_channel(&endpoint)
         } else {
             None
@@ -415,12 +422,7 @@ impl Client {
         }
     }
 
-    async fn grpc(&self, method: RpcMethod) -> Result<AuthenticatedWorkerServiceClient, String> {
-        self.grpc_with_channel_error(method)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(super) async fn grpc_with_channel_error(
         &self,
         method: RpcMethod,
@@ -451,6 +453,7 @@ impl Client {
         Ok((grpc, acquired))
     }
 
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(super) async fn grpc_with_channel_identity(
         &self,
         method: RpcMethod,
@@ -502,30 +505,6 @@ impl Client {
     }
 }
 
-/// Keep the same network future across unrelated cache notifications.
-/// Close and invalidation also wake a leader waiting for a handshake.
-async fn await_current_dial(
-    reservation: &super::data_runtime::RpcDialReservation,
-    dial: impl std::future::Future<Output = Result<tonic::transport::Channel, ChannelAcquisitionError>>,
-) -> Result<tonic::transport::Channel, ChannelAcquisitionError> {
-    tokio::pin!(dial);
-    loop {
-        let changed = reservation.data_runtime().rpc_ready_notified();
-        tokio::pin!(changed);
-        changed.as_mut().enable();
-        if reservation.is_retired() {
-            return Err(ChannelAcquisitionError::retryable_network(
-                "RPC generation retired while dialing",
-            ));
-        }
-        tokio::select! {
-            biased;
-            _ = &mut changed => continue,
-            result = &mut dial => return result,
-        }
-    }
-}
-
 /// One of `key`'s geometry-sized connections, chosen in rotation. Each
 /// connection has its own single-flight dial generation.
 // Design: ADR-0328 (docs/adr/ADR-0328-isolate-frontend-control-sends-and-observation-connections.md)
@@ -546,208 +525,24 @@ async fn channel_until(
             "RPC expired before channel selection",
         ));
     }
-    let slot = data_runtime
-        .select_slot(&key)
+    let route = data_runtime
+        .channel_route(&key)
         .map_err(ChannelAcquisitionError::retryable_network)?;
-    if let Some(channel) = data_runtime.cached_channel(&slot) {
-        return Ok(channel);
-    }
-    let reservation = data_runtime
-        .begin_dial(slot)
-        .map_err(ChannelAcquisitionError::retryable_network)?;
-    acquire_dial(data_runtime, key, reservation, deadline).await
-}
-
-async fn acquire_dial(
-    data_runtime: &WorkerCalls,
-    key: RpcChannelKey,
-    mut reservation: RpcDialReservation,
-    deadline: Option<DialDeadline>,
-) -> Result<CachedRpcChannel, ChannelAcquisitionError> {
-    while !reservation.is_leader() {
-        let changed = data_runtime.rpc_ready_notified();
-        tokio::pin!(changed);
-        changed.as_mut().enable();
-        if deadline.is_some_and(|at| DialDeadline::now() >= at) {
-            return Err(ChannelAcquisitionError::retryable_network(
-                "RPC expired waiting for dial",
-            ));
-        }
-        match reservation.ready_channel() {
-            Ok(Some(channel)) => return Ok(channel),
-            Ok(None) => changed.await,
-            Err(error) => {
-                let Some(next) = reservation.reselect_after_withdrawal(deadline)? else {
-                    return Err(error);
-                };
-                reservation = next;
-            }
-        }
-    }
-    if key.lane == CoordinatorRpcLane::LifecycleControl {
-        // No await between election and transfer. The receiver stays in
-        // this future, so dropping the waiter wakes even a stalled dial.
-        let (interest, waiter) = tokio::sync::oneshot::channel();
-        let task =
-            data_runtime
-                .control
-                .spawn_dial(control_dial(reservation, key, deadline, interest));
-        let result = task.await;
-        drop(waiter);
-        return result.map_err(|_| {
-            ChannelAcquisitionError::LocalInternal("control dial task stopped".into())
-        })?;
-    }
-    let result = dial(&reservation, key).await;
-    reservation.finish(result, None)
-}
-
-// Design: ADR-0355 (docs/adr/ADR-0355-supervise-role-coordination-separately-from-query-execution.md)
-async fn control_dial(
-    mut reservation: RpcDialReservation,
-    key: RpcChannelKey,
-    deadline: Option<DialDeadline>,
-    mut interest: tokio::sync::oneshot::Sender<()>,
-) -> Result<CachedRpcChannel, ChannelAcquisitionError> {
-    use futures::FutureExt;
-    use std::panic::AssertUnwindSafe;
-    // The reservation outlives the caught future. A panic must settle
-    // followers here, even if the original caller is never polled again.
-    let attempt = async {
-        let expired = async {
-            match deadline {
-                Some(at) => tokio::time::sleep_until(at).await,
-                None => std::future::pending().await,
-            }
-        };
-        tokio::select! {
-            biased;
-            _ = interest.closed() => Err(ChannelAcquisitionError::retryable_network("control dial caller withdrew")),
-            _ = expired => Err(ChannelAcquisitionError::retryable_network("control dial expired")),
-            result = dial(&reservation, key) => result,
+    let channel = match route {
+        ChannelRoute::Ready(channel) => channel,
+        ChannelRoute::Dial(selection) => {
+            dial::start(data_runtime, *selection)
+                .acquire(data_runtime)
+                .await?
         }
     };
-    match AssertUnwindSafe(attempt).catch_unwind().await {
-        Ok(result) => reservation.finish(result, Some((&interest, deadline))),
-        Err(_panic) => reservation.finish(
-            Err(ChannelAcquisitionError::LocalInternal(
-                "control dial task panicked".into(),
-            )),
-            None,
-        ),
+    // An outer timeout may poll a ready result before its expired timer.
+    if deadline.is_some_and(|at| DialDeadline::now() >= at) {
+        return Err(ChannelAcquisitionError::retryable_network(
+            "RPC expired waiting for channel",
+        ));
     }
-}
-
-async fn dial(
-    reservation: &RpcDialReservation,
-    key: RpcChannelKey,
-) -> Result<RpcLaneChannel, ChannelAcquisitionError> {
-    let data_runtime = reservation.data_runtime();
-    #[cfg(test)]
-    if key.lane == CoordinatorRpcLane::LifecycleControl
-        && let Some(before) = data_runtime.before_control_dial
-    {
-        before();
-    }
-    #[cfg(novarocks_dev_controls)]
-    if key.short_read
-        && let RpcChannelPeer::Process(peer) = key.peer
-        && let Some(control) = &data_runtime.control_rpc
-        && let Some(execution) = data_runtime.observation_execution
-    {
-        control.before_dial(execution, peer).await;
-    }
-    let endpoint = key.endpoint.clone();
-    // The URI only provides Tonic's HTTP/2 origin. The connector below owns
-    // the actual TCP/TLS dial using the typed endpoint, after the Coordinator's
-    // dial admission; this never creates a bare h2c client factory.
-    let origin = format!("http://{endpoint}");
-    let connector = data_runtime
-        .rpc_transport()
-        .connector_for(endpoint.clone())
-        .map_err(|error| {
-            ChannelAcquisitionError::fatal(format!(
-                "construct RPC endpoint connector failed: {error}"
-            ))
-        })?;
-    let endpoint = configure_rpc_endpoint(
-        tonic::transport::Endpoint::from_shared(origin).map_err(|error| {
-            ChannelAcquisitionError::fatal(format!("construct RPC client origin failed: {error}"))
-        })?,
-    )
-    .timeout(Duration::from_secs(600));
-    let endpoint = if key.lane == CoordinatorRpcLane::LifecycleControl {
-        let control = data_runtime.control.clone();
-        endpoint.executor(novarocks_rpc_transport::rpc_lane::RpcChannelExecutor(
-            move |driver| control.drive(driver),
-        ))
-    } else {
-        endpoint
-    };
-    let subscription =
-        key.lane == novarocks_rpc_codec::rpc::CoordinatorRpcLane::Observation && !key.short_read;
-    #[cfg(novarocks_dev_controls)]
-    let probe = subscription
-        && data_runtime
-            .subscription_scope
-            .as_ref()
-            .is_some_and(|scope| scope.is_active());
-    let endpoint = if subscription {
-        use novarocks_rpc_codec::rpc::{
-            SUBSCRIPTION_KEEPALIVE_INTERVAL, SUBSCRIPTION_KEEPALIVE_TIMEOUT,
-        };
-        let times = (
-            SUBSCRIPTION_KEEPALIVE_INTERVAL,
-            SUBSCRIPTION_KEEPALIVE_TIMEOUT,
-        );
-        #[cfg(novarocks_dev_controls)]
-        let times = if probe {
-            (Duration::from_secs(1), Duration::from_secs(1))
-        } else {
-            times
-        };
-        endpoint
-            .http2_keep_alive_interval(times.0)
-            .keep_alive_timeout(times.1)
-    } else {
-        endpoint
-    };
-    let created = await_current_dial(reservation, async {
-        let holder = data_runtime
-            .transport_admission()
-            .try_reserve_coordinator_dial(key.lane)
-            .map_err(|error| {
-                ChannelAcquisitionError::retryable_network(format!(
-                    "RPC dial admission failed: {error}"
-                ))
-            })?;
-        if reservation.is_retired() {
-            return Err(ChannelAcquisitionError::retryable_network(
-                "RPC generation retired before connecting",
-            ));
-        }
-        endpoint
-            .connect_with_connector(holder.into_connector(connector))
-            .await
-            .map_err(ChannelAcquisitionError::failed_connection)
-    })
-    .await?;
-    // One Channel is one connection; its stream positions live with it.
-    let bind = |created| {
-        #[cfg(novarocks_dev_controls)]
-        if probe {
-            return RpcLaneChannel::for_subscription_probe(
-                created,
-                data_runtime.transport_admission(),
-            );
-        }
-        RpcLaneChannel::new(
-            created,
-            RpcLane::coordinator(key.lane),
-            Some(data_runtime.transport_admission()),
-        )
-    };
-    Ok(bind(created))
+    Ok(channel)
 }
 
 // A failed or cancelled pull must not leave a reconnecting old-process
@@ -1097,19 +892,19 @@ mod routing_tests {
         let slot = runtime.select_slot(&make_key(old.clone())).unwrap();
         let (channel, _) = tonic::transport::Channel::balance_channel::<String>(1);
         let old_response = runtime
-            .begin_dial(slot.clone())
+            .reserve_test_dial(slot.clone())
             .unwrap()
-            .publish(lane_channel(channel))
+            .publish(&runtime, lane_channel(channel))
             .unwrap();
         let old_alias = old_response.clone();
         assert!(runtime.invalidate_channel_if_current(&old_response));
-        let pending_dial = runtime.begin_dial(slot.clone()).unwrap();
+        let pending_dial = runtime.reserve_test_dial(slot.clone()).unwrap();
         old.retire();
         assert!(old_alias.is_retired());
         assert!(runtime.select_slot(&make_key(old.clone())).is_err());
-        assert!(runtime.begin_dial(slot).is_err());
+        assert!(runtime.reserve_test_dial(slot).is_err());
         let (late, _) = tonic::transport::Channel::balance_channel::<String>(1);
-        assert!(pending_dial.publish(lane_channel(late)).is_err());
+        assert!(pending_dial.publish(&runtime, lane_channel(late)).is_err());
 
         let new = HeartbeatChannelGeneration::new();
         runtime.register_heartbeat_channel(&endpoint, &new);
@@ -1126,9 +921,9 @@ mod routing_tests {
         let successor = runtime.select_slot(&make_key(new)).unwrap();
         let (channel, _) = tonic::transport::Channel::balance_channel::<String>(1);
         let current = runtime
-            .begin_dial(successor.clone())
+            .reserve_test_dial(successor.clone())
             .unwrap()
-            .publish(lane_channel(channel))
+            .publish(&runtime, lane_channel(channel))
             .unwrap();
         runtime.invalidate_heartbeat_channel(old, true);
         drop(HeartbeatRpcAttempt {
@@ -1173,13 +968,12 @@ mod routing_tests {
             .unwrap();
         let (channel, _) = tonic::transport::Channel::balance_channel::<String>(1);
         let acquired = runtime
-            .begin_dial(slot.clone())
+            .reserve_test_dial(slot.clone())
             .unwrap()
-            .publish(RpcLaneChannel::new(
-                channel,
-                RpcLane::LifecycleControl,
-                None,
-            ))
+            .publish(
+                &runtime,
+                RpcLaneChannel::new(channel, RpcLane::LifecycleControl, None),
+            )
             .unwrap();
         generation.retire();
         assert!(!runtime.invalidate_channel_if_current(&acquired));
@@ -1219,13 +1013,12 @@ mod routing_tests {
         let publish = || {
             let (channel, _) = tonic::transport::Channel::balance_channel::<String>(1);
             runtime
-                .begin_dial(slot.clone())
+                .reserve_test_dial(slot.clone())
                 .unwrap()
-                .publish(RpcLaneChannel::new(
-                    channel,
-                    RpcLane::LifecycleControl,
-                    None,
-                ))
+                .publish(
+                    &runtime,
+                    RpcLaneChannel::new(channel, RpcLane::LifecycleControl, None),
+                )
                 .unwrap()
         };
         let retired_response = publish();
@@ -1613,7 +1406,7 @@ mod routing_tests {
         socket.set_nonblocking(true).unwrap();
         let endpoint =
             RpcEndpoint::from_host_port("127.0.0.1", socket.local_addr().unwrap().port()).unwrap();
-        for cancel_leader in [false, true] {
+        for cancel_first in [false, true] {
             let runtime = WorkerCalls::new(tokio::runtime::Handle::current());
             let peer = novarocks_cluster_types::testkit::worker_process_id();
             let client = Client::for_endpoint(
@@ -1623,30 +1416,27 @@ mod routing_tests {
                 runtime.clone(),
             );
             let key = client.channel_key(RpcMethod::ApplyTaskOperations).unwrap();
-            let elect = || {
+            let reserve = || {
                 runtime
-                    .begin_dial(runtime.select_slot(&key).unwrap())
+                    .reserve_test_dial(runtime.select_slot(&key).unwrap())
                     .unwrap()
             };
-            let leader = elect();
-            let gate = elect();
-            let mut follower = Box::pin(client.grpc_with_channel_error(RpcMethod::PruneCatalogs));
+            let pending = reserve();
+            let gate = reserve();
+            let mut waiter = Box::pin(client.grpc_with_channel_error(RpcMethod::PruneCatalogs));
             assert!(
                 std::future::poll_fn(|cx| std::task::Poll::Ready(
-                    follower.as_mut().poll(cx).is_pending()
+                    waiter.as_mut().poll(cx).is_pending()
                 ))
                 .await
             );
-            if cancel_leader {
-                drop(leader);
-            } else {
-                runtime.invalidate_peer(peer);
-                drop(leader);
+            if cancel_first {
+                drop(pending.wait);
             }
             runtime.invalidate_peer(peer);
-            drop(gate);
+            drop((gate, pending.job));
             assert!(matches!(
-                follower.await,
+                waiter.await,
                 Err(ChannelAcquisitionError::RetryableNetwork(_))
             ));
             assert_eq!(

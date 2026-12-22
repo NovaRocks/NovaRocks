@@ -23,14 +23,11 @@
 use std::sync::Arc;
 
 use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, DomainVersion};
-use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskOperationId};
+use novarocks_execution_types::task_execution::identity::TaskOperationId;
 use novarocks_execution_types::task_execution::operation::{
-    CreateTaskReceipt, NodeExecutionReceipt, OperationOutcome, ReleaseOutcome, UpdateTaskReceipt,
+    CreateTaskReceipt, NodeExecutionReceipt, OperationOutcome, UpdateTaskReceipt,
 };
-use novarocks_execution_types::task_execution::status::{
-    AbortCause, FinalTaskInfo, SafeDetail, TaskStatus,
-};
-use novarocks_execution_types::task_execution::transition::NodeExecutionState;
+use novarocks_execution_types::task_execution::status::{FinalTaskInfo, SafeDetail, TaskStatus};
 
 /// One operation's Worker result. Domain failure carries no acknowledgement.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -125,47 +122,6 @@ impl<T> OperationReceipt<T> {
     }
 }
 
-/// The acknowledgement body of a node execution release.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub struct ReleaseAcknowledgement {
-    node_execution: NodeExecutionRef,
-    release: ReleaseOutcome,
-    state: NodeExecutionState,
-    termination_cause: Option<AbortCause>,
-}
-
-impl ReleaseAcknowledgement {
-    pub const fn new(
-        node_execution: NodeExecutionRef,
-        release: ReleaseOutcome,
-        state: NodeExecutionState,
-        termination_cause: Option<AbortCause>,
-    ) -> Self {
-        Self {
-            node_execution,
-            release,
-            state,
-            termination_cause,
-        }
-    }
-
-    pub const fn node_execution(self) -> NodeExecutionRef {
-        self.node_execution
-    }
-
-    pub const fn release(self) -> ReleaseOutcome {
-        self.release
-    }
-
-    pub const fn state(self) -> NodeExecutionState {
-        self.state
-    }
-
-    pub const fn termination_cause(self) -> Option<AbortCause> {
-        self.termination_cause
-    }
-}
-
 /// One task's retained dynamic-filter domain, if it has published one.
 ///
 /// The payload remains opaque to the Worker lifecycle owner and any adapter.
@@ -192,7 +148,7 @@ impl TaskDynamicFilterRead {
 pub type CreateTaskOutcome = OperationReceipt<CreateTaskReceipt>;
 pub type UpdateTaskOutcome = OperationReceipt<UpdateTaskReceipt>;
 pub type NodeExecutionOutcome = OperationReceipt<NodeExecutionReceipt>;
-pub type ReleaseNodeExecutionOutcome = OperationReceipt<ReleaseAcknowledgement>;
+
 pub type CancelTaskOutcome = OperationReceipt<TaskStatus>;
 pub type DynamicFilterReadOutcome = OperationReceipt<TaskDynamicFilterRead>;
 pub type FinalTaskInfoOutcome = OperationReceipt<FinalTaskInfo>;

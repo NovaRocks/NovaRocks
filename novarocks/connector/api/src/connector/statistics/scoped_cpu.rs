@@ -123,6 +123,14 @@ pub trait StatisticsCpuPort: Send + Sync {
 pub trait StatisticsSummaryReadOriginal: Send + Sync + std::any::Any {
     fn descriptor(&self) -> &CatalogConnectorBinding;
     fn incarnation(&self) -> LocalConnectorBindingEpoch;
+    /// Bind the table once and share its top-level fields with the coordinator
+    /// before it authorizes SHOW STATS. None means the original already holds
+    /// a terminal failure, retrievable through take_result_in.
+    fn prepare(
+        self: Arc<Self>,
+        metadata: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
+    ) -> StatisticsSessionFuture<'static, Option<arrow_schema::Fields>>;
+    /// Read statistics on the same prepared table after authorization.
     fn read(
         self: Arc<Self>,
         cpu: Arc<dyn StatisticsCpuPort>,

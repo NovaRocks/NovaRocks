@@ -1739,3 +1739,59 @@ fn file_cache_permissions_can_be_disabled_and_reset_independently() {
         assert!(state.execution_settings().enable_populate_datacache());
     }
 }
+
+#[tokio::test]
+async fn checked_inputs_use_declared_system_names_and_actual_catalog_instances() {
+    use novarocks_access_control::{
+        AccessError, AccessSubject, CatalogAction, StatementAccess, SystemAction,
+    };
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    let registry = catalog_registry();
+    let mut inputs = registry
+        .prepare_header_inputs(
+            &[("enable_dynamic_filtering".into(), "TRUE".into())],
+            &NoCatalog {
+                calls: AtomicUsize::new(0),
+            },
+        )
+        .unwrap();
+    for name in ["first", "second"] {
+        let instance = registry
+            .bind_catalog(name, identity(name, 1), &[("default".into(), "4".into())])
+            .unwrap();
+        inputs.insert(instance.prepare_header(name, "limit", "7").unwrap());
+    }
+    let policy = std::sync::Arc::new(TestPolicy::default());
+    let access = StatementAccess {
+        subject: AccessSubject::new("alice", vec![]).unwrap(),
+        policy: policy.clone(),
+    };
+    policy.decide(|_, call| match call {
+        Call::Catalog(name, _) if name == "second" => Err(AccessError::Denied(name.clone())),
+        _ => Ok(()),
+    });
+    assert_eq!(
+        inputs.check_access(&access).await,
+        Err(AccessError::Denied("second".into()))
+    );
+    assert_eq!(
+        policy
+            .calls()
+            .into_iter()
+            .map(|(_, call)| call)
+            .collect::<Vec<_>>(),
+        [
+            Call::System(SystemAction::SetSystemSessionProperty(
+                "enable_dynamic_filtering".into()
+            )),
+            Call::Catalog(
+                "first".into(),
+                CatalogAction::SetCatalogSessionProperty("limit".into())
+            ),
+            Call::Catalog(
+                "second".into(),
+                CatalogAction::SetCatalogSessionProperty("limit".into())
+            ),
+        ]
+    );
+}

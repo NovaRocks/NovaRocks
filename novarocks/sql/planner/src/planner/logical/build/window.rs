@@ -341,19 +341,16 @@ fn rewrite_window_calls(
             };
             *counter += 1;
 
-            // Normalize frames that end at UNBOUNDED FOLLOWING by reversing the
-            // ORDER BY direction and converse-ing the frame bounds, so the BE
-            // only sees frames whose start is UNBOUNDED PRECEDING. This mirrors
-            // StarRocks FE `WindowTransformer.visit(AnalyticExpr)` which reverses
-            // such frames before lowering; the BE analytor relies on this
-            // invariant (it `DCHECK`s !window_start for RANGE and assumes
-            // cumulative processing).
-            //
-            // For FIRST_VALUE / LAST_VALUE the reversal also swaps the function
-            // because reversing the iteration direction inverts which row is
-            // "first" vs "last".
-            // Publish the original selected binding, including nominal children,
-            // NULL contracts and the actual creator's independent holds.
+            // Grouping has consumed the original ORDER BY dependencies. The
+            // installed aggregate receives only the channels selected by the FE.
+            let function_order_by = if binding
+                .aggregate_semantics()
+                .is_some_and(novarocks_functions::AggregateSemantics::ignores_input_order)
+            {
+                Vec::new()
+            } else {
+                function_order_by.clone().into_inner()
+            };
             let output_column_id = output_ids.allocate(&win_output_name, &expr.value_type);
 
             window_exprs.push(WindowExpr {
@@ -361,7 +358,7 @@ fn rewrite_window_calls(
                 args: args.clone().into_inner(),
                 distinct: *distinct,
                 binding: binding.clone(),
-                function_order_by: function_order_by.clone().into_inner(),
+                function_order_by,
                 aggregate_binding: aggregate_binding.clone(),
                 partition_by: partition_by.clone().into_inner(),
                 order_by: order_by.clone().into_inner(),

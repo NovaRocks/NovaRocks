@@ -298,3 +298,107 @@ async fn final_table_failure_rechecks_original_cancellation_and_deadline() {
         }
     }
 }
+
+#[tokio::test]
+async fn visible_ordinals_are_assigned_before_column_predicates_on_both_paths() {
+    use novarocks_access_control::TableName;
+    use novarocks_access_control_testkit::Call;
+    for listing in LISTINGS {
+        for exact in [false, true] {
+            let source = Arc::new(source(
+                &["t_ok", "t_second", "z_bad"],
+                ConnectorError::new(ConnectorErrorKind::Unavailable, "hidden table was probed"),
+            ));
+            source
+                .policy
+                .hide_table("ice", TableName::new("db", "z_bad"));
+            source
+                .policy
+                .hide_column("ice", TableName::new("db", "t_ok"), "id");
+            let (binding, schema) = listing.relation();
+            let mut filter = if exact {
+                scope(&["t_ok", "t_second", "z_bad"])
+            } else {
+                scope(&[])
+            };
+            filter.set_values(3, SystemTableKeyValues::Values(["raw".into()].into()));
+            let ordinal = if matches!(listing, Listing::Jdbc) {
+                16
+            } else {
+                4
+            };
+            let result = snapshot(
+                source.clone(),
+                binding,
+                schema,
+                "columns",
+                vec![2, 3, ordinal],
+                filter,
+                8,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                rows(&result),
+                [
+                    vec![Some("t_ok".into()), Some("raw".into()), Some("1".into())],
+                    vec![
+                        Some("t_second".into()),
+                        Some("raw".into()),
+                        Some("2".into())
+                    ],
+                ]
+            );
+            let batches: Vec<_> = source
+                .policy
+                .calls()
+                .into_iter()
+                .filter_map(|(_, call)| match call {
+                    Call::Columns(catalog, columns) => {
+                        assert_eq!(catalog, "ice");
+                        Some(columns)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(batches.len(), 1);
+            assert_eq!(batches[0].len(), 2);
+            assert!(
+                batches[0]
+                    .values()
+                    .all(|columns| *columns == ["id".into(), "raw".into()].into())
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn private_iceberg_storage_never_reaches_column_discovery_even_for_exact_literals() {
+    for listing in LISTINGS {
+        let names = ["__novarocks_mv_storage_data", "__novarocks_mv_state_data"];
+        let source = Arc::new(Source {
+            iceberg_public_views: true,
+            tables: names.map(str::to_owned).into(),
+            views: Ok(vec![]),
+            ..Source::new()
+        });
+        for exact in [names.as_slice(), &[][..]] {
+            assert!(
+                listing
+                    .read(source.clone(), vec![], exact)
+                    .await
+                    .unwrap()
+                    .batches
+                    .is_empty()
+            );
+            assert!(
+                !source
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|s| s.starts_with("discover:"))
+            );
+        }
+    }
+}

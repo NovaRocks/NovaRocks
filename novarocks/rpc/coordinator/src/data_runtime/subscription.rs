@@ -41,7 +41,7 @@ impl CachedRpcChannel {
 
 pub(crate) enum SubscriptionRoute {
     Ready(CachedRpcChannel),
-    Dial(Box<RpcDialReservation>, Vec<CachedRpcChannel>),
+    Dial(Box<DialSelection>, Vec<CachedRpcChannel>),
 }
 
 /// Keep idle extensions while a caller is choosing a slot or qualifying a call.
@@ -103,10 +103,7 @@ impl SubscriptionOpening<'_> {
             key: self.key.clone(),
             index,
         };
-        let dial = self
-            .runtime
-            .reserve_dial(pool, slot)
-            .map_err(ChannelAcquisitionError::retryable_network)?;
+        let dial = self.runtime.reserve_dial(pool, slot);
         let siblings = pool
             .rows
             .iter()
@@ -143,14 +140,14 @@ impl SubscriptionOpening<'_> {
 }
 
 impl LanePool {
-    fn trim_idle_slots(&mut self, base: usize) {
+    pub(super) fn trim_idle_slots(&mut self, base: usize) {
         while self.rows.len() > base && self.rows.last().is_some_and(Option::is_none) {
             self.rows.pop();
         }
         self.next %= self.rows.len();
     }
 
-    fn retire_idle(&mut self, index: usize) -> Option<RpcChannelCacheRow> {
+    pub(super) fn retire_idle(&mut self, index: usize) -> Option<RpcChannelCacheRow> {
         if self.opening != 0 {
             return None;
         }

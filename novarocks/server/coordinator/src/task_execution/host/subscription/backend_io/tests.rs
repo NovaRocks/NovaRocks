@@ -35,7 +35,8 @@ async fn covered_foreign_process_retires_only_the_channel_that_opened_on_it() {
     assert_ne!(old, replacement);
     let data_runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let old_client = Client::for_backend(peer.descriptor(old), data_runtime.clone());
-    let replacement_client = Client::for_backend(peer.descriptor(replacement), data_runtime);
+    let replacement_client =
+        Client::for_backend(peer.descriptor(replacement), data_runtime.clone());
     let (_, original) = old_client.covered_subscription_for_test().await.unwrap();
     let (_, successor) = replacement_client
         .covered_subscription_for_test()

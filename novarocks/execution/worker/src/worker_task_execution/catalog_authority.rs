@@ -108,6 +108,30 @@ pub(super) struct CatalogAuthority {
 }
 
 impl CatalogAuthority {
+    /// Check the Task subset against the authorization and the local pinned definitions.
+    pub(super) fn validate_task_catalogs(
+        &self,
+        handles: &[CatalogHandle],
+        installed: impl Fn(&CatalogHandle) -> bool,
+    ) -> Result<(), HostRejection> {
+        for handle in handles {
+            if self.handles.binary_search(handle).is_err() {
+                return Err(rejection(CatalogAuthorityFailure::TaskSubset));
+            }
+            if !installed(handle) {
+                let failure = if self.mode == CatalogManagementMode::Static {
+                    CatalogAuthorityFailure::Static(StaticCatalogDefinitionError::Missing(
+                        handle.clone(),
+                    ))
+                } else {
+                    CatalogAuthorityFailure::TaskSubset
+                };
+                return Err(rejection(failure));
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn validate_credential_owners(
         &self,
         leases: &[CredentialLeaseDescriptor],
@@ -131,19 +155,26 @@ pub(super) enum CatalogAuthorityFailure {
     CredentialOwner,
     Static(StaticCatalogDefinitionError),
     TaskSubset,
-    CompiledBindings,
 }
 
 impl fmt::Display for CatalogAuthorityFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Carrier => formatter.write_str("NodeExecution catalog binding is not codec-produced"),
-            Self::Mode => formatter.write_str("NodeExecution catalog assignment mode differs from the backend's deployment"),
-            Self::DevelopmentDefinition => formatter.write_str("NodeExecution contains an inadmissible development catalog definition"),
-            Self::CredentialOwner => formatter.write_str("A credential lease owner is outside this NodeExecution's catalog authority"),
+            Self::Carrier => {
+                formatter.write_str("NodeExecution catalog binding is not codec-produced")
+            }
+            Self::Mode => formatter.write_str(
+                "NodeExecution catalog assignment mode differs from the backend's deployment",
+            ),
+            Self::DevelopmentDefinition => formatter
+                .write_str("NodeExecution contains an inadmissible development catalog definition"),
+            Self::CredentialOwner => formatter.write_str(
+                "A credential lease owner is outside this NodeExecution's catalog authority",
+            ),
             Self::Static(cause) => cause.fmt(formatter),
-            Self::TaskSubset => formatter.write_str("Task catalog handles are absent or outside their NodeExecution's authority"),
-            Self::CompiledBindings => formatter.write_str("Task catalog handles differ from its compiled scan, writer or write layout bindings"),
+            Self::TaskSubset => formatter.write_str(
+                "Task catalog handles are absent or outside their NodeExecution's authority",
+            ),
         }
     }
 }
@@ -167,7 +198,6 @@ impl FailureProjection for CatalogAuthorityFailure {
             Self::CredentialOwner => 9019,
             Self::Static(_) => 9020,
             Self::TaskSubset => 9021,
-            Self::CompiledBindings => 9022,
         };
         FailureFact::new(
             FailureClass::Invariant,
@@ -191,10 +221,9 @@ pub(super) fn rejection(source: CatalogAuthorityFailure) -> HostRejection {
     HostRejection::from_domain(category, source)
 }
 
-pub(super) fn validate_compiled_task_catalogs(
+pub(super) fn compiled_task_catalogs(
     program: &novarocks_local_program::LocalProgram,
-    declared: &[CatalogHandle],
-) -> Result<(), HostRejection> {
+) -> Arc<[CatalogHandle]> {
     use novarocks_local_program::ProgramNodeKind;
 
     let mut actual = BTreeSet::new();
@@ -212,10 +241,7 @@ pub(super) fn validate_compiled_task_catalogs(
     for recipe in program.write_recipes().values() {
         actual.insert(recipe.draft().binding().catalog_handle());
     }
-    if !actual.into_iter().eq(declared.iter()) {
-        return Err(rejection(CatalogAuthorityFailure::CompiledBindings));
-    }
-    Ok(())
+    actual.into_iter().cloned().collect()
 }
 
 pub(super) struct TaskCatalogStorageResolver {
@@ -239,88 +265,4 @@ impl ConnectorStorageResolver for TaskCatalogStorageResolver {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_connector_types::{CatalogName, CatalogVersion};
-    use novarocks_proto::catalog::{
-        CatalogHandles, CatalogSet, NodeExecutionCatalogAssignment as WireAssignment,
-        node_execution_catalog_assignment::Mode,
-    };
-    use novarocks_rpc_codec::domain::{MANAGED_CATALOG_DOMAIN_TAG, WireContent};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn handle(name: &str, version: u8) -> CatalogHandle {
-        CatalogHandle::new(
-            CatalogName::try_from_canonical(name).unwrap(),
-            CatalogVersion::from_bytes([version; 32]),
-        )
-    }
-
-    #[test]
-    fn catalog_assignment_mode_must_match_the_local_deployment() {
-        let static_assignment = WireContent::new(
-            MANAGED_CATALOG_DOMAIN_TAG,
-            WireAssignment {
-                mode: Some(Mode::StaticHandles(CatalogHandles::default())),
-            },
-        );
-        let incumbent = WireContent::new(b"incumbent-test", CatalogSet::default());
-        assert!(CatalogInstallation::decode(&incumbent, None).is_ok());
-        assert!(CatalogInstallation::decode(&static_assignment, None).is_err());
-        assert!(
-            CatalogInstallation::decode(&incumbent, Some(CatalogManagementMode::Static)).is_err()
-        );
-        assert!(
-            CatalogInstallation::decode(&static_assignment, Some(CatalogManagementMode::DevMemory))
-                .is_err()
-        );
-        let binding =
-            CatalogInstallation::decode(&static_assignment, Some(CatalogManagementMode::Static))
-                .unwrap();
-        assert!(binding.authority().unwrap().handles.is_empty());
-    }
-
-    #[test]
-    fn a_task_rejects_neighbour_catalog_and_wrong_generation_before_storage_resolve() {
-        struct CountingResolver(Arc<AtomicUsize>);
-        impl ConnectorStorageResolver for CountingResolver {
-            fn resolve_vended_s3(
-                &self,
-                _request: &StorageAccessRequest,
-            ) -> Result<ResolvedVendedS3Access, ConnectorError> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                Err(ConnectorError::new(
-                    ConnectorErrorKind::Unavailable,
-                    "test resolver reached",
-                ))
-            }
-        }
-        let alpha = handle("alpha", 1);
-        let calls = Arc::new(AtomicUsize::new(0));
-        let resolver = TaskCatalogStorageResolver {
-            handles: Arc::from([alpha.clone()]),
-            node_execution: Arc::new(CountingResolver(Arc::clone(&calls))),
-        };
-        let request =
-            |owner| StorageAccessRequest::try_new(owner, "s3://bucket/table/file.parquet").unwrap();
-        assert!(
-            resolver
-                .resolve_vended_s3(&request(handle("beta", 1)))
-                .is_err()
-        );
-        assert!(
-            resolver
-                .resolve_vended_s3(&request(handle("alpha", 2)))
-                .is_err()
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        assert!(
-            resolver
-                .resolve_vended_s3(&request(alpha))
-                .unwrap_err()
-                .to_string()
-                .contains("test resolver reached")
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-    }
-}
+mod tests;

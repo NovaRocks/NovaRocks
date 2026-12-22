@@ -18,7 +18,7 @@
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::task_execution::creation::FrozenBytes;
 use novarocks_execution_types::task_execution::domain::{
-    CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId,
+    CredentialEpoch, DomainVersion, ExchangeEdgeId, PlanNodeId,
 };
 use novarocks_execution_types::task_execution::identity::{
     NodeExecutionRef, TaskIdentity, TaskOperationId,
@@ -29,11 +29,8 @@ use novarocks_execution_types::task_execution::status::{
 };
 use novarocks_execution_types::task_execution::transition::NodeExecutionState;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_execution_types::{OperationKind, OperationOutcome, ReleaseOutcome};
-use novarocks_proto::{common, filter, novarocks};
-use novarocks_rpc_codec::creation::{
-    decode_static_package, encode_creation_metadata, take_task_assignment,
-};
+use novarocks_execution_types::{OperationKind, OperationOutcome};
+use novarocks_proto::{filter, novarocks};
 use novarocks_rpc_codec::descriptor::{
     decode_task_descriptor, decode_topology, encode_task_descriptor, encode_topology,
 };
@@ -116,10 +113,6 @@ fn credential_descriptor(epoch: u64) -> novarocks::CredentialLeaseDescriptor {
     )
 }
 
-fn unique(hi: i64, lo: i64) -> common::UniqueId {
-    common::UniqueId { hi, lo }
-}
-
 fn query_options(dop: i32) -> novarocks::QueryOptions {
     novarocks::QueryOptions {
         pipeline_dop: dop,
@@ -127,46 +120,19 @@ fn query_options(dop: i32) -> novarocks::QueryOptions {
     }
 }
 
-fn frozen_fragment(_dop: u32) -> novarocks::FrozenFragment {
-    novarocks::FrozenFragment {
-        package: prost::bytes::Bytes::from_static(b"opaque fragment package"),
-    }
-}
-
-fn simple_assignment() -> novarocks::TaskAssignment {
-    novarocks::TaskAssignment {
-        instance_ordinal: 0,
-        initial_scan_ranges: Vec::new(),
-        sink_edge_ids: Vec::new(),
-    }
-}
-
-fn creation_metadata(
-    target_node_execution: NodeExecutionRef,
-    descriptor: novarocks::TaskDescriptor,
-    assignment: novarocks::TaskAssignment,
-) -> novarocks::CreationMetadata {
-    novarocks::CreationMetadata {
-        node_execution: Some(encode_node_execution_ref(target_node_execution)),
-        descriptor: Some(descriptor),
-        initial_domains: Vec::new(),
-        assignment: Some(assignment),
-    }
-}
-
 fn create_request(
     process: WorkerProcessId,
-    target_node_execution: NodeExecutionRef,
+    target: NodeExecutionRef,
 ) -> novarocks::CreateTaskRequest {
+    let mut deployment = simple_descriptor(process);
+    deployment.coordinator_process_id = Some(
+        novarocks_rpc_codec::identity::encode_coordinator_process_id(
+            target.coordinator_process_id(),
+        ),
+    );
     novarocks::CreateTaskRequest {
-        frozen_fragment: frozen_fragment(4).encode_to_vec().into(),
-        creation_metadata: creation_metadata(
-            target_node_execution,
-            simple_descriptor(process),
-            simple_assignment(),
-        )
-        .encode_to_vec()
-        .into(),
+        fragment_package: prost::bytes::Bytes::from_static(b"opaque fragment package"),
+        deployment: deployment.encode_to_vec().into(),
     }
 }
 
@@ -189,78 +155,43 @@ fn decode_create(
 fn simple_descriptor(process: WorkerProcessId) -> novarocks::TaskDescriptor {
     novarocks::TaskDescriptor {
         identity: Some(encode_task_identity(identity(2, 3, process))),
-        task_key: Some(unique(7, 8)),
+        coordinator_process_id: Some(
+            novarocks_rpc_codec::identity::encode_coordinator_process_id(
+                node_execution(process).coordinator_process_id(),
+            ),
+        ),
         pipeline_dop: 4,
-        split_plan_nodes: vec![10, 11],
         topology: Some(novarocks::TaskExchangeTopology::default()),
-        catalog_handles: None,
     }
 }
 
 #[test]
-fn task_catalog_handles_preserve_presence_order_and_exact_wire_size() {
-    use novarocks_proto::catalog::{CatalogHandle, CatalogHandles};
-    use novarocks_rpc_codec::creation::size;
-    use prost::encoding::encoded_len_varint;
-
-    let alpha = CatalogHandle {
-        catalog_name: "alpha".into(),
-        version: vec![1; 32],
-    };
-    let beta = CatalogHandle {
-        catalog_name: "β-lake".into(),
-        version: vec![2; 32],
-    };
-    let roster = |handles| Some(CatalogHandles { handles });
-    let path = FieldPath::root("descriptor");
+fn deployment_charge_matches_the_wire_and_both_fields_are_required() {
     let process = backend();
-    let mut wire = simple_descriptor(process);
-    for handles in [
-        None,
-        roster(vec![]),
-        roster(vec![alpha.clone(), beta.clone()]),
-    ] {
-        wire.catalog_handles = handles;
-        let typed = decode_task_descriptor(&wire, path.clone()).unwrap();
-        assert_eq!(
-            typed.catalog_handles().map(<[_]>::len),
-            wire.catalog_handles
-                .as_ref()
-                .map(|value| value.handles.len())
-        );
-        assert_eq!(encode_task_descriptor(&typed), wire);
-        let split_bytes = wire
-            .split_plan_nodes
-            .iter()
-            .map(|&node| encoded_len_varint(node as u64))
-            .sum();
-        assert_eq!(
-            size::descriptor(
-                typed.identity(),
-                typed.task_key(),
-                typed.pipeline_dop().get(),
-                split_bytes,
-                wire.topology.as_ref().unwrap().encoded_len(),
-                typed.catalog_handles(),
-            )
-            .unwrap(),
-            wire.encoded_len(),
-        );
-    }
-    for handles in [
-        vec![beta, alpha.clone()],
-        vec![alpha.clone(), alpha],
-        vec![CatalogHandle {
-            catalog_name: "ALPHA".into(),
-            version: vec![1; 32],
-        }],
-        vec![CatalogHandle {
-            catalog_name: "alpha".into(),
-            version: vec![1; 31],
-        }],
-    ] {
-        wire.catalog_handles = roster(handles);
-        assert!(decode_task_descriptor(&wire, path.clone()).is_err());
+    let target = node_execution(process);
+    let request = create_request(process, target);
+    let typed = decode_create(request.clone()).unwrap();
+    assert_eq!(typed.request().node_execution(), target);
+    let descriptor = typed.descriptor();
+    let wire = encode_task_descriptor(descriptor);
+    let topology = wire.topology.unwrap().encoded_len();
+    assert_eq!(
+        novarocks_rpc_codec::creation::size::descriptor(
+            descriptor.identity(),
+            descriptor.pipeline_dop().get(),
+            topology
+        )
+        .unwrap(),
+        request.deployment.len()
+    );
+    for package in [true, false] {
+        let mut bad = request.clone();
+        if package {
+            bad.fragment_package = Default::default();
+        } else {
+            bad.deployment = Default::default();
+        }
+        assert!(decode_create(bad).is_err());
     }
 }
 
@@ -271,23 +202,20 @@ fn task_catalog_handles_preserve_presence_order_and_exact_wire_size() {
 fn a_create_carries_its_static_bytes_unread_to_the_creation_winner() {
     let process = backend();
     let mut create = create_request(process, node_execution(process));
-    // A truncated field that prost itself refuses as a FrozenFragment.
-    create.frozen_fragment = prost::bytes::Bytes::from_static(&[0x0a, 0x80]);
-    let received = create.frozen_fragment.clone();
+    // Opaque bytes are carried unchanged until preparation.
+    create.fragment_package = prost::bytes::Bytes::from_static(&[0x0a, 0x80]);
+    let received = create.fragment_package.clone();
     let decoded = decode_create(create)
         .expect("legal metadata admits a create whose static bytes only its winner reads");
     assert_eq!(decoded.descriptor().identity(), identity(2, 3, process));
     let (_, input) = decoded.into_parts();
-    assert_eq!(input.static_fragment().bytes(), &received);
+    assert_eq!(input.fragment_package().bytes(), &received);
     assert_ne!(
-        input.static_fragment().bytes().as_ptr(),
+        input.fragment_package().bytes().as_ptr(),
         received.as_ptr(),
         "the creation input detaches the bounded field from its ingress backing"
     );
-    assert!(
-        decode_static_package(input.static_fragment(), FieldPath::root("fragment")).is_err(),
-        "the winner refuses the bytes ingress never read"
-    );
+    assert_eq!(input.into_package().bytes(), &received);
 }
 
 #[test]
@@ -297,10 +225,9 @@ fn multi_item_create_decode_retains_only_each_items_bounded_backing() {
         .map(|index| {
             let mut request = create_request(process, node_execution(process));
             let mut metadata =
-                novarocks::CreationMetadata::decode(request.creation_metadata.clone()).unwrap();
-            metadata.descriptor.as_mut().unwrap().identity =
-                Some(encode_task_identity(identity(2, 3 + index, process)));
-            request.creation_metadata = metadata.encode_to_vec().into();
+                novarocks::TaskDescriptor::decode(request.deployment.clone()).unwrap();
+            metadata.identity = Some(encode_task_identity(identity(2, 3 + index, process)));
+            request.deployment = metadata.encode_to_vec().into();
             let (_, envelope) = envelope(OperationKind::CreateTask);
             novarocks::TaskOperation {
                 envelope: Some(envelope),
@@ -325,10 +252,10 @@ fn multi_item_create_decode_retains_only_each_items_bounded_backing() {
             panic!("expected create")
         };
         assert!(
-            (start..end).contains(&(raw.frozen_fragment.as_ptr() as usize)),
+            (start..end).contains(&(raw.fragment_package.as_ptr() as usize)),
             "the fixture must reproduce prost fields sharing the whole batch allocation"
         );
-        assert!((start..end).contains(&(raw.creation_metadata.as_ptr() as usize)));
+        assert!((start..end).contains(&(raw.deployment.as_ptr() as usize)));
     }
     let decoded = novarocks_rpc_codec::operation::decode_operation_batch(
         &batch,
@@ -347,9 +274,12 @@ fn multi_item_create_decode_retains_only_each_items_bounded_backing() {
         };
         let (_, input, retained_bytes) = decoded.into_parts_with_retained_bytes();
         assert_eq!(retained_bytes, raw.encoded_len());
-        assert_eq!(input.static_fragment().bytes(), &raw_create.frozen_fragment);
+        assert_eq!(
+            input.fragment_package().bytes(),
+            &raw_create.fragment_package
+        );
         assert!(
-            !(start..end).contains(&(input.static_fragment().bytes().as_ptr() as usize)),
+            !(start..end).contains(&(input.fragment_package().bytes().as_ptr() as usize)),
             "a queued item must not retain the other item's ingress backing"
         );
     }
@@ -363,99 +293,18 @@ fn multi_item_create_decode_retains_only_each_items_bounded_backing() {
 fn a_create_decodes_the_same_identity_from_any_legal_representation() {
     let process = backend();
     let canonical = create_request(process, node_execution(process));
-    let metadata = novarocks::CreationMetadata::decode(canonical.creation_metadata.as_ref())
-        .expect("canonical metadata");
-    let mut reordered = Vec::new();
-    for (tag, encoded) in [
-        (
-            5_u32,
-            metadata.assignment.as_ref().map(Message::encode_to_vec),
-        ),
-        (2, metadata.descriptor.as_ref().map(Message::encode_to_vec)),
-        (
-            1,
-            metadata.node_execution.as_ref().map(Message::encode_to_vec),
-        ),
-    ] {
-        let encoded = encoded.expect("present field");
-        prost::encoding::encode_key(
-            tag,
-            prost::encoding::WireType::LengthDelimited,
-            &mut reordered,
-        );
-        prost::encoding::encode_varint(encoded.len() as u64, &mut reordered);
-        reordered.extend_from_slice(&encoded);
-    }
-    // An unknown varint field, which prost skips.
-    prost::encoding::encode_key(99, prost::encoding::WireType::Varint, &mut reordered);
-    prost::encoding::encode_varint(7, &mut reordered);
-    assert_ne!(reordered.as_slice(), canonical.creation_metadata.as_ref());
-
-    let first = decode_create(canonical.clone()).expect("canonical create");
-    let second = decode_create(novarocks::CreateTaskRequest {
-        frozen_fragment: canonical.frozen_fragment.clone(),
-        creation_metadata: reordered.into(),
-    })
-    .expect("a legal alternate representation");
-    assert_eq!(first.request().identity(), second.request().identity());
+    let mut alternate = canonical.clone();
+    let mut bytes = alternate.deployment.to_vec();
+    // Unknown varint field 100.
+    bytes.extend_from_slice(&[0xa0, 0x06, 0x01]);
+    alternate.deployment = bytes.into();
+    let original = decode_create(canonical).unwrap();
+    let replay = decode_create(alternate).unwrap();
     assert_eq!(
-        first.request().node_execution(),
-        second.request().node_execution()
+        original.request().node_execution(),
+        replay.request().node_execution()
     );
-    assert_eq!(first.descriptor(), second.descriptor());
-}
-
-/// The assignment reaches the winner exactly as it was decoded, and a
-/// create without one is incomplete rather than defaulted.
-#[test]
-fn a_create_moves_its_decoded_assignment_to_the_creation_winner() {
-    let process = backend();
-    let mut assignment = simple_assignment();
-    assignment.instance_ordinal = 5;
-    assignment.initial_scan_ranges = vec![novarocks::TaskScanRanges {
-        plan_node_id: 10,
-        ranges: Vec::new(),
-    }];
-    let create = novarocks::CreateTaskRequest {
-        frozen_fragment: frozen_fragment(4).encode_to_vec().into(),
-        creation_metadata: creation_metadata(
-            node_execution(process),
-            simple_descriptor(process),
-            assignment.clone(),
-        )
-        .encode_to_vec()
-        .into(),
-    };
-    let (_, input) = decode_create(create).expect("legal create").into_parts();
-    let (_, content) = input.into_parts();
-    let recovered = take_task_assignment(content).expect("the codec's own assignment");
-    assert_eq!(
-        recovered
-            .into_wire()
-            .expect("validated assignment restores"),
-        assignment
-    );
-
-    let missing = novarocks::CreateTaskRequest {
-        frozen_fragment: frozen_fragment(4).encode_to_vec().into(),
-        creation_metadata: novarocks::CreationMetadata {
-            assignment: None,
-            ..creation_metadata(
-                node_execution(process),
-                simple_descriptor(process),
-                simple_assignment(),
-            )
-        }
-        .encode_to_vec()
-        .into(),
-    };
-    assert_eq!(
-        decode_create(missing)
-            .err()
-            .expect("an assignment is required")
-            .kind(),
-        &ProtocolErrorKind::MissingField
-    );
+    assert_eq!(original.descriptor(), replay.descriptor());
 }
 
 #[test]
@@ -546,7 +395,7 @@ fn a_node_execution_reference_round_trips_with_its_coordinator_fence() {
 }
 
 #[test]
-fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
+fn topology_round_trips_task_identities_and_rejects_a_duplicate_source() {
     let process = backend();
     let wire = novarocks::TaskExchangeTopology {
         outbound: vec![novarocks::TaskExchangeEdge {
@@ -555,7 +404,6 @@ fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
             partitioning: novarocks::ExchangePartitioning::Hash as i32,
             destinations: vec![novarocks::TaskExchangeDestination {
                 task: Some(encode_task_identity(identity(3, 1, process))),
-                task_key: Some(unique(3, 1)),
                 endpoint: Some(novarocks::QueryControlEndpoint {
                     host: "127.0.0.1".to_owned(),
                     port: 9060,
@@ -572,12 +420,10 @@ fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
             sources: vec![
                 novarocks::TaskExchangeSource {
                     task: Some(encode_task_identity(identity(1, 1, process))),
-                    task_key: Some(unique(1, 1)),
                     sender_ordinal: 0,
                 },
                 novarocks::TaskExchangeSource {
                     task: Some(encode_task_identity(identity(1, 2, process))),
-                    task_key: Some(unique(1, 2)),
                     sender_ordinal: 1,
                 },
             ],
@@ -599,8 +445,8 @@ fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
         assert_eq!(encode_topology(&decoded), changed);
     }
     assert_eq!(
-        decoded.outbound()[0].destinations()[0].task_key(),
-        novarocks_cluster_types::UniqueId::new(3, 1)
+        decoded.outbound()[0].destinations()[0].task(),
+        identity(3, 1, process)
     );
     assert_eq!(decoded.inbound()[0].expected_sender_count().get(), 2);
     assert_eq!(
@@ -635,7 +481,6 @@ fn topology_round_trips_both_addresses_and_rejects_a_duplicate_source() {
         .sources
         .push(novarocks::TaskExchangeSource {
             task: Some(encode_task_identity(identity(1, 1, process))),
-            task_key: Some(unique(1, 1)),
             sender_ordinal: 0,
         });
     assert_eq!(
@@ -675,12 +520,10 @@ fn position_shard_roster_is_optional_complete_positive_and_must_drain() {
             sources: vec![
                 novarocks::TaskExchangeSource {
                     task: Some(encode_task_identity(identity(1, 2, process))),
-                    task_key: Some(unique(1, 2)),
                     sender_ordinal: 1,
                 },
                 novarocks::TaskExchangeSource {
                     task: Some(encode_task_identity(identity(1, 1, process))),
-                    task_key: Some(unique(1, 1)),
                     sender_ordinal: 0,
                 },
             ],
@@ -741,13 +584,8 @@ fn a_descriptor_round_trips_its_own_structure() {
     let descriptor =
         decode_task_descriptor(&wire, FieldPath::root("descriptor")).expect("legal descriptor");
     assert_eq!(descriptor.identity(), identity(2, 3, process));
-    assert_eq!(
-        descriptor.task_key(),
-        novarocks_cluster_types::UniqueId::new(7, 8)
-    );
+    assert_eq!(descriptor.task_key(), descriptor.identity().task_key());
     assert_eq!(descriptor.pipeline_dop().get(), 4);
-    assert!(descriptor.accepts_split_plan_node(PlanNodeId::new(10).expect("nonnegative")));
-    assert!(!descriptor.accepts_split_plan_node(PlanNodeId::new(12).expect("nonnegative")));
     assert_eq!(
         novarocks_rpc_codec::descriptor::encode_task_descriptor(&descriptor),
         wire
@@ -762,129 +600,13 @@ fn a_descriptor_round_trips_its_own_structure() {
         &ProtocolErrorKind::InvalidValue
     );
 
-    let mut duplicate_node = wire.clone();
-    duplicate_node.split_plan_nodes = vec![10, 10];
-    assert!(
-        decode_task_descriptor(&duplicate_node, FieldPath::root("descriptor")).is_err(),
-        "a repeated split plan node is ambiguous"
-    );
-
-    let mut negative_node = wire.clone();
-    negative_node.split_plan_nodes = vec![-1];
+    let mut missing = wire;
+    missing.coordinator_process_id = None;
     assert_eq!(
-        decode_task_descriptor(&negative_node, FieldPath::root("descriptor"))
-            .expect_err("a plan node id is nonnegative")
-            .kind(),
-        &ProtocolErrorKind::OutOfRange
-    );
-
-    let mut no_kernel_key = wire;
-    no_kernel_key.task_key = None;
-    assert_eq!(
-        decode_task_descriptor(&no_kernel_key, FieldPath::root("descriptor"))
-            .expect_err("the kernel key is required")
+        decode_task_descriptor(&missing, FieldPath::root("descriptor"))
+            .unwrap_err()
             .kind(),
         &ProtocolErrorKind::MissingField
-    );
-}
-
-/// A create's assignment binds each outbound edge of its own descriptor
-/// exactly once. That is local to the metadata, so ingress proves it for
-/// every request; the static sink branches those edges serve are the
-/// creation winner's to prove.
-#[test]
-fn a_create_assignment_binds_each_outbound_edge_of_its_own_descriptor() {
-    let process = backend();
-    let target = identity(3, 1, process);
-    let descriptor = novarocks::TaskDescriptor {
-        identity: Some(encode_task_identity(identity(2, 3, process))),
-        task_key: Some(unique(7, 8)),
-        pipeline_dop: 1,
-        split_plan_nodes: Vec::new(),
-        topology: Some(novarocks::TaskExchangeTopology {
-            outbound: vec![novarocks::TaskExchangeEdge {
-                edge_id: 1,
-                destination_node_id: 20,
-                partitioning: novarocks::ExchangePartitioning::Random as i32,
-                destinations: vec![novarocks::TaskExchangeDestination {
-                    task: Some(encode_task_identity(target)),
-                    task_key: Some(unique(3, 1)),
-                    endpoint: Some(novarocks::QueryControlEndpoint {
-                        host: "127.0.0.1".to_owned(),
-                        port: 9060,
-                    }),
-                    destination_node_id: 20,
-                }],
-                sender_ordinal: 0,
-                sender_count: 2,
-            }],
-            inbound: Vec::new(),
-        }),
-        catalog_handles: None,
-    };
-    let create = |descriptor: novarocks::TaskDescriptor, sink_edge_ids: Vec<u32>| {
-        novarocks::CreateTaskRequest {
-            frozen_fragment: frozen_fragment(1).encode_to_vec().into(),
-            creation_metadata: creation_metadata(
-                node_execution(process),
-                descriptor,
-                novarocks::TaskAssignment {
-                    sink_edge_ids,
-                    ..simple_assignment()
-                },
-            )
-            .encode_to_vec()
-            .into(),
-        }
-    };
-    assert!(
-        decode_create(create(descriptor.clone(), vec![1])).is_ok(),
-        "a mapped topology with a valid endpoint and sender ordinal must be accepted"
-    );
-    assert_eq!(
-        decode_create(create(descriptor.clone(), vec![2]))
-            .err()
-            .expect("a sink edge absent from topology must fail closed")
-            .kind(),
-        &ProtocolErrorKind::InconsistentFields
-    );
-    assert_eq!(
-        decode_create(create(descriptor.clone(), Vec::new()))
-            .err()
-            .expect("an outbound edge nothing binds must fail closed")
-            .kind(),
-        &ProtocolErrorKind::InconsistentFields
-    );
-
-    let mut missing_endpoint = descriptor.clone();
-    missing_endpoint
-        .topology
-        .as_mut()
-        .expect("topology")
-        .outbound[0]
-        .destinations[0]
-        .endpoint = None;
-    assert_eq!(
-        decode_create(create(missing_endpoint, vec![1]))
-            .err()
-            .expect("a topology destination without an endpoint must fail closed")
-            .kind(),
-        &ProtocolErrorKind::MissingField
-    );
-
-    let mut invalid_ordinal = descriptor;
-    invalid_ordinal
-        .topology
-        .as_mut()
-        .expect("topology")
-        .outbound[0]
-        .sender_ordinal = 2;
-    assert_eq!(
-        decode_create(create(invalid_ordinal, vec![1]))
-            .err()
-            .expect("a topology sender ordinal outside its sender count must fail closed")
-            .kind(),
-        &ProtocolErrorKind::OutOfRange
     );
 }
 
@@ -1282,7 +1004,6 @@ fn both_methods_round_trip_33_items_and_obey_the_encoded_boundary() {
     for task in 1..=33 {
         let target = identity(2, task, process);
         let domain = novarocks_execution_types::TaskDomainUpdate::OpenExchangeEdges {
-            version: EdgeOpenVersion::new(1).unwrap(),
             edges: vec![ExchangeEdgeId::new(task).unwrap()],
         };
         let wire = novarocks_rpc_codec::domain::encode_neutral_task_domain(
@@ -1290,14 +1011,17 @@ fn both_methods_round_trip_33_items_and_obey_the_encoded_boundary() {
             FieldPath::root("domain"),
         )
         .unwrap();
-        let op = UpdateTask::try_new(envelope(OperationKind::UpdateTask).0, target, vec![domain])
-            .unwrap();
-        ordinary.push(encode_update_task(&op, vec![wire]));
-        control.push(encode_cancel_task(CancelTask::new(
-            envelope(OperationKind::CancelTask).0,
-            target,
-            CancelReason::UpstreamNoLongerNeeded,
-        )));
+        let op =
+            UpdateTask::try_new(envelope(OperationKind::UpdateTask).0, target, domain).unwrap();
+        ordinary.push(encode_update_task(&op, wire));
+        control.push(
+            control_operation(encode_cancel_task(CancelTask::new(
+                envelope(OperationKind::CancelTask).0,
+                target,
+                CancelReason::UpstreamNoLongerNeeded,
+            )))
+            .unwrap(),
+        );
     }
     let request = encode_operation_batch(ordinary.clone(), budget).unwrap();
     let small = encode_control_operation_batch(control.clone(), budget).unwrap();
@@ -1320,13 +1044,16 @@ fn both_methods_round_trip_33_items_and_obey_the_encoded_boundary() {
         path,
     )
     .unwrap();
-    for (input, output) in [(&ordinary, items), (&control, controls)] {
+    for (input, output) in [
+        (
+            ordinary.iter().map(|op| &op.envelope).collect::<Vec<_>>(),
+            items,
+        ),
+        (control.iter().map(|op| &op.envelope).collect(), controls),
+    ] {
         assert_eq!(output.len(), 33);
         for (op, decoded) in input.iter().zip(output) {
-            assert_eq!(
-                op.envelope.as_ref().unwrap(),
-                &encode_envelope(decoded.envelope())
-            );
+            assert_eq!(op.as_ref().unwrap(), &encode_envelope(decoded.envelope()));
         }
     }
     for delta in [-1isize, 0, 1] {
@@ -1469,6 +1196,23 @@ fn header_checks_scope_and_credentials() {
         )),
     });
     assert_eq!(decode(&first).unwrap().operations.len(), 1);
+    let mut second = create_request(process, target);
+    let mut wire = novarocks::TaskDescriptor::decode(second.deployment.clone()).unwrap();
+    wire.identity = Some(encode_task_identity(identity(2, 4, process)));
+    second.deployment = wire.encode_to_vec().into();
+    let mut multiple = first.clone();
+    multiple.operations.push(novarocks::TaskOperation {
+        envelope: Some(envelope(OperationKind::CreateTask).1),
+        operation: Some(novarocks::task_operation::Operation::CreateTask(second)),
+    });
+    assert_eq!(decode(&multiple).unwrap().operations.len(), 2);
+    for foreign in [node_execution(process), node_execution(backend())] {
+        let mut other = multiple.clone();
+        other.operations[1].operation = Some(novarocks::task_operation::Operation::CreateTask(
+            create_request(foreign.worker_process_id(), foreign),
+        ));
+        assert!(decode(&other).is_err());
+    }
     let mut other = first.clone();
     other.creation_header.as_mut().unwrap().node_execution =
         Some(encode_node_execution_ref(node_execution(backend())));
@@ -1571,149 +1315,48 @@ fn credential_material_never_reaches_a_rendering_or_an_error() {
 }
 
 #[test]
-fn task_domains_decode_their_tokens_and_leave_progression_to_the_domain() {
-    let process = backend();
-    let (_, envelope_value) = envelope(OperationKind::UpdateTask);
-    let update = |domain: novarocks::TaskDomainUpdate| novarocks::ApplyTaskOperationsRequest {
-        creation_header: None,
-        response_max_bytes: 67108864,
-        operations: vec![novarocks::TaskOperation {
-            envelope: Some(envelope_value.clone()),
-            operation: Some(novarocks::task_operation::Operation::UpdateTask(
-                novarocks::UpdateTaskRequest {
-                    identity: Some(encode_task_identity(identity(2, 3, process))),
-                    domains: vec![domain],
-                },
-            )),
-        }],
+fn task_updates_require_their_business_payload_and_complete_members() {
+    use novarocks::update_task_request::Update;
+    let target = identity(2, 3, backend());
+    let decode = |update| {
+        let batch = novarocks::ApplyTaskOperationsRequest {
+            creation_header: None,
+            response_max_bytes: 67108864,
+            operations: vec![novarocks::TaskOperation {
+                envelope: Some(envelope(OperationKind::UpdateTask).1),
+                operation: Some(novarocks::task_operation::Operation::UpdateTask(
+                    novarocks::UpdateTaskRequest {
+                        identity: Some(encode_task_identity(target)),
+                        update,
+                    },
+                )),
+            }],
+        };
+        decode_operation_batch(
+            &batch,
+            TransportBudget::DEFAULT,
+            FieldPath::root("batch"),
+            std::time::Instant::now(),
+        )
     };
-
-    let open = update(novarocks::TaskDomainUpdate {
-        domain: Some(novarocks::task_domain_update::Domain::OpenExchangeEdges(
-            novarocks::OpenExchangeEdgesDomain {
-                version: 1,
-                edge_ids: vec![1, 2],
-            },
-        )),
-    });
-    assert!(
-        decode_operation_batch(
-            &open,
-            TransportBudget::DEFAULT,
-            FieldPath::root("batch"),
-            std::time::Instant::now()
-        )
-        .is_ok()
-    );
-
-    // The defect this catches: the decoder pinned an edge open to version
-    // one. A producer that feeds several exchange nodes has its edges
-    // decided one at a time and mints a version per decision, so pinning
-    // the wire rejected every edge after the first -- which is every
-    // multi-cast query. Whether a version is a legal progression belongs
-    // to the receiving domain, which sees the accepted edge sets; the
-    // decoder only sees one message.
-    let second_version = update(novarocks::TaskDomainUpdate {
-        domain: Some(novarocks::task_domain_update::Domain::OpenExchangeEdges(
-            novarocks::OpenExchangeEdgesDomain {
-                version: 2,
-                edge_ids: vec![3],
-            },
-        )),
-    });
-    assert!(
-        decode_operation_batch(
-            &second_version,
-            TransportBudget::DEFAULT,
-            FieldPath::root("batch"),
-            std::time::Instant::now(),
-        )
-        .is_ok(),
-        "a producer's later edge-open decision carries a later version"
-    );
-
-    let zero_version = update(novarocks::TaskDomainUpdate {
-        domain: Some(novarocks::task_domain_update::Domain::OpenExchangeEdges(
-            novarocks::OpenExchangeEdgesDomain {
-                version: 0,
-                edge_ids: vec![1],
-            },
-        )),
-    });
-    assert!(
-        decode_operation_batch(
-            &zero_version,
-            TransportBudget::DEFAULT,
-            FieldPath::root("batch"),
-            std::time::Instant::now(),
-        )
-        .is_err(),
-        "an edge-open version is nonzero"
-    );
-
-    let empty_edges = update(novarocks::TaskDomainUpdate {
-        domain: Some(novarocks::task_domain_update::Domain::OpenExchangeEdges(
-            novarocks::OpenExchangeEdgesDomain {
-                version: 1,
-                edge_ids: Vec::new(),
-            },
-        )),
-    });
-    assert!(
-        decode_operation_batch(
-            &empty_edges,
-            TransportBudget::DEFAULT,
-            FieldPath::root("batch"),
-            std::time::Instant::now(),
-        )
-        .is_err(),
-        "an edge-open must name an edge"
-    );
-
-    let filter = update(novarocks::TaskDomainUpdate {
-        domain: Some(novarocks::task_domain_update::Domain::DynamicFilter(
-            novarocks::TaskDynamicFilterDomain {
-                version: 0,
-                envelope: Some(filter::RuntimeFilterEnvelope::default()),
-            },
-        )),
-    });
-    assert!(
-        decode_operation_batch(
-            &filter,
-            TransportBudget::DEFAULT,
-            FieldPath::root("batch"),
-            std::time::Instant::now()
-        )
-        .is_err(),
-        "a domain version is nonzero"
-    );
-
-    let no_domain = novarocks::ApplyTaskOperationsRequest {
-        creation_header: None,
-        response_max_bytes: 67108864,
-        operations: vec![novarocks::TaskOperation {
-            envelope: Some(envelope(OperationKind::UpdateTask).1),
-            operation: Some(novarocks::task_operation::Operation::UpdateTask(
-                novarocks::UpdateTaskRequest {
-                    identity: Some(encode_task_identity(identity(2, 3, process))),
-                    domains: Vec::new(),
-                },
-            )),
-        }],
+    let open = |edge_ids| {
+        Some(Update::OpenExchangeEdges(
+            novarocks::OpenExchangeEdgesDomain { edge_ids },
+        ))
     };
-    assert!(
-        decode_operation_batch(
-            &no_domain,
-            TransportBudget::DEFAULT,
-            FieldPath::root("batch"),
-            std::time::Instant::now(),
-        )
-        .is_err(),
-        "an update with no domain change is meaningless"
-    );
+    assert!(decode(None).is_err());
+    assert!(decode(open(vec![7, 9])).is_ok());
+    assert!(decode(open(vec![])).is_err());
+    assert!(decode(open(vec![7, 0])).is_err());
+    let filter = |version| {
+        Some(Update::DynamicFilter(novarocks::TaskDynamicFilterDomain {
+            version,
+            envelope: Some(filter::RuntimeFilterEnvelope::default()),
+        }))
+    };
+    assert!(decode(filter(0)).is_err());
+    assert!(decode(filter(2)).is_ok());
 }
-
 #[test]
 fn a_split_assignment_projects_its_watermark_tokens() {
     let process = backend();
@@ -1731,13 +1374,9 @@ fn a_split_assignment_projects_its_watermark_tokens() {
             operation: Some(novarocks::task_operation::Operation::UpdateTask(
                 novarocks::UpdateTaskRequest {
                     identity: Some(encode_task_identity(identity(2, 3, process))),
-                    domains: vec![novarocks::TaskDomainUpdate {
-                        domain: Some(novarocks::task_domain_update::Domain::SplitAssignment(
-                            novarocks::TaskSplitAssignmentDomain {
-                                assignment: Some(assignment.clone()),
-                            },
-                        )),
-                    }],
+                    update: Some(novarocks::update_task_request::Update::SplitAssignment(
+                        assignment,
+                    )),
                 },
             )),
         }],
@@ -1751,8 +1390,8 @@ fn a_split_assignment_projects_its_watermark_tokens() {
     .expect("a standalone terminal marker is a legal assignment")
     .operations;
     match &decoded[0] {
-        DecodedOperation::UpdateTask(update) => match &update.domains()[0] {
-            novarocks_rpc_codec::domain::DecodedTaskDomain::SplitAssignment { intent, .. } => {
+        DecodedOperation::UpdateTask(update) => match update.domain() {
+            novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent) => {
                 assert_eq!(intent.node(), PlanNodeId::new(10).expect("nonnegative"));
                 assert!(intent.no_more_splits());
             }
@@ -1765,9 +1404,8 @@ fn a_split_assignment_projects_its_watermark_tokens() {
     let mut silent = request;
     if let Some(novarocks::task_operation::Operation::UpdateTask(update)) =
         silent.operations[0].operation.as_mut()
-        && let Some(novarocks::task_domain_update::Domain::SplitAssignment(split)) =
-            update.domains[0].domain.as_mut()
-        && let Some(assignment) = split.assignment.as_mut()
+        && let Some(novarocks::update_task_request::Update::SplitAssignment(assignment)) =
+            update.update.as_mut()
     {
         assignment.no_more_splits = false;
     }
@@ -1849,123 +1487,76 @@ fn an_envelope_must_carry_an_identity_and_a_bounded_wait() {
 }
 
 #[test]
-fn a_create_whose_node_execution_names_another_backend_fails_closed() {
-    let process = backend();
-    let (_, envelope_value) = envelope(OperationKind::CreateTask);
-    let request = novarocks::ApplyTaskOperationsRequest {
-        creation_header: None,
-        response_max_bytes: 67108864,
-        operations: vec![novarocks::TaskOperation {
-            envelope: Some(envelope_value),
-            operation: Some(novarocks::task_operation::Operation::CreateTask(
-                create_request(process, node_execution(backend())),
-            )),
-        }],
-    };
-    assert!(
-        decode_operation_batch(
-            &request,
-            TransportBudget::DEFAULT,
-            FieldPath::root("batch"),
-            std::time::Instant::now()
-        )
-        .is_err(),
-        "a create must address the node execution of its own backend"
-    );
-}
-
-#[test]
 fn closed_destination_projection_keeps_the_original_update_envelope_and_receipt() {
-    use novarocks_rpc_codec::operation::{
-        decode_control_operation_batch, decode_ordinary_operation_batch,
-        encode_control_operation_batch,
+    use novarocks_execution_types::{
+        TaskDomainReceipt, TaskDomainUpdate, UpdateTask, UpdateTaskReceipt,
     };
-    let process = backend();
-    let (_, envelope) = envelope(OperationKind::UpdateTask);
-    let target = identity(2, 3, process);
-    let destination = identity(4, 5, backend());
-    let domain = novarocks::TaskDomainUpdate {
-        domain: Some(
-            novarocks::task_domain_update::Domain::CloseExchangeDestination(
-                novarocks::CloseExchangeDestinationDomain {
-                    version: 17,
-                    edge_id: 9,
-                    destination_task: Some(encode_task_identity(destination)),
-                },
-            ),
-        ),
-    };
-    let update = novarocks::TaskOperation {
-        envelope: Some(envelope.clone()),
-        operation: Some(novarocks::task_operation::Operation::UpdateTask(
-            novarocks::UpdateTaskRequest {
-                identity: Some(encode_task_identity(target)),
-                domains: vec![domain],
-            },
-        )),
-    };
+    let target = identity(2, 3, backend());
+    let (id, _) = envelope(OperationKind::UpdateTask);
+    let destinations = vec![
+        (ExchangeEdgeId::new(1).unwrap(), identity(4, 5, backend())),
+        (ExchangeEdgeId::new(2).unwrap(), identity(4, 6, backend())),
+    ];
+    let update = UpdateTask::try_new(
+        id,
+        target,
+        TaskDomainUpdate::CloseExchangeDestination {
+            destinations: destinations.clone(),
+        },
+    )
+    .unwrap();
     assert!(
-        decode_ordinary_operation_batch(
-            &novarocks::ApplyTaskOperationsRequest {
-                creation_header: None,
-                response_max_bytes: 67108864,
-                operations: vec![update.clone()]
-            },
-            TransportBudget::DEFAULT,
-            FieldPath::root("ordinary"),
-            std::time::Instant::now(),
+        novarocks_rpc_codec::domain::encode_neutral_task_domain(
+            update.domain(),
+            FieldPath::root("ordinary")
         )
         .is_err()
     );
-    let control =
-        encode_control_operation_batch(vec![update.clone()], TransportBudget::DEFAULT).unwrap();
-    assert_eq!(control.operations[0].envelope.as_ref(), Some(&envelope));
-    let decoded = decode_control_operation_batch(
-        &control,
-        TransportBudget::DEFAULT,
-        FieldPath::root("control"),
-    )
+    let withdrawal = encode_withdrawal(&update).unwrap();
+    let cancel = control_operation(encode_cancel_task(
+        novarocks_execution_types::CancelTask::new(
+            envelope(OperationKind::CancelTask).0,
+            identity(2, 7, backend()),
+            CancelReason::UpstreamNoLongerNeeded,
+        ),
+    ))
     .unwrap();
-    assert_eq!(decoded[0].envelope().kind(), OperationKind::UpdateTask);
-    assert_eq!(
-        decoded[0].envelope().operation_id().to_bytes().as_slice(),
-        envelope.operation_id.as_ref().unwrap().value.as_slice()
-    );
-    let DecodedOperation::UpdateTask(decoded) = &decoded[0] else {
-        panic!("expected original UpdateTask");
+    let mut batch =
+        encode_control_operation_batch(vec![withdrawal, cancel], TransportBudget::DEFAULT).unwrap();
+    let decode = |batch: &_| {
+        decode_control_operation_batch(batch, TransportBudget::DEFAULT, FieldPath::root("control"))
     };
-    assert_eq!(decoded.request().identity(), target);
-    assert!(matches!(
-        &decoded.domains()[0],
-        novarocks_rpc_codec::domain::DecodedTaskDomain::CloseExchangeDestination { .. }
-    ));
-    let mut mixed = update;
-    let Some(novarocks::task_operation::Operation::UpdateTask(request)) = &mut mixed.operation
+    let decoded = decode(&batch).unwrap();
+    let [
+        DecodedOperation::UpdateTask(original),
+        DecodedOperation::CancelTask(_),
+    ] = decoded.as_slice()
     else {
-        unreachable!();
+        panic!("expected withdrawal and cancel")
     };
-    request.domains.push(novarocks::TaskDomainUpdate {
-        domain: Some(novarocks::task_domain_update::Domain::OpenExchangeEdges(
-            novarocks::OpenExchangeEdgesDomain {
-                version: 1,
-                edge_ids: vec![9],
-            },
-        )),
-    });
-    assert!(encode_control_operation_batch(vec![mixed.clone()], TransportBudget::DEFAULT).is_err());
+    assert_eq!(original.identity(), target);
+    assert_eq!(original.envelope(), update.envelope());
     assert!(
-        decode_ordinary_operation_batch(
-            &novarocks::ApplyTaskOperationsRequest {
-                creation_header: None,
-                response_max_bytes: 67108864,
-                operations: vec![mixed]
-            },
-            TransportBudget::DEFAULT,
-            FieldPath::root("ordinary"),
-            std::time::Instant::now(),
-        )
-        .is_ok()
+        matches!(original.domain(),TaskDomainUpdate::CloseExchangeDestination{destinations:d} if *d==destinations)
     );
+    let ack = UpdateTaskReceipt::new(
+        target,
+        TaskDomainReceipt::CloseExchangeDestination { destinations },
+    );
+    let encoded = encode_update_task_ack(&ack).unwrap();
+    assert_eq!(
+        decode_update_task_ack(&encoded, target, FieldPath::root("ack"))
+            .unwrap()
+            .receipt(),
+        ack.receipt()
+    );
+    let Some(novarocks::task_control_operation::Control::WithdrawExchangeDestinations(w)) =
+        &mut batch.operations[0].control
+    else {
+        unreachable!()
+    };
+    w.destinations.clear();
+    assert!(decode(&batch).is_err());
 }
 #[test]
 fn small_control_method_preserves_cancel_and_rejects_create() {
@@ -1999,8 +1590,11 @@ fn small_control_method_preserves_cancel_and_rejects_create() {
         .is_err(),
         "a control mutation cannot silently use the ordinary method"
     );
-    let control = encode_control_operation_batch(vec![cancel], TransportBudget::DEFAULT)
-        .expect("Cancel is a small control command");
+    let control = encode_control_operation_batch(
+        vec![control_operation(cancel).unwrap()],
+        TransportBudget::DEFAULT,
+    )
+    .expect("Cancel is a small control command");
     let decoded = decode_control_operation_batch(
         &control,
         TransportBudget::DEFAULT,
@@ -2020,7 +1614,7 @@ fn small_control_method_preserves_cancel_and_rejects_create() {
         )),
     };
     assert!(
-        encode_control_operation_batch(vec![create], TransportBudget::DEFAULT).is_err(),
+        control_operation(create).is_err(),
         "Create cannot be disguised as a small control command"
     );
 
@@ -2034,7 +1628,7 @@ fn small_control_method_preserves_cancel_and_rejects_create() {
         )),
     };
     assert!(
-        encode_control_operation_batch(vec![advance], TransportBudget::DEFAULT).is_err(),
+        control_operation(advance).is_err(),
         "a domain advance cannot use the small control method"
     );
 }
@@ -2052,23 +1646,23 @@ fn what_the_coordinator_encodes_is_what_the_backend_decodes() {
     let identity = identity(2, 3, process);
     let node_execution = node_execution(process);
 
-    let wire_descriptor = simple_descriptor(process);
+    let mut wire_descriptor = simple_descriptor(process);
+    wire_descriptor.coordinator_process_id = Some(
+        novarocks_rpc_codec::identity::encode_coordinator_process_id(
+            node_execution.coordinator_process_id(),
+        ),
+    );
     let descriptor =
         decode_task_descriptor(&wire_descriptor, FieldPath::root("d")).expect("legal descriptor");
 
     let create_id = novarocks_execution_types::testkit::task_operation_id();
-    let create = CreateTask::try_new(create_id, node_execution, descriptor, Vec::new())
-        .expect("matching node execution");
-    let frozen_fragment = FrozenBytes::freeze(frozen_fragment(4).encode_to_vec().into());
-    let creation_metadata = FrozenBytes::freeze(
-        encode_creation_metadata(
-            node_execution,
-            create.descriptor(),
-            simple_assignment(),
-            Vec::new(),
-        )
-        .encode_to_vec()
-        .into(),
+    let create = CreateTask::new(create_id, descriptor);
+    let fragment_package =
+        FrozenBytes::freeze(prost::bytes::Bytes::from_static(b"opaque fragment package"));
+    let deployment = FrozenBytes::freeze(
+        encode_task_descriptor(create.descriptor())
+            .encode_to_vec()
+            .into(),
     );
     let cancel_id = novarocks_execution_types::testkit::task_operation_id();
     let cancel = CancelTask::new(cancel_id, identity, CancelReason::UpstreamNoLongerNeeded);
@@ -2077,7 +1671,7 @@ fn what_the_coordinator_encodes_is_what_the_backend_decodes() {
 
     let batch = encode_operation_batch(
         vec![
-            encode_create_task(create.envelope(), &frozen_fragment, &creation_metadata),
+            encode_create_task(create.envelope(), &fragment_package, &deployment),
             encode_cancel_task(cancel),
             encode_release_node_execution(release),
         ],
@@ -2120,15 +1714,11 @@ fn what_the_coordinator_encodes_is_what_the_backend_decodes() {
             assert!(
                 create
                     .input()
-                    .static_fragment()
+                    .fragment_package()
                     .bytes()
-                    .eq(frozen_fragment.bytes()),
+                    .eq(fragment_package.bytes()),
                 "the static carrier arrives exactly as it was frozen"
             );
-            let fragment =
-                decode_static_package(create.input().static_fragment(), FieldPath::root("f"))
-                    .expect("the winner decodes the frozen fragment");
-            assert_eq!(fragment.package().as_ref(), b"opaque fragment package");
         }
         other => panic!("expected a create, got {other:?}"),
     }
@@ -2169,7 +1759,6 @@ fn a_domain_version_may_skip_values_but_a_credential_epoch_may_not() {
         CredentialEpoch::FIRST.next().expect("no overflow"),
         CredentialEpoch::new(2).expect("nonzero")
     );
-    assert_eq!(EdgeOpenVersion::FIRST.get(), 1);
     assert!(ExchangeEdgeId::new(0).is_err());
 }
 
@@ -2192,22 +1781,15 @@ fn a_neutral_task_domain_encodes_back_to_what_it_was_decoded_from() {
     // put one on the wire would be to rebuild it from the neutral fields
     // -- and the split payload has no neutral form at all, so that would
     // silently ship an empty assignment.
-    let wire = novarocks::TaskDomainUpdate {
-        domain: Some(novarocks::task_domain_update::Domain::SplitAssignment(
-            novarocks::TaskSplitAssignmentDomain {
-                assignment: Some(novarocks_proto::connector_read::SplitAssignment {
-                    plan_node_id: 7,
-                    // The terminal marker with no splits: the case a task
-                    // that received nothing still has to hear, and the one
-                    // whose payload has no neutral form to rebuild from.
-                    no_more_splits: true,
-                    splits: Vec::new(),
-                }),
-            },
-        )),
-    };
+    let wire = novarocks::update_task_request::Update::SplitAssignment(
+        novarocks_proto::connector_read::SplitAssignment {
+            plan_node_id: 7,
+            no_more_splits: true,
+            splits: Vec::new(),
+        },
+    );
     let decoded = decode_task_domain(&wire, FieldPath::root("domain")).expect("a legal assignment");
-    let reencoded = encode_neutral_task_domain(&decoded.as_neutral(), FieldPath::root("domain"))
+    let reencoded = encode_neutral_task_domain(&decoded, FieldPath::root("domain"))
         .expect("a decoded domain re-encodes");
     assert_eq!(reencoded, wire, "the round trip changed the request");
 }
@@ -2234,29 +1816,25 @@ fn every_accepted_domain_receipt_survives_a_round_trip() {
         let watermark =
             SplitWatermark::empty().apply_batch(SplitSequence::new(4).expect("nonzero"), true);
         let task_cases = vec![
-            TaskDomainReceipt::SplitAssignment {
-                nodes: vec![
-                    PlanNodeSplitReceipt::new(PlanNodeId::new(7).expect("nonnegative"), watermark)
-                        .with_queued_splits(3),
-                ],
-                progression,
-            },
+            TaskDomainReceipt::SplitAssignment(PlanNodeSplitReceipt::new(
+                PlanNodeId::new(7).unwrap(),
+                watermark,
+                false,
+            )),
+            TaskDomainReceipt::SplitAssignment(PlanNodeSplitReceipt::new(
+                PlanNodeId::new(7).unwrap(),
+                SplitWatermark::empty(),
+                true,
+            )),
             TaskDomainReceipt::TaskDynamicFilter {
-                accepted_version: Some(DomainVersion::new(9).expect("nonzero")),
-                progression,
-            },
-            // Nothing accepted yet is a legal receipt, not a malformed one.
-            TaskDomainReceipt::TaskDynamicFilter {
-                accepted_version: None,
+                accepted_version: DomainVersion::new(9).unwrap(),
                 progression,
             },
             TaskDomainReceipt::OpenExchangeEdges {
-                accepted_version: EdgeOpenVersion::new(6).expect("nonzero"),
                 opened: vec![
-                    ExchangeEdgeId::new(1).expect("nonzero"),
-                    ExchangeEdgeId::new(4).expect("nonzero"),
+                    ExchangeEdgeId::new(1).unwrap(),
+                    ExchangeEdgeId::new(4).unwrap(),
                 ],
-                progression,
             },
         ];
         for case in task_cases {
@@ -2294,30 +1872,22 @@ fn every_accepted_domain_receipt_survives_a_round_trip() {
         }
     }
 
-    let zero_edge_version = novarocks::TaskDomainReceipt {
-        receipt: Some(novarocks::task_domain_receipt::Receipt::OpenExchangeEdges(
-            novarocks::OpenExchangeEdgesReceipt {
-                opened_edge_ids: vec![1],
-                accepted_version: 0,
-            },
-        )),
-        progression: novarocks::AcceptedDomainProgression::Apply as i32,
-    };
-    assert!(
-        decode_task_domain_receipt(&zero_edge_version, FieldPath::root("receipt"),).is_err(),
-        "zero cannot be decoded as an accepted edge-open version"
+    let empty = novarocks::update_task_ack::Receipt::OpenExchangeEdges(
+        novarocks::OpenExchangeEdgesReceipt {
+            opened_edge_ids: vec![],
+        },
     );
+    assert!(decode_task_domain_receipt(&empty, FieldPath::root("receipt")).is_err());
 }
 
 #[test]
 fn a_conflicting_domain_never_ships_inside_an_applied_acknowledgement() {
     use novarocks_execution_types::task_execution::domain::{DomainConflict, DomainProgression};
     use novarocks_execution_types::task_execution::operation::{
-        CreateTaskReceipt, NodeExecutionDomainReceipt, TaskDomainReceipt, UpdateTaskReceipt,
+        NodeExecutionDomainReceipt, TaskDomainReceipt, UpdateTaskReceipt,
     };
     use novarocks_rpc_codec::operation::{
-        encode_create_task_ack, encode_node_execution_domain_receipt, encode_task_domain_receipt,
-        encode_update_task_ack,
+        encode_node_execution_domain_receipt, encode_task_domain_receipt, encode_update_task_ack,
     };
 
     // A conflicting domain refuses its whole operation, so no ack body can
@@ -2331,7 +1901,7 @@ fn a_conflicting_domain_never_ships_inside_an_applied_acknowledgement() {
         DomainConflict::NotMonotonic,
     ] {
         let task = TaskDomainReceipt::TaskDynamicFilter {
-            accepted_version: None,
+            accepted_version: DomainVersion::FIRST,
             progression: DomainProgression::Conflict(conflict),
         };
         assert!(
@@ -2353,16 +1923,7 @@ fn a_conflicting_domain_never_ships_inside_an_applied_acknowledgement() {
         let process = backend();
         let task_identity = identity(1, 1, process);
         assert!(
-            encode_create_task_ack(&CreateTaskReceipt::new(
-                task_identity,
-                vec![task.clone()],
-                TaskStatus::created(task_identity),
-            ))
-            .is_none(),
-            "a create acknowledgement must refuse an unrepresentable domain"
-        );
-        assert!(
-            encode_update_task_ack(&UpdateTaskReceipt::new(task_identity, vec![task])).is_none(),
+            encode_update_task_ack(&UpdateTaskReceipt::new(task_identity, task)).is_none(),
             "an update acknowledgement must refuse an unrepresentable domain"
         );
     }
@@ -2382,12 +1943,8 @@ fn an_acknowledgement_for_another_task_is_not_this_task_s_proof() {
     let mine = identity(1, 1, process);
     let theirs = identity(1, 2, process);
 
-    let create = encode_create_task_ack(&CreateTaskReceipt::new(
-        theirs,
-        Vec::new(),
-        TaskStatus::created(theirs),
-    ))
-    .expect("an applied create encodes");
+    let create =
+        encode_create_task_ack(&CreateTaskReceipt::new(theirs, TaskStatus::created(theirs)));
     assert_eq!(
         decode_create_task_ack(&create, mine, FieldPath::root("ack"))
             .expect_err("a create acknowledgement for another task is refused")
@@ -2401,8 +1958,13 @@ fn an_acknowledgement_for_another_task_is_not_this_task_s_proof() {
     assert_eq!(decoded.identity(), theirs);
     assert_eq!(decoded.current_status().identity(), theirs);
 
-    let update = encode_update_task_ack(&UpdateTaskReceipt::new(theirs, Vec::new()))
-        .expect("an applied update encodes");
+    let update = encode_update_task_ack(&UpdateTaskReceipt::new(
+        theirs,
+        novarocks_execution_types::TaskDomainReceipt::OpenExchangeEdges {
+            opened: vec![ExchangeEdgeId::new(1).unwrap()],
+        },
+    ))
+    .expect("an applied update encodes");
     assert_eq!(
         decode_update_task_ack(&update, mine, FieldPath::root("ack"))
             .expect_err("an update acknowledgement for another task is refused")
@@ -2412,10 +1974,10 @@ fn an_acknowledgement_for_another_task_is_not_this_task_s_proof() {
 
     let my_node_execution = node_execution(process);
     let their_node_execution = node_execution(process);
-    let ack = encode_node_execution_ack(
-        &NodeExecutionReceipt::new(their_node_execution, NodeExecutionState::Active),
-        None,
-    )
+    let ack = encode_node_execution_ack(&NodeExecutionReceipt::new(
+        their_node_execution,
+        NodeExecutionState::Active,
+    ))
     .expect("an active receipt encodes");
     assert_eq!(
         decode_node_execution_ack(&ack, my_node_execution, FieldPath::root("ack"))
@@ -2423,11 +1985,13 @@ fn an_acknowledgement_for_another_task_is_not_this_task_s_proof() {
             .kind(),
         &ProtocolErrorKind::InvalidValue
     );
-    let (receipt, cause) =
-        decode_node_execution_ack(&ack, their_node_execution, FieldPath::root("ack"))
-            .expect("its own acknowledgement decodes");
+    let receipt = decode_node_execution_ack(&ack, their_node_execution, FieldPath::root("ack"))
+        .expect("its own acknowledgement decodes");
     assert_eq!(receipt.state(), NodeExecutionState::Active);
-    assert!(cause.is_none(), "an active node execution has no cause");
+    assert!(
+        receipt.termination_cause().is_none(),
+        "an active node execution has no cause"
+    );
 }
 
 #[test]
@@ -3032,10 +2596,7 @@ fn installed_history_and_preparation_failure_phase_are_required_wire_facts() {
 #[test]
 fn a_terminated_node_execution_reports_why_rather_than_dropping_it() {
     use novarocks_execution_types::task_execution::operation::NodeExecutionReceipt;
-    use novarocks_rpc_codec::operation::{
-        decode_node_execution_ack, decode_release_ack, encode_node_execution_ack,
-        encode_release_ack,
-    };
+    use novarocks_rpc_codec::operation::{decode_node_execution_ack, encode_node_execution_ack};
 
     // The cause is the only statement of why a node execution the coordinator still
     // believed in is gone. Validating and discarding it would leave the
@@ -3043,34 +2604,15 @@ fn a_terminated_node_execution_reports_why_rather_than_dropping_it() {
     let process = backend();
     let node_execution_ref = node_execution(process);
     let ack = encode_node_execution_ack(
-        &NodeExecutionReceipt::new(node_execution_ref, NodeExecutionState::TerminalRetained),
-        Some(AbortCause::Abandoned),
+        &NodeExecutionReceipt::new(node_execution_ref, NodeExecutionState::TerminalRetained)
+            .with_termination_cause(Some(AbortCause::Abandoned)),
     )
     .expect("a terminally retained receipt encodes");
-    let (receipt, cause) =
-        decode_node_execution_ack(&ack, node_execution_ref, FieldPath::root("ack"))
-            .expect("decodes");
+    let receipt = decode_node_execution_ack(&ack, node_execution_ref, FieldPath::root("ack"))
+        .expect("decodes");
     assert_eq!(receipt.state(), NodeExecutionState::TerminalRetained);
-    assert_eq!(cause, Some(AbortCause::Abandoned));
+    assert_eq!(receipt.termination_cause(), Some(AbortCause::Abandoned));
 
-    // The release acknowledgement answers the same question, so it must
-    // not be the one path that validates the cause and throws it away.
-    let mut release = encode_release_ack(
-        node_execution_ref,
-        ReleaseOutcome::AlreadyTerminal,
-        NodeExecutionState::TerminalRetained,
-    )
-    .expect("a terminally retained release encodes");
-    release.termination_cause = Some(novarocks_rpc_codec::operation::encode_abort_cause_field(
-        AbortCause::Abandoned,
-    ));
-    let decoded = decode_release_ack(&release, FieldPath::root("ack")).expect("decodes");
-    let (acked, outcome, state, cause) = (
-        decoded.node_execution,
-        decoded.outcome,
-        decoded.state,
-        decoded.termination_cause,
-    );
     let sealed = novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry::parse(
         novarocks::QueryTerminalProfileContributionTelemetry {
             telemetry: Some(
@@ -3128,10 +2670,6 @@ fn a_terminated_node_execution_reports_why_rather_than_dropping_it() {
         novarocks::get_final_node_execution_info_response::Result::RuntimeFilter(Default::default()),
     );
     assert!(decode(&carried).is_err());
-    assert_eq!(acked, node_execution_ref);
-    assert_eq!(outcome, ReleaseOutcome::AlreadyTerminal);
-    assert_eq!(state, NodeExecutionState::TerminalRetained);
-    assert_eq!(cause, Some(AbortCause::Abandoned));
 }
 
 #[test]
@@ -3160,7 +2698,7 @@ fn both_apply_encoders_include_the_decoding_limit_at_varint_boundaries() {
             encode_operation_batch_with_response_limit(vec![ordinary.clone(); 33], budget, limit)
                 .unwrap();
         let ctl = encode_control_operation_batch_with_response_limit(
-            vec![control.clone(); 33],
+            vec![control_operation(control.clone()).unwrap(); 33],
             budget,
             limit,
         )
@@ -3247,4 +2785,35 @@ fn a_diagnostic_read_preserves_its_remaining_wait_and_reply_limit() {
         decode_final_node_execution_info(&bad, read.node_execution, FieldPath::root("reply"))
             .is_err()
     );
+}
+
+#[test]
+fn the_priced_create_length_is_the_encoded_operation_length() {
+    use novarocks_execution_types::task_execution::{
+        creation::FrozenBytes,
+        operation::{OperationEnvelope, OperationKind},
+    };
+    use novarocks_rpc_codec::creation::{
+        create_task_operation_encoded_len, default_create_task_operation_encoded_len,
+    };
+    use novarocks_rpc_codec::operation::encode_create_task;
+    use prost::{Message, bytes::Bytes};
+    let envelope = OperationEnvelope::with_default_wait(
+        novarocks_execution_types::testkit::task_operation_id(),
+        OperationKind::CreateTask,
+    );
+    for (fragment, metadata) in [(0, 0), (1, 1), (127, 128), (16_384, 3), (70_000, 200_000)] {
+        let fragment_package = FrozenBytes::freeze(Bytes::from(vec![7_u8; fragment]));
+        let deployment = FrozenBytes::freeze(Bytes::from(vec![9_u8; metadata]));
+        let operation = encode_create_task(envelope, &fragment_package, &deployment);
+        assert_eq!(
+            create_task_operation_encoded_len(envelope, fragment, metadata),
+            operation.encoded_len(),
+            "fragment {fragment} metadata {metadata}"
+        );
+        assert_eq!(
+            default_create_task_operation_encoded_len(fragment, metadata),
+            operation.encoded_len(),
+        );
+    }
 }

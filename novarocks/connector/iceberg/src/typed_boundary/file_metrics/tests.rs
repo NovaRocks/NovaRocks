@@ -343,7 +343,6 @@ fn empty_files_are_unconstrained_even_with_identity_and_two_zero_counts() {
     let (schema, spec) = single_field(PrimitiveType::Int);
     let handle = table(&schema, &spec);
     let column = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
-    use novarocks_connector_api::connector::read_stack::SplitPruningBasis;
     use novarocks_connector_types::Constraint;
     let (_executor, _warehouse, boundary, _) =
         super::super::prepared_source_relation_tests::inventory_fixture();
@@ -384,22 +383,13 @@ fn empty_files_are_unconstrained_even_with_identity_and_two_zero_counts() {
                     .unwrap()
             };
             let removed = plan(&handle, &constraint);
-            assert!(removed.files.is_empty());
-            assert_eq!(
-                removed
-                    .pruning
-                    .entries()
-                    .map(|(basis, _)| basis)
-                    .collect::<Vec<_>>(),
-                [SplitPruningBasis::StaticPredicate]
-            );
+            assert!(removed.is_empty());
             for kept in [
                 plan(&handle, &Constraint::of_summary(TupleDomain::all())),
                 plan(&pinned, &constraint),
             ] {
-                assert_eq!(kept.files.len(), 1);
-                assert!(kept.files[0].file_statistics_domain.is_all());
-                assert_eq!(kept.pruning.entries().count(), 0);
+                assert_eq!(kept.len(), 1);
+                assert!(kept[0].file_statistics_domain.is_all());
             }
         }
     }

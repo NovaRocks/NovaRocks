@@ -78,7 +78,6 @@ mod opaque_memory_host_tests;
 pub(crate) mod position_shard;
 mod project_processor;
 mod repeat_processor;
-mod result_buffer_sink;
 mod result_sink;
 mod retained_views;
 mod root_result_sink;
@@ -112,7 +111,6 @@ pub(crate) use project_processor::{
     ProjectEncodingSource, materialize_project_output, materialize_project_output_owned,
     project_reserve,
 };
-pub use result_buffer_sink::ResultBufferSinkOperatorFactory;
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) use result_sink::{ResultSinkBuffer, ResultSinkFactory};
 pub use root_result_sink::RootResultSinkOperatorFactory;

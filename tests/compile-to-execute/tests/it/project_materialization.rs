@@ -21,8 +21,7 @@ use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
 use novarocks_execution::exec::chunk::{
-    Chunk, ChunkSchema, RootArrayStorageError, RootArrayStorageLimits, borrowed_root_array_storage,
-    borrowed_root_chunk_storage,
+    Chunk, ChunkSchema, RootArrayStorageError, validate_root_chunk,
 };
 use novarocks_execution::exec::operators::prepare_project_factory_for_test;
 use novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
@@ -108,11 +107,6 @@ fn run_project(program: Arc<LocalProgram>, node: Option<ProgramNodeId>, input: C
 
 #[test]
 fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_boundary() {
-    let limits = RootArrayStorageLimits {
-        bytes: 1024 * 1024,
-        nodes: 256,
-        depth: 64,
-    };
     // The original count(*) - count(DISTINCT _row_id) corpus, including both
     // NULL sides, is unchanged. Signed division retains BIGINT and truncates
     // toward zero; the independent Float64 input keeps fractional division.
@@ -242,7 +236,7 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
                     &Float64Array::from(vec![Some(first_float), None, Some(last_float), None])
                 );
             }
-            borrowed_root_chunk_storage(&output, limits)
+            validate_root_chunk(&output)
                 .expect("actual compiled arithmetic Project publishes a concrete standard carrier");
             let source_array = output.columns()[0].clone();
             let roots = programs
@@ -273,11 +267,18 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
             .unwrap();
             let output = run_project(root_program.clone(), None, input);
             assert!(Arc::ptr_eq(&source_array, &output.columns()[0]));
-            borrowed_root_chunk_storage(&output, limits)
+            validate_root_chunk(&output)
                 .expect("actual compiled final boundary preserves the arithmetic array owner");
             let wrapped: ArrayRef = Arc::new(output.columns()[0].clone());
             assert_eq!(
-                borrowed_root_array_storage(wrapped.as_ref(), limits),
+                validate_root_chunk(
+                    &Chunk::try_new_with_chunk_schema(
+                        RecordBatch::try_new(output.record_batch().schema(), vec![wrapped])
+                            .unwrap(),
+                        output.chunk_schema_ref(),
+                    )
+                    .unwrap()
+                ),
                 Err(RootArrayStorageError::CarrierOuterOwnerMismatch),
                 "producer correctness must not weaken root outer-owner rejection"
             );

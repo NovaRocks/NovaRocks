@@ -21,7 +21,6 @@
 use crate::config::{CoordinationBudgets, FrozenTransportLimits, TaskUpdateRetryPolicy};
 use crate::ids::IdSeed;
 use crate::input::AttemptSourceId;
-use novarocks_cluster_types::UniqueId;
 use novarocks_coordination_types::{AttemptActivation, MonotonicInstant};
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{
@@ -47,12 +46,8 @@ pub struct FrozenCreation {
 pub struct FrozenTask {
     pub identity: TaskIdentity,
     pub node_execution: NodeExecutionRef,
-    pub task_key: UniqueId,
     pub fragment_id: u32,
     pub split_plan_nodes: Box<[PlanNodeId]>,
-    /// Ordered Create inputs, before any UpdateTask operation. The original
-    /// host retains the payloads; the attempt only needs the issued ranges.
-    pub initial_splits: Box<[(PlanNodeId, novarocks_execution_types::SplitOffer)]>,
     pub creation: FrozenCreation,
 }
 
@@ -97,9 +92,6 @@ pub struct FrozenAttemptPlan {
     pub transport: FrozenTransportLimits,
     pub retry: TaskUpdateRetryPolicy,
     pub pumps: Box<[(PayloadRef, crate::effect::PumpKind)]>,
-    /// Successful drain waits for the original split pump when its completion
-    /// is part of the caller's result obligations.
-    pub require_split_completion: bool,
     /// The original result consumer needs a terminal status for each Task.
     pub require_all_task_terminals: bool,
 }

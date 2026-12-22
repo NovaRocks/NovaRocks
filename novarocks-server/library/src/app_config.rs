@@ -172,7 +172,6 @@ fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
     }
     validate_query_control_config(runtime)?;
     validate_task_execution_config(runtime)?;
-    validate_result_retained_config(runtime)?;
     validate_root_producer_config(runtime)?;
     validate_scan_io_config(runtime)?;
     #[cfg(not(debug_assertions))]
@@ -315,11 +314,6 @@ pub struct RuntimeConfig {
     pub task_operation_create_wait_cap_ms: u64,
     pub task_operation_update_wait_cap_ms: u64,
     pub task_status_subscription_error_budget: u32,
-    /// Joint Arrow-input plus encoded-output memory allowed per root stream.
-    pub result_retained_bytes_per_root: usize,
-    /// Joint root input/output and producer capacity across the BE. RPC
-    /// connections are bounded by transport admission positions, not by this budget.
-    pub result_retained_bytes_per_process: usize,
     pub mem_limit: String,
     pub be_mem_limit_bytes: u64,
     pub optimizer_query_mem_limit_bytes: u64,
@@ -329,9 +323,7 @@ pub struct RuntimeConfig {
     pub connector_split_initial_dynamic_filter_wait_cap_ms: u64,
     /// `0` means derive the backend count from the live BE registry (the normal path).
     pub optimizer_effective_backend_count: u64,
-    pub local_exchange_buffer_mem_limit_per_driver: usize,
-    pub local_exchange_max_buffered_rows: i64,
-    pub operator_buffer_chunks: usize,
+    pub local_exchange_buffer_bytes: usize,
     pub io_coalesce_read_enable: bool,
     pub io_coalesce_read_max_buffer_size: u64,
     pub io_coalesce_read_max_distance_size: u64,
@@ -387,6 +379,7 @@ pub struct RpcIngressRuntimeConfig {
     pub worker_threads: usize,
     pub max_blocking_threads: usize,
     pub control_worker_threads: usize,
+    pub exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits,
     pub ordinary_request_max_bytes: usize,
     pub ordinary_response_max_bytes: usize,
     pub control_request_max_bytes: usize,
@@ -396,6 +389,7 @@ pub struct RpcIngressRuntimeConfig {
 impl RpcIngressRuntimeConfig {
     pub fn message_limits(&self) -> novarocks_rpc_codec::TransportMessageLimits {
         novarocks_rpc_codec::TransportMessageLimits {
+            exchange: self.exchange,
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
             control_request_max_bytes: self.control_request_max_bytes,
@@ -408,6 +402,7 @@ impl RpcIngressRuntimeConfig {
             worker_threads: self.worker_threads,
             max_blocking_threads: self.max_blocking_threads,
             control_worker_threads: self.control_worker_threads,
+            exchange: self.exchange,
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
             control_request_max_bytes: self.control_request_max_bytes,
@@ -448,6 +443,15 @@ impl RpcIngressRuntimeConfig {
                 "runtime.native_ingress.control_response_max_bytes must not exceed ordinary_response_max_bytes"
             );
         }
+        use novarocks_rpc_codec::budget::ExchangeReceiveLimits;
+        if self.exchange.response_size < ExchangeReceiveLimits::MIN_RESPONSE_SIZE {
+            bail!("exchange.max-response-size must be at least 1MB");
+        }
+        if !ExchangeReceiveLimits::content_length_fits_frame(self.exchange.content_length) {
+            bail!(
+                "exchange.http-client.max-response-content-length must fit the gRPC length prefix and frame"
+            );
+        }
         if self.message_limits().validate().is_none() {
             bail!(
                 "runtime.native_ingress message lengths must be nonzero and fit the gRPC 4-byte length prefix"
@@ -466,6 +470,7 @@ impl Default for RpcIngressRuntimeConfig {
             worker_threads: default_worker_threads(),
             max_blocking_threads: default_max_blocking_threads(),
             control_worker_threads: default_control_worker_threads(),
+            exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits::DEFAULT,
             ordinary_request_max_bytes: default_ordinary_message_max_bytes(),
             ordinary_response_max_bytes: default_ordinary_message_max_bytes(),
             control_request_max_bytes: default_control_request_max_bytes(),
@@ -713,16 +718,6 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
     Ok(())
 }
 
-fn validate_result_retained_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_worker::WorkerResultRetainedLimits::try_new(
-        runtime.result_retained_bytes_per_root,
-        runtime.result_retained_bytes_per_process,
-    )
-    .map_err(anyhow::Error::msg)
-    .context("validate result retained-byte limits")?;
-    Ok(())
-}
-
 fn validate_root_producer_config(runtime: &RuntimeConfig) -> Result<()> {
     novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
         runtime.root_result_producer_threads,
@@ -846,25 +841,8 @@ fn default_optimizer_effective_backend_count() -> u64 {
     0
 }
 
-fn default_local_exchange_buffer_mem_limit_per_driver() -> usize {
+fn default_local_exchange_buffer_bytes() -> usize {
     128 * 1024 * 1024
-}
-
-fn default_local_exchange_max_buffered_rows() -> i64 {
-    -1
-}
-
-fn default_operator_buffer_chunks() -> usize {
-    8
-}
-
-fn default_result_retained_bytes_per_root() -> usize {
-    16 * 1024 * 1024
-}
-
-fn default_result_retained_bytes_per_process() -> usize {
-    usize::try_from(novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES)
-        .expect("the frozen Process capacity requires a 64-bit target")
 }
 
 fn default_pipeline_exec_thread_pool_thread_num() -> usize {
@@ -1042,8 +1020,6 @@ impl Default for RuntimeConfig {
             task_operation_create_wait_cap_ms: default_task_operation_create_wait_cap_ms(),
             task_operation_update_wait_cap_ms: default_task_operation_update_wait_cap_ms(),
             task_status_subscription_error_budget: default_task_status_subscription_error_budget(),
-            result_retained_bytes_per_root: default_result_retained_bytes_per_root(),
-            result_retained_bytes_per_process: default_result_retained_bytes_per_process(),
             mem_limit: default_mem_limit(),
             memory: RuntimeMemoryConfig::default(),
             be_mem_limit_bytes: default_be_mem_limit_bytes(),
@@ -1052,10 +1028,7 @@ impl Default for RuntimeConfig {
             connector_split_initial_dynamic_filter_wait_cap_ms:
                 default_connector_split_initial_dynamic_filter_wait_cap_ms(),
             optimizer_effective_backend_count: default_optimizer_effective_backend_count(),
-            local_exchange_buffer_mem_limit_per_driver:
-                default_local_exchange_buffer_mem_limit_per_driver(),
-            local_exchange_max_buffered_rows: default_local_exchange_max_buffered_rows(),
-            operator_buffer_chunks: default_operator_buffer_chunks(),
+            local_exchange_buffer_bytes: default_local_exchange_buffer_bytes(),
             io_coalesce_read_enable: default_io_coalesce_read_enable(),
             io_coalesce_read_max_buffer_size: default_io_coalesce_read_max_buffer_size(),
             io_coalesce_read_max_distance_size: default_io_coalesce_read_max_distance_size(),
@@ -1168,11 +1141,11 @@ impl RuntimeConfig {
     /// Resolves the exchange structural limits without constructing a runtime.
     pub fn exchange_flow_limits(&self) -> Result<ExchangeFlowLimits> {
         let unit = novarocks_rpc_codec::exchange_unit_codec::grantable_delivery_payload_bytes(
-            self.native_ingress.ordinary_request_max_bytes,
+            self.native_ingress.exchange.content_length,
         )
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "runtime.native_ingress.ordinary_request_max_bytes must exceed the exchange delivery envelope of {} bytes",
+                "exchange.http-client.max-response-content-length must exceed the exchange delivery envelope of {} bytes",
                 novarocks_rpc_codec::exchange_unit_codec::max_delivery_non_payload_bytes()
             )
         })?;

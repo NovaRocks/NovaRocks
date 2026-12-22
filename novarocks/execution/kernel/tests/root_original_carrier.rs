@@ -43,8 +43,8 @@ use novarocks_execution::runtime::profile::{OperatorProfiles, Profiler};
 use novarocks_execution::runtime::runtime_state::RuntimeState;
 use novarocks_execution::runtime::task::ExecutionResult;
 use novarocks_execution::runtime::task::io::{
-    ResultAbort, ResultWriteCredit, RootInputAdmission, RootInputAuthority, RootProducerState,
-    RootResultInput, RootResultSession, RootResultWriteSpec, RootWorkExitProgress, TaskIoError,
+    ResultAbort, RootInputAdmission, RootInputAuthority, RootProducerState, RootResultInput,
+    RootResultSession, RootResultWriteSpec, RootWorkExitProgress, TaskIoError,
 };
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -128,18 +128,7 @@ impl RootResultSession for OriginalSession {
         &self.spec
     }
     fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError> {
-        let novarocks_execution::runtime::task::io::RootInputReservationAdmission::Granted(
-            mut reservation,
-        ) = self.authority.try_reserve()?
-        else {
-            return Ok(RootInputAdmission::Blocked);
-        };
-        let mut credit = Some(ResultWriteCredit::new(reservation.required_bytes(), |_| {}));
-        let admission = reservation.try_bind(&mut credit);
-        if !matches!(admission, Ok(RootInputAdmission::Granted(_))) {
-            reservation.retire_credit(&mut credit);
-        }
-        admission
+        self.authority.try_acquire()
     }
     fn writable_observable(&self) -> Arc<Observable> {
         self.authority.observable()
@@ -326,7 +315,7 @@ fn run_driver(
     ];
     let sink_profile = profiles[1].clone();
     let runtime = Arc::new(RuntimeState::for_local_execution(
-        None, None, None, None, None, None,
+        None, None, None, None, None,
     ));
     let mut driver = Driver::new(
         0,

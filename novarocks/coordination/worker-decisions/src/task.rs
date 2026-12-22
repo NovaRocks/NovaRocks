@@ -45,9 +45,7 @@ pub struct TaskRecord {
     /// Original entity decision time, shared only by its actual Create waiters.
     pub creation_decided_at: Option<crate::retention::MonotonicInstant>,
     pub creation_reply: Option<std::sync::Arc<crate::node_execution::NodeExecutionReplyBody>>,
-    pub initial_domain_receipts: std::sync::Arc<Vec<novarocks_execution_types::TaskDomainReceipt>>,
     pub creation_refusal: Option<AdmissionRefusal>,
-    pub(crate) initial_creation: Option<crate::node_execution::InitialCreation>,
     pub state: TaskState,
     pub version: u64,
     pub installed: bool,
@@ -117,9 +115,7 @@ impl TaskRecord {
             pending_reply_outcome: None,
             creation_decided_at: None,
             creation_reply: None,
-            initial_domain_receipts: std::sync::Arc::new(Vec::new()),
             creation_refusal: None,
-            initial_creation: None,
             state: TaskState::Planned,
             version: 1,
             installed: false,
@@ -208,7 +204,6 @@ impl TaskRecord {
             || !self.state.is_terminal()
             || !self.retirement_ready()
             || !self.proposals.is_empty()
-            || self.initial_creation.is_some()
             || self.scheduled_close_generation.is_some()
             || !self.operator_stats.is_empty()
             || self.creation_reply.is_none()
@@ -221,7 +216,6 @@ impl TaskRecord {
             custody_payload: self.payload,
             custody_epoch: self.applied_close_generation,
             status,
-            initial_domains: self.initial_domain_receipts,
             final_info,
             diagnostics: self.diagnostics,
             convergence: self.convergence.snapshot(),

@@ -33,18 +33,14 @@ fn create(backend: WorkerProcessId, padding: usize) -> OperationIntent {
         topology,
         view,
         fragment,
-        Arc::from([]),
         TaskCreationFacts {
             identity,
             node_execution: node_execution(backend),
-            task_key: novarocks_cluster_types::UniqueId::new(1, 1),
             pipeline_dop: NonZeroUsize::new(1).unwrap(),
             split_plan_nodes: Vec::new(),
-            instance_ordinal: 0,
-            initial_scan_ranges: BTreeMap::new(),
         },
     );
-    let lengths = seed.lengths().unwrap();
+    let lengths = seed.size_without_projection().unwrap();
     let parts = seed.freeze(lengths).unwrap();
     OperationIntent::CreateTask(CreateTaskIntent::new(
         novarocks_execution::task_execution::OperationEnvelope::with_default_wait(
@@ -213,10 +209,8 @@ async fn a_create_above_the_old_grouping_target_reaches_the_production_decoder()
                 Some(proto::task_operation_verdict::Ack::CreateTask(
                     codec::encode_create_task_ack(&CreateTaskReceipt::new(
                         identity(1, backend),
-                        Vec::new(),
                         TaskStatus::created(identity(1, backend)),
-                    ))
-                    .unwrap(),
+                    )),
                 )),
             )]));
         let batch = released_batch(backend, vec![intent]);
@@ -277,10 +271,8 @@ async fn exact_message_limit_accepts_the_original_creation() {
             Some(proto::task_operation_verdict::Ack::CreateTask(
                 codec::encode_create_task_ack(&CreateTaskReceipt::new(
                     identity(1, backend),
-                    Vec::new(),
                     TaskStatus::created(identity(1, backend)),
-                ))
-                .unwrap(),
+                )),
             )),
         )]));
     let acknowledgements = submit_batch(&fixture, released_batch(backend, vec![intent])).await;
@@ -328,10 +320,8 @@ async fn oversized_apply_without_a_phase_marker_preserves_uncertainty_and_stops_
     let operation_id = original.operation_id();
     let receipt = codec::encode_create_task_ack(&CreateTaskReceipt::new(
         identity(1, backend),
-        Vec::new(),
         TaskStatus::created(identity(1, backend)),
-    ))
-    .unwrap();
+    ));
     assert!(receipt.encoded_len() > limits.ordinary_response_max_bytes);
     fixture
         .loopback
@@ -344,7 +334,10 @@ async fn oversized_apply_without_a_phase_marker_preserves_uncertainty_and_stops_
     assert_eq!(acknowledgements.len(), 1);
     let ack = &acknowledgements[0].acknowledgement;
     assert_eq!(
-        coordinator_action(ack.dispatch_result()),
+        coordinator_action(
+            novarocks_execution_types::OperationKind::UpdateTask,
+            ack.dispatch_result()
+        ),
         CoordinatorAction::FailAttempt
     );
     assert_eq!(ack.operation_id(), operation_id);

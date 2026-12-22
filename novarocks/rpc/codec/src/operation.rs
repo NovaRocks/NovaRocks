@@ -38,7 +38,7 @@ use novarocks_execution_types::task_execution::creation::{FrozenBytes, TaskCreat
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
 use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, CredentialDomainId, CredentialEpoch, DomainProgression, DomainVersion,
-    EdgeOpenVersion, ExchangeEdgeId,
+    ExchangeEdgeId,
 };
 use novarocks_execution_types::task_execution::identity::{
     NodeExecutionRef, TaskIdentity, TaskOperationId,
@@ -47,7 +47,7 @@ use novarocks_execution_types::task_execution::operation::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask, CreateTaskReceipt,
     FetchTaskDynamicFilters, GetFinalTaskInfo, MaxWait, NodeExecutionCreationHeader,
     NodeExecutionDomainReceipt, NodeExecutionReceipt, OperationEnvelope, OperationKind,
-    OperationOutcome, ReleaseNodeExecution, ReleaseOutcome, TaskDomainReceipt, UpdateTask,
+    OperationOutcome, ReleaseNodeExecution, TaskDomainReceipt, TaskDomainUpdate, UpdateTask,
     UpdateTaskReceipt,
 };
 use novarocks_execution_types::task_execution::status::TaskStatus;
@@ -58,14 +58,12 @@ use novarocks_execution_types::task_execution::transition::NodeExecutionState;
 use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 
-use crate::creation::decode_task_assignment;
 use crate::descriptor::decode_task_descriptor;
 use crate::domain::{
-    DecodedNodeExecutionDomain, DecodedTaskDomain, MAX_DOMAIN_UPDATES, WireContent,
-    decode_catalog_assignment, decode_credential_domain, decode_node_execution_domain,
-    decode_plan_node_split_receipt, decode_task_domain,
+    DecodedNodeExecutionDomain, MAX_NODE_DOMAIN_RECEIPTS, WireContent, decode_catalog_assignment,
+    decode_credential_domain, decode_node_execution_domain, decode_plan_node_split_receipt,
+    decode_task_domain,
 };
-use crate::resource_preflight::check_creation_metadata;
 
 /// Domain separation tags for the shared facts the creation header installs.
 /// They are distinct from the tags an advance uses, because the same content
@@ -141,14 +139,12 @@ pub fn encode_envelope(value: OperationEnvelope) -> novarocks::TaskOperationEnve
 
 /// A decoded create request.
 ///
-/// The neutral request carries everything the lifecycle owner decides on:
-/// the exact node execution, the descriptor and the initial domains. The creation
-/// input is the short-lived remainder, moved to whichever backend owner wins
-/// this identity's creation and otherwise dropped unread.
+/// The lifecycle request names the exact node execution and Task deployment.
+/// The winning preparation consumes the fragment package. A replay drops
+/// that short-lived input without decoding the package.
 pub struct DecodedCreateTask {
     request: CreateTask,
     input: TaskCreationInput,
-    initial_domains: Vec<DecodedTaskDomain>,
     retained_bytes: usize,
 }
 
@@ -166,10 +162,6 @@ impl DecodedCreateTask {
         &self.input
     }
 
-    pub fn initial_domains(&self) -> &[DecodedTaskDomain] {
-        &self.initial_domains
-    }
-
     /// The neutral request and the creation input it travels with.
     pub fn into_parts(self) -> (CreateTask, TaskCreationInput) {
         (self.request, self.input)
@@ -178,27 +170,6 @@ impl DecodedCreateTask {
     /// The exact encoded Create item size, before ownership moves to Worker.
     pub fn into_parts_with_retained_bytes(self) -> (CreateTask, TaskCreationInput, usize) {
         (self.request, self.input, self.retained_bytes)
-    }
-}
-
-/// A decoded update request, with its typed domain content retained.
-pub struct DecodedUpdateTask {
-    request: UpdateTask,
-    domains: Vec<DecodedTaskDomain>,
-}
-
-impl DecodedUpdateTask {
-    /// Move the original neutral request and its rich domain handles to the
-    /// admitted Worker owner without cloning the domain vector.
-    pub fn into_request(self) -> UpdateTask {
-        self.request
-    }
-    pub const fn request(&self) -> &UpdateTask {
-        &self.request
-    }
-
-    pub fn domains(&self) -> &[DecodedTaskDomain] {
-        &self.domains
     }
 }
 
@@ -268,7 +239,6 @@ impl DecodedCreationHeader {
                 request.identity.clone(),
             )
             .with_max_wait(request.envelope.max_wait())
-            .with_required_task_catalogs(true)
             .with_query_deadline(request.query_deadline),
         )
     }
@@ -299,7 +269,7 @@ impl DecodedUpdateNodeExecution {
 /// One decoded operation from a batch.
 pub enum DecodedOperation {
     CreateTask(DecodedCreateTask),
-    UpdateTask(DecodedUpdateTask),
+    UpdateTask(UpdateTask),
     UpdateNodeExecution(DecodedUpdateNodeExecution),
     CancelTask(CancelTask),
     AbortNodeExecution(AbortNodeExecution),
@@ -324,7 +294,7 @@ impl DecodedOperation {
     pub const fn envelope(&self) -> OperationEnvelope {
         match self {
             Self::CreateTask(request) => request.request.envelope(),
-            Self::UpdateTask(request) => request.request.envelope(),
+            Self::UpdateTask(request) => request.envelope(),
             Self::UpdateNodeExecution(request) => request.envelope(),
             Self::CancelTask(request) => request.envelope(),
             Self::AbortNodeExecution(request) => request.envelope(),
@@ -335,23 +305,6 @@ impl DecodedOperation {
     pub const fn kind(&self) -> OperationKind {
         self.envelope().kind()
     }
-}
-
-fn decode_task_domains(
-    src: &[novarocks::TaskDomainUpdate],
-    path: FieldPath,
-) -> Result<Vec<DecodedTaskDomain>, ProtocolError> {
-    if src.len() > MAX_DOMAIN_UPDATES {
-        return Err(out_of_range(
-            path,
-            "domain update count exceeds the hard limit",
-        ));
-    }
-    let mut domains = Vec::with_capacity(src.len());
-    for (index, domain) in src.iter().enumerate() {
-        domains.push(decode_task_domain(domain, path.clone().index(index))?);
-    }
-    Ok(domains)
 }
 
 /// Decodes one operation from a batch at the receiver's local time.
@@ -378,101 +331,32 @@ pub fn decode_operation(
                 OperationKind::CreateTask,
                 path.field("envelope"),
             )?;
-            check_creation_metadata(create.creation_metadata.as_ref()).map_err(|error| {
-                out_of_range(
-                    create_path.clone().field("creation_metadata"),
-                    error.to_string(),
-                )
-            })?;
-            // The static fragment stays opaque here: only the backend
-            // that wins this identity's creation interprets it.
-            // Each retained item owns only its bounded fields. Prost Bytes can
-            // otherwise keep a whole multi-item request allocation alive.
-            let metadata = novarocks::CreationMetadata::decode(
-                prost::bytes::Bytes::copy_from_slice(create.creation_metadata.as_ref()),
-            )
-            .map_err(|error| {
-                invalid(
-                    create_path.clone().field("creation_metadata"),
-                    format!("invalid creation metadata: {error}"),
-                )
-            })?;
-            let node_execution = metadata.node_execution.as_ref().ok_or_else(|| {
-                missing(
-                    create_path
-                        .clone()
-                        .field("creation_metadata")
-                        .field("node_execution"),
-                    "create requires a node execution reference",
-                )
-            })?;
-            let node_execution = decode_node_execution_ref(
-                node_execution,
-                create_path
-                    .clone()
-                    .field("creation_metadata")
-                    .field("node_execution"),
-            )?;
-            let descriptor = metadata.descriptor.as_ref().ok_or_else(|| {
-                missing(
-                    create_path
-                        .clone()
-                        .field("creation_metadata")
-                        .field("descriptor"),
-                    "create requires a descriptor",
-                )
-            })?;
-            let descriptor = decode_task_descriptor(
-                descriptor,
-                create_path
-                    .clone()
-                    .field("creation_metadata")
-                    .field("descriptor"),
-            )?;
-            let assignment = metadata.assignment.ok_or_else(|| {
-                missing(
-                    create_path
-                        .clone()
-                        .field("creation_metadata")
-                        .field("assignment"),
-                    "create requires a task assignment",
-                )
-            })?;
-            let assignment = decode_task_assignment(
-                assignment,
-                &descriptor,
-                create_path
-                    .clone()
-                    .field("creation_metadata")
-                    .field("assignment"),
-            )?;
-            let initial_domains = decode_task_domains(
-                &metadata.initial_domains,
-                create_path
-                    .clone()
-                    .field("creation_metadata")
-                    .field("initial_domains"),
-            )?;
-            let request = CreateTask::try_new(
-                envelope.operation_id(),
-                node_execution,
-                descriptor,
-                initial_domains
-                    .iter()
-                    .map(DecodedTaskDomain::as_neutral)
-                    .collect(),
-            )
-            .map_err(|error| invalid(create_path, error.to_string()))?;
-            let input = TaskCreationInput::new(
-                FrozenBytes::freeze(prost::bytes::Bytes::copy_from_slice(
-                    create.frozen_fragment.as_ref(),
-                )),
-                Box::new(assignment),
-            );
+            if create.fragment_package.is_empty() {
+                return Err(missing(
+                    create_path.field("fragment_package"),
+                    "create requires a fragment package",
+                ));
+            }
+            let deployment_path = create_path.field("deployment");
+            if create.deployment.is_empty() {
+                return Err(missing(deployment_path, "create requires a deployment"));
+            }
+            let wire =
+                novarocks::TaskDescriptor::decode(create.deployment.as_ref()).map_err(|error| {
+                    invalid(
+                        deployment_path.clone(),
+                        format!("invalid task deployment: {error}"),
+                    )
+                })?;
+            let descriptor = decode_task_descriptor(&wire, deployment_path)?;
+            let request = CreateTask::new(envelope.operation_id(), descriptor);
+            // Isolate the package so that the winner cannot pin an entire batch.
+            let input = TaskCreationInput::new(FrozenBytes::freeze(
+                prost::bytes::Bytes::copy_from_slice(&create.fragment_package),
+            ));
             Ok(DecodedOperation::CreateTask(DecodedCreateTask {
                 request: request.with_max_wait(envelope.max_wait()),
                 input,
-                initial_domains,
                 retained_bytes: src.encoded_len(),
             }))
         }
@@ -488,18 +372,16 @@ pub fn decode_operation(
                 update_path.clone(),
                 "update requires a task identity",
             )?;
-            let domains =
-                decode_task_domains(&update.domains, update_path.clone().field("domains"))?;
-            let request = UpdateTask::try_new(
-                envelope.operation_id(),
-                identity,
-                domains.iter().map(DecodedTaskDomain::as_neutral).collect(),
-            )
-            .map_err(|error| invalid(update_path, error.to_string()))?;
-            Ok(DecodedOperation::UpdateTask(DecodedUpdateTask {
-                request: request.with_max_wait(envelope.max_wait()),
-                domains,
-            }))
+            let body = update
+                .update
+                .as_ref()
+                .ok_or_else(|| missing(update_path.clone(), "task update requires a body"))?;
+            let domain = decode_task_domain(body, update_path.clone())?;
+            let request = UpdateTask::try_new(envelope.operation_id(), identity, domain)
+                .map_err(|e| invalid(update_path, e.to_string()))?;
+            Ok(DecodedOperation::UpdateTask(
+                request.with_max_wait(envelope.max_wait()),
+            ))
         }
         novarocks::task_operation::Operation::UpdateNodeExecution(node_execution) => {
             let envelope = decode_envelope(
@@ -790,10 +672,10 @@ fn is_small_control(operation: &DecodedOperation) -> bool {
         DecodedOperation::CreateTask(_) => (S::CreateTask, false),
         DecodedOperation::UpdateTask(update) => (
             S::UpdateTask,
-            !update.domains().is_empty()
-                && update.domains().iter().all(|domain| {
-                    matches!(domain, DecodedTaskDomain::CloseExchangeDestination { .. })
-                }),
+            matches!(
+                update.domain(),
+                TaskDomainUpdate::CloseExchangeDestination { .. }
+            ),
         ),
         DecodedOperation::UpdateNodeExecution(_) => (S::UpdateNodeExecution, false),
         DecodedOperation::CancelTask(_) => (S::CancelTask, false),
@@ -828,30 +710,35 @@ pub fn decode_control_operation_batch(
             )
         })?;
         let operation = match command {
-            novarocks::task_control_operation::Control::CloseExchangeDestinations(request) => {
-                if request.destinations.is_empty()
-                    || request.destinations.len() > MAX_DOMAIN_UPDATES
-                {
-                    return Err(invalid(
-                        control_path,
-                        "close projection requires 1..=256 destinations",
-                    ));
-                }
-                novarocks::task_operation::Operation::UpdateTask(novarocks::UpdateTaskRequest {
-                    identity: request.identity.clone(),
-                    domains: request
-                        .destinations
-                        .iter()
-                        .cloned()
-                        .map(|destination| novarocks::TaskDomainUpdate {
-                            domain: Some(
-                                novarocks::task_domain_update::Domain::CloseExchangeDestination(
-                                    destination,
-                                ),
-                            ),
-                        })
-                        .collect(),
-                })
+            novarocks::task_control_operation::Control::WithdrawExchangeDestinations(request) => {
+                let path = control_path.clone().field("withdraw_exchange_destinations");
+                let envelope_path = control_path.field("envelope");
+                let raw = control.envelope.as_ref().ok_or_else(|| {
+                    missing(
+                        envelope_path.clone(),
+                        "control operation requires an envelope",
+                    )
+                })?;
+                let envelope = decode_envelope(raw, OperationKind::UpdateTask, envelope_path)?;
+                let identity = decode_identity_field(
+                    request.identity.as_ref(),
+                    path.clone(),
+                    "withdrawal requires a producer identity",
+                )?;
+                let destinations = crate::domain::decode_destinations(
+                    &request.destinations,
+                    path.clone().field("destinations"),
+                )?;
+                let request = UpdateTask::try_new(
+                    envelope.operation_id(),
+                    identity,
+                    TaskDomainUpdate::CloseExchangeDestination { destinations },
+                )
+                .map_err(|e| invalid(path, e.to_string()))?;
+                operations.push(DecodedOperation::UpdateTask(
+                    request.with_max_wait(envelope.max_wait()),
+                ));
+                continue;
             }
             novarocks::task_control_operation::Control::CancelTask(request) => {
                 novarocks::task_operation::Operation::CancelTask(request.clone())
@@ -987,27 +874,6 @@ fn encode_node_execution_state_body(value: NodeExecutionState) -> Option<i32> {
         NodeExecutionState::Gone => novarocks::NodeExecutionState::Gone,
     };
     Some(encoded as i32)
-}
-
-fn decode_release_outcome(value: i32, path: FieldPath) -> Result<ReleaseOutcome, ProtocolError> {
-    match novarocks::ReleaseNodeExecutionOutcome::try_from(value) {
-        Ok(novarocks::ReleaseNodeExecutionOutcome::Released) => Ok(ReleaseOutcome::Released),
-        Ok(novarocks::ReleaseNodeExecutionOutcome::AlreadyTerminal) => {
-            Ok(ReleaseOutcome::AlreadyTerminal)
-        }
-        Ok(novarocks::ReleaseNodeExecutionOutcome::Unspecified) | Err(_) => Err(invalid_enum(
-            path,
-            "release outcome must be a known non-default value",
-        )),
-    }
-}
-
-fn encode_release_outcome(value: ReleaseOutcome) -> i32 {
-    let encoded = match value {
-        ReleaseOutcome::Released => novarocks::ReleaseNodeExecutionOutcome::Released,
-        ReleaseOutcome::AlreadyTerminal => novarocks::ReleaseNodeExecutionOutcome::AlreadyTerminal,
-    };
-    encoded as i32
 }
 
 /// The original result branch, without decoding an acknowledgement body.
@@ -1281,61 +1147,6 @@ pub fn encode_credential_receipt(
     }
 }
 
-pub fn encode_release_ack(
-    node_execution: NodeExecutionRef,
-    outcome: ReleaseOutcome,
-    state: NodeExecutionState,
-) -> Option<novarocks::ReleaseNodeExecutionAck> {
-    Some(novarocks::ReleaseNodeExecutionAck {
-        node_execution: Some(encode_node_execution_ref(node_execution)),
-        outcome: encode_release_outcome(outcome),
-        state: encode_node_execution_state_body(state)?,
-        termination_cause: None,
-    })
-}
-
-/// Everything one release acknowledgement states.
-#[derive(Clone, Debug, PartialEq)]
-pub struct DecodedReleaseAck {
-    pub node_execution: NodeExecutionRef,
-    pub outcome: ReleaseOutcome,
-    pub state: NodeExecutionState,
-    /// Why the node execution was terminated, when a release answered on one that was
-    /// terminated instead of released.
-    pub termination_cause: Option<novarocks_execution_types::task_execution::status::AbortCause>,
-}
-
-/// Decodes a release acknowledgement, returning the termination cause the
-/// backend reported rather than validating and discarding it.
-///
-/// A release that comes back on a node execution that was terminated instead of
-/// released carries the only statement of why.
-pub fn decode_release_ack(
-    src: &novarocks::ReleaseNodeExecutionAck,
-    path: FieldPath,
-) -> Result<DecodedReleaseAck, ProtocolError> {
-    let node_execution = src.node_execution.as_ref().ok_or_else(|| {
-        missing(
-            path.clone().field("node_execution"),
-            "a release acknowledgement requires a node execution reference",
-        )
-    })?;
-    let node_execution =
-        decode_node_execution_ref(node_execution, path.clone().field("node_execution"))?;
-    let outcome = decode_release_outcome(src.outcome, path.clone().field("outcome"))?;
-    let state = decode_node_execution_state(src.state, path.clone().field("state"))?;
-    let cause = src
-        .termination_cause
-        .map(|cause| decode_abort_cause(cause, path.clone().field("termination_cause")))
-        .transpose()?;
-    Ok(DecodedReleaseAck {
-        node_execution,
-        outcome,
-        state,
-        termination_cause: cause,
-    })
-}
-
 /// Encodes a cancel reason back onto the wire, for a receipt or a status.
 pub fn encode_cancel_reason_field(
     value: novarocks_execution_types::task_execution::status::CancelReason,
@@ -1375,15 +1186,15 @@ pub fn encode_node_execution_state(value: NodeExecutionState) -> Option<i32> {
 /// re-encodes the plan or the metadata.
 pub fn encode_create_task(
     envelope: OperationEnvelope,
-    frozen_fragment: &FrozenBytes,
-    creation_metadata: &FrozenBytes,
+    fragment_package: &FrozenBytes,
+    deployment: &FrozenBytes,
 ) -> novarocks::TaskOperation {
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(envelope)),
         operation: Some(novarocks::task_operation::Operation::CreateTask(
             novarocks::CreateTaskRequest {
-                frozen_fragment: frozen_fragment.to_bytes(),
-                creation_metadata: creation_metadata.to_bytes(),
+                fragment_package: fragment_package.to_bytes(),
+                deployment: deployment.to_bytes(),
             },
         )),
     }
@@ -1391,14 +1202,14 @@ pub fn encode_create_task(
 
 pub fn encode_update_task(
     request: &UpdateTask,
-    domains: Vec<novarocks::TaskDomainUpdate>,
+    update: novarocks::update_task_request::Update,
 ) -> novarocks::TaskOperation {
     novarocks::TaskOperation {
         envelope: Some(encode_envelope(request.envelope())),
         operation: Some(novarocks::task_operation::Operation::UpdateTask(
             novarocks::UpdateTaskRequest {
                 identity: Some(crate::identity::encode_task_identity(request.identity())),
-                domains,
+                update: Some(update),
             },
         )),
     }
@@ -1567,13 +1378,56 @@ fn encode_operation_batch_request(
     Ok(request)
 }
 
-/// Encodes the closed control batch from typed FE operations. Refuses any
-/// operation whose schema could carry plan or large domain content.
+/// Encode a withdrawal directly through the control method.
+pub fn encode_withdrawal(
+    request: &UpdateTask,
+) -> Result<novarocks::TaskControlOperation, ProtocolError> {
+    let TaskDomainUpdate::CloseExchangeDestination { destinations } = request.domain() else {
+        return Err(invalid(
+            FieldPath::root("withdrawal"),
+            "control update must withdraw destinations",
+        ));
+    };
+    Ok(novarocks::TaskControlOperation {
+        envelope: Some(encode_envelope(request.envelope())),
+        control: Some(
+            novarocks::task_control_operation::Control::WithdrawExchangeDestinations(
+                novarocks::CloseExchangeDestinationsRequest {
+                    identity: Some(crate::identity::encode_task_identity(request.identity())),
+                    destinations: crate::domain::encode_destinations(destinations),
+                },
+            ),
+        ),
+    })
+}
+
+/// Project cancellation and node closure into the control method.
+pub fn control_operation(
+    operation: novarocks::TaskOperation,
+) -> Result<novarocks::TaskControlOperation, ProtocolError> {
+    use novarocks::{task_control_operation::Control, task_operation::Operation};
+    let control = match operation.operation {
+        Some(Operation::CancelTask(request)) => Control::CancelTask(request),
+        Some(Operation::AbortNodeExecution(request)) => Control::AbortNodeExecution(request),
+        Some(Operation::ReleaseNodeExecution(request)) => Control::ReleaseNodeExecution(request),
+        _ => {
+            return Err(invalid(
+                FieldPath::root("control"),
+                "operation is not a small control command",
+            ));
+        }
+    };
+    Ok(novarocks::TaskControlOperation {
+        envelope: operation.envelope,
+        control: Some(control),
+    })
+}
+
 pub fn encode_control_operation_batch(
-    operations: Vec<novarocks::TaskOperation>,
+    operations: Vec<novarocks::TaskControlOperation>,
     budget: TransportBudget,
 ) -> Result<novarocks::ApplyTaskControlOperationsRequest, ProtocolError> {
-    encode_control_operation_batch_request(
+    encode_control_operation_batch_with_response_limit(
         operations,
         budget,
         NonZeroU64::new(budget.message_limits().control_response_max_bytes as u64)
@@ -1581,17 +1435,8 @@ pub fn encode_control_operation_batch(
     )
 }
 
-/// Encodes a control Apply request with the coordinator's decoded response limit.
 pub fn encode_control_operation_batch_with_response_limit(
-    operations: Vec<novarocks::TaskOperation>,
-    budget: TransportBudget,
-    response_max_bytes: NonZeroU64,
-) -> Result<novarocks::ApplyTaskControlOperationsRequest, ProtocolError> {
-    encode_control_operation_batch_request(operations, budget, response_max_bytes)
-}
-
-fn encode_control_operation_batch_request(
-    operations: Vec<novarocks::TaskOperation>,
+    operations: Vec<novarocks::TaskControlOperation>,
     budget: TransportBudget,
     response_max_bytes: NonZeroU64,
 ) -> Result<novarocks::ApplyTaskControlOperationsRequest, ProtocolError> {
@@ -1604,62 +1449,9 @@ fn encode_control_operation_batch_request(
             "control Apply requires at least one operation",
         ));
     }
-    let mut controls = Vec::with_capacity(operations.len());
-    for (index, operation) in operations.into_iter().enumerate() {
-        let control = match operation.operation {
-            Some(novarocks::task_operation::Operation::CancelTask(request)) => {
-                novarocks::task_control_operation::Control::CancelTask(request)
-            }
-            Some(novarocks::task_operation::Operation::AbortNodeExecution(request)) => {
-                novarocks::task_control_operation::Control::AbortNodeExecution(request)
-            }
-            Some(novarocks::task_operation::Operation::ReleaseNodeExecution(request)) => {
-                novarocks::task_control_operation::Control::ReleaseNodeExecution(request)
-            }
-            Some(novarocks::task_operation::Operation::UpdateTask(request)) => {
-                if request.domains.is_empty() || request.domains.len() > MAX_DOMAIN_UPDATES {
-                    return Err(invalid(
-                        path.clone().index(index),
-                        "close projection requires 1..=256 destinations",
-                    ));
-                }
-                let destinations = request
-                    .domains
-                    .into_iter()
-                    .map(|domain| match domain.domain {
-                        Some(novarocks::task_domain_update::Domain::CloseExchangeDestination(
-                            destination,
-                        )) => Ok(destination),
-                        _ => Err(invalid(
-                            path.clone().index(index),
-                            "control UpdateTask may only close frozen destinations",
-                        )),
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                novarocks::task_control_operation::Control::CloseExchangeDestinations(
-                    novarocks::CloseExchangeDestinationsRequest {
-                        identity: request.identity,
-                        destinations,
-                    },
-                )
-            }
-            Some(novarocks::task_operation::Operation::UpdateNodeExecution(_))
-            | Some(novarocks::task_operation::Operation::CreateTask(_))
-            | None => {
-                return Err(invalid(
-                    path.clone().index(index),
-                    "operation is not a small control command",
-                ));
-            }
-        };
-        controls.push(novarocks::TaskControlOperation {
-            envelope: operation.envelope,
-            control: Some(control),
-        });
-    }
     let request = novarocks::ApplyTaskControlOperationsRequest {
         response_max_bytes: response_max_bytes.get(),
-        operations: controls,
+        operations,
     };
     if !budget.batch_fits(true, request.encoded_len()) {
         return Err(out_of_range(
@@ -1730,44 +1522,30 @@ fn decode_scalar_receipt(src: &novarocks::ScalarDomainReceipt) -> Option<DomainV
 
 /// Decodes one task-scoped domain receipt.
 pub fn decode_task_domain_receipt(
-    src: &novarocks::TaskDomainReceipt,
+    src: &novarocks::update_task_ack::Receipt,
     path: FieldPath,
 ) -> Result<TaskDomainReceipt, ProtocolError> {
-    let progression =
-        decode_accepted_progression(src.progression, path.clone().field("progression"))?;
-    let receipt = src.receipt.as_ref().ok_or_else(|| {
-        missing(
-            path.clone().field("receipt"),
-            "a task domain receipt requires a typed body",
-        )
-    })?;
-    match receipt {
-        novarocks::task_domain_receipt::Receipt::SplitAssignment(split) => {
-            let node_path = path.field("split_assignment").field("nodes");
-            let mut nodes = Vec::with_capacity(split.nodes.len());
-            for (index, node) in split.nodes.iter().enumerate() {
-                nodes.push(decode_plan_node_split_receipt(
-                    node,
-                    node_path.clone().index(index),
-                )?);
-            }
-            Ok(TaskDomainReceipt::SplitAssignment { nodes, progression })
-        }
-        novarocks::task_domain_receipt::Receipt::DynamicFilter(scalar) => {
+    use novarocks::update_task_ack::Receipt;
+    match src {
+        Receipt::SplitAssignment(node) => Ok(TaskDomainReceipt::SplitAssignment(
+            decode_plan_node_split_receipt(node, path.field("split_assignment"))?,
+        )),
+        Receipt::DynamicFilter(filter) => {
+            let version = DomainVersion::new(filter.accepted_version)
+                .map_err(|e| invalid(path.clone().field("accepted_version"), e.to_string()))?;
             Ok(TaskDomainReceipt::TaskDynamicFilter {
-                accepted_version: decode_scalar_receipt(scalar),
-                progression,
+                accepted_version: version,
+                progression: decode_accepted_progression(
+                    filter.progression,
+                    path.field("progression"),
+                )?,
             })
         }
-        novarocks::task_domain_receipt::Receipt::OpenExchangeEdges(edges) => {
+        Receipt::OpenExchangeEdges(edges) => {
             let receipt_path = path.field("open_exchange_edges");
-            let accepted_version =
-                EdgeOpenVersion::new(edges.accepted_version).map_err(|error| {
-                    invalid(
-                        receipt_path.clone().field("accepted_version"),
-                        error.to_string(),
-                    )
-                })?;
+            if edges.opened_edge_ids.is_empty() {
+                return Err(missing(receipt_path, "no opened edge"));
+            }
             let edge_path = receipt_path.field("opened_edge_ids");
             let mut opened = Vec::with_capacity(edges.opened_edge_ids.len());
             for (index, edge) in edges.opened_edge_ids.iter().enumerate() {
@@ -1777,24 +1555,14 @@ pub fn decode_task_domain_receipt(
                     })?,
                 );
             }
-            Ok(TaskDomainReceipt::OpenExchangeEdges {
-                accepted_version,
-                opened,
-                progression,
-            })
+            Ok(TaskDomainReceipt::OpenExchangeEdges { opened })
         }
-        novarocks::task_domain_receipt::Receipt::CloseExchangeDestination(scalar) => {
-            let accepted_version =
-                DomainVersion::new(scalar.accepted_version).map_err(|error| {
-                    invalid(
-                        path.field("close_exchange_destination")
-                            .field("accepted_version"),
-                        error.to_string(),
-                    )
-                })?;
+        Receipt::CloseExchangeDestination(close) => {
             Ok(TaskDomainReceipt::CloseExchangeDestination {
-                accepted_version,
-                progression,
+                destinations: crate::domain::decode_destinations(
+                    &close.destinations,
+                    path.field("destinations"),
+                )?,
             })
         }
     }
@@ -1848,54 +1616,29 @@ pub fn decode_node_execution_domain_receipt(
 /// body can carry: a conflicting domain refuses its whole operation instead.
 pub fn encode_task_domain_receipt(
     value: &TaskDomainReceipt,
-) -> Option<novarocks::TaskDomainReceipt> {
-    use novarocks_execution_types::task_execution::operation::TaskDomainReceipt as Receipt;
-    let progression = encode_accepted_progression(match value {
-        Receipt::SplitAssignment { progression, .. }
-        | Receipt::TaskDynamicFilter { progression, .. }
-        | Receipt::OpenExchangeEdges { progression, .. }
-        | Receipt::CloseExchangeDestination { progression, .. } => *progression,
-    })?;
-    let receipt = match value {
-        Receipt::SplitAssignment { nodes, .. } => {
-            novarocks::task_domain_receipt::Receipt::SplitAssignment(
-                novarocks::TaskSplitAssignmentReceipt {
-                    nodes: nodes
-                        .iter()
-                        .copied()
-                        .map(crate::domain::encode_plan_node_split_receipt)
-                        .collect(),
-                },
-            )
+) -> Option<novarocks::update_task_ack::Receipt> {
+    use novarocks::update_task_ack::Receipt;
+    Some(match value {
+        TaskDomainReceipt::SplitAssignment(node) => {
+            Receipt::SplitAssignment(crate::domain::encode_plan_node_split_receipt(*node))
         }
-        Receipt::TaskDynamicFilter {
-            accepted_version, ..
-        } => {
-            novarocks::task_domain_receipt::Receipt::DynamicFilter(novarocks::ScalarDomainReceipt {
-                accepted_version: accepted_version.map_or(0, DomainVersion::get),
+        TaskDomainReceipt::TaskDynamicFilter {
+            accepted_version,
+            progression,
+        } => Receipt::DynamicFilter(novarocks::TaskDynamicFilterReceipt {
+            accepted_version: accepted_version.get(),
+            progression: encode_accepted_progression(*progression)?,
+        }),
+        TaskDomainReceipt::OpenExchangeEdges { opened } => {
+            Receipt::OpenExchangeEdges(novarocks::OpenExchangeEdgesReceipt {
+                opened_edge_ids: opened.iter().map(|e| e.get()).collect(),
             })
         }
-        Receipt::OpenExchangeEdges {
-            accepted_version,
-            opened,
-            ..
-        } => novarocks::task_domain_receipt::Receipt::OpenExchangeEdges(
-            novarocks::OpenExchangeEdgesReceipt {
-                opened_edge_ids: opened.iter().map(|edge| edge.get()).collect(),
-                accepted_version: accepted_version.get(),
-            },
-        ),
-        Receipt::CloseExchangeDestination {
-            accepted_version, ..
-        } => novarocks::task_domain_receipt::Receipt::CloseExchangeDestination(
-            novarocks::ScalarDomainReceipt {
-                accepted_version: accepted_version.get(),
-            },
-        ),
-    };
-    Some(novarocks::TaskDomainReceipt {
-        receipt: Some(receipt),
-        progression,
+        TaskDomainReceipt::CloseExchangeDestination { destinations } => {
+            Receipt::CloseExchangeDestination(novarocks::CloseExchangeDestinationsReceipt {
+                destinations: crate::domain::encode_destinations(destinations),
+            })
+        }
     })
 }
 
@@ -1943,35 +1686,19 @@ pub fn encode_node_execution_domain_receipt(
     })
 }
 
-/// Encodes a create acknowledgement.
-///
-/// Returns `None` when any accepted domain holds a progression the wire cannot
-/// carry, so a conflict can never be shipped as part of an applied create.
-pub fn encode_create_task_ack(value: &CreateTaskReceipt) -> Option<novarocks::CreateTaskAck> {
-    Some(novarocks::CreateTaskAck {
+pub fn encode_create_task_ack(value: &CreateTaskReceipt) -> novarocks::CreateTaskAck {
+    novarocks::CreateTaskAck {
         identity: Some(crate::identity::encode_task_identity(value.identity())),
-        accepted_domains: encode_task_domain_receipts(value.domains())?,
         current_status: Some(crate::status::encode_task_status(value.current_status())),
-    })
+    }
 }
 
-/// Encodes an update acknowledgement.
-///
-/// Returns `None` for the same reason a create acknowledgement does.
+/// A domain conflict cannot be encoded as an applied update.
 pub fn encode_update_task_ack(value: &UpdateTaskReceipt) -> Option<novarocks::UpdateTaskAck> {
     Some(novarocks::UpdateTaskAck {
         identity: Some(crate::identity::encode_task_identity(value.identity())),
-        accepted_domains: encode_task_domain_receipts(value.domains())?,
+        receipt: Some(encode_task_domain_receipt(value.receipt())?),
     })
-}
-
-/// Encodes every task domain receipt, or nothing if one of them cannot be
-/// represented. A partially encoded list would silently shorten an
-/// acknowledgement, which reads as "that domain was never in the request".
-fn encode_task_domain_receipts(
-    values: &[TaskDomainReceipt],
-) -> Option<Vec<novarocks::TaskDomainReceipt>> {
-    values.iter().map(encode_task_domain_receipt).collect()
 }
 
 /// Decodes a create acknowledgement against the identity the caller sent.
@@ -1995,7 +1722,6 @@ pub fn decode_create_task_ack(
             "a create acknowledgement names a different task than the request",
         ));
     }
-    let domains = decode_task_domain_receipts(&src.accepted_domains, path.clone())?;
     let status = src.current_status.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("current_status"),
@@ -2010,7 +1736,7 @@ pub fn decode_create_task_ack(
             "a create acknowledgement carries the status of a different task",
         ));
     }
-    Ok(CreateTaskReceipt::new(identity, domains, status))
+    Ok(CreateTaskReceipt::new(identity, status))
 }
 
 /// Decodes an update acknowledgement against the identity the caller sent.
@@ -2030,29 +1756,16 @@ pub fn decode_update_task_ack(
             "an update acknowledgement names a different task than the request",
         ));
     }
-    let domains = decode_task_domain_receipts(&src.accepted_domains, path)?;
-    Ok(UpdateTaskReceipt::new(identity, domains))
-}
-
-fn decode_task_domain_receipts(
-    src: &[novarocks::TaskDomainReceipt],
-    path: FieldPath,
-) -> Result<Vec<TaskDomainReceipt>, ProtocolError> {
-    let domain_path = path.field("accepted_domains");
-    if src.len() > MAX_DOMAIN_UPDATES {
-        return Err(out_of_range(
-            domain_path,
-            "an acknowledgement reports more domains than one operation may carry",
-        ));
-    }
-    let mut domains = Vec::with_capacity(src.len());
-    for (index, domain) in src.iter().enumerate() {
-        domains.push(decode_task_domain_receipt(
-            domain,
-            domain_path.clone().index(index),
-        )?);
-    }
-    Ok(domains)
+    let receipt = src.receipt.as_ref().ok_or_else(|| {
+        missing(
+            path.clone(),
+            "update acknowledgement requires a typed receipt",
+        )
+    })?;
+    Ok(UpdateTaskReceipt::new(
+        identity,
+        decode_task_domain_receipt(receipt, path.field("receipt"))?,
+    ))
 }
 
 /// Decodes a node execution acknowledgement against the node execution the caller
@@ -2064,13 +1777,7 @@ pub fn decode_node_execution_ack(
     src: &novarocks::NodeExecutionAck,
     expected: NodeExecutionRef,
     path: FieldPath,
-) -> Result<
-    (
-        NodeExecutionReceipt,
-        Option<novarocks_execution_types::task_execution::status::AbortCause>,
-    ),
-    ProtocolError,
-> {
+) -> Result<NodeExecutionReceipt, ProtocolError> {
     let node_execution = src.node_execution.as_ref().ok_or_else(|| {
         missing(
             path.clone().field("node_execution"),
@@ -2088,7 +1795,7 @@ pub fn decode_node_execution_ack(
     let state = decode_node_execution_state(src.state, path.clone().field("state"))?;
     let mut receipt = NodeExecutionReceipt::new(node_execution, state);
     let domain_path = path.clone().field("accepted_domains");
-    if src.accepted_domains.len() > MAX_DOMAIN_UPDATES {
+    if src.accepted_domains.len() > MAX_NODE_DOMAIN_RECEIPTS {
         return Err(out_of_range(
             domain_path,
             "an acknowledgement reports more domains than one operation may carry",
@@ -2106,7 +1813,7 @@ pub fn decode_node_execution_ack(
         .termination_cause
         .map(|cause| decode_abort_cause(cause, path.field("termination_cause")))
         .transpose()?;
-    Ok((receipt, cause))
+    Ok(receipt.with_termination_cause(cause))
 }
 
 /// Encodes a node execution acknowledgement.
@@ -2115,7 +1822,6 @@ pub fn decode_node_execution_ack(
 /// representation.
 pub fn encode_node_execution_ack(
     value: &novarocks_execution_types::task_execution::operation::NodeExecutionReceipt,
-    termination_cause: Option<novarocks_execution_types::task_execution::status::AbortCause>,
 ) -> Option<novarocks::NodeExecutionAck> {
     Some(novarocks::NodeExecutionAck {
         node_execution: Some(encode_node_execution_ref(value.node_execution())),
@@ -2125,7 +1831,7 @@ pub fn encode_node_execution_ack(
             .iter()
             .map(encode_node_execution_domain_receipt)
             .collect::<Option<Vec<_>>>()?,
-        termination_cause: termination_cause.map(encode_abort_cause),
+        termination_cause: value.termination_cause().map(encode_abort_cause),
     })
 }
 

@@ -26,7 +26,6 @@ pub(crate) enum WorkerFailureReason {
     ConnectorBeforeAdmission = 3,
     ConnectorWrongScope = 4,
     ConnectorWrongExecution = 5,
-    ScanWrongRangeKind = 6,
     ScanOutputSlots = 7,
     ScanStreamReclaimed = 8,
     // 9 is retired and must not be reused (SinkCommitAlreadyRegistered).
@@ -35,13 +34,10 @@ pub(crate) enum WorkerFailureReason {
     RuntimeFilterInvalidContract = 12,
     RuntimeFilterParticipantMismatch = 13,
     ScanMissingExecutionSource = 14,
-    ResultProcessReservation = 20,
-    ResultStreamReservation = 21,
-    ResultWriterFinished = 22,
-    ResultWriterAborted = 23,
+    // 20..=23 retired with the private result queue.
     RootCapacity = 30,
     RootBackingReservation = 38,
-    RootMetadataTooSmall = 39,
+    // 39 retired with the Root metadata grant.
     RootProducerContract = 41,
     RootPayloadContract = 42,
     RootReadIdentity = 43,
@@ -51,24 +47,17 @@ pub(crate) enum WorkerFailureReason {
     UnownedStopReport = 47,
     PreparedRootSink = 48,
     PreparedRootTask = 49,
-    DomainTokenContentMismatch = 60,
-    DomainTokenGap = 61,
     DomainAfterSeal = 62,
-    DomainUnknownMember = 63,
-    DomainNonMonotonic = 64,
     CredentialLeaseRepeated = 65,
     InboundNodeExecutionClosed = 74,
     InboundKeyClosed = 75,
     InboundKeyClaimed = 76,
-    InboundForeignClosedKey = 77,
     InboundCloseContract = 78,
     CatalogConfiguration = 80,
     CatalogPropertiesConflict = 81,
     CatalogNotReadyAfterInstall = 82,
     // 83–85 retired with the process-global QueryContext manager.
-    ResultPolicyZeroRoot = 86,
-    ResultPolicyZeroProcess = 87,
-    ResultPolicyRootExceedsProcess = 88,
+    // 86..=88 reserved.
     FilterTransportZeroRouteIdentity = 100,
     FilterTransportIdentityKindMismatch = 101,
     FilterTransportPayloadRequired = 102,
@@ -95,8 +84,7 @@ pub(crate) enum WorkerFailureReason {
     PreparationOwnerUnavailable = 145,
     // 146 is retired and must not be reused (PreparationWorkerStart).
     PreparationPanicked = 147,
-    TestUpdateConsumptionUnsupportedHost = 149,
-    // 150 is retired and must not be reused (TestUpdateConsumptionLiveTaskRequired).
+    // 149 and 150 are retired.
     PreparationChildRegistration = 151,
     PreparationChildRollback = 152,
     PreparationInboundCleanup = 153,

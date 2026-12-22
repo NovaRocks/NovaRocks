@@ -60,6 +60,11 @@ const UNKNOWN_COLUMN: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const PERMISSION_DENIED: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.permission_denied"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const UNKNOWN_FUNCTION: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.unknown_function"),
     phase: ErrorPhase::Analyze,
@@ -97,6 +102,21 @@ const EXPRESSION_NOT_SCALAR: ErrorCodeDescriptor = ErrorCodeDescriptor {
 };
 const EXPRESSION_NOT_IN_DISTINCT: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.expression_not_in_distinct"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const NESTED_WINDOW: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.nested_window"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const NULL_TREATMENT_NOT_ALLOWED: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.null_treatment_not_allowed"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const EXPRESSION_NOT_AGGREGATE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.expression_not_aggregate"),
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
@@ -255,6 +275,7 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     TABLE_REFERENCE_SCHEMA_NOT_FOUND,
     TABLE_REFERENCE_NOT_FOUND,
     UNKNOWN_COLUMN,
+    PERMISSION_DENIED,
     UNKNOWN_FUNCTION,
     OPERATOR_NOT_FOUND,
     UNKNOWN_TYPE,
@@ -264,6 +285,9 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     FUNCTION_NOT_AGGREGATE,
     EXPRESSION_NOT_SCALAR,
     EXPRESSION_NOT_IN_DISTINCT,
+    NESTED_WINDOW,
+    NULL_TREATMENT_NOT_ALLOWED,
+    EXPRESSION_NOT_AGGREGATE,
     MISSING_ORDER_BY,
     INVALID_WINDOW_FRAME,
     INVALID_GRACE_PERIOD,
@@ -299,6 +323,7 @@ pub enum AnalyzeErrorKind {
     TableReferenceSchemaNotFound,
     TableReferenceNotFound,
     UnknownColumn,
+    PermissionDenied,
     UnknownFunction,
     OperatorNotFound,
     UnknownType,
@@ -308,6 +333,9 @@ pub enum AnalyzeErrorKind {
     FunctionNotAggregate,
     ExpressionNotScalar,
     ExpressionNotInDistinct,
+    NestedWindow,
+    NullTreatmentNotAllowed,
+    ExpressionNotAggregate,
     MissingOrderBy,
     InvalidWindowFrame,
     InvalidGracePeriod,
@@ -351,6 +379,7 @@ impl AnalyzeErrorKind {
             Self::TableReferenceSchemaNotFound => TABLE_REFERENCE_SCHEMA_NOT_FOUND,
             Self::TableReferenceNotFound => TABLE_REFERENCE_NOT_FOUND,
             Self::UnknownColumn => UNKNOWN_COLUMN,
+            Self::PermissionDenied => PERMISSION_DENIED,
             Self::UnknownFunction => UNKNOWN_FUNCTION,
             Self::OperatorNotFound => OPERATOR_NOT_FOUND,
             Self::UnknownType => UNKNOWN_TYPE,
@@ -360,6 +389,9 @@ impl AnalyzeErrorKind {
             Self::FunctionNotAggregate => FUNCTION_NOT_AGGREGATE,
             Self::ExpressionNotScalar => EXPRESSION_NOT_SCALAR,
             Self::ExpressionNotInDistinct => EXPRESSION_NOT_IN_DISTINCT,
+            Self::NestedWindow => NESTED_WINDOW,
+            Self::NullTreatmentNotAllowed => NULL_TREATMENT_NOT_ALLOWED,
+            Self::ExpressionNotAggregate => EXPRESSION_NOT_AGGREGATE,
             Self::MissingOrderBy => MISSING_ORDER_BY,
             Self::InvalidWindowFrame => INVALID_WINDOW_FRAME,
             Self::InvalidGracePeriod => INVALID_GRACE_PERIOD,
@@ -758,6 +790,10 @@ impl AnalyzeError {
 
     pub fn unknown_column(message: impl Into<String>, span: Span) -> Self {
         Self::at(AnalyzeErrorKind::UnknownColumn, message, span)
+    }
+
+    pub fn permission_denied(message: impl Into<String>, span: Span) -> Self {
+        Self::at(AnalyzeErrorKind::PermissionDenied, message, span)
     }
 
     pub fn unknown_function(message: impl Into<String>, span: Span) -> Self {

@@ -21,8 +21,11 @@ use super::*;
 use novarocks_coordination_types::LogicalToAttempt;
 
 impl AttemptCore for Core {
-    fn new(start: AttemptStart) -> Result<Self, AttemptFailure> {
-        Self::from_start(start).map_err(protocol)
+    fn new(
+        start: AttemptStart,
+        price: crate::dispatch::TaskPricing,
+    ) -> Result<Self, AttemptFailure> {
+        Self::from_start(start, price).map_err(protocol)
     }
     fn handle(
         &mut self,
@@ -57,16 +60,21 @@ impl AttemptCore for Core {
         ) {
             self.execution.signal_dynamic_feedback_progress();
         }
-        if claim.source == self.sources.backend_source {
-            if self.backend_tail.is_none() {
-                self.backend_tail = claim
-                    .backend_cut
-                    .filter(|c| c.source == self.sources.backend_source)
-                    .and_then(|c| c.tail);
-            }
-            if self.backend_tail == Some(claim.input) {
-                self.backend_tail = None;
-            }
+        // A timer or owner input may win its own class while earlier
+        // Backend receipts are already waiting. Drain that finite cut
+        // before deciding convergence, without waiting for later arrivals.
+        if self.backend_tail.is_none()
+            && (claim.source == self.sources.backend_source
+                || self.convergence.end.is_some_and(|end| now >= end)
+                || matches!(&input,AttemptInput::Port(msg) if matches!(msg.body, Command::BeginConvergence{remote_deadline,..} if now>=remote_deadline)))
+        {
+            self.backend_tail = claim
+                .backend_cut
+                .filter(|c| c.source == self.sources.backend_source)
+                .and_then(|c| c.tail);
+        }
+        if claim.source == self.sources.backend_source && self.backend_tail == Some(claim.input) {
+            self.backend_tail = None;
         }
         match input {
             AttemptInput::Bootstrap => {}
@@ -227,7 +235,7 @@ impl Core {
                 }
             }
             AttemptInput::Executor(f) => match f {
-                F::Operation(_) => s.backend_source,
+                F::Operation(_) | F::LateClosure { .. } => s.backend_source,
                 F::Observations(_) => s.observation,
                 F::PublicationApplied { .. } => s.publication,
                 F::SubscriptionProgress(_)
@@ -313,6 +321,10 @@ impl Core {
     fn executor(&mut self, fact: ExecutorFact) -> Result<(), Error> {
         use ExecutorFact as F;
         match fact {
+            F::LateClosure {
+                generation,
+                operation_id,
+            } => self.retire_late_closure(generation, operation_id)?,
             F::Operation(o) => {
                 if o.reply_contract_violation
                     || matches!(
@@ -419,10 +431,10 @@ impl Core {
                 pump,
                 delivery,
                 task,
-                domains,
+                domain,
             } => self
                 .execution
-                .accept_split_delivery(pump, delivery, task, domains)?,
+                .accept_split_delivery(pump, delivery, task, domain)?,
             F::PumpFailed { pump, failure } if self.execution.is_split_pump(pump) => {
                 self.fail(failure)
             }

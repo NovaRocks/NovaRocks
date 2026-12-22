@@ -1223,7 +1223,7 @@ impl CoordinatorApplicationHost {
         )
     }
 
-    fn prepare_with_connector_control_host(
+    pub(crate) fn prepare_with_connector_control_host(
         execution: CoordinatorExecutionConfig,
         backend: ClusterWorkerOpenConfig,
         connector_control: Arc<ConnectorControlHost>,
@@ -2181,7 +2181,7 @@ impl CoordinatorApplicationHost {
         // This observation does not replace original caller task/F joins or
         // prove every escaped clone's undispatched stream reservation exited.
         trace_shutdown_stage("outgoing_join_started");
-        if let Err(error) = self.data_runtime.drain_rpc_outgoing_until(deadline).await {
+        if let Err(error) = self.data_runtime.drain_original_rpc_until(deadline).await {
             return Err(match primary_error {
                 Some(primary) => format!("{primary}; cleanup failed: {error}"),
                 None => error,

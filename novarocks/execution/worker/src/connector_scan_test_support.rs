@@ -483,6 +483,7 @@ pub mod test_support {
                 novarocks_cluster_types::UniqueId::new(9, 1),
             ),
             novarocks_execution::connector::SplitQueueConfig::default(),
+            [10],
         );
         let session = novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
             "q1",
@@ -571,7 +572,7 @@ mod tests {
         CompleteAllDynamicFilter, ConnectorSession, PageSourceFileMetrics,
     };
     use novarocks_execution::connector::SplitQueues;
-    use novarocks_execution::exec::node::scan::{BoundScanRanges, ScanOp, ScanSource};
+    use novarocks_execution::exec::node::scan::{ScanOp, ScanSource};
     use novarocks_execution::runtime::profile::RuntimeProfile;
     use novarocks_worker::connector_page_source::flush_page_source_file_metrics;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -889,6 +890,7 @@ mod tests {
                 UniqueId::new(3, 4),
             ),
             SplitQueueConfig::default(),
+            [NODE],
         )
     }
 
@@ -915,9 +917,7 @@ mod tests {
     }
 
     fn bind(source: &ConnectorScanSource) -> Arc<dyn ScanOp> {
-        source
-            .bind(BoundScanRanges::None)
-            .expect("bind connector scan")
+        source.bind().expect("bind connector scan")
     }
 
     fn chunk_values(chunk: &novarocks_execution::exec::chunk::Chunk) -> Vec<i64> {
@@ -1270,6 +1270,7 @@ mod tests {
             let queues = attempt_queues();
             queues
                 .queue(NODE)
+                .unwrap()
                 .offer_splits(
                     NODE,
                     if with_unit { vec![read_unit()] } else { vec![] },
@@ -1297,6 +1298,7 @@ mod tests {
         let queues = attempt_queues();
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, vec![read_unit()], true)
             .unwrap();
         let source = stream_source_with(single.clone(), queues, request(StopSource::new().view()));
@@ -1334,6 +1336,7 @@ mod tests {
         );
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, vec![scheduled_split(1)], true)
             .expect("the split arrives");
         assert!(
@@ -1361,6 +1364,7 @@ mod tests {
         let op = bind(&source);
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, vec![scheduled_split(1), scheduled_split(2)], true)
             .expect("two splits");
         let (mut host, turn) = ConnectorTurnControl::new();
@@ -1373,7 +1377,7 @@ mod tests {
             2,
             "each split's stream is closed once, when it ends"
         );
-        assert!(queues.queue(NODE).is_exhausted());
+        assert!(queues.queue(NODE).unwrap().is_exhausted());
         // Every provider clone observes the driver's expiry through the
         // same counter, including streams already closed by the Worker.
         host.begin(Instant::now());
@@ -1403,6 +1407,7 @@ mod tests {
         let op = bind(&source);
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, (1..=100).map(scheduled_split).collect(), true)
             .expect("a hundred empty splits");
         let (mut host, turn) = ConnectorTurnControl::new();
@@ -1438,6 +1443,7 @@ mod tests {
         let op = bind(&source);
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, (1..=4).map(scheduled_split).collect(), true)
             .expect("four splits and the terminal marker");
         let (mut host, turn) = ConnectorTurnControl::new();
@@ -1481,6 +1487,7 @@ mod tests {
         let op = bind(&source);
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, (1..=3).map(scheduled_split).collect(), true)
             .expect("three splits");
         let (mut host, turn) = ConnectorTurnControl::new();
@@ -1521,6 +1528,7 @@ mod tests {
         let op = bind(&source);
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, (1..=3).map(scheduled_split).collect(), true)
             .expect("three splits");
         let (mut host, turn) = ConnectorTurnControl::new();
@@ -1555,6 +1563,7 @@ mod tests {
         let op = bind(&source);
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, vec![scheduled_split(1)], false)
             .expect("one split");
         let (mut host, turn) = ConnectorTurnControl::new();
@@ -1566,7 +1575,7 @@ mod tests {
 
         op.terminate().expect("terminate");
         op.terminate().expect("terminate is idempotent");
-        assert!(queues.queue(NODE).is_closed());
+        assert!(queues.queue(NODE).unwrap().is_closed());
         close_now(stream);
         assert_eq!(provider.closes.load(Ordering::Acquire), 1);
     }
@@ -1584,7 +1593,7 @@ mod tests {
         let (mut host, turn) = ConnectorTurnControl::new();
         host.begin(Instant::now() + Duration::from_secs(3600));
         close_now(claim(&op, &turn));
-        assert!(queues.queue(NODE).is_closed());
+        assert!(queues.queue(NODE).unwrap().is_closed());
         assert_eq!(provider.closes.load(Ordering::Acquire), 0);
     }
 
@@ -1599,7 +1608,7 @@ mod tests {
             request(owner.view()),
         );
         let error = source
-            .bind(BoundScanRanges::None)
+            .bind()
             .err()
             .expect("a cancelled attempt must not open a provider");
         assert!(
@@ -1621,6 +1630,7 @@ mod tests {
         let op = bind(&source);
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, vec![scheduled_split(1)], true)
             .expect("one split");
         op.terminate().expect("terminate");
@@ -1652,6 +1662,7 @@ mod tests {
         let op = bind(&source);
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, vec![scheduled_split(1)], true)
             .expect("one split");
         let (mut host, turn) = ConnectorTurnControl::new();
@@ -1685,6 +1696,7 @@ mod tests {
         let op = bind(&source);
         queues
             .queue(NODE)
+            .unwrap()
             .offer_splits(NODE, vec![scheduled_split(1), scheduled_split(2)], true)
             .unwrap();
         let (mut host, turn) = ConnectorTurnControl::new();

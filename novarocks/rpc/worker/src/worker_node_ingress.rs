@@ -22,19 +22,16 @@ use crate::{
     static_package_admission::StaticPackageAdmission,
     task_protocol::{TaskOperationBatchApplier, host_rejection_status},
 };
-use novarocks_execution_types::{
-    OperationOutcome, ReleaseOutcome, TaskOperationId, operation::OperationResult,
-};
+use novarocks_execution_types::{OperationOutcome, TaskOperationId, operation::OperationResult};
 use novarocks_proto::novarocks as proto;
 use novarocks_rpc_codec::{
     operation::{
-        DecodedOperation, encode_abort_cause_field, encode_create_task_ack,
-        encode_node_execution_ack, encode_receipt, encode_release_ack,
+        DecodedOperation, encode_create_task_ack, encode_node_execution_ack, encode_receipt,
     },
     status::encode_task_status,
 };
 use novarocks_worker::{
-    WorkerAbortDelivery, WorkerCancelOutcome, WorkerControlDelivery, WorkerControlReplyBody,
+    WorkerCancelOutcome, WorkerCloseDelivery, WorkerControlDelivery, WorkerControlReplyBody,
     WorkerCreateDelivery, WorkerCreateReply, WorkerIngressResponsibility, WorkerMonotonicInstant,
     WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody, WorkerRequestError,
     WorkerRequestRefusal, WorkerRequestResult, WorkerTaskControl, WorkerTaskDelivery,
@@ -60,8 +57,6 @@ pub struct WorkerNodeTaskIngress {
     #[cfg(novarocks_dev_controls)]
     test_controls:
         std::sync::OnceLock<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
-    #[cfg(novarocks_dev_controls)]
-    test_update_host: std::sync::OnceLock<Arc<dyn novarocks_worker::TaskExecutionHost>>,
     #[cfg(novarocks_dev_controls)]
     worker_drain_process: std::sync::OnceLock<novarocks_cluster_types::WorkerProcessId>,
 }
@@ -129,8 +124,6 @@ impl WorkerNodeTaskIngress {
             #[cfg(novarocks_dev_controls)]
             test_controls: std::sync::OnceLock::new(),
             #[cfg(novarocks_dev_controls)]
-            test_update_host: std::sync::OnceLock::new(),
-            #[cfg(novarocks_dev_controls)]
             worker_drain_process: std::sync::OnceLock::new(),
         })
     }
@@ -138,7 +131,6 @@ impl WorkerNodeTaskIngress {
     pub fn install_test_controls(
         &self,
         controls: Arc<novarocks_worker_execution::test_controls::RpcTestControls>,
-        execution: Arc<dyn novarocks_worker::TaskExecutionHost>,
         worker_drain_process: Option<novarocks_cluster_types::WorkerProcessId>,
     ) -> Result<(), String> {
         if let Some(process) = worker_drain_process {
@@ -146,9 +138,6 @@ impl WorkerNodeTaskIngress {
                 .set(process)
                 .map_err(|_| "BE ingress drain observation was already installed")?;
         }
-        self.test_update_host
-            .set(execution)
-            .map_err(|_| "RPC node ingress test update host was already installed")?;
         self.test_controls
             .set(controls)
             .map_err(|_| "RPC node ingress test controls were already installed".into())
@@ -386,10 +375,10 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             }
             DecodedOperation::AbortNodeExecution(request) => {
                 match self.control.abort(request, deadline).await {
-                    Ok(WorkerAbortDelivery::Hosted(original)) => {
+                    Ok(WorkerCloseDelivery::Hosted(original)) => {
                         encode_node_execution(identity, original, ReplyKind::NodeExecution)
                     }
-                    Ok(WorkerAbortDelivery::Directory(original)) => {
+                    Ok(WorkerCloseDelivery::Directory(original)) => {
                         #[cfg(novarocks_dev_controls)]
                         if let WorkerControlReplyBody::NodeExecution(ack) = original.body()
                             && ack.outcome == OperationOutcome::Accepted
@@ -440,7 +429,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     .release_selected(request, deadline, claim.is_some())
                     .await;
                 #[cfg(novarocks_dev_controls)]
-                if let Ok(delivery) = &result {
+                if let Ok(WorkerCloseDelivery::Hosted(delivery)) = &result {
                     check_operation(identity, delivery.operation())?;
                     if let Some(claim) = claim.as_mut()
                         && delivery
@@ -452,12 +441,18 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 }
                 match result {
                     Ok(original) => {
-                        let receipt =
-                            encode_node_execution(identity, original, ReplyKind::Release)?;
+                        let receipt = match original {
+                            WorkerCloseDelivery::Hosted(delivery) => {
+                                encode_node_execution(identity, delivery, ReplyKind::NodeExecution)?
+                            }
+                            WorkerCloseDelivery::Directory(delivery) => {
+                                encode_control(identity, delivery)?
+                            }
+                        };
                         #[cfg(novarocks_dev_controls)]
                         if let Some(controls) = self.test_controls.get()
                             && matches!(receipt.result.as_ref(),Some(proto::task_operation_receipt::Result::Verdict(v))
-                                if matches!(v.ack.as_ref(),Some(proto::task_operation_verdict::Ack::ReleaseNodeExecution(_))))
+                                if matches!(v.ack.as_ref(),Some(proto::task_operation_verdict::Ack::NodeExecution(_))))
                         {
                             use novarocks_dev_controls::QueryLifecycleFaultKind;
                             use novarocks_observation_markers::{
@@ -488,8 +483,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     Err(error) => request_error(identity, error),
                 }
             }
-            DecodedOperation::UpdateTask(decoded) => {
-                let request = decoded.into_request();
+            DecodedOperation::UpdateTask(request) => {
                 let task = request.identity();
                 let node_execution =
                     self.control.node_execution_for_task(task).ok_or_else(|| {
@@ -498,36 +492,17 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         )
                     })?;
                 #[cfg(novarocks_dev_controls)]
-                let terminal_nonempty = request.domains().iter().any(|domain| {
-                    matches!(domain,
-                        novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent)
-                            if intent.no_more_splits() && intent.offer().range().is_some())
-                });
-                // Only an explicitly refined grant may pause actual input, and
-                // it must reserve that input before the original Worker apply.
+                let terminal_nonempty = matches!(request.domain(),novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent) if intent.no_more_splits()&&intent.offer().range().is_some());
+                // Reserve only the RPC terminal status delivery. Execution is free
+                // to consume and terminate before a retransmission reaches ingress.
                 #[cfg(novarocks_dev_controls)]
-                let replay_target = self
+                let mut replay_target = self
                     .test_controls
                     .get()
                     .map(|controls| controls.reserve_task_update_replay_target(&request))
                     .transpose()
                     .map_err(Status::failed_precondition)?
                     .flatten();
-                #[cfg(novarocks_dev_controls)]
-                let mut replay_reservation = match &replay_target {
-                    Some(target) => Some(
-                        self.test_update_host
-                            .get()
-                            .ok_or_else(|| {
-                                Status::failed_precondition(
-                                    "RPC node ingress has no original test update host",
-                                )
-                            })?
-                            .reserve_test_update_consumption(&request, target.cancellation())
-                            .map_err(host_rejection_status)?,
-                    ),
-                    None => None,
-                };
                 match self
                     .control
                     .update_task(
@@ -549,7 +524,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                                 task,
                                 terminal_nonempty,
                                 original.body(),
-                                &mut replay_reservation,
+                                &mut replay_target,
                             )?;
                         }
                         encode_task_domain(identity, task, original)
@@ -677,7 +652,6 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
 enum ReplyKind {
     Create,
     NodeExecution,
-    Release,
 }
 fn check_operation(expected: TaskOperationId, actual: TaskOperationId) -> Result<(), Status> {
     if expected == actual {
@@ -730,16 +704,6 @@ fn encode_create(
         WorkerCreateReply::Root(WorkerControlReplyBody::Verdict(result)) => {
             encode_result(operation, *result)
         }
-        WorkerCreateReply::MissingCatalogMetadata => Ok(encode_receipt(
-            operation,
-            OperationResult::Verdict {
-                outcome: OperationOutcome::InvalidStateOrRequest,
-                detail: Some(novarocks_execution_types::SafeDetail::truncating(
-                    "Task descriptor requires its exact catalog handle subset",
-                )),
-                acknowledgement: None,
-            },
-        )),
         _ => Err(Status::internal(
             "original Create reply has another body shape",
         )),
@@ -753,9 +717,9 @@ fn encode_control(
     match original.body() {
         WorkerControlReplyBody::NodeExecution(ack) => {
             tracing::debug!(node_execution = ?ack.receipt.node_execution(), state = ?ack.receipt.state(), outcome = ?ack.outcome, "Worker returned original NodeExecution acknowledgement");
-            let body = encode_node_execution_ack(&ack.receipt, ack.termination_cause).ok_or_else(
-                || Status::internal("original NodeExecution acknowledgement has no wire state"),
-            )?;
+            let body = encode_node_execution_ack(&ack.receipt).ok_or_else(|| {
+                Status::internal("original NodeExecution acknowledgement has no wire state")
+            })?;
             Ok(verdict(
                 operation,
                 ack.outcome,
@@ -859,12 +823,9 @@ fn project_node_execution(
                 },
             ));
         }
-        (ReplyKind::Create, WorkerNodeExecutionReplyBody::Create { outcome, receipt }) => (
-            *outcome,
-            Ack::CreateTask(encode_create_task_ack(receipt).ok_or_else(|| {
-                Status::internal("original Create acknowledgement has no wire state")
-            })?),
-        ),
+        (ReplyKind::Create, WorkerNodeExecutionReplyBody::Create { outcome, receipt }) => {
+            (*outcome, Ack::CreateTask(encode_create_task_ack(receipt)))
+        }
         (ReplyKind::NodeExecution, WorkerNodeExecutionReplyBody::NodeExecution(ack))
         | (
             ReplyKind::NodeExecution,
@@ -874,32 +835,10 @@ fn project_node_execution(
             },
         ) => (
             ack.outcome,
-            Ack::NodeExecution(
-                encode_node_execution_ack(&ack.receipt, ack.termination_cause).ok_or_else(
-                    || Status::internal("original NodeExecution acknowledgement has no wire state"),
-                )?,
-            ),
+            Ack::NodeExecution(encode_node_execution_ack(&ack.receipt).ok_or_else(|| {
+                Status::internal("original NodeExecution acknowledgement has no wire state")
+            })?),
         ),
-        (
-            ReplyKind::Release,
-            WorkerNodeExecutionReplyBody::Release {
-                node_execution,
-                release,
-                state,
-                termination_cause,
-            },
-        ) => {
-            let mut ack =
-                encode_release_ack(*node_execution, *release, *state).ok_or_else(|| {
-                    Status::internal("original Release acknowledgement has no wire state")
-                })?;
-            ack.termination_cause = termination_cause.map(encode_abort_cause_field);
-            let outcome = match release {
-                ReleaseOutcome::Released => OperationOutcome::Accepted,
-                ReleaseOutcome::AlreadyTerminal => OperationOutcome::NodeExecutionTerminalReceipt,
-            };
-            (outcome, Ack::ReleaseNodeExecution(ack))
-        }
         _ => {
             return Err(Status::internal(
                 "original Worker NodeExecution reply has another body shape",
@@ -1302,11 +1241,8 @@ fn encode_task_domain(
 ) -> Result<Receipt, Status> {
     check_operation(operation, original.operation())?;
     match original.body() {
-        WorkerNodeExecutionReplyBody::TaskDomain { outcome, receipts } => {
-            let accepted_domains = receipts
-                .iter()
-                .map(novarocks_rpc_codec::operation::encode_task_domain_receipt)
-                .collect::<Option<Vec<_>>>()
+        WorkerNodeExecutionReplyBody::TaskDomain { outcome, receipt } => {
+            let receipt = novarocks_rpc_codec::operation::encode_task_domain_receipt(receipt)
                 .ok_or_else(|| {
                     Status::internal("the original Task domain receipt has no wire representation")
                 })?;
@@ -1315,7 +1251,7 @@ fn encode_task_domain(
                 *outcome,
                 Some(Ack::UpdateTask(proto::UpdateTaskAck {
                     identity: Some(novarocks_rpc_codec::identity::encode_task_identity(task)),
-                    accepted_domains,
+                    receipt: Some(receipt),
                 })),
             ))
         }
@@ -1341,7 +1277,7 @@ fn drop_task_update_ack(
     task: novarocks_execution_types::TaskIdentity,
     terminal_nonempty: bool,
     original: &WorkerNodeExecutionReplyBody,
-    reservation: &mut Option<Box<dyn novarocks_worker::TestTaskUpdateConsumptionReservation>>,
+    reservation: &mut Option<novarocks_worker_execution::test_controls::RpcReplayTargetReservation>,
 ) -> Result<(), Status> {
     let WorkerNodeExecutionReplyBody::TaskDomain { outcome, .. } = original else {
         return Ok(());
@@ -1352,13 +1288,11 @@ fn drop_task_update_ack(
         *outcome,
         terminal_nonempty,
         || {
-            // The emitter has just claimed the exact accepted fault. Check its
-            // real refinement instead of treating activation as unconditional.
             let claim = controls.claimed_task_update_replay(task)?;
             match (claim.requires_replay_barrier(), reservation.as_mut()) {
                 (false, None) => Ok(()),
-                (true, Some(reservation)) => reservation.activate(),
-                _ => Err("TaskUpdate ACK-drop claim does not match its input reservation".into()),
+                (true, Some(reservation)) => reservation.activate(claim),
+                _ => Err("TaskUpdate ACK-drop claim differs from the selected RPC delivery".into()),
             }
         },
     )?;

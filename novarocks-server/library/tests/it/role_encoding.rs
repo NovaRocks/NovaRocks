@@ -25,7 +25,6 @@ use novarocks_physical_plan as p;
 use novarocks_plan_codec::physical_package_v2::{PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits};
 use novarocks_scalar_types::{FunctionValueType, SemanticParameters, ValueTypeStorageLifetime};
 use novarocks_sql::compiler::SqlCompileControl;
-use prost::Message;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 
 #[test]
@@ -128,9 +127,7 @@ fn receive_and_run(
                     novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1 << 20,
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1 << 20,
-                local_exchange_max_buffered_rows: 4096,
+                local_exchange_buffer_bytes: 1 << 20,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
@@ -251,11 +248,10 @@ fn round_trip(rows: usize, padding_bytes: usize) {
         PackageDecodeLimits::FROZEN.wire,
     );
     let artifact = test_encoding::freeze_fragment_for_test(&package, &carrier, &control);
-    let envelope = novarocks_proto::novarocks::FrozenFragment::decode(artifact).unwrap();
     if padding_bytes != 0 {
-        assert!(envelope.package.len() > 16 << 20);
+        assert!(artifact.len() > 16 << 20);
     }
-    let chunks = receive_and_run(&envelope.package, &control);
+    let chunks = receive_and_run(&artifact, &control);
     assert_eq!(
         chunks.iter().map(|chunk| chunk.len()).collect::<Vec<_>>(),
         sizes,

@@ -35,7 +35,6 @@ use super::{
 };
 use crate::{
     control_runtime::{CoordinatorAttemptRuntime, host::EffectExecutor},
-    query_execution::split_assignment_round::RoundSplitAssignmentPlan,
     rpc::{data_runtime::CoordinatorDataRuntime, task_result_transport::TaskResultTransport},
     task_execution::{
         manifest_projection::{
@@ -199,8 +198,6 @@ impl InstallAttemptHost<'_> {
             .split_plan_mut()
             .as_ref()
             .filter(|plan| plan.has_sources());
-        let require_split_completion =
-            split_plan.is_some_and(RoundSplitAssignmentPlan::requires_completion);
         let split_ref = split_plan.is_some().then(&mut pump_ref);
         let dynamic_ref = dynamic.is_some().then(pump_ref);
         let pumps = [
@@ -233,7 +230,6 @@ impl InstallAttemptHost<'_> {
                 ids,
                 initial_now,
                 lifecycle,
-                require_split_completion,
                 observe_dev_root,
                 observe_lifecycle_diagnostics: observe_lifecycle,
             },
@@ -397,6 +393,10 @@ impl InstallAttemptHost<'_> {
                 .expect("prepaid original observation Source")
         };
         let (work, payer) = funding.parent();
+        #[cfg(novarocks_dev_controls)]
+        {
+            registered.control_rpc = data.control_rpc.clone();
+        }
         registered
             .bind_source_parent(runtime, work, payer)
             .expect("prepaid original attempt Source");
@@ -532,6 +532,7 @@ impl InstallAttemptHost<'_> {
                 retirement.host_waker(),
                 auxiliary.raw_failure_publisher(),
             );
+        let executor = ActorTransportExecutor::new(executor, data.control_executor().clone());
         let transport = AttemptTransportBinding {
             counter,
             retirement,
@@ -578,7 +579,7 @@ impl InstallAttemptHost<'_> {
                     split_pump.as_ref(),
                 )
                 .expect("prepaid original pump Sources"),
-            executor: ActorTransportExecutor(executor.clone()),
+            executor: executor.clone(),
             failure: FailureSupervisor::new(
                 runtime.clone(),
                 registered.original.clone(),

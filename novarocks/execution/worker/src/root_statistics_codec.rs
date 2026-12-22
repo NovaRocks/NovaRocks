@@ -81,11 +81,6 @@ pub struct StatisticsArtifactEncoder {
     state: CursorState,
 }
 impl StatisticsArtifactEncoder {
-    /// Extra heap backing is zero. A boxed cursor requires this inline layout
-    /// (and its allocator alignment) prepaid before allocating that box.
-    pub const fn inline_capacity_bytes() -> usize {
-        std::mem::size_of::<Self>()
-    }
     pub fn try_new(
         batch: RecordBatch,
         totals: StatisticsCodecTotals,

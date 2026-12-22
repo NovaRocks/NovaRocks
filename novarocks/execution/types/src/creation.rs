@@ -21,12 +21,11 @@
 //! A task is created from two immutable byte carriers. The static half is one
 //! fragment's plan, encoded once per plan version and shared byte for byte by
 //! every task of that fragment and by every resend. The task-local half is
-//! the task's creation metadata, frozen once before the task is first sent.
+//! the task's deployment, frozen once before the task is first sent.
 //! Neither carries a digest. A create replay is decided by the exact task
 //! identity and the lifecycle of the task it names, never by comparing what a
 //! request carries, so nothing here can be compared for content.
 
-use std::any::Any;
 use std::fmt;
 
 use bytes::Bytes;
@@ -128,24 +127,6 @@ impl fmt::Debug for FrozenBytes {
     }
 }
 
-/// Codec-owned task-local creation content.
-///
-/// Only the codec that produced it can name its representation, and only the
-/// execution host of the backend that won a task's creation reads it. Unlike
-/// a domain's codec-owned content it has no fingerprint: a creation body is
-/// never compared, so nothing may ask it for a content identity.
-pub trait CreationContent: fmt::Debug + Send + Sync + 'static {
-    /// The encoded size, for bounds and accounting.
-    fn encoded_len(&self) -> usize;
-
-    /// Owned allocation bytes retained by this content, including its boxed value.
-    /// Codec owners account their concrete representation rather than its wire size.
-    fn retained_bytes(&self) -> usize;
-
-    /// The stored value, for the codec that owns this representation.
-    fn into_stored(self: Box<Self>) -> Box<dyn Any + Send>;
-}
-
 /// The short-lived input one creation winner prepares a task from.
 ///
 /// The codec builds it while decoding a create request, and it is moved,
@@ -154,51 +135,26 @@ pub trait CreationContent: fmt::Debug + Send + Sync + 'static {
 /// that already finished, drops its input unread: its body is never applied
 /// and never interpreted again. The input ends when preparation returns; a
 /// live task retains only the facts preparation proved.
+#[derive(Debug)]
 pub struct TaskCreationInput {
-    static_fragment: FrozenBytes,
-    assignment: Box<dyn CreationContent>,
+    fragment_package: FrozenBytes,
 }
 
 impl TaskCreationInput {
-    pub fn new(static_fragment: FrozenBytes, assignment: Box<dyn CreationContent>) -> Self {
-        Self {
-            static_fragment,
-            assignment,
-        }
+    pub fn new(fragment_package: FrozenBytes) -> Self {
+        Self { fragment_package }
     }
 
-    /// The fragment's static plan bytes exactly as they arrived.
-    pub const fn static_fragment(&self) -> &FrozenBytes {
-        &self.static_fragment
+    pub const fn fragment_package(&self) -> &FrozenBytes {
+        &self.fragment_package
     }
 
-    /// The encoded size of both halves, for bounds and accounting.
-    pub fn encoded_len(&self) -> usize {
-        self.static_fragment
-            .len()
-            .saturating_add(self.assignment.encoded_len())
-    }
-
-    /// Owned preparation input bytes. Production freezing owners provide independent
-    /// encoded allocations, including the boundary's isolated copy.
     pub fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
-            .saturating_add(self.static_fragment.len())
-            .saturating_add(self.assignment.retained_bytes())
+        std::mem::size_of::<Self>().saturating_add(self.fragment_package.len())
     }
 
-    pub fn into_parts(self) -> (FrozenBytes, Box<dyn CreationContent>) {
-        (self.static_fragment, self.assignment)
-    }
-}
-
-impl fmt::Debug for TaskCreationInput {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("TaskCreationInput")
-            .field("static_fragment_len", &self.static_fragment.len())
-            .field("assignment_len", &self.assignment.encoded_len())
-            .finish()
+    pub fn into_package(self) -> FrozenBytes {
+        self.fragment_package
     }
 }
 
@@ -226,25 +182,8 @@ impl PreparedTaskFacts {
 
 #[cfg(test)]
 mod tests {
-    use super::{CreationContent, FrozenBytes, TaskCreationInput};
+    use super::FrozenBytes;
     use bytes::Bytes;
-    use std::any::Any;
-
-    #[derive(Debug)]
-    struct Assignment(u32);
-
-    impl CreationContent for Assignment {
-        fn retained_bytes(&self) -> usize {
-            std::mem::size_of::<Self>()
-        }
-        fn encoded_len(&self) -> usize {
-            4
-        }
-
-        fn into_stored(self: Box<Self>) -> Box<dyn Any + Send> {
-            self
-        }
-    }
 
     #[test]
     fn a_clone_shares_the_frozen_backing_and_an_equal_copy_does_not() {
@@ -257,26 +196,6 @@ mod tests {
             !equal_copy.shares_backing_with(&frozen),
             "a second encoding that is merely equal is not the frozen carrier"
         );
-    }
-
-    #[test]
-    fn a_creation_input_moves_its_assignment_to_the_owner_that_names_it() {
-        let input = TaskCreationInput::new(
-            FrozenBytes::freeze(Bytes::from_static(b"plan")),
-            Box::new(Assignment(7)),
-        );
-        assert_eq!(input.encoded_len(), 8);
-        assert_eq!(
-            format!("{input:?}"),
-            "TaskCreationInput { static_fragment_len: 4, assignment_len: 4 }"
-        );
-        let (fragment, assignment) = input.into_parts();
-        assert_eq!(fragment.bytes().as_ref(), b"plan");
-        let stored = assignment
-            .into_stored()
-            .downcast::<Assignment>()
-            .expect("the producing owner recovers its own representation");
-        assert_eq!(stored.0, 7);
     }
 }
 

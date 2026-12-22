@@ -87,25 +87,30 @@ impl Client {
             .grpc_for_covered_subscription_until(deadline)
             .await
             .map_err(SubscriptionFailure::Channel)?;
-        let stream = tokio::time::timeout_at(
+        let expired = || {
+            SubscriptionFailure::Open(SubscriptionStatus(tonic::Status::deadline_exceeded(
+                "covered subscription opening expired",
+            )))
+        };
+        let headers = tokio::time::timeout_at(
             deadline,
             grpc.subscribe_task_status(tonic::Request::new(wire)),
         )
         .await
-        .map_err(|_| {
-            SubscriptionFailure::Open(SubscriptionStatus(tonic::Status::deadline_exceeded(
-                "covered subscription opening expired",
-            )))
-        })?
-        .map_err(|error| {
-            if status_subscription_refusing_process(&error).is_some_and(|id| id != expected) {
-                self.invalidate_channel_if_current(RpcMethod::SubscribeTaskStatus, &acquired);
-                SubscriptionFailure::ForeignProcess(SubscriptionStatus(error))
-            } else {
-                SubscriptionFailure::Open(SubscriptionStatus(error))
-            }
-        })?
-        .into_inner();
+        .map_err(|_| expired())?;
+        if Instant::now() >= deadline {
+            return Err(expired());
+        }
+        let stream = headers
+            .map_err(|error| {
+                if status_subscription_refusing_process(&error).is_some_and(|id| id != expected) {
+                    self.invalidate_channel_if_current(RpcMethod::SubscribeTaskStatus, &acquired);
+                    SubscriptionFailure::ForeignProcess(SubscriptionStatus(error))
+                } else {
+                    SubscriptionFailure::Open(SubscriptionStatus(error))
+                }
+            })?
+            .into_inner();
         Ok((StatusStream(stream), acquired))
     }
 

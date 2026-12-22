@@ -221,6 +221,12 @@ impl TaskIdentity {
         self.worker_process_id
     }
 
+    /// Only for local consumers that have already selected the query.
+    pub const fn task_key(self) -> novarocks_cluster_types::UniqueId {
+        self.query_execution_id
+            .task_key(self.stage_id, self.task_id)
+    }
+
     pub const fn stage_ref(self) -> StageRef {
         StageRef::new(self.query_execution_id, self.stage_id)
     }

@@ -6,7 +6,7 @@
   "cases": [
     {
       "name": "valid-v1-foreign-process",
-      "profile_id": 1,
+      "profile": "current",
       "kind": "client_rows_true",
       "wanted_sequence": 1,
       "grpc_status": 0,
@@ -14,15 +14,15 @@
     },
     {
       "name": "absent-profile",
-      "profile_id": 0,
+      "profile": "absent",
       "kind": "client_rows_true",
       "wanted_sequence": 1,
       "grpc_status": 3,
       "response_contract": "malformed-no-body"
     },
     {
-      "name": "unsupported-v2-profile",
-      "profile_id": 2,
+      "name": "unsupported-profile",
+      "profile": "unsupported",
       "kind": "client_rows_true",
       "wanted_sequence": 1,
       "grpc_status": 3,
@@ -30,7 +30,7 @@
     },
     {
       "name": "absent-kind",
-      "profile_id": 1,
+      "profile": "current",
       "kind": "absent",
       "wanted_sequence": 1,
       "grpc_status": 3,
@@ -38,7 +38,7 @@
     },
     {
       "name": "false-client-rows-kind",
-      "profile_id": 1,
+      "profile": "current",
       "kind": "client_rows_false",
       "wanted_sequence": 1,
       "grpc_status": 3,
@@ -46,7 +46,7 @@
     },
     {
       "name": "unknown-internal-domain",
-      "profile_id": 1,
+      "profile": "current",
       "kind": "unknown_domain_999",
       "wanted_sequence": 1,
       "grpc_status": 3,
@@ -54,7 +54,7 @@
     },
     {
       "name": "zero-wanted-sequence",
-      "profile_id": 1,
+      "profile": "current",
       "kind": "client_rows_true",
       "wanted_sequence": 0,
       "grpc_status": 3,

@@ -390,6 +390,9 @@ fn script_protocol(
             unknown_node_executions: unknown_node_executions.clone(),
             unresolved_actions: unresolved_actions.clone(),
         },
+        AttemptToLogicalBody::SupervisorSettled { .. } => {
+            panic!("the original failure supervisor owns the final cleanup report")
+        }
         AttemptToLogicalBody::AbortSettlement { .. } => {
             panic!("script Abort settlement requires an original physical receipt backend")
         }

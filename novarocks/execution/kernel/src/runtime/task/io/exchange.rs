@@ -35,7 +35,7 @@ pub enum ExchangeSendTestPhase {
 /// contract. Data call activity remains with its actual request owner through
 /// exit, independently of receipt, timeout or cancellation observations.
 pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
-    /// Pure sizing against the effective data message bound for this endpoint.
+    /// Pure sizing against the target returned by the receiving Worker.
     fn exchange_delivery_fits(
         &self,
         request: super::exchange_unit::ExchangeDeliverySizing<'_>,
@@ -162,7 +162,6 @@ pub(crate) mod test_support {
                 None,
                 None,
                 Some(instance),
-                Some(1),
                 Some(self.runtime.clone()),
                 control,
             ));
@@ -171,6 +170,16 @@ pub(crate) mod test_support {
         }
         pub(crate) fn task(&self, instance: UniqueId) -> TaskIdentity {
             self.state(instance).error_state().task_identity().unwrap()
+        }
+        pub(crate) fn instance(&self, task: TaskIdentity) -> UniqueId {
+            *self
+                .states
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(_, state)| state.error_state().task_identity() == Some(task))
+                .expect("fixture owns this task")
+                .0
         }
         pub(crate) fn creation(
             &self,
@@ -190,9 +199,8 @@ pub(crate) mod test_support {
             ordinal: u32,
         ) -> ExchangeStreamIdentity {
             ExchangeStreamIdentity::try_new(
-                ExchangeSource::new(self.task(source), source, ordinal),
+                ExchangeSource::new(self.task(source), ordinal),
                 self.task(destination),
-                destination,
                 FragmentNodeId::new(node),
             )
             .unwrap()
@@ -204,7 +212,7 @@ pub(crate) mod test_support {
                 .map(|(ordinal, source)| {
                     self.stream(
                         *source,
-                        key.task_key,
+                        self.instance(key.task),
                         key.node_id,
                         u32::try_from(ordinal).unwrap(),
                     )
@@ -214,7 +222,7 @@ pub(crate) mod test_support {
                 .bind_unit_receiver(
                     key,
                     streams,
-                    self.state(key.task_key).error_state().clone(),
+                    self.state(self.instance(key.task)).error_state().clone(),
                     novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
                         as u64,
                     None,
@@ -224,48 +232,16 @@ pub(crate) mod test_support {
         pub(crate) fn destination(
             &self,
             destination: UniqueId,
-            source: UniqueId,
             ordinal: u32,
             count: u32,
         ) -> crate::runtime::endpoint::TaskDestination {
             crate::runtime::endpoint::TaskDestination::new(
-                destination,
+                self.task(destination),
                 RuntimeEndpoint::new("127.0.0.1", 9030).unwrap(),
-                source,
                 ordinal,
                 count,
             )
             .unwrap()
-            .with_task_identity(self.task(destination))
-        }
-        pub(crate) fn assignment(
-            &self,
-            assignment: &crate::runtime::task::instance::TaskSinkAssignment,
-        ) -> crate::runtime::task::instance::TaskSinkAssignment {
-            use crate::runtime::task::instance::TaskSinkAssignment;
-            let bind = |dest: crate::runtime::endpoint::TaskDestination| {
-                let task = self.task(*dest.task_key());
-                dest.with_task_identity(task)
-            };
-            match assignment {
-                TaskSinkAssignment::StreamDestinations {
-                    destinations,
-                    sender_id,
-                } => TaskSinkAssignment::StreamDestinations {
-                    destinations: destinations.iter().cloned().map(bind).collect(),
-                    sender_id: *sender_id,
-                },
-                TaskSinkAssignment::DestinationGroups { groups, sender_id } => {
-                    TaskSinkAssignment::DestinationGroups {
-                        groups: groups
-                            .iter()
-                            .map(|group| group.iter().cloned().map(bind).collect())
-                            .collect(),
-                        sender_id: *sender_id,
-                    }
-                }
-                other => other.clone(),
-            }
         }
         pub(crate) fn gates(
             &self,
@@ -274,7 +250,7 @@ pub(crate) mod test_support {
         ) -> Option<Arc<super::super::exchange_edge::ExchangeEdgeGates>> {
             use super::super::exchange_edge::{ExchangeDestinationKey, ExchangeEdgeGates};
             use crate::runtime::task::instance::TaskSinkAssignment;
-            use crate::task_execution::domain::{EdgeOpenVersion, ExchangeEdgeId};
+            use crate::task_execution::domain::ExchangeEdgeId;
             let branches: Vec<_> = match assignment {
                 TaskSinkAssignment::StreamDestinations { destinations, .. } => {
                     let mut branches = program.graph().stream_branches();
@@ -308,14 +284,14 @@ pub(crate) mod test_support {
                         ExchangeEdgeId::new(u32::try_from(index + 1).unwrap()).unwrap(),
                         destinations
                             .iter()
-                            .map(|dest| ExchangeDestinationKey::new(*dest.task_key(), node))
+                            .map(|dest| ExchangeDestinationKey::new(dest.task_identity(), node))
                             .collect(),
                     )
                 })
                 .collect();
             let ids = edges.iter().map(|(id, _)| *id).collect::<Vec<_>>();
             let gates = ExchangeEdgeGates::try_new(edges).unwrap();
-            gates.open(EdgeOpenVersion::new(1).unwrap(), &ids).unwrap();
+            gates.open(&ids).unwrap();
             Some(gates)
         }
         pub(crate) fn sink(
@@ -330,11 +306,10 @@ pub(crate) mod test_support {
             Box<dyn crate::exec::pipeline::operator_factory::OperatorFactory>,
             crate::runtime::task::error::LocalTaskLaunchError,
         > {
-            let assignment = self.assignment(assignment);
-            let gates = gates.or_else(|| self.gates(program, &assignment));
+            let gates = gates.or_else(|| self.gates(program, assignment));
             crate::runtime::task::sink::materialize_compiled_sink(
                 program,
-                &assignment,
+                assignment,
                 instance,
                 transmitter,
                 result,
@@ -367,7 +342,7 @@ pub(crate) mod test_support {
         }
         fn key(stream: ExchangeStreamIdentity) -> ExchangeReceiverKey {
             ExchangeReceiverKey {
-                task_key: stream.destination_task_key(),
+                task: stream.destination(),
                 node_id: stream.destination_node().get(),
             }
         }
@@ -414,7 +389,10 @@ pub(crate) mod test_support {
                     )
                 })
                 .collect();
-            done(ExchangeDemandCallOutcome::Observed(results));
+            done(ExchangeDemandCallOutcome::Observed(
+                std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
+                results,
+            ));
             drop(activity);
         }
         fn watch_unit_facts(
@@ -529,11 +507,11 @@ mod tests {
         let fixture = Fixture::new();
         let port = &fixture.port;
         let key = ExchangeReceiverKey {
-            task_key: UniqueId::new(50, 60),
+            task: fixture.task(UniqueId::new(50, 60)),
             node_id: 70,
         };
         let sources = [UniqueId::new(1, 1), UniqueId::new(2, 2)];
-        let factory = fixture.creation(key.task_key);
+        let factory = fixture.creation(UniqueId::new(50, 60));
         let layout = crate::exec::chunk::typed_fixture::layout(
             std::sync::Arc::new(arrow::datatypes::Schema::empty()),
             &[],
@@ -558,7 +536,7 @@ mod tests {
                 ExchangeDemandEntry::test_end(
                     fixture.stream(
                         source,
-                        key.task_key,
+                        UniqueId::new(50, 60),
                         key.node_id,
                         u32::try_from(ordinal).unwrap(),
                     ),

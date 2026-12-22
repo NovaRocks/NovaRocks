@@ -15,16 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! `Bytes` whose last alias returns a NovaRocks-owned grant.
+//! `Bytes` that hold a NovaRocks guard until the last alias drops.
 //!
 //! Built only on the upstream `Bytes::from_owner` API. The owner and its
 //! guard drop together when the final clone or slice of the returned `Bytes`
 //! drops, including aliases still held by Tonic/Hyper/H2 while a frame is
 //! being written. The owner (the actual backing) drops before the guard, so a
-//! credit carried by the guard is never returned while its backing is live.
+//! delivery position stays occupied until its backing has been released.
 //!
-//! Callers account for the owner record once per position. The allocation
-//! scope covers any private overhead of `Bytes::from_owner`.
+//! The allocation scope covers the private overhead of `Bytes::from_owner`.
 //!
 //! Design: ADR-0170 (docs/adr/ADR-0170-third-party-crates-are-bounded-by-public-configuration-not-forked.md)
 
@@ -53,10 +52,4 @@ where
         owner,
         _guard: guard,
     })
-}
-
-/// Size of the record passed to [`Bytes::from_owner`] by [`bytes_with_exit_guard`].
-/// Account for separately stored backing and callbacks at their owners.
-pub const fn guarded_owner_bytes<T, G>() -> usize {
-    std::mem::size_of::<GuardedOwner<T, G>>()
 }

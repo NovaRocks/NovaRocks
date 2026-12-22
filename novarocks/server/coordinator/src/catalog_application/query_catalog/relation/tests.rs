@@ -1009,3 +1009,52 @@ fn a_connector_table_from_another_relation_cannot_be_relabelled_as_the_requested
 }
 
 mod row_mutation_current;
+
+#[tokio::test]
+async fn restricted_mv_binds_public_columns_without_opening_its_storage() {
+    use crate::catalog_application::{
+        query_bindings::QueryTableBindingStore,
+        query_materializer::{CatalogServiceMaterializer, iceberg_table_binding_loader},
+    };
+    let resolver = fixture(Some(absent()), Some(None));
+    resolver
+        .counts
+        .expose_current_view
+        .store(true, Ordering::Relaxed);
+    let service = crate::catalog_application::query_catalog::new_query_catalog_service();
+    let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
+    let source = CatalogServiceMaterializer::new(
+        Some("ice"),
+        &service,
+        bindings.clone(),
+        iceberg_table_binding_loader(&resolver, context()),
+    )
+    .with_mv_restriction(true);
+    for sql in [
+        "SELECT v.x FROM ice.db.orders v",
+        "SELECT count(*) FROM ice.db.orders",
+    ] {
+        let request = need(sql);
+        let fact = source.resolve_relation_fact_async(&request).await.unwrap();
+        let novarocks_sql::compiler::CatalogRelationOutcome::Resolved(table) = fact.outcome()
+        else {
+            panic!("an MV read must not expand its stored definition")
+        };
+        let declared = novarocks_sql::planning::catalog::catalog_table(table);
+        assert_eq!(declared.columns.len(), 1);
+        assert_eq!(declared.columns[0].name, "x");
+        assert!(
+            is_mv_data_read(&bindings, request.relation())
+                .await
+                .unwrap()
+        );
+        let binding = bindings
+            .binding(novarocks_sql::planning::catalog::table_binding_id(table))
+            .unwrap();
+        assert!(binding.scan_materialization.is_none());
+    }
+    assert_eq!(bindings.captured_bindings().len(), 1);
+    assert_eq!(resolver.counts.current_view.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.source_prepare.load(Ordering::Relaxed), 0);
+}
