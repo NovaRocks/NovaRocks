@@ -230,14 +230,13 @@ fn compiled_grouped_count_keeps_outputs_at_zero_and_large_slices() {
         max_rows: NonZeroU32::new(3).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     };
-    // The fixture introduces increasing keys, then NULL twice. The
-    // complete aggregate emits groups in creation order in a 4,096-row
-    // batch and a short tail, regardless of the three-row Work page.
-    let group = |key| vec![Some(key), Some(1 + key % 3)];
-    let first = (0..4_096).map(group).collect::<Vec<_>>();
-    let mut tail = (4_096..4_109).map(group).collect::<Vec<_>>();
-    tail.push(vec![None, Some(2)]);
-    assert_eq!(run_both_slices(&program, policy), [first, tail]);
+    let mut rows = (0..4_109)
+        .map(|key| vec![Some(key), Some(1 + key % 3)])
+        .collect::<Vec<_>>();
+    rows.push(vec![None, Some(2)]);
+    let expected = rows.chunks(3).map(<[_]>::to_vec).collect::<Vec<_>>();
+    assert_eq!(expected.len(), 1_370);
+    assert_eq!(run_both_slices(&program, policy), expected);
 }
 
 #[test]

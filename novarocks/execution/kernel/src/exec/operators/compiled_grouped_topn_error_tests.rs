@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual grouped producer aliases, exact SUM phases and unpublished finish.
+//! Actual grouped producer SUM phases and merge failures.
 //! Execution owns this local affected-PR component lane; checked Values and
 //! original installed owners need no services. Arithmetic/text expectations
 //! are declared independently. Existing host limits and actual Drop protect
@@ -60,7 +60,7 @@ fn drain(operator: &mut GroupedTopNStep) -> Vec<Chunk> {
     calls.collect_until_finished().unwrap()
 }
 
-fn text_fixture(keys: &[String], limit: usize) -> Fixture {
+pub(super) fn text_fixture(keys: &[String], limit: usize) -> Fixture {
     let rows = keys
         .iter()
         .map(|key| {
@@ -76,43 +76,6 @@ fn text_fixture(keys: &[String], limit: usize) -> Fixture {
         &[(0, true, true)],
         limit,
     )
-}
-
-#[test]
-fn compiled_grouped_topn_actual_key_array_clone_keeps_stock_after_all_parents_drop() {
-    let f = text_fixture(&["a".into(), "é中".into()], 2);
-    let tracker = LayoutProbe::new("grouped-key-array-alias");
-    let mut operator = populated(&f, tracker.clone());
-    let output = drain(&mut operator);
-    let alias = output[1].record_batch().column(0).clone();
-    drop(output);
-    drop(operator);
-    drop(f);
-    assert_eq!(array_key(&alias, 0), Some(KeyCell::Text("é中".into())));
-    assert!(tracker.current() > 0, "actual key custody remains live");
-    std::thread::spawn(move || drop(alias)).join().unwrap();
-    assert_eq!(tracker.current(), 0);
-}
-
-#[test]
-fn compiled_grouped_topn_actual_key_buffer_keeps_stock_after_parent_array_drop() {
-    let f = text_fixture(&["a".into(), "é中".into()], 2);
-    let tracker = LayoutProbe::new("grouped-key-buffer-alias");
-    let mut operator = populated(&f, tracker.clone());
-    let output = drain(&mut operator);
-    let array = output[1].record_batch().column(0).clone();
-    let alias = array.to_data().buffers()[1].clone();
-    drop(array);
-    drop(output);
-    drop(operator);
-    drop(f);
-    assert_eq!(alias.as_slice(), "é中".as_bytes());
-    assert!(
-        tracker.current() > 0,
-        "derived payload retains original key custody"
-    );
-    std::thread::spawn(move || drop(alias)).join().unwrap();
-    assert_eq!(tracker.current(), 0);
 }
 
 fn sum_fixture(rows: &[(i64, i64)]) -> Fixture {
@@ -187,112 +150,6 @@ fn compiled_grouped_topn_retained_sum_overflow_is_only_a_final_data_failure() {
 
 #[path = "compiled_grouped_topn/tests/output_boundaries.rs"]
 mod output_boundaries_tests;
-
-#[test]
-fn compiled_grouped_topn_later_emission_refusal_keeps_published_prefix_and_discards_remaining_work()
-{
-    // A real successful two-key run supplies generous observed headroom for
-    // the same candidate width, first key and installed owners. This observes
-    // host accounting only; it is neither a physical peak nor a byte guard.
-    let control_fixture = text_fixture(&["a".into(), "z".into()], 2);
-    let control_tracker = LayoutProbe::new("grouped-finish-positive-control");
-    let mut control = populated(&control_fixture, control_tracker.clone());
-    let before = control_tracker.current();
-    let output = drain(&mut control);
-    let headroom = control_tracker.peak();
-    assert_eq!(output.len(), 2);
-    assert_eq!(
-        array_key(output[0].record_batch().column(0), 0),
-        Some(KeyCell::Text("a".into()))
-    );
-    drop(output);
-    drop(control);
-    assert_eq!(control_tracker.current(), 0);
-    assert!(headroom > before);
-    let prefix_tracker = LayoutProbe::new("grouped-finish-bounded-positive-control");
-    let mut prefix_control = populated(&control_fixture, prefix_tracker.clone());
-    prefix_tracker.reject_above(prefix_tracker.current().checked_add(headroom).unwrap());
-    let prefix_output = drain(&mut prefix_control);
-    assert_eq!(prefix_output.len(), 2);
-    assert_eq!(
-        array_key(prefix_output[0].record_batch().column(0), 0),
-        Some(KeyCell::Text("a".into()))
-    );
-    drop(prefix_output);
-    drop(prefix_control);
-    drop(control_fixture);
-    assert_eq!(prefix_tracker.current(), 0);
-
-    // Both consume operations are legal and complete before installing the
-    // immutable host limit. The second key's public Arrow invoice alone is
-    // larger than the available headroom (2 * encoded payload >= 2 * text).
-    let long = "z".repeat(usize::try_from(headroom).unwrap() + 1);
-    let f = text_fixture(&["a".into(), long], 2);
-    let tracker = LayoutProbe::new("grouped-unpublished-finish-prefix");
-    let mut operator = populated(&f, tracker.clone());
-    let limit = tracker.current().checked_add(headroom).unwrap();
-    tracker.reject_above(limit);
-    let state = RuntimeState::default();
-    let mut calls = TestDriver::new(&mut operator, &state);
-    calls.signal_eos().unwrap();
-    let published = calls
-        .advance_to_boundary()
-        .map(|step| step.output)
-        .unwrap()
-        .expect("first complete candidate");
-    assert_eq!(
-        array_key(published.record_batch().column(0), 0),
-        Some(KeyCell::Text("a".into()))
-    );
-    let first = calls
-        .advance_to_boundary()
-        .map(|step| step.output)
-        .unwrap_err();
-    let fact = novarocks_failure_types::FailureProjection::failure_fact(&first);
-    assert_eq!(
-        fact.class(),
-        novarocks_failure_types::FailureClass::Resource
-    );
-    let resource = fact
-        .resource()
-        .expect("the actual host retains its numerical refusal");
-    assert_eq!(resource.limit, Some(limit as u64));
-    assert!(resource.requested.unwrap() > 0);
-    assert!(resource.committed.unwrap() > limit as u64);
-    assert!(
-        calls
-            .advance_to_boundary()
-            .unwrap_err()
-            .same_occurrence(&first)
-    );
-    assert!(calls.operator().kernel_for_test().candidates.is_none());
-    assert!(calls.operator().kernel_for_test().emission.is_none());
-    assert!(calls.operator().kernel_for_test().instances.is_none());
-    assert!(
-        tracker.current() > 0,
-        "the published candidate still owns its actual output"
-    );
-    assert_eq!(
-        array_key(published.record_batch().column(0), 0),
-        Some(KeyCell::Text("a".into()))
-    );
-    drop(published);
-    assert_eq!(
-        tracker.current(),
-        0,
-        "unpublished work dropped; the last published alias exited"
-    );
-    assert_eq!(
-        calls
-            .advance_to_boundary()
-            .map(|step| step.output)
-            .unwrap_err(),
-        first
-    );
-    assert_eq!(calls.signal_eos().unwrap_err(), first);
-    calls.operator_mut().cancel();
-    calls.operator_mut().close().unwrap();
-}
 
 #[test]
 fn compiled_grouped_topn_second_call_merge_data_survives_state_drop_and_keeps_first_cause() {
