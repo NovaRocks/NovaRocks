@@ -10,8 +10,6 @@ workspace = true
 [lib]
 doctest = false
 
-[features]
-
 [dependencies]
 novarocks-coordination-runtime.workspace = true
 novarocks-resource-api.workspace = true
@@ -39,14 +37,7 @@ tracing.workspace = true
 [dev-dependencies]
 novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
-novarocks-numeric-functions.workspace = true
-tokio-util.workspace = true
-novarocks-rpc-codec.workspace = true
-prost.workspace = true
-novarocks-connector-types.workspace = true
 novarocks-functions.workspace = true
-novarocks-local-compiler.workspace = true
-novarocks-physical-plan.workspace = true
 
 [package.metadata.novarocks.test]
 ignored = []
