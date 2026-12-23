@@ -78,10 +78,6 @@ query_timeout_secs = 300
 [case_conditions.broadcast_risk_wide_build_uncertain_rejected]
 session = { pipeline_dop = 5 }
 
-[case_conditions.broadcast_risk_wide_build_uncertain_rejected_dist]
-real_backends = 3
-query_timeout_secs = 300
-
 [case_conditions.broadcast_risk_zero_stats]
 session = { pipeline_dop = 5 }
 
@@ -324,9 +320,6 @@ primary = "optimizer.distribution"
 primary = "optimizer.distribution"
 
 [case_functions.broadcast_risk_wide_build_uncertain_rejected]
-primary = "optimizer.distribution"
-
-[case_functions.broadcast_risk_wide_build_uncertain_rejected_dist]
 primary = "optimizer.distribution"
 
 [case_functions.broadcast_risk_zero_stats]

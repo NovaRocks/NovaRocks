@@ -1420,7 +1420,7 @@ fn rfo_8r2_fault_parser_rejects_unknown_arm() {
 #[test]
 fn query_stats_contract_metadata_is_strict_and_duplicates_fail_closed() {
     let regex = Regex::new(r"^--\s*@([a-zA-Z0-9_]+)\s*=\s*(.+?)\s*$").unwrap();
-    let json = r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#;
+    let json = r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}"#;
     let line = format!("-- @query_stats_contract={json}");
     let parsed = parse_meta(std::slice::from_ref(&line), &regex).unwrap();
     assert!(parsed.query_stats_contract.is_some());
@@ -1432,7 +1432,7 @@ fn query_stats_contract_metadata_is_strict_and_duplicates_fail_closed() {
 #[test]
 fn query_stats_contract_suffix_expands_in_real_file_loader_and_is_case_isolated() {
     let dir = tempfile::tempdir().unwrap();
-    let json = r#"{"tables":[{"table_suffix":".${case_db}.build","rows":10,"confidence":"Exact","source":"IcebergManifest"}],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#;
+    let json = r#"{"tables":[{"table_suffix":".${case_db}.build","rows":10,"confidence":"Exact","source":"IcebergManifest"}],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}"#;
     let raw = format!(
         "-- @query_stats_contract={json}\nEXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT * FROM ice.${{case_db}}.build;\n"
     );
@@ -1454,8 +1454,7 @@ fn query_stats_contract_suffix_expands_in_real_file_loader_and_is_case_isolated(
     assert!(left.steps[0].sql.contains(&format!("ice.{left_db}.build")));
     assert!(!left.steps[0].sql.contains("${"));
     let response = format!(
-        "TABLE STATS ref=42 table=ice.{left_db}.build rows=10 confidence=Exact source=IcebergManifest\n19:HASH JOIN (BROADCAST, INNER, eq: []) bcast_verdict=feasible bcast[verdict=feasible, forced=false, build_bytes=80, hash_table_bytes={}, backends=3, fanout_bytes=480, per_node_budget_bytes=268435456, risk_multiplier=2]",
-        80.0 / 0.75 + 10.0 * 16.0
+        "TABLE STATS ref=42 table=ice.{left_db}.build rows=10 confidence=Exact source=IcebergManifest\n19:HASH JOIN (BROADCAST, INNER, eq: []) bcast_verdict=feasible bcast[verdict=feasible, policy=AUTOMATIC, build_side=right, build_bytes=90, grounded_bytes=90, limit_bytes=104857600, costing_workers=3]",
     );
     left.steps[0]
         .meta
@@ -1478,7 +1477,7 @@ fn query_stats_contract_suffix_expands_in_real_file_loader_and_is_case_isolated(
 }
 
 fn query_stats_loader_json() -> &'static str {
-    r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#
+    r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}"#
 }
 
 fn load_query_stats_test_case(raw: &str) -> Result<SqlCase> {
@@ -1565,7 +1564,7 @@ fn query_stats_loader_validates_final_inherited_and_overridden_step() {
 }
 
 #[test]
-fn query_stats_loader_accepts_all_five_broadcast_fixture_controls() {
+fn query_stats_loader_accepts_broadcast_fixture_controls() {
     let suite = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../correctness/optimizer/sql");
     let marker = Regex::new(r"^--\s*query\s+(\d+)\s*$").unwrap();
     for (name, steps, contract_query) in [
@@ -1573,7 +1572,6 @@ fn query_stats_loader_accepts_all_five_broadcast_fixture_controls() {
         ("broadcast_risk_zero_stats_dist", 6, 6),
         ("broadcast_risk_narrow_build_medium_rows_kept_dist", 10, 10),
         ("broadcast_risk_small_build_kept_dist", 11, 11),
-        ("broadcast_risk_wide_build_uncertain_rejected_dist", 11, 11),
     ] {
         let case = load_sql_case_from_file(
             &suite.join(format!("{name}.sql")),

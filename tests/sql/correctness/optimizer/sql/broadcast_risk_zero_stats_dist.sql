@@ -46,8 +46,8 @@ no_stats AS (
 SELECT COUNT() AS cnt
 FROM big_probe p JOIN no_stats b ON p.k = b.k;
 
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 268435456;
--- The build has ten i64 keys: 80 payload bytes; every backend receives it.
+SET SESSION join_max_broadcast_table_size = '100MB';
+-- Ten BIGINT values cost 90 bytes including null flags.
 -- @skip_result_check=true
 -- @result_contains=HASH JOIN (BROADCAST, INNER
 -- @result_contains=BROADCAST EXCHANGE
@@ -56,7 +56,7 @@ SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 268435456;
 -- @result_contains=RUNTIME FILTER GRAPH
 -- @result_contains=activation = BlockingSnapshot
 -- @result_not_contains=HASH JOIN (PARTITIONED
--- @query_stats_contract={"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}
+-- @query_stats_contract={"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}
 EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
 WITH p AS (
     SELECT generate_series AS k

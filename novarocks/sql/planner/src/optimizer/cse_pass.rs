@@ -29,11 +29,10 @@ use arrow::datatypes::DataType;
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::common::{BooleanOp, OutputColumn};
 use crate::compiler::SqlCompileError;
-use crate::optimizer::cost::{CostInput, CostOptions, broadcast_decision, compute_cost_estimate};
+use crate::optimizer::cost::{CostInput, CostOptions, compute_cost_estimate};
 use crate::optimizer::operator::{Operator, ScalarProjectItem};
 use crate::optimizer::optimized_tree::{OptimizedOperatorNode, OptimizerExplainStats};
 use crate::optimizer::options::OptimizerOptions;
-use crate::optimizer::property::PhysicalPropertySet;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr;
 use crate::optimizer::statistics::Statistics;
@@ -774,22 +773,40 @@ fn candidates_for_input(
         .collect()
 }
 
+// A CSE projection computes extra columns locally. It preserves its
+// input's distribution, while its child and join metadata belong to this node.
+fn projection_props(input: &OptimizedOperatorNode) -> super::optimized_tree::PlanExecutionProps {
+    let output_property = input.execution_props.output_property.clone();
+    super::optimized_tree::PlanExecutionProps {
+        child_output_properties: vec![output_property.clone()],
+        output_property,
+        ..Default::default()
+    }
+}
+
+fn append_common_stats(stats: &mut Statistics, items: &[ScalarProjectItem], scalars: &ScalarArena) {
+    for item in items {
+        let id = item.output_column_id;
+        stats.column_statistics.insert(
+            id,
+            super::statistics::ColumnStatistic::for_type(scalars.data_type(item.expr)),
+        );
+        stats.row_layout.push(id);
+    }
+}
+
 fn synthetic_project_explain_stats(
     op: &Operator,
     stats: &Statistics,
     child: &OptimizedOperatorNode,
-    output_property: &PhysicalPropertySet,
     scalars: &ScalarArena,
     cost_options: &CostOptions,
 ) -> OptimizerExplainStats {
     let child_stats = [&child.stats];
-    let child_outputs = [&child.execution_props.output_property];
     let cost_input = CostInput {
         op,
         own_stats: stats,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: output_property,
         alt_kind: &crate::optimizer::derive::PropertyAlternativeKind::Default,
         scalars: Some(scalars),
         stats_input: None,
@@ -811,17 +828,10 @@ fn rewritten_node_explain_stats(
         .iter()
         .map(|child| &child.stats)
         .collect::<Vec<_>>();
-    let child_outputs = node
-        .children
-        .iter()
-        .map(|child| &child.execution_props.output_property)
-        .collect::<Vec<_>>();
     let cost_input = CostInput {
         op: &node.op,
         own_stats: &node.stats,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &node.execution_props.output_property,
         alt_kind: &crate::optimizer::derive::PropertyAlternativeKind::Default,
         scalars: Some(scalars),
         stats_input: None,
@@ -829,11 +839,7 @@ fn rewritten_node_explain_stats(
     };
     OptimizerExplainStats {
         cost_estimate: Some(compute_cost_estimate(&cost_input).sanitized()),
-        broadcast_decision: if matches!(node.op, Operator::PhysicalHashJoin(_)) {
-            broadcast_decision(&cost_input)
-        } else {
-            None
-        },
+        broadcast_decision: node.explain_stats.broadcast_decision,
     }
 }
 
@@ -887,16 +893,11 @@ fn wrap_project_around_child(
         items,
         output_qualifier: None,
     });
-    let stats = original.stats.clone();
-    let execution_props = original.execution_props.clone();
-    let explain_stats = synthetic_project_explain_stats(
-        &op,
-        &stats,
-        &original,
-        &execution_props.output_property,
-        scalars,
-        cost_options,
-    );
+    let mut stats = original.stats.clone();
+    append_common_stats(&mut stats, &prelude, scalars);
+    let execution_props = projection_props(&original);
+    let explain_stats =
+        synthetic_project_explain_stats(&op, &stats, &original, scalars, cost_options);
 
     *child = OptimizedOperatorNode {
         op,
@@ -937,13 +938,13 @@ fn insert_or_reuse_project_below(
                     .iter()
                     .map(|item| output_column_for_project_item(scalars, item)),
             );
+            append_common_stats(&mut child.stats, &prelude, scalars);
             project.items.extend(prelude);
         }
         child.explain_stats = synthetic_project_explain_stats(
             &child.op,
             &child.stats,
             &child.children[0],
-            &child.execution_props.output_property,
             scalars,
             cost_options,
         );
@@ -1062,21 +1063,15 @@ fn rewrite_project(
 
         is_internal: true,
     }));
+    let mut stats = child.stats.clone();
+    append_common_stats(&mut stats, &prelude, scalars);
     child_project_items.extend(prelude);
     let op = Operator::PhysicalProject(crate::optimizer::operator::ProjectOp {
         items: child_project_items,
         output_qualifier: None,
     });
-    let stats = child.stats.clone();
-    let execution_props = child.execution_props.clone();
-    let explain_stats = synthetic_project_explain_stats(
-        &op,
-        &stats,
-        &child,
-        &execution_props.output_property,
-        scalars,
-        cost_options,
-    );
+    let execution_props = projection_props(&child);
+    let explain_stats = synthetic_project_explain_stats(&op, &stats, &child, scalars, cost_options);
 
     let cse_project = OptimizedOperatorNode {
         op,

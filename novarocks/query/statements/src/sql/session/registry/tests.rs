@@ -72,11 +72,6 @@ fn header_preserves_original_text_and_auto_settings_remain_absent() {
         state.optimizer_settings.enable_global_runtime_filter,
         Some(true)
     );
-    assert_eq!(state.optimizer_settings.cbo_broadcast_backend_count, None);
-    assert_eq!(
-        state.optimizer_settings.cbo_broadcast_node_mem_budget_bytes,
-        None
-    );
     let visible = registry.visible_metadata(&inputs, &[]).unwrap();
     let row = visible
         .iter()
@@ -107,8 +102,6 @@ fn metadata_never_materializes_fixed_or_dynamic_defaults_into_inputs() {
         "novarocks_runtime_filter_scan_wait_time",
         "novarocks_global_runtime_filter_wait_timeout",
         "novarocks_pipeline_dop",
-        "novarocks_cbo_broadcast_backend_count",
-        "novarocks_cbo_broadcast_node_mem_budget_bytes",
     ] {
         let entry = metadata.iter().find(|row| row.name == name).unwrap();
         assert_eq!(entry.default, None, "{name}");
@@ -150,7 +143,10 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
     for value in ["inf", "infinity", "1.0x", " 2.0"] {
         assert!(
             registry
-                .prepare_system_header("novarocks_cbo_broadcast_backend_count", value)
+                .prepare_system_header(
+                    "novarocks_global_runtime_filter_probe_min_selectivity",
+                    value
+                )
                 .is_err(),
             "{value}"
         );
@@ -679,7 +675,7 @@ fn sql_effect_rendering_roundtrips_without_normalizing_varchar() {
     ] {
         let effect = registry
             .prepare_sql(
-                "novarocks_cbo_broadcast_backend_count",
+                "novarocks_global_runtime_filter_probe_min_selectivity",
                 SessionPropertyValue::Double(number),
             )
             .unwrap();
@@ -694,7 +690,7 @@ fn sql_effect_rendering_roundtrips_without_normalizing_varchar() {
     }
     let nan = registry
         .prepare_sql(
-            "novarocks_cbo_broadcast_backend_count",
+            "novarocks_global_runtime_filter_probe_min_selectivity",
             SessionPropertyValue::Double(f64::NAN),
         )
         .unwrap();
@@ -1175,7 +1171,7 @@ fn checked_sql_constants_read_selected_ordinal_and_retain_complete_source() {
             SessionPropertyValue::Bigint(9_007_199_254_740_993),
         ),
         (
-            "novarocks_cbo_broadcast_backend_count",
+            "novarocks_global_runtime_filter_probe_min_selectivity",
             Arc::new(Float64Array::from(vec![99.0, 2.5, 88.0])),
             SessionPropertyValue::Double(2.5),
         ),

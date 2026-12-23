@@ -1007,19 +1007,20 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
             .broadcast_decision
             .as_ref()
             .map(|decision| PlannerBroadcastDecision {
-                feasible: decision.feasible,
-                forced: decision.forced,
+                verdict: match decision.basis {
+                    crate::optimizer::cost::BroadcastBasis::Eligible => "feasible",
+                    crate::optimizer::cost::BroadcastBasis::Forced => "forced",
+                    crate::optimizer::cost::BroadcastBasis::Required => "required",
+                },
+                policy: decision.policy.as_str(),
+                build_side: match decision.build_side {
+                    crate::optimizer::operator::HashJoinBuildSide::Left => "left",
+                    crate::optimizer::operator::HashJoinBuildSide::Right => "right",
+                },
                 build_bytes: decision.build_bytes,
-                hash_table_bytes: decision.hash_table_bytes,
-                effective_backend_count: decision.effective_backend_count,
-                risk_adj_fanout_bytes: decision.risk_adj_fanout_bytes,
-                per_node_budget_bytes: decision.per_node_budget_bytes,
-                cluster_network_budget_bytes: decision.cluster_network_budget_bytes,
-                risk_multiplier: decision.risk_multiplier,
-                reject_reason: decision
-                    .reject_reason
-                    .as_ref()
-                    .map(|reason| format!("{reason:?}")),
+                grounded_bytes: decision.grounded_bytes,
+                limit_bytes: decision.limit_bytes,
+                costing_workers: decision.costing_workers,
             }),
     }
 }

@@ -796,23 +796,26 @@ impl<'a> TreeContext<'a> {
             .detailed()
             .then(|| self.node_annotation(fragment, node, "optimizer.broadcast"))
             .flatten();
-        text(move |f| {
-            let Some(decision) = decision else {
-                return Ok(());
-            };
-            let verdict = decision
-                .split(", ")
-                .find_map(|field| field.strip_prefix("verdict="))
-                .unwrap_or("unknown");
-            write!(f, " bcast_verdict={verdict}")?;
-            if self.costs() {
-                write!(f, " bcast[{decision}]")?;
-            }
-            Ok(())
-        })
+        broadcast_text(decision, self.costs())
     }
 }
 
+fn broadcast_text(decision: Option<&str>, costs: bool) -> impl Display + '_ {
+    text(move |f| {
+        let Some(decision) = decision else {
+            return Ok(());
+        };
+        let verdict = decision
+            .split(", ")
+            .find_map(|field| field.strip_prefix("verdict="))
+            .unwrap_or("unknown");
+        write!(f, " bcast_verdict={verdict}")?;
+        if costs {
+            write!(f, " bcast[{decision}]")?;
+        }
+        Ok(())
+    })
+}
 /// One estimated row count, as a count.
 ///
 /// The estimate is arithmetic over fractions and arrives as one; a reader

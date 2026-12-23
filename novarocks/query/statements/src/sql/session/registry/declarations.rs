@@ -270,26 +270,6 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
-        "novarocks_cbo_broadcast_backend_count",
-        Double,
-        optimizer.cbo_broadcast_backend_count.map(V::Double),
-        "Override broadcast backend count; absent uses the frozen topology",
-        Any,
-        |state, value| {
-            state.optimizer_settings.set_broadcast_backend_count(*value);
-        }
-    );
-    declaration!(
-        "novarocks_cbo_broadcast_node_mem_budget_bytes",
-        Double,
-        optimizer.cbo_broadcast_node_mem_budget_bytes.map(V::Double),
-        "Override per-node broadcast memory; absent uses the original resource profile",
-        Any,
-        |state, value| {
-            state.optimizer_settings.cbo_broadcast_node_mem_budget_bytes = Some(*value);
-        }
-    );
-    declaration!(
         "novarocks_global_runtime_filter_build_max_size",
         Bigint,
         bigint_u64(optimizer.rf_build_max_bytes)?,
