@@ -96,9 +96,6 @@ impl Probe {
             })
             .map(|(name, index, query)| {
                 let mut spec = observed_statement(&query.sql);
-                if self == Self::Arbitration && index == 0 {
-                    spec.faults.push((0, pool_arbitration::HOLD));
-                }
                 if self == Self::Drain && name != "correction" && index == 0 {
                     spec.faults.push((pool_drain::SOURCE, pool_drain::HOLD));
                     spec.observations.push((
@@ -385,7 +382,6 @@ impl Probe {
         let mut clients: Vec<Client> = Vec::new();
         let mut paused = None;
         let mut held_token = None;
-        let mut held_split = None;
         let mut correction = None;
         let source = (matches!(load.name, "drain" | "drain-with-creates"))
             .then(|| context.handle().be_current_log_contents(pool_drain::SOURCE))
@@ -459,21 +455,26 @@ impl Probe {
                         pause_for(context, Duration::from_millis(15))?;
                     }
                 }
-                // Advancing singleton placement takes real time. Hold the
-                // first scan while doing that work, then let both original
-                // builds compete without intervening in their allocations.
+                // The first GET starts asynchronously. Its original BE
+                // binding proves that the FE has allocated the sequence.
+                // Check Task admission later, with the terminal observation.
                 if self == Self::Arbitration && i == 1 {
-                    let token = &clients[0].selected.token;
-                    while context.handle().selected_split_hold(0, token)?.is_none() {
+                    while context
+                        .handle()
+                        .selected_execution_observation_binding(
+                            0,
+                            ObservationAction::TaskProtocol.as_str(),
+                            &clients[0].selected.token,
+                            None,
+                        )?
+                        .is_none()
+                    {
                         ensure!(
                             !clients[0].reader.is_finished(),
                             "first aggregation exited before its competitor"
                         );
                         pause_for(context, Duration::from_millis(query.offset_ms))?;
                     }
-                    held_split = Some(token.clone());
-                    h.timeline
-                        .push(json!({"event":"split_held","us":origin.elapsed().as_micros()}));
                 }
                 let selected = select(i)?;
                 // Start a short holder and then growth on consecutive fresh
@@ -521,16 +522,6 @@ impl Probe {
                     held_token = Some(selected.token.clone());
                 }
                 clients.push(Client::begin(context, selected, pause)?);
-                if let Some(token) = &held_split {
-                    context.handle().end_selected_query_lifecycle_fault(
-                        0,
-                        pool_arbitration::HOLD,
-                        token,
-                    )?;
-                    held_split = None;
-                    h.timeline
-                        .push(json!({"event":"split_released","us":origin.elapsed().as_micros()}));
-                }
                 if let Some(source) = source.as_deref()
                     && i == 0
                 {
@@ -626,16 +617,6 @@ impl Probe {
         if let Some((mut connection, prefix)) = correction {
             prefix.cancel();
             result = combine(result, connection.close());
-        }
-        if let Some(token) = held_split {
-            result = combine(
-                result,
-                context.handle().end_selected_query_lifecycle_fault(
-                    0,
-                    pool_arbitration::HOLD,
-                    &token,
-                ),
-            );
         }
         if let Some(token) = held_token {
             result = combine(result, pool_drain::release(context, &token, true));
