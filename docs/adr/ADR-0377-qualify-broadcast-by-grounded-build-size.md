@@ -1,5 +1,5 @@
 ---
-id: ADR-0376
+id: ADR-0377
 title: "Qualify automatic broadcast by grounded build size and cost each exchange once"
 domain: [sql-compiler]
 status: active
