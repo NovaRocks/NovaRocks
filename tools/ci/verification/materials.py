@@ -163,20 +163,27 @@ def system_cleanup(teardown, monitors=()):
     return "ok"
 
 
-def _sql_case_cleanup_failed(failure):
-    """Read explicit producer cleanup facts only, including aggregate failures."""
-    pending = [failure]
+def sql_failure_sources(failure):
+    """Only unresolved leaves carry a source. Cleanup is orthogonal to it."""
+    sources, pending = set(), [failure]
     while pending:
         current = pending.pop()
         if not isinstance(current, dict):
             continue
         if current.get("cleanup") is True:
-            return True
-        pending.append(current.get("primary_failure"))
-        additional = current.get("additional_failures")
-        if isinstance(additional, list):
-            pending.extend(additional)
-    return False
+            sources.add("cleanup")
+        if current.get("primary_failure"):
+            pending.append(current["primary_failure"])
+        elif current.get("source") in ("assertion", "service", "preparation", "cleanup"):
+            sources.add(current["source"])
+        else:
+            sources.add("unknown")
+        pending.extend(current.get("additional_failures") or [])
+    return sorted(sources)
+
+
+def _sql_case_cleanup_failed(failure):
+    return 'cleanup' in sql_failure_sources(failure)
 
 
 def sql_cleanup(records):
@@ -445,9 +452,15 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None,
                 status = value.get("status", "not_run")
                 if status not in {"pass", "fail", "not_run"}:
                     status = "unknown"
+                version = run.get("sql_evidence_version")
+                sources = sql_failure_sources(value.get("failure"))
+                if version is None:
+                    sources = [key for key in sources if key != "unknown"]
+                blocked = (bool(set(sources) - {"assertion"}) or
+                           (version is not None and status == "fail" and sources != ["assertion"]))
                 scope_cleanup = ("violation" if (
                     end.get("cleanup", {}).get("status") == "failed"
-                    or _sql_case_cleanup_failed(value.get("failure"))) else cleanup)
+                    or "cleanup" in sources) else cleanup)
                 if end.get("cleanup", {}).get("status") not in {"ok", "failed"} and scope_cleanup != "violation":
                     scope_cleanup = "unknown"
                 stable = (end.get("inputs_stable") is True
@@ -456,16 +469,17 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None,
                 failure = value.get("failure") or {}
                 actually_executed = (status in {"pass", "fail"}
                                      and value.get("reason") not in {"suite_init_failed", "load_failed"}
-                                     and failure.get("class") != "load")
+                                     and failure.get("class") != "load" and "preparation" not in sources)
                 complete = bool(end and selected["case"] in end.get("executed_cases", []) and actually_executed)
                 observations.append(Observation(unit, _scope_for(unit, declarations), attempt_id,
                     (invocation["invocation_id"] + ":" if invocation else "") + lifecycle,
                     run_id, status, complete and schema_ok and not errors,
                     actually_executed, scope_cleanup,
                     "canonical" if schema_ok and stable and platform_recorded(run.get("platform"))
-                    and sql_obligation(run, value, suite) else "diagnostic",
+                    and not blocked and sql_obligation(run, value, suite) else "diagnostic",
                     value.get("failure"), str(path) + "#" + name + "/" + selected["case"],
                     {"oracle": value.get("oracle"), "reason": value.get("reason"), "raw": value,
+                     "failure_sources": sources, "sql_evidence_version": version,
                      "batch": selection.get("batch"),
                      "inputs_observed": stable, "native_lifecycle": lifecycle}))
     if not selections and invocation is not None:

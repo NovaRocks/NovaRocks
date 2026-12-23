@@ -418,6 +418,7 @@ fn cleanup_statement_failure_preserves_primary_without_a_known_failure_feature()
     evidence.begin_step(2, true);
     evidence.mark_cleanup_step();
     evidence.begin_attempt();
+    evidence.observe_origin(Some(crate::ExecutionFailureOrigin::Transport));
     evidence.record_failure(
         json!({"class":"error_code","error_code":"NR-CLEANUP","statement_index":2}),
     );
@@ -443,6 +444,8 @@ fn cleanup_statement_failure_preserves_primary_without_a_known_failure_feature()
     let cleanup = &record["failure"]["additional_failures"][0];
     assert_eq!(cleanup["class"], "error");
     assert_eq!(cleanup["error_code"], "NR-CLEANUP");
+    assert_eq!(primary["source"], "assertion");
+    assert_eq!(cleanup["source"], "service");
     assert_eq!(cleanup["cleanup"], true);
 }
 #[test]
@@ -1563,4 +1566,38 @@ fn declared_environment_distinguishes_unset_and_empty_without_mutating_process_e
         "unset"
     );
     assert_ne!(digest(b""), "unset");
+}
+
+#[test]
+fn comparison_uses_declared_update_counts_not_query_observations() {
+    use clap::Parser;
+    let dir = tempfile::tempdir().unwrap();
+    let (ps, _) = prepared(dir.path());
+    let mut case = ps.cases[0].clone();
+    let cli = crate::Cli::parse_from(["novarocks-sql-test", "--suite", "unit"]);
+    let mut member = json!({"conditions":{"heavy":{"reason":"matrix"},"spark":true},"bindings":{"spark":"identity"}});
+    case.steps[0].meta.expect_update_count = Some(crate::types::UpdateCountExpectation::Counted(1));
+    let original = comparison(&member, &case, &cli, "batch").unwrap();
+    member["conditions"]["heavy"] = json!(null);
+    assert_eq!(original, comparison(&member, &case, &cli, "batch").unwrap());
+    let mut evidence = CaseEvidence::default();
+    for actual in [1, 2] {
+        evidence.record(
+            &case.steps[0],
+            "update_count",
+            actual == 1,
+            json!({"actual_update_count":actual,"query_id":actual}),
+        );
+        let oracle = evidence.oracle(&case, None);
+        assert_eq!(oracle["required"][0]["expected_update_count"], 1);
+        assert_eq!(
+            oracle["executed"][0]["policy"]["actual_update_count"],
+            actual
+        );
+    }
+    case.steps[0].meta.expect_update_count = Some(crate::types::UpdateCountExpectation::Counted(2));
+    assert_ne!(
+        original["criteria_sha256"],
+        comparison(&member, &case, &cli, "batch").unwrap()["criteria_sha256"]
+    );
 }

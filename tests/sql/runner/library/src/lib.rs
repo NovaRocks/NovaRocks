@@ -3043,12 +3043,15 @@ fn run_successful_step_domain_oracles(
             if ctx.convert_legacy {
                 retain_domain_oracle_failure(ctx, case, step, &reason, evidence, log);
             }
-            if ctx.convert_legacy && execution_failure_is_infrastructure(reason.failure_origin) {
+            evidence.observe_origin(reason.failure_origin);
+            if execution_failure_is_infrastructure(reason.failure_origin) {
                 evidence.record_independent_failure(
                     Some(step.query_number),
                     "target infrastructure failure during the original domain oracle".into(),
                 );
-                return (false, true);
+                if ctx.convert_legacy {
+                    return (false, true);
+                }
             }
         }
     }
@@ -3160,12 +3163,15 @@ fn run_successful_step_domain_oracles(
             if ctx.convert_legacy {
                 retain_domain_oracle_failure(ctx, case, step, &reason, evidence, log);
             }
-            if ctx.convert_legacy && execution_failure_is_infrastructure(reason.failure_origin) {
+            evidence.observe_origin(reason.failure_origin);
+            if execution_failure_is_infrastructure(reason.failure_origin) {
                 evidence.record_independent_failure(
                     Some(step.query_number),
                     "target infrastructure failure during the original domain oracle".into(),
                 );
-                return (false, true);
+                if ctx.convert_legacy {
+                    return (false, true);
+                }
             }
         }
     }
@@ -4355,6 +4361,7 @@ fn run_case_observed(
                             lifecycle: &mut lifecycle,
                             log: &mut log,
                         });
+                    evidence.observe_origin(failure_origin);
                     if let Some(outcome) = &sql_outcome {
                         evidence.diagnostics.push(serde_json::json!({
                             "step":step.query_number,"outer_attempt":attempt,"kind":"sql_execution_outcome",
@@ -4978,6 +4985,7 @@ fn run_case_observed(
                             lifecycle: &mut lifecycle,
                             log: &mut log,
                         });
+                    evidence.observe_origin(failure_origin);
                     if let Some(outcome) = &sql_outcome {
                         evidence.diagnostics.push(serde_json::json!({
                             "step":step.query_number,"outer_attempt":attempt,"kind":"sql_execution_outcome",
@@ -5800,6 +5808,7 @@ fn run_case_observed(
         if !step.meta.cleanup && Instant::now() >= step_deadline {
             case_failed = true;
             conversion_infrastructure_failed = true;
+            evidence.observe_origin(Some(ExecutionFailureOrigin::Infrastructure));
             evidence.record_failure(serde_json::json!({"class":"error", "error":"original SQL invocation work deadline expired", "statement_index":step.query_number}));
             let _ = writeln!(log, "    ❌ original SQL invocation work deadline expired");
         }
@@ -7555,6 +7564,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         results_record::ResultsWriter::create(&base_dir, cli.results_file.as_deref())?;
     let multiple_launches = batches.len() > 1;
     let effective_config = results_writer.capture_configuration(&cli, &base_dir, &runner_config)?;
+    let effective: serde_json::Value = serde_json::from_slice(&std::fs::read(&effective_config)?)?;
     let mut run_record =
         results_record::run_record(&cli, &base_dir, Some(&effective_config), &suite_names)?;
     if let Some(selected) = &feature_selection {
@@ -7648,6 +7658,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 .context("selected batch omitted its checked fixture endpoints")?;
                 let mut subprocess_environment =
                     run_inputs::environment(fixture_endpoints, &mut runner_config);
+                let effective_batch =
+                    run_inputs::effective_batch(&effective, &subprocess_environment)?;
                 subprocess_environment.insert("NOVA_SQL_RUN_ID".into(), run_id.clone());
                 let batch_hms = hms_input.as_ref().filter(|_| {
                     batch
@@ -8096,6 +8108,19 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         )?;
                         case["query_timeout_secs"] =
                             serde_json::json!(input.case_defaults[&id].query_timeout);
+                        if let Some((_, binding, _)) = ready {
+                            case["bindings"]["ready"] =
+                                serde_json::json!(run_inputs::fingerprint(&(
+                                    &binding.dataset_key,
+                                    &binding.exact_warehouse,
+                                    &binding.publication_identity
+                                ))?);
+                        }
+                        if let Some(parsed) = input.cases.iter().find(|parsed| parsed.case_id == id)
+                        {
+                            case["comparison"] =
+                                results_record::comparison(case, parsed, &cli, &effective_batch)?;
+                        }
                     }
                     fact["verify_enabled"] = serde_json::json!(input.verify_enabled);
                     fact["query_timeout_secs"] = serde_json::json!(input.query_timeout);

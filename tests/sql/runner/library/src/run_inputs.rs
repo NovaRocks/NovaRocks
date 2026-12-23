@@ -152,3 +152,31 @@ pub(crate) fn confirm_reset(
 pub(crate) fn fingerprint(value: &impl serde::Serialize) -> Result<String> {
     Ok(digest(&serde_json::to_vec(value)?))
 }
+
+/// Compare resolved physical inputs, not the paths of unrelated fixture helpers.
+pub(crate) fn effective_batch(
+    config: &Value,
+    projected: &BTreeMap<String, String>,
+) -> Result<String> {
+    let endpoints = projected
+        .iter()
+        .filter(|(name, _)| name.starts_with("AWS_S3_") || name.starts_with("NOVAROCKS_ICEBERG_"))
+        .collect::<BTreeMap<_, _>>();
+    let client = config["environment"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(name, _)| {
+            name.starts_with("NOVAROCKS_SQL_TEST_")
+                || name.as_str() == "NOVAROCKS_STARTUP_TIMEOUT_SECS"
+        })
+        .collect::<BTreeMap<_, _>>();
+    fingerprint(&(
+        &config["source_hashes"]["harness"],
+        &config["cluster_values"],
+        &config["client_capabilities"],
+        &config["cli"],
+        client,
+        endpoints,
+    ))
+}

@@ -2417,6 +2417,9 @@ mod session_tests {
                     && e["step"] == failed
                     && e["outcome"] == "pass")
         );
+        let failure = evidence.failure.as_ref().unwrap();
+        assert_eq!(failure["source"], "service", "{failure}");
+        assert_eq!(failure["statement_index"], failed);
         let requests = peer.finish();
         let posted = requests
             .iter()
@@ -5099,6 +5102,47 @@ mod session_tests {
             posted_requests(&peer.finish()),
             ["SELECT 11", "SELECT transport", "SELECT 99"]
         );
+    }
+
+    #[test]
+    fn verification_preserves_transport_origin_for_normal_and_auxiliary_sql() {
+        for auxiliary in [false, true] {
+            let mut replies = if auxiliary {
+                boundary_values(&[7])
+            } else {
+                Vec::new()
+            };
+            let mut dropped = Reply::json("POST", "/v1/statement", "");
+            dropped.drop_before_response = true;
+            replies.push(dropped);
+            replies.extend(boundary_success_replies(1));
+            let peer = Peer::start(replies);
+            let temp = tempfile::tempdir().unwrap();
+            let meta = crate::types::QueryMeta {
+                imv_equivalence_check: auxiliary.then(|| "target_mv".into()),
+                ..Default::default()
+            };
+            let (outcome, evidence, _) = run_boundary_steps(
+                &peer,
+                &temp,
+                crate::Mode::Verify,
+                false,
+                vec![boundary_step(1, "SELECT 7", meta), boundary_cleanup(2)],
+                Some("-- query 1\n-- types\tbigint\nv\n7\n"),
+                Box::new(BoundaryServer),
+            );
+            assert!(
+                matches!(outcome.status, crate::CaseStatus::Fail),
+                "{}",
+                outcome.log
+            );
+            let failure = evidence.failure.unwrap();
+            assert_eq!(failure["source"], "service", "{failure}: {}", outcome.log);
+            assert_eq!(failure["statement_index"], 1);
+            let requests = peer.finish();
+            let posted = posted_requests(&requests);
+            assert_eq!(posted.len(), if auxiliary { 3 } else { 2 });
+        }
     }
 
     #[test]
