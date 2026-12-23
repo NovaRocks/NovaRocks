@@ -88,10 +88,10 @@ JOIN (${case_db}.nx nx JOIN ${case_db}.nz nz ON nx.g = nz.g) ON big.id = nx.id;
 
 SET SESSION join_distribution_type = 'BROADCAST';
 
--- The estimated 1,620 rows occupy 27 bytes each, below 2 MB. The grounded size is unknown.
+-- Both join keys have zero nulls. The estimated 2,000 rows occupy 27 bytes each, below 2 MB. The grounded size is unknown.
 -- @skip_result_check=true
 -- @result_contains=HASH JOIN (BROADCAST, INNER, eq: [big.id = nx.id]) bcast_verdict=forced
--- @result_contains=build_bytes=43740, grounded_bytes=none, limit_bytes=2097152
+-- @result_contains=build_bytes=54000, grounded_bytes=none, limit_bytes=2097152
 -- @result_contains=HASH JOIN (BROADCAST, INNER, eq: [nx.g = nz.g]) bcast_verdict=forced
 EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
 SELECT count(*) AS cnt
@@ -103,3 +103,48 @@ JOIN (${case_db}.nx nx JOIN ${case_db}.nz nz ON nx.g = nz.g) ON big.id = nx.id;
 SELECT count(*) AS cnt
 FROM ${case_db}.big big
 JOIN (${case_db}.nx nx JOIN ${case_db}.nz nz ON nx.g = nz.g) ON big.id = nx.id;
+
+-- Five equally frequent labels leave 200 keys. Project the widened key so
+-- only one BIGINT crosses the exchange (200 * 9 bytes). The probe needs
+-- 10,000 * 9 bytes and cannot qualify at either limit.
+SET SESSION join_distribution_type = 'AUTOMATIC';
+CREATE TABLE ${case_db}.labels (k INTEGER, c_region VARCHAR);
+INSERT INTO ${case_db}.labels
+SELECT CAST(i AS INTEGER), CASE i % 5 WHEN 0 THEN 'ASIA' WHEN 1 THEN 'EUROPE' WHEN 2 THEN 'AMERICA'
+                   WHEN 3 THEN 'AFRICA' ELSE 'OCEANIA' END
+FROM TABLE(sequence(1, 1000)) AS t(i);
+ANALYZE ${case_db}.labels;
+-- @skip_result_check=true
+-- @result_rows_where=column_name=c_region
+-- @result_rows_count=1
+-- @result_rows_expect=distinct_values_count=5.0
+-- @result_rows_expect=nulls_fraction=0.0
+SHOW STATS FOR ${case_db}.labels;
+
+SET SESSION join_max_broadcast_table_size = '1800B';
+-- @skip_result_check=true
+-- @result_contains=HASH JOIN (BROADCAST, INNER
+-- @result_contains=build_bytes=1800, grounded_bytes=1800, limit_bytes=1800
+EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+SELECT count(*) AS cnt
+FROM ${case_db}.a a JOIN (
+    SELECT CAST(k AS BIGINT) AS k FROM ${case_db}.labels WHERE c_region = 'ASIA'
+) b ON a.k = b.k;
+SELECT count(*) AS cnt
+FROM ${case_db}.a a JOIN (
+    SELECT CAST(k AS BIGINT) AS k FROM ${case_db}.labels WHERE c_region = 'ASIA'
+) b ON a.k = b.k;
+
+SET SESSION join_max_broadcast_table_size = '1799B';
+-- @explain_contains=HASH JOIN (PARTITIONED, INNER
+SELECT count(*) AS cnt
+FROM ${case_db}.a a JOIN (
+    SELECT CAST(k AS BIGINT) AS k FROM ${case_db}.labels WHERE c_region = 'ASIA'
+) b ON a.k = b.k;
+-- @skip_result_check=true
+RESET SESSION join_distribution_type;
+-- @skip_result_check=true
+RESET SESSION join_max_broadcast_table_size;
+-- @skip_result_check=true
+RESET SESSION novarocks_disable_optimizer_rules;
+DROP TABLE ${case_db}.labels;

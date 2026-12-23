@@ -6,7 +6,7 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=2555}
+0:GATHER stats={rows=5640}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -15,8 +15,8 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [payload] stats={rows=2555}
-  2:SCAN ${case_db}.oq12_stats_and_chain stats={rows=2555}
+1:PROJECT [payload] stats={rows=5640}
+  2:SCAN ${case_db}.oq12_stats_and_chain stats={rows=5640}
        TABLE: ${case_db}.oq12_stats_and_chain
        connector-filter scan=cr0 disposition=pruning-only
          connector-constraint occurrence=0 column=c1 ordinal=0 values=[0,80] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
