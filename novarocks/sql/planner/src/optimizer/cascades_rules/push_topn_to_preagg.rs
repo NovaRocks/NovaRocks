@@ -159,8 +159,12 @@ fn rewrite_topn_preagg(
     if global.aggregates.is_empty() || local.aggregates.is_empty() {
         return Ok(Vec::new());
     }
-    if global.aggregates.iter().any(|agg| agg.distinct)
-        || local.aggregates.iter().any(|agg| agg.distinct)
+    // Pruning groups before Final could suppress an error in their combine body.
+    if global.aggregates.iter().any(|agg| {
+        agg.distinct
+            || agg.source.binding().aggregate_semantics()
+                == Some(novarocks_functions::AggregateSemantics::Reduce)
+    }) || local.aggregates.iter().any(|agg| agg.distinct)
     {
         return Ok(Vec::new());
     }

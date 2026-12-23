@@ -541,7 +541,7 @@ pub(crate) fn author_physical_aggregate_merge_request_observed<'entry, 'source>(
         "merge request has no original expression state",
     ))?;
     let definitions = super::unit_source::UnitDefinitions::from_node(entry.node());
-    let channels = source.arguments.len() == 1
+    let channels = source.arguments.len() == 1 + source.binding.callbacks().len()
         && definitions
             .root(source.arguments[0])
             .is_some_and(|root| root.definition == state_id)

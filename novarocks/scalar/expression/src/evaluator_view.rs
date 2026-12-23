@@ -89,6 +89,7 @@ impl CompiledExprSet {
     }
     pub fn scope(&self, scope: RootScope) -> Option<&ScopeLayout> {
         match scope {
+            RootScope::AggregateCallback(_) => None,
             RootScope::Port(i) => self.scopes.get(i as usize),
             RootScope::AllPorts => self.all_ports.as_ref(),
         }

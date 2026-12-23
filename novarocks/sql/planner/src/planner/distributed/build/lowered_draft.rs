@@ -501,7 +501,7 @@ impl<'a> SqlRelationalSourceFacts<'a> {
                 None => AggregateRuntimeDemand::Update,
             },
             AggregatePhase::Intermediate | AggregatePhase::Final => {
-                if source.arguments.len() != 1
+                if source.arguments.len() != 1 + source.binding.callbacks().len()
                     || !source.order_by.is_empty()
                     || source.distinct
                     || source.filter_root.is_some()

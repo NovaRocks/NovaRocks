@@ -296,6 +296,26 @@ pub(crate) fn validate_core<'a, H>(
                 "local value is outside its Let body",
             ));
         }
+        if matches!(root.scope, RootScope::AggregateCallback(_)) {
+            if !matches!(expression.kind, ExprKind::Lambda { .. })
+                || root.demand != EvaluationDemand::Value
+            {
+                return Err(ValidationFailure::invalid(
+                    Some(root.definition),
+                    Some(root_id),
+                    "callback root requires a lambda with value demand",
+                ));
+            }
+        } else if matches!(expression.kind, ExprKind::Lambda { .. }) {
+            return Err(ValidationFailure::invalid(
+                Some(root.definition),
+                None,
+                UnitMessage::Type(validation_types::TypeIssue::new(
+                    root.definition,
+                    validation_types::TypeIssueMessage::LambdaPlacement(None),
+                )),
+            ));
+        }
         if expression.lambda_scope.is_some() {
             return Err(ValidationFailure::invalid(
                 Some(root.definition),
@@ -312,7 +332,8 @@ pub(crate) fn validate_core<'a, H>(
                 "TruthOnly root is not Boolean",
             ));
         }
-        let (scope, selected) = match root.scope {
+        let scope = root.scope;
+        let selected = match scope {
             RootScope::Port(index) => {
                 let port = ports.get(index as usize).ok_or_else(|| {
                     ValidationFailure::invalid(
@@ -321,9 +342,11 @@ pub(crate) fn validate_core<'a, H>(
                         "root input port is absent",
                     )
                 })?;
-                (Some(index), std::slice::from_ref(port))
+                std::slice::from_ref(port)
             }
-            RootScope::AllPorts => (None, ports),
+            // No original row is transported to a merging stage.
+            RootScope::AggregateCallback(_) => &[][..],
+            RootScope::AllPorts => ports,
         };
         // Build each borrowed index at its first root so an ambiguous scope
         // still reports that root's original definition and ordinal.

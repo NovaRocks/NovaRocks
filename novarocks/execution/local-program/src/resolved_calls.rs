@@ -634,8 +634,11 @@ fn validate_aggregate(
         source.order.is_distinct,
         work,
     )?;
+    check_callbacks(units, &source.callbacks, contract, work)?;
     if phase.consumes_logical_arguments() {
-        if source.inputs.len() != contract.call().selected().argument_types.len() {
+        if source.inputs.len()
+            != contract.logical_argument_types().len() + contract.order_argument_types().len()
+        {
             return Err(ProgramResolvedCallsError::WrongArguments);
         }
         for (argument, ty) in contract
@@ -690,7 +693,9 @@ fn check_aggregate_source(
     if source.state_format != state.state_format {
         return Err(ProgramResolvedCallsError::WrongStateFormat);
     }
-    if source.argument_types.len() != contract.call().selected().argument_types.len() {
+    if source.argument_types.len()
+        != contract.logical_argument_types().len() + contract.order_argument_types().len()
+    {
         return Err(ProgramResolvedCallsError::WrongArguments);
     }
     for (source, ty) in source.argument_types.iter().zip(
@@ -733,6 +738,36 @@ fn check_order(
 /// A relational argument is an independent unguarded Value root. Its domain
 /// is its own: a relational call context never borrows an expression
 /// occurrence's domain, and the argument contributes only neutral effects.
+fn check_callbacks(
+    units: &[Arc<novarocks_expression::CompiledExprSet>],
+    callbacks: &[crate::ProgramRootRef],
+    contract: &AggregateCallContract,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), ProgramResolvedCallsError> {
+    use novarocks_expression_types::RootScope;
+    let first = contract.logical_argument_types().len();
+    if first + callbacks.len() != contract.call().logical_argument_count() {
+        return Err(ProgramResolvedCallsError::WrongArguments);
+    }
+    for (i, reference) in callbacks.iter().enumerate() {
+        work.step()?;
+        let unit = units
+            .get(reference.unit.index())
+            .ok_or(ProgramResolvedCallsError::InvalidSite)?;
+        let root = unit
+            .root(reference.root)
+            .ok_or(ProgramResolvedCallsError::WrongArguments)?;
+        let index = first + i;
+        if root.scope != RootScope::AggregateCallback(index as u32)
+            || unit.types().get(root.definition.index())
+                != contract.call().selected().argument_types.get(index)
+        {
+            return Err(ProgramResolvedCallsError::WrongArguments);
+        }
+    }
+    Ok(())
+}
+
 fn check_argument_root(
     units: &[Arc<novarocks_expression::CompiledExprSet>],
     reference: crate::ProgramRootRef,
@@ -814,6 +849,7 @@ fn validate_window(
         return Err(ProgramResolvedCallsError::WrongWindow);
     }
     if let Some(aggregate) = contract.aggregate() {
+        check_callbacks(units, &source.callbacks, aggregate, work)?;
         let same_interpretation = match (
             &source.state_interpretation,
             aggregate.state_interpretation(),
@@ -847,7 +883,8 @@ fn validate_window(
             }
             _ => check_order(aggregate, &[], &[], false, work)?,
         }
-    } else if source.state_interpretation.is_some()
+    } else if !source.callbacks.is_empty()
+        || source.state_interpretation.is_some()
         || matches!(
             source.kind,
             WindowFunctionKind::Prepared {

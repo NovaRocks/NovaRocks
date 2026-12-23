@@ -163,7 +163,6 @@ pub(crate) struct Bound {
     pub function_id: FunctionId,
     pub selected: FunctionBindingSelection,
     pub semantics: novarocks_functions::FunctionSemantics,
-    pub arguments: Vec<FunctionValueType>,
     pub state_interpretation: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
 }
 
@@ -210,7 +209,7 @@ impl Bound {
         AggregateBinding {
             function,
             phase,
-            logical_argument_count: u32::try_from(self.arguments.len()).unwrap(),
+            logical_argument_count: u32::try_from(self.selected.argument_types.len()).unwrap(),
             merge_state: self.selected.aggregate.as_ref().map(|aggregate| {
                 novarocks_physical_plan::AggregateMergeBinding {
                     state_interpretation: self.state_interpretation.as_deref().cloned(),
@@ -228,13 +227,23 @@ pub(crate) fn bind(
     name: &str,
     arguments: &[FunctionValueType],
 ) -> Bound {
-    let request = arguments
+    let mut request = arguments
         .iter()
         .map(|value_type| FunctionArgument::Value {
             value_type: value_type.clone(),
             constant: None,
         })
         .collect::<Vec<_>>();
+    if name == "reduce_agg" {
+        for _ in 0..2 {
+            request.push(FunctionArgument::Lambda {
+                parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
+                    arguments.to_vec().into_boxed_slice(),
+                ),
+                result_type: arguments[0].clone(),
+            });
+        }
+    }
     let request = FunctionBindingRequest {
         arguments: &request,
         logical_argument_count: request.len(),
@@ -251,7 +260,6 @@ pub(crate) fn bind(
         function_id: bound.function_id,
         selected: bound.selected,
         semantics: bound.semantics,
-        arguments: arguments.to_vec(),
         state_interpretation: None,
     }
 }
@@ -319,7 +327,7 @@ pub(crate) fn add_aggregate(
     let mut columns = groups.to_vec();
     let mut physical_calls = Vec::new();
     for call in calls {
-        let arguments = call
+        let mut arguments = call
             .arguments
             .iter()
             .map(|value| {
@@ -336,6 +344,47 @@ pub(crate) fn add_aggregate(
                     .unwrap()
             })
             .collect::<Vec<_>>();
+        for (index, argument) in call.bound.selected.argument_types.iter().enumerate() {
+            let FunctionArgumentType::Lambda {
+                parameter_types,
+                result_type,
+            } = argument
+            else {
+                continue;
+            };
+            // The update returns v, the merge keeps a. Both bodies are
+            // evaluated through their own lexical parameter addresses.
+            let unit = builder.unit(node).unwrap();
+            let lambda = unit.reserve().unwrap();
+            let body = unit
+                .add(
+                    Some(lambda),
+                    result_type.clone(),
+                    ExprKind::LambdaParameter {
+                        lambda,
+                        ordinal: u32::from(index == 2),
+                    },
+                )
+                .unwrap();
+            unit.insert(
+                lambda,
+                None,
+                result_type.clone(),
+                ExprKind::Lambda {
+                    parameter_types: parameter_types.to_vec().into_boxed_slice(),
+                    body,
+                },
+            )
+            .unwrap();
+            arguments.push(
+                unit.root(
+                    lambda,
+                    EvaluationDemand::Value,
+                    RootScope::AggregateCallback(index as u32),
+                )
+                .unwrap(),
+            );
+        }
         let origin = if call.phase.produces_final_result() {
             ValueOrigin::AggregateResult { call: call.id }
         } else {
@@ -545,8 +594,14 @@ pub(crate) fn finish(
                         value_type: value_type.clone(),
                         constant: None,
                     },
-                    FunctionArgumentType::Lambda { .. }
-                    | FunctionArgumentType::CandidateGroup { .. } => {
+                    FunctionArgumentType::Lambda {
+                        parameter_types,
+                        result_type,
+                    } => StaticFunctionArgument::Lambda {
+                        parameter_types: parameter_types.clone(),
+                        result_type: result_type.clone(),
+                    },
+                    FunctionArgumentType::CandidateGroup { .. } => {
                         panic!("aggregate value channel")
                     }
                 })
@@ -644,8 +699,14 @@ fn freeze(
                     value_type: value_type.clone(),
                     constant: None,
                 },
-                FunctionArgumentType::Lambda { .. }
-                | FunctionArgumentType::CandidateGroup { .. } => panic!("aggregate value channel"),
+                FunctionArgumentType::Lambda {
+                    parameter_types,
+                    result_type,
+                } => FunctionArgument::Lambda {
+                    parameter_types: parameter_types.clone(),
+                    result_type: result_type.clone(),
+                },
+                FunctionArgumentType::CandidateGroup { .. } => panic!("aggregate value channel"),
             })
             .collect::<Vec<_>>();
         let unit = fragment.unit(node);

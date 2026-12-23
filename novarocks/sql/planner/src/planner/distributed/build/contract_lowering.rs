@@ -6982,7 +6982,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                             node,
                             emitted,
                             EvaluationDemand::Value,
-                            RootScope::Port(0),
+                            original_binding.argument_scope(ordinal),
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -7092,6 +7092,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                     EvaluationDemand::Value,
                     RootScope::Port(0),
                 )?);
+                for (ordinal, body) in call.source.arguments().iter().enumerate() {
+                    if matches!(body.kind, ExprKind::LambdaFunction { .. }) {
+                        let definition = self.lower_expression(node, body, &child.columns)?;
+                        arguments.push(self.root_definition(
+                            node,
+                            definition,
+                            EvaluationDemand::Value,
+                            RootScope::AggregateCallback(ordinal as u32),
+                        )?);
+                    }
+                }
             }
             let call_id = self.allocate_aggregate_call()?;
             let original_output_type = original_binding
@@ -9693,12 +9704,16 @@ impl<'a> ContractLoweringVisitor<'a> {
             .try_reserve_exact(args.len())
             .map_err(|_| CompileControlError::ResourceExhausted)?;
         self.work.step()?;
-        for definition in args.iter().copied() {
+        for (ordinal, definition) in args.iter().copied().enumerate() {
+            let scope = match &binding.selected.argument_types[ordinal] {
+                FunctionArgumentType::Lambda { .. } => RootScope::AggregateCallback(ordinal as u32),
+                _ => RootScope::Port(0),
+            };
             arguments.push(self.root_definition(
                 owner,
                 definition,
                 EvaluationDemand::Value,
-                RootScope::Port(0),
+                scope,
             )?);
             self.work.step()?;
         }

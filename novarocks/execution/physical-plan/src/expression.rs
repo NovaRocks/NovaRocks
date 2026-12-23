@@ -94,6 +94,35 @@ pub struct AggregateBinding {
 }
 
 impl AggregateBinding {
+    // Design: ADR-0376 (docs/adr/ADR-0376-bind-aggregate-callbacks-by-logical-position.md)
+    /// Callbacks follow the value parameters and retain their original SQL
+    /// ordinals even when a merge reads a single intermediate column.
+    pub fn callbacks(&self) -> &[crate::FunctionArgumentType] {
+        let args = &self.function.argument_types;
+        let first = args
+            .iter()
+            .position(|arg| matches!(arg, crate::FunctionArgumentType::Lambda { .. }))
+            .unwrap_or(args.len());
+        &args[first..]
+    }
+
+    pub fn argument_scope(&self, index: usize) -> novarocks_expression_types::RootScope {
+        use novarocks_expression_types::RootScope;
+        let ordinal = if self.phase.consumes_logical_arguments() {
+            index
+        } else if index == 0 {
+            return RootScope::Port(0);
+        } else {
+            self.function.argument_types.len() - self.callbacks().len() + index - 1
+        };
+        match self.function.argument_types.get(ordinal) {
+            Some(crate::FunctionArgumentType::Lambda { .. }) => {
+                RootScope::AggregateCallback(ordinal as u32)
+            }
+            _ => RootScope::Port(0),
+        }
+    }
+
     pub fn state_interpretation(
         &self,
     ) -> Option<&novarocks_scalar_types::AggregateStateInterpretation> {

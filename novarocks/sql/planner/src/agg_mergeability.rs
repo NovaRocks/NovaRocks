@@ -46,6 +46,7 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
                 | BitwiseOr
                 | BitwiseXor
                 | Checksum
+                | Reduce
                 | Histogram
                 | MapUnion
                 | Multimap
@@ -85,6 +86,12 @@ pub(crate) fn scalar_aggregate_mergeability(
     if call.distinct || !call.source.order_by().is_empty() || binding.selected.aggregate.is_none() {
         return Ok(AggMergeability::SinglePhaseOnly);
     }
+    if binding.aggregate_semantics() == Some(novarocks_functions::AggregateSemantics::Reduce)
+        && !reduce_callbacks_available(call.source.arguments(), arena)
+    {
+        // The merge input contains the state only, never the original row.
+        return Ok(AggMergeability::SinglePhaseOnly);
+    }
     if let Some(eligible) = approx_distinct_split_eligibility(call, arena, control)? {
         return Ok(if eligible {
             AggMergeability::TwoPhase
@@ -93,6 +100,15 @@ pub(crate) fn scalar_aggregate_mergeability(
         });
     }
     Ok(aggregate_mergeability_from_parts(binding, false, true))
+}
+
+fn reduce_callbacks_available(
+    arguments: &[crate::optimizer::scalar::ScalarId],
+    arena: &crate::optimizer::scalar::ScalarArena,
+) -> bool {
+    arguments.iter().skip(2).all(|body| {
+        crate::optimizer::scalar_expr::all_column_refs_match(arena, *body, |_, _| false)
+    })
 }
 
 /// The ordinary aggregate split and the DISTINCT partitioning rule both
@@ -143,6 +159,52 @@ mod tests {
     use crate::analysis::{ExprKind, SortItem, TypedExpr};
     use crate::column_id::ColumnId;
     use arrow::datatypes::DataType;
+
+    #[test]
+    fn reduce_agg_split_cannot_supply_a_source_column_to_either_body() {
+        use crate::optimizer::scalar::{ScalarArena, ScalarNode};
+        let mut arena = ScalarArena::new();
+        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
+        let input = arena.intern(ScalarNode::ColumnRef(ColumnId::new_for_test(1)), ty.clone());
+        let param = arena.intern(
+            ScalarNode::LambdaParamRef {
+                name: "s".into(),
+                slot_id: 1,
+            },
+            ty.clone(),
+        );
+        let mut lambda = |body| {
+            arena.intern(
+                ScalarNode::LambdaFunction {
+                    params: ["s", "v"]
+                        .into_iter()
+                        .zip([1, 2])
+                        .map(|(name, slot_id)| crate::common::LambdaParam {
+                            name: name.into(),
+                            slot_id,
+                            value_type: ty.clone(),
+                        })
+                        .collect(),
+                    body,
+                },
+                ty.clone(),
+            )
+        };
+        let local = lambda(param);
+        let captured = lambda(input);
+        assert!(reduce_callbacks_available(
+            &[input, input, local, local],
+            &arena
+        ));
+        assert!(!reduce_callbacks_available(
+            &[input, input, local, captured],
+            &arena
+        ));
+        assert!(!reduce_callbacks_available(
+            &[input, input, captured, local],
+            &arena
+        ));
+    }
 
     fn arg(ty: DataType) -> TypedExpr {
         TypedExpr {

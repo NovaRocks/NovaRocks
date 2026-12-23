@@ -48,6 +48,7 @@ pub struct ExprCreation<'a, H, F: ValueSchemaCreationFactory<H>> {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct CompiledRoot {
+    pub(crate) original: ExprId,
     pub definition: CompiledExprId,
     pub demand: novarocks_scalar_types::EvaluationDemand,
     pub scope: RootScope,
@@ -328,6 +329,7 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
                 .input_value()
             {
                 let index = match root.scope {
+                    RootScope::AggregateCallback(_) => None,
                     RootScope::Port(i) => indexes.get(i as usize),
                     RootScope::AllPorts => indexes.get(scopes.ports.len()),
                 }
@@ -359,6 +361,7 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
             stack.extend(use_.arguments.iter().rev().copied());
         }
         roots.push(CompiledRoot {
+            original: root.definition,
             definition: lowered.ids[&root.definition],
             demand: root.demand,
             scope: root.scope,

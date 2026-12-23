@@ -121,6 +121,7 @@ pub(crate) fn validate_aggregate_merge_state_observed<'a>(
 pub struct AggregateCallContract {
     call: Arc<FunctionCallContract>,
     phase: AggregateKernelPhase,
+    value_count: usize,
     distinct: bool,
     order_keys: Arc<[AggregateOrderKey]>,
     state_input_type: Option<FunctionValueType>,
@@ -207,6 +208,13 @@ impl AggregateCallContract {
         } = options;
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
             .map_err(compile_failure)?;
+        let value_count = call
+            .selected()
+            .argument_types
+            .iter()
+            .take(call.logical_argument_count())
+            .take_while(|arg| matches!(arg, FunctionArgumentType::Value(_)))
+            .count();
         let result = (|| {
             if call.kind() != FunctionKind::Aggregate
                 || call.effects().argument_control != ArgumentControl::Aggregate
@@ -233,11 +241,13 @@ impl AggregateCallContract {
             if logical > channels.len() {
                 return Err(invalid("aggregate logical/order channel shape differs"));
             }
-            for channel in channels {
-                if !matches!(channel, FunctionArgumentType::Value(_)) {
-                    return Err(invalid("aggregate channel cannot be a lambda"));
-                }
+            for (index, channel) in channels.iter().enumerate() {
                 work.step().map_err(compile_failure)?;
+                match channel {
+                    FunctionArgumentType::Value(_) if index < value_count || index >= logical => {}
+                    FunctionArgumentType::Lambda { .. } if index < logical => {}
+                    _ => return Err(invalid("aggregate argument has an invalid channel role")),
+                }
             }
             if let Some(original) = &state_interpretation {
                 if original.order_keys.len() != channels.len() - logical {
@@ -313,6 +323,7 @@ impl AggregateCallContract {
         }
         Ok(Self {
             call,
+            value_count,
             phase,
             distinct,
             order_keys,
@@ -375,7 +386,7 @@ impl AggregateCallContract {
         &self.order_keys
     }
     pub fn logical_argument_types(&self) -> impl ExactSizeIterator<Item = &FunctionValueType> {
-        self.call.selected().argument_types[..self.call.logical_argument_count()]
+        self.call.selected().argument_types[..self.value_count]
             .iter()
             .map(value_type)
     }
@@ -700,12 +711,13 @@ pub fn resolved_aggregate_signature_from_binding(
         .selected
         .argument_types
         .into_iter()
-        .map(|argument| match argument {
-            FunctionArgumentType::Value(value) => Ok(value.data_type().clone()),
-            FunctionArgumentType::Lambda { .. } | FunctionArgumentType::CandidateGroup { .. } => {
-                Err(FunctionResolutionError::BadSignature(
+        .filter_map(|argument| match argument {
+            FunctionArgumentType::Value(value) => Some(Ok(value.data_type().clone())),
+            FunctionArgumentType::Lambda { .. } => None,
+            FunctionArgumentType::CandidateGroup { .. } => {
+                Some(Err(FunctionResolutionError::BadSignature(
                     "aggregate update channel requires a value".into(),
-                ))
+                )))
             }
         })
         .collect::<Result<Vec<_>, _>>()?;

@@ -34,10 +34,12 @@ impl RootOrdinal {
         self.0
     }
 }
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RootScope {
     Port(u32),
     AllPorts,
+    /// Logical argument ordinal, independent of the number of value inputs.
+    AggregateCallback(u32),
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct ExprPort {

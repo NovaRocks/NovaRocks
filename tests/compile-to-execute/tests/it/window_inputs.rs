@@ -106,6 +106,72 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
         ],
     )
     .unwrap();
+    check_window(&program, node, batch, &Int64Array::from(vec![14; 3]));
+}
+
+#[test]
+fn reduce_agg_actual_window_calls_update_in_frame_order() {
+    check_reduce_window(
+        "SELECT reduce_agg(k,BIGINT '0',(s,v)->10*s+v,(a,b)->a/0 ORDER BY k DESC)
+         OVER (ORDER BY k ROWS UNBOUNDED PRECEDING) FROM fixture.source",
+        &Int64Array::from(vec![1, 12, 123]),
+    );
+}
+
+#[test]
+fn reduce_agg_window_recovers_a_null_slice_before_output() {
+    check_reduce_window(
+        "SELECT reduce_agg(k,CAST('init' AS VARCHAR),
+         (s,v)->IF(v=1,CAST(NULL AS VARCHAR),IF(s IS NULL,'ok',s)),(a,b)->a)
+         OVER (ORDER BY k ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+         FROM fixture.source",
+        &arrow::array::StringViewArray::from(vec!["ok"; 3]),
+    );
+}
+
+fn check_reduce_window(sql: &str, expected: &dyn arrow::array::Array) {
+    let source = novarocks_sql_testkit::sql_source_in(
+        crate::fixtures::product_functions(),
+        sql,
+        DataType::Int64,
+    );
+    let catalog = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let programs = crate::programs::programs_with_checked_catalogue(&source, &catalog);
+    let mut seen = 0;
+    for program in programs.values() {
+        for (index, node) in program.graph().nodes().iter().enumerate() {
+            let ProgramNodeKind::Analytic {
+                input, functions, ..
+            } = node.kind()
+            else {
+                continue;
+            };
+            assert!(functions[0].function_order_by.is_empty());
+            assert_eq!(functions[0].callbacks.len(), 2);
+            let layout = program.graph().nodes()[input.index()].output_layout();
+            let batch = RecordBatch::try_new(
+                layout.schema().clone(),
+                vec![Arc::new(Int64Array::from(vec![1, 2, 3]))],
+            )
+            .unwrap();
+            check_window(program, ProgramNodeId::new(index), batch, expected);
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 1);
+}
+
+fn check_window(
+    program: &Arc<novarocks_local_program::LocalProgram>,
+    node: ProgramNodeId,
+    batch: RecordBatch,
+    expected: &dyn arrow::array::Array,
+) {
+    let ProgramNodeKind::Analytic { input, .. } = program.graph().nodes()[node.index()].kind()
+    else {
+        unreachable!()
+    };
+    let layout = program.graph().nodes()[input.index()].output_layout();
     let schema = ChunkSchema::from_compiled_layout(layout).unwrap();
     for funded in [false, true] {
         let mut builder = ExecutionFunctionSetBuilder::new();
@@ -148,19 +214,15 @@ fn runtime_scalar_memory_actual_sql_window_target_uses_same_binding() {
             )
             .unwrap();
         processor.signal_eos().unwrap();
-        let mut values = Vec::new();
+        let mut offset = 0;
         for chunk in processor.collect_until_finished().unwrap() {
-            values.extend(
-                chunk
-                    .columns()
-                    .last()
-                    .unwrap()
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .unwrap()
-                    .iter(),
+            let values = chunk.columns().last().unwrap();
+            assert_eq!(
+                values.as_ref(),
+                expected.slice(offset, values.len()).as_ref()
             );
+            offset += values.len();
         }
-        assert_eq!(values, vec![Some(14); 3]);
+        assert_eq!(offset, expected.len());
     }
 }

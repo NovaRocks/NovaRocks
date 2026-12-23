@@ -53,6 +53,80 @@ use novarocks_sql_testkit::packages::source_packages_with_declared_read_fields;
 use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 use prost::Message;
 
+#[test]
+fn reduce_agg_codec_preserves_callback_identity_and_rejects_wrong_stage_roots() {
+    let fields = [Field::new("x", DataType::Int64, false)];
+    let source = sql_source_with_declared_fields_in(
+        crate::fixtures::product_functions(),
+        "SELECT reduce_agg(x,BIGINT '0',(s,v)->s+v*v,(a,b)->a+b) FROM fixture.source",
+        &fields,
+    );
+    let control = novarocks_functions::binding_test_control();
+    let model = FragmentDecodeResourceModel::try_new(control).unwrap();
+    let mut lengths = Vec::new();
+    for package in source_packages_with_declared_read_fields(&source, &fields).values() {
+        let wire = encode_fragment_package(package, control).unwrap();
+        if wire.aggregate_bindings.is_empty() {
+            continue;
+        }
+        let program = compile(wire.clone());
+        let ProgramNodeKind::Aggregate { functions, .. } = aggregate(&program).kind() else {
+            unreachable!()
+        };
+        let values = functions[0].inputs.len();
+        lengths.push(values);
+        assert_eq!(functions[0].callbacks.len(), 2);
+        for change in 0..6 {
+            let mut bad = wire.clone();
+            let call = bad
+                .fragment
+                .as_mut()
+                .unwrap()
+                .nodes
+                .iter_mut()
+                .find_map(|n| match &mut n.kind {
+                    Some(Kind::Aggregate(node)) => Some(&mut node.calls[0]),
+                    _ => None,
+                })
+                .unwrap();
+            let args = &mut call.argument_roots;
+            match change {
+                0 => args.swap(values, values + 1),
+                1 | 2 => {
+                    args.remove(values + change - 1);
+                }
+                3 => args[values + 1] = args[0],
+                4 => bad.aggregate_bindings[0].state_format.push_str("-foreign"),
+                _ => {
+                    let id = bad.aggregate_bindings[0].function_binding_id.unwrap();
+                    bad.function_bindings
+                        .iter_mut()
+                        .find(|f| f.id == id)
+                        .unwrap()
+                        .overload_id
+                        .push_str("-foreign");
+                }
+            }
+            let bytes = bad.encode_to_vec();
+            if let Ok(decoded) = decode_fragment_package(&bytes, &model, &decode_limits(), control)
+            {
+                assert!(
+                    novarocks_local_compiler::compile_fragment(
+                        validate_package(Arc::new(decoded)),
+                        &installed_builtin_owner_catalogue(),
+                        compile_options(),
+                        control
+                    )
+                    .is_err(),
+                    "accepted mutation {change} with {values} inputs"
+                );
+            }
+        }
+    }
+    lengths.sort();
+    assert_eq!(lengths, [1, 2]);
+}
+
 struct Control;
 
 impl KernelEvaluationControl for Control {
