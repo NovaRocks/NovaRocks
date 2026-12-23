@@ -137,6 +137,27 @@ impl ControlCore {
         })
     }
 
+    /// Estimate only the inline key and value bytes. Excludes backing
+    /// allocations and allocator overhead.
+    pub fn inventory(&self) -> crate::control::ControlRetentionInventory {
+        let metadata_bytes_estimate = self
+            .entries
+            .len()
+            .checked_mul(size_of::<(QueryExecutionId, Entry)>())
+            .and_then(|bytes| {
+                bytes.checked_add(
+                    self.fenced
+                        .len()
+                        .checked_mul(size_of::<CoordinatorProcessId>())?,
+                )
+            });
+        crate::control::ControlRetentionInventory {
+            directory_records: self.entries.len(),
+            coordinator_fences: self.fenced.len(),
+            metadata_bytes_estimate,
+        }
+    }
+
     pub fn next_due(&self) -> Option<MonotonicInstant> {
         self.early_deadlines.first().map(|(at, _)| *at)
     }

@@ -129,7 +129,7 @@ pub struct ProcessMemoryProtection {
 }
 
 impl ProcessMemoryProtection {
-    pub(super) fn skipped(outcome: ProcessMemoryOutcome) -> Self {
+    pub(crate) fn skipped(outcome: ProcessMemoryOutcome) -> Self {
         Self {
             candidates: Vec::new(),
             selected: None,

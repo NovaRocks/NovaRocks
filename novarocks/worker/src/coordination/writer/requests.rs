@@ -35,6 +35,8 @@ impl RequestKind {
 }
 impl NodeTask {
     pub(super) fn request(&mut self, request: Box<NodeRequest>) -> Result<(), CoreError> {
+        #[cfg(novarocks_dev_controls)]
+        let inject_panic = request.inject_panic;
         let NodeRequest {
             operation,
             deadline,
@@ -51,6 +53,10 @@ impl NodeTask {
             body: Some(Box::new(kind)),
         };
         self.replies.insert(token, waiting);
+        #[cfg(novarocks_dev_controls)]
+        if inject_panic {
+            panic!("injected node writer failure");
+        }
         let kind = self.replies[&token]
             .body
             .as_deref()

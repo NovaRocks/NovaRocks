@@ -64,6 +64,10 @@ pub(crate) struct Host {
     pub(crate) entered: Notify,
     pub(crate) prepare: Gate,
     pub(crate) started: Notify,
+    pub(crate) hold_next: std::sync::atomic::AtomicBool,
+    pub(crate) before_install: Notify,
+    pub(crate) second: Gate,
+    pub(crate) refused: std::sync::atomic::AtomicBool,
     pub(crate) launch: Gate,
     pub(crate) apply: Gate,
     pub(crate) applying: Notify,
@@ -119,6 +123,22 @@ impl TaskPreparer for Host {
             }]
             .into()
         });
+        if self.hold_next.swap(false, Ordering::SeqCst) {
+            self.before_install.notify_one();
+            self.second.block();
+            assert!(
+                self.aborted.load(Ordering::SeqCst) > 0,
+                "installation must see the revoked grant"
+            );
+            self.refused.store(true, Ordering::SeqCst);
+            return Err(PreparationFailure {
+                failure: crate::HostRejection::from_domain(
+                    novarocks_execution_types::TaskFailureCategory::Internal,
+                    ExecutionFault("test installation fenced"),
+                ),
+                cleanup: None,
+            });
+        }
         self.entered.notify_one();
         self.prepare.block();
         self.record(Stage::Preparing);

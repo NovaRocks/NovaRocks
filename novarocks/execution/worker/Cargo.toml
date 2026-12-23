@@ -48,6 +48,7 @@ tokio-stream.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 uuid = { workspace = true, features = ["v7"] }
 futures.workspace = true
 arrow-buffer.workspace = true

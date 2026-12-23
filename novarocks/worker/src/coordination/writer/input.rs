@@ -194,6 +194,11 @@ impl NodeTask {
                 self.draining = true;
                 Input::Drain
             }
+            NodeMessage::Tick => return Ok(()),
+            #[cfg(novarocks_dev_controls)]
+            NodeMessage::WorkFailed => Input::HostWorkFailed,
+            #[cfg(novarocks_dev_controls)]
+            NodeMessage::Panic => panic!("injected node writer failure"),
             NodeMessage::OwnerFenced => Input::OwnerFenced,
             NodeMessage::IngressClosed => Input::IngressClosed,
         };
@@ -281,6 +286,12 @@ impl NodeTask {
         }
         row.exited = true;
         row.execution.control.finished();
+        self.route
+            .published
+            .controls
+            .write()
+            .expect("execution controls")
+            .remove(&task);
         let endpoints = row.endpoints.take();
         if endpoints.is_some() {
             self.dispose(endpoints)

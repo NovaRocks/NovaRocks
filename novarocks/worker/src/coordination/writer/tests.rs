@@ -195,6 +195,7 @@ impl Fixture {
             report: Arc::new(|_, _| {}),
             handoff: Arc::new(|_| {}),
             coordinator: executor,
+            ingress_closed: watch::channel(false).1,
         };
         let op = task_operation_id();
         let (slot, reply) = ReplySlot::pair();
@@ -311,7 +312,7 @@ impl Fixture {
             200,
         )
     }
-    fn abort(&self) -> ReplyWait<RequestReply> {
+    pub(crate) fn abort(&self) -> ReplyWait<RequestReply> {
         let op = task_operation_id();
         self.enqueue(
             op,
@@ -319,7 +320,7 @@ impl Fixture {
             200,
         )
     }
-    fn cancel(&self) -> ReplyWait<RequestReply> {
+    pub(crate) fn cancel(&self) -> ReplyWait<RequestReply> {
         let op = task_operation_id();
         self.enqueue(
             op,

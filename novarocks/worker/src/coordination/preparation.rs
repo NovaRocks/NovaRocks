@@ -52,6 +52,8 @@ struct State {
     waiting_bytes: u64,
     running: usize,
     running_bytes: u64,
+    withdrawn: u64,
+    exited: u64,
     #[cfg(novarocks_dev_controls)]
     paused: bool,
 }
@@ -67,6 +69,8 @@ pub(crate) struct Usage {
     pub waiting_bytes: u64,
     pub running: usize,
     pub running_bytes: u64,
+    pub withdrawn: u64,
+    pub exited: u64,
     pub oldest: Duration,
 }
 
@@ -105,6 +109,7 @@ impl Queue {
                 ..
             } = state.waiting.remove(i).expect("waiting task");
             state.waiting_bytes -= bytes;
+            state.withdrawn += 1;
             drop(state);
             let _ = reply.send(Preparation::Withdrawn(compile));
         }
@@ -115,6 +120,8 @@ impl Queue {
             waiting: state.waiting.len(),
             waiting_bytes: state.waiting_bytes,
             running: state.running,
+            withdrawn: state.withdrawn,
+            exited: state.exited,
             running_bytes: state.running_bytes,
             oldest: state
                 .waiting
@@ -161,6 +168,7 @@ impl Queue {
             };
             let mut state = self.state.lock().expect("preparation queue");
             state.running -= 1;
+            state.exited += 1;
             state.running_bytes -= bytes;
             drop(state);
             let _ = reply.send(result);

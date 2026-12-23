@@ -81,6 +81,8 @@ pub(crate) struct NodeRequest {
     pub operation: TaskOperationId,
     pub kind: RequestKind,
     pub reply: ReplySlot<RequestReply>,
+    #[cfg(novarocks_dev_controls)]
+    pub inject_panic: bool,
     body_bytes: u64,
 }
 
@@ -145,6 +147,11 @@ pub(crate) enum NodeMessage {
     Drain,
     IngressClosed,
     OwnerFenced,
+    Tick,
+    #[cfg(novarocks_dev_controls)]
+    Panic,
+    #[cfg(novarocks_dev_controls)]
+    WorkFailed,
 }
 
 impl NodeRequest {
@@ -162,6 +169,8 @@ impl NodeRequest {
             operation,
             kind,
             reply,
+            #[cfg(novarocks_dev_controls)]
+            inject_panic: false,
             body_bytes,
         }
     }

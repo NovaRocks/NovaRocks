@@ -58,6 +58,16 @@ mod convergence;
     )
 )]
 mod coordination;
+#[cfg(novarocks_dev_controls)]
+pub mod node_coordination {
+    pub use crate::coordination::{
+        api::*,
+        subscription::ObservationProjection,
+        worker_control::{
+            WorkerNodeConfig, WorkerNodeRuntime, WorkerNodeShutdownError, WorkerNodeStartRefusal,
+        },
+    };
+}
 pub use coordination::ports::{
     ExecutionOutcome, PreparationFailure, PreparationWork, PreparedTask, StoppedExecution,
     TaskEndpoints, TaskPreparer,

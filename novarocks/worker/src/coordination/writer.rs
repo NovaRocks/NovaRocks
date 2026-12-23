@@ -72,10 +72,13 @@ pub(crate) type ReportToWorker = Arc<dyn Fn(Instance, Report) + Send + Sync>;
 pub(crate) type Handoff = Arc<dyn Fn(OutstandingJobs<NodeJob, ()>) + Send + Sync>;
 type Exit = (NodeJob, Result<(), tokio::task::JoinError>);
 
+type Controls = BTreeMap<TaskIdentity, (PayloadId, std::sync::Weak<super::execution_job::Control>)>;
 pub(crate) struct Board {
+    pub controls: RwLock<Controls>,
     pub header: HeaderClaim,
     pub credential: RwLock<Option<CredentialUpdate>>,
     pub failed: AtomicBool,
+    pub retired: AtomicBool,
     pub closed: OnceLock<NodeExecutionClose>,
     pub retention: publication::FinalInfoExpiry,
     pub final_info: watch::Sender<Option<publication::FinalNodeExecutionResult>>,
@@ -123,6 +126,7 @@ pub(crate) struct Services {
     pub report: ReportToWorker,
     pub handoff: Handoff,
     pub coordinator: JobExecutor,
+    pub ingress_closed: watch::Receiver<bool>,
 }
 pub(crate) struct Task {
     pub execution: Execution,
@@ -149,6 +153,7 @@ pub(crate) struct NodeTask {
     pub cleanup: JobScope<NodeJob, ()>,
     pub released: Arc<OnceLock<Released>>,
     pub release_started: bool,
+    pub release_published: bool,
     pub tasks: BTreeMap<TaskIdentity, Task>,
     pub replies: BTreeMap<NonZeroU64, Waiting>,
     pub streams: BTreeMap<NonZeroU64, ReplySlot<OpenResult>>,
@@ -180,9 +185,11 @@ impl NodeTask {
         let core = NodeExecutionCore::new(instance.node, instance.id, claim, services.config)?;
         let inbox = Inbox::default();
         let published = Arc::new(Board {
+            controls: RwLock::default(),
             header: claim,
             credential: RwLock::new(Some(header.initial_credential().clone())),
             failed: AtomicBool::new(false),
+            retired: AtomicBool::new(false),
             closed: OnceLock::new(),
             retention: Arc::default(),
             final_info: watch::channel(None).0,
@@ -227,6 +234,7 @@ impl NodeTask {
             services,
             released: Arc::default(),
             release_started: false,
+            release_published: false,
             tasks: BTreeMap::new(),
             replies: BTreeMap::new(),
             streams: BTreeMap::new(),
@@ -289,7 +297,7 @@ impl NodeTask {
             tokio::task::yield_now().await;
         }
     }
-    fn turn(&mut self) -> Result<(), CoreError> {
+    pub(super) fn turn(&mut self) -> Result<(), CoreError> {
         while let Some(exit) = self.business.try_next() {
             self.exits.push_back(exit)
         }

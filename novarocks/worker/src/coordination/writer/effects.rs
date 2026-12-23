@@ -230,6 +230,12 @@ impl NodeTask {
                 bytes,
             },
         );
+        self.route
+            .published
+            .controls
+            .write()
+            .expect("execution controls")
+            .insert(task, (payload, Arc::downgrade(&execution.control)));
         self.tasks.insert(
             task,
             Task {
@@ -373,6 +379,8 @@ impl NodeTask {
         let credential = board.credential.write().expect("node credential").take();
         self.dispose(credential);
         self.local.exited();
+        self.release_published = true;
+        self.route.published.retired.store(true, Ordering::Release);
         tracing::debug!(node=?self.instance.node,"Node execution resources retired");
     }
 }

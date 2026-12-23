@@ -5035,6 +5035,7 @@ dependencies = [
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-control-runtime",
+ "novarocks-coordination-runtime",
  "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-testkit",

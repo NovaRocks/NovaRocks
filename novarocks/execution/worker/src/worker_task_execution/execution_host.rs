@@ -8827,6 +8827,32 @@ pub(crate) mod tests {
             assert!(host.task_runtime(identity).is_none());
         }
 
+        #[test]
+        fn worker_writer_installs_and_retires_a_compiled_scan_before_removal() {
+            use crate::compiled_scan_binding::tests::scan_producer_package;
+            let (package, receiver, ordinal) = scan_producer_package();
+            let facts = Arc::new(ScanNodeExecutionFacts::default());
+            let host = Arc::new(scan_host(facts.clone()));
+            let task = super::identity(68, 1, 1);
+            let descriptor = producer_descriptor(task, receiver, ordinal);
+            crate::worker_task_execution::tests::node_fixture::run_compiled(
+                Arc::new(AcceptingNodeExecutionHost {
+                    queries: host.queries.clone(),
+                    facts: facts.clone(),
+                }),
+                host.clone(),
+                host.execution_runtime.execution_health(),
+                descriptor,
+                TaskCreationInput::new(package_carrier(&package)),
+            );
+            assert_eq!(
+                *facts.0.compiled_filter_bindings.lock().unwrap(),
+                vec![BTreeSet::new()]
+            );
+            assert!(host.task_runtime(task).is_none());
+            host.root_producer_pool.shutdown().unwrap();
+        }
+
         // Exactly one interpreter per process: neither host reads the other
         // interpreter's carrier, and a package it cannot compile is refused
         // as content, before anything is prepared.

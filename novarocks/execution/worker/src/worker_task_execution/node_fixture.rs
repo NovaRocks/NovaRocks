@@ -1019,3 +1019,118 @@ fn fact_bytes(fact: &Fact) -> Result<usize, ObservationProjectionError> {
     .map(|wire| wire.encoded_len())
     .map_err(|_| ObservationProjectionError::InvalidFact)
 }
+
+#[cfg(test)]
+pub fn run_compiled(
+    host: Arc<dyn novarocks_worker::NodeExecutionHost>,
+    execution: Arc<dyn novarocks_worker::TaskPreparer>,
+    health: Arc<ExecutionHealth>,
+    descriptor: TaskDescriptor,
+    input: TaskCreationInput,
+) {
+    use novarocks_execution_types::testkit::task_operation_id;
+    use novarocks_worker::{FilterSenders, SharedHostFactory, node_coordination as node};
+    struct Factory(Arc<dyn novarocks_worker::NodeExecutionHost>);
+    struct Instance {
+        node_execution: NodeExecutionRef,
+        original: Arc<dyn novarocks_worker::NodeExecutionHost>,
+    }
+    impl SharedHostFactory for Factory {
+        fn create(
+            self: Arc<Self>,
+            node_execution: NodeExecutionRef,
+            _: FilterSenders,
+        ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+            Ok(Arc::new(Instance {
+                node_execution,
+                original: self.0.clone(),
+            }))
+        }
+    }
+    impl NodeExecutionHostInstance for Instance {
+        fn node_execution(&self) -> NodeExecutionRef {
+            self.node_execution
+        }
+        fn materialize(
+            &self,
+            request: SharedFactsRequest<'_>,
+            _control: &dyn novarocks_worker::NodeExecutionMaterializationControl,
+        ) -> Result<(), HostRejection> {
+            assert_eq!(request.node_execution(), self.node_execution);
+            self.original.materialize(request)
+        }
+        fn release(&self) -> FinalNodeExecutionEvidence {
+            self.original.release(self.node_execution)
+        }
+        fn advance_shared_domain(
+            &self,
+            domain: &novarocks_execution_types::NodeExecutionDomainUpdate,
+        ) -> Result<(), HostRejection> {
+            self.original
+                .advance_shared_domain(self.node_execution, domain)
+        }
+    }
+    let data = crate::execution_test_support::test_worker_runtime();
+    let task = descriptor.identity();
+    let node = descriptor.node_execution();
+    let ports = crate::task_execution_observation::worker_task_execution_ports(
+        novarocks_execution::runtime::termination::Termination::worker(Duration::from_secs(5)),
+        health,
+        None,
+        None,
+    );
+    ports.local_activity().bind_schedule_observation(
+        &crate::execution_test_support::test_local_memory().create_service_observation(),
+    );
+    let runtime = node::WorkerNodeRuntime::start(node::WorkerNodeConfig {
+        observation: node::ObservationProjection {
+            fact_bytes: |_| Ok(16),
+            max_frame_bytes: nz(8192),
+        },
+        backend: task.worker_process_id(),
+        clock: Arc::new(ManualClock::new()),
+        node_execution_factory: Arc::new(Factory(host)),
+        execution,
+        execution_ports: ports,
+        node_execution: NodeExecutionConfig {
+            client_timeout: Duration::from_secs(120),
+            info_max_age: Duration::from_secs(300),
+            metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
+        },
+        preparation: novarocks_worker::TaskPreparationLimits::try_new(1).unwrap(),
+        coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(data.clone()),
+        data: data.clone(),
+    })
+    .unwrap();
+    let control = runtime.task_control();
+    let deadline = control.now().saturating_add(Duration::from_secs(10));
+    data.block_on(async{
+        let header=NodeExecutionCreationHeader::new(task_operation_id(),node,Arc::new(Content),Arc::new(Content),Arc::new(Content),
+            CredentialUpdate::new(CredentialDomainId::new(1),CredentialEpoch::FIRST,Arc::new(Secret)),
+            novarocks_execution_types::OperationIdentity::Background);
+        let established=control.establish(header,deadline).await.unwrap();
+        assert!(matches!(established.body(),WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted));
+        let accepted=control.create(Arc::new(CreateTask::new(task_operation_id(),descriptor)),input,0,deadline,
+            novarocks_worker::WorkerIngressResponsibility::from_admitted(Arc::new(ComponentIngressBacking))).await.unwrap();
+        assert!(matches!(accepted.reply(),node::WorkerCreateReply::NodeExecution(WorkerNodeExecutionReplyBody::Create{outcome:OperationOutcome::Accepted,..})));
+        tokio::time::timeout(Duration::from_secs(10),async{
+            loop{
+                if let Some(status)=control.status_for_test(task){
+                    if status.installed(){break}
+                    assert!(!status.is_terminal(),"{status:?}");
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        control.abort(AbortNodeExecution::new(task_operation_id(),node,AbortCause::QueryFailed),deadline).await.unwrap();
+    });
+    runtime.begin_drain().unwrap();
+    runtime.confirm_ingress_closed().unwrap();
+    assert!(
+        runtime
+            .drain_until(Instant::now() + Duration::from_secs(10))
+            .is_ok()
+    );
+    assert!(control.node_execution_for_task(task).is_none());
+    assert_eq!(control.metrics_snapshot().active_tasks, 0);
+}
