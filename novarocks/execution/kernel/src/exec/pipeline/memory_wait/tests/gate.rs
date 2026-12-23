@@ -189,6 +189,15 @@ fn attributed_driver(
     credit: Option<Arc<SinkCredit>>,
     union: Option<UnionAllSharedState>,
 ) -> ExchangeFixture {
+    attributed_source_driver(query_id, credit, union, None)
+}
+
+fn attributed_source_driver(
+    query_id: QueryId,
+    credit: Option<Arc<SinkCredit>>,
+    union: Option<UnionAllSharedState>,
+    source: Option<Box<dyn Operator>>,
+) -> ExchangeFixture {
     let (runtime, manager, notification) = component_worker_runtime(test_execution_function_set());
     let query = manager
         .open_query(
@@ -218,13 +227,13 @@ fn attributed_driver(
     exchange.accept(chunk(1)).unwrap();
     let rows = Arc::new(AtomicUsize::new(0));
     let operators: Vec<Box<dyn Operator>> = vec![
-        match union {
+        source.unwrap_or_else(|| match union {
             Some(shared) => {
                 shared.bind_runtime(&state).unwrap();
                 UnionAllSourceOperatorFactory::new(shared, 1).create(1, 0)
             }
             None => LocalExchangeSourceOperatorFactory::new(1, 1, exchange.clone()).create(1, 0),
-        },
+        }),
         Box::new(RetainingSink {
             block: None,
             rows: rows.clone(),
@@ -774,4 +783,37 @@ fn local_exchange_and_union_recover_the_original_edge_while_intake_remains_restr
         drop(driver);
         task.runtime.shutdown_driver_execution().unwrap();
     }
+}
+
+#[test]
+fn intersect_tail_settles_only_after_sink_credit_returns_without_a_pool_refund() {
+    let target = crate::exec::pipeline::driver_step::WorkPages::ENGINE.rows();
+    let (source, drained) = crate::exec::operators::setop::staged::two_intersect_ranges(target);
+    let credit = Arc::new(SinkCredit {
+        intake_deadline: None,
+        writable: AtomicBool::new(false),
+        event: Arc::new(Observable::new()),
+    });
+    let mut fixture = attributed_source_driver(
+        QueryId::new(17, 91),
+        Some(credit.clone()),
+        None,
+        Some(source),
+    );
+    assert_eq!(
+        fixture.driver.process(TURN),
+        DriverState::Blocked(BlockedReason::Memory)
+    );
+    assert_eq!(fixture.rows.load(Ordering::Relaxed), target);
+    assert!(!drained());
+    let balance = fixture.runtime.node_memory().watch_pool_decrease().unwrap();
+    credit.writable.store(true, Ordering::Release);
+    credit.event.notify_observers();
+    assert!(!balance.notification().is_ready());
+    assert_eq!(fixture.driver.process(TURN), DriverState::Finished);
+    assert_eq!(fixture.rows.load(Ordering::Relaxed), target + 1);
+    assert!(drained());
+    assert!(fixture.runtime.node_memory().waits().is_empty());
+    fixture.pool.publish_capacity_bytes(fixture.capacity);
+    fixture.runtime.shutdown_driver_execution().unwrap();
 }

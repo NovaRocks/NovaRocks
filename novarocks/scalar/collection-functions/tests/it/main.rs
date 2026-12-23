@@ -25,6 +25,7 @@ mod map_projection;
 mod order;
 mod relation;
 mod structure;
+mod unnest;
 
 use novarocks_collection_functions::CollectionFunctions;
 use novarocks_functions::{

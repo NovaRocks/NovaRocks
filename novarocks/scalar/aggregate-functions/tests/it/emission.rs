@@ -734,3 +734,163 @@ fn local_distinct_compile_refusal_never_publishes_partial_recipe() {
         }
     }
 }
+
+#[test]
+fn per_group_estimates_include_inline_intermediate_state() {
+    let input: ArrayRef = Arc::new(Float64Array::from(vec![42.0]));
+    for name in ["avg", "corr"] {
+        let inputs = vec![input.clone(); if name == "avg" { 1 } else { 2 }];
+        let mut handle = prepare_handle(name, &inputs);
+        handle.prepare_local_stages(&Compile).unwrap();
+        let partial = handle.local_stages().unwrap().partial();
+        let groups = column(partial, &Arc::new(Host::default()));
+        let bytes = partial.state_layout().pad_to_align().size();
+        assert!(bytes > 0);
+        assert_eq!(groups.group_state_bytes(0).unwrap(), bytes as u128);
+        assert!(groups.group_state_bytes(1).is_err());
+    }
+}
+
+#[test]
+fn output_estimates_follow_each_group_in_a_shared_column() {
+    use arrow_array::{ListArray, StringArray, types::Float64Type};
+    let text: ArrayRef = Arc::new(StringArray::from(vec!["a".repeat(4096)]));
+    let value: ArrayRef = Arc::new(Int64Array::from(vec![2]));
+    let targets: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>([Some(
+        vec![Some(0.5); 512],
+    )]));
+    let inputs = [FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Utf8, true),
+        constant: None,
+    }];
+    let request = FunctionBindingRequest {
+        expected_result_type: None,
+        arguments: &inputs,
+        logical_argument_count: 1,
+    };
+    let count = builtin_engine_function_catalog()
+        .resolve_distinct_aggregate("count", request, &Compile)
+        .unwrap();
+    let frequency = vec![value.clone(), text.clone(), value];
+    let percentile = vec![Arc::new(Float64Array::from(vec![7.0])) as ArrayRef, targets];
+    for (handle, values) in [
+        (prepare_bound_handle(count, request), vec![text]),
+        (
+            prepare_handle("approx_most_frequent", &frequency),
+            frequency,
+        ),
+        (prepare_handle("approx_percentile", &percentile), percentile),
+    ] {
+        let control = Control::default();
+        let host = Arc::new(Host::default());
+        let mut groups = column(&handle, &host);
+        groups.push(&control).unwrap();
+        let initial = groups.group_state_bytes(0).unwrap();
+        let arguments = values
+            .iter()
+            .map(EvaluatedArgument::Column)
+            .collect::<Vec<_>>();
+        let input = SelectedAggregateUpdateInput::try_new(
+            handle.contract(),
+            Selection::all(1),
+            &arguments,
+            &[],
+            &control,
+        )
+        .unwrap();
+        groups
+            .prepare_update_batch_evaluation(&[1], input, &control)
+            .unwrap()
+            .run(&control)
+            .unwrap();
+        assert_eq!(groups.group_state_bytes(0).unwrap(), initial);
+        assert!(groups.group_state_bytes(1).unwrap() >= initial + 4096);
+        drop(groups);
+        assert_eq!(host.ledger.lock().unwrap().bytes, 0);
+    }
+}
+
+#[test]
+fn top_k_and_distinct_payloads_follow_their_backing_allocations() {
+    use novarocks_aggregate_functions::aggregate_count_distinct_core::CountDistinctState;
+    use novarocks_functions::approx_top_k_core::{
+        ApproxTopKState, evict_one_counter, merge_payload, serialize_state, update_row,
+    };
+    let host = Arc::new(Host::default());
+    let allocator = HostAggregateAllocator::try_new(host.clone()).unwrap();
+    let live = || host.ledger.lock().unwrap().bytes - allocator.metadata_bytes();
+    let mut keys = CountDistinctState::<HostAggregateAllocator>::new(allocator.clone());
+    for value in [vec![0; 19], vec![0; 19], vec![1; 4096]] {
+        keys.insert(value).unwrap();
+        assert_eq!(keys.retained_bytes(), live());
+    }
+    keys.clear();
+    assert_eq!(keys.retained_bytes(), 0);
+    assert_eq!(live(), 0);
+
+    let mut top = ApproxTopKState::new(allocator.clone());
+    let values: ArrayRef = Arc::new(arrow_array::StringArray::from(vec![
+        "x".repeat(4096),
+        "y".repeat(7),
+    ]));
+    for row in [0, 1, 1] {
+        update_row(&mut top, &values, row).unwrap();
+        assert_eq!(top.retained_bytes(), live());
+    }
+    let encoded = serialize_state(&top).unwrap();
+    let before = top.retained_bytes();
+    evict_one_counter(&mut top).unwrap();
+    assert!(top.retained_bytes() < before);
+    assert_eq!(top.retained_bytes(), live());
+    merge_payload(&mut top, &encoded).unwrap();
+    assert_eq!(top.retained_bytes(), live());
+    assert_eq!(top.entries().len(), 2);
+}
+
+#[test]
+fn variant_distinct_counts_only_new_canonical_keys() {
+    let inputs = [FunctionArgument::Value {
+        value_type: FunctionValueType::try_with_logical_type(
+            DataType::LargeBinary,
+            true,
+            novarocks_scalar_types::ValueLogicalType::Variant,
+        )
+        .unwrap(),
+        constant: None,
+    }];
+    let request = FunctionBindingRequest {
+        expected_result_type: None,
+        arguments: &inputs,
+        logical_argument_count: 1,
+    };
+    let bound = builtin_engine_function_catalog()
+        .resolve_distinct_aggregate("count", request, &Compile)
+        .unwrap();
+    let handle = prepare_bound_handle(bound, request);
+    let host = Arc::new(Host::default());
+    let mut groups = column(&handle, &host);
+    let control = Control::default();
+    let mut update = |number: u8| {
+        // Five-byte Variant with an empty dictionary and one small integer.
+        let bytes = [5, 0, 0, 0, 1, 0, 0, 3 << 2, number];
+        let value: ArrayRef = Arc::new(arrow_array::LargeBinaryArray::from(vec![bytes.as_slice()]));
+        let args = [EvaluatedArgument::Column(&value)];
+        let input = SelectedAggregateUpdateInput::try_new(
+            handle.contract(),
+            Selection::all(1),
+            &args,
+            &[],
+            &control,
+        )
+        .unwrap();
+        groups
+            .prepare_update_batch_evaluation(&[0], input, &control)
+            .unwrap()
+            .run(&control)
+            .unwrap();
+        groups.group_state_bytes(0).unwrap()
+    };
+    let first = update(1);
+    assert_eq!(first, update(1));
+    assert!(update(2) > first);
+}

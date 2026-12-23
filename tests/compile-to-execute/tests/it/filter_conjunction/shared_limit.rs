@@ -154,3 +154,26 @@ fn shared_limit_preserves_cast_errors_in_requested_batches() {
         }
     }
 }
+
+#[test]
+fn shared_limit_retires_a_pulled_batch_before_the_first_cast() {
+    let (program, node) = cast_filter();
+    let mut drivers = shared_limit_drivers_for_test(program, node, vec!["bad"], Some(7));
+    // One source step hands the original input to the edge. A zero slice
+    // returns control before the transform can evaluate its predicate.
+    assert_eq!(drivers.filtered.process(Duration::ZERO), DriverState::Ready);
+    assert_eq!(drivers.filtered_source_polls(), 1);
+    assert_eq!(
+        drivers
+            .sibling
+            .as_mut()
+            .unwrap()
+            .process(Duration::from_secs(1)),
+        DriverState::Finished
+    );
+    assert_eq!(
+        drivers.filtered.process(Duration::from_secs(1)),
+        DriverState::Finished
+    );
+    assert_eq!(drivers.filtered_source_polls(), 1);
+}

@@ -158,6 +158,7 @@ code-anchors:
 
 ### pipeline-execution
 
+- [ADR-0370](ADR-0370-batch-operator-output-under-finite-demand.md) — 局部算子如何按有限需求交付、在复制前选段并保持原错误与范围交接（active，部分替代 ADR-0313 规则 9 的前缀交付）
 - [ADR-0365](ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) — 本地交换、远端输出和 Root 如何按留存字节暂停新输入，确认和池恢复各自唤醒什么工作（active）
 
 - [ADR-0364](ADR-0364-preserve-grouping-before-pruning-aggregate-order.md) — 删除聚合调用排序前怎样保留分组行数，并独立判定窗口反转和阶段合并（active，部分替代 ADR-0274）
@@ -173,7 +174,7 @@ code-anchors:
 - [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) — 各函数族如何一次登记签名、效应、依赖与实现，按原重载传递身份、诊断及聚合语义（active，受检安装见 ADR-0285，第 5 条中普通未知调用的诊断顺序由 ADR-0348 替代，重载选择、参数上限和排序规则保留）
 - [ADR-0363](ADR-0363-let-exchange-receivers-bound-delivery.md) — 生产端如何独立切批，接收端如何给出合包目标并执行投递上限（active，部分替代 ADR-0319 第 4 条）
 - [ADR-0319](ADR-0319-share-partitioned-output-batches.md) — Exchange 如何按目的流和顺序要求积累、共享广播载荷并逐步刷尾（active，细化 ADR-0313 的发送收尾粒度，重切条件由 ADR-0363 替代）
-- [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) — Driver 为何在实际步界按时间片让出，工作页、原等待和输出批边界如何保持（active，部分替代 ADR-0187／0159／0248 的调度协作条款与 ADR-0307 的作用域、结清页和排空时点）
+- [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) — Driver 为何在实际步界按时间片让出，工作页、原等待和输出批边界如何保持（active，部分替代 ADR-0187／0159／0248 的调度协作条款与 ADR-0307 的作用域、结清页和排空时点，规则 9 的前缀交付见 ADR-0370，其余调度与排空责任保留）
 - [ADR-0307](ADR-0307-memory-waits-follow-original-work-and-step-boundaries.md) — 原 Work 的内存等待如何退出作用域、定向唤醒和保留源头排空（active，部分替代 ADR-0239 的 Execution 标量出资；按步检查和结清页见 [ADR-0313](ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md)）
 - [ADR-0293](ADR-0293-partial-limits-pair-with-exclusive-demand-driven-gathers.md) — 无序 LIMIT 如何证明独占 Gather 的直接配对、在每个发送 Task 限行，并按准确需求交付尾批或撤回（active，保留独占交付、观测和撤回，生成与直接检查见 ADR-0353）
 - [ADR-0285](ADR-0285-checked-function-installations-own-execution-admission.md) — 实际受检注册怎样与应装声明对账，并让 FE 准入与 BE 准备使用同一封存（active，承接 ADR-0185 的独立安装证据；部署兼容材料按 ADR-0295；新 builtin 的登记由 [ADR-0322](ADR-0322-author-scalar-functions-through-one-registration.md) 细化）
@@ -785,6 +786,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### memory-governance
 
+- [ADR-0370](ADR-0370-batch-operator-output-under-finite-demand.md) — 局部算子如何按有限需求交付、在复制前选段并保持原错误与范围交接（active，部分替代 ADR-0313 规则 9 的前缀交付）
 - [ADR-0366](ADR-0366-settle-retained-storage-from-public-capacities.md) — 资源估计为何只用公开请求，交付时如何结算留存差额，依赖身份由谁管理（active，部分替代 ADR-0342、ADR-0190、ADR-0170）
 - [ADR-0365](ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) — 本地交换、远端输出和 Root 如何按留存字节暂停新输入，确认和池恢复各自唤醒什么工作（active）
 

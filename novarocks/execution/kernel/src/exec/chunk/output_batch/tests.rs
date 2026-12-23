@@ -970,3 +970,78 @@ fn representation_boundary_seals_before_combining_valid_borrowed_windows() {
         assert_eq!(append(&mut builder, &mut second), 1);
     }
 }
+
+#[test]
+fn whole_inputs_at_half_the_row_or_byte_target_move_after_the_prefix() {
+    let factory = factory();
+    for (rows, bytes) in [(6, 1024), (32, 48)] {
+        let mut builder = OutputBatchBuilder::new(policy(rows, bytes));
+        append_all(&mut builder, int_chunk(vec![Some(1)]), factory.as_ref());
+        let mut input = Some(int_chunk(vec![Some(2), Some(3), Some(4)]));
+        let original = input.as_ref().unwrap().columns()[0].clone();
+        let mut append = |builder: &mut OutputBatchBuilder| {
+            builder
+                .append(
+                    &mut input,
+                    OutputBatchRows::ContiguousOrFlush(0..3),
+                    factory.as_ref(),
+                    &Running,
+                )
+                .unwrap()
+        };
+        assert_eq!(append(&mut builder), 0);
+        assert_eq!(ints(&flush(&mut builder, factory.as_ref())), [Some(1)]);
+        assert_eq!(append(&mut builder), 3);
+        assert!(builder.is_full());
+        assert!(Arc::ptr_eq(
+            &original,
+            &flush(&mut builder, factory.as_ref()).columns()[0]
+        ));
+    }
+}
+
+#[test]
+fn small_whole_input_stays_intact_but_oversized_input_advances_by_row_target() {
+    let factory = factory();
+    let mut builder = OutputBatchBuilder::new(policy(6, 1024));
+    append_all(&mut builder, int_chunk(vec![Some(0); 5]), factory.as_ref());
+    let mut small = Some(int_chunk(vec![Some(1), Some(2)]));
+    let mut append = |builder: &mut OutputBatchBuilder| {
+        builder
+            .append(
+                &mut small,
+                OutputBatchRows::ContiguousOrFlush(0..2),
+                factory.as_ref(),
+                &Running,
+            )
+            .unwrap()
+    };
+    assert_eq!(append(&mut builder), 0);
+    assert_eq!(flush(&mut builder, factory.as_ref()).len(), 5);
+    assert_eq!(append(&mut builder), 2);
+    assert!(!builder.is_full());
+    assert_eq!(
+        ints(&flush(&mut builder, factory.as_ref())),
+        [Some(1), Some(2)]
+    );
+    let mut large = Some(int_chunk((0..8).map(Some).collect()));
+    for (start, count) in [(0, 6), (6, 2)] {
+        assert_eq!(
+            builder
+                .append(
+                    &mut large,
+                    OutputBatchRows::ContiguousOrFlush(start..8),
+                    factory.as_ref(),
+                    &Running
+                )
+                .unwrap(),
+            count
+        );
+        assert_eq!(
+            ints(&flush(&mut builder, factory.as_ref())),
+            (start..start + count)
+                .map(|i| Some(i as i64))
+                .collect::<Vec<_>>()
+        );
+    }
+}

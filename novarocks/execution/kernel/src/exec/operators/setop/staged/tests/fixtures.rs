@@ -198,6 +198,16 @@ impl Fixture {
         )
     }
 
+    pub(super) fn tail_operator(&self) -> Box<dyn Operator> {
+        self.prepare_input_operator(
+            super::super::SetOpTailOperatorFactory::new(
+                self.declaration.clone(),
+                self.runtime.error_state(),
+            )
+            .create(3, 0),
+        )
+    }
+
     pub(super) fn build_operator(&self) -> Box<dyn Operator> {
         self.prepare_input_operator(
             SetOpInputOperatorFactory::build(self.declaration.clone(), self.runtime.error_state())

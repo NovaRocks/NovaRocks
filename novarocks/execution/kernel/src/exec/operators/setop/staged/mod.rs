@@ -203,3 +203,6 @@ fn installed_slot(dop: i32, driver: i32, expected: usize) -> ExecutionResult<usi
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::two_intersect_ranges;

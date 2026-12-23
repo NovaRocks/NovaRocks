@@ -30,7 +30,7 @@ use crate::exec::fragment::error::{
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use std::{cmp::Ordering, sync::Arc};
 
-use arrow::array::{Array, Decimal128Array};
+use arrow::array::Decimal128Array;
 use arrow::compute::SortOptions;
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
@@ -53,12 +53,13 @@ use super::compiled_grouped_topn_resources::{
     ArrowOperationBudget, ArrowOperationShape, retain_new_key_array,
 };
 use super::sort::creation::SortCreation;
+use crate::exec::chunk::output_batch::{OutputExtent, fixed_width};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef, OutputColumnMetadata};
 use crate::exec::hash_table::allocation::{AggregateAllocator, AggregateVec};
 use crate::exec::pipeline::operator::{InputEncodingPolicy, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::{
-    driver_step::DriverStep,
+    driver_step::{DriverStep, WorkPages},
     input::PreparedInput,
     shape::{HydrateInput, Transform, TransformKernel},
     step::{NextStep, StepResult},
@@ -513,13 +514,12 @@ impl GroupedTopNOperator {
         drop(library);
         Ok(())
     }
-    fn emit_candidate(&self, index: usize) -> ExecutionResult<Chunk> {
+    fn emit_candidates(&self, index: usize, pages: WorkPages) -> ExecutionResult<Chunk> {
         self.control.checkpoint(0)?;
         let set = self
             .candidates
             .as_ref()
             .expect("an emission cursor retains candidates");
-        let candidate = &set.entries[index];
         let output = self
             .output
             .as_ref()
@@ -528,22 +528,50 @@ impl GroupedTopNOperator {
             .construction
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let mut fixed = 0;
+        let mut variable = AggregateVec::new_in(set.allocator.clone());
+        for (ordinal, slot) in output.slots()[self.plan.groups..].iter().enumerate() {
+            self.control.checkpoint(0)?;
+            if let Some(width) = fixed_width(slot.data_type())? {
+                fixed += width as u128;
+            } else {
+                reserve(&mut variable, 1)?;
+                variable.push(ordinal);
+            }
+        }
+        let mut extent = OutputExtent::default();
+        for candidate in set.entries[index..].iter().take(pages.rows()) {
+            self.control.checkpoint(0)?;
+            let mut bytes = fixed + candidate.key.len() as u128;
+            for &ordinal in &variable {
+                let state = &candidate.states[ordinal];
+                bytes += state.backing_bytes() as u128 + state.retained_heap_bytes() as u128;
+            }
+            if !extent.try_push(bytes, pages.output_policy()) {
+                break;
+            }
+        }
+        let candidates = &set.entries[index..index + extent.rows];
+        let width = add(self.plan.groups, self.plan.calls.len())?;
         let library = ArrowOperationBudget::admit(
             Arc::clone(&set.host),
             ArrowOperationShape {
-                rows: 1,
-                cells: add(self.plan.groups, self.plan.calls.len())?,
-                payload_bytes: candidate.key.len(),
-                fields: add(self.plan.groups, self.plan.calls.len())?,
-                buffers: multiply(add(self.plan.groups, self.plan.calls.len())?, 3)?,
+                rows: extent.rows,
+                cells: multiply(extent.rows, width)?,
+                payload_bytes: usize::try_from(extent.bytes)
+                    .map_err(|_| KernelFailure::ResourceExhausted)?,
+                fields: width,
+                buffers: multiply(width, 3)?,
             },
         )?;
         self.control.checkpoint(0)?;
-        let parsed = set.encoder.parser.parse(&candidate.key);
+        let parsed = candidates
+            .iter()
+            .map(|candidate| set.encoder.parser.parse(&candidate.key));
         let decoded = set
             .encoder
             .converter
-            .convert_rows([parsed])
+            .convert_rows(parsed)
             .map_err(arrow_failure)?;
         self.control.checkpoint(0)?;
         let mut keys = AggregateVec::new_in(set.allocator.clone());
@@ -559,12 +587,10 @@ impl GroupedTopNOperator {
                     .ok_or_else(|| {
                         internal("GroupedTopN LARGEINT rank did not restore signed i128")
                     })?;
-                let value = [if decimal.is_null(0) {
-                    None
-                } else {
-                    Some(decimal.value(0))
-                }];
-                novarocks_functions::largeint::array_from_i128_observed(&value, &mut |_| {
+                let mut values = AggregateVec::new_in(set.allocator.clone());
+                reserve(&mut values, decimal.len())?;
+                values.extend(decimal.iter());
+                novarocks_functions::largeint::array_from_i128_observed(&values, &mut |_| {
                     self.control.checkpoint(0)
                 })?
             } else {
@@ -573,7 +599,6 @@ impl GroupedTopNOperator {
             let group = self.plan.permutation[rank];
             keys[group] = Some(retain_new_key_array(array, &library, &self.control)?);
         }
-        let width = add(self.plan.groups, self.plan.calls.len())?;
         // Establish the keeper before unpublished columns/batch. On any
         // error, reverse local Drop frees the actual container first.
         let column_metadata =
@@ -585,8 +610,24 @@ impl GroupedTopNOperator {
         for key in keys {
             columns.push(key.ok_or_else(|| internal("GroupedTopN restored key is absent"))?);
         }
-        for state in &candidate.states {
-            columns.push(state.emit_evaluation(1, &self.control)?);
+        for ordinal in 0..self.plan.calls.len() {
+            // Each candidate owns a distinct slot zero. Preserve its original
+            // output backing on singleton pages and adopt each new concat once.
+            if let [candidate] = candidates {
+                columns.push(candidate.states[ordinal].emit_evaluation(1, &self.control)?);
+                continue;
+            }
+            let mut parts = AggregateVec::new_in(set.allocator.clone());
+            reserve(&mut parts, candidates.len())?;
+            for candidate in candidates {
+                self.control.checkpoint(0)?;
+                parts.push(candidate.states[ordinal].emit_evaluation(1, &self.control)?);
+            }
+            let mut arrays = AggregateVec::new_in(set.allocator.clone());
+            reserve(&mut arrays, parts.len())?;
+            arrays.extend(parts.iter().map(|part| part.as_ref()));
+            let column = arrow::compute::concat(&arrays).map_err(arrow_failure)?;
+            columns.push(retain_new_key_array(column, &library, &self.control)?);
         }
         let batch =
             RecordBatch::try_new(output.arrow_schema_ref(), columns).map_err(arrow_failure)?;
@@ -597,7 +638,7 @@ impl GroupedTopNOperator {
             column_metadata,
             creation.begin_typed_construction(output)?.as_ref(),
         )?;
-        // Only this complete candidate is published; later candidates remain
+        // Only this complete page is published; later candidates remain
         // in the operator continuation and cannot be replayed after failure.
         drop(library);
         Ok(result)
@@ -679,14 +720,15 @@ impl TransformKernel for GroupedTopNOperator {
         let Some(index) = self.emission else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
         };
-        let result = ctx.perform(crate::runtime::task::PipelineOperation::Finishing, |_| {
-            self.emit_candidate(index)
+        let result = ctx.perform(crate::runtime::task::PipelineOperation::Finishing, |ctx| {
+            self.emit_candidates(index, ctx.pages())
         });
         if let Err(error) = &result {
             ctx.report_failure(error.clone());
         }
         let output = self.latch(result)?;
-        let next = if index + 1
+        let end = index + output.len();
+        let next = if end
             == self
                 .candidates
                 .as_ref()
@@ -697,7 +739,7 @@ impl TransformKernel for GroupedTopNOperator {
             self.release_owned();
             NextStep::Finished
         } else {
-            self.emission = Some(index + 1);
+            self.emission = Some(end);
             NextStep::Runnable
         };
         Ok(StepResult::new(Some(output), next, 0))

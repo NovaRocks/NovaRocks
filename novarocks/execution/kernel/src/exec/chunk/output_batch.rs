@@ -53,13 +53,14 @@ mod size;
 #[path = "output_batch/sparse.rs"]
 mod sparse;
 use size::{BatchSize, RowSizer, SelectedDictionaryValues, reserve_dictionary_values};
+pub(crate) use size::{OutputExtent, fixed_width, output_row_bytes};
 use sparse::SparseBatch;
 
 /// The remaining caller-owned row selection. The returned append count
 /// advances this selection; sparse order and repeated indices are preserved.
 pub(crate) enum OutputBatchRows<'a> {
-    /// Keep a complete second Unit intact. If it needs a new view to fit
-    /// beside an existing prefix, flush that prefix first.
+    /// Keep a complete input intact beside a prefix. Operators also pass
+    /// half-sized or larger inputs straight through an empty builder.
     ContiguousOrFlush(Range<usize>),
     Contiguous(Range<usize>),
     Selected(&'a [u32]),
@@ -222,10 +223,35 @@ impl OutputBatchBuilder {
     ) -> ExecutionResult<usize> {
         control.checkpoint(0)?;
         let chunk = input.as_ref().ok_or_else(invalid_selection)?;
-        let offered = selection.len()?.min(self.remaining_rows());
+        let count = selection.len()?;
+        let whole = matches!(selection, OutputBatchRows::ContiguousOrFlush(_));
+        let direct = whole && count >= (self.policy.max_rows.get() as usize).div_ceil(2);
+        if whole && !self.is_empty() && (direct || count > self.remaining_rows()) {
+            return Ok(0);
+        }
+        let offered = count.min(self.remaining_rows());
         validate_rows(&selection, chunk.len(), offered)?;
         if offered == 0 || self.would_flush_before(chunk) {
             return Ok(0);
+        }
+
+        if direct {
+            // This input cannot share the batch. No per-value measurement,
+            // dictionary bookkeeping or new column buffers are needed.
+            let entire = offered == chunk.len();
+            let window = if entire {
+                input.take().expect("validated whole input")
+            } else {
+                make_window(chunk, &selection, offered, factory, control)?
+            };
+            self.head = Some(Window {
+                data: Part::Chunk(window),
+                size: BatchSize::default(),
+                sliced: !entire,
+            });
+            self.rows = offered;
+            self.boundary = true;
+            return Ok(offered);
         }
 
         let dictionary_change = self.dictionary_change(chunk);
@@ -245,6 +271,10 @@ impl OutputBatchBuilder {
             Ok((size, sizer.finish()?))
         };
         let (mut accepted, mut new_values) = measure(offered)?;
+        let direct = whole && accepted.add(accepted).at_target(self.policy);
+        if direct && !self.is_empty() {
+            return Ok(0);
+        }
         let measured_prefix = if plain {
             self.size.expanded_as_plain()
         } else {
@@ -322,7 +352,7 @@ impl OutputBatchBuilder {
             })?;
         }
         self.rows += take;
-        self.boundary = take < offered;
+        self.boundary = direct || take < offered;
         self.size = measured_prefix.add(accepted);
         reserve_dictionary_values(&mut self.selected_dictionary_values, new_values.len())?;
         self.selected_dictionary_values.extend(new_values);

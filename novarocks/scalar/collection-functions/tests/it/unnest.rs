@@ -109,8 +109,9 @@ struct Fixture {
 }
 impl Fixture {
     fn new(types: &[FunctionValueType]) -> Self {
-        let original =
-            novarocks_functions::testkit::bundle_metadata(&[&crate::CollectionFunctions]);
+        let original = novarocks_functions::testkit::bundle_metadata(&[
+            &novarocks_collection_functions::CollectionFunctions,
+        ]);
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder
             .register(
@@ -217,30 +218,8 @@ fn lists(offsets: Vec<i32>, values: Vec<Option<i32>>, validity: Option<Vec<bool>
     )
     .unwrap()
 }
-fn capacity(rows: usize, completions: usize) -> TableStepCapacity {
-    TableStepCapacity {
-        page: TablePageCapacity { rows, completions },
-        parent_errors: 0,
-    }
-}
-fn input<'a>(
-    kernel: &'a Arc<dyn PreparedTableKernel>,
-    selection: Selection<'a>,
-    args: &'a [EvaluatedArgument<'a>],
-) -> SelectedTableInput<'a, 'a> {
-    SelectedTableInput::try_new(
-        kernel.contract(),
-        selection,
-        args,
-        &RuntimeControl::default(),
-    )
-    .unwrap()
-}
-fn page(step: TableCursorStep) -> OwnedTableOutputPage {
-    let TableCursorStep::Page(page) = step else {
-        panic!("expected a page");
-    };
-    page
+fn range(parent: usize, start: usize, len: usize) -> ExpansionRange {
+    ExpansionRange { parent, start, len }
 }
 fn ints(column: &ArrayRef) -> Vec<Option<i32>> {
     column
@@ -249,21 +228,6 @@ fn ints(column: &ArrayRef) -> Vec<Option<i32>> {
         .unwrap()
         .iter()
         .collect()
-}
-fn policy() -> ConstantPolicy {
-    // Explicit finite fixture admission, separate from formal host MEM grants.
-    ConstantPolicy {
-        max_rows: 1024,
-        max_array_nodes: 64,
-        max_logical_elements: 65536,
-        max_retained_buffer_bytes: 1024 * 1024,
-        max_type_depth: 64,
-        max_type_nodes: 4096,
-        max_dictionary_depth: 16,
-        max_metadata_bytes: 65536,
-        max_library_validation_work: 4 * 1024 * 1024,
-        max_library_validation_bytes: 4 * 1024 * 1024,
-    }
 }
 
 #[test]
@@ -394,7 +358,7 @@ fn installed_unnest_fresh_and_frozen_keep_exact_selection_full_fields_and_table_
 }
 
 #[test]
-fn longest_zip_sliced_sparse_parents_split_pages_and_preserve_nullable_child_values() {
+fn longest_zip_sliced_parents_split_pages_and_preserve_nullable_child_values() {
     let left = lists(
         vec![0, 1, 4, 4, 5, 7],
         vec![Some(99), Some(1), None, Some(3), Some(9), Some(4), Some(5)],
@@ -409,62 +373,24 @@ fn longest_zip_sliced_sparse_parents_split_pages_and_preserve_nullable_child_val
     .slice(1, 4);
     let fixture = Fixture::new(&[ty(&left, true), ty(&right, true)]);
     let kernel = fixture.kernel();
-    let selected_rows = [0, 2, 3];
-    let selection = Selection::try_sparse(4, &selected_rows).unwrap();
-    let args = [
-        EvaluatedArgument::Column(&left),
-        EvaluatedArgument::Column(&right),
-    ];
-    let mut cursor = TableEvaluationCursor::begin(
-        kernel.clone(),
-        input(&kernel, selection, &args),
-        &RuntimeControl::default(),
-    )
-    .unwrap();
-    let a = page(
-        cursor
-            .next(capacity(2, 0), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert_eq!(ints(&a.columns[0]), [Some(1), None]);
-    assert_eq!(ints(&a.columns[1]), [Some(10), None]);
-    assert_eq!(&*a.parent_ordinals, [0, 0]);
-    assert!(a.completed_parents.is_empty());
-    let b = page(
-        cursor
-            .next(capacity(2, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert_eq!(ints(&b.columns[0]), [Some(3)]);
-    assert_eq!(ints(&b.columns[1]), [None]);
-    assert_eq!(&*b.completed_parents, [0]);
-    let c = page(
-        cursor
-            .next(capacity(5, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert_eq!(ints(&c.columns[0]), [Some(9), None]);
-    assert_eq!(ints(&c.columns[1]), [Some(20), Some(21)]);
-    assert_eq!(&*c.parent_ordinals, [1, 1]);
-    let d = page(
-        cursor
-            .next(capacity(5, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert_eq!(ints(&d.columns[0]), [Some(4), Some(5)]);
-    assert_eq!(ints(&d.columns[1]), [Some(40), None]);
-    assert_eq!(&*d.completed_parents, [2]);
-    assert!(d.eof);
-    cursor.finish(&RuntimeControl::default()).unwrap();
-    assert!(
-        cursor
-            .next(capacity(1, 1), &RuntimeControl::default())
-            .is_err()
-    );
+    let control = RuntimeControl::default();
+    let mut expansion = TableExpansion::begin(kernel, 4, vec![left, right], &control).unwrap();
+    assert_eq!(expansion.lengths(), [3, 0, 2, 2]);
+    let a = expansion.expand(&[range(0, 0, 2)], &control).unwrap();
+    assert_eq!(ints(&a[0]), [Some(1), None]);
+    assert_eq!(ints(&a[1]), [Some(10), None]);
+    let b = expansion
+        .expand(&[range(0, 2, 1), range(2, 0, 2), range(3, 0, 1)], &control)
+        .unwrap();
+    assert_eq!(ints(&b[0]), [Some(3), Some(9), None, Some(4)]);
+    assert_eq!(ints(&b[1]), [None, Some(20), Some(21), Some(40)]);
+    let c = expansion.expand(&[range(3, 1, 1)], &control).unwrap();
+    assert_eq!(ints(&c[0]), [Some(5)]);
+    assert_eq!(ints(&c[1]), [None]);
 }
 
 #[test]
-fn null_and_empty_parents_require_explicit_completion_and_capacity_refusal_does_not_advance() {
+fn null_and_empty_parents_have_zero_length_and_pad_left_rows() {
     let left = lists(
         vec![0, 2, 2, 3],
         vec![Some(88), Some(89), Some(7)],
@@ -473,152 +399,22 @@ fn null_and_empty_parents_require_explicit_completion_and_capacity_refusal_does_
     let right = lists(vec![0, 0, 0, 0], vec![], None);
     let fixture = Fixture::new(&[ty(&left, true), ty(&right, true)]);
     let kernel = fixture.kernel();
-    let args = [
-        EvaluatedArgument::Column(&left),
-        EvaluatedArgument::Column(&right),
-    ];
-    let mut cursor = TableEvaluationCursor::begin(
+    let control = RuntimeControl::default();
+    let empty = TableExpansion::begin(
         kernel.clone(),
-        input(&kernel, Selection::all(3), &args),
-        &RuntimeControl::default(),
+        0,
+        vec![left.slice(0, 0), right.slice(0, 0)],
+        &control,
     )
     .unwrap();
-    assert!(matches!(
-        cursor
-            .next(capacity(4, 0), &RuntimeControl::default())
-            .unwrap(),
-        TableCursorStep::CapacityRequired(TableCapacityRequirements {
-            row: false,
-            completion: true,
-            parent_error: false
-        })
-    ));
-    let a = page(
-        cursor
-            .next(capacity(0, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert!(a.parent_ordinals.is_empty());
-    assert_eq!(&*a.completed_parents, [0]);
-    assert!(!a.eof);
-    let b = page(
-        cursor
-            .next(capacity(0, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert_eq!(&*b.completed_parents, [1]);
-    assert!(matches!(
-        cursor
-            .next(capacity(0, 1), &RuntimeControl::default())
-            .unwrap(),
-        TableCursorStep::CapacityRequired(TableCapacityRequirements {
-            row: true,
-            completion: false,
-            parent_error: false
-        })
-    ));
-    let c = page(
-        cursor
-            .next(capacity(1, 0), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert_eq!(ints(&c.columns[0]), [Some(7)]);
-    assert_eq!(ints(&c.columns[1]), [None]);
-    assert!(c.completed_parents.is_empty());
-    assert!(matches!(
-        cursor
-            .next(capacity(0, 0), &RuntimeControl::default())
-            .unwrap(),
-        TableCursorStep::CapacityRequired(_)
-    ));
-    let d = page(
-        cursor
-            .next(capacity(0, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert_eq!(&*d.completed_parents, [2]);
-    assert!(d.eof);
-    cursor.finish(&RuntimeControl::default()).unwrap();
-    let empty_rows = [];
-    let empty = Selection::try_sparse(3, &empty_rows).unwrap();
-    let mut empty_cursor = TableEvaluationCursor::begin(
-        kernel.clone(),
-        input(&kernel, empty, &args),
-        &RuntimeControl::default(),
-    )
-    .unwrap();
-    let end = page(
-        empty_cursor
-            .next(capacity(0, 0), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert!(end.eof && end.completed_parents.is_empty());
-    empty_cursor.finish(&RuntimeControl::default()).unwrap();
-}
-
-#[test]
-fn original_constant_ordinal_scalar_and_compact_channels_have_independent_addresses() {
-    let original = lists(
-        vec![0, 1, 3, 4],
-        vec![Some(99), Some(1), Some(2), Some(77)],
-        None,
-    );
-    let source = ty(&original, true);
-    let pool = ConstantPool::try_new(
-        Arc::new(source.try_to_field("original").unwrap()),
-        source.clone(),
-        original.to_data(),
-        policy(),
-        CompilePhase::Validate,
-        &CompileControl::default(),
-    )
-    .unwrap();
-    let constant = pool.value(1).unwrap();
-    let scalar = lists(vec![0, 1], vec![Some(10)], None);
-    let compact = lists(
-        vec![0, 1, 4],
-        vec![Some(20), Some(30), Some(31), Some(32)],
-        None,
-    );
-    let rows = [1, 4];
-    let selection = Selection::try_sparse(5, &rows).unwrap();
-    let compact = SelectedValues::try_new(
-        selection,
-        compact.data_type(),
-        compact.clone(),
-        Box::default(),
-    )
-    .unwrap();
-    let fixture = Fixture::new(&[source, ty(&scalar, true), ty(compact.values(), true)]);
-    let kernel = fixture.kernel();
-    let args = [
-        EvaluatedArgument::Constant(&constant),
-        EvaluatedArgument::Scalar(&scalar),
-        EvaluatedArgument::SelectedColumn(&compact),
-    ];
-    let mut cursor = TableEvaluationCursor::begin(
-        kernel.clone(),
-        input(&kernel, selection, &args),
-        &RuntimeControl::default(),
-    )
-    .unwrap();
-    let a = page(
-        cursor
-            .next(capacity(8, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert_eq!(ints(&a.columns[0]), [Some(1), Some(2)]);
-    assert_eq!(ints(&a.columns[1]), [Some(10), None]);
-    assert_eq!(ints(&a.columns[2]), [Some(20), None]);
-    let b = page(
-        cursor
-            .next(capacity(8, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    assert_eq!(ints(&b.columns[0]), [Some(1), Some(2), None]);
-    assert_eq!(ints(&b.columns[1]), [Some(10), None, None]);
-    assert_eq!(ints(&b.columns[2]), [Some(30), Some(31), Some(32)]);
-    assert!(b.eof);
+    assert!(empty.lengths().is_empty());
+    let mut expansion = TableExpansion::begin(kernel, 3, vec![left, right], &control).unwrap();
+    assert_eq!(expansion.lengths(), [0, 0, 1]);
+    let result = expansion
+        .expand(&[range(0, 0, 1), range(1, 0, 1), range(2, 0, 1)], &control)
+        .unwrap();
+    assert_eq!(ints(&result[0]), [None, None, Some(7)]);
+    assert_eq!(ints(&result[1]), [None, None, None]);
 }
 
 #[test]
@@ -667,44 +463,27 @@ fn explicit_dictionary_plain_ingress_and_nested_values_keep_padding_semantics() 
             .unwrap();
     let fixture = Fixture::new(&[ty(&array, true), ty(&nested, true)]);
     let kernel = fixture.kernel();
-    let args = [
-        EvaluatedArgument::Column(&array),
-        EvaluatedArgument::Column(&nested),
-    ];
-    let mut cursor = TableEvaluationCursor::begin(
-        kernel.clone(),
-        input(&kernel, Selection::all(1), &args),
-        &RuntimeControl::default(),
-    )
-    .unwrap();
-    let result = page(
-        cursor
-            .next(capacity(4, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    let plain = result.columns[0]
-        .as_any()
-        .downcast_ref::<StringArray>()
-        .unwrap();
+    let control = RuntimeControl::default();
+    let mut expansion =
+        TableExpansion::begin(kernel.clone(), 1, vec![array, nested], &control).unwrap();
+    let result = expansion.expand(&[range(0, 0, 3)], &control).unwrap();
+    let plain = result[0].as_any().downcast_ref::<StringArray>().unwrap();
     assert_eq!(
         plain.iter().collect::<Vec<_>>(),
         [Some("first"), None, Some("second")]
     );
     assert!(novarocks_scalar_types::arrow_data_types_exact(
-        result.columns[1].data_type(),
+        result[1].data_type(),
         kernel.contract().result_types()[1].data_type()
     ));
-    let structs = result.columns[1]
-        .as_any()
-        .downcast_ref::<StructArray>()
-        .unwrap();
+    let structs = result[1].as_any().downcast_ref::<StructArray>().unwrap();
     assert_eq!(structs.len(), 3);
     assert!(structs.is_null(1) && structs.is_null(2));
     assert_eq!(ints(structs.column(0))[0], Some(7));
 }
 
 #[test]
-fn union_padding_passes_full_page_contract_while_run_encoded_input_is_refused() {
+fn union_padding_preserves_the_result_type_while_run_encoded_input_is_refused() {
     use arrow_array::{Int16Array, RunArray, UnionArray, types::Int16Type};
     use arrow_schema::UnionFields;
     let fields = UnionFields::try_new(
@@ -742,15 +521,8 @@ fn union_padding_passes_full_page_contract_while_run_encoded_input_is_refused() 
     ));
     let longest = lists(vec![0, 3], vec![Some(1), Some(2), Some(3)], None);
     let run_kernel = Fixture::new(&[ty(&run_list, true)]).kernel();
-    assert!(
-        SelectedTableInput::try_new(
-            run_kernel.contract(),
-            Selection::all(1),
-            &[EvaluatedArgument::Column(&run_list)],
-            &RuntimeControl::default()
-        )
-        .is_err()
-    );
+    let control = RuntimeControl::default();
+    assert!(TableExpansion::begin(run_kernel, 1, vec![run_list], &control).is_err());
     let union_list = novarocks_functions::test_value_ingress::array_for_binding(
         &union_list,
         &ty(&union_list, true),
@@ -758,79 +530,32 @@ fn union_padding_passes_full_page_contract_while_run_encoded_input_is_refused() 
     .unwrap();
     let fixture = Fixture::new(&[ty(&union_list, true), ty(&longest, true)]);
     let kernel = fixture.kernel();
-    let args = [
-        EvaluatedArgument::Column(&union_list),
-        EvaluatedArgument::Column(&longest),
-    ];
-    let mut cursor = TableEvaluationCursor::begin(
-        kernel.clone(),
-        input(&kernel, Selection::all(1), &args),
-        &RuntimeControl::default(),
-    )
-    .unwrap();
-    // This page has already passed TableOutputPage's full selected result-type
-    // checker, not merely a local Arrow constructor.
-    let output = page(
-        cursor
-            .next(capacity(3, 1), &RuntimeControl::default())
-            .unwrap(),
-    );
-    for (index, column) in output.columns.iter().enumerate() {
+    let mut expansion =
+        TableExpansion::begin(kernel.clone(), 1, vec![union_list, longest], &control).unwrap();
+    let output = expansion.expand(&[range(0, 0, 3)], &control).unwrap();
+    for (index, column) in output.iter().enumerate() {
         assert!(novarocks_scalar_types::arrow_data_types_exact(
             column.data_type(),
             kernel.contract().result_types()[index].data_type()
         ));
         assert_eq!(column.len(), 3);
     }
-    assert_eq!(output.columns[0].logical_null_count(), 2);
-    let union = output.columns[0]
-        .as_any()
-        .downcast_ref::<UnionArray>()
-        .unwrap();
+    assert_eq!(output[0].logical_null_count(), 2);
+    let union = output[0].as_any().downcast_ref::<UnionArray>().unwrap();
     assert_eq!(ints(union.child(0))[0], Some(7));
-    assert_eq!(ints(&output.columns[1]), [Some(1), Some(2), Some(3)]);
-    assert_eq!(&*output.completed_parents, [0]);
-    assert!(output.eof);
-    cursor.finish(&RuntimeControl::default()).unwrap();
+    assert_eq!(ints(&output[1]), [Some(1), Some(2), Some(3)]);
 }
 
 #[test]
-fn exact_source_class_metadata_null_promise_and_required_child_errors_are_refused() {
+fn source_class_metadata_and_nullability_mismatches_are_refused() {
     let original = lists(vec![0, 0, 1], vec![Some(7)], Some(vec![false, true]));
     let fixture = Fixture::new(&[ty(&original, false)]);
     let kernel = fixture.kernel();
-    let args = [EvaluatedArgument::Column(&original)];
-    assert!(
-        SelectedTableInput::try_new(
-            kernel.contract(),
-            Selection::all(2),
-            &args,
-            &RuntimeControl::default()
-        )
-        .is_err()
-    );
-    let rows = [1];
-    let selected = Selection::try_sparse(2, &rows).unwrap();
-    assert!(
-        SelectedTableInput::try_new(
-            kernel.contract(),
-            selected,
-            &args,
-            &RuntimeControl::default()
-        )
-        .is_ok()
-    );
+    let control = RuntimeControl::default();
+    assert!(TableExpansion::begin(kernel.clone(), 2, vec![original.clone()], &control).is_err());
+    assert!(TableExpansion::begin(kernel.clone(), 1, vec![original.slice(1, 1)], &control).is_ok());
     let wrong: ArrayRef = Arc::new(Int32Array::from(vec![1, 2]));
-    let wrong_args = [EvaluatedArgument::Column(&wrong)];
-    assert!(
-        SelectedTableInput::try_new(
-            kernel.contract(),
-            Selection::all(2),
-            &wrong_args,
-            &RuntimeControl::default()
-        )
-        .is_err()
-    );
+    assert!(TableExpansion::begin(kernel.clone(), 2, vec![wrong], &control).is_err());
     let field = Arc::new(Field::new("changed-item", DataType::Int32, true));
     let changed: ArrayRef = Arc::new(ListArray::new(
         field,
@@ -838,37 +563,8 @@ fn exact_source_class_metadata_null_promise_and_required_child_errors_are_refuse
         Arc::new(Int32Array::from(vec![7])),
         None,
     ));
-    let changed_args = [EvaluatedArgument::Scalar(&changed)];
-    assert!(
-        SelectedTableInput::try_new(
-            kernel.contract(),
-            selected,
-            &changed_args,
-            &RuntimeControl::default()
-        )
-        .is_err()
-    );
-    let nullable_fixture = Fixture::new(&[ty(&original, true)]);
-    let kernel = nullable_fixture.kernel();
-    let errors = Box::from([RowDataError::new(0, "required child failed")]);
-    let output = SelectedValues::try_new(
-        Selection::all(2),
-        original.data_type(),
-        original.clone(),
-        errors,
-    )
-    .unwrap();
-    let args = [EvaluatedArgument::SelectedColumn(&output)];
-    assert!(
-        SelectedTableInput::try_new(
-            kernel.contract(),
-            Selection::all(2),
-            &args,
-            &RuntimeControl::default()
-        )
-        .is_err()
-    );
-    // The installed binder does not admit raw LargeList or zero arguments.
+    assert!(TableExpansion::begin(kernel, 1, vec![changed], &control).is_err());
+    // The installed binder requires at least one argument.
     let empty = [];
     assert!(
         fixture
@@ -957,24 +653,24 @@ fn actual_installed_compile_callbacks_preserve_three_causes_success_and_ordinary
 }
 
 #[test]
-fn actual_next_callbacks_preserve_all_seven_causes_and_poison_future_invocation_calls() {
+fn expand_callbacks_preserve_all_seven_causes_on_reentry() {
     for count in [3, 320] {
         let array = lists(vec![0, count], (0..count).map(Some).collect(), None);
         let fixture = Fixture::new(&[ty(&array, true)]);
         let kernel = fixture.kernel();
-        let args = [EvaluatedArgument::Column(&array)];
         let create = || {
-            TableEvaluationCursor::begin(
+            TableExpansion::begin(
                 kernel.clone(),
-                input(&kernel, Selection::all(1), &args),
+                1,
+                vec![array.clone()],
                 &RuntimeControl::default(),
             )
             .unwrap()
         };
         let healthy = RuntimeControl::default();
-        let mut cursor = create();
-        let result = page(cursor.next(capacity(count as usize, 1), &healthy).unwrap());
-        assert_eq!(result.columns[0].len(), count as usize);
+        let ranges = [range(0, 0, count as usize)];
+        let result = create().expand(&ranges, &healthy).unwrap();
+        assert_eq!(result[0].len(), count as usize);
         let trace = healthy.trace.lock().unwrap().clone();
         let indices: Vec<_> = if count == 3 {
             (0..trace.len()).collect()
@@ -994,21 +690,14 @@ fn actual_next_callbacks_preserve_all_seven_causes_and_poison_future_invocation_
                     refusal: Some((at, cause.clone())),
                     ..Default::default()
                 };
-                let mut cursor = create();
-                let actual = cursor.next(capacity(count as usize, 1), &control);
+                let mut expansion = create();
+                let actual = expansion.expand(&ranges, &control);
                 assert!(
                     matches!(&actual, Err(error) if error == &cause),
                     "count={count}, at={at}, cause={cause:?}, actual={actual:?}"
                 );
                 assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
-                assert!(matches!(
-                    cursor.next(capacity(1, 1), &control),
-                    Err(KernelFailure::InstanceFailed)
-                ));
-                assert!(matches!(
-                    cursor.finish(&control),
-                    Err(KernelFailure::InstanceFailed)
-                ));
+                assert_eq!(expansion.expand(&ranges, &control).unwrap_err(), cause);
                 assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
             }
         }
@@ -1016,18 +705,12 @@ fn actual_next_callbacks_preserve_all_seven_causes_and_poison_future_invocation_
 }
 
 #[test]
-fn selected_input_begin_and_normal_finish_callbacks_keep_original_seven_typed_causes() {
+fn dense_input_and_expansion_length_callbacks_keep_original_seven_typed_causes() {
     let array = lists(vec![0, 1], vec![Some(7)], None);
     let fixture = Fixture::new(&[ty(&array, true)]);
     let kernel = fixture.kernel();
-    let args = [EvaluatedArgument::Column(&array)];
-    let run = |control: &RuntimeControl| -> Result<(), KernelFailure> {
-        let input =
-            SelectedTableInput::try_new(kernel.contract(), Selection::all(1), &args, control)?;
-        let mut cursor = TableEvaluationCursor::begin(kernel.clone(), input, control)?;
-        let result = page(cursor.next(capacity(1, 1), control)?);
-        assert!(result.eof);
-        cursor.finish(control)
+    let run = |control: &RuntimeControl| {
+        TableExpansion::begin(kernel.clone(), 1, vec![array.clone()], control)
     };
     let healthy = RuntimeControl::default();
     run(&healthy).unwrap();
@@ -1080,40 +763,27 @@ fn unnest_view_children_keep_bounded_pages_and_null_padding_for_selected_parents
         novarocks_functions::test_value_ingress::array_for_binding(&source, source_type).unwrap();
     let shorter =
         novarocks_functions::test_value_ingress::array_for_binding(&shorter, shorter_type).unwrap();
-    let args = [
-        EvaluatedArgument::Column(&source),
-        EvaluatedArgument::Column(&shorter),
-    ];
-    let selection = Selection::try_sparse(3, &[1, 2]).unwrap();
     let control = RuntimeControl::default();
-    let mut cursor =
-        TableEvaluationCursor::begin(kernel.clone(), input(&kernel, selection, &args), &control)
-            .unwrap();
-    let first = page(cursor.next(capacity(2, 1), &control).unwrap());
-    let child = first.columns[0]
-        .as_any()
-        .downcast_ref::<StringViewArray>()
-        .unwrap();
+    let mut expansion =
+        TableExpansion::begin(kernel.clone(), 3, vec![source, shorter], &control).unwrap();
+    assert_eq!(expansion.lengths(), [1, 3, 0]);
+    let first = expansion.expand(&[range(1, 0, 2)], &control).unwrap();
+    let child = first[0].as_any().downcast_ref::<StringViewArray>().unwrap();
     assert_eq!(
         child.iter().collect::<Vec<_>>(),
         [Some("long selected view"), None]
     );
     assert_eq!(child.value(0).as_ptr(), values.value(1).as_ptr());
-    assert_eq!(ints(&first.columns[1]), [Some(7), None]);
-    assert_eq!(first.parent_ordinals.as_ref(), &[0, 0]);
-    assert!(first.completed_parents.is_empty());
-
-    let second = page(cursor.next(capacity(2, 1), &control).unwrap());
-    let child = second.columns[0]
+    assert_eq!(ints(&first[1]), [Some(7), None]);
+    let second = expansion.expand(&[range(1, 2, 1)], &control).unwrap();
+    let child = second[0]
         .as_any()
         .downcast_ref::<StringViewArray>()
         .unwrap();
     assert_eq!(child.iter().collect::<Vec<_>>(), [Some("tail")]);
-    assert_eq!(ints(&second.columns[1]), [None]);
-    assert_eq!(second.completed_parents.as_ref(), &[0]);
-    let third = page(cursor.next(capacity(2, 1), &control).unwrap());
-    assert_eq!(third.columns[0].data_type(), &DataType::Utf8View);
-    assert!(third.columns[0].is_empty());
-    assert_eq!(third.completed_parents.as_ref(), &[1]);
-    assert!(third.eof);
+    assert_eq!(ints(&second[1]), [None]);
+    let third = expansion.expand(&[range(2, 0, 1)], &control).unwrap();
+    assert_eq!(third[0].data_type(), &DataType::Utf8View);
+    assert!(third[0].is_null(0));
+    assert_eq!(ints(&third[1]), [None]);
 }

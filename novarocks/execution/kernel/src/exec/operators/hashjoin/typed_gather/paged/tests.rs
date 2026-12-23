@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Check the private mapping from probe and build coordinates to gathered arrays.
+
 use super::*;
 use crate::exec::operators::hashjoin::{
     build_capture::InputRunWriter,
@@ -900,5 +902,48 @@ fn join_source_projection_preserves_original_cancellation_and_owner_refusal() {
         ExecutionFailure::from(ConstructionFailure::Control(
             novarocks_scalar_types::CompileControlError::ResourceExhausted,
         ))
+    );
+}
+
+// Inspect the pre-copy extent independently from the Arrow result.
+#[test]
+fn paged_gather_counts_repeated_build_values_before_copying() {
+    let (owner, tracker) = fixture();
+    let work = work(owner.as_ref(), &tracker, &Control);
+    let ty = FunctionValueType::new(DataType::Utf8, true);
+    let probe = schema(std::slice::from_ref(&ty), &[1], owner.as_ref());
+    let build = schema(std::slice::from_ref(&ty), &[2], owner.as_ref());
+    let output = schema(&[ty], &[2], owner.as_ref());
+    let source = chunk(
+        build.clone(),
+        Arc::new(StringArray::from(vec!["a", "b", "abcdefghijkl"])),
+        owner.as_ref(),
+    );
+    let rows = pages(&source, &work);
+    let gather = PagedJoinGather::new(output, &probe, &build, owner.as_ref()).unwrap();
+    let wide = JoinPairRow {
+        probe: None,
+        build: Some(rows.row(2).unwrap()),
+    };
+    let narrow = JoinPairRow {
+        probe: None,
+        build: Some(rows.row(0).unwrap()),
+    };
+    let policy = ScanOutputPolicy {
+        soft_target_new_column_bytes: 32,
+        ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
+    };
+    let pairs = [wide, wide, wide, narrow];
+    assert_eq!(
+        gather
+            .prefix_rows(None, &rows, &pairs, policy, &Control)
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        gather
+            .prefix_rows(None, &rows, &pairs[2..], policy, &Control)
+            .unwrap(),
+        2
     );
 }

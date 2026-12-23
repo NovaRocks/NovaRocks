@@ -65,6 +65,7 @@ use novarocks_local_program::{
 
 use super::compiled_aggregate_topn::{CompiledAggregateTopN, CompiledAggregateTopNFactory};
 use super::compiled_expression::{RuntimeKernelControl, evaluate_all, instances, root_value_type};
+use crate::exec::chunk::output_batch::{OutputExtent, fixed_width};
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef};
 use crate::exec::hash_table::allocation::AggregateAllocator;
 use crate::exec::hash_table::key_index::{
@@ -77,7 +78,7 @@ use crate::exec::pipeline::operator::{
 };
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::{
-    driver_step::DriverStep,
+    driver_step::{DriverStep, WorkPages},
     input::PreparedInput,
     shape::{Transform, TransformKernel},
     step::{NextStep, StepResult},
@@ -93,8 +94,6 @@ use novarocks_value_arrays::{
     reachability::ReachableRows,
 };
 
-/// Rows per emitted chunk; the whole result is materialized at finish.
-const OUTPUT_CHUNK_ROWS: usize = 4096;
 /// Target bytes of one state backing block for a grouped aggregate.
 const STATE_BLOCK_BYTES: usize = 64 * 1024;
 const MAX_STATES_PER_BLOCK: usize = 4096;
@@ -730,7 +729,8 @@ struct AggregationOperator {
     pending: Option<PendingAggregate>,
     /// Assigned groups. Columns may lag this count only during state growth.
     groups: usize,
-    emission: Option<AggregateOutputCursor>,
+    /// First group whose result has not been requested yet.
+    emission: Option<usize>,
     /// The first failure owns its original typed category and diagnostic.
     failed: Option<ExecutionFailure>,
     topn: Option<CompiledAggregateTopN>,
@@ -761,11 +761,6 @@ struct PendingAggregate {
     // Owns the unpublished keys, match positions and original reservation.
     directory: Option<PendingIntern>,
     growth: StateGrowthCursor,
-}
-
-struct AggregateOutputCursor {
-    output: Chunk,
-    offset: usize,
 }
 
 impl AggregationOperator {
@@ -1188,13 +1183,64 @@ impl AggregationOperator {
         Ok(())
     }
 
-    /// Every group's keys and call emissions, in group creation order.
-    fn build_output(&mut self) -> ExecutionResult<Option<Chunk>> {
-        let output_schema = Arc::clone(self.prepared_output()?);
-        let groups = self.groups;
-        if groups == 0 {
-            return Ok(None);
+    fn output_rows(&self, start: usize, pages: WorkPages) -> ExecutionResult<usize> {
+        let policy = pages.output_policy();
+        let mut extent = OutputExtent::default();
+        let key_width = match &self.key_table {
+            Some(table) => table.fixed_key_width()?,
+            None => Some(0),
+        };
+        let mut fixed = key_width.unwrap_or(0);
+        let allocator = AggregateAllocator(
+            self.state_host
+                .as_ref()
+                .expect("installed state allocator")
+                .clone(),
+        );
+        let mut variable =
+            crate::exec::hash_table::allocation::AggregateVec::new_in(allocator.clone());
+        let slots = &self.prepared_output()?.slots()[self.group_roots..];
+        let states = self.states.as_ref().expect("states were created");
+        for (slot, state) in slots.iter().zip(states) {
+            self.control.checkpoint_execution()?;
+            if let Some(width) = fixed_width(slot.data_type())? {
+                fixed += width as u128;
+            } else {
+                if variable.is_empty() {
+                    allocator.reserve_operation("reserve variable aggregate columns", || {
+                        variable.try_reserve_exact(states.len())
+                    })?;
+                }
+                variable.push(state);
+            }
         }
+        if key_width.is_some() && variable.is_empty() {
+            return Ok(extent.push_repeated(fixed, self.groups - start, policy));
+        }
+        for group in (start..self.groups).take(pages.rows()) {
+            self.control.checkpoint_execution()?;
+            let mut bytes = fixed;
+            if key_width.is_none() {
+                bytes += self
+                    .key_table
+                    .as_ref()
+                    .expect("variable group keys")
+                    .key_payload_bytes(group)?;
+            }
+            for column in &variable {
+                bytes += column.group_state_bytes(group)?;
+            }
+            if !extent.try_push(bytes, policy) {
+                break;
+            }
+        }
+        Ok(extent.rows)
+    }
+
+    /// Export keys and evaluate every call for exactly this page, in creation order.
+    fn build_output(&self, range: std::ops::Range<usize>) -> ExecutionResult<Chunk> {
+        let output_schema = Arc::clone(self.prepared_output()?);
+        let groups = range.len();
         let fields = output_schema.arrow_schema_ref();
         let owner = self.control.construction_owner(output_schema.as_ref())?;
         let columns_layout = Layout::array::<ArrayRef>(fields.fields().len()).map_err(|_| {
@@ -1222,7 +1268,7 @@ impl AggregationOperator {
                 );
             }
             let keys = table
-                .export_key_range(0..groups, &targets, owner.as_ref(), &self.control)
+                .export_key_range(range.clone(), &targets, owner.as_ref(), &self.control)
                 .map_err(|cause| self.control.project_required_failure(cause))?;
             for array in keys.arrays() {
                 self.control.checkpoint_execution()?;
@@ -1245,9 +1291,9 @@ impl AggregationOperator {
         index_allocator.reserve_operation("reserve aggregate output indices", || {
             indices.try_reserve_exact(groups)
         })?;
-        for group in 0..groups {
+        for (ordinal, group) in range.enumerate() {
             indices.push(group);
-            if (group + 1) % novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize == 0 {
+            if (ordinal + 1) % novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize == 0 {
                 owner.observe(
                     0,
                     &[],
@@ -1278,7 +1324,20 @@ impl AggregationOperator {
             owner.storage_lifetime(),
             |step| owner.observe(0, &[], step),
         )?;
-        Ok(Some(output))
+        Ok(output)
+    }
+
+    fn emit_page(&mut self, start: usize, pages: WorkPages) -> ExecutionResult<StepResult> {
+        let end = start + self.output_rows(start, pages)?;
+        let output = self.build_output(start..end)?;
+        let next = if end == self.groups {
+            self.release_owned();
+            NextStep::Finished
+        } else {
+            self.emission = Some(end);
+            NextStep::Runnable
+        };
+        Ok(StepResult::new(Some(output), next, 0))
     }
 }
 
@@ -1437,22 +1496,17 @@ impl AggregationOperator {
             }
             return Ok(StepResult::new(None, NextStep::NeedInput, rows as u64));
         }
-        let output = self.build_output()?;
         if let Some(topn) = &mut self.topn {
             topn.finish()?;
         }
         self.topn = None;
-        self.states = None;
-        self.state_host = None;
-        self.key_table = None;
         self.instances = None;
-        match output {
-            Some(output) if output.len() > OUTPUT_CHUNK_ROWS => {
-                self.emission = Some(AggregateOutputCursor { output, offset: 0 });
-                Ok(StepResult::new(None, NextStep::Runnable, 0))
-            }
-            output => Ok(StepResult::new(output, NextStep::Finished, 0)),
+        if self.groups == 0 {
+            self.release_owned();
+            return Ok(StepResult::new(None, NextStep::Finished, 0));
         }
+        self.emission = Some(0);
+        Ok(StepResult::new(None, NextStep::Runnable, 0))
     }
 
     fn complete_step(
@@ -1516,39 +1570,13 @@ impl TransformKernel for AggregationOperator {
                 self.complete_step(ctx, result)
             });
         }
-        let Some(cursor) = self.emission.as_ref() else {
+        let Some(start) = self.emission else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
         };
-        let rows = OUTPUT_CHUNK_ROWS.min(cursor.output.len() - cursor.offset);
-        let result = (|| -> ExecutionResult<Chunk> {
-            let owner = self
-                .control
-                .construction_owner(cursor.output.chunk_schema())?;
-            Ok(cursor
-                .output
-                .slice_typed_observed::<ConstructionFailure, _>(
-                    cursor.offset,
-                    rows,
-                    owner.storage_lifetime(),
-                    |step| owner.observe(0, &[], step),
-                )?)
-        })();
-        if let Err(error) = &result {
-            ctx.report_failure(error.clone());
-        }
-        let output = self.failure_result(result)?;
-        let cursor = self
-            .emission
-            .as_mut()
-            .expect("aggregate output remains installed");
-        cursor.offset += rows;
-        let next = if cursor.offset == cursor.output.len() {
-            self.emission = None;
-            NextStep::Finished
-        } else {
-            NextStep::Runnable
-        };
-        Ok(StepResult::new(Some(output), next, 0))
+        ctx.perform(crate::runtime::task::PipelineOperation::Finishing, |ctx| {
+            let result = self.emit_page(start, ctx.pages());
+            self.complete_step(ctx, result)
+        })
     }
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if let Some(error) = &self.failed {

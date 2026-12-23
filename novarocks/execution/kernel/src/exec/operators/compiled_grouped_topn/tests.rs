@@ -34,7 +34,7 @@ use crate::exec::pipeline::test_driver::TestDriver;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
-use arrow::array::ArrayRef;
+use arrow::array::{Array, ArrayRef};
 use arrow::array::{
     BooleanArray, Date32Array, Decimal128Array, FixedSizeBinaryArray, Int8Array, Int16Array,
     Int32Array, Int64Array, StringArray, TimestampMicrosecondArray, TimestampMillisecondArray,
@@ -1365,3 +1365,18 @@ mod ordered_tests;
 
 pub(in crate::exec::operators) use ordered_tests::ordered_pressure_input;
 mod replacement;
+
+mod retention;
+
+fn output_pages(rows: u32, bytes: u64) -> WorkPages {
+    WorkPages::new(novarocks_connector_api::connector::ScanOutputPolicy {
+        max_rows: rows.try_into().unwrap(),
+        soft_target_new_column_bytes: bytes,
+    })
+}
+
+fn drain_pages(operator: &mut GroupedTopNStep, pages: WorkPages) -> Vec<Chunk> {
+    let mut calls = TestDriver::with_pages(operator, Arc::new(RuntimeErrorState::default()), pages);
+    calls.signal_eos().unwrap();
+    calls.collect_until_finished().unwrap()
+}

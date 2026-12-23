@@ -18,9 +18,10 @@
 //! Observe compiled probe continuation and the original tail handoff through private frame state.
 
 use super::super::super::join_tests::{
-    LEFT_ROWS, RIGHT_ROWS, Row, Rows, SINGLE, Spec, compile, oracle, packages,
+    LEFT_ROWS, Overflow, RIGHT_ROWS, Row, Rows, SINGLE, Spec, compile, oracle, overflow_plan,
+    packages,
     phased::{bind, declaration, finalize, input},
-    single_plan, sorted,
+    single_plan, single_plan_with_dop, sorted,
 };
 use crate::exec::{
     chunk::Chunk,
@@ -97,132 +98,154 @@ fn drive_probe_input(
 
 #[test]
 fn inner_nested_loop_resumes_with_and_without_matches() {
-    // The first field identifies each physical row; the residual compares x < y.
-    let probes = [
-        (Some(101), Some(10)),
-        (Some(102), Some(0)),
-        (Some(103), Some(20)),
-    ];
-    let builds = [
-        (Some(201), Some(1)),
-        (Some(202), Some(2)),
-        (Some(203), Some(3)),
-        (Some(204), Some(4)),
-        (Some(205), Some(11)),
-        (Some(206), Some(21)),
-    ];
-    let plan = single_plan(Spec::nested(JoinKind::Inner, true), &probes, &builds);
-    let program = compile(packages(&plan).remove(&SINGLE).unwrap(), 1, true);
-    let graph = program.graph();
-    assert!(matches!(
-        graph.nodes()[graph.root().index()].kind(),
-        ProgramNodeKind::NestedLoopJoin {
-            join_type: NestedLoopJoinType::Inner,
-            ..
+    for limit in [4, 16] {
+        let mut lengths = Vec::new();
+        // The first field identifies each physical row; the residual compares x < y.
+        let probes = [
+            (Some(101), Some(10)),
+            (Some(102), Some(0)),
+            (Some(103), Some(20)),
+        ];
+        let builds = [
+            (Some(201), Some(1)),
+            (Some(202), Some(2)),
+            (Some(203), Some(3)),
+            (Some(204), Some(4)),
+            (Some(205), Some(11)),
+            (Some(206), Some(21)),
+        ];
+        let plan = single_plan(Spec::nested(JoinKind::Inner, true), &probes, &builds);
+        let program = compile(packages(&plan).remove(&SINGLE).unwrap(), 1, true);
+        let graph = program.graph();
+        assert!(matches!(
+            graph.nodes()[graph.root().index()].kind(),
+            ProgramNodeKind::NestedLoopJoin {
+                join_type: NestedLoopJoinType::Inner,
+                ..
+            }
+        ));
+        let frame = declaration(
+            &program,
+            JoinParticipants {
+                inputs: 1,
+                finalizers: NonZeroUsize::MIN,
+                probes: 1,
+                tails: 0,
+            },
+        );
+        let runtime = RuntimeState::default().with_test_query_memory();
+        let error = runtime.error_state();
+        let tracker = LayoutProbe::new("nested-loop candidate pages");
+        let construction = runtime_construction_factory(tracker.clone(), error.clone());
+        let mut build =
+            JoinInputSinkOperatorFactory::new(frame.clone(), error.clone(), None).create(1, 0);
+        let mut finalizer =
+            JoinFinalizeSourceOperatorFactory::new(frame.clone(), error.clone()).create(1, 0);
+        let mut probe = JoinProbeOperatorFactory::new(frame, error).create(1, 0);
+        for operator in [&mut build, &mut finalizer, &mut probe] {
+            bind(operator.as_mut(), &runtime, &tracker, &construction);
         }
-    ));
-    let frame = declaration(
-        &program,
-        JoinParticipants {
-            inputs: 1,
-            finalizers: NonZeroUsize::MIN,
-            probes: 1,
-            tails: 0,
-        },
-    );
-    let runtime = RuntimeState::default().with_test_query_memory();
-    let error = runtime.error_state();
-    let tracker = LayoutProbe::new("nested-loop candidate pages");
-    let construction = runtime_construction_factory(tracker.clone(), error.clone());
-    let mut build =
-        JoinInputSinkOperatorFactory::new(frame.clone(), error.clone(), None).create(1, 0);
-    let mut finalizer =
-        JoinFinalizeSourceOperatorFactory::new(frame.clone(), error.clone()).create(1, 0);
-    let mut probe = JoinProbeOperatorFactory::new(frame, error).create(1, 0);
-    for operator in [&mut build, &mut finalizer, &mut probe] {
-        bind(operator.as_mut(), &runtime, &tracker, &construction);
-    }
-    let mut build_driver = TestDriver::new(build.as_mut(), &runtime);
-    for batch in [&builds[..4], &builds[4..]] {
-        build_driver
-            .input_without_output(input(&program, &construction, false, batch))
-            .unwrap();
-    }
-    build_driver.signal_eos().unwrap();
-    assert!(matches!(
-        build_driver.advance_to_boundary().unwrap().next,
-        NextStep::Finished
-    ));
-    finalize(std::slice::from_mut(&mut finalizer), &runtime);
+        let mut build_driver = TestDriver::new(build.as_mut(), &runtime);
+        for batch in [&builds[..4], &builds[4..]] {
+            build_driver
+                .input_without_output(input(&program, &construction, false, batch))
+                .unwrap();
+        }
+        build_driver.signal_eos().unwrap();
+        assert!(matches!(
+            build_driver.advance_to_boundary().unwrap().next,
+            NextStep::Finished
+        ));
+        finalize(std::slice::from_mut(&mut finalizer), &runtime);
 
-    let pages = WorkPages::new(ScanOutputPolicy {
-        max_rows: NonZeroU32::new(4).unwrap(),
-        ..ENGINE_OUTPUT_POLICY
-    });
-    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
-    let expected = [
-        [101, 10, 205, 11],
-        [101, 10, 206, 21],
-        [102, 0, 201, 1],
-        [102, 0, 202, 2],
-        [102, 0, 203, 3],
-        [102, 0, 204, 4],
-        [102, 0, 205, 11],
-        [102, 0, 206, 21],
-        [103, 20, 206, 21],
-    ]
-    .map(|row| row.map(Some).to_vec());
+        let pages = WorkPages::new(ScanOutputPolicy {
+            max_rows: NonZeroU32::new(limit).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        });
+        let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+        let expected = [
+            [101, 10, 205, 11],
+            [101, 10, 206, 21],
+            [102, 0, 201, 1],
+            [102, 0, 202, 2],
+            [102, 0, 203, 3],
+            [102, 0, 204, 4],
+            [102, 0, 205, 11],
+            [102, 0, 206, 21],
+            [103, 20, 206, 21],
+        ]
+        .map(|row| row.map(Some).to_vec());
 
-    let mut saw_unmatched_page = false;
-    let first = drive_probe_input(
-        probe.as_mut(),
-        &runtime,
-        &mut turn,
-        Some(input(&program, &construction, true, &probes[..1])),
-        |visits, rows, next| {
-            if !saw_unmatched_page && visits != 0 {
-                assert_eq!(visits, pages.rows());
-                assert!(rows.is_empty());
-                assert!(matches!(next, NextStep::Runnable));
-                saw_unmatched_page = true;
+        let mut saw_unmatched_page = false;
+        let first = drive_probe_input(
+            probe.as_mut(),
+            &runtime,
+            &mut turn,
+            Some(input(&program, &construction, true, &probes[..1])),
+            |visits, rows, next| {
+                if !rows.is_empty() {
+                    lengths.push(rows.len());
+                }
+                if limit == 4 && !saw_unmatched_page && visits != 0 {
+                    assert_eq!(visits, pages.rows());
+                    assert!(rows.is_empty());
+                    assert!(matches!(next, NextStep::Runnable));
+                    saw_unmatched_page = true;
+                }
+            },
+        );
+        assert!(
+            limit != 4 || saw_unmatched_page,
+            "the first candidate page must exhaust its budget before a match"
+        );
+        if limit == 4 {
+            assert_eq!(first.as_slice(), &expected[..2]);
+        } else {
+            assert!(first.is_empty());
+        }
+
+        let mut yielded_matches = false;
+        let mut resumed_matches = false;
+        let second = drive_probe_input(
+            probe.as_mut(),
+            &runtime,
+            &mut turn,
+            Some(input(&program, &construction, true, &probes[1..])),
+            |_, rows, next| {
+                if !rows.is_empty() {
+                    lengths.push(rows.len());
+                }
+                if rows.iter().any(|row| row[0] == Some(102)) {
+                    resumed_matches |= yielded_matches;
+                    yielded_matches |= matches!(next, NextStep::Runnable);
+                }
+            },
+        );
+        assert!(
+            limit != 4 || resumed_matches,
+            "the same probe row must emit matches before and after a yield"
+        );
+        let terminal =
+            drive_probe_input(probe.as_mut(), &runtime, &mut turn, None, |_, rows, _| {
+                if !rows.is_empty() {
+                    lengths.push(rows.len());
+                }
+            });
+        assert_eq!(
+            lengths,
+            if limit == 4 {
+                vec![2, 3, 3, 1]
+            } else {
+                vec![9]
             }
-        },
-    );
-    assert!(
-        saw_unmatched_page,
-        "the first candidate page must exhaust its budget before a match"
-    );
-    assert_eq!(first.as_slice(), &expected[..2]);
-
-    let mut yielded_matches = false;
-    let mut resumed_matches = false;
-    let second = drive_probe_input(
-        probe.as_mut(),
-        &runtime,
-        &mut turn,
-        Some(input(&program, &construction, true, &probes[1..])),
-        |_, rows, next| {
-            if rows.iter().any(|row| row[0] == Some(102)) {
-                resumed_matches |= yielded_matches;
-                yielded_matches |= matches!(next, NextStep::Runnable);
-            }
-        },
-    );
-    assert!(
-        resumed_matches,
-        "the same probe row must emit matches before and after a yield"
-    );
-    assert_eq!(second.as_slice(), &expected[2..]);
-    let terminal = drive_probe_input(probe.as_mut(), &runtime, &mut turn, None, |_, _, _| {});
-    assert!(
-        terminal.is_empty(),
-        "all nine pairs were delivered before EOS"
-    );
-    for operator in [&mut build, &mut finalizer, &mut probe] {
-        operator.begin_exit().unwrap();
-        operator.close().unwrap();
+        );
+        assert_eq!(sorted([first, second, terminal].concat()), expected);
+        for operator in [&mut build, &mut finalizer, &mut probe] {
+            operator.begin_exit().unwrap();
+            operator.close().unwrap();
+        }
+        assert!(runtime.error().is_none());
     }
-    assert!(runtime.error().is_none());
 }
 
 #[test]
@@ -300,62 +323,60 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
         let mut output = Vec::new();
         for (id, op) in probes.iter_mut().enumerate() {
             let mut driver = TestDriver::new(op.as_mut(), &runtime);
-            let start = (id * 3).min(LEFT_ROWS.len());
-            let end = (start + 3).min(LEFT_ROWS.len());
-            if start < end {
-                driver
-                    .accept_without_output(input(
-                        &program,
-                        &construction,
-                        true,
-                        &LEFT_ROWS[start..end],
-                    ))
-                    .unwrap();
-                loop {
-                    let step = driver.advance_to_boundary().unwrap();
-                    if let Some(page) = step.output {
-                        TestDriver::new(sinks[id].as_mut(), &runtime)
-                            .input_without_output(page)
-                            .unwrap();
-                        assert!(!handoff.need_input());
-                        let received = TestDriver::new(consumers[1].as_mut(), &runtime)
-                            .advance_to_boundary()
-                            .unwrap();
+            let range = [0..3, 3..5, 5..6, 6..9][id].clone();
+            let pages = driver
+                .input_and_collect(input(&program, &construction, true, &LEFT_ROWS[range]))
+                .unwrap();
+            assert!(pages.is_empty());
+            driver.signal_eos().unwrap();
+            loop {
+                let step = driver.advance_to_boundary().unwrap();
+                if let Some(page) = step.output {
+                    assert!(matches!(step.next, NextStep::Runnable));
+                    if id == 3 {
+                        // The previous FULL probe filled the Handoff. This
+                        // page is still on the last Q's edge.
+                        let blocked = physical == JoinKind::FullOuter;
+                        assert_eq!(handoff.need_input(), !blocked);
+                        let mut tail = TestDriver::new(tails[0].as_mut(), &runtime);
+                        let pending = tail.advance_to_boundary().unwrap();
+                        assert!(matches!(pending.next, NextStep::Wait(_)));
+                        assert!(pending.output.is_none());
+                        if blocked {
+                            output.push(
+                                TestDriver::new(consumers[1].as_mut(), &runtime)
+                                    .advance_to_boundary()
+                                    .unwrap()
+                                    .output
+                                    .unwrap(),
+                            );
+                        }
+                    }
+                    TestDriver::new(sinks[id].as_mut(), &runtime)
+                        .input_without_output(page)
+                        .unwrap();
+                    assert!(!handoff.need_input());
+                    if id != 2 || physical != JoinKind::FullOuter {
                         output.push(
-                            received
+                            TestDriver::new(consumers[1].as_mut(), &runtime)
+                                .advance_to_boundary()
+                                .unwrap()
                                 .output
-                                .expect("actual handoff retains probe output"),
+                                .expect("probe output"),
                         );
                     }
-                    if matches!(step.next, NextStep::NeedInput) {
-                        break;
-                    }
+                }
+                if matches!(step.next, NextStep::Finished) {
+                    break;
                 }
             }
             if id < 3 {
-                driver.signal_eos().unwrap();
-                assert!(matches!(
-                    driver.advance_to_boundary().unwrap().next,
-                    NextStep::Finished
-                ));
                 let mut sink = TestDriver::new(sinks[id].as_mut(), &runtime);
                 sink.signal_eos().unwrap();
                 sink.advance_to_boundary().unwrap();
             }
         }
-        let mut turn = DriverTurn::new(NonZeroU64::MIN);
-        let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
-        let pending = tails[0]
-            .drive(&mut DriverStep::new(&error, &mut turn, &mut conversions))
-            .unwrap();
-        assert!(matches!(pending.next, NextStep::Wait(_)));
-        assert!(pending.output.is_none());
-        let mut last_q = TestDriver::new(probes[3].as_mut(), &runtime);
-        last_q.signal_eos().unwrap();
-        assert!(matches!(
-            last_q.advance_to_boundary().unwrap().next,
-            NextStep::Finished
-        ));
+        let mut conversions = ValueConversionContext::default();
         let mut sink = TestDriver::new(sinks[3].as_mut(), &runtime);
         sink.signal_eos().unwrap();
         sink.advance_to_boundary().unwrap();
@@ -619,4 +640,271 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
         operator.close().unwrap();
     }
     assert!(runtime.error().is_none());
+}
+
+#[test]
+fn b3_phased_e2_f2_q4_preserves_compiled_hash_and_nl_multisets() {
+    let specs = [
+        Spec::hash(JoinKind::Inner, false),
+        Spec::hash(JoinKind::Inner, true),
+        Spec::hash(JoinKind::LeftOuter, true),
+        Spec::hash(JoinKind::LeftSemi, false),
+        Spec::hash(JoinKind::LeftAnti, false),
+        Spec::hash(JoinKind::LeftSemi, true),
+        Spec::hash(JoinKind::LeftAnti, true),
+        Spec::hash(JoinKind::NullAwareLeftAnti, false),
+        Spec::nested(JoinKind::Inner, true),
+        Spec::nested(JoinKind::LeftOuter, true),
+        Spec::nested(JoinKind::LeftSemi, true),
+        Spec::nested(JoinKind::LeftAnti, true),
+    ];
+    for spec in specs {
+        let mut packages = packages(&single_plan_with_dop(spec, &LEFT_ROWS, &RIGHT_ROWS, 4));
+        let program = compile(packages.remove(&SINGLE).unwrap(), 4, true);
+        let declaration = declaration(
+            &program,
+            JoinParticipants {
+                inputs: 2,
+                finalizers: NonZeroUsize::new(2).unwrap(),
+                probes: 4,
+                tails: 0,
+            },
+        );
+        let runtime = RuntimeState::default().with_test_query_memory();
+        let error = runtime.error_state();
+        let tracker = LayoutProbe::new("B3 actual phased probe fixture");
+        let construction = runtime_construction_factory(tracker.clone(), error.clone());
+        let e = JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None);
+        let f = JoinFinalizeSourceOperatorFactory::new(declaration.clone(), error.clone());
+        let q = JoinProbeOperatorFactory::new(declaration.clone(), error.clone());
+        assert!(q.bind_pipeline_dop(3).is_err());
+        let mut inputs: Vec<_> = (0..2).map(|id| e.create(2, id)).collect();
+        let mut finalizers: Vec<_> = (0..2).map(|id| f.create(2, id)).collect();
+        let mut probes: Vec<_> = (0..4).map(|id| q.create(4, id)).collect();
+        for op in inputs
+            .iter_mut()
+            .chain(finalizers.iter_mut())
+            .chain(probes.iter_mut())
+        {
+            bind(op.as_mut(), &runtime, &tracker, &construction);
+        }
+        for (id, rows) in [&RIGHT_ROWS[..4], &RIGHT_ROWS[4..]].into_iter().enumerate() {
+            let mut driver = TestDriver::new(inputs[id].as_mut(), &runtime);
+            driver
+                .input_without_output(input(&program, &construction, false, rows))
+                .unwrap();
+            driver.signal_eos().unwrap();
+            assert!(matches!(
+                driver.advance_to_boundary().unwrap().next,
+                NextStep::Finished
+            ));
+        }
+        finalize(&mut finalizers, &runtime);
+        let mut output = Vec::new();
+        for (id, op) in probes.iter_mut().enumerate() {
+            let mut driver = TestDriver::new(op.as_mut(), &runtime);
+            let start = (id * 3).min(LEFT_ROWS.len());
+            let end = (start + 3).min(LEFT_ROWS.len());
+            if start < end {
+                driver
+                    .accept_without_output(input(
+                        &program,
+                        &construction,
+                        true,
+                        &LEFT_ROWS[start..end],
+                    ))
+                    .unwrap();
+                loop {
+                    let step = driver.advance_to_boundary().unwrap();
+                    if let Some(page) = step.output {
+                        output.push(page);
+                    }
+                    if matches!(step.next, NextStep::NeedInput) {
+                        break;
+                    }
+                }
+            }
+            driver.signal_eos().unwrap();
+            output.extend(driver.collect_until_finished().unwrap());
+        }
+        assert_eq!(
+            sorted(int64_rows(&output)),
+            sorted(oracle(spec, &LEFT_ROWS, &RIGHT_ROWS)),
+            "{spec:?}"
+        );
+        for op in inputs
+            .iter_mut()
+            .chain(finalizers.iter_mut())
+            .chain(probes.iter_mut())
+        {
+            op.begin_exit().unwrap();
+            op.close().unwrap();
+        }
+        assert!(runtime.error().is_none());
+    }
+}
+
+#[test]
+fn finite_probe_demand_stops_before_an_unrequested_residual_error() {
+    use crate::runtime::task::ExecutionFailureCause;
+    // MAX + (-MAX) is zero, less than 1 but not 0. The third
+    // pair overflows MAX + 1. Only the first pair passes the predicate.
+    for (limit, withdraw) in [(4, true), (4, false), (8, false)] {
+        let program = compile(
+            packages(&overflow_plan(Overflow::Residual))
+                .remove(&SINGLE)
+                .unwrap(),
+            1,
+            true,
+        );
+        let frame = declaration(
+            &program,
+            JoinParticipants {
+                inputs: 1,
+                finalizers: NonZeroUsize::MIN,
+                probes: 1,
+                tails: 0,
+            },
+        );
+        let runtime = RuntimeState::default().with_test_query_memory();
+        let error = runtime.error_state();
+        let tracker = LayoutProbe::new("residual demand");
+        let construction = runtime_construction_factory(tracker.clone(), error.clone());
+        let mut build =
+            JoinInputSinkOperatorFactory::new(frame.clone(), error.clone(), None).create(1, 0);
+        let mut finalizer =
+            JoinFinalizeSourceOperatorFactory::new(frame.clone(), error.clone()).create(1, 0);
+        let mut probe = JoinProbeOperatorFactory::new(frame, error.clone())
+            .with_prompt(true)
+            .create(1, 0);
+        for operator in [&mut build, &mut finalizer, &mut probe] {
+            bind(operator.as_mut(), &runtime, &tracker, &construction);
+        }
+        let mut driver = TestDriver::new(build.as_mut(), &runtime);
+        driver
+            .input_without_output(input(
+                &program,
+                &construction,
+                false,
+                &[(Some(1), Some(1)), (Some(1), Some(0)), (Some(2), Some(1))],
+            ))
+            .unwrap();
+        driver.signal_eos().unwrap();
+        assert!(driver.collect_until_finished().unwrap().is_empty());
+        finalize(std::slice::from_mut(&mut finalizer), &runtime);
+        let pages = WorkPages::new(ScanOutputPolicy {
+            max_rows: NonZeroU32::new(limit).unwrap(),
+            ..ENGINE_OUTPUT_POLICY
+        });
+        let mut probe_driver = TestDriver::with_pages(probe.as_mut(), error, pages);
+        probe_driver
+            .accept_without_output(input(
+                &program,
+                &construction,
+                true,
+                &[(Some(1), Some(-i64::MAX)), (Some(2), Some(1))],
+            ))
+            .unwrap();
+        if limit == 4 {
+            let page = probe_driver.advance_to_boundary().unwrap();
+            assert!(matches!(page.next, NextStep::Runnable));
+            assert_eq!(
+                int64_rows(page.output.as_slice()),
+                [vec![Some(1), Some(-i64::MAX), Some(1), Some(1)]]
+            );
+        }
+        if withdraw {
+            probe.begin_exit().unwrap();
+            assert!(runtime.error().is_none());
+        } else {
+            let failure = probe_driver
+                .advance_to_boundary()
+                .expect_err("residual failure before any further output");
+            let ExecutionFailureCause::RequiredRow(required) = failure.cause() else {
+                panic!("{failure:?}")
+            };
+            assert_eq!(required.batch_row(), if limit == 4 { 0 } else { 2 });
+            assert!(required.error().message().contains("Arithmetic overflow"));
+        }
+        for operator in [&mut build, &mut finalizer, &mut probe] {
+            operator.close().unwrap();
+        }
+    }
+}
+
+#[test]
+fn hash_probe_resumes_the_pair_already_visited_beyond_its_byte_prefix() {
+    let probes = [(Some(7), Some(11))];
+    let builds = [1, 2, 3, 4, 5].map(|value| (Some(7), Some(value)));
+    let plan = single_plan(Spec::hash(JoinKind::Inner, false), &probes, &builds);
+    let program = compile(packages(&plan).remove(&SINGLE).unwrap(), 1, true);
+    let frame = declaration(
+        &program,
+        JoinParticipants {
+            inputs: 1,
+            finalizers: NonZeroUsize::MIN,
+            probes: 1,
+            tails: 0,
+        },
+    );
+    let runtime = RuntimeState::default().with_test_query_memory();
+    let error = runtime.error_state();
+    let tracker = LayoutProbe::new("join byte prefix");
+    let construction = runtime_construction_factory(tracker.clone(), error.clone());
+    let mut build =
+        JoinInputSinkOperatorFactory::new(frame.clone(), error.clone(), None).create(1, 0);
+    let mut finalizer =
+        JoinFinalizeSourceOperatorFactory::new(frame.clone(), error.clone()).create(1, 0);
+    let mut probe = JoinProbeOperatorFactory::new(frame, error.clone())
+        .with_prompt(true)
+        .create(1, 0);
+    for operator in [&mut build, &mut finalizer, &mut probe] {
+        bind(operator.as_mut(), &runtime, &tracker, &construction);
+    }
+    let mut driver = TestDriver::new(build.as_mut(), &runtime);
+
+    driver
+        .input_without_output(input(&program, &construction, false, &builds))
+        .unwrap();
+    driver.signal_eos().unwrap();
+    assert!(matches!(
+        driver.advance_to_boundary().unwrap().next,
+        NextStep::Finished
+    ));
+    finalize(std::slice::from_mut(&mut finalizer), &runtime);
+    // Four BIGINTs per match. Two pairs fit. The third visit has already
+    // advanced the CSR iterator, so the following step must use its saved pair.
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::new(16).unwrap(),
+        soft_target_new_column_bytes: 64,
+    });
+    let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+    let mut lengths = Vec::new();
+    let rows = drive_probe_input(
+        probe.as_mut(),
+        &runtime,
+        &mut turn,
+        Some(input(&program, &construction, true, &probes)),
+        |visits, rows, _| {
+            if !rows.is_empty() {
+                if lengths.is_empty() {
+                    assert_eq!(visits, 4);
+                }
+                lengths.push(rows.len());
+            }
+        },
+    );
+    assert_eq!(lengths, [2, 2, 1]);
+    assert_eq!(
+        rows,
+        (1..=5)
+            .map(|v| vec![Some(7), Some(11), Some(7), Some(v)])
+            .collect::<Vec<_>>()
+    );
+    assert!(drive_probe_input(probe.as_mut(), &runtime, &mut turn, None, |_, _, _| {}).is_empty());
+    for operator in [&mut build, &mut finalizer, &mut probe] {
+        operator.close().unwrap();
+    }
+    drop((build, finalizer, probe, construction));
+    assert_eq!(tracker.current(), 0);
 }

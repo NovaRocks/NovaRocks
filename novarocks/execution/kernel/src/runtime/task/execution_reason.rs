@@ -47,7 +47,7 @@ pub(crate) enum ExecutionReason {
     )]
     SourceColumnCount = 20,
     ReceiverUnexpectedRootGrant = 21,
-    FilterArrow = 24,
+    // 24 was the Arrow record-batch filter failure.
     #[expect(
         dead_code,
         reason = "Stable Execution failure reason slot retained after its producer retired; never renumber or reuse."
@@ -195,15 +195,10 @@ pub(crate) enum ExecutionReason {
     SeriesInputPort = 196,
     SeriesArrow = 197,
     SeriesAlreadyFailed = 198,
-    TableCursorCapacity = 199,
-    TableCursorErrorOrdinal = 200,
-    TableCursorRowAfterCompletion = 201,
-    TableCursorDuplicateCompletion = 202,
-    TableCursorIncompleteParents = 203,
-    TableCursorArrow = 204,
-    TableCursorOutputExtent = 205,
-    TableCursorInputPort = 206,
-    TableCursorAlreadyFailed = 207,
+    // 199-203 and 205 retired with paged table cursor negotiation.
+    TableArrow = 204,
+    TableInputPort = 206,
+    TableAlreadyFailed = 207,
     // 208 and 209 retired with runtime-configured table function batch sizing.
     ChunkSplitExceedsReservation = 211,
     #[expect(

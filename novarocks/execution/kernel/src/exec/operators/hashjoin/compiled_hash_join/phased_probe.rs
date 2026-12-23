@@ -29,6 +29,10 @@ use super::super::{
 use super::frame::CompiledJoinFrame;
 use super::*;
 use crate::exec::{
+    chunk::output_batch::OutputExtent, hash_table::allocation::AggregateVec,
+    operators::output_batch::BatchedOutput, pipeline::driver_step::WorkPages,
+};
+use crate::exec::{
     hash_table::key_index::{
         BulkMatch, BulkPresenceBatch, BulkProbeBatch, BulkWork, IndexPurpose, KeyInput, KeySpec,
         PreparedKeyBatch,
@@ -96,13 +100,20 @@ impl<'a> PairPage<'a> {
 }
 
 pub(crate) struct JoinProbeOperatorFactory {
+    prompt: bool,
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
     name: String,
 }
 impl JoinProbeOperatorFactory {
+    pub(crate) fn with_prompt(mut self, prompt: bool) -> Self {
+        self.prompt = prompt;
+        self
+    }
+
     pub(crate) fn new(declaration: Arc<CompiledJoinFrame>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
+            prompt: false,
             name: format!("COMPILED_JOIN_PROBE (node={})", declaration.node().index()),
             declaration,
             error,
@@ -143,6 +154,7 @@ impl OperatorFactory for JoinProbeOperatorFactory {
             roots: None,
             loaded: None,
             cursor: None,
+            output: BatchedOutput::new(self.prompt),
             residual_gather: None,
             prepare_failure: invalid,
             active: false,
@@ -320,7 +332,12 @@ impl ProbeMatch {
         }
     }
 }
+/// The candidate iterator may already have advanced past a pair which
+/// belongs on the next evaluation page. Decided rows never re-enter it.
 struct ProbeCursor {
+    held: Option<JoinPairRow>,
+    decided: AggregateVec<JoinPairRow>,
+    next: usize,
     input: Chunk,
     lookup: ProbeLookup,
     row: usize,
@@ -328,7 +345,23 @@ struct ProbeCursor {
     matched: Vec<ProbeMatch>,
     _storage: ValueTypeStorageLifetime,
 }
+impl ProbeCursor {
+    fn has_decided(&self) -> bool {
+        self.next < self.decided.len()
+    }
+
+    fn emit(&mut self, pair: JoinPairRow, work: &BulkWork<'_>) -> ExecutionResult<()> {
+        if self.decided.len() == self.decided.capacity() {
+            work.allocator
+                .reserve_operation("grow decided join pairs", || self.decided.try_reserve(1))?;
+        }
+        self.decided.push(pair);
+        Ok(())
+    }
+}
+
 struct JoinProbeOperator {
+    output: BatchedOutput,
     name: String,
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
@@ -374,6 +407,7 @@ impl JoinProbeOperator {
         }
     }
     fn release(&mut self) {
+        self.output.clear();
         self.cursor = None;
         self.loaded = None;
         self.roots = None;
@@ -635,7 +669,7 @@ impl TransformKernel for JoinProbeOperator {
                 == 0
         {
             // Accepted hydration/roots must run before this flag can be set.
-            self.b0_ready = receiver_empty && self.cursor.is_none();
+            self.b0_ready = receiver_empty && self.cursor.is_none() && self.output.is_empty();
             return Ok(ControlStep::Runnable);
         }
         Ok(ControlStep::Active)
@@ -733,6 +767,9 @@ impl TransformKernel for JoinProbeOperator {
             matched.resize(chunk.len(), ProbeMatch::False);
             let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
             self.cursor = Some(ProbeCursor {
+                held: None,
+                decided: AggregateVec::new_in(work.allocator.clone()),
+                next: 0,
                 input: accepted.take().expect("original admitted input"),
                 lookup,
                 row: 0,
@@ -774,24 +811,79 @@ impl TransformKernel for JoinProbeOperator {
                     .ok_or(ConstructionFailure::MissingOwner)?,
                 control: &self.control,
             };
-            let limit = ctx.pages().rows();
-            advance_probe(
-                cursor,
-                prep,
-                self.loaded.as_ref().expect("published build"),
-                self.roots.as_mut().expect("installed roots"),
-                self.residual_gather.as_ref(),
-                ctx.step_work(),
-                limit,
-                &work,
-                &self.control,
-            )
+            let pages = ctx.pages();
+            let loaded = self.loaded.as_ref().expect("published build");
+            if !self.output.has_pending() {
+                if !cursor.has_decided() {
+                    advance_probe(
+                        cursor,
+                        prep,
+                        loaded,
+                        self.roots.as_mut().expect("installed roots"),
+                        self.residual_gather.as_ref(),
+                        ctx.step_work(),
+                        pages,
+                        &work,
+                        &self.control,
+                    )?;
+                }
+                if cursor.has_decided() {
+                    let rows = &cursor.decided[cursor.next..];
+                    let count = prep.output.prefix_rows(
+                        Some(&cursor.input),
+                        &loaded.data.rows,
+                        rows,
+                        pages.output_policy(),
+                        &self.control,
+                    )?;
+                    let pairs = &rows[..count];
+                    let marks = if prep.definition.kind == JoinType::LeftMark {
+                        let mut marks = funded_vec(work.owner, count)?;
+                        for pair in pairs {
+                            marks.push(
+                                cursor.matched[pair.probe.expect("mark output preserves probe")]
+                                    .value(),
+                            );
+                        }
+                        Some(marks)
+                    } else {
+                        None
+                    };
+                    let chunk = prep
+                        .output
+                        .gather_with_marks(
+                            Some(&cursor.input),
+                            &loaded.data.rows,
+                            pairs,
+                            marks.as_deref(),
+                            work.owner,
+                            &work.host,
+                            &self.control,
+                        )
+                        .map_err(JoinGatherError::into_execution)?
+                        .into_chunk(work.owner)
+                        .map_err(JoinGatherError::into_execution)?;
+                    cursor.next += count;
+                    self.output.queue(chunk, None);
+                }
+            }
+            let mut output = self.output.append(pages, &self.control)?;
+            let pending = self.output.has_pending() || cursor.has_decided();
+            if !pending && output.is_none() {
+                output = self.output.after_evaluation(&self.control)?;
+            }
+            let next = if pending || cursor.row < cursor.input.len() {
+                NextStep::Runnable
+            } else {
+                NextStep::NeedInput
+            };
+            Ok(StepResult::new(output, next, 0))
         })();
         let result = self.step_result(ctx, result);
         if result.is_ok()
-            && admitted
-                .as_ref()
-                .is_some_and(|cursor| cursor.row < cursor.input.len())
+            && admitted.as_ref().is_some_and(|cursor| {
+                cursor.row < cursor.input.len() || cursor.has_decided() || self.output.has_pending()
+            })
         {
             self.cursor = admitted.take();
         }
@@ -803,6 +895,13 @@ impl TransformKernel for JoinProbeOperator {
             Err(build_contract(
                 "join probe reached EOS with admitted candidate work",
             ))
+        } else if !self.output.is_empty() {
+            // Publish the Q contribution only on re-entry after this last
+            // batch has crossed the edge, including a blocked Handoff.
+            self.awaiting_build_at_eos = true;
+            self.output
+                .flush(&self.control)
+                .map(|output| StepResult::new(output, NextStep::Runnable, 0))
         } else if self.loaded.is_none()
             && self.declaration.participants.tails == 0
             && self.declaration.program.input_completion()
@@ -1044,10 +1143,16 @@ fn advance_probe(
     roots: &mut [CompiledExpressionInstance],
     residual: Option<&ProjectedJoinGather>,
     visits: &mut StepWork,
-    limit: usize,
+    pages: WorkPages,
     work: &BulkWork<'_>,
     control: &RuntimeKernelControl,
-) -> ExecutionResult<StepResult> {
+) -> ExecutionResult<()> {
+    let limit = pages.rows();
+    let policy = pages.output_policy();
+    let gather = residual.map_or(&prep.output, ProjectedJoinGather::projection_gather);
+    let mut extent = OutputExtent::default();
+    cursor.decided.clear();
+    cursor.next = 0;
     let closed_start = cursor.row;
     let mut pair_page = PairPage::new(work.owner);
     while cursor.row < cursor.input.len() && cursor.row - closed_start < limit {
@@ -1061,23 +1166,34 @@ fn advance_probe(
                 prep.definition.kind == JoinType::LeftMark,
             )?);
         }
-        match next_row(
-            cursor.candidate.as_mut().expect("started original row"),
-            loaded,
-            visits,
-            limit,
-            work,
-        )? {
-            NaaCandidateStep::Row(build) => pair_page.push(JoinPairRow {
-                probe: Some(cursor.row),
-                build: Some(build),
-            })?,
-            NaaCandidateStep::PagePending => break,
-            NaaCandidateStep::Finished => {
-                cursor.row += 1;
-                cursor.candidate = None;
+        let pair = if let Some(pair) = cursor.held.take() {
+            pair
+        } else {
+            match next_row(
+                cursor.candidate.as_mut().expect("started original row"),
+                loaded,
+                visits,
+                limit,
+                work,
+            )? {
+                NaaCandidateStep::Row(build) => JoinPairRow {
+                    probe: Some(cursor.row),
+                    build: Some(build),
+                },
+                NaaCandidateStep::PagePending => break,
+                NaaCandidateStep::Finished => {
+                    cursor.row += 1;
+                    cursor.candidate = None;
+                    continue;
+                }
             }
+        };
+        let bytes = gather.pair_bytes(Some(&cursor.input), &loaded.data.rows, pair, control)?;
+        if !extent.try_push(bytes, policy) {
+            cursor.held = Some(pair);
+            break;
         }
+        pair_page.push(pair)?;
     }
     let pairs = pair_page.rows();
     // Only NAA pair comparison can restrict the original pair-page domain.
@@ -1166,7 +1282,6 @@ fn advance_probe(
                 .ok_or_else(|| build_contract("original join predicate did not produce Boolean"))
         })
         .transpose()?;
-    let mut output_page = PairPage::new(work.owner);
     for ordinal in 0..eligible_count {
         control.checkpoint(1)?;
         let (position, c) = match &naa_selection {
@@ -1215,15 +1330,14 @@ fn advance_probe(
                 bits.mark(pair.build.expect("actual build row").index())?;
             }
             if prep.definition.emits_pairs() {
-                output_page.push(pair)?;
+                cursor.emit(pair, work)?;
             }
         }
     }
     drop(pair_page);
-    for (offset, state) in cursor.matched[closed_start..cursor.row].iter().enumerate() {
+    for row in closed_start..cursor.row {
         control.checkpoint(1)?;
-        let row = closed_start + offset;
-        let matched = *state == ProbeMatch::True;
+        let matched = cursor.matched[row] == ProbeMatch::True;
         let emit = match prep.definition.kind {
             JoinType::LeftOuter
             | JoinType::FullOuter
@@ -1234,10 +1348,13 @@ fn advance_probe(
             _ => false,
         };
         if emit {
-            output_page.push(JoinPairRow {
-                probe: Some(row),
-                build: None,
-            })?;
+            cursor.emit(
+                JoinPairRow {
+                    probe: Some(row),
+                    build: None,
+                },
+                work,
+            )?;
         }
     }
     if prep.definition.naa
@@ -1246,41 +1363,8 @@ fn advance_probe(
         && cursor.row < cursor.input.len()
         && cursor.matched[cursor.row] == ProbeMatch::True
     {
+        cursor.held = None;
         cursor.candidate = Some(RowCandidates::Empty);
     }
-    let output = output_page.rows();
-    let marks = if prep.definition.kind == JoinType::LeftMark {
-        let mut marks = funded_vec(work.owner, output.len())?;
-        for pair in output {
-            marks.push(cursor.matched[pair.probe.expect("mark output preserves probe")].value());
-        }
-        Some(marks)
-    } else {
-        None
-    };
-    let output = if output.is_empty() {
-        None
-    } else {
-        Some(
-            prep.output
-                .gather_with_marks(
-                    Some(&cursor.input),
-                    &loaded.data.rows,
-                    output,
-                    marks.as_deref(),
-                    work.owner,
-                    &work.host,
-                    control,
-                )
-                .map_err(JoinGatherError::into_execution)?
-                .into_chunk(work.owner)
-                .map_err(JoinGatherError::into_execution)?,
-        )
-    };
-    let next = if cursor.row == cursor.input.len() {
-        NextStep::NeedInput
-    } else {
-        NextStep::Runnable
-    };
-    Ok(StepResult::new(output, next, 0))
+    Ok(())
 }
