@@ -21,10 +21,7 @@
 //! per-frame opening witness, without renewing the current generation.
 
 use super::{
-    opening::{
-        COVERED_LIVENESS_BUDGET, COVERED_OPENING_BUDGET, OpeningEligibility, opening_eligibility,
-    },
-    read_state::{ReadConfirmation, ReadStateDecision},
+    opening::{COVERED_OPENING_BUDGET, OpeningEligibility, opening_eligibility},
     retry::{CoveredRetryBudget, RetryDisposition},
 };
 use crate::{
@@ -32,11 +29,10 @@ use crate::{
     ids::IdSeed,
     input::{
         ObservationEvent, ObservationFact, ObservationFailure, ObservationFailureKind,
-        ObservationOpening, ReadProgressSnapshot, ReadStateSnapshot, ReceivedObservation,
-        SubscriptionPhaseSnapshot,
+        ObservationOpening, ReceivedObservation, SubscriptionPhaseSnapshot,
     },
 };
-use novarocks_coordination_types::{AttemptRequestToken, MonotonicInstant};
+use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::NodeExecutionRef;
 use std::num::NonZeroU64;
 
@@ -56,7 +52,6 @@ pub enum SubscriptionStatus {
 pub enum SubscriptionDirective {
     Open { generation: NonZeroU64 },
     Close { generation: NonZeroU64 },
-    Confirm(ReadConfirmation),
 }
 /// A passive observation whose actual opening has passed this generation
 /// policy. Entity/status/cursor acceptance still belongs to the original
@@ -86,14 +81,8 @@ pub struct CoveredSubscription {
     last_generation: u64,
     started_at: Option<MonotonicInstant>,
     opened_at: Option<MonotonicInstant>,
-    last_liveness_at: Option<MonotonicInstant>,
     bookmark: u64,
     catch_up_seen: bool,
-    deadline: Option<MonotonicInstant>,
-    paused_recheck: Option<MonotonicInstant>,
-    confirmation: Option<ReadConfirmation>,
-    confirmation_deferred: bool,
-    resume_revision: u64,
     close_needed: bool,
     close_issued: bool,
     actual_exited: bool,
@@ -115,14 +104,8 @@ impl CoveredSubscription {
             last_generation: 0,
             started_at: None,
             opened_at: None,
-            last_liveness_at: None,
             bookmark: 0,
             catch_up_seen: false,
-            deadline: None,
-            paused_recheck: None,
-            confirmation: None,
-            confirmation_deferred: false,
-            resume_revision: 0,
             close_needed: false,
             close_issued: false,
             actual_exited: true,
@@ -159,10 +142,6 @@ impl CoveredSubscription {
     }
     fn request_close(&mut self) {
         self.close_needed |= self.last_generation != 0 && !self.actual_exited && !self.close_issued;
-        self.deadline = None;
-        self.paused_recheck = None;
-        self.confirmation = None;
-        self.confirmation_deferred = false;
     }
     pub fn stop(&mut self) {
         self.enabled = false;
@@ -203,11 +182,6 @@ impl CoveredSubscription {
         match self.status {
             SubscriptionStatus::Dormant => Some(now),
             SubscriptionStatus::Backoff { until } if self.actual_exited => Some(until),
-            SubscriptionStatus::Opening | SubscriptionStatus::Live
-                if self.confirmation.is_none() && !self.confirmation_deferred =>
-            {
-                self.deadline
-            }
             _ => None,
         }
     }
@@ -218,7 +192,6 @@ impl CoveredSubscription {
         &mut self,
         now: MonotonicInstant,
         minimum_generation: NonZeroU64,
-        confirmation_token: Option<AttemptRequestToken>,
     ) -> Result<Option<SubscriptionDirective>, TaskExecutionError> {
         if self.close_needed {
             self.close_needed = false;
@@ -242,35 +215,12 @@ impl CoveredSubscription {
             self.last_generation = generation.get();
             self.started_at = None;
             self.opened_at = None;
-            self.last_liveness_at = None;
             self.bookmark = 0;
             self.catch_up_seen = false;
-            self.deadline = None;
-            self.paused_recheck = None;
-            self.confirmation = None;
-            self.confirmation_deferred = false;
-            self.resume_revision = 0;
             self.close_issued = false;
             self.actual_exited = false;
             self.status = SubscriptionStatus::AwaitStart;
             return Ok(Some(SubscriptionDirective::Open { generation }));
-        }
-        if self.active()
-            && self.confirmation.is_none()
-            && !self.confirmation_deferred
-            && self
-                .deadline
-                .is_some_and(|deadline| now.has_reached(deadline))
-            && let Some(token) = confirmation_token
-        {
-            let request = ReadConfirmation {
-                token,
-                node_execution: self.node_execution,
-                generation: self.generation().expect("active generation"),
-                requested_at: now,
-            };
-            self.confirmation = Some(request);
-            return Ok(Some(SubscriptionDirective::Confirm(request)));
         }
         Ok(None)
     }
@@ -291,11 +241,8 @@ impl CoveredSubscription {
             && let Some(opened) = opening.opened_at
         {
             self.opened_at = Some(opened);
-            self.last_liveness_at = Some(opened);
-            self.deadline = Some(opened.saturating_add(COVERED_LIVENESS_BUDGET));
             self.status = SubscriptionStatus::Live;
         } else if self.opened_at.is_none() {
-            self.deadline = Some(opening.started_at.saturating_add(COVERED_OPENING_BUDGET));
             self.status = SubscriptionStatus::Opening;
         }
         Ok(())
@@ -402,19 +349,6 @@ impl CoveredSubscription {
                 };
                 if fresh {
                     self.retry.liveness(observation.generation);
-                    if self
-                        .last_liveness_at
-                        .is_none_or(|last| observation.received_at >= last)
-                    {
-                        self.last_liveness_at = Some(observation.received_at);
-                        self.deadline = Some(
-                            observation
-                                .received_at
-                                .saturating_add(COVERED_LIVENESS_BUDGET),
-                        );
-                        self.paused_recheck = None;
-                    }
-                    self.confirmation_deferred = false;
                 }
                 Ok(ObservationDisposition::ApplyEntity(AcceptedObservation(
                     observation,
@@ -443,114 +377,11 @@ impl CoveredSubscription {
             }
         }
     }
-    pub fn observe_read_state(
-        &mut self,
-        snapshot: ReadStateSnapshot,
-    ) -> Result<(), TaskExecutionError> {
-        if snapshot.node_execution != self.node_execution
-            || snapshot.generation.get() > self.last_generation
-        {
-            return Err(TaskExecutionError::UnknownOperation);
-        }
-        if snapshot.generation.get() != self.last_generation || !self.active() {
-            return Ok(());
-        }
-        let request = self
-            .confirmation
-            .ok_or(TaskExecutionError::UnknownOperation)?;
-        let decision = request.evaluate(snapshot)?;
-        self.confirmation = None;
-        // Positive phase/marker facts accepted after this snapshot cannot be
-        // revoked by its delayed reply (including equal-clock-tick ordering).
-        if self
-            .last_liveness_at
-            .is_some_and(|last| last > snapshot.last_liveness_at)
-            || (self.opened_at.is_some() && snapshot.opened_at.is_none())
-        {
-            return Ok(());
-        }
-        match decision {
-            ReadStateDecision::Incomplete => {
-                self.confirmation_deferred = true;
-                self.deadline = None;
-            }
-            ReadStateDecision::Closed => {
-                self.deadline = None;
-                self.paused_recheck = None;
-            }
-            ReadStateDecision::AwaitStart => {}
-            ReadStateDecision::Opening { deadline } => {
-                self.started_at = snapshot.opening_started_at;
-                self.status = SubscriptionStatus::Opening;
-                self.deadline = Some(deadline);
-            }
-            ReadStateDecision::OpeningExpired => self.failed(snapshot.snapshot_at, false),
-            ReadStateDecision::Live {
-                deadline,
-                had_liveness,
-                reading_paused,
-            } => {
-                self.remember_opening(ObservationOpening {
-                    started_at: snapshot.opening_started_at.expect("validated opening"),
-                    opened_at: snapshot.opened_at,
-                })?;
-                if had_liveness {
-                    self.retry.liveness(snapshot.generation);
-                }
-                self.last_liveness_at = Some(snapshot.last_liveness_at);
-                let still_paused =
-                    reading_paused && snapshot.resume_revision >= self.resume_revision;
-                self.resume_revision = self.resume_revision.max(snapshot.resume_revision);
-                self.paused_recheck = still_paused.then_some(deadline);
-                self.deadline = Some(if still_paused {
-                    snapshot.snapshot_at.saturating_add(COVERED_LIVENESS_BUDGET)
-                } else {
-                    deadline
-                });
-                self.confirmation_deferred = false;
-            }
-            ReadStateDecision::SilenceExpired { had_liveness } => {
-                if had_liveness {
-                    self.retry.liveness(snapshot.generation);
-                }
-                self.failed(snapshot.snapshot_at, false);
-            }
-        }
-        Ok(())
-    }
-    /// This is only a resume hint. A fresh consistent confirmation still owns
-    /// the silence decision; no pause duration or liveness is invented here.
-    pub fn observe_read_progress(
-        &mut self,
-        progress: ReadProgressSnapshot,
-    ) -> Result<(), TaskExecutionError> {
-        if progress.node_execution != self.node_execution
-            || progress.generation.get() > self.last_generation
-        {
-            return Err(TaskExecutionError::UnknownOperation);
-        }
-        if progress.generation.get() != self.last_generation || !self.active() {
-            return Ok(());
-        }
-        if progress.resume_revision.get() <= self.resume_revision {
-            return Ok(());
-        }
-        self.resume_revision = progress.resume_revision.get();
-        if let Some(deadline) = self.paused_recheck.take() {
-            self.deadline = Some(deadline);
-        }
-        if self.confirmation_deferred {
-            self.confirmation_deferred = false;
-            self.deadline = Some(progress.resumed_at);
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::{ReadPauseCoverage, ReceptionCoverage};
     use std::time::Duration;
     #[test]
     fn generation_overflow_is_sticky_before_any_original_spawn() {
@@ -560,16 +391,16 @@ mod tests {
         original.activate();
         let last = generation(u64::MAX);
         assert_eq!(
-            original.drive(at(0), last, None).unwrap(),
+            original.drive(at(0), last).unwrap(),
             Some(SubscriptionDirective::Open { generation: last })
         );
         original.reconcile(at(0));
         assert_eq!(
-            original.drive(at(0), last, None).unwrap(),
+            original.drive(at(0), last).unwrap(),
             Some(SubscriptionDirective::Close { generation: last })
         );
         assert_eq!(
-            original.drive(at(100), last, None).unwrap(),
+            original.drive(at(100), last).unwrap(),
             None,
             "the original local exit is still an independent input"
         );
@@ -578,7 +409,7 @@ mod tests {
         original.observe_actual_exit(last).unwrap();
         for _ in 0..2 {
             assert_eq!(
-                original.drive(at(100), last, None).unwrap_err(),
+                original.drive(at(100), last).unwrap_err(),
                 TaskExecutionError::Schedule("covered stream generation exhausted".into())
             );
             assert_eq!(original.generation(), Some(last));
@@ -607,16 +438,13 @@ mod tests {
     fn generation(value: u64) -> NonZeroU64 {
         NonZeroU64::new(value).unwrap()
     }
-    fn token(value: u64) -> AttemptRequestToken {
-        AttemptRequestToken::new(generation(value))
-    }
     fn start(limit: u32) -> CoveredSubscription {
         let task = crate::test_support::remote(1);
         let mut controller =
             CoveredSubscription::new(task.node_execution(), IdSeed::new(100, 1), limit).unwrap();
         controller.activate();
         assert_eq!(
-            controller.drive(at(0), generation(1), None).unwrap(),
+            controller.drive(at(0), generation(1)).unwrap(),
             Some(SubscriptionDirective::Open {
                 generation: generation(1)
             })
@@ -642,42 +470,6 @@ mod tests {
             .unwrap();
         controller
     }
-    fn confirm(controller: &mut CoveredSubscription, now: u64, value: u64) -> ReadConfirmation {
-        let Some(SubscriptionDirective::Confirm(request)) = controller
-            .drive(at(now), generation(1), Some(token(value)))
-            .unwrap()
-        else {
-            panic!("one prepaid confirmation");
-        };
-        request
-    }
-    fn snapshot(
-        request: ReadConfirmation,
-        at_ms: u64,
-        started: u64,
-        open: Option<u64>,
-        base: u64,
-    ) -> ReadStateSnapshot {
-        ReadStateSnapshot {
-            request: request.token,
-            node_execution: request.node_execution,
-            generation: request.generation,
-            snapshot_at: at(at_ms),
-            opening_started_at: Some(at(started)),
-            opened_at: open.map(at),
-            had_liveness: false,
-            last_liveness_at: at(base),
-            pauses: ReadPauseCoverage {
-                from: at(base),
-                through: at(at_ms),
-                paused: Duration::ZERO,
-            },
-            reading_paused: false,
-            resume_revision: 0,
-            closed: false,
-            received_through_snapshot: ReceptionCoverage::Complete,
-        }
-    }
     fn frame(
         controller: &CoveredSubscription,
         at_ms: u64,
@@ -700,77 +492,54 @@ mod tests {
     fn close_and_reopen(controller: &mut CoveredSubscription, now: u64) {
         let old = controller.generation().unwrap();
         assert_eq!(
-            controller.drive(at(now), generation(1), None).unwrap(),
+            controller.drive(at(now), generation(1)).unwrap(),
             Some(SubscriptionDirective::Close { generation: old })
         );
         assert_eq!(controller.next_deadline(at(now)), None);
         assert!(
             controller
-                .drive(at(now + 1000), generation(1), None)
+                .drive(at(now + 1000), generation(1))
                 .unwrap()
                 .is_none()
         );
         controller.observe_actual_exit(old).unwrap();
         assert_eq!(
-            controller
-                .drive(at(now + 2000), generation(1), None)
-                .unwrap(),
+            controller.drive(at(now + 2000), generation(1)).unwrap(),
             Some(SubscriptionDirective::Open {
                 generation: generation(old.get() + 1)
             })
         );
     }
+
     #[test]
-    fn lazy_open_does_not_spend_opening_budget_and_success_starts_a_new_live_window() {
+    fn opening_and_reading_are_timed_by_the_reader() {
         let mut controller = start(8);
         assert_eq!(controller.next_deadline(at(10_000)), None);
-        assert!(
-            controller
-                .drive(at(10_000), generation(1), Some(token(1)))
-                .unwrap()
-                .is_none()
-        );
         controller
             .observe_phase(phase(&controller, 10_000, None))
             .unwrap();
-        assert_eq!(controller.next_deadline(at(10_000)), Some(at(15_000)));
+        assert_eq!(controller.status(), SubscriptionStatus::Opening);
+        assert_eq!(controller.next_deadline(at(15_000)), None);
         controller
             .observe_phase(phase(&controller, 10_000, Some(14_000)))
             .unwrap();
-        assert_eq!(controller.next_deadline(at(15_000)), Some(at(19_000)));
-        assert!(
-            controller
-                .drive(at(18_999), generation(1), Some(token(1)))
-                .unwrap()
-                .is_none()
-        );
-        confirm(&mut controller, 19_000, 1);
+        assert_eq!(controller.status(), SubscriptionStatus::Live);
+        assert_eq!(controller.next_deadline(at(19_000)), None);
     }
+
     #[test]
-    fn blackhole_openings_exhaust_at_exact_budget_without_timer_spin_or_early_reopen() {
+    fn late_openings_spend_one_failure_per_generation_and_wait_for_exit() {
         let mut controller = start(2);
         controller
-            .observe_phase(phase(&controller, 0, None))
-            .unwrap();
-        let request = confirm(&mut controller, 5000, 1);
-        controller
-            .observe_read_state(snapshot(request, 5000, 0, None, 0))
+            .observe_phase(phase(&controller, 0, Some(5001)))
             .unwrap();
         assert!(matches!(
             controller.status(),
             SubscriptionStatus::Backoff { .. }
         ));
-        close_and_reopen(&mut controller, 5000);
+        close_and_reopen(&mut controller, 5001);
         controller
-            .observe_phase(phase(&controller, 7000, None))
-            .unwrap();
-        let request = confirm(&mut controller, 12_000, 2);
-        controller
-            .observe_read_state(snapshot(request, 12_000, 7000, None, 7000))
-            .unwrap();
-        assert_eq!(controller.status(), SubscriptionStatus::BudgetExhausted);
-        controller
-            .observe_phase(phase(&controller, 7000, Some(8000)))
+            .observe_phase(phase(&controller, 7100, Some(12_101)))
             .unwrap();
         assert_eq!(controller.status(), SubscriptionStatus::BudgetExhausted);
         assert_eq!(controller.retry.failures(), 2);
@@ -821,7 +590,7 @@ mod tests {
             controller.observe(ordinary.clone()).unwrap(),
             ObservationDisposition::ApplyEntity(_)
         ));
-        assert_eq!(controller.next_deadline(at(4000)), Some(at(6000)));
+        assert_eq!(controller.next_deadline(at(4000)), None);
         let catchup = frame(
             &controller,
             5000,
@@ -840,7 +609,7 @@ mod tests {
             },
         );
         controller.observe(duplicate.clone()).unwrap();
-        assert_eq!(controller.next_deadline(at(7000)), Some(at(10_000)));
+        assert_eq!(controller.next_deadline(at(7000)), None);
         let old = frame(
             &controller,
             8000,
@@ -852,7 +621,7 @@ mod tests {
             },
         );
         controller.observe(old.clone()).unwrap();
-        assert_eq!(controller.next_deadline(at(8000)), Some(at(13_000)));
+        assert_eq!(controller.next_deadline(at(8000)), None);
         controller.reconcile(at(9000));
         close_and_reopen(&mut controller, 9000);
         controller
@@ -862,15 +631,11 @@ mod tests {
             controller.observe(old.clone()).unwrap(),
             ObservationDisposition::ApplyEntity(_)
         ));
-        assert_eq!(controller.next_deadline(at(12_000)), Some(at(17_000)));
+        assert_eq!(controller.next_deadline(at(12_000)), None);
     }
     #[test]
-    fn closed_snapshot_waits_for_common_fifo_close_before_settling_retry_budget() {
+    fn a_closed_reader_spends_retry_budget_only_once_at_its_fifo_position() {
         let mut controller = opened();
-        let request = confirm(&mut controller, 6000, 1);
-        let mut read = snapshot(request, 6000, 0, Some(1000), 1000);
-        read.closed = true;
-        controller.observe_read_state(read).unwrap();
         assert_eq!(controller.retry.failures(), 0);
         assert_eq!(controller.next_deadline(at(6000)), None);
         let mut closed = frame(
@@ -886,150 +651,23 @@ mod tests {
         assert_eq!(controller.retry.failures(), 1);
     }
     #[test]
-    fn paused_confirmation_is_rate_limited_until_real_resume_restores_original_measurement() {
-        let mut controller = opened();
-        let request = confirm(&mut controller, 6000, 1);
-        let mut read = snapshot(request, 6000, 0, Some(1000), 1000);
-        read.pauses.paused = Duration::from_millis(100);
-        read.reading_paused = true;
-        read.resume_revision = 1;
-        controller.observe_read_state(read).unwrap();
-        assert_eq!(controller.next_deadline(at(6000)), Some(at(11_000)));
-        assert!(
-            controller
-                .drive(at(6100), generation(1), Some(token(2)))
-                .unwrap()
-                .is_none()
-        );
-        controller
-            .observe_read_progress(ReadProgressSnapshot {
-                node_execution: controller.node_execution,
-                generation: generation(1),
-                resumed_at: at(6050),
-                resume_revision: generation(2),
-            })
-            .unwrap();
-        assert_eq!(controller.next_deadline(at(6050)), Some(at(6100)));
-        let request = confirm(&mut controller, 6100, 2);
-        let mut read = snapshot(request, 6100, 0, Some(1000), 1000);
-        read.pauses.paused = Duration::from_millis(150);
-        read.resume_revision = 2;
-        controller.observe_read_state(read).unwrap();
-        assert_eq!(controller.next_deadline(at(6100)), Some(at(6150)));
-        let request = confirm(&mut controller, 6150, 3);
-        let mut read = snapshot(request, 6150, 0, Some(1000), 1000);
-        read.pauses.paused = Duration::from_millis(150);
-        read.resume_revision = 2;
-        controller.observe_read_state(read).unwrap();
-        assert!(matches!(
-            controller.status(),
-            SubscriptionStatus::Backoff { .. }
-        ));
-    }
-    #[test]
-    fn resume_before_delayed_same_tick_paused_snapshot_is_not_lost_or_replayed() {
-        let mut controller = opened();
-        let request = confirm(&mut controller, 6000, 1);
-        controller
-            .observe_read_progress(ReadProgressSnapshot {
-                node_execution: controller.node_execution,
-                generation: generation(1),
-                resumed_at: at(6000),
-                resume_revision: generation(2),
-            })
-            .unwrap();
-        let mut read = snapshot(request, 6000, 0, Some(1000), 1000);
-        read.pauses.paused = Duration::from_millis(100);
-        read.reading_paused = true;
-        read.resume_revision = 1;
-        controller.observe_read_state(read).unwrap();
-        assert_eq!(controller.next_deadline(at(6000)), Some(at(6100)));
-        let request = confirm(&mut controller, 6100, 2);
-        let mut read = snapshot(request, 6100, 0, Some(1000), 1000);
-        read.pauses.paused = Duration::from_millis(200);
-        read.reading_paused = true;
-        read.resume_revision = 2;
-        controller.observe_read_state(read).unwrap();
-        assert_eq!(controller.next_deadline(at(6100)), Some(at(11_100)));
-        controller
-            .observe_read_progress(ReadProgressSnapshot {
-                node_execution: controller.node_execution,
-                generation: generation(1),
-                resumed_at: at(6000),
-                resume_revision: generation(2),
-            })
-            .unwrap();
-        assert_eq!(controller.next_deadline(at(6100)), Some(at(11_100)));
-    }
-    #[test]
-    fn known_new_liveness_cannot_be_retracted_by_an_older_confirmation() {
-        let mut controller = opened();
-        let request = confirm(&mut controller, 6000, 1);
-        let fresh = frame(
-            &controller,
-            6500,
-            ObservationFact::CatchUpComplete {
-                generation: 1,
-                initial_cut: 0,
-            },
-        );
-        controller.observe(fresh.clone()).unwrap();
-        controller
-            .observe_read_state(snapshot(request, 6000, 0, Some(1000), 1000))
-            .unwrap();
-        assert_eq!(controller.status(), SubscriptionStatus::Live);
-        assert_eq!(controller.next_deadline(at(6500)), Some(at(11_500)));
-    }
-    #[test]
     fn stop_closes_once_and_late_phase_never_revives_the_original_generation() {
         let mut controller = start(8);
         controller.stop();
         assert_eq!(
-            controller.drive(at(100), generation(1), None).unwrap(),
+            controller.drive(at(100), generation(1)).unwrap(),
             Some(SubscriptionDirective::Close {
                 generation: generation(1)
             })
         );
         controller.stop();
-        assert!(
-            controller
-                .drive(at(200), generation(1), None)
-                .unwrap()
-                .is_none()
-        );
+        assert!(controller.drive(at(200), generation(1)).unwrap().is_none());
         controller
             .observe_phase(phase(&controller, 0, Some(1000)))
             .unwrap();
         controller.observe_actual_exit(generation(1)).unwrap();
         assert_eq!(controller.next_deadline(at(2000)), None);
         assert_eq!(controller.status(), SubscriptionStatus::Stopped);
-    }
-    #[test]
-    fn incomplete_reply_does_not_spin_and_foreign_token_does_not_consume_original_request() {
-        let mut controller = opened();
-        let request = confirm(&mut controller, 6000, 1);
-        let mut read = snapshot(request, 6000, 0, Some(1000), 1000);
-        read.request = token(9);
-        assert!(controller.observe_read_state(read).is_err());
-        read.request = request.token;
-        read.received_through_snapshot = ReceptionCoverage::Incomplete;
-        controller.observe_read_state(read).unwrap();
-        assert_eq!(controller.next_deadline(at(10_000)), None);
-        assert!(
-            controller
-                .drive(at(10_000), generation(1), Some(token(2)))
-                .unwrap()
-                .is_none()
-        );
-        controller
-            .observe_read_progress(ReadProgressSnapshot {
-                node_execution: controller.node_execution,
-                generation: generation(1),
-                resumed_at: at(10_000),
-                resume_revision: generation(1),
-            })
-            .unwrap();
-        confirm(&mut controller, 10_000, 2);
     }
 }
 
@@ -1049,7 +687,7 @@ mod owner_cut_tests {
     fn controller(node_execution: NodeExecutionRef) -> CoveredSubscription {
         let mut result = CoveredSubscription::new(node_execution, IdSeed::new(100, 1), 8).unwrap();
         result.activate();
-        result.drive(at(0), generation(1), None).unwrap();
+        result.drive(at(0), generation(1)).unwrap();
         result
             .observe_phase(SubscriptionPhaseSnapshot {
                 node_execution,

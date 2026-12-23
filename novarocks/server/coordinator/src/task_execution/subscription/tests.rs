@@ -22,6 +22,7 @@ mod fixtures;
 mod frames;
 mod opening;
 mod read_record;
+mod silence;
 mod wire_identity;
 
 use super::read_record::{Reception, StreamKey};
@@ -48,6 +49,22 @@ impl Reception {
         poll: impl FnOnce() -> Poll<()>,
     ) -> Poll<()> {
         self.poll_frame(key, poll)
+    }
+
+    pub(crate) fn silence_for_test(&self, key: StreamKey) {
+        let original = Box::new(super::failure::OriginalSubscriptionFailure::new(
+            novarocks_coordination_types::AttemptActionId::new(key.generation),
+            key,
+            super::failure::SubscriptionError::Silence,
+        ));
+        assert!(
+            self.finish(
+                key,
+                ObservationEvent::Failed(original.projection()),
+                Some(original)
+            )
+            .is_none()
+        );
     }
 
     pub(crate) fn fill_for_test(

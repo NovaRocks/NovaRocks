@@ -73,7 +73,6 @@ impl Core {
                 ExecutorFact::Operation(_)
                     | ExecutorFact::Observations(_)
                     | ExecutorFact::SubscriptionProgress(_)
-                    | ExecutorFact::ReadProgress(_)
             ) | AttemptInput::Membership(_)
         ) {
             self.execution.signal_dynamic_feedback_progress();
@@ -293,10 +292,7 @@ impl Core {
                 }
             }
             F::Observations(batch) => self.observe(batch)?,
-            F::SubscriptionProgress(_)
-            | F::ReadProgress(_)
-            | F::ReadState(_)
-            | F::SubscriptionExited { .. } => {
+            F::SubscriptionProgress(_) | F::SubscriptionExited { .. } => {
                 if let Some(ex) = self.subscriptions.apply_independent(self.now, &fact)? {
                     self.exhaustion(ex)?;
                 }

@@ -214,7 +214,6 @@ impl Writer {
     }
 
     fn frame(&mut self, frame: FrameContent) -> Result {
-        let key = frame.key();
         match frame {
             FrameContent::Observation {
                 observation,
@@ -228,7 +227,6 @@ impl Writer {
                 }
                 if let Some(permit) = permit {
                     self.output.permits.push(permit);
-                    self.streams.resumed.push(key);
                 }
                 self.now = self.now.max(observation.received_at);
                 #[cfg(test)]
@@ -259,34 +257,9 @@ impl Writer {
         Ok(())
     }
 
-    pub(super) fn confirm_reads(&mut self) -> Result {
-        for (key, token) in std::mem::take(&mut self.streams.snapshots) {
-            if let Some(snapshot) = self.reception.confirm(key, token) {
-                self.now = self.now.max(snapshot.snapshot_at);
-                self.fact(ExecutorFact::ReadState(snapshot))?;
-            } else {
-                self.streams.snapshots.insert(key, token);
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn resume_reads(&mut self) -> Result {
-        for key in std::mem::take(&mut self.streams.resumed) {
-            let snapshot = self.reception.resume(key);
-            self.now = self.now.max(snapshot.resumed_at);
-            self.fact(ExecutorFact::ReadProgress(snapshot))?;
-        }
-        Ok(())
-    }
-
     pub(super) fn finish_reads(&mut self) -> Result {
         for key in std::mem::take(&mut self.streams.exiting) {
-            if self.inbox.contains(key)
-                || self.streams.failed.contains(&key)
-                || self.streams.snapshots.contains_key(&key)
-                || self.streams.resumed.contains(&key)
-            {
+            if self.inbox.contains(key) || self.streams.failed.contains(&key) {
                 self.streams.exiting.insert(key);
                 continue;
             }

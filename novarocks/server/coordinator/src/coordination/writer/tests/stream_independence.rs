@@ -135,17 +135,6 @@ async fn six_real_streams_remain_independent_with_one_outstanding_frame_each() {
             }
             if let Some(permit) = credit {
                 tokio::task::yield_now().await;
-                let key = readers[5].0;
-                assert!(
-                    reception
-                        .confirm(
-                            key,
-                            novarocks_coordination_types::AttemptRequestToken::new(NonZeroU64::MIN)
-                        )
-                        .unwrap()
-                        .reading_paused
-                );
-                reception.resume(key);
                 permit.release();
             }
         }

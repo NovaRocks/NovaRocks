@@ -17,7 +17,7 @@
 
 //! Inspect the original generation's open timestamp, rejection source and budget.
 
-use super::fixtures::{Backend, node, policy, request, token};
+use super::fixtures::{Backend, node, policy, request};
 use crate::rpc::transport::ChannelAcquisitionError;
 use novarocks_attempt::{
     input::{ObservationEvent, ObservationFailureKind},
@@ -53,31 +53,38 @@ async fn stalled_opening_counts_from_first_poll_and_stops_at_the_original_deadli
         let deadline = phase
             .opening_started_at
             .saturating_add(COVERED_OPENING_BUDGET);
-        assert_eq!(
-            policy.next_deadline(phase.opening_started_at),
-            Some(deadline)
-        );
+        assert_eq!(policy.next_deadline(phase.opening_started_at), None);
         f.clock.advance(COVERED_OPENING_BUDGET);
-        assert!(matches!(
-            policy
-                .drive(deadline, key.generation, Some(token(21)))
-                .unwrap(),
-            Some(SubscriptionDirective::Confirm(_))
-        ));
-        let snapshot = f.reception.confirm(key, token(21)).unwrap();
-        assert_eq!(snapshot.snapshot_at, deadline);
-        assert_eq!(snapshot.opened_at, None);
-        policy.observe_read_state(snapshot).unwrap();
+        let super::super::read_record::FrameContent::Observation {
+            observation,
+            original: Some(original),
+            permit: None,
+        } = f.frame(key).await
+        else {
+            panic!("expected opening timeout")
+        };
+        assert_eq!(observation.opening.opened_at, None);
+        assert_eq!(observation.received_at, deadline);
+        assert_eq!(
+            original
+                .source()
+                .unwrap()
+                .downcast_ref::<tonic::Status>()
+                .unwrap()
+                .code(),
+            tonic::Code::DeadlineExceeded
+        );
+        policy.observe(observation).unwrap();
         assert_eq!(policy.status(), SubscriptionStatus::BudgetExhausted);
         assert_eq!(
-            policy.drive(deadline, key.generation, None).unwrap(),
+            policy.drive(deadline, key.generation).unwrap(),
             Some(SubscriptionDirective::Close {
                 generation: key.generation
             })
         );
         f.reception.close(key);
     };
-    timeout(Duration::from_secs(3), async {
+    timeout(COVERED_OPENING_BUDGET + Duration::from_secs(3), async {
         tokio::join!(biased; observe, reading)
     })
     .await
@@ -97,14 +104,6 @@ async fn stopping_before_first_poll_never_opens_an_rpc() {
     run.await;
     assert!(b.peer.subscription_requests().is_empty());
     assert!(b.capture.events.is_empty());
-    assert!(
-        b.capture
-            .reception
-            .confirm(key, token(1))
-            .unwrap()
-            .opening_started_at
-            .is_none()
-    );
     b.exit(key);
     b.finish().await;
 }
@@ -166,7 +165,7 @@ async fn rejected_openings_are_fatal_while_only_a_real_connection_loss_counts_as
         }
         assert_eq!(
             policy
-                .drive(MonotonicInstant::ORIGIN, key.generation, None)
+                .drive(MonotonicInstant::ORIGIN, key.generation)
                 .unwrap(),
             Some(SubscriptionDirective::Close {
                 generation: key.generation
@@ -175,7 +174,7 @@ async fn rejected_openings_are_fatal_while_only_a_real_connection_loss_counts_as
         policy.observe_actual_exit(key.generation).unwrap();
         assert_eq!(policy.next_deadline(MonotonicInstant::ORIGIN), None);
         let late = MonotonicInstant::from_origin(Duration::from_secs(100));
-        assert_eq!(policy.drive(late, key.generation, None).unwrap(), None);
+        assert_eq!(policy.drive(late, key.generation).unwrap(), None);
         assert_eq!(
             b.peer.subscription_requests().len(),
             usize::from(code.is_some())

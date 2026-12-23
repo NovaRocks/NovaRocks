@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Route independent read-state inputs and drive original covered subscriptions.
+//! Route opening and exit inputs and drive original covered subscriptions.
 
 use crate::{
     effect::{AttemptEffect, EffectBody, EffectClass},
@@ -27,7 +27,7 @@ use crate::{
         CoveredSubscription, ObservationDisposition, SubscriptionDirective, SubscriptionStatus,
     },
 };
-use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
+use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
 use novarocks_execution_types::NodeExecutionRef;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
@@ -208,14 +208,6 @@ impl Subscriptions {
                     row.controller.observe_phase(phase)
                 })
             }
-            ExecutorFact::ReadState(snapshot) => self.update(now, snapshot.node_execution, |row| {
-                row.controller.observe_read_state(snapshot)
-            }),
-            ExecutorFact::ReadProgress(progress) => {
-                self.update(now, progress.node_execution, |row| {
-                    row.controller.observe_read_progress(progress)
-                })
-            }
             ExecutorFact::SubscriptionExited {
                 effect,
                 node_execution,
@@ -241,7 +233,6 @@ impl Subscriptions {
         execution: &mut QueryTaskExecution,
         now: MonotonicInstant,
         action: AttemptActionId,
-        token: AttemptRequestToken,
     ) -> Result<SubscriptionStep, TaskExecutionError> {
         let Some((at, node_execution)) = self.due.first().copied() else {
             return Ok(SubscriptionStep::Idle);
@@ -252,7 +243,7 @@ impl Subscriptions {
         let minimum = execution.next_covered_generation(node_execution)?;
         let directive = self
             .update(now, node_execution, |row| {
-                row.controller.drive(now, minimum, Some(token))
+                row.controller.drive(now, minimum)
             })?
             .0
             .expect("indexed deadline has a real directive");
@@ -268,12 +259,6 @@ impl Subscriptions {
             SubscriptionDirective::Close { generation } => EffectBody::CloseSubscription {
                 node_execution,
                 generation,
-            },
-            SubscriptionDirective::Confirm(request) => EffectBody::ConfirmReadState {
-                token: request.token,
-                node_execution: request.node_execution,
-                generation: request.generation,
-                requested_at: request.requested_at,
             },
         };
         Ok(SubscriptionStep::Effect(AttemptEffect {

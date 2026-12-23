@@ -39,6 +39,7 @@ use std::{fmt, num::NonZeroU64};
 #[derive(Debug)]
 pub(super) enum SubscriptionError {
     Rpc(SubscriptionFailure),
+    Silence,
     Decode(ProtocolError),
     Validate(CoveredEventValidationError),
 }
@@ -48,7 +49,7 @@ impl SubscriptionError {
         use ObservationFailureKind as Kind;
         use SubscriptionFailure as Rpc;
         match self {
-            Self::Rpc(Rpc::ForeignProcess(_)) => Kind::RecoverableTransport {
+            Self::Silence | Self::Rpc(Rpc::ForeignProcess(_)) => Kind::RecoverableTransport {
                 observed_connection_loss: false,
             },
             Self::Rpc(
@@ -153,7 +154,8 @@ impl std::error::Error for OriginalSubscriptionFailure {
             ) => Some(status.original()),
             SubscriptionError::Decode(error) => Some(error),
             SubscriptionError::Rpc(SubscriptionFailure::Channel(error)) => Some(error),
-            SubscriptionError::Rpc(SubscriptionFailure::WrongClient { .. })
+            SubscriptionError::Silence
+            | SubscriptionError::Rpc(SubscriptionFailure::WrongClient { .. })
             | SubscriptionError::Validate(_) => None,
         }
     }

@@ -21,7 +21,6 @@ use crate::input::{ObservationEvent, ReceivedObservation};
 use std::time::Duration;
 
 pub const COVERED_OPENING_BUDGET: Duration = Duration::from_secs(5);
-pub const COVERED_LIVENESS_BUDGET: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpeningEligibility {
@@ -90,7 +89,7 @@ mod tests {
         }
     }
     #[test]
-    fn late_success_cannot_supply_entity_facts_before_a_late_phase_or_confirmation() {
+    fn late_success_cannot_supply_entity_facts_before_a_late_phase() {
         assert_eq!(
             opening_eligibility(&entity(Some(at(6)))).unwrap(),
             OpeningEligibility::TimedOut

@@ -272,10 +272,10 @@ impl Core {
             .next_deadline()
             .is_some_and(|t| t <= self.now)
         {
-            let (id, token) = self.issue()?;
+            let (id, _) = self.issue()?;
             match self
                 .subscriptions
-                .advance(&mut self.execution, self.now, id, token)?
+                .advance(&mut self.execution, self.now, id)?
             {
                 SubscriptionStep::Effect(effect) => self.effects.push(effect),
                 SubscriptionStep::Idle => break,

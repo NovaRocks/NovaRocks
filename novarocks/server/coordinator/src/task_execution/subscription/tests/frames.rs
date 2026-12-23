@@ -18,7 +18,7 @@
 //! A real stream cannot advance beyond one unconsumed frame of its own generation.
 
 use super::super::read_record::FrameContent;
-use super::fixtures::{Backend, node, request, task, token, wire};
+use super::fixtures::{Backend, node, request, task, wire};
 use novarocks_attempt::input::{ObservationEvent, ObservationFact, ObservationFailureKind};
 use novarocks_execution_types::{
     TaskFinalCounters, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion, TaskStopVersion,
@@ -119,7 +119,7 @@ async fn status_counters_and_markers_wait_for_application_without_advancing_the_
     let consume = async {
         let f = &mut b.capture;
         f.opened(key).await;
-        for (index, (fact, source_revision)) in expected.into_iter().enumerate() {
+        for (fact, source_revision) in expected {
             let FrameContent::Observation {
                 observation,
                 original: None,
@@ -140,10 +140,6 @@ async fn status_counters_and_markers_wait_for_application_without_advancing_the_
             f.clock.advance(Duration::from_secs(9));
             tokio::task::yield_now().await;
             assert!(f.events.is_empty());
-            let snapshot = f.reception.confirm(key, token(1)).unwrap();
-            assert!(snapshot.reading_paused);
-            assert!(snapshot.pauses.paused >= Duration::from_secs(9));
-            assert_eq!(snapshot.resume_revision, index as u64);
             let requests = b.peer.subscription_requests();
             assert_eq!(requests.len(), 1);
             let open =
@@ -151,8 +147,6 @@ async fn status_counters_and_markers_wait_for_application_without_advancing_the_
             assert_eq!(open.resume_revision, 0);
             assert_eq!(open.node_execution, key.node_execution);
             assert_eq!(open.generation, key.generation);
-            let progress = f.reception.resume(key);
-            assert_eq!(progress.resume_revision.get(), index as u64 + 1);
             permit.release();
         }
         let FrameContent::Observation {
@@ -219,14 +213,6 @@ async fn stopping_during_a_pause_preserves_the_accepted_frame_and_its_permit() {
         }
     );
     assert!(b.capture.events.is_empty());
-    assert!(
-        b.capture
-            .reception
-            .confirm(key, token(1))
-            .unwrap()
-            .reading_paused
-    );
-    b.capture.reception.resume(key);
     permit.release();
     b.exit(key);
     b.finish().await;
