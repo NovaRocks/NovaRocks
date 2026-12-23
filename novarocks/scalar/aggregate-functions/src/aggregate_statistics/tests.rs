@@ -143,6 +143,29 @@ fn statistical_merge_preserves_pairs_nulls_and_empty_partitions() {
 }
 
 #[test]
+fn regression_merges_every_x_within_each_distinct_y() {
+    // A mixed COUNT(DISTINCT y) plan groups on y before merging the
+    // regression states. Each y group has zero variance in y, but both
+    // different x coordinates must survive in the sufficient statistics.
+    let kernel = grouped("regr_slope", &types(DataType::Float64, 2), false);
+    let stages = kernel.local_stages().unwrap();
+    let mut parts = BinaryBuilder::new();
+    for (y, xs) in [(2., [1., 2.]), (8., [3., 6.])] {
+        let inputs = [doubles(&[Some(y); 2]), doubles(&xs.map(Some))];
+        let partial = run_columns(stages.partial(), &inputs);
+        parts.append_value(
+            partial
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+                .value(0),
+        );
+    }
+    let out = run_columns(stages.final_stage(), &[Arc::new(parts.finish())]);
+    assert!((result(&out).unwrap() - 18.0 / 14.0).abs() <= 1e-12);
+}
+
+#[test]
 fn regression_distinct_uses_pairs_and_rebuilds_each_moving_frame() {
     let args = types(DataType::Float64, 2);
     let x = doubles(&[Some(1.), Some(1.), Some(2.), Some(3.), None, Some(6.)]);

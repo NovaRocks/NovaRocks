@@ -157,7 +157,12 @@ impl State {
             Statistic::Slope(s) | Statistic::Intercept(s) => [s.mean_x, s.mean_y, s.c2, s.m2_x],
         };
         let width = self.width();
-        for (chunk, value) in bytes[8..width].chunks_exact_mut(8).zip(components) {
+        for (chunk, value) in bytes[8..width]
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .zip(components)
+        {
             chunk.copy_from_slice(&value.to_le_bytes());
         }
         checked_utf8_output_offset(out.values_slice().len() + width)?;

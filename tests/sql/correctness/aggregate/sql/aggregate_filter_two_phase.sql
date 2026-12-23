@@ -196,8 +196,9 @@ FROM ${case_db}.filter_two_phase GROUP BY g;
 -- query 19
 -- @float_epsilon=1e-12
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
-SELECT g, count(DISTINCT part_id % 2) AS kinds,
-       regr_slope(CAST(part_id % 2 AS DOUBLE), CAST(part_id AS DOUBLE)) AS slope
+-- Each y occurs at x = y and x = y + 100. Reducing to one x per y changes the slope.
+SELECT g, count(DISTINCT part_id) AS kinds,
+       regr_slope(CAST(part_id AS DOUBLE), CAST(x AS DOUBLE)) AS slope
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 20
