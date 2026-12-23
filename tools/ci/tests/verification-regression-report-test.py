@@ -52,7 +52,7 @@ class Coverage(unittest.TestCase):
                  units=self.units, argv=['secret-command'], materials=dict(sql_results=str(path)),
                  exit=dict(code=code), ended_at='later'))
         batch = dict(index=1, members=self.units, storage='minio', fixture='private-rest', profile='functional')
-        rows = self.fixture.sql(verification_run=identity, selection=dict(batches=[batch]))
+        rows = self.fixture.sql(verification_run=identity, selection=dict(batches=[batch]), sql_evidence_version=1)
         for row in rows[1:-1]:
             row['batch'] = 1
         rows[-1]['exit_code'] = code
@@ -83,7 +83,8 @@ class Coverage(unittest.TestCase):
 
     def test_native_failure_survives_cleanup_and_missing_tails(self):
         rows = self.sql()
-        rows[3].update(status='fail', failure={'class': 'error_code', 'error_code': 'E', 'statement_index': 1})
+        rows[3].update(status='fail', failure={'class': 'error_code', 'source': 'assertion',
+                                               'error_code': 'E', 'statement_index': 1})
         rows[5]['cleanup']['status'] = 'failed'
         value = self.render(rows)
         self.assertEqual(value['domains']['sql']['counts']['failed'], 1)
@@ -99,7 +100,7 @@ class Coverage(unittest.TestCase):
 
     def test_selection_and_original_classification(self):
         rows = self.sql()
-        rows[3].update(status='fail', failure={'class': 'error_code', 'error_code': 'E'})
+        rows[3].update(status='fail', failure={'class': 'error_code', 'error_code': 'E', 'source': 'assertion'})
         self.put('sql/by-invocation/0001-s/classification.json', dict(schema=1, status='KNOWN_FAIL',
                  rows=[dict(unit=self.units[0], status='KNOWN_FAIL', disposition=dict(reason='secret'))]))
         value = self.render(rows)
@@ -114,6 +115,82 @@ class Coverage(unittest.TestCase):
         value = report.build(self.root)
         self.assertEqual(value['calls']['0001-s']['exit'], 1)
         self.assertFalse(value['members'][self.units[0]]['observations'])
+
+    def test_connected_sql_reports_affected_inputs_and_distinct_unstarted_members(self):
+        self.put('request.json', dict(schema=1, scope='full', connected=dict(sql=True, system=False),
+                                      sql_config_explicit=True))
+        self.put('inventory/system.json', dict(schema=1, status='listed', members=[
+            dict(unit='system-scenario:extra', explicit=True, default=False)]))
+        self.put('inventory/sql.json', dict(schema=1, status='listed', members=[
+            dict(unit=u, explicit=True, default=False) for u in self.units + ['sql-case:tail/c']]))
+        (self.root / 'sql').mkdir()
+        (self.root / 'sql/selected.txt').write_text('s\ntail\n')
+        self.put('outcome.json', dict(schema=1, status=1, stop='sql-preparation', member='s'))
+        for category in ('missing_input', 'target_mismatch', 'authorization', 'service'):
+            self.put('sql/input-issues/s.json', dict(schema=1, suite='s', log='sql/s.log', issues=[
+                dict(unit=self.units[0], category=category, input='HMS', error='secret'),
+                dict(unit=self.units[0], category=category, input='secret')]))
+            report_value = report.build(self.root)
+            rows = report_value['members']
+            self.assertEqual([rows[u]['state'] for u in self.units], [category, 'not_started'])
+            self.assertEqual(rows['sql-case:tail/c']['state'], 'undispatched')
+            self.assertEqual(rows['system-scenario:extra']['state'], 'unconnected')
+            self.assertEqual(report_value['first_faults'][0]['category'], category)
+            self.assertEqual(report_value['domains']['sql']['counts']['started'], 0)
+            self.assertEqual(report_value['sql_input_failures'][0]['log'], 'sql/s.log')
+            self.assertNotIn('secret', json.dumps(report_value) + report.summary(report_value))
+
+    def test_unstarted_native_batch_is_distinct_from_interrupted_or_missing_evidence(self):
+        rows = self.sql()
+        plan = rows[0]['selection']['batches'][0]
+        skipped = dict(kind='batch_unstarted', batch=1, planned=plan, reason='preceding_batch_failure')
+        value = self.render([rows[0], skipped, rows[-1]])
+        self.assertEqual(value['members'][self.units[0]]['state'], 'not_started')
+        value = self.render([rows[0], rows[1], dict(rows[-2], error='secret'), rows[-1]])
+        self.assertEqual(value['members'][self.units[0]]['state'], 'preparation')
+        self.assertEqual(value['preparation_failures'], 1)
+        (self.root / 'results.jsonl').unlink()
+        self.assertEqual(report.build(self.root)['members'][self.units[0]]['state'], 'insufficient')
+        path = self.root / 'invocations/0001-s.json'
+        native = json.loads(path.read_text())
+        native.update(exit=dict(code=-9, signal_inferred='SIGKILL'))
+        self.put('invocations/0001-s.json', native)
+        self.assertEqual(report.build(self.root)['members'][self.units[0]]['state'], 'cancelled')
+
+    def test_service_fault_and_cleanup_are_independent_of_assertions(self):
+        rows = self.sql()
+        rows[3].update(status='fail', failure={'class': 'error', 'source': 'service', 'statement_index': 7})
+        failure = rows[3]['failure']
+        value = self.render(rows)
+        self.assertEqual(value['first_faults'][0]['category'], 'service')
+        self.assertEqual(value['members'][self.units[0]]['state'], 'service')
+        self.assertEqual(value['members'][self.units[1]]['state'], 'covered')
+        counts = value['domains']['sql']['counts']
+        self.assertEqual((counts['raw_failures'], counts['failed'], counts['service_failures']), (1, 0, 1))
+        rows[3]['failure'] = dict(primary_failure={'class': 'mismatch', 'source': 'assertion',
+                                                  'statement_index': 3, 'actual': 'secret'},
+                                  additional_failures=[dict(failure, cleanup=True, error='secret')])
+        value = self.render(rows)
+        obs = value['members'][self.units[0]]['observations'][0]
+        self.assertTrue(obs['native_failure'])
+        self.assertFalse(obs['covered'])
+        self.assertEqual(obs['additional_failures'][0]['statement_index'], 7)
+        self.assertEqual({fault['category'] for fault in value['first_faults']},
+                         {'assertion', 'service', 'cleanup'})
+        self.assertEqual(value['domains']['sql']['counts']['failed'], 1)
+
+    def test_later_input_refusal_does_not_replace_first_assertion(self):
+        rows = self.sql()
+        rows[3].update(status='fail', failure={'class': 'mismatch', 'source': 'assertion', 'statement_index': 3})
+        self.put('request.json', dict(schema=1, scope='full', collect_all=True, connected=dict(sql=True)))
+        self.put('outcome.json', dict(schema=1, status=1, stop='sql-preparation', member='tail'))
+        self.put('sql/input-issues/tail.json', dict(schema=1, suite='tail', issues=[
+            dict(unit='sql-case:tail/c', category='missing_input', input='READY')]))
+        value = self.render(rows)
+        self.assertEqual(value['first_faults'][0]['category'], 'assertion')
+        self.assertEqual(value['first_faults'][0]['failure']['statement_index'], 3)
+        self.assertEqual(value['members'][self.units[0]]['state'], 'covered')
+        self.assertIn('sql-preparation tail', report.summary(value))
 
     def test_system_exit_does_not_settle_teardown(self):
         self.fixture.root = self.root

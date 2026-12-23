@@ -589,6 +589,27 @@ impl AggregateResolver {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
         match declaration.semantics {
+            Some(
+                meaning @ (AggregateSemantics::Histogram
+                | AggregateSemantics::Multimap
+                | AggregateSemantics::MapUnion),
+            ) => {
+                let input = arguments
+                    .value_type(0)
+                    .ok_or(FunctionBindingError::NoMatchingOverload)?
+                    .value_type();
+                let key = if meaning == AggregateSemantics::MapUnion {
+                    let novarocks_scalar_types::ValueKind::Map { key, .. } = input.kind() else {
+                        return Err(FunctionBindingError::NoMatchingOverload);
+                    };
+                    key
+                } else {
+                    input
+                };
+                novarocks_scalar_types::KeyRelation::Identical
+                    .validate_collection_key_observed(key, |_| work.step())?
+                    .map_err(|_| FunctionBindingError::NoMatchingOverload)?;
+            }
             Some(AggregateSemantics::Checksum) => {
                 let value = arguments
                     .value_type(0)

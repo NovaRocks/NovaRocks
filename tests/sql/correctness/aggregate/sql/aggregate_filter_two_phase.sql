@@ -202,11 +202,53 @@ SELECT g, count(DISTINCT part_id) AS kinds,
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 20
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT g, histogram(k ORDER BY x)[0e0] AS n, cardinality(multimap_agg(k,v)) AS key_count,
+       cardinality(multimap_agg(k,v)[0e0]) AS contributions,
+       cardinality(map_union(MAP(ARRAY[k],ARRAY[v]) ORDER BY x)) AS union_keys,
+       histogram(x) FILTER (WHERE keep_row) IS NOT NULL AS has_selected
+FROM (SELECT g,x,keep_row, IF(keep_row,DOUBLE '-0.0',0e0) AS k, IF(keep_row,x) AS v
+      FROM ${case_db}.filter_two_phase) t GROUP BY g;
+
+-- query 21
+-- @explain_contains=HASH AGGREGATE (SINGLE,
+-- @explain_not_contains=HASH AGGREGATE (LOCAL,
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT g, count(DISTINCT part_id) AS kinds,
+       multimap_agg(g, part_id ORDER BY x DESC)[7] AS items
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 22
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT g, count(DISTINCT part_id) AS kinds,
+       array_sort(multimap_agg(g, part_id)[7]) AS items
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 23
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT g, element_at(histogram(n), CAST(7 AS NUMBER)) AS num_count,
+       element_at(histogram(ARRAY[n]), ARRAY[CAST(7 AS NUMBER)]) AS nested_count,
+       element_at(histogram(k), ROW(JSON '1', CAST(7 AS VARIANT))) AS row_count,
+       element_at(histogram(j), JSON '1') AS json_count,
+       element_at(histogram(v), CAST(7 AS VARIANT)) AS variant_count,
+       element_at(histogram(ARRAY[j]), ARRAY[JSON '1']) AS json_nested,
+       cardinality(element_at(multimap_agg(ARRAY[v],x), ARRAY[CAST(7 AS VARIANT)])) AS variant_nested,
+       cardinality(element_at(multimap_agg(k,x), ROW(JSON '1', CAST(7 AS VARIANT)))) AS items,
+       element_at(map_union(map_from_entries(ARRAY[ROW(k,g)])), ROW(JSON '1', CAST(7 AS VARIANT))) AS val
+FROM (SELECT g,x,CAST(g AS NUMBER) AS n, JSON '1' AS j,
+             CAST(g AS VARIANT) AS v, ROW(JSON '1', CAST(g AS VARIANT)) AS k
+      FROM ${case_db}.filter_two_phase) t GROUP BY g;
+
+-- query 24
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.filter_two_phase;
 
--- query 21
+-- query 25
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.approx_distinct_vectors (
     part_id INTEGER, g INTEGER, x BIGINT
@@ -215,7 +257,7 @@ INSERT INTO ${case_db}.approx_distinct_vectors
 SELECT CAST((x - 1) % 6 AS INTEGER), 7, x
 FROM TABLE(sequence(1, 8192)) AS vector(x);
 
--- query 22
+-- query 26
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
@@ -229,7 +271,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 23
+-- query 27
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
 WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
@@ -243,7 +285,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 24
+-- query 28
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.approx_distinct_vectors;

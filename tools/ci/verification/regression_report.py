@@ -19,6 +19,7 @@ from collections import Counter, defaultdict
 import hashlib
 import json
 from pathlib import Path
+import re
 import sys
 
 from . import materials
@@ -92,28 +93,58 @@ def pick(value, *keys):
     return {key: value[key] for key in keys if key in value}
 
 
-def sql_conditions(run, plan, selection, suite, case, obs):
-    """Use the executed member, never the suite digest or run-wide mixed profile."""
+def sql_conditions(run, plan, selection, suite, case, obs, prepared, config_verified):
+    """Compare stable member inputs. Whole-file hashes authenticate this run only."""
+    if run.get('sql_evidence_version') != 1:
+        return dict(unknown='unversioned or unsupported SQL comparison evidence')
+    if not config_verified:
+        return dict(unknown='missing or changed effective SQL configuration')
+    comparison = obs.detail['raw'].get('comparison') or {}
+    required = (obs.detail.get('oracle') or {}).get('required')
+    if not comparison.get('criteria_sha256') or not isinstance(required, list):
+        return dict(unknown='missing stable SQL criteria')
+    bindings = comparison.get('bindings')
+    needs = comparison.get('requires')
+    if not isinstance(needs, list) or not isinstance(bindings, dict):
+        return dict(unknown='missing SQL binding information')
+    for key in needs:
+        if key not in ('spark', 'ready', 'trino', 'hms'):
+            return dict(unknown='unsupported SQL binding')
+        if not bindings.get(key):
+            return dict(unknown='missing ' + key + ' binding')
+    image = (case.get('reference') or {}).get('trino_image')
+    if 'trino' in needs or image:
+        ident = (image or {}).get('image_id')
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', ident or '') or ident != bindings.get('trino'):
+            return dict(unknown='unconfirmed Trino image ID')
+    receipt = prepared.get(case['case']) if 'hms' in needs else None
+    if 'hms' in needs and not receipt:
+        return dict(unknown='unconfirmed HMS prepared input')
     topology = pick(run.get('topology', {}), 'cluster_mode', 'cluster_size')
     batch = pick(plan, 'fixture', 'storage', 'profile')
-    fixture = pick(selection.get('fixture', {}), 'datasets', 'env_file_sha256', 'ready_schema')
-    policy = [pick(item, 'step', 'kind', 'policy')
-              for item in (obs.detail.get('oracle') or {}).get('executed', [])]
-    inputs = pick(suite, 'init_sha256', 'cleanup_sha256', 'manifest_sha256')
+    datasets = {}
+    if 'ready' in needs or str(batch.get('fixture')).startswith('dataset/'):
+        datasets = selection.get('fixture', {}).get('datasets', {})
+        keys = ('dataset_key', 'exact_warehouse', 'publication_identity')
+        if (not bindings.get('ready') or not datasets
+                or any(not all(d.get(k) for k in keys) for d in datasets.values())):
+            return dict(unknown='unconfirmed READY publication')
+        datasets = {name: pick(data, *keys) for name, data in datasets.items()}
+    inputs = pick(suite, 'init_sha256', 'cleanup_sha256')
     inputs.update(pick(case, 'source_sha256', 'expected_sha256'))
     owners = suite.get('env_inputs_by_member', {}).get(case.get('case'), [])
     env = {item['name']: suite.get('env', {}).get(item['name']) for item in owners}
-    complete = (obs.detail.get('inputs_observed') and len(topology) == 2 and len(batch) == 3
-                and inputs.get('source_sha256') and len(inputs) == 5
+    complete = (obs.detail.get('inputs_observed') and suite.get('manifest_sha256')
+                and len(topology) == 2 and len(batch) == 3 and comparison.get('effective_sha256')
+                and inputs.get('source_sha256') and len(inputs) == 4
                 and (not case.get('expected') or inputs['expected_sha256'])
-                and (not str(batch['fixture']).startswith('dataset/') or fixture.get('datasets'))
                 and run.get('verification') and suite.get('verify_enabled') is not None)
-    return dict(definition=fingerprint(inputs), environment=fingerprint([env, fixture]),
+    return dict(definition=fingerprint(inputs), environment=fingerprint([env, bindings, receipt, datasets]),
                 session=fingerprint([case.get('session'), run.get('corpus_session')]),
                 execution=fingerprint([topology, batch, run.get('platform'), run.get('mode'),
-                                       run.get('config', {}).get('sha256')]),
+                                       comparison.get('effective_sha256')]),
                 verification=fingerprint([run.get('verification'), suite.get('verify_enabled'),
-                                          suite.get('query_timeout_secs'), policy]),
+                                          suite.get('query_timeout_secs'), required, comparison['criteria_sha256']]),
                 unknown=None if complete else 'missing SQL input or condition')
 
 
@@ -124,18 +155,31 @@ def sql_details(root, path, invocation=None, *, locate=True):
     end = rows[-1] if rows and rows[-1].get('kind') == 'end' else {}
     observations, errors = materials.read_sql(path, invocation['attempt_id'] if invocation else path.stem,
                                              invocation=invocation, parsed=(rows, problems))
+    config_verified = False
+    if run.get('sql_evidence_version') == 1:
+        # The raw path can point at the machine that originally ran the tests.
+        # The writer always stores this file next to the native result.
+        try:
+            config = local_file(root, path.relative_to(root).with_suffix('.effective-config.json'))
+            config_verified = digest(config) == run.get('config', {}).get('sha256')
+        except (OSError, ValueError):
+            pass
     batches, inputs = [], {}
     for plan in run.get('selection', {}).get('batches', []):
         index = plan['index']
         records = [r for r in rows if r.get('batch') == index]
         closing = [r for r in records if r['kind'] == 'batch_end']
         selection = next((r for r in records if r['kind'] == 'selection'), {})
+        prepared = {r['case']: r['sha256'] for r in records
+                    if r['kind'] == 'prepared_input' and r.get('phase') == 'bound'}
         for suite in selection.get('suites', []):
             for case in suite['cases']:
-                inputs[index, 'sql-case:' + suite['suite'] + '/' + case['case']] = plan, selection, suite, case
+                inputs[index, 'sql-case:' + suite['suite'] + '/' + case['case']] = plan, selection, suite, case, prepared
         issues = materials.sql_batch_errors({'selection': {'batches': [plan]}}, records)
         batches.append(dict(**pick(plan, 'index', 'profile', 'fixture', 'storage', 'members'),
                             selected=bool(selection), ended=len(closing) == 1,
+                            unstarted=any(r['kind'] == 'batch_unstarted' for r in records),
+                            preparation_failed=bool(not selection and len(closing) == 1 and closing[0].get('error')),
                             exit=closing[0].get('exit_code') if len(closing) == 1 else None,
                             cleanup=materials.sql_cleanup(records), complete=not issues))
     for obs in observations:
@@ -144,7 +188,9 @@ def sql_details(root, path, invocation=None, *, locate=True):
             continue
         key = obs.detail.get('batch'), str(obs.unit)
         if key in inputs:
-            obs.detail['conditions'] = sql_conditions(run, *inputs[key], obs)
+            plan, selection, suite, case, prepared = inputs[key]
+            obs.detail['conditions'] = sql_conditions(run, plan, selection, suite, case, obs,
+                                                       prepared, config_verified)
         if locate:
             obs.detail['attachments'] = list(attachments(root, raw))
     terminal = (end.get('completed') is True and end.get('exit_code') in (0, 1)
@@ -229,28 +275,48 @@ def system_conditions(row, versions, obs, invocation):
                 unknown=None if known else 'unconfirmed System inputs or launch')
 
 
+def failure_locations(failure):
+    """Expose statement locations, never the native error text or actual rows."""
+    if 'primary_failure' in failure:
+        yield from failure_locations(failure['primary_failure'])
+    else:
+        yield pick(failure, 'class', 'error_code', 'statement_index', 'source', 'cleanup')
+    for additional in failure.get('additional_failures', []):
+        yield from failure_locations(additional)
+
+
 def fact(obs, call, decision):
     raw = obs.detail.get('raw')
     failure = obs.failure or {}
     primary = failure.get('primary_failure', failure)
     reason = obs.detail.get('reason')
     setup = reason in ('load_failed', 'suite_init_failed') or primary.get('class') == 'load'
+    sources = obs.detail.get('failure_sources', [])
     actual_failure = (obs.result == 'fail' and obs.terminated and not setup and not primary.get('cleanup')
-                      and obs.unit.kind in ('rust-test', 'sql-case', 'system-scenario'))
+                      and obs.unit.kind in ('rust-test', 'system-scenario'))
+    if obs.unit.kind == 'sql-case':
+        actual_failure = obs.result == 'fail' and 'assertion' in sources
     if obs.unit.kind == 'system-scenario':
         actual_failure &= (obs.detail.get('evidence') or {}).get('outcome') == 'failed'
     result = dict(invocation_id=call['invocation_id'], result=obs.result,
                   record_complete=obs.record_complete, terminated=obs.terminated,
                   cleanup=obs.cleanup, applicability=obs.applicability, native_failure=actual_failure,
-                  **pick(obs.detail, 'batch', 'attachments', 'conditions', 'raw_result'))
+                  **pick(obs.detail, 'batch', 'attachments', 'conditions', 'raw_result',
+                         'failure_sources', 'sql_evidence_version'))
     if setup:
         result['preparation'] = 'suite_init' if reason == 'suite_init_failed' else 'load'
-    if primary:
-        result['failure'] = pick(primary, 'class', 'error_code', 'statement_index')
+    elif 'preparation' in sources:
+        result['preparation'] = 'preparation'
+    if primary and obs.unit.kind == 'sql-case':
+        result['failure'], *additional = failure_locations(failure)
+        if additional:
+            result['additional_failures'] = additional
         if primary.get('class') == 'mismatch' and not any(
                 a['status'] in ('external', 'difference', 'partial', 'outside', 'missing')
                 for a in result.get('attachments', [])):
             result.setdefault('attachments', []).append({'status': 'missing'})
+    elif primary:
+        result['failure'] = pick(primary, 'class', 'error_code', 'statement_index')
     if isinstance(raw, dict) and 'lifecycle_id' in raw:
         result['lifecycle'] = raw['lifecycle_id']
     if decision:
@@ -343,6 +409,11 @@ def read_call(root, path, call, inv, report):
         classification = archive / 'classification.json'
         collection = archive / 'collection.json'
         reference(root, call, 'log', archive / 'run.log', False)
+        if inv.get('exit', {}).get('signal_inferred'):
+            call['signal_inferred'] = inv['exit']['signal_inferred']
+            for unit in inv['units']:
+                if unit in members:
+                    members[unit]['interrupted'] = True
         target = refs.get('sql_results')
         if target and not Path(target).is_absolute():
             target = path.parent / target
@@ -351,8 +422,19 @@ def read_call(root, path, call, inv, report):
             call['complete'] = False
             return
         observations, batches, ended, errors = sql_details(root, output, inv)
+        config = output.with_suffix('.effective-config.json')
+        if config.is_file():
+            reference(root, call, 'sql_config', config)
         call['complete'] &= ended
         call['batches'] = batches
+        for batch in batches:
+            for unit in batch['members']:
+                if unit not in members:
+                    continue
+                if batch['unstarted']:
+                    members[unit]['start_blocked'] = True
+                if batch['preparation_failed']:
+                    members[unit]['batch_preparation_failed'] = True
         if sorted(u for b in batches for u in b['members']) != sorted(inv['units']):
             call['issues'].append('selection conflict')
         if reference(root, call, 'classification', classification, False):
@@ -400,14 +482,85 @@ def read_call(root, path, call, inv, report):
         row['observations'].append(item)
 
 
+INPUT_LABELS = {'HMS', 'Spark', 'Trino', 'READY', 'role input', 'selection', 'configuration',
+                'exclusive fixture', 'shared fixture', 'env_inputs', 'binding', 'catalog credentials'}
+
+
+def sql_preparation(root, report):
+    """A refusal before invocation start has no case result or cleanup outcome."""
+    calls = report['calls']
+    members = report['members']
+    failures = report['sql_input_failures'] = []
+    directory = local_file(root, 'sql/input-issues')
+    for path in sorted(directory.glob('*.json')):
+        try:
+            ref = relative(root, path)
+            data = materials.read_json(path)
+            suite = data['suite']
+            if not re.fullmatch(r'[a-zA-Z0-9_.+-]+', suite):
+                raise ValueError('invalid suite')
+            prefix = 'sql-case:' + suite + '/'
+            candidates = {key: call for key, call in calls.items()
+                          if call.get('kind') == 'sql-suite' and call.get('name') == suite}
+            key = data.get('invocation_id')
+            if key is None and len(candidates) == 1:
+                key = next(iter(candidates))
+            if key is not None and key not in candidates:
+                raise ValueError('foreign invocation')
+            failure = dict(suite=suite, ref=ref, issues=[])
+            if data.get('log'):
+                failure['log'] = relative(root, data['log'])
+            if key:
+                failure['invocation_id'] = key
+            for issue in data['issues']:
+                unit, category = issue.get('unit'), issue['category']
+                if category not in ('authorization', 'missing_input', 'target_mismatch', 'service', 'preparation'):
+                    raise ValueError('invalid SQL input category')
+                if unit and (not unit.startswith(prefix) or
+                             (key and unit not in candidates[key]['selection'])):
+                    raise ValueError('foreign member')
+                item = dict(category=category, unit=unit)
+                if issue.get('input') in INPUT_LABELS:
+                    item['input'] = issue['input']
+                failure['issues'].append(item)
+            failures.append(failure)
+            for unit, row in members.items():
+                if row['required'] and unit.startswith(prefix) and (not key or unit in candidates[key]['selection']):
+                    row['start_blocked'] = True
+            for item in failure['issues']:
+                if item['unit'] in members:
+                    members[item['unit']].setdefault('input_issues', []).append(item)
+        except (OSError, KeyError, ValueError, TypeError, AttributeError):
+            report['issues'].append('invalid SQL input issue record')
+    # An entry-point rejection can precede the native issue writer and the
+    # invocation. The stop position identifies the suite, never its culprit.
+    outcome = report['outcome']
+    stopped = outcome.get('member')
+    if (outcome.get('last_step') == 'sql-preparation' and stopped
+            and not any(f['suite'] == stopped for f in failures)):
+        failures.append(dict(suite=stopped, issues=[]))
+        for unit, row in members.items():
+            if row['required'] and unit.startswith('sql-case:' + stopped + '/'):
+                row['start_blocked'] = True
+
+
 def summarize(report):
     counts = defaultdict(Counter)
     faults = defaultdict(list)
     setup = set()
     calls = report['calls']
+    for failure in report['sql_input_failures']:
+        faults[failure.get('invocation_id')].extend(failure['issues'] or [dict(category='preparation')])
+    for key, call in calls.items():
+        for batch in call.get('batches', []):
+            if batch['preparation_failed']:
+                setup.add((key, batch['index']))
+                faults[key].append(dict(category='preparation', batch=batch['index']))
     for unit, row in report['members'].items():
         count = counts[row['domain']]
         observations = row['observations']
+        sql = row['domain'] == 'sql'
+        service = any(item['category'] == 'service' for item in row.get('input_issues', []))
         completed, failed, started, unsettled = False, False, False, False
         for obs in observations:
             key = obs['invocation_id']
@@ -415,19 +568,32 @@ def summarize(report):
             batch = next((b for b in call.get('batches', []) if b['index'] == obs.get('batch')), {})
             valid = (obs['terminated'] and obs['record_complete'] and obs['cleanup'] == 'ok'
                      and obs['applicability'] == 'canonical' and obs['result'] in ('pass', 'fail'))
+            sources = obs.get('failure_sources', [])
+            service |= 'service' in sources
+            if sql and obs['result'] == 'fail':
+                valid &= sources == ['assertion']
             obs['covered'] = (valid and call['complete'] and not call['issues']
                               and batch.get('complete', row['domain'] != 'sql'))
             completed |= obs['covered']
             failed |= obs['native_failure']
             started |= obs['terminated'] or obs['result'] == 'cancelled'
-            unsettled |= obs['cleanup'] != 'ok'
+            unsettled |= obs['cleanup'] != 'ok' and not row.get('start_blocked')
             if 'preparation' in obs:
                 group = (key, obs.get('batch'), obs.get('lifecycle'), unit.split('/')[0]
                          if obs['preparation'] == 'suite_init' else unit)
                 if group not in setup:
                     setup.add(group)
                     faults[key].append(dict(category=obs['preparation'], unit=group[-1]))
-            elif obs['result'] in ('cancelled', 'fail') or obs['cleanup'] != 'ok':
+            if sql:
+                for item in [obs.get('failure', {})] + obs.get('additional_failures', []):
+                    if item.get('source') in ('service', 'assertion'):
+                        faults[key].append(dict(category=item['source'], unit=unit, failure=item,
+                                                **pick(obs, 'batch')))
+                if obs['cleanup'] != 'ok' and not row.get('start_blocked'):
+                    faults[key].append(dict(category='cleanup', unit=unit, **pick(obs, 'batch')))
+                if obs['result'] == 'cancelled':
+                    faults[key].append(dict(category='cancelled', unit=unit, **pick(obs, 'batch')))
+            elif 'preparation' not in obs and (obs['result'] in ('cancelled', 'fail') or obs['cleanup'] != 'ok'):
                 category = ('execution' if obs['native_failure'] else 'cleanup' if obs['cleanup'] != 'ok'
                             else 'cancelled' if obs['result'] == 'cancelled' else 'stage')
                 faults[key].append(dict(category=category, unit=unit, **pick(obs, 'batch', 'failure')))
@@ -443,14 +609,29 @@ def summarize(report):
         else:
             count.update(required=1, started=int(started), failed=int(failed), completed=int(completed),
                          unstarted=int(not started), cleanup_pending=int(unsettled), gaps=int(not completed))
+            if sql:
+                count.update(raw_failures=int(any(o['result'] == 'fail' for o in observations)),
+                             service_failures=int(service))
             if completed:
                 state = 'covered'
-            elif row.get('explicit') and row['domain'] in ('sql', 'system') and report['request']['scope'] == 'full':
+            elif (row.get('explicit') and row['domain'] in ('sql', 'system')
+                  and report['request']['scope'] == 'full'
+                  and not report['request'].get('connected', {}).get(row['domain'])):
                 state = 'unconnected'
+            elif service:
+                state = 'service'
+            elif row.get('input_issues'):
+                state = row['input_issues'][0]['category']
+            elif row.get('start_blocked'):
+                state = 'not_started'
+            elif sql and (row.get('batch_preparation_failed') or any(o.get('preparation') for o in observations)):
+                state = 'preparation'
             elif row.get('probe_failed'):
                 state = 'missing_input'
-            elif any(o['result'] == 'cancelled' for o in observations):
+            elif row.get('interrupted') or any(o['result'] == 'cancelled' for o in observations):
                 state = 'cancelled'
+            elif sql and unsettled:
+                state = 'cleanup_unresolved'
             elif not row['selected']:
                 state = 'undispatched'
             else:
@@ -463,7 +644,8 @@ def summarize(report):
         for key in ('required', 'started', 'failed', 'completed', 'unstarted', 'cleanup_pending',
                     'outside', 'paused', 'gaps', 'increment'):
             data['counts'][key] = count[key] if data['status'] == 'listed' else None
-    report['preparation_failures'] = len(setup)
+    runtime_failed = report['outcome'].get('first_error') == 'runtime-preparation'
+    report['preparation_failures'] = len(setup) + len(report['sql_input_failures']) + int(runtime_failed)
     report['first_faults'] = []
     report['first_blocker'] = None
     earliest_end = None
@@ -485,6 +667,8 @@ def summarize(report):
                 (call.get('classification') in ('PASS', 'KNOWN_FAIL') and call.get('safe_to_continue'))):
             report['first_blocker'] = key
     outcome = report['outcome']
+    if not report['first_faults']:
+        report['first_faults'] = faults[None]
     if not report['first_blocker'] and outcome.get('status'):
         report['first_blocker'] = outcome.get('stop')
     if not report['first_faults'] and outcome.get('status'):
@@ -518,6 +702,10 @@ def build(root):
             report['inventory_digests'][ref] = digest(path)
     if outcome.get('report_issue'):
         report['issues'].append(outcome['report_issue'])
+    dispatch = optional(root, 'sql/dispatch.json')
+    if dispatch:
+        report['sql_dispatch'] = dict(ref='sql/dispatch.json', suites=dispatch['suites'],
+                                      calls=[pick(item, 'suite', 'invocation_id') for item in dispatch['calls']])
     selection = local_file(root, 'sql/selected.txt')
     if selection.is_file():
         suites = selection.read_text().splitlines()
@@ -561,13 +749,15 @@ def build(root):
     if any(call.get('name') == 'native declarations' and call.get('exit') == 0
            for call in calls.values()) and any(d['status'] != 'listed' for d in domains.values()):
         report['issues'].append('declarations passed but inventory is incomplete')
+    sql_preparation(root, report)
     summarize(report)
     return report
 
 
 def summary(report):
     lines = ['## Coverage', '', '[Member details and original evidence](coverage.json)', '',
-             'Stop: ' + report['outcome']['stop'], 'First blocker: ' + str(report['first_blocker'] or 'none')]
+             'Stop: ' + report['outcome']['stop'] + ' ' + (report['outcome'].get('member') or ''),
+             'First blocker: ' + str(report['first_blocker'] or 'none')]
     for fault in report['first_faults'][:5]:
         key = fault.get('invocation_id')
         call = report['calls'].get(key, {})
@@ -578,7 +768,7 @@ def summary(report):
         statement = failure.get('statement_index')
         location = f' statement {statement}' if statement is not None else ''
         code = failure.get('error_code') or ''
-        lines.append(f"- First fault: {fault['category']} {fault.get('unit', '')}{location} {code} {link}")
+        lines.append(f"- First fault: {fault['category']} {fault.get('unit') or ''}{location} {code} {link}")
     lines += ['', '| Domain | Required | Started | Failed | Complete | Gaps | Not started | Cleanup pending | Outside | Paused | Full increment |',
               '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     for name, domain in report['domains'].items():
@@ -587,6 +777,15 @@ def summary(report):
             for k in ('required', 'started', 'failed', 'completed', 'gaps', 'unstarted',
                       'cleanup_pending', 'outside', 'paused', 'increment')) + ' |')
     lines += ['', f"Preparation failures: {report['preparation_failures']}"]
+    sql = report['domains']['sql']['counts']
+    if 'raw_failures' in sql:
+        lines.append(f"SQL raw failures: {sql['raw_failures']}, assertion failures: {sql['failed']}, "
+                     f"service faults: {sql['service_failures']}")
+    for item in report['sql_input_failures']:
+        reasons = sorted({issue['category'] for issue in item['issues']})
+        ref = item.get('log') or item.get('ref')
+        label = f"[{item['suite']}](<{ref}>)" if ref else item['suite']
+        lines.append(f"- SQL preparation: {label} " + (', '.join(reasons) or 'cause unconfirmed'))
     for name, domain in report['domains'].items():
         if domain.get('reason'):
             lines.append(f"- {name}: {domain['reason']}")

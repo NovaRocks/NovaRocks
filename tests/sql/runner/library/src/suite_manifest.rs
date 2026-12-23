@@ -574,6 +574,19 @@ mod tests {
     }
 
     #[test]
+    fn spark_is_inherited_and_can_be_overridden_without_changing_frequency() {
+        let manifest =
+            validate_member("[conditions]\nspark = true\n[case_conditions.member]\nspark = false")
+                .unwrap();
+        let inherited = manifest.requirements(Path::new("suite.toml"), "other");
+        assert_eq!(inherited.conditions.spark, Some(true));
+        assert!(!inherited.explicit_only());
+        let member = manifest.requirements(Path::new("suite.toml"), "member");
+        assert_eq!(member.conditions.spark, Some(false));
+        assert!(validate_member("[conditions]\nspark = 'true'").is_err());
+    }
+
+    #[test]
     fn dataset_manifest_fixes_the_golden_scale() {
         let prefix = r#"[conditions]
 explicit_only = true

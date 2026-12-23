@@ -151,7 +151,7 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
             control: &control,
         };
         let (physical, needs) =
-            crate::compiler::collect_connector_needs(physical, 0, optional_filters, None, &effects)
+            crate::compiler::collect_connector_needs(physical, 0, optional_filters, &effects)
                 .unwrap();
         let verified = scope.validate(&physical, &control).unwrap();
         let [to] = needs
@@ -288,7 +288,7 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
             control: &control,
         };
         let (physical, needs) =
-            crate::compiler::collect_connector_needs(physical, 0, false, None, &effects).unwrap();
+            crate::compiler::collect_connector_needs(physical, 0, false, &effects).unwrap();
         let verified = scope.validate(&physical, &control).unwrap();
         assert_eq!(verified.scans.len(), 2);
         assert_ne!(

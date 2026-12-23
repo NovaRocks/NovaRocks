@@ -187,6 +187,18 @@ class Collection(unittest.TestCase):
         (value.root / "scenario-teardown.json").unlink()
         self.assertFalse(check("invocation", path, 0)["safe_to_continue"])
 
+    def test_only_settled_assertions_allow_collection_after_exit_one(self):
+        value = self.fixture()
+        for source in ('assertion', 'service', 'preparation'):
+            records = value.sql(sql_evidence_version=1)
+            records[2].update(status='fail', failure=dict(source=source, statement_index=7))
+            records[2]['oracle'] = dict(records[2]['oracle'], executed=[dict(step=1,kind='expected_error',outcome='fail')])
+            records[-1]['exit_code'] = 1
+            result = check('sql', value.sql_file(records), 1)
+            self.assertEqual(result['safe_to_continue'], source == 'assertion', result)
+            if source == 'service':
+                self.assertIn('SQL service failure: sql-case:s/a', result['blockers'])
+
     def test_sql_native_failure_continues_without_a_disposition(self):
         value = self.fixture()
         records = value.sql()

@@ -28,6 +28,7 @@ from unittest import mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lib'))
 import invocation_record as record
+import sql_dispatch
 import identity_snapshot
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from verification import models
@@ -195,6 +196,30 @@ class Records(unittest.TestCase):
         argv=['env','-u','NOVA_FIXTURE_RUN_STORAGE','NOVA_FIXTURE_RUN_CONTEXT=actual','runner']
         self.assertEqual(record.effective_environment(argv,{'NOVA_FIXTURE_RUN_STORAGE':'outer'}),
                          {'NOVA_FIXTURE_RUN_CONTEXT':'actual'})
+
+    def test_whole_sql_dispatch_is_checked_against_native_scope(self):
+        (self.root/'sql').mkdir()
+        def unit(suite, name, explicit):
+            return ('sql-case:' + suite + '/' + name,
+                    dict(active=True, explicit=explicit, inputs=[], mv=False))
+        scope = dict(a=dict([unit('a','x',True),unit('a','y',False)]),
+                     b=dict([unit('b','z',True)]))
+        with self.assertRaises(OSError):
+            sql_dispatch.discover(self.root, 'full', ['a', 'b'])
+        (self.root/'declarations.json').write_text(json.dumps(dict(ok=True, sql_scope=scope)))
+        for names in [['a'], ['a','a','b'], ['c','b']]:
+            with self.assertRaises(ValueError):
+                sql_dispatch.discover(self.root, 'full', names)
+        sql_dispatch.discover(self.root, 'full', ['a','b'])
+        with self.assertRaises(ValueError):
+            sql_dispatch.dispatched(self.root)
+        for wrong in [['sql-case:a/y'], ['sql-case:a/x']*2, ['sql-case:a/y','sql-case:b/z']]:
+            with mock.patch.object(sql_dispatch, 'sql_selection', return_value=(wrong, {})), self.assertRaises(ValueError):
+                sql_dispatch.bind(self.root, 'a', 'true', ['runner'])
+        duplicate = dict(id='sql-case:a/x', disabled_reason=None, conditions={})
+        doc = dict(suites=[dict(cases=[duplicate,duplicate])])
+        with mock.patch.object(record.subprocess, 'run', return_value=mock.Mock(stdout=json.dumps(doc))), self.assertRaisesRegex(ValueError, 'duplicate'):
+            record.sql_selection(self.root, 'a', ['runner'], dict(executor='runner'))
 
     def test_sql_selection_uses_native_cases_and_actual_environment(self):
         runner=self.root/'runner'

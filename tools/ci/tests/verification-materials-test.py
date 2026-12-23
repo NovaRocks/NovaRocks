@@ -82,6 +82,18 @@ class Materials(unittest.TestCase):
         value = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations, current=True, errors=errors)], [scope])
         return value['scopes'][0]['verdict'], value, errors
 
+    def test_retained_service_failure_does_not_invalidate_its_sibling(self):
+        rows = self.sql(sql_evidence_version=1)
+        rows[2].update(status='fail', failure={'primary_failure': {'source':'assertion'},
+                       'additional_failures':[dict(source='service', cleanup=True)]})
+        rows[-1]['exit_code'] = 1
+        observations, errors = read_sql(self.sql_file(rows), 'attempt')
+        self.assertFalse(errors)
+        failed, passed = observations
+        self.assertEqual(failed.detail['failure_sources'], ['assertion', 'cleanup', 'service'])
+        self.assertEqual((failed.cleanup, failed.applicability), ('violation', 'diagnostic'))
+        self.assertEqual((passed.cleanup, passed.applicability), ('ok', 'canonical'))
+
     def test_functional_sql_requires_matching_batches_and_public_exit(self):
         identity = dict(run_id='now', attempt_id='now', invocation_id='one')
         rows = self.sql(verification_run=identity)

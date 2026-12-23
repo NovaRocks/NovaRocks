@@ -94,6 +94,58 @@ impl StaticScanDynamicFilter {
     }
 }
 
+/// Public facts for one side of a frozen scan. Only Full carries domain
+/// values. The other variants retain just the binding contract.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ScanPredicate {
+    All,
+    None,
+    Columns(Vec<(ScanColumnId, ConnectorValueType)>),
+    Full(TupleDomain<ScanColumnId>),
+}
+
+impl From<TupleDomain<ScanColumnId>> for ScanPredicate {
+    fn from(domain: TupleDomain<ScanColumnId>) -> Self {
+        Self::Full(domain)
+    }
+}
+
+impl ScanPredicate {
+    pub fn bindings(domain: &TupleDomain<ScanColumnId>) -> Self {
+        match domain.domains() {
+            None => Self::None,
+            Some(columns) if columns.is_empty() => Self::All,
+            Some(columns) => Self::Columns(
+                columns
+                    .iter()
+                    .map(|(id, domain)| (*id, domain.value_type()))
+                    .collect(),
+            ),
+        }
+    }
+
+    pub fn full_domain(&self) -> Option<&TupleDomain<ScanColumnId>> {
+        match self {
+            Self::Full(domain) => Some(domain),
+            _ => None,
+        }
+    }
+
+    pub fn column_types(&self) -> impl Iterator<Item = (ScanColumnId, ConnectorValueType)> + '_ {
+        let columns = match self {
+            Self::Columns(columns) => columns.as_slice(),
+            _ => &[],
+        };
+        columns.iter().copied().chain(
+            self.full_domain()
+                .and_then(TupleDomain::domains)
+                .into_iter()
+                .flatten()
+                .map(|(id, domain)| (*id, domain.value_type())),
+        )
+    }
+}
+
 /// Shared public scan facts. The recipe type states whether private connector
 /// validation has run; neither form owns a reader or other live capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -108,8 +160,8 @@ pub struct ConnectorScan<R> {
 #[derive(Debug, Eq, PartialEq)]
 struct ConnectorScanFacts {
     assignments: Arc<[StaticScanAssignment]>,
-    enforced_predicate: TupleDomain<ScanColumnId>,
-    unenforced_predicate: TupleDomain<ScanColumnId>,
+    enforced_predicate: ScanPredicate,
+    unenforced_predicate: ScanPredicate,
     remaining_expression: Option<ConnectorExpression>,
     dynamic_filters: Arc<[StaticScanDynamicFilter]>,
 }
@@ -145,16 +197,16 @@ impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
     pub fn try_new(
         recipe: R,
         assignments: Vec<StaticScanAssignment>,
-        enforced_predicate: TupleDomain<ScanColumnId>,
-        unenforced_predicate: TupleDomain<ScanColumnId>,
+        enforced_predicate: impl Into<ScanPredicate>,
+        unenforced_predicate: impl Into<ScanPredicate>,
         remaining_expression: Option<ConnectorExpression>,
         dynamic_filters: Vec<StaticScanDynamicFilter>,
     ) -> Result<Self, StaticConnectorScanError> {
         let input = ScanConstructionInput {
             recipe,
             assignments,
-            enforced_predicate,
-            unenforced_predicate,
+            enforced_predicate: enforced_predicate.into(),
+            unenforced_predicate: unenforced_predicate.into(),
             remaining_expression,
             dynamic_filters,
         };
@@ -245,11 +297,11 @@ impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
         &self.facts.assignments
     }
 
-    pub fn enforced_predicate(&self) -> &TupleDomain<ScanColumnId> {
+    pub fn enforced_predicate(&self) -> &ScanPredicate {
         &self.facts.enforced_predicate
     }
 
-    pub fn unenforced_predicate(&self) -> &TupleDomain<ScanColumnId> {
+    pub fn unenforced_predicate(&self) -> &ScanPredicate {
         &self.facts.unenforced_predicate
     }
 
@@ -292,8 +344,8 @@ impl FrozenConnectorScan {
 pub struct ScanConstructionInput<R> {
     pub recipe: R,
     pub assignments: Vec<StaticScanAssignment>,
-    pub enforced_predicate: TupleDomain<ScanColumnId>,
-    pub unenforced_predicate: TupleDomain<ScanColumnId>,
+    pub enforced_predicate: ScanPredicate,
+    pub unenforced_predicate: ScanPredicate,
     pub remaining_expression: Option<ConnectorExpression>,
     pub dynamic_filters: Vec<StaticScanDynamicFilter>,
 }
@@ -510,27 +562,29 @@ fn validate_scan<R: AsRef<ConnectorReadRelationRecipeDraft>, S: ScanOperations>(
         (&input.enforced_predicate, true),
         (&input.unenforced_predicate, false),
     ] {
-        for column in predicate.columns() {
+        if matches!(predicate, ScanPredicate::Columns(columns) if columns.is_empty()) {
+            return Err(E::InvalidPredicateColumn.into());
+        }
+        let mut previous = None;
+        for (column, target) in predicate.column_types() {
             ops.boundary().map_err(ScanValidationError::Observer)?;
-            if column.index() >= assignments.len() {
+            if previous.is_some_and(|p| p >= column) {
                 return Err(E::InvalidPredicateColumn.into());
             }
-        }
-        if let Some(domains) = predicate.domains() {
-            for (column, domain) in domains {
-                ops.boundary().map_err(ScanValidationError::Observer)?;
-                let source = assignments[column.index()].value_type;
-                let target = domain.value_type();
-                let compatible = source == target
-                    || (!enforced
-                        && matches!(
-                            (source, target),
-                            (ConnectorValueType::Temporal(source), ConnectorValueType::Temporal(target))
-                                if source.is_lossless_widening_to(target)
-                        ));
-                if !compatible {
-                    return Err(E::PredicateTypeMismatch.into());
-                }
+            previous = Some(column);
+            let Some(assignment) = assignments.get(column.index()) else {
+                return Err(E::InvalidPredicateColumn.into());
+            };
+            let source = assignment.value_type;
+            let compatible = source == target
+                || (!enforced
+                    && matches!(
+                        (source, target),
+                        (ConnectorValueType::Temporal(source), ConnectorValueType::Temporal(target))
+                            if source.is_lossless_widening_to(target)
+                    ));
+            if !compatible {
+                return Err(E::PredicateTypeMismatch.into());
             }
         }
     }
@@ -621,10 +675,10 @@ fn validate_scan<R: AsRef<ConnectorReadRelationRecipeDraft>, S: ScanOperations>(
         ops.step().map_err(ScanValidationError::Observer)?;
     }
     retained = retained
-        .checked_add(tuple_domain_bytes(&input.enforced_predicate, ops)?)
+        .checked_add(predicate_bytes(&input.enforced_predicate, ops)?)
         .ok_or(E::RetainedSizeOverflow)?;
     retained = retained
-        .checked_add(tuple_domain_bytes(&input.unenforced_predicate, ops)?)
+        .checked_add(predicate_bytes(&input.unenforced_predicate, ops)?)
         .ok_or(E::RetainedSizeOverflow)?;
     if let Some(expression) = &input.remaining_expression {
         retained = retained
@@ -633,12 +687,15 @@ fn validate_scan<R: AsRef<ConnectorReadRelationRecipeDraft>, S: ScanOperations>(
     }
     Ok(retained)
 }
-fn tuple_domain_bytes<S: ScanOperations>(
-    domain: &TupleDomain<ScanColumnId>,
+fn predicate_bytes<S: ScanOperations>(
+    predicate: &ScanPredicate,
     ops: &mut S,
 ) -> Result<usize, ScanValidationError<S::Error>> {
-    let mut total = size_of::<TupleDomain<ScanColumnId>>();
-    if let Some(domains) = domain.domains() {
+    if let ScanPredicate::Columns(columns) = predicate {
+        return Ok(size_of_val(columns.as_slice()));
+    }
+    let mut total = 0usize;
+    if let Some(domains) = predicate.full_domain().and_then(TupleDomain::domains) {
         for values in domains.values() {
             total = total
                 .checked_add(size_of::<ScanColumnId>() + size_of_val(values))

@@ -19,7 +19,7 @@
 use super::SqlCompileError;
 use super::completion::{CompileNeedId, SystemTableSnapshotFact, SystemTableSnapshotNeed};
 use super::completion_predicate::{
-    ConnectorPredicateColumn, TranslationOutcome, lower_system_literal, reads_predicate_value,
+    ConnectorPredicateColumn, TranslationOutcome, read_endpoint, reads_predicate_value,
     translate_system,
 };
 use crate::analysis::scalar_effects::ScalarEffectQuery;
@@ -96,15 +96,7 @@ fn lower_varchar_literal(
     let Some(source) = varchar_widening_source(expression) else {
         return Ok(None);
     };
-    if let ExprKind::Constant(constant) = &source.kind
-        && !source.value_type.nullable()
-        && constant.value_type() == &source.value_type
-    {
-        return Ok(constant
-            .try_utf8()?
-            .map(|text| ConnectorValue::Varchar(std::sync::Arc::from(text))));
-    }
-    lower_system_literal(expression)
+    read_endpoint(source, ConnectorValueType::Varchar, None)
 }
 
 fn like_operands(expression: &TypedExpr) -> Option<(&TypedExpr, &TypedExpr, Option<&TypedExpr>)> {

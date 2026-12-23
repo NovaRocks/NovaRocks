@@ -210,14 +210,34 @@ impl BatchAlgorithm for Projection {
                     return Err(invalid("ROW constructor requires its frozen Struct result"));
                 };
                 let mut children = Vec::with_capacity(input.arguments().len());
-                for &argument in input.arguments() {
+                if fields.len() != input.arguments().len() {
+                    return Err(invalid("ROW constructor width differs from its result"));
+                }
+                for (field, &argument) in fields.iter().zip(input.arguments()) {
                     work.step()?;
-                    children.push(select(
-                        argument,
-                        argument.array(),
-                        None,
-                        selection,
-                        &mut work,
+                    let child = select(argument, argument.array(), None, selection, &mut work)?;
+                    // The checked carrier can declare a required nested field
+                    // nullable. Arrow requires the exact child declaration when
+                    // assembling the parent, even after row validation.
+                    let expected = field.data_type();
+                    if child.data_type() == expected {
+                        children.push(child);
+                        continue;
+                    }
+                    if !novarocks_scalar_types::arrow_data_types_exact_with_profile_and_nullability_observed::<KernelFailure>(
+                        expected,
+                        child.data_type(),
+                        novarocks_scalar_types::ArrowTypeProfile::Value,
+                        novarocks_scalar_types::CarrierNullabilityPolicy::Permissive,
+                        || work.step(),
+                    )? {
+                        return Err(invalid("ROW child differs from its declared type"));
+                    }
+                    work.flush()?;
+                    children.push(novarocks_functions::collection_arrow::cast_output(
+                        child,
+                        Some(expected),
+                        "row",
                     )?);
                 }
                 work.flush()?;

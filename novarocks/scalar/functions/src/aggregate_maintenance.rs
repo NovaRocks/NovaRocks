@@ -1064,6 +1064,9 @@ pub enum AggregateSemantics {
     BitwiseOr,
     BitwiseXor,
     Checksum,
+    Histogram,
+    MapUnion,
+    Multimap,
     GeometricMean,
     Skewness,
     Kurtosis,
@@ -1082,6 +1085,8 @@ impl AggregateSemantics {
                 | Self::BitwiseOr
                 | Self::BitwiseXor
                 | Self::Checksum
+                | Self::Histogram
+                | Self::MapUnion
                 | Self::GeometricMean
                 | Self::Skewness
                 | Self::Kurtosis

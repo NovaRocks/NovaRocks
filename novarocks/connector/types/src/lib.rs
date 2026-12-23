@@ -105,7 +105,7 @@ pub use write_schema::*;
 
 pub use scan::{
     ConnectorScan, FrozenConnectorScan, ReadScanOwnedError, ScanColumnId, ScanConstructionInput,
-    StaticConnectorScanError, StaticScanAssignment, StaticScanDynamicFilter,
+    ScanPredicate, StaticConnectorScanError, StaticScanAssignment, StaticScanDynamicFilter,
 };
 
 pub use pure_compile::PureConnectorCompileError;

@@ -92,19 +92,27 @@ class History(unittest.TestCase):
         return fixture.root
 
     def sql(self, name, hour, fail=False, dop=5, policy=False, profile='functional',
-            setup=False, cleanup=False, quarantine=False, **kwargs):
+            setup=False, cleanup=False, quarantine=False, change=None, **kwargs):
         f = self.create(name, int(fail), **kwargs)
         f.put('inventory/sql.json', dict(schema=1, status='listed', members=[
             dict(unit=unit, default=True) for unit in f.units]))
         rows = f.sql(int(fail))
         rows[0]['selection']['batches'][0]['profile'] = profile
         suite = rows[2]['suites'][0]
-        suite.update(init_sha256='init', cleanup_sha256='cleanup', manifest_sha256='suite')
+        # Different runs have different unrelated manifest entries and paths.
+        config = f.put('results.effective-config.json',
+                       dict(schema=1, source_hashes={'runner': 'toml-' + name},
+                            configured_values=dict(hms_prepared_input='secret-receipt-' + name)))
+        rows[0]['config'] = dict(path=str(config), sha256=report.digest(config))
+        suite.update(init_sha256='init', cleanup_sha256='cleanup', manifest_sha256='suite-' + name)
         suite['cases'][0].update(expected_sha256='golden', session={'dop': dop})
         suite['cases'][1]['source_sha256'] = 'unrelated-' + name
         rows[3]['oracle']['executed'][0]['policy']['sensitive'] = policy
+        rows[3]['comparison'] = dict(effective_sha256=report.fingerprint('roles and effective config'),
+                                     criteria_sha256=report.fingerprint(policy), requires=[], bindings={})
         if fail:
-            rows[3].update(status='fail', failure={'class': 'error_code', 'error_code': 'E'})
+            rows[3].update(status='fail', failure={'class': 'error_code', 'error_code': 'E',
+                                                  'source': 'preparation' if setup else 'assertion'})
             folder = f.root / 'diff'
             folder.mkdir()
             for file in ('actual.result', 'expected.result', 'diff.txt'):
@@ -114,6 +122,8 @@ class History(unittest.TestCase):
             rows[3]['reason'] = 'suite_init_failed'
         if cleanup:
             rows[5]['cleanup']['status'] = 'failed'
+        if change:
+            change(rows)
         classification = 'QUARANTINED' if quarantine else 'NEW_FAILURE' if fail else 'PASS'
         f.put('sql/by-invocation/0001-s/classification.json', dict(schema=1, status='FAIL' if fail else 'PASS',
               rows=[dict(unit=f.units[0], status=classification)]))
@@ -244,6 +254,103 @@ class History(unittest.TestCase):
         reasons = {r['run_id']: r['reason'] for r in result['observations']}
         for run, key in zip('ABCX', ('execution', 'verification', 'cleanup', 'quarantined')):
             self.assertIn(key, reasons[run])
+
+    def test_update_count_compares_required_policy_not_observation_or_execution_progress(self):
+        def update_count(query, expected=1, actual=1, early=False):
+            def change(rows):
+                checks = [dict(step=8, kind='update_count', expected_update_count=expected),
+                          dict(step=9, kind='result_set')]
+                observed = [dict(step=8, kind='update_count', outcome='pass' if expected == actual else 'fail',
+                                 policy=dict(query_id=query, expected_update_count=expected,
+                                             actual_update_count=actual))]
+                if not early:
+                    observed.append(dict(step=9, kind='result_set', outcome='pass', policy={}))
+                rows[3]['oracle'] = dict(required=checks, executed=observed)
+            return change
+        self.sql('A', 1, change=update_count('secret-1'))
+        self.sql('B', 2, change=update_count('secret-2', expected=2, actual=2))
+        self.sql('C', 3, change=update_count('secret-3', early=True))
+        failed = self.sql('D', 4, True, change=update_count('secret-4', actual=2, early=True))
+        item = self.compare(failed, '--history', self.logs)['comparisons'][0]
+        self.assertEqual(item['interval']['passing_run'], 'A')
+        self.assertIn('verification', item['observations'][1]['reason'])
+        self.assertFalse(item['observations'][2]['comparable'])
+
+    def test_binding_change_affects_only_the_member_using_it(self):
+        def binding(key, value):
+            def change(rows):
+                selection = rows[2]
+                comparison = rows[3]['comparison']
+                comparison['requires'] = [key]
+                comparison['bindings'][key] = value
+                if key == 'trino':
+                    case = selection['suites'][0]['cases'][0]
+                    case['reference'] = dict(trino_image=dict(alias='same-alias', image_id=value))
+                if key == 'ready':
+                    selection['fixture'].update(ready_schema=rows[0]['verification_run']['run_id'],
+                        datasets={'tpc-h': dict(dataset_key=dict(scale='1'), exact_warehouse='secret-warehouse',
+                                                publication_identity=value)})
+                if key == 'hms':
+                    rows.insert(2, dict(kind='prepared_input', phase='bound', case='a', batch=1, sha256=value))
+            return change
+        for key in ('ready', 'hms', 'trino', 'spark'):
+            prefix = 'sha256:' if key == 'trino' else ''
+            old = binding(key, prefix + 'a' * 64)
+            changed = binding(key, prefix + 'b' * 64)
+            a = self.sql(key + 'A', 1, commit='A', change=old)
+            b = self.sql(key + 'B', 2, commit='B', change=changed)
+            failed = self.sql(key + 'D', 4, True, commit='D', change=old)
+            item = self.compare(failed, '--history', a, '--history', b)['comparisons'][0]
+            self.assertEqual(item['interval']['passing_run'], key + 'A')
+            self.assertIn('environment', item['observations'][1]['reason'])
+            (a / 'results.effective-config.json').write_text('{}')
+            item = self.compare(failed, '--history', a)['comparisons'][0]
+            self.assertIsNone(item['interval'])
+
+    def test_legacy_or_service_records_cannot_bound_an_interval(self):
+        def legacy(rows):
+            del rows[0]['sql_evidence_version']
+            rows[3].pop('comparison')
+            rows[3]['failure'].pop('source')
+
+        def missing_id(rows):
+            rows[3]['comparison']['requires'] = ['trino']
+            rows[2]['suites'][0]['cases'][0]['reference'] = dict(trino_image=dict(alias='same-alias'))
+
+        a = self.sql('A', 1)
+        old = self.sql('B', 2, True, change=legacy)
+        service = self.sql('C', 3, True, change=lambda rows: rows[3]['failure'].update(source='service'))
+        self.sql('X', 4, change=missing_id)
+        target = self.sql('D', 5, True)
+        for path in (old, service):
+            index = path / 'coverage.json'
+            saved = json.loads(index.read_text())
+            obs = saved['members']['sql-case:s/a']['observations'][0]
+            obs.update(native_failure=True, failure_sources=['assertion'], applicability='canonical', covered=True)
+            index.write_text(json.dumps(saved))
+            self.assertIsNone(self.compare(path, '--history', a)['comparisons'][0]['interval'])
+        item = self.compare(target, '--history', self.logs)['comparisons'][0]
+        self.assertEqual(item['interval']['first_failure_run'], 'D')
+        for row, reason in zip(item['observations'][1:4], ('version', 'service', 'trino')):
+            self.assertIn(reason, row['reason'])
+
+    def test_mixed_assertion_and_service_preserves_counterexample_but_blocks_bounds(self):
+        def mixed(rows):
+            record = rows[3]
+            record['failure'] = dict(primary_failure=record['failure'],
+                                     additional_failures=[dict(source='service', statement_index=2)])
+        a = self.sql('A', 1)
+        b = self.sql('B', 2, True, change=mixed)
+        member = json.loads((b / 'coverage.json').read_text())['members']['sql-case:s/a']
+        first, = member['observations']
+        self.assertTrue(first['native_failure'])
+        self.assertEqual(member['state'], 'service')
+        comparison, = self.compare(b, '--history', a)['comparisons']
+        self.assertIsNone(comparison['interval'])
+        self.assertIn('service', comparison['observations'][-1]['reason'])
+        c = self.sql('C', 3, True)
+        comparison, = self.compare(c, '--history', self.logs)['comparisons']
+        self.assertEqual(comparison['interval']['first_failure_run'], 'C')
 
     def test_rust_binding_and_junit(self):
         a = self.rust('A', 1)

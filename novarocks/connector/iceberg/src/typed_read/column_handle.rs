@@ -915,7 +915,7 @@ fn decode_value_type(raw: &dto::ValueType) -> Result<ConnectorValueType, Connect
     }
 }
 
-fn encode_value(value: &ConnectorValue) -> dto::Value {
+pub(crate) fn encode_value(value: &ConnectorValue) -> dto::Value {
     let value = match value {
         ConnectorValue::Boolean(value) => dto::value::Value::Boolean(*value),
         ConnectorValue::TinyInt(value) => dto::value::Value::TinyInt(i32::from(*value)),
@@ -1038,14 +1038,28 @@ fn decode_value_set(raw: &dto::ValueSet) -> Result<ValueSet, ConnectorError> {
     ValueSet::of_ranges(value_type, ranges)
 }
 
-fn encode_range(range: &Range) -> dto::Range {
-    dto::Range {
-        low: Some(encode_bound(range.low())),
-        high: Some(encode_bound(range.high())),
-    }
+pub(crate) fn encode_range(range: &Range) -> dto::Range {
+    use dto::range::Kind;
+    let kind = match range.single_value() {
+        Some(point) => Kind::Point(encode_value(point)),
+        None => Kind::Interval(dto::RangeInterval {
+            low: Some(encode_bound(range.low())),
+            high: Some(encode_bound(range.high())),
+        }),
+    };
+    dto::Range { kind: Some(kind) }
 }
 
 fn decode_range(raw: &dto::Range, value_type: ConnectorValueType) -> Result<Range, ConnectorError> {
+    use dto::range::Kind;
+    let raw = match raw
+        .kind
+        .as_ref()
+        .ok_or_else(|| invalid("range requires a kind"))?
+    {
+        Kind::Point(value) => return decode_value(value, value_type).map(Range::equal),
+        Kind::Interval(interval) => interval,
+    };
     let low = raw
         .low
         .as_ref()
@@ -1356,6 +1370,35 @@ pub(super) mod tests {
         let error = ColumnIdentity::from_nested_field(&beyond).unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         assert!(error.message().contains(&depth.to_string()));
+    }
+
+    #[test]
+    fn point_ranges_keep_typed_selection_and_null_allowed() {
+        let ty = ConnectorValueType::BigInt;
+        let domain = Domain::new(
+            ValueSet::of_ranges(
+                ty,
+                vec![
+                    Range::equal(ConnectorValue::BigInt(-2)),
+                    Range::equal(ConnectorValue::BigInt(5)),
+                ],
+            )
+            .unwrap(),
+            true,
+        );
+        let mut encoded = encode_domain(&domain);
+        assert_eq!(decode_domain(&encoded).unwrap(), domain);
+        let ranges = &mut encoded.values.as_mut().unwrap().ranges;
+        assert_eq!(ranges.len(), 2);
+        assert!(
+            ranges
+                .iter()
+                .all(|r| matches!(r.kind, Some(dto::range::Kind::Point(_))))
+        );
+        ranges[0].kind = Some(dto::range::Kind::Point(encode_value(
+            &ConnectorValue::Boolean(false),
+        )));
+        assert!(decode_domain(&encoded).is_err());
     }
 
     #[test]

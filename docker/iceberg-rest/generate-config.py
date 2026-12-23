@@ -178,7 +178,7 @@ def render_spark(output, name, storage, endpoints):
     text_file(output, name, "".join(f"{key} {value}\n" for key, value in sorted(properties.items())))
 
 
-def fixture_inputs(output, fixture_dir, env_id, *, exclusive=False, cloud=None):
+def fixture_inputs(output, fixture_dir, env_id, *, exclusive=False, cloud=None, render=True):
     exclusive_suffix = "-exclusive" if exclusive else ""
     compose_env = output / f"compose{exclusive_suffix}.env"
     values = read_compose_env(compose_env) | os.environ
@@ -226,7 +226,8 @@ def fixture_inputs(output, fixture_dir, env_id, *, exclusive=False, cloud=None):
     if exclusive:
         catalogs["ice_rest_stock"] = primary
     spark_name = f"spark-defaults{exclusive_suffix}.conf"
-    render_spark(output, spark_name, storage, catalogs)
+    if render:
+        render_spark(output, spark_name, storage, catalogs)
     spark_defaults = output / spark_name
     env_file = output / f"env{exclusive_suffix}.sh"
     env = {

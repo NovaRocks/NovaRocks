@@ -228,3 +228,33 @@ leading_month	month_component	leading_hour	second_component
 id	leading_month	month_component	leading_hour	second_component
 1	25	1	36	-59
 2	NULL	NULL	NULL	NULL
+
+-- query 70
+-- types	integer
+id
+4
+
+-- query 71
+-- types	integer
+id
+4
+
+-- query 72
+-- types	integer
+id
+2
+
+-- query 76
+-- types	bigint
+cnt
+2
+
+-- query 78
+-- types	bigint
+cnt
+1
+
+-- query 80
+-- types	bigint
+cnt
+1

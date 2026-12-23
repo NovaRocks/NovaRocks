@@ -1492,6 +1492,82 @@ fn compiled_aggregate_second_column_wait_keeps_initialized_prefix_and_exact_bala
 }
 
 #[test]
+fn map_aggregate_growth_resumes_once_or_cancels_at_either_stage() {
+    use crate::exec::operators::family_fixture::constant_sources::{i64, null};
+    use arrow::array::{ListArray, MapArray};
+    for (name, args) in [("histogram", &[1][..]), ("multimap_agg", &[1, 2][..])] {
+        for (park, cancel_at) in [
+            (false, None),
+            (true, None),
+            (true, Some(0)),
+            (true, Some(1)),
+        ] {
+            let pressure = AggregatePressure::new();
+            let (factory, mut input) = grouped_factory(
+                name,
+                args,
+                &[int64(false), int64(false), int64(true)],
+                &[
+                    vec![i64(7), i64(1), i64(4)],
+                    vec![i64(7), i64(1), null()],
+                    vec![i64(7), i64(1), i64(4)],
+                ],
+                false,
+            );
+            let (partial, merge) = factory.into_local_update_stages().unwrap();
+            for (index, (factory, rows)) in [(partial, 3), (merge, 1)].into_iter().enumerate() {
+                let (mut operator, _, _) = prepared_operator(factory);
+                operator.bind_runtime_state(&pressure.state).unwrap();
+                let result = if park {
+                    let result = pressure.park_first_state(&mut operator, input);
+                    assert!(pressure.posted() > 0);
+                    pressure.assert_parked(&result, pressure.posted());
+                    if cancel_at == Some(index) {
+                        operator.cancel();
+                        assert!(operator.pending.is_none() && operator.states.is_none());
+                        assert_eq!(pressure.posted(), 0);
+                        assert_eq!(
+                            pressure.task.query().accounted_bytes(),
+                            pressure.held.remaining_bytes() as i64
+                        );
+                        break;
+                    }
+                    pressure.resume();
+                    pressure.step(|ctx| operator.drive(ctx)).unwrap()
+                } else {
+                    pressure
+                        .step(|ctx| operator.apply(ctx, PreparedInput::for_test(input)))
+                        .unwrap()
+                };
+                assert_eq!(result.committed_rows, rows);
+                assert_eq!(pressure.posted(), 0);
+                assert!(matches!(result.next, NextStep::NeedInput));
+                input = pressure.single_page(&mut operator);
+                let map = input.columns()[1]
+                    .as_any()
+                    .downcast_ref::<MapArray>()
+                    .unwrap();
+                assert_eq!(map.value_offsets(), &[0, 1]);
+                let values = map.values().as_any();
+                if name == "histogram" {
+                    assert_eq!(values.downcast_ref::<Int64Array>().unwrap().value(0), 3);
+                } else {
+                    let list = values.downcast_ref::<ListArray>().unwrap().value(0);
+                    assert_eq!(
+                        list.as_any()
+                            .downcast_ref::<Int64Array>()
+                            .unwrap()
+                            .iter()
+                            .collect::<Vec<_>>(),
+                        [Some(4), None, Some(4)]
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn compiled_aggregate_growth_resumes_local_partial_and_merge_once() {
     let mut actual = Vec::new();
     for park in [false, true] {

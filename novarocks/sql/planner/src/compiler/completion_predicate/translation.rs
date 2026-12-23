@@ -64,15 +64,9 @@ pub(super) fn translate_connector(
     scan: &PlanScanNode,
     columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     predicate: &TypedExpr,
-    row_mutation_match: bool,
     work: &mut CompileCheckpoints<'_>,
 ) -> Translation<Extraction> {
-    Resolver::Connector {
-        scan,
-        columns,
-        row_mutation_match,
-    }
-    .translate(predicate, false, None, work)
+    Resolver::Connector { scan, columns }.translate(predicate, false, None, work)
 }
 
 pub(in crate::compiler) fn translate_system(
@@ -95,7 +89,6 @@ enum Resolver<'a> {
     Connector {
         scan: &'a PlanScanNode,
         columns: &'a BTreeMap<ColumnId, ConnectorPredicateColumn>,
-        row_mutation_match: bool,
     },
     System {
         column: &'a dyn Fn(&TypedExpr) -> Option<ConnectorPredicateColumn>,
@@ -104,7 +97,7 @@ enum Resolver<'a> {
 }
 
 pub(super) type Environment<'a> = Option<&'a Binding<'a>>;
-pub(super) struct Binding<'a> {
+pub(in crate::compiler) struct Binding<'a> {
     id: LocalBindingId,
     initializer: &'a TypedExpr,
     defining: Environment<'a>,
@@ -279,7 +272,7 @@ impl Resolver<'_> {
     ) -> Option<ConnectorPredicateColumn> {
         let (expression, env) = resolve(expression, env)?;
         match self {
-            Self::Connector { scan, columns, .. } => lower_column(scan, columns, expression, env),
+            Self::Connector { scan, columns } => lower_column(scan, columns, expression, env),
             Self::System { column, .. } => column(expression),
         }
     }
@@ -296,9 +289,7 @@ impl Resolver<'_> {
         };
         match self {
             Self::System { literal, .. } => literal(expression, expected),
-            Self::Connector {
-                row_mutation_match, ..
-            } => {
+            Self::Connector { .. } => {
                 if let ConnectorValueType::Temporal(declaration) = expected {
                     let ExprKind::Constant(value) = &expression.kind else {
                         return Ok(None);
@@ -317,10 +308,8 @@ impl Resolver<'_> {
                         data_type: declaration,
                         value,
                     }))
-                } else if *row_mutation_match {
-                    lower_row_mutation_literal(expression, expected, env)
                 } else {
-                    lower_literal(expression, expected, env)
+                    read_endpoint(expression, expected, env)
                 }
             }
         }
@@ -445,8 +434,7 @@ impl Resolver<'_> {
                     return Ok(Translated(None));
                 };
                 if connector
-                    && (resolved.value_type.nullable()
-                        || !matches!(resolved.kind, ExprKind::Literal(_) | ExprKind::Constant(_)))
+                    && !matches!(resolved.kind, ExprKind::Literal(_) | ExprKind::Constant(_))
                 {
                     return Ok(Translated(None));
                 }

@@ -34,7 +34,11 @@ impl PureCompileControl for DecodeControl {
 #[test]
 fn actual_generated_root_depth_and_empty_input_have_explicit_allocation_domains() {
     let model = FragmentDecodeResourceModel::try_new(&DecodeControl).unwrap();
-    let expected_depth = 14;
+    // FragmentPackage -> FrozenReadScan -> ConnectorScanFacts -> ScanPredicate
+    // -> ScanTupleDomain -> ScanColumnDomains -> ScanColumnDomain -> Domain
+    // -> ValueSet -> Range -> Bound -> Value -> TemporalPredicateValue
+    // -> TemporalType -> IntervalQualifier.
+    let expected_depth = 15;
     assert_eq!(model.max_message_depth, expected_depth);
     let result = model.preflight(&[], limits(), &DecodeControl).unwrap();
     assert_eq!(result.status, ResourceCursorStatus::Complete);

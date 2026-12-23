@@ -73,6 +73,7 @@ object ManifestPruningFixture {
           liveFiles(m, ManifestFiles.readDeleteManifest(m, t.io(), t.specs()))
         else liveFiles(m, ManifestFiles.read(m, t.io(), t.specs()))
       }
+      receipt.set[JsonNode]("ship_dates", dateFiles())
       receipt.put("id_field_id", t.schema().findField("id").fieldId())
       receipt.set[JsonNode]("files", json(files))
     }
@@ -106,6 +107,29 @@ object ManifestPruningFixture {
     val registered = catalog.registerTable(id, metadataPath)
     require(metadata(registered).metadataFileLocation() == metadataPath)
     registered
+  }
+
+  // Obtain the actual live objects and date bounds from the pinned snapshot.
+  def dateFiles(): JsonNode = {
+    val qualified = s"ice_rest.$namespace.${prefix}_ship_dates"
+    DeleteApplicabilityFixture.spark.sql(
+      s"CREATE TABLE $qualified (d DATE, v STRING) USING iceberg TBLPROPERTIES ('format-version'='2')")
+    val t = Spark3Util.loadIcebergTable(DeleteApplicabilityFixture.spark, qualified)
+    for (year <- 1994 to 1996) {
+      val rows = Seq(1, 12).map(month => Seq[Any](java.time.LocalDate.of(year, month, 1), s"$year-$month"))
+      append(t, rows, 0)
+    }
+    val snapshot = t.currentSnapshot().snapshotId()
+    val field = t.schema().findField("d")
+    def days(buffer: java.nio.ByteBuffer): Int =
+      org.apache.iceberg.types.Conversions.fromByteBuffer[java.lang.Integer](field.`type`(), buffer).intValue()
+    val tasks = t.newScan().useSnapshot(snapshot).includeColumnStats().planFiles()
+    val files = try tasks.iterator().asScala.map { task =>
+      val file = task.file()
+      obj("path" -> file.location(), "lower" -> days(file.lowerBounds().get(field.fieldId())),
+        "upper" -> days(file.upperBounds().get(field.fieldId())), "rows" -> file.recordCount())
+    }.toVector finally tasks.close()
+    obj("table" -> qualified, "snapshot" -> snapshot, "files" -> files)
   }
 
   def run(): Unit = {

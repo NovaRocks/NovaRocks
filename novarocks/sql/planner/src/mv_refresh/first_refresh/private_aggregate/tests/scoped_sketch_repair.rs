@@ -196,7 +196,7 @@ fn check_scoped_sketch(sql: &str) {
         control: &control,
     };
     let (physical, needs) =
-        crate::compiler::collect_connector_needs(physical, 0, false, None, &effects).unwrap();
+        crate::compiler::collect_connector_needs(physical, 0, false, &effects).unwrap();
     let proof = scope.validate(&physical, &control).unwrap();
     let locked_to = needs
         .iter()

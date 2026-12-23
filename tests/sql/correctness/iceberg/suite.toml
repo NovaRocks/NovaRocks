@@ -104,10 +104,12 @@ catalogs = ["ice_rest"]
 catalogs = ["ice_rest"]
 
 [case_conditions.novarocks_full_metadata_depth64]
+spark = true
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_history_future_partition_source]
+spark = true
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
@@ -126,6 +128,7 @@ sequential_reason = { kind = "cluster", detail = "The whole-file pruning asserti
 catalogs = ["ice_rest"]
 
 [case_conditions.time_travel_unreferenced_snapshot_schema]
+spark = true
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
@@ -136,6 +139,7 @@ catalogs = ["ice_rest"]
 catalogs = ["ice_rest"]
 
 [case_conditions.variant_get]
+spark = true
 catalogs = ["ice_rest"]
 
 [case_conditions.variant_relational_keys]

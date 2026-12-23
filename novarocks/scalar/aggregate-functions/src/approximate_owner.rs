@@ -118,7 +118,9 @@ impl Output {
             Self::Count => AggregateTypeRecipe::Scalar(DataType::Int64),
             Self::Value => AggregateTypeRecipe::Argument(args, 0),
             Self::Array => AggregateTypeRecipe::List(args, 0),
-            Self::Map => AggregateTypeRecipe::Map(args, 1, 0),
+            Self::Map => {
+                AggregateTypeRecipe::Map(args, 1, crate::aggregate_types::MapPayload::Value(0))
+            }
         }
     }
 

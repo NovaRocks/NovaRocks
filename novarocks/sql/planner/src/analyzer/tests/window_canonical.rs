@@ -1347,3 +1347,44 @@ fn statistical_windows_preserve_frame_direction_and_null_placement_after_pruning
         assert_eq!(frame.end, end);
     }
 }
+
+#[test]
+fn map_aggregate_windows_only_retain_multimap_order_channels() {
+    for (call, logical, retained) in [
+        ("histogram(DISTINCT off ORDER BY v DESC)", 1, 0),
+        ("map_union(MAP(ARRAY[v],ARRAY[off]) ORDER BY v DESC)", 1, 0),
+        ("multimap_agg(DISTINCT d,off ORDER BY v DESC)", 2, 1),
+    ] {
+        let sql = format!(
+            "SELECT {call} OVER (ORDER BY v ASC NULLS LAST ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM source"
+        );
+        let query = analyze(
+            &sql,
+            &SourceCatalog {
+                offset_nullable: true,
+            },
+            sql_catalog![Aggregate, Collection, Value, Conversion],
+        )
+        .unwrap();
+        let ExprKind::WindowCall {
+            args,
+            binding,
+            order_by,
+            window_frame,
+            ..
+        } = &projection(&query, 0).kind
+        else {
+            panic!("expected {call} over a window");
+        };
+        assert_eq!(args.len(), logical);
+        assert_eq!(
+            binding.selected.argument_types.len(),
+            logical + retained,
+            "{call}"
+        );
+        assert!(order_by[0].asc && !order_by[0].nulls_first);
+        let frame = window_frame.as_ref().unwrap();
+        assert_eq!(frame.start, WindowBound::CurrentRow);
+        assert_eq!(frame.end, WindowBound::UnboundedFollowing);
+    }
+}

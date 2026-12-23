@@ -23,8 +23,9 @@ use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDisposition as Answer;
 use novarocks_connector_types::{
-    ConnectorEncodedPayload, ConnectorReadRelationPayload, ConnectorReadSelector,
-    ConnectorTablePlanningFacts,
+    Bound, ConnectorEncodedPayload, ConnectorReadRelationPayload, ConnectorReadSelector,
+    ConnectorTablePlanningFacts, ConnectorValue, ConnectorValueType, Domain,
+    MAX_CONNECTOR_VALUE_BYTES, MAX_VALUE_SET_RANGES, Range, ValueSet,
 };
 use novarocks_physical_plan::{NodeKind, PredicateGuaranteeKind};
 use novarocks_sql::binding::SqlTableBindingAllocator;
@@ -43,13 +44,31 @@ use novarocks_sql_testkit::{connector_contract, parse_query};
 fn compile(
     sql: &str,
     intent: SqlCompileIntent,
+    answer: impl FnMut(&ConnectorReadNeed) -> Option<Answer>,
+) -> SqlCompletedPlan {
+    compile_with(
+        sql,
+        intent,
+        &["k", "qty"].map(|name| Field::new(name, DataType::Int32, true)),
+        installed![Value],
+        true,
+        answer,
+    )
+}
+
+fn compile_with(
+    sql: &str,
+    intent: SqlCompileIntent,
+    fields: &[Field],
+    authors: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    fold: bool,
     mut answer: impl FnMut(&ConnectorReadNeed) -> Option<Answer>,
 ) -> SqlCompletedPlan {
     let control = SqlCompileControl::unbounded();
-    let mut session = crate::fixtures::session(Default::default(), true);
+    let mut session = crate::fixtures::session(Default::default(), fold);
     session.current_catalog = Some("lakehouse".into());
     let request = crate::fixtures::plan_request(
-        installed![Value],
+        authors,
         SqlStatementInput::parsed_query(parse_query(sql)),
         intent,
         session,
@@ -69,8 +88,6 @@ fn compile(
                     .iter()
                     .map(|need| {
                         let relation = need.relation();
-                        let fields =
-                            ["k", "qty"].map(|name| Field::new(name, DataType::Int32, true));
                         let table = materialize_connector_read_table(ConnectorReadTableFacts {
                             catalog: relation.catalog.clone(),
                             namespace: relation.namespace.clone(),
@@ -455,7 +472,20 @@ fn exact_connector_answer_cannot_eliminate_a_cross_column_or() {
         |need| {
             assert_eq!(need.predicates().len(), 1);
             assert!(!need.predicates()[0].exact_eligible());
-            assert_eq!(need.filter().summary().columns().count(), 2);
+            let summary = need.filter().summary();
+            assert_eq!(summary.columns().count(), 2);
+            // The per-column domains admit both matches and the mismatched
+            // pair (1, 4). Only the original OR can tell these apart.
+            for (name, values) in [("k", [1, 3]), ("qty", [2, 4])] {
+                let column = need.columns().iter().find(|c| c.name() == name).unwrap();
+                assert_eq!(
+                    summary.domain_for(&column.ordinal()),
+                    Some(&points(
+                        ConnectorValueType::Integer,
+                        values.map(ConnectorValue::Integer)
+                    ))
+                );
+            }
             Some(Answer::Exact)
         },
     );
@@ -485,4 +515,223 @@ fn connector_static_predicate_pushdown_defaults_enabled_and_honors_override() {
     let mut on = SessionOptimizerSettings::default();
     on.enable_connector_static_predicate_pushdown = Some(true);
     assert!(on.connector_static_predicate_pushdown_enabled());
+}
+
+fn points<const N: usize>(ty: ConnectorValueType, values: [ConnectorValue; N]) -> Domain {
+    Domain::new(ValueSet::of_values(ty, values.into()).unwrap(), false)
+}
+
+fn interval(ty: ConnectorValueType, low: Bound, high: Bound) -> Domain {
+    let range = Range::try_new(ty, low, high).unwrap();
+    Domain::new(ValueSet::of_ranges(ty, vec![range]).unwrap(), false)
+}
+
+// Observe the full offered domain, including the intersection of separate
+// comparisons. Rendering lists the original occurrences independently.
+fn check_offer(predicate: &str, fold: bool, name: &str, expected: &Domain) -> String {
+    let fields = [
+        ("k", DataType::Int32),
+        ("qty", DataType::Int32),
+        ("d", DataType::Date32),
+        ("b", DataType::Boolean),
+        ("v", DataType::BinaryView),
+        ("s", DataType::Utf8View),
+    ]
+    .map(|(name, ty)| Field::new(name, ty, true));
+    let plan = compile_with(
+        &format!("SELECT k FROM orders WHERE {predicate}"),
+        explain(ExplainLevel::Contract),
+        &fields,
+        installed![Value, Conversion, Temporal, Text, Numeric],
+        fold,
+        |need| {
+            let summary = need.filter().summary();
+            let column = need.columns().iter().find(|c| c.name() == name).unwrap();
+            assert_eq!(summary.columns().count(), 1, "{predicate}");
+            assert_eq!(
+                summary.domain_for(&column.ordinal()),
+                Some(expected),
+                "{predicate}"
+            );
+            Some(Answer::PruningOnly)
+        },
+    );
+    let text = plan.render_explain_lines().unwrap().join("\n");
+    assert!(
+        text.contains("connector-filter scan=cr0 disposition=pruning-only"),
+        "{predicate}: {text}"
+    );
+    assert!(
+        text.contains(&format!("column={name} ordinal=")),
+        "{predicate}: {text}"
+    );
+    text
+}
+
+#[test]
+fn literals_and_folded_values_offer_the_same_typed_points() {
+    use ConnectorValue::{Boolean, Date, Integer, Varbinary, Varchar};
+    for (column, value, display, literal, folded, nullable) in [
+        (
+            "k",
+            Integer(7),
+            "7",
+            "7",
+            Some("abs(-7)"),
+            "TRY_CAST('7' AS INTEGER)",
+        ),
+        (
+            "d",
+            Date(9131),
+            "1995-01-01",
+            "DATE '1995-01-01'",
+            Some("CAST('1995-01-01' AS DATE)"),
+            "TRY_CAST('1995-01-01' AS DATE)",
+        ),
+        (
+            "s",
+            Varchar("abc".into()),
+            "\"abc\"",
+            "'abc'",
+            Some("lower('ABC')"),
+            "rpad('abc', 3, 'x')",
+        ),
+        (
+            "b",
+            Boolean(false),
+            "false",
+            "FALSE",
+            Some("CAST('false' AS BOOLEAN)"),
+            "TRY_CAST('false' AS BOOLEAN)",
+        ),
+        (
+            "v",
+            Varbinary(Arc::from([255, 0])),
+            "0xff00",
+            "X'FF00'",
+            None,
+            "rpad(X'FF', 2, X'00')",
+        ),
+        (
+            "v",
+            Varbinary(Arc::from([])),
+            "0x",
+            "X''",
+            None,
+            "rpad(X'FF', 0, X'00')",
+        ),
+    ] {
+        let expected = Domain::single_value(value).unwrap();
+        for expression in [Some(literal), folded, Some(nullable)]
+            .into_iter()
+            .flatten()
+        {
+            let predicate = format!("{column} = {expression}");
+            let text = check_offer(&predicate, true, column, &expected);
+            assert!(
+                text.contains(&format!("values=[{display},{display}] null_allowed=false")),
+                "{predicate}: {text}"
+            );
+            let eligible = expression != nullable;
+            assert!(
+                text.contains(&format!(
+                    "exact_eligible={eligible} sql_guarantee=pruning-only"
+                )),
+                "{predicate}: {text}"
+            );
+            assert!(text.contains("residual root="), "{predicate}: {text}");
+        }
+    }
+}
+
+#[test]
+fn date_ranges_keep_their_orientation_and_days_before_the_epoch() {
+    use ConnectorValue::Date;
+    let year = interval(
+        ConnectorValueType::Date,
+        Bound::Inclusive(Date(9131)),
+        Bound::Exclusive(Date(9496)),
+    );
+    for predicate in [
+        "d >= DATE '1995-01-01' AND d < DATE '1996-01-01'",
+        "d >= CAST('1995-01-01' AS DATE) AND d < date_add('year', 1, DATE '1995-01-01')",
+        "CAST('1995-01-01' AS DATE) <= d AND date_add('year', 1, DATE '1995-01-01') > d",
+    ] {
+        let text = check_offer(predicate, true, "d", &year);
+        assert!(
+            text.contains("values=[1995-01-01,+inf)") && text.contains("values=(-inf,1996-01-01)"),
+            "{text}"
+        );
+    }
+    for predicate in ["d = DATE '1969-12-31'", "d = CAST('1969-12-31' AS DATE)"] {
+        let text = check_offer(
+            predicate,
+            true,
+            "d",
+            &Domain::single_value(Date(-1)).unwrap(),
+        );
+        assert!(text.contains("values=[1969-12-31,1969-12-31]"), "{text}");
+    }
+}
+
+#[test]
+fn mixed_members_keep_all_points_and_boolean_inequality_uses_the_opposite_value() {
+    use ConnectorValue::{Boolean, Date};
+    let dates = points(
+        ConnectorValueType::Date,
+        [Date(9131), Date(9496), Date(9862)],
+    );
+    for predicate in [
+        "d IN (DATE '1995-01-01', DATE '1996-01-01', DATE '1997-01-01')",
+        "d IN (DATE '1995-01-01', CAST('1996-01-01' AS DATE), TRY_CAST('1997-01-01' AS DATE))",
+    ] {
+        check_offer(predicate, true, "d", &dates);
+    }
+    for predicate in ["b <> FALSE", "b <> CAST('false' AS BOOLEAN)"] {
+        check_offer(
+            predicate,
+            true,
+            "b",
+            &Domain::single_value(Boolean(true)).unwrap(),
+        );
+    }
+    check_offer(
+        "b IN (CAST('false' AS BOOLEAN), TRUE)",
+        true,
+        "b",
+        &points(ConnectorValueType::Boolean, [Boolean(false), Boolean(true)]),
+    );
+}
+
+#[test]
+fn unusable_endpoints_leave_an_independent_conjunct_available() {
+    let less_than = interval(
+        ConnectorValueType::Integer,
+        Bound::Unbounded,
+        Bound::Exclusive(ConnectorValue::Integer(11)),
+    );
+    let members = (0..=MAX_VALUE_SET_RANGES)
+        .map(|n| (2 * n).to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let oversized = format!("s = rpad('a', {}, 'x')", MAX_CONNECTOR_VALUE_BYTES + 1);
+    for (predicate, fold) in [
+        ("d = CAST(NULL AS DATE)", true),
+        ("d = TRY_CAST('bad' AS DATE)", true),
+        ("d = CAST('bad' AS DATE)", true),
+        ("d = CAST('1995-01-01' AS DATE)", false),
+        ("d IN (DATE '1995-01-01', NULL)", true),
+        ("d NOT IN (DATE '1995-01-01', NULL)", true),
+        ("b < CAST('true' AS BOOLEAN)", true),
+        (&oversized, true),
+        (&format!("qty IN ({members})"), true),
+    ] {
+        let text = check_offer(&format!("{predicate} AND k < 11"), fold, "k", &less_than);
+        assert_eq!(
+            text.matches("connector-constraint ").count(),
+            1,
+            "{predicate}"
+        );
+        assert!(text.contains("values=(-inf,11)"), "{predicate}");
+    }
 }

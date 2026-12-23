@@ -1151,7 +1151,6 @@ fn connector_or_ready_step(
         physical,
         next_need_ordinal,
         offer_predicates,
-        None,
         !matches!(
             common.display_intent,
             SqlDisplayIntent::Explain { analyze: false, .. }
@@ -1218,17 +1217,11 @@ pub(crate) fn collect_connector_inputs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
     offer_predicates: bool,
-    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     materialize_system_tables: bool,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<CollectedConnectorInputs, SqlCompileError> {
-    let (physical, reads, mut next_need) = collect_connector_needs_with_next(
-        plan,
-        next_need_ordinal,
-        offer_predicates,
-        row_mutation_match,
-        effects,
-    )?;
+    let (physical, reads, mut next_need) =
+        collect_connector_needs_with_next(plan, next_need_ordinal, offer_predicates, effects)?;
     let (physical, system_tables) = super::system_table_completion::collect(
         physical,
         &mut next_need,
@@ -1242,16 +1235,10 @@ pub(crate) fn collect_connector_needs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
     offer_predicates: bool,
-    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>), SqlCompileError> {
-    let (plan, needs, _) = collect_connector_needs_with_next(
-        plan,
-        next_need_ordinal,
-        offer_predicates,
-        row_mutation_match,
-        effects,
-    )?;
+    let (plan, needs, _) =
+        collect_connector_needs_with_next(plan, next_need_ordinal, offer_predicates, effects)?;
     Ok((plan, needs))
 }
 
@@ -1259,7 +1246,6 @@ fn collect_connector_needs_with_next(
     plan: PhysicalPlanNode,
     mut next_need_ordinal: u32,
     offer_predicates: bool,
-    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
 ) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>, u32), SqlCompileError> {
     #[derive(Default)]
@@ -1282,7 +1268,6 @@ fn collect_connector_needs_with_next(
         next_need_ordinal: &mut u32,
         occurrence_allocator: &mut ConnectorReadOccurrenceAllocator,
         needs: &mut Vec<ConnectorReadNeed>,
-        row_mutation_match: Option<crate::binding::SqlTableBindingId>,
         predicate_effects: Option<&crate::analysis::scalar_effects::ScalarEffectQuery<'_>>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<PhysicalPlanNode, SqlCompileError> {
@@ -1302,7 +1287,6 @@ fn collect_connector_needs_with_next(
                     next_need_ordinal,
                     occurrence_allocator,
                     needs,
-                    row_mutation_match,
                     predicate_effects,
                     work,
                 )
@@ -1334,13 +1318,7 @@ fn collect_connector_needs_with_next(
                         source.kind,
                         crate::planner::table::SqlScanKind::TableChanges { .. }
                     ) {
-                    lower_connector_predicates(
-                        &scan,
-                        &predicate_columns,
-                        row_mutation_match == Some(source.binding),
-                        effects,
-                        work,
-                    )?
+                    lower_connector_predicates(&scan, &predicate_columns, effects, work)?
                 } else {
                     Box::default()
                 };
@@ -1382,7 +1360,6 @@ fn collect_connector_needs_with_next(
         &mut next_need_ordinal,
         &mut occurrence_allocator,
         &mut needs,
-        row_mutation_match,
         offer_predicates.then_some(effects),
         &mut work,
     )?;

@@ -73,7 +73,7 @@ def classify(path, dispositions=None, scope_name="default"):
         executed = oracle.get('executed', []) if isinstance(oracle, Mapping) else []
         failed = [value for value in executed
                   if value.get('outcome') == 'fail']
-        if failed:
+        if failed and (not observation.detail.get('sql_evidence_version') or 'assertion' in observation.detail.get('failure_sources', [])):
             key = (str(observation.unit), observation.lifecycle, observation.ref)
             assertion_failures[key] = failed
             # G15 also supports an exact registered result mismatch. Its own
@@ -87,8 +87,10 @@ def classify(path, dispositions=None, scope_name="default"):
                 independent_assertions[key] = independent
     attempt = Attempt(path.stem, run_id, observations, current=True, errors=errors)
     composition = compose({'run_id': run_id}, 'dev', [attempt], scopes, disposition)
+    unsafe = {obs.unit for obs in observations if obs.detail.get('sql_evidence_version')
+              and (obs.applicability != 'canonical' or obs.cleanup != 'ok')}
     excluded = {unit: disposition.excluded(unit) for scope in scopes for unit in scope.units
-                if scope_name != 'full' and disposition.excluded(unit)}
+                if scope_name != 'full' and unit not in unsafe and disposition.excluded(unit)}
     gate_scopes = [Scope(scope.key, tuple(unit for unit in scope.units if unit not in excluded),
                          initial_state=scope.initial_state) for scope in scopes
                    if any(unit not in excluded for unit in scope.units)]
@@ -115,7 +117,9 @@ def classify(path, dispositions=None, scope_name="default"):
                 status = 'EXPIRED_KNOWN_FAILURE' if expired.match(native) else 'NEW_FAILURE'
             rows.append({'unit':str(unit),'suite':unit.id.split('/',1)[0],'case':unit.id.split('/',1)[1],
                 'status':'QUARANTINED' if unit in excluded else status, 'raw_status':status,
-                'native_failure':raw['category']=='counterexample' and raw['record_complete'] and raw['terminated'],
+                'native_failure':raw['record_complete'] and raw['terminated'] and (
+                    raw['category']=='counterexample' or 'assertion' in raw['detail'].get('failure_sources', [])),
+                'failure_sources': raw['detail'].get('failure_sources', []),
                 'disposition':excluded.get(unit) or raw.get('disposition'),
                 'failure':raw.get('failure'),'ref':raw['ref']})
     status = 'FAIL'

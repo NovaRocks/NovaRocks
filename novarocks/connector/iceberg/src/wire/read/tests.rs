@@ -21,6 +21,7 @@
 mod size;
 
 use super::*;
+use crate::typed_read::column_handle::encode_value;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSplitFacts;
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
@@ -1379,8 +1380,10 @@ mod compile_control_tests {
                 value_type: Some(encode_value_type(ConnectorValueType::BigInt)),
                 ranges: (0..321)
                     .map(|n| dto::Range {
-                        low: Some(bound(n * 3)),
-                        high: Some(bound(n * 3 + 1)),
+                        kind: Some(dto::range::Kind::Interval(dto::RangeInterval {
+                            low: Some(bound(n * 3)),
+                            high: Some(bound(n * 3 + 1)),
+                        })),
                     })
                     .collect(),
             }),
@@ -1665,5 +1668,70 @@ mod compile_control_tests {
                 assert_eq!(*control.trace.lock().unwrap(), trace[..index]);
             }
         }
+    }
+}
+
+#[test]
+fn private_ranges_encode_one_typed_value_per_point() {
+    use dto::range::Kind;
+    let header = header(ConnectorCodecCategory::ReadTable);
+    let mut ledger = ConnectorDecodeLedger::new(limits());
+    let mut context = ConnectorDecodeContext::new(&header, &mut ledger);
+    for value in [
+        ConnectorValue::Varbinary(Arc::from([])),
+        ConnectorValue::Varbinary(Arc::from([0xff, 0])),
+        ConnectorValue::Varchar(Arc::from("x".repeat(61440))),
+        ConnectorValue::Boolean(false),
+        ConnectorValue::Date(-1),
+        ConnectorValue::BigInt(42),
+        ConnectorValue::TimestampMillis(-1),
+    ] {
+        let ty = value.value_type();
+        let point = Range::equal(value.clone());
+        let raw = encode_range(&point);
+        assert_eq!(raw.kind, Some(Kind::Point(encode_value(&value))));
+        let bytes = raw.encode_to_vec();
+        let parsed = decode_root::<dto::Range>(
+            &bytes,
+            &mut context,
+            ConnectorFieldPath::root("range"),
+            Schema::Range,
+        )
+        .unwrap();
+        assert_eq!(decode_range(&parsed, ty, &mut context).unwrap(), point);
+        assert!(decode_range(&parsed, ConnectorValueType::SmallInt, &mut context).is_err());
+    }
+    for (low, high) in [
+        (
+            Bound::Unbounded,
+            Bound::Exclusive(ConnectorValue::BigInt(7)),
+        ),
+        (
+            Bound::Inclusive(ConnectorValue::BigInt(1)),
+            Bound::Unbounded,
+        ),
+        (Bound::Unbounded, Bound::Unbounded),
+    ] {
+        let range = Range::try_new(ConnectorValueType::BigInt, low, high).unwrap();
+        let raw = encode_range(&range);
+        assert!(matches!(raw.kind, Some(Kind::Interval(_))));
+        assert_eq!(
+            decode_range(&raw, ConnectorValueType::BigInt, &mut context).unwrap(),
+            range
+        );
+    }
+    for kind in [
+        None,
+        Some(Kind::Point(dto::Value::default())),
+        Some(Kind::Interval(dto::RangeInterval::default())),
+    ] {
+        assert!(
+            decode_range(
+                &dto::Range { kind },
+                ConnectorValueType::BigInt,
+                &mut context
+            )
+            .is_err()
+        );
     }
 }

@@ -1,0 +1,188 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+use crate::aggregate_fold_tests::{prepare, run_columns};
+
+fn types(ty: DataType, arity: usize) -> Vec<FunctionValueType> {
+    vec![FunctionValueType::new(ty, true); arity]
+}
+
+fn grouped(name: &str, types: &[FunctionValueType], distinct: bool) -> PreparedAggregateHandle {
+    let PreparedPureKernel::Aggregate(kernel) = prepare(name, types, distinct, false) else {
+        panic!("expected aggregate")
+    };
+    kernel
+}
+
+fn map(array: &ArrayRef) -> &MapArray {
+    array.as_any().downcast_ref().unwrap()
+}
+
+fn ints(column: &ArrayRef) -> Vec<Option<i64>> {
+    column
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap()
+        .iter()
+        .collect()
+}
+
+#[test]
+fn map_aggregates_share_checked_identities_and_merge_real_partial_maps() {
+    let keys: ArrayRef = Arc::new(arrow_array::Float64Array::from(vec![
+        Some(-0.0),
+        Some(0.0),
+        None,
+    ]));
+    let values: ArrayRef = Arc::new(Int64Array::from(vec![None, Some(7), Some(9)]));
+    let hist = grouped("histogram", &types(DataType::Float64, 1), false);
+    let input_map = run_columns(&hist, std::slice::from_ref(&keys));
+    for (name, inputs) in [
+        ("histogram", vec![keys.clone()]),
+        ("multimap_agg", vec![keys.clone(), values]),
+        ("map_union", vec![input_map]),
+    ] {
+        let args = inputs
+            .iter()
+            .map(|a| FunctionValueType::new(a.data_type().clone(), true))
+            .collect::<Vec<_>>();
+        let kernel = grouped(name, &args, false);
+        let PreparedPureKernel::Window(window) = prepare(name, &args, false, true) else {
+            panic!()
+        };
+        let id = &kernel.contract().call().selected().overload;
+        assert_eq!(
+            id,
+            &window
+                .contract()
+                .aggregate()
+                .unwrap()
+                .call()
+                .selected()
+                .overload
+        );
+        let stages = kernel.local_stages().unwrap();
+        for stage in [stages.partial(), stages.final_stage()] {
+            assert_eq!(id, &stage.contract().call().selected().overload);
+            assert_eq!(
+                kernel.contract().state_format(),
+                stage.contract().state_format()
+            );
+        }
+        let part = run_columns(stages.partial(), &inputs);
+        let parts = arrow_select::concat::concat(&[part.as_ref(), part.as_ref()]).unwrap();
+        // A sliced state column has a nonzero first offset into the child arrays.
+        let sliced = arrow_select::concat::concat(&[part.as_ref(), parts.as_ref()])
+            .unwrap()
+            .slice(1, 2);
+        let output = run_columns(stages.final_stage(), &[sliced]);
+        assert_eq!(map(&output).value_offsets(), &[0, 1]);
+        let payload = map(&output).values();
+        match name {
+            "histogram" => assert_eq!(ints(payload), [Some(4)]),
+            "map_union" => assert_eq!(ints(payload), [Some(2)]),
+            _ => assert_eq!(
+                ints(
+                    &payload
+                        .as_any()
+                        .downcast_ref::<ListArray>()
+                        .unwrap()
+                        .value(0)
+                ),
+                [None, Some(7), None, Some(7)]
+            ),
+        }
+    }
+}
+
+#[test]
+fn multimap_distinct_tracks_the_key_and_nullable_value_together() {
+    let kernel = grouped("multimap_agg", &types(DataType::Int64, 2), true);
+    let output = run_columns(
+        &kernel,
+        &[
+            Arc::new(Int64Array::from(vec![1, 1, 1, 2, 2, 1])),
+            Arc::new(Int64Array::from(vec![
+                None,
+                None,
+                Some(4),
+                Some(4),
+                None,
+                Some(4),
+            ])),
+        ],
+    );
+    let lists = map(&output)
+        .values()
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    assert_eq!(ints(&lists.value(0)), [None, Some(4)]);
+    assert_eq!(ints(&lists.value(1)), [Some(4), None]);
+}
+
+#[test]
+fn histogram_window_rebuilds_sliding_distinct_and_releases_its_partition() {
+    use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
+    let args = types(DataType::Int64, 1);
+    let values: ArrayRef = Arc::new(Int64Array::from(vec![
+        Some(2),
+        Some(3),
+        Some(2),
+        None,
+        None,
+    ]));
+    let PreparedPureKernel::Window(window) = prepare("histogram", &args, true, true) else {
+        panic!()
+    };
+    let host = Arc::new(Host::default());
+    let control = control(&host, None);
+    let columns = [EvaluatedArgument::Column(&values)];
+    let full =
+        FullPartitionWindowInput::try_new(window.contract(), 5, &columns, &[], &control).unwrap();
+    let peers = [WindowRowRange { start: 0, end: 5 }];
+    let frames = [1usize, 2, 3, 4, 5].map(|end| WindowRowRange {
+        start: end.saturating_sub(2),
+        end,
+    });
+    let input = WindowPartitionInput::try_new(full, &peers, &frames, &control).unwrap();
+    let mut partition = window
+        .clone()
+        .begin_owned_partition_evaluated(
+            input,
+            WindowInvocationContext::partition(0, 0),
+            host.clone(),
+            &control,
+        )
+        .unwrap();
+    let (_, out, _) = partition
+        .evaluate(Selection::all(5), 5, &control)
+        .unwrap()
+        .into_parts();
+    partition.finish(&control).unwrap();
+    drop(partition);
+    clean(&host);
+    let map = map(&out);
+    assert_eq!(map.value_offsets(), &[0, 1, 3, 5, 6, 6]);
+    assert!(map.is_null(4));
+    assert_eq!(ints(map.values()), [Some(1); 6]);
+    assert_eq!(
+        ints(map.keys()),
+        [Some(2), Some(2), Some(3), Some(3), Some(2), Some(2)]
+    );
+}

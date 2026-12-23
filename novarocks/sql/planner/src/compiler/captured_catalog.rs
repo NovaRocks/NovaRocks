@@ -160,7 +160,7 @@ impl SqlCapturedCatalogPreparation {
         } else {
             catalog
         }
-        .with_exchange_budget(super::DEFAULT_COMPLETION_LIMITS)?;
+        .with_completion_limits(super::DEFAULT_COMPLETION_LIMITS)?;
         control.check()?;
         Ok(Self {
             catalog,

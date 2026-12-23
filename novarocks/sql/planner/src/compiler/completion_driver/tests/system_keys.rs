@@ -105,7 +105,10 @@ fn answer_declarations(compilation: SqlCompilation) -> SqlCompileProgress {
     .unwrap()
 }
 fn snapshot_need(sql: &str) -> SqlCompilation {
-    let mut progress = answer_declarations(start(sql, SqlCompileIntent::Query));
+    snapshot_round(start(sql, SqlCompileIntent::Query))
+}
+fn snapshot_round(declaration: SqlCompilation) -> SqlCompilation {
+    let mut progress = answer_declarations(declaration);
     loop {
         let compilation = incomplete(progress);
         match compilation.needs() {
@@ -316,6 +319,51 @@ fn snapshot_keys_prune_in_both_orders_and_preserve_filter() {
         assert_eq!(constraint.columns().len(), 1, "{sql}");
         assert!(!constraint.allows(0, "Db"), "{sql}");
         assert!(constraint.allows(0, "missing"), "{sql}");
+        let completed = finish(connector);
+        assert!(
+            completed
+                .plan()
+                .fragments()
+                .values()
+                .flat_map(|fragment| fragment.nodes().values())
+                .any(|node| matches!(node.kind, NodeKind::Filter { .. })),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn folded_nullable_text_constrains_snapshot_keys_only_when_present() {
+    for (endpoint, has_key) in [
+        ("rpad('Db', 2, 'x')", true),
+        ("CAST(NULL AS VARCHAR)", false),
+    ] {
+        // Use a folding-enabled request. The other driver fixtures preserve
+        // expressions for observation by disabling FoldConstant.
+        let sql = format!(
+            "SELECT payload FROM system.metadata.fixture WHERE schema_name IN ('other', {endpoint})"
+        );
+        let request = crate::testkit::completion::display_request(
+            installed![Text, Value, Conversion],
+            &sql,
+            SqlCompileIntent::Query,
+            17,
+        );
+        let declaration = incomplete(
+            SqlCompiler::start(
+                request.try_into_completion().unwrap(),
+                &SqlCompileControl::unbounded(),
+            )
+            .unwrap(),
+        );
+        let connector = snapshot_round(declaration);
+        let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
+            panic!("expected a snapshot for {sql}");
+        };
+        let keys = system_tables[0].key_constraint();
+        assert_eq!(keys.columns().len(), usize::from(has_key), "{sql}");
+        assert!(keys.allows(0, "Db") && keys.allows(0, "other"), "{sql}");
+        assert_eq!(keys.allows(0, "excluded"), !has_key, "{sql}");
         let completed = finish(connector);
         assert!(
             completed

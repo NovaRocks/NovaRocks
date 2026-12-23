@@ -56,7 +56,7 @@ pub(super) struct CatalogCompletionState {
     root_local_view_shadow: bool,
     definition_target: Option<TableIdentity>,
     discovery_round: bool,
-    exchange_budget: Option<super::completion::CatalogExchangeBudget>,
+    tracking: Option<super::completion::CompletionTracking>,
     next_need_ordinal: u32,
     has_table_changes: bool,
     table_changes: std::sync::Arc<[super::TableChangesFact]>,
@@ -188,7 +188,7 @@ impl CatalogCompletionState {
             root_local_view_shadow: true,
             definition_target: None,
             discovery_round: false,
-            exchange_budget: None,
+            tracking: None,
             needs,
             next_need_ordinal,
             has_table_changes,
@@ -369,13 +369,13 @@ impl CatalogCompletionState {
         Ok(&self.current_database)
     }
 
-    pub(super) fn with_exchange_budget(
+    pub(super) fn with_completion_limits(
         mut self,
         limits: super::CompletionLimits,
     ) -> Result<Self, SqlCompileError> {
-        let mut budget = super::completion::CatalogExchangeBudget::new(limits);
-        budget.reserve(&self.needs, false)?;
-        self.exchange_budget = Some(budget);
+        let mut tracking = super::completion::CompletionTracking::new(limits);
+        tracking.reserve_catalog(&self.needs, false)?;
+        self.tracking = Some(tracking);
         Ok(self)
     }
 
@@ -384,7 +384,7 @@ impl CatalogCompletionState {
         target: Option<TableIdentity>,
         control: &super::SqlCompileControl,
     ) -> Result<Self, SqlCompileError> {
-        if !self.facts.is_empty() || self.exchange_budget.is_some() {
+        if !self.facts.is_empty() || self.tracking.is_some() {
             return Err(SqlCompileError::InvalidRequest(
                 "definition context must be frozen before catalog needs are published".into(),
             ));
@@ -430,9 +430,10 @@ impl CatalogCompletionState {
                 "catalog continuation has no outstanding needs".into(),
             ));
         }
-        let facts = match &mut self.exchange_budget {
-            Some(budget) => budget.receive(&self.needs, facts)?,
-            None => facts,
+        let facts = if self.tracking.is_some() {
+            super::completion::CompletionTracking::validate_catalog_facts(&self.needs, facts)?
+        } else {
+            facts
         };
         // Validate only the outstanding batch before retaining any of it.
         FactBackedCatalog::try_new(
@@ -536,8 +537,8 @@ impl CatalogCompletionState {
         self.discovery_round = !needs.is_empty();
         self.all_needs.extend(needs.iter().cloned());
         self.needs = needs;
-        if let Some(budget) = &mut self.exchange_budget {
-            budget.reserve(&self.needs, self.discovery_round)?;
+        if let Some(tracking) = &mut self.tracking {
+            tracking.reserve_catalog(&self.needs, self.discovery_round)?;
         }
         self.next_need_ordinal = next;
         control.check()?;
@@ -575,9 +576,6 @@ impl CatalogCompletionState {
                 ));
             }
             return self.completed_catalog();
-        }
-        if let Some(budget) = &self.exchange_budget {
-            budget.validate_borrowed_bytes(facts)?;
         }
         // Legacy one-round callers cannot silently analyze an incomplete view
         // closure. Their application owners are migrated to accept_facts.

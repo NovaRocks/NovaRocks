@@ -16,24 +16,109 @@
 // under the License.
 
 use super::*;
+use crate::catalog_application::{
+    query_bindings::QueryTableBindingKey, query_materializer::QueryLocalTableOverlay,
+};
+use novarocks_connector_types::{ConnectorValue, Domain, TupleDomain};
 
-// The production change-stream compiler keeps the target's connector occurrence for registration.
-#[test]
-fn empty_row_mutation_producers_still_request_the_target_occurrence() {
-    check_mutation_connector_reads(false, true);
+fn mutation_columns() -> Vec<ColumnDef> {
+    vec![
+        col("id"),
+        col("v"),
+        ColumnDef {
+            data_type: DataType::Date32,
+            ..col("d")
+        },
+    ]
 }
 
-#[test]
-fn row_mutation_target_offers_folded_bigint_predicate() {
-    check_mutation_connector_reads(true, true);
+fn singleton(column: &str, value: ConnectorValue) -> TupleDomain<String> {
+    TupleDomain::with_column_domains(
+        [(column.to_owned(), Domain::single_value(value).unwrap())].into(),
+    )
+    .unwrap()
 }
 
+// Observe the original bindings and offered domains before connector negotiation.
+// A statement with no matching rows still needs its target for registration.
 #[test]
-fn ordinary_read_offers_folded_bigint_predicate() {
-    check_mutation_connector_reads(true, false);
+fn mutation_targets_keep_their_binding_and_offer_equivalent_folded_endpoints() {
+    use crate::fixtures::functions::{Conversion, Numeric, Value, installed};
+    let sealed = installed(&[&Numeric, &Value, &Conversion]);
+    let columns = mutation_columns();
+    let mut target = iceberg_target();
+    target.catalog = "default_catalog".into();
+    target.namespace = novarocks_catalog_types::naming::DEFAULT_DATABASE.into();
+
+    let delete_and_update = |predicate: &str| {
+        let delete = test_query(&format!(
+            "SELECT _file, _pos, _spec_id, _partition FROM t WHERE {predicate}"
+        ));
+        let delete_domains = target_scan_domains(
+            &sealed,
+            &format!("DELETE WHERE {predicate}"),
+            delete,
+            DmlChangeStreamKind::Delete {
+                position_input: [0, 1, 2, 3],
+            },
+            None,
+        );
+        let sql = format!("UPDATE t SET v = 99 WHERE {predicate}");
+        let (query, kind, assertion) =
+            build_update_mor_producer(&target, &prepared_update(&sql), None, &columns, "main")
+                .unwrap();
+        let update_domains = target_scan_domains(&sealed, &sql, query, kind, assertion);
+        [delete_domains, update_domains]
+    };
+    delete_and_update("FALSE");
+    let date = delete_and_update("d = DATE '2020-06-01'");
+    let june_first = singleton("d", ConnectorValue::Date(18_414));
+    assert_eq!(date, [june_first.clone(), june_first.clone()]);
+    for cast in ["CAST", "TRY_CAST"] {
+        assert_eq!(
+            delete_and_update(&format!("d = {cast}('2020-06-01' AS DATE)")),
+            date,
+            "{cast}"
+        );
+    }
+    let one = singleton("id", ConnectorValue::BigInt(1));
+    let integer = delete_and_update("id = BIGINT '1'");
+    assert_eq!(integer, [one.clone(), one]);
+    assert_eq!(
+        delete_and_update("id = 9223372036854775807 - 9223372036854775806"),
+        integer
+    );
+
+    let merge = |on: &str| {
+        let sql = format!(
+            "MERGE INTO t AS t USING (SELECT id, v, d FROM s WHERE d = DATE '2020-06-02') AS src \
+             ON t.id = src.id AND {on} WHEN NOT MATCHED THEN INSERT VALUES (src.id, src.v, src.d)"
+        );
+        let stmt = prepared_merge(&sql);
+        let inserts =
+            resolve_merge_insert_columns(&stmt.not_matched.as_ref().unwrap().action, &columns)
+                .unwrap();
+        let (query, kind, assertion) =
+            build_merge_mor_producer(&target, &stmt, None, &columns, Some(&inserts), "main")
+                .unwrap();
+        target_scan_domains(&sealed, &sql, query, kind, assertion)
+    };
+    merge("FALSE");
+    // LEFT JOIN can leave the target's condition in ON. Even then, the
+    // source's June 2 constraint must never be applied to the target.
+    let literal = merge("t.d = DATE '2020-06-01'");
+    assert!(literal.is_all() || literal == june_first, "{literal:?}");
+    assert_eq!(merge("t.d = CAST('2020-06-01' AS DATE)"), literal);
+    assert_eq!(merge("t.d = TRY_CAST('2020-06-01' AS DATE)"), literal);
 }
 
-fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool) {
+fn target_scan_domains(
+    sealed: &Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    label: &str,
+    query: ast::Query,
+    kind: DmlChangeStreamKind,
+    assertion: Option<DmlPreExpandKeyedAssert>,
+) -> TupleDomain<String> {
     use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use novarocks_connector_api::connector::ConnectorMutationRouteInput;
     use novarocks_connector_api::connector::write_stack::{
@@ -55,7 +140,7 @@ fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool)
         DmlWriteTargetField, begin_final_dml_change_stream,
     };
 
-    let columns = vec![col("id"), col("v")];
+    let columns = mutation_columns();
     let lineage = [col("_row_id"), col("_last_updated_sequence_number")];
     let locator = [
         ColumnDef {
@@ -86,52 +171,59 @@ fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool)
         ),
         ..col("_partition")
     });
-    struct TargetCatalog(ResolvedAnalyzerTable);
-    impl PlannerTableProvider for TargetCatalog {
+    struct MutationCatalog {
+        target: ResolvedAnalyzerTable,
+        source: ResolvedAnalyzerTable,
+    }
+    impl PlannerTableProvider for MutationCatalog {
         fn resolve_table_for_analysis(
             &self,
             _catalog: Option<&str>,
             _database: &str,
             table: &str,
         ) -> Result<ResolvedAnalyzerTable, String> {
-            if table != "t" {
-                return Err(format!("unknown test table {table}"));
+            match table {
+                "t" => Ok(self.target.clone()),
+                "s" => Ok(self.source.clone()),
+                _ => Err(format!("unknown test table {table}")),
             }
-            Ok(self.0.clone())
         }
     }
     let mut allocator = novarocks_sql::binding::SqlTableBindingAllocator::new_unique().unwrap();
-    let id = allocator.allocate().unwrap();
-    let schema = std::sync::Arc::new(arrow::datatypes::Schema::new(
-        read_columns
-            .iter()
-            .map(|column| {
-                arrow::datatypes::Field::new(
-                    &column.name,
-                    column.data_type.clone(),
-                    column.nullable,
-                )
-            })
-            .collect::<Vec<_>>(),
-    ));
-    let catalog = TargetCatalog(
+    let target_id = allocator.allocate().unwrap();
+    let source_id = allocator.allocate().unwrap();
+    let table = |name: &str, binding, columns: Vec<ColumnDef>| {
+        let schema = Arc::new(arrow::datatypes::Schema::new(
+            columns
+                .iter()
+                .map(|column| {
+                    arrow::datatypes::Field::new(
+                        &column.name,
+                        column.data_type.clone(),
+                        column.nullable,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ));
         materialize_connector_read_table(ConnectorReadTableFacts {
             catalog: "default_catalog".into(),
             namespace: DEFAULT_DATABASE.into(),
-            table: "t".into(),
-            columns: read_columns,
+            table: name.into(),
+            columns,
             iceberg_row_lineage_metadata_columns: Vec::new(),
             schema,
-            binding: id,
+            binding,
             selector: novarocks_connector_types::ConnectorReadSelector::Current,
             planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
         })
         .unwrap()
-        .into_resolved_table(),
-    );
+        .into_resolved_table()
+    };
+    let catalog = MutationCatalog {
+        target: table("t", target_id, read_columns),
+        source: table("s", source_id, columns.clone()),
+    };
     let snapshot = SqlPlannerTableSnapshot::new(&catalog);
-    use crate::fixtures::functions::{Numeric, Value, installed};
-    let sealed = installed(&[&Numeric, &Value]);
     let functions = sealed.metadata();
     let mut route = |ordinal, mode, effect, fields: Vec<ColumnDef>, inputs: &[u32]| {
         let ordinal = WriteTargetOrdinal::try_new(ordinal).unwrap();
@@ -163,7 +255,7 @@ fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool)
                 mode,
                 DmlWriteTarget {
                     binding: allocator.allocate().unwrap(),
-                    catalog: "ice".into(),
+                    catalog: "default_catalog".into(),
                     namespace: DEFAULT_DATABASE.into(),
                     table: "t".into(),
                     fields: target_fields,
@@ -174,158 +266,92 @@ fn check_mutation_connector_reads(folded_delete: bool, row_mutation_match: bool)
             .unwrap(),
         }
     };
-    let mut target = iceberg_target();
-    target.catalog = "default_catalog".into();
-    target.namespace = DEFAULT_DATABASE.into();
-    let (update, update_kind, update_assertion) = build_update_mor_producer(
-        &target,
-        &prepared_update("UPDATE t SET v = 99 WHERE FALSE"),
-        None,
-        &columns,
-        "main",
-    )
-    .unwrap();
-    let merge = merge_query_fixture(
-        "t AS t",
-        "t",
-        "(SELECT CAST(1 AS BIGINT) AS id, CAST(3 AS BIGINT) AS v) AS s",
-        "t.id = s.id AND FALSE",
-        None,
-        None,
-        &columns,
-        &[],
-        &[("id", "s.id"), ("v", "s.v")],
-        None,
-        true,
-    );
-    let (delete_label, delete_query) = if folded_delete {
-        (
-            "DELETE WHERE id equals a folded BIGINT",
-            "SELECT _file, _pos, _spec_id, _partition FROM t \
-             WHERE id = 9223372036854775807 - 9223372036854775806",
-        )
-    } else {
-        (
-            "DELETE WHERE FALSE",
-            "SELECT _file, _pos, _spec_id, _partition FROM t WHERE FALSE",
-        )
-    };
-    let delete = test_query(delete_query);
-    let mut after = columns.clone();
-    after.extend(lineage);
     use ConnectorRowMutationEffect::{Delete, Insert, Replace};
     use DmlWriteSinkMode::{Data, DeletionVectors, RowLineageData};
-    let cases = [
-        (
-            delete_label,
-            delete,
-            DmlChangeStreamKind::Delete {
-                position_input: [0, 1, 2, 3],
-            },
-            None,
-            vec![route(0, DeletionVectors, Delete, locator.to_vec(), &[0, 1])],
-        ),
-        (
-            "UPDATE WHERE FALSE",
-            update,
-            update_kind,
-            update_assertion,
+    let is_merge = matches!(&kind, DmlChangeStreamKind::Merge { .. });
+    let routes = match &kind {
+        DmlChangeStreamKind::Delete { .. } => {
+            vec![route(0, DeletionVectors, Delete, locator.to_vec(), &[0, 1])]
+        }
+        DmlChangeStreamKind::Update { .. } => {
+            let mut after = columns;
+            after.extend(lineage);
             vec![
-                route(0, RowLineageData, Replace, after, &[0, 1, 2, 3]),
-                route(1, DeletionVectors, Replace, locator.to_vec(), &[4, 5]),
-            ],
-        ),
-        (
-            "INSERT-only MERGE with a false match",
-            merge,
-            DmlChangeStreamKind::Merge {
-                file_metadata: Some([4, 5]),
-                target_columns: columns.clone(),
-                matched_update: false,
-                matched_delete: false,
-                not_matched_insert: true,
-            },
-            None,
-            vec![route(0, Data, Insert, columns, &[0, 1])],
-        ),
-    ];
-    for (label, query, kind, assertion, routes) in cases {
-        if folded_delete && !matches!(kind, DmlChangeStreamKind::Delete { .. }) {
-            continue;
+                route(0, RowLineageData, Replace, after, &[0, 1, 2, 3, 4]),
+                route(1, DeletionVectors, Replace, locator.to_vec(), &[5, 6]),
+            ]
         }
-        let control = SqlCompileControl::unbounded();
-        let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
-            SqlStatementInput::parsed_query(Box::new(query)),
-            SqlCompileIntent::ChangeStreamWrite,
-            SqlSessionContext {
-                current_catalog: None,
-                current_database: DEFAULT_DATABASE.into(),
-                optimizer_settings: dml_change_stream_optimizer_settings(),
-                sql_semantics: Default::default(),
-            },
-            SqlPlanningEnvironment::Distributed,
-            &snapshot,
-            functions,
-            sealed.clone(),
-            None,
-            crate::application::test_constant_policy(),
-            control.clone(),
-        ))
-        .unwrap_or_else(|error| panic!("{label} analysis: {error}"))
-        .into_pending()
-        .unwrap();
-        let statistics_targets = routes
+        DmlChangeStreamKind::Merge { .. } => vec![route(0, Data, Insert, columns, &[0, 1, 2])],
+    };
+    let control = SqlCompileControl::unbounded();
+    let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
+        SqlStatementInput::parsed_query(Box::new(query)),
+        SqlCompileIntent::ChangeStreamWrite,
+        SqlSessionContext {
+            current_catalog: None,
+            current_database: DEFAULT_DATABASE.into(),
+            optimizer_settings: dml_change_stream_optimizer_settings(),
+            sql_semantics: Default::default(),
+        },
+        SqlPlanningEnvironment::Distributed,
+        &snapshot,
+        functions,
+        sealed.clone(),
+        None,
+        crate::application::test_constant_policy(),
+        control.clone(),
+    ))
+    .unwrap_or_else(|error| panic!("{label} analysis: {error}"))
+    .into_pending()
+    .unwrap();
+    let statistics_targets = routes
+        .iter()
+        .map(|route| DmlChangeStreamStatisticsTarget {
+            write_target_ordinal: route.write_target_ordinal,
+            requirements: Vec::new(),
+        })
+        .collect();
+    let bindings = [(target_id, "mutation target")]
+        .into_iter()
+        .chain(is_merge.then_some((source_id, "merge source")));
+    let statistics = DmlStatisticsSnapshot::from_evidence(bindings.map(|(binding, label)| {
+        DmlStatisticsEvidence::Missing {
+            binding,
+            label: label.into(),
+            reason: "fixture has no table statistics".into(),
+        }
+    }));
+    let (_, needs) = begin_final_dml_change_stream(
+        DmlChangeStreamCompileRequest {
+            optimize_request: SqlOptimizeRequest::new(analyzed, &statistics, control),
+            kind,
+            routes,
+            statistics_targets,
+            pre_expand_keyed_assert: assertion,
+            shape: DmlWritePlanShape::Dataflow,
+        },
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+    )
+    .unwrap_or_else(|error| panic!("{label} optimization: {error}"));
+    assert_eq!(needs.len(), if is_merge { 2 } else { 1 }, "{label}");
+    let domains = |table: &str, binding| {
+        let need = needs
             .iter()
-            .map(|route| DmlChangeStreamStatisticsTarget {
-                write_target_ordinal: route.write_target_ordinal,
-                requirements: Vec::new(),
-            })
-            .collect();
-        let statistics = DmlStatisticsSnapshot::from_evidence([DmlStatisticsEvidence::Missing {
-            binding: id,
-            label: "mutation target".into(),
-            reason: "rewritten target bindings do not expose statistics".into(),
-        }]);
-        let (_, needs) = begin_final_dml_change_stream(
-            DmlChangeStreamCompileRequest {
-                optimize_request: SqlOptimizeRequest::new(analyzed, &statistics, control)
-                    .with_row_mutation_match(row_mutation_match.then_some(id)),
-                kind,
-                routes,
-                statistics_targets,
-                pre_expand_keyed_assert: assertion,
-                shape: DmlWritePlanShape::Dataflow,
-            },
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        )
-        .unwrap_or_else(|error| panic!("{label} optimization: {error}"));
+            .find(|need| need.relation().relation().table == table)
+            .unwrap_or_else(|| panic!("{label} must keep {table}"));
+        assert_eq!(need.binding(), binding, "{label} binding for {table}");
+        need.filter()
+            .summary()
+            .transform_keys(|&ordinal| Some(need.columns()[ordinal as usize].name().to_owned()))
+    };
+    if is_merge {
         assert_eq!(
-            needs.len(),
-            1,
-            "{label} must keep the original connector target"
+            domains("s", source_id),
+            singleton("d", ConnectorValue::Date(18_415)),
+            "{label}"
         );
-        assert_eq!(
-            needs[0].binding(),
-            id,
-            "{label} must freeze the original target"
-        );
-        if folded_delete {
-            use novarocks_connector_types::{ConnectorValue, Domain};
-
-            let need = &needs[0];
-            let id_column = need
-                .columns()
-                .iter()
-                .find(|column| column.name() == "id")
-                .unwrap();
-            let summary = need.filter().summary().domains().unwrap();
-            assert_eq!(summary.len(), 1, "id = 1 must reach the original target");
-            assert_eq!(
-                summary.get(&id_column.ordinal()),
-                Some(&Domain::single_value(ConnectorValue::BigInt(1)).unwrap())
-            );
-        }
     }
+    domains("t", target_id)
 }
 
 fn mutation_reads(query: ast::Query) -> Vec<novarocks_sql::compiler::AccessRecord> {
@@ -484,6 +510,9 @@ fn merge_keeps_the_user_source_occurrence_and_drops_generated_target_inputs() {
         .iter()
         .find(|read| read.relation().unwrap().relation.table == "t")
         .unwrap();
+    let overlay = mutation_overlay(&iceberg_target(), "main");
+    assert!(overlay.mutation_access(target).is_some());
+    assert!(overlay.mutation_access(source).is_none());
     assert_ne!(source.span, SYNTHETIC);
     assert_eq!(
         source.relation().unwrap().columns,
@@ -492,24 +521,28 @@ fn merge_keeps_the_user_source_occurrence_and_drops_generated_target_inputs() {
     assert_eq!(target.relation().unwrap().columns, ["id".to_owned()].into());
 }
 
+fn mutation_overlay(
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
+    branch: &str,
+) -> QueryLocalTableOverlay {
+    QueryLocalTableOverlay::for_catalog(
+        &target.catalog,
+        &target.namespace,
+        &target.table,
+        QueryTableBindingKey::strict_base(&target.catalog, &target.namespace, &target.table),
+        |_| panic!("authorization never materializes a scan"),
+    )
+    .with_mutation_target("t", Some(branch.to_owned()))
+}
+
 #[test]
 fn delete_predicate_and_isolated_update_use_the_real_target_and_branch_only_for_generated_scans() {
-    use crate::catalog_application::{
-        query_bindings::QueryTableBindingKey, query_materializer::QueryLocalTableOverlay,
-    };
     use crate::query_execution::dml::delete::absorption::predicate_query;
     let original = iceberg_target();
     let mut isolated = original.clone();
     isolated.table = "__nr_mutation_target_01".into();
     for target in [&original, &isolated] {
-        let overlay = QueryLocalTableOverlay::for_catalog(
-            &target.catalog,
-            &target.namespace,
-            &target.table,
-            QueryTableBindingKey::strict_base(&target.catalog, &target.namespace, &target.table),
-            |_| panic!("authorization never materializes a scan"),
-        )
-        .with_mutation_target("t", Some("dev".into()));
+        let overlay = mutation_overlay(target, "dev");
         let query = predicate_query(target, Some(test_expr("id=1"))).unwrap();
         let reads = mutation_reads(query);
         assert_eq!(reads.len(), 1);

@@ -29,3 +29,27 @@ id
 4
 6
 7
+
+-- query 20
+-- types	bigint
+live_specs
+2
+
+-- query 23
+-- types	bigint
+id
+2
+3
+5
+6
+
+-- query 24
+-- types	bigint
+live_specs
+2
+
+-- query 27
+-- types	bigint
+id
+3
+6

@@ -120,6 +120,51 @@ WHERE r.name = 'main';
 SELECT id FROM ${case_db}.rwm18_evolution ORDER BY id;
 
 -- query 19
+-- @skip_result_check=true
+-- Keep the old unpartitioned file live across both month deletes.
+CREATE TABLE ${case_db}.evolved_dates (id BIGINT, ts DATE) WITH (format_version = 3);
+INSERT INTO ${case_db}.evolved_dates VALUES
+  ROW(1, DATE '2020-06-01'), ROW(2, DATE '2020-07-01'), ROW(3, DATE '2020-08-01');
+ALTER TABLE ${case_db}.evolved_dates SET PROPERTIES partitioning = ARRAY['month(ts)'];
+INSERT INTO ${case_db}.evolved_dates VALUES
+  ROW(4, DATE '2020-06-02'), ROW(5, DATE '2020-07-02'), ROW(6, DATE '2020-08-02');
+
+-- query 20
+SELECT count(DISTINCT spec_id) AS live_specs FROM ${case_db}."evolved_dates$files" WHERE content = 0;
+
+-- query 21
+-- @skip_result_check=true
+-- @result_contains=RowLevelDelete
+EXPLAIN DELETE FROM ${case_db}.evolved_dates WHERE ts >= DATE '2020-06-01' AND ts < DATE '2020-07-01';
+
+-- query 22
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes>=1
+DELETE FROM ${case_db}.evolved_dates WHERE ts >= DATE '2020-06-01' AND ts < DATE '2020-07-01';
+
+-- query 23
+SELECT id FROM ${case_db}.evolved_dates ORDER BY id;
+
+-- query 24
+SELECT count(DISTINCT spec_id) AS live_specs FROM ${case_db}."evolved_dates$files" WHERE content = 0;
+
+-- query 25
+-- @skip_result_check=true
+-- @result_contains=RowLevelDelete
+EXPLAIN DELETE FROM ${case_db}.evolved_dates WHERE ts >= CAST('2020-07-01' AS DATE) AND ts < CAST('2020-08-01' AS DATE);
+
+-- query 26
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes>=1
+DELETE FROM ${case_db}.evolved_dates WHERE ts >= CAST('2020-07-01' AS DATE) AND ts < CAST('2020-08-01' AS DATE);
+
+-- query 27
+SELECT id FROM ${case_db}.evolved_dates ORDER BY id;
+
+-- query 28
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_evolution;
+DROP TABLE IF EXISTS ${case_db}.evolved_dates;

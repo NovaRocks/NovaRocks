@@ -163,7 +163,6 @@ impl CatalogServiceMaterializer<'_> {
                                     &self.bindings,
                                     Some(binding),
                                     Default::default(),
-                                    Vec::new(),
                                     context,
                                 )
                                 .map_err(MvApplicationError::from_compile)?,
@@ -175,7 +174,6 @@ impl CatalogServiceMaterializer<'_> {
                             &self.bindings,
                             None,
                             Default::default(),
-                            Vec::new(),
                             context,
                         ))
                         .map_err(MvApplicationError::from_compile)?
