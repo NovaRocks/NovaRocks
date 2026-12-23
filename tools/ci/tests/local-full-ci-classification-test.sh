@@ -20,7 +20,226 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "$REPO_ROOT/tools/ci/local-full-ci.sh" --source-only
 test_root="$(mktemp -d)"
+test_root="$(cd "$test_root" && pwd -P)"
 trap 'rm -rf "$test_root"' EXIT
+# Keep parsing, initialization, finalization, coverage and status propagation.
+# Expensive dispatchers below are controlled and cannot recursively invoke CI.
+controlled_run() (
+  destination="$1"; fault="$2"; inventory="$3"; shift 3
+  source "$REPO_ROOT/tools/ci/local-full-ci.sh" --source-only
+  mktemp() {
+    case "${2:-}" in
+      "$REPO_ROOT"/logs/ci-full/*) mkdir "$destination" && printf '%s\n' "$destination" ;;
+      *) command mktemp "$@" ;;
+    esac
+  }
+  prepare_runtime() { echo runtime >>"$CI_RUN_DIR/dispatch"; }
+  run_cargo_gates() {
+    echo rust >>"$CI_RUN_DIR/dispatch"
+    if [ -n "$inventory" ]; then
+      cp -R "$inventory/inventory" "$CI_RUN_DIR/" || return 92
+      cp "$inventory/declarations.json" "$CI_RUN_DIR/" || return 93
+    fi
+    if [ "$fault" = detail ]; then mkdir "$CI_RUN_DIR/coverage.json"; fi
+    if [ "$fault" = archive ]; then CI_REPORT_ISSUE=sql-archive; fi
+    if [ "$fault" = summary ]; then
+      # One failed mandatory write, with a writable retry in the exit trap.
+      eval "$(declare -f ci_render_summary | sed '1s/ci_render_summary/original_summary/')"
+      ci_render_summary() {
+        if [ "$1" = PASS ]; then return 31; fi
+        original_summary "$@"
+      }
+    fi
+    if [ -z "$inventory" ]; then
+      local code=0
+      case "$fault" in native|native-detail) code=23 ;; esac
+      if [ "$fault" = native-detail ]; then mkdir "$CI_RUN_DIR/coverage.json"; fi
+      run_fail_fast_stage "controlled dispatch" "controlled.log" bash -c '
+        echo "FAKE_SECRET_2389 --rerun SELECT private_row_18"
+        echo "case timings (all):"
+        echo "  [fixture] private_row_18 FAIL 1.0s"
+        exit "$1"
+      ' fixture "$code"
+      cp "$CI_SUMMARY" "$CI_RUN_DIR/running.md"
+    fi
+  }
+  python3() {
+    if [ "${3:-}" = verification.models ]; then echo models >>"$CI_RUN_DIR/dispatch"; return 0; fi
+    command python3 "$@"
+  }
+  mv() {
+    if [ "$fault" = presentation ] && [ "$2" = "$CI_SUMMARY" ]; then return 29; fi
+    command mv "$@"
+  }
+  run_system_scenario_selection_stage() { echo selection >>"$CI_RUN_DIR/dispatch"; }
+  run_system_scenarios_stage() { echo system >>"$CI_RUN_DIR/dispatch"; }
+  run_sql_suites() { echo sql >>"$CI_RUN_DIR/dispatch"; }
+  main "$@"
+)
+
+# Independent acceptance mode. Never run the real child inside the self-test
+# used by regular verification or during generation of a coverage report.
+if [ "${1:-}" = --candidate-inventory ]; then
+  manual="$(cd "$2" && pwd -P)"
+  attempt="$(cd "$3" && pwd -P)"
+  for scope in default full; do
+    code=0
+    controlled_run "$attempt/controlled-$scope" none "$manual" --scope "$scope" || code=$?
+    if [ "$scope" = default ]; then test "$code" = 0; else test "$code" = 1; fi
+  done
+  python3 -B - "$SCRIPT_DIR" "$manual" "$attempt" <<'CANDIDATE'
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from verification.regression_report import local_file, sql_details
+
+manual, attempt = map(Path, sys.argv[2:])
+def read(path):
+    return json.loads(path.read_text())
+
+def sql(name):
+    return {case['id'] for suite in read(attempt / name)['suites']
+            for case in suite['cases'] if not case['disabled_reason']}
+
+regular_sql, all_sql = sql('sql-default.json'), sql('sql-all.json')
+regular_system = {'system-scenario:' + name for name in (attempt / 'system-default.txt').read_text().splitlines() if name}
+all_system = {item['id'] for item in read(attempt / 'system-all.json')['scenarios'] if not item['paused']}
+assert 'sql-case:analytic/analytic_test_basic_multi_window_function' in regular_sql
+for suffix in ('', '_2'):
+    assert 'sql-case:analytic/analytic_test_basic_window_function' + suffix in all_sql - regular_sql
+declarations = read(manual / 'declarations.json')
+embedded = {row['unit'] + '#loom' for row in declarations['coverage'] if row['mode'] == 'loom'}
+dedicated = {'stage:' + stage['name'] + '#' + stage['mode'] for stage in declarations['stages']
+             if stage.get('mode', 'default') != 'default'}
+regular_rust = {'rust-test:' + binary + '::' + name
+                for binary, suite in read(manual / 'rust/selected-tests.json')['rust-suites'].items()
+                for name, test in suite['testcases'].items() if test['filter-match']['status'] == 'matches'}
+assert regular_rust and embedded and dedicated
+for scope in ('default', 'full'):
+    root = attempt / ('controlled-' + scope)
+    report = read(root / 'coverage.json')
+    assert report['request']['scope'] == scope
+    assert report['outcome']['status'] == int(scope == 'full')
+    for domain, regular, complete in [('sql', regular_sql, all_sql), ('system', regular_system, all_system),
+                                      ('rust', regular_rust, regular_rust | embedded)]:
+        selected = {unit for unit, item in report['members'].items()
+                    if item['domain'] == domain and item['required']}
+        expected = regular if scope == 'default' else complete
+        assert selected == expected, (scope, domain, sorted(selected ^ expected)[:10])
+        assert report['domains'][domain]['counts']['increment'] == len(complete - regular)
+        print('controlled', scope, domain, 'required', len(selected), 'increment', len(complete - regular))
+    assert report['members']['rust-doctest:workspace']['required']
+    assert all(report['members'][unit]['required'] == (scope == 'full') for unit in dedicated)
+    assert (root / 'dispatch').read_text().splitlines() == (
+        ['runtime', 'rust'] + (['models'] if scope == 'full' else []) + ['selection', 'system', 'sql'])
+
+# The test child calls the real CLI twice (pass, mismatch). It is an independent
+# writer observation, with no enclosing manual verification invocation.
+binding = read(manual / 'rust/inputs/test-artifacts.json')['binaries']['novarocks-sql-test-library']
+assert binding['kind'] == 'lib'
+binary = binding['binary-path']
+test = 'results_record::tests::lifecycle::cli_float_epsilon_records_effective_policy_and_still_compares'
+for index in (1, 2):
+    root = attempt / ('sql-writer-' + str(index))
+    root.mkdir()
+    env = dict(os.environ, NOVAROCKS_RESULTS_RECORD_TEST_CHILD=test,
+               NOVAROCKS_RESULTS_RECORD_TEST_ROOT=str(root), NOVAROCKS_BIN=binary)
+    for field in ('RUN_ID', 'ATTEMPT_ID', 'INVOCATION_ID'):
+        env.pop('NOVA_VERIFY_' + field, None)
+    command = [binary, '--exact', test, '--nocapture']
+    with (root / 'stdout').open('xb') as out, (root / 'stderr').open('xb') as err:
+        code = subprocess.run(command, env=env, stdout=out, stderr=err).returncode
+    (root / 'child.json').write_text(json.dumps(dict(argv=command, exit=code)) + '\n')
+    assert code == 0 and (root / 'child-completed').read_text() == test
+    observations, batches, terminal, errors = sql_details(root, root / 'outside.jsonl')
+    assert terminal and len(observations) == 1, errors
+    obs = observations[0]
+    assert obs.result == 'fail' and obs.failure['statement_index'] == 1
+    assert json.loads((root / 'outside.jsonl').read_text().splitlines()[-1])['exit_code'] == 1
+    assert json.loads((root / 'within.jsonl').read_text().splitlines()[-1])['exit_code'] == 0
+    difference, = (a for a in obs.detail['attachments'] if a['status'] == 'difference')
+    (root / 'reference.json').write_text(json.dumps(difference) + '\n')
+    moved = root.rename(attempt / ('moved-writer-' + str(index)))
+    assert not root.exists()
+    ref = read(moved / 'reference.json')['path']
+    for name, value in [('actual.result', '1.05'), ('expected.result', '1.0'), ('diff.txt', None)]:
+        text = local_file(moved, Path(ref) / name).read_text()
+        assert text.strip() and (not value or value in text.splitlines())
+    print('independent writer', index, 'child exit', code, 'SQL mismatch exit 1', ref)
+CANDIDATE
+  exit 0
+fi
+
+# A raw command carries fake credentials, output rows and a rerun line. All
+# mandatory writes and report-only failures must preserve the original status.
+for variant in default default-collect full full-collect shorthand cargo native native-detail detail presentation summary archive; do
+  destination="$test_root/controlled-$variant"
+  expected=0
+  args=()
+  case "$variant" in
+    default) args=(--scope default) ;;
+    default-collect) args=(--scope default --collect-all) ;;
+    full) args=(--scope full); expected=1 ;;
+    full-collect) args=(--scope full --collect-all); expected=1 ;;
+    cargo) args=(--cargo-only) ;;
+    summary) args=(--collect-all); expected=1 ;;
+    native|native-detail) expected=23 ;;
+  esac
+  code=0
+  controlled_run "$destination" "$variant" "" ${args[@]+"${args[@]}"} >"$destination.stdout" 2>"$destination.stderr" || code=$?
+  test "$code" = "$expected"
+  grep -q FAKE_SECRET_2389 "$destination/controlled.log"
+  grep -q 'controlled.log' "$destination/summary.md"
+  case "$variant" in
+    detail|native-detail|presentation)
+      grep -q 'coverage report unavailable' "$destination.stderr"
+      grep -q 'Coverage report unavailable' "$destination/summary.md"
+      if [ "$variant" = presentation ]; then test -s "$destination/coverage.json"; fi ;;
+    archive)
+      grep -q sql-archive "$destination.stderr"
+      grep -q sql-archive "$destination/summary.md" ;;
+    *) grep -q 'coverage.json' "$destination/summary.md" ;;
+  esac
+  python3 -B - "$destination" "$variant" "$code" <<'CONTROL'
+import json, sys
+from pathlib import Path
+
+root, variant, code = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+for name in ('summary.md', 'running.md', 'coverage.json'):
+    path = root / name
+    if path.is_file():
+        text = path.read_text()
+        assert all(token not in text for token in ('FAKE_SECRET_2389', '--rerun', 'private_row_18'))
+request = json.loads((root / 'request.json').read_text())
+outcome = json.loads((root / 'outcome.json').read_text())
+assert outcome['status'] == code
+assert request['collect_all'] == (variant.endswith('-collect') or variant == 'summary')
+assert request['scope'] == ('full' if variant.startswith('full') else 'partial' if variant == 'cargo' else 'default')
+steps = ['runtime', 'rust', 'selection', 'system', 'sql']
+if variant == 'cargo':
+    steps = ['rust']
+if variant.startswith('native'):
+    steps = steps[:2]
+    assert outcome['first_error'] == 'engineering-stage'
+if variant.startswith('full'):
+    steps.insert(2, 'models')
+    assert outcome['stop'] == 'explicit-coverage-unconnected'
+if variant == 'summary':
+    assert json.loads((root / 'collection.json').read_text())['summary_write_exit'] == 31
+    assert outcome['stop'] == 'persistence'
+assert (root / 'dispatch').read_text().splitlines() == steps
+if (root / 'coverage.json').is_file():
+    report = json.loads((root / 'coverage.json').read_text())
+    assert report['outcome'] == outcome
+    assert report['domains']['sql']['counts']['required'] is None
+    assert report['calls']['0001-controlled-dispatch']['exit'] == (23 if variant.startswith('native') else 0)
+CONTROL
+done
+
 # Verify field names, exact child identity and the advertised Control endpoint.
 coordinator_ready='NOVAROCKS_READY process_id=019b0000-0000-7000-8000-000000000001 environment=fixture role=coordinator pid=421 node_id=coordinator-main http_port=8300'
 worker_ready='NOVAROCKS_READY role=worker node_id=worker-1 http_port=8400 control_endpoint=[2001:db8::1]:19081 environment=fixture grpc_port=9080 pid=421 control_grpc_port=9081 advertise_host=2001:db8::1 process_id=019b0000-0000-7000-8000-000000000002'
@@ -91,6 +310,86 @@ empty={'schema':1,'known_failures':[],'quarantine':[]}
 known=copy.deepcopy(empty);known['known_failures']=[{'unit':'sql-case:s/a','failure':{'class':'error_code','code':'NR-FAIL'},'reason':'independent failing fixture','owner':'test owner','expires':'9999-12-31'}]
 (root/'known.json').write_text(json.dumps(known));known['known_failures'][0]['expires']='2000-01-01';(root/'expired.json').write_text(json.dumps(known))
 FIXTURES
+# A duplicate explicit suite uses the same exclusive result path. The second
+# process exits before writing, while both declarations and logs are retained.
+cat >"$test_root/repeat-sql" <<'REPEAT'
+#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+def arg(name):
+    return args[args.index(name) + 1]
+
+assert arg('--suite') == 'analytic' and '--include-explicit' in args
+result = Path(arg('--results-file'))
+assert Path(arg('--failure-artifact-dir')) == result.parent / 'failures'
+plan = dict(index=1, profile='fault-scenario', fixture='private-rest', storage='minio',
+            members=['sql-case:analytic/a'])
+if '--list-declarations' in args:
+    print(json.dumps(dict(
+        suites=[dict(cases=[dict(id='sql-case:analytic/a', disabled_reason=None,
+                                conditions=dict(env_inputs=[]))])],
+        batch_requirements=[dict(suite='analytic', cases=['a'], profile='fault-scenario', fixture='private-rest')])))
+    sys.exit(0)
+owner = {key: os.environ['NOVA_VERIFY_' + key.upper()] for key in ('run_id', 'attempt_id', 'invocation_id')}
+print('native call', owner['invocation_id'])
+try:
+    output = result.open('x')
+except FileExistsError:
+    sys.exit(19)
+with output:
+    template = Path(__file__).with_name('pass.results.jsonl')
+    rows = [json.loads(line) for line in template.read_text().splitlines()]
+    rows[0].update(schema=3, verification_run=owner, selection=dict(batches=[plan]))
+    rows[1]['suites'][0]['suite'] = rows[2]['suite'] = rows[3]['suite'] = 'analytic'
+    for row in rows[1:-1]:
+        row['batch'] = 1
+    rows.insert(1, dict(kind='batch_start', batch=1, planned=plan))
+    rows.insert(-1, dict(kind='batch_end', batch=1, index=1, exit_code=0))
+    output.writelines(json.dumps(row) + '\n' for row in rows)
+REPEAT
+chmod +x "$test_root/repeat-sql"
+code=0
+(
+  unset NOVAROCKS_SQL_TEST_FAILURE_ARTIFACT_DIR
+  DISPOSITIONS_FILE="$test_root/empty.json"
+  mktemp() {
+    case "${2:-}" in
+      "$REPO_ROOT"/logs/ci-full/*) mkdir "$test_root/repeat" && printf '%s\n' "$test_root/repeat" ;;
+      *) command mktemp "$@" ;;
+    esac
+  }
+  prepare_runtime() { NOVAROCKS_SQL_TEST_CONFIG=fixture; NOVA_ENV_REST_ENV_FILE=fixture; }
+  run_cargo_gates() { :; }
+  run_system_scenario_selection_stage() { :; }
+  run_system_scenarios_stage() { :; }
+  ci_bound_binary() { printf '%s\n' "$test_root/repeat-sql"; }
+  ci_novarocks_binary_path() { printf '%s\n' "$test_root/repeat-sql"; }
+  main --suite analytic --suite analytic
+) || code=$?
+test "$code" = 1
+python3 -B - "$test_root/repeat" <<'ASSERT_REPEAT'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+report = json.loads((root / 'coverage.json').read_text())
+assert report['request']['suites'] == ['analytic', 'analytic']
+first, second = (report['calls'][f'{number:04}-analytic'] for number in (1, 2))
+assert (first['exit'], second['exit']) == (0, 19), report['calls']
+assert first['classification'] == 'PASS'
+assert 'ownership conflict' in second['issues']
+assert len(report['members']['sql-case:analytic/a']['observations']) == 1
+for call in (first, second):
+    assert ('native call ' + call['invocation_id']) in (root / call['refs']['log']).read_text()
+ASSERT_REPEAT
+before="$(shasum -a 256 "$test_root/repeat/coverage.json")"
+(
+  DISPOSITIONS_FILE="$test_root/empty.json"
+  main --from "$test_root/repeat"
+  test ! -e "$CI_RUN_DIR/coverage.json"
+)
+test "$before" = "$(shasum -a 256 "$test_root/repeat/coverage.json")"
+
 ci_init_summary_state
 check() {
   local file="$1" dispositions="$2" expected="$3" expected_code="$4" code=0
@@ -260,7 +559,7 @@ for selection in '' '--scope default' '--scope full'; do
     code=0
     (
       CI_SCOPE=default; CI_SCOPE_EXPLICIT=false; CI_COLLECT_ALL=false; CI_COLLECTION_RESULT=0
-      CI_FROM_RUN_DIR=""; CI_FAILURE_TAIL=""; CI_RUN_DIR="$test_root/whole"
+      CI_FROM_RUN_DIR=""; CI_FIRST_ERROR=""; CI_RUN_DIR="$test_root/whole"
       CARGO_ONLY=false; CI_TIER=full; SQL_CLUSTER_MODE=cross-process; SQL_CLUSTER_SIZE=3; SYSTEM_SCENARIO_CLUSTER_SIZE=3
       mkdir -p "$CI_RUN_DIR"
       init_run_dir() { ci_init_summary_state; CI_SUMMARY="$CI_RUN_DIR/summary.md"; }
@@ -334,6 +633,7 @@ for mode in default collect-all; do
     ci_init_summary_state
     CI_COLLECT_ALL=false; [ "$mode" != collect-all ] || CI_COLLECT_ALL=true
     CI_COLLECTION_REACHED_END=true; CI_RUN_REACHED_END=true; CI_COLLECTION_RESULT=0
+    ci_record_request
     ci_record_stage "all original stages" "PASS" "0" ""
     ci_render_summary "PASS"
     export FAKE_STOP_EXIT=0 FAKE_RUNTIME_EXIT=0 FAKE_SOURCE_EXIT=0 FAKE_COLLECTION_WRITE_FAILURE=false
@@ -409,6 +709,7 @@ printf '%s\n' '{"schema":2,"source":{"commit":"fixture","dirty":false,"porcelain
 CI_SUMMARY="$CI_RUN_DIR/summary.md"; ci_init_summary_state
 CI_COLLECT_ALL=true; CI_COLLECTION_REACHED_END=true; CI_RUN_REACHED_END=true
 export FAKE_SOURCE_EXIT=0 FAKE_STOP_EXIT=0 FAKE_RUNTIME_EXIT=0 FAKE_COLLECTION_WRITE_FAILURE=true
+ci_record_request
 code=0; (cd "$cleanup_root" && cleanup) >"$CI_RUN_DIR/finalization.log" 2>&1 || code=$?
 [ "$code" = 1 ] && [ ! -f "$CI_RUN_DIR/collection.json" ]
 grep -Fx -- '- Status: FAIL' "$CI_SUMMARY" >/dev/null
@@ -545,16 +846,17 @@ done
   ci_record_sql_suite() { :; }
   ci_record_stage() { :; }
   ci_render_summary() { :; }
-  ci_mark_failure_tail() { :; }
+  ci_mark_failure() { :; }
   arg_value() { awk -v option="$2" '$0 == option { getline; print }' "$1"; }
   RUN_MODE=explicit
   CI_TIER=smoke
   REQUESTED_SUITES=(optimizer)
   SQL_CLUSTER_MODE=cross-process
   SQL_CLUSTER_SIZE=5
-  unset SQL_QUERY_TIMEOUT_SECONDS
+  unset SQL_QUERY_TIMEOUT_SECONDS NOVAROCKS_SQL_TEST_FAILURE_ARTIFACT_DIR
   run_sql_suites
   grep -Fqx -- --include-explicit "$CI_RUN_DIR/native.argv"
+  [ "$(arg_value "$CI_RUN_DIR/native.argv" --failure-artifact-dir)" = "$CI_RUN_DIR/sql/failures" ]
   [ "$(arg_value "$CI_RUN_DIR/native.argv" --suite)" = optimizer ]
   [ "$(arg_value "$CI_RUN_DIR/native.argv" --cluster-size)" = 5 ]
   [ "$(arg_value "$CI_RUN_DIR/native.argv" --mode)" = verify ]
@@ -565,7 +867,8 @@ done
   mv "$CI_RUN_DIR/native.argv" "$CI_RUN_DIR/explicit.argv"
 
   RUN_MODE=all-discovered
-  run_sql_suites
+  NOVAROCKS_SQL_TEST_FAILURE_ARTIFACT_DIR="$test_root/external" run_sql_suites
+  if grep -Fqx -- --failure-artifact-dir "$CI_RUN_DIR/native.argv"; then exit 1; fi
   grep -Fqx -- --include-explicit "$DISCOVERY_ARGV"
   grep -Fqx -- --include-explicit "$CI_RUN_DIR/native.argv"
   if grep -Fqx -- --selection-group "$CI_RUN_DIR/native.argv"; then exit 1; fi

@@ -26,6 +26,7 @@ source "$REPO_ROOT/tools/ci/lib/command.sh"
 source "$REPO_ROOT/tools/ci/lib/system_scenarios.sh"
 source "$REPO_ROOT/tools/ci/lib/sql_suites.sh"
 tmpdir="$(mktemp -d)"
+tmpdir="$(cd "$tmpdir" && pwd -P)"
 trap 'rm -rf "$tmpdir"' EXIT
 real_repo="$REPO_ROOT"
 mkdir -p "$tmpdir/bin" "$tmpdir/repo/tools" "$tmpdir/base/be" "$tmpdir/base/fe"
@@ -119,7 +120,7 @@ digest = hashlib.sha256(raw).hexdigest()
 }))
 TEARDOWN
 printf '%s\n' "$scenario" >>"$FAKE_SCENARIO_CALLS"
-if [ "$scenario" = "${FAKE_SCENARIO_FAILURE:-}" ]; then echo 'original scenario error' >&2; exit "${FAKE_SCENARIO_EXIT:-23}"; fi
+if [ "$scenario" = "${FAKE_SCENARIO_FAILURE:-}" ]; then echo 'original scenario error --rerun fake_scenario_secret' >&2; exit "${FAKE_SCENARIO_EXIT:-23}"; fi
 RUNNER
 chmod +x "$tmpdir/bin/cargo" "$tmpdir/runner"
 export FAKE_RUNNER_TEMPLATE="$tmpdir/runner"
@@ -296,13 +297,28 @@ code=0
 ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/artifacts" 3 30 "$tmpdir/invocation-selection" collect-all || code=$?
 [ "$code" = 1 ] && [ "$CI_SYSTEM_COLLECTION_COMPLETE" = true ]
 [ "$(cat "$FAKE_SCENARIO_CALLS")" = $'alpha/one\nbeta/two' ]
-python3 - "$CI_RUN_DIR" <<'ASSERT_COLLECTION'
+ci_render_summary FAIL
+grep -q fake_scenario_secret "$CI_RUN_DIR/system/alpha-one.log"
+if grep -q fake_scenario_secret "$CI_SUMMARY"; then exit 1; fi
+python3 -B - "$CI_RUN_DIR" "$real_repo/tools/ci" <<'ASSERT_COLLECTION'
 import json,sys
 from pathlib import Path
 root=Path(sys.argv[1])
 records=[json.loads(p.read_text()) for p in sorted((root/'invocations').glob('*.json')) if not p.name.endswith('.started.json')]
 assert [row['exit']['code'] for row in records]==[1,0]
 assert all(json.loads(p.read_text())['safe_to_continue'] for p in (root/'collection/system').glob('*.json'))
+sys.path.insert(0, sys.argv[2])
+from verification.regression_report import build, local_file
+(root/'request.json').write_text(json.dumps(dict(schema=1, scope='default', collect_all=True)))
+(root/'outcome.json').write_text(json.dumps(dict(schema=1, status=1, stop='collection-finished')))
+report = build(root)
+assert 'fake_scenario_secret' not in json.dumps(report)
+assert report['outcome']['status'] == 1
+assert report['first_faults'][0]['unit'] == 'system-scenario:alpha/one'
+moved = root.rename(root.with_name('moved-collection'))
+for call in report['calls'].values():
+    for key in ('log', 'evidence', 'teardown', 'effective_launch_config', 'collection'):
+        assert local_file(moved, call['refs'][key]).is_file()
 ASSERT_COLLECTION
 # PASS without cleanup is not safe, and a real failure with unknown cleanup
 # cannot let a later scenario run. The default still stops at its first error.
