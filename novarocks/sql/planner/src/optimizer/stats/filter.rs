@@ -345,7 +345,9 @@ fn converted_facts(arena: &ScalarArena, expr: ScalarId, base: GroundedColumn) ->
     if try_cast {
         c.nulls = None;
     }
-    if arena.value_type(expr).logical_type() != arena.value_type(child).logical_type()
+    if arena.value_type(expr).value_type().temporal()
+        != arena.value_type(child).value_type().temporal()
+        || arena.value_type(expr).logical_type() != arena.value_type(child).logical_type()
         || (src != dst && !(src.is_numeric() && dst.is_numeric()))
     {
         c.bounds = None;

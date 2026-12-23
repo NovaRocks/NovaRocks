@@ -250,6 +250,7 @@ pub struct ColumnStatistic {
     pub min_value: f64,
     pub max_value: f64,
     pub nulls_fraction: f64,
+    /// Distinguishes an estimated zero from the width calculation's placeholder zero.
     pub(crate) nulls_estimated: bool,
     pub(crate) width: ColumnWidth,
     pub(crate) grounded: GroundedColumn,
@@ -277,6 +278,10 @@ impl ColumnStatistic {
     }
     pub(crate) fn row_size(&self) -> f64 {
         self.width.bytes(self.nulls_fraction)
+    }
+
+    pub(crate) fn estimated_null_fraction(&self) -> Option<f64> {
+        (self.nulls_estimated || self.grounded.nulls.is_some()).then_some(self.nulls_fraction)
     }
 
     pub(crate) fn clear_nullable_distribution(&mut self) {
@@ -584,7 +589,9 @@ impl TableStatistics {
                     _ => Kind::Complex,
                 };
                 let size = kind.estimate_column_size(bytes, row_count, nulls, stat.grounded.ndv);
-                stat.nulls_estimated = matches!(base_column.nulls_fraction,StatValue::Known{..}) || size.null_fraction.is_some();
+                stat.nulls_estimated =
+                    matches!(base_column.nulls_fraction, StatValue::Known { .. })
+                        || size.null_fraction.is_some();
                 stat.nulls_fraction = match base_column.nulls_fraction {
                     StatValue::Known { value, .. } => value,
                     _ => size.null_fraction.unwrap_or(0.0),

@@ -30,8 +30,7 @@ impl Lane {
         match self {
             Self::Grounded => c.grounded,
             Self::Cost => GroundedColumn {
-                nulls: (c.nulls_estimated || c.grounded.nulls.is_some())
-                    .then_some(c.nulls_fraction),
+                nulls: c.estimated_null_fraction(),
                 bounds: (c.min_value.is_finite()
                     && c.max_value.is_finite()
                     && c.min_value <= c.max_value)
@@ -61,7 +60,7 @@ impl Estimate {
             refs: Vec::new(),
         }
     }
-    pub fn fallback(lane: Lane, ratio: f64) -> Self {
+    pub(super) fn fallback(lane: Lane, ratio: f64) -> Self {
         Self {
             complete: false,
             ..Self::known(if lane == Lane::Cost { ratio } else { 1. })
@@ -89,7 +88,7 @@ fn positive(
 ) -> Estimate {
     let not_null = 1. - orig.nulls.unwrap_or(0.);
     after.nulls = Some(0.);
-    let mut result = if not_null == 0. {
+    let result = if not_null == 0. {
         Estimate::known(0.)
     } else if let Some(f) = fraction {
         Estimate::known(f * not_null)
@@ -102,9 +101,6 @@ fn positive(
         }
         out
     };
-    if !t.direct && lane == Lane::Grounded {
-        result = Estimate::fallback(lane, 1.)
-    }
     result.output(t, after)
 }
 

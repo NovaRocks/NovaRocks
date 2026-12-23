@@ -45,6 +45,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use arrow::datatypes::DataType;
+use novarocks_connector_types::StatisticsMetric;
 use novarocks_physical_plan::ValueType;
 use novarocks_physical_plan::{NodeKind, PredicateGuaranteeKind};
 
@@ -410,19 +411,29 @@ pub(super) fn incomplete(progress: SqlCompileProgress) -> SqlCompilation {
 }
 
 pub(super) fn resolved_table(need: &CatalogRelationNeed) -> ResolvedAnalyzerTable {
+    resolved_with_columns(
+        need,
+        vec![novarocks_catalog_types::schema::ColumnDef {
+            name: "order_key".to_string(),
+            data_type: DataType::Int64,
+            nullable: false,
+            write_default: None,
+            logical_type: None,
+        }],
+    )
+}
+
+fn resolved_with_columns(
+    need: &CatalogRelationNeed,
+    columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
+) -> ResolvedAnalyzerTable {
     let relation = need.relation();
     ResolvedAnalyzerTable::from_planner(
         Some(&relation.catalog),
         &relation.namespace,
         TableDef {
             name: relation.table.clone(),
-            columns: vec![novarocks_catalog_types::schema::ColumnDef {
-                name: "order_key".to_string(),
-                data_type: DataType::Int64,
-                nullable: false,
-                write_default: None,
-                logical_type: None,
-            }],
+            columns,
             iceberg_row_lineage_metadata_columns: Vec::new(),
             source: ScanSource::Sql(SqlScanSource::new(
                 SqlTableBindingId::new_for_test(41),
@@ -2354,6 +2365,95 @@ pub(super) fn frozen_table_statistics(plan: &novarocks_physical_plan::PhysicalPl
         .collect()
 }
 
+fn temporal_columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
+    use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType};
+    let temporal = |name: &str, t: TemporalType| ColumnDef {
+        name: name.into(),
+        data_type: t.carrier(),
+        logical_type: Some(SqlType::Temporal(t)),
+        nullable: true,
+        write_default: None,
+    };
+    vec![
+        ColumnDef {
+            name: "k".into(),
+            data_type: DataType::Int64,
+            logical_type: None,
+            nullable: true,
+            write_default: None,
+        },
+        ColumnDef {
+            name: "d".into(),
+            data_type: DataType::Date32,
+            logical_type: Some(SqlType::Date),
+            nullable: true,
+            write_default: None,
+        },
+        temporal(
+            "ts",
+            TemporalType::Timestamp(TemporalPrecision::NANOSECONDS),
+        ),
+        temporal(
+            "tz",
+            TemporalType::TimestampWithTimeZone(TemporalPrecision::MICROSECONDS),
+        ),
+    ]
+}
+fn expected_read_metrics() -> Vec<StatisticsMetric> {
+    use StatisticsMetric::*;
+    let mut metrics = vec![RowCount];
+    for name in ["k", "d", "ts", "tz"] {
+        metrics.extend([
+            NullCount {
+                column: name.into(),
+            },
+            Minimum {
+                column: name.into(),
+            },
+            Maximum {
+                column: name.into(),
+            },
+            AverageSize {
+                column: name.into(),
+            },
+            ThetaNdv {
+                column: name.into(),
+            },
+        ]);
+    }
+    metrics
+}
+
+#[test]
+fn query_and_explain_read_temporal_bounds_before_optimization() {
+    for intent in [
+        SqlCompileIntent::Query,
+        SqlCompileIntent::Explain {
+            level: crate::explain::ExplainLevel::Costs,
+            analyze: false,
+        },
+    ] {
+        let control = SqlCompileControl::unbounded();
+        let seed = request(
+            installed![Identity],
+            "SELECT k, d, ts, tz FROM orders",
+            intent,
+        )
+        .try_into_completion()
+        .unwrap();
+        let catalog = incomplete(SqlCompiler::start(seed, &control).unwrap());
+        let facts = catalog_facts_with(&catalog, |need| {
+            resolved_with_columns(need, temporal_columns())
+        });
+        let stats = incomplete(SqlCompiler::finish(catalog, facts, &control).unwrap());
+        let SqlNeedBatch::Statistics(needs) = stats.needs() else {
+            panic!("Expected table statistics")
+        };
+        assert_eq!(needs.len(), 1);
+        assert_eq!(needs[0].metrics(), expected_read_metrics().as_slice());
+    }
+}
 #[test]
 fn select_and_explain_retain_only_the_optimizer_consumed_statistics() {
     for rows in [7, 13] {

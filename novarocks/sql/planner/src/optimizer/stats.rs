@@ -21,6 +21,7 @@
 //! Memo operators (`MExpr`) and reads child statistics from group logical
 //! properties instead of recursing the `LogicalPlanNode` tree.
 
+// Design: ADR-0378 (docs/adr/ADR-0378-estimate-filters-from-their-original-input.md)
 mod filter;
 
 use crate::compiler::SqlCompileError;
@@ -28,7 +29,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileContro
 use std::collections::HashMap;
 
 use super::estimate::ndv::{agg_group_rows, cap_ndv_at_rows};
-use super::estimate::selectivity::{apply_filter, range_column_and_bound};
+use super::estimate::selectivity::apply_filter;
 use super::memo::{GroupId, JoinTree, MExpr, Memo};
 use super::operator::Operator;
 use crate::column_id::ColumnId;
@@ -230,6 +231,7 @@ pub(crate) fn derive_statistics(
                 child.grounded_rows = child.grounded_rows.map(|r| r * n);
                 for stat in child.column_statistics.values_mut() {
                     stat.grounded.nulls = None;
+                    stat.nulls_estimated = false;
                 }
                 let cols = repeat_output_columns(memo, &expr.children, repeat);
                 child.append_outputs(&cols[child_output_columns(memo, &expr.children, 0).len()..]);
@@ -285,7 +287,10 @@ pub(crate) fn derive_statistics(
                         estimate_selectivity_scalar(
                             &memo.scalars,
                             id,
-                            &left.column_statistics,
+                            &combined_column_statistics(
+                                &left.column_statistics,
+                                &right.column_statistics,
+                            ),
                             work,
                         )
                         .map(|sel| (sel.cost, Confidence::Estimated))
@@ -426,7 +431,7 @@ fn projected_column(arena: &ScalarArena, expr: ScalarId, child: &Statistics) -> 
         .cloned()
         .unwrap_or_else(|| ColumnStatistic::width_only(ty));
     if grounded_column_id(arena, expr).is_none() {
-        stat.grounded = Default::default();
+        filter::projected(arena, expr, &mut stat);
         stat.width = ColumnWidth::for_type(ty);
         stat.reported_width_source = None;
     } else if let Some(n) = fixed_payload_width(ty) {
@@ -641,8 +646,9 @@ fn physical_hash_statistics(
     }
     if let Some(expr) = *join.condition.residual() {
         let columns = combined_column_statistics(&left.column_statistics, &right.column_statistics);
-        estimate.grounded_residual =
-            estimate_selectivity_scalar(arena, expr, &columns, work)?.grounded;
+        let residual = estimate_join_residual_selectivity_scalar(arena, expr, &columns, work)?;
+        estimate.grounded_residual = residual.grounded;
+        estimate.residual_selectivity = Some((residual.cost, Confidence::Estimated));
     }
     let grounded = estimate.grounded_rows(join.join_type, left, right);
     Ok(join_statistics(
@@ -748,66 +754,29 @@ fn real_expr_ndv_scalar(
     None
 }
 
+#[derive(Debug)]
+struct FilterInput {
+    cost_rows: f64,
+    confidence: Confidence,
+    grounded_rows: GroundedRows,
+    columns: HashMap<ColumnId, ColumnStatistic>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct FilterEvidence {
-    rows: GroundedRows,
-    columns: HashMap<ColumnId, GroundedColumn>,
-    conjuncts: std::collections::HashSet<ScalarId>,
-    selectivities: Vec<f64>,
+    input: std::sync::Arc<FilterInput>,
+    conjuncts: Vec<ScalarId>,
 }
 
-#[derive(Clone, Copy)]
-struct Selectivity {
-    cost: f64,
-    grounded: Option<f64>,
-    column: Option<ColumnId>,
-}
-
-impl Selectivity {
-    fn cost_only(cost: f64) -> Self {
-        Self {
-            cost,
-            grounded: None,
-            column: None,
-        }
-    }
-}
-
-fn set_null_fraction(stats: &mut Statistics, id: ColumnId, nulls: f64) {
-    if let Some(stat) = stats.column_statistics.get_mut(&id) {
-        stat.nulls_fraction = nulls;
-        stat.grounded.nulls = Some(nulls);
-    }
-}
-
-fn apply_null_constraint(arena: &ScalarArena, id: ScalarId, stats: &mut Statistics) {
-    if let ScalarNode::IsNull { child, negated } = arena.node(id) {
-        if let Some(col) = grounded_column_id(arena, *child) {
-            set_null_fraction(stats, col, if *negated { 0. } else { 1. });
-        }
-    } else if let Some((op, args)) = crate::common::binary_operator::scalar_comparison(arena, id)
-        && op != BinOp::EqForNull
-    {
-        for arg in args {
-            if let Some(col) = grounded_column_id(arena, arg) {
-                set_null_fraction(stats, col, 0.);
-            }
-        }
-    } else if let Some((probe, _)) = crate::common::binary_operator::scalar_in_list(arena, id)
-        && let Some(col) = grounded_column_id(arena, probe)
-    {
-        set_null_fraction(stats, col, 0.);
-    }
-}
-
-/// Adjacent filters share the original facts. Keep the per-predicate cost
-/// convention of the caller, but apply backoff only once to distinct evidence.
+/// Replay one contiguous segment against its original input. In particular,
+/// an implicit IS NOT NULL must not apply a second discount at a scan.
 pub(crate) fn filter_statistics(
     arena: &ScalarArena,
     mut stats: Statistics,
     predicates: &[ScalarId],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Statistics, SqlCompileError> {
+    use std::sync::Arc;
     if predicates.is_empty() {
         cap_column_ndvs(&mut stats.column_statistics, stats.output_row_count);
         return Ok(stats);
@@ -815,60 +784,37 @@ pub(crate) fn filter_statistics(
     let mut evidence = stats
         .filter
         .take()
-        .map(std::sync::Arc::unwrap_or_clone)
+        .map(Arc::unwrap_or_clone)
         .unwrap_or_else(|| FilterEvidence {
-            rows: stats.grounded_rows,
-            columns: stats
-                .column_statistics
-                .iter()
-                .map(|(k, c)| (*k, c.grounded))
-                .collect(),
-            conjuncts: Default::default(),
-            selectivities: Vec::new(),
+            input: Arc::new(FilterInput {
+                cost_rows: stats.output_row_count,
+                confidence: stats.row_count_confidence,
+                grounded_rows: stats.grounded_rows,
+                columns: std::mem::take(&mut stats.column_statistics),
+            }),
+            conjuncts: Vec::new(),
         });
-    let mut updates = Vec::new();
-    for &pred in predicates {
-        let mut conjuncts = Vec::new();
-        flatten_and_scalar(arena, pred, &mut conjuncts, work)?;
-        let mut costs = Vec::new();
-        for id in conjuncts {
-            let sel = selectivity(
-                arena,
-                id,
-                &stats.column_statistics,
-                Some(&evidence.columns),
-                work,
-            )?;
-            costs.push(sel.cost);
-            if evidence.conjuncts.insert(id) {
-                if let Some(value) = sel.grounded {
-                    evidence.selectivities.push(value);
-                }
-                updates.push((id, sel));
-            }
-        }
-        let cost = if costs.len() == 1 {
-            costs[0]
-        } else {
-            observed_damped_conjunction(&costs, work)?
-        };
-        (stats.output_row_count, stats.row_count_confidence) =
-            apply_filter(stats.output_row_count, stats.row_count_confidence, cost);
+    for &predicate in predicates {
+        flatten_and_scalar(arena, predicate, &mut evidence.conjuncts, work)?;
     }
-    let factor = observed_damped_conjunction(&evidence.selectivities, work)?;
-    stats.grounded_rows = evidence.rows.map(|n| (n * factor).max(1.));
-    for (id, sel) in updates {
-        if let Some((col, factor)) = sel.column.zip(sel.grounded)
-            && let Some(stat) = stats.column_statistics.get_mut(&col)
-        {
-            stat.grounded.ndv = stat.grounded.ndv.map(|n| (n * factor).max(1.));
-        }
-        apply_null_constraint(arena, id, &mut stats);
-    }
-    stats.filter = Some(std::sync::Arc::new(evidence));
-    cap_column_ndvs(&mut stats.column_statistics, stats.output_row_count);
-    stats.cap_grounded_ndvs();
+    let mut seen = std::collections::HashSet::new();
+    evidence.conjuncts.retain(|id| seen.insert(*id));
+    let input = &evidence.input;
+    let (cost, grounded) = filter::evaluate(arena, &input.columns, &evidence.conjuncts, work)?;
+    stats.output_row_count = input.cost_rows;
+    stats.row_count_confidence = input.confidence;
+    stats.grounded_rows = input.grounded_rows;
+    stats.column_statistics = input.columns.clone();
+    filter::publish(&mut stats, cost, grounded);
+    work.flush()?;
+    stats.filter = Some(Arc::new(evidence));
     Ok(stats)
+}
+
+struct Selectivity {
+    cost: f64,
+    grounded: Option<f64>,
+    default_eq: bool,
 }
 
 fn estimate_selectivity_scalar(
@@ -877,213 +823,13 @@ fn estimate_selectivity_scalar(
     columns: &HashMap<ColumnId, ColumnStatistic>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Selectivity, SqlCompileError> {
-    selectivity(arena, expr, columns, None, work)
-}
-
-fn selectivity(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    columns: &HashMap<ColumnId, ColumnStatistic>,
-    original: Option<&HashMap<ColumnId, GroundedColumn>>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Selectivity, SqlCompileError> {
-    use crate::common::BooleanOp;
-    work.step()?;
-    let facts = |id: &ColumnId| {
-        original
-            .and_then(|map| map.get(id))
-            .copied()
-            .or_else(|| columns.get(id).map(|c| c.grounded))
-            .unwrap_or_default()
-    };
-    let recurse =
-        |id, work: &mut CompileCheckpoints<'_>| selectivity(arena, id, columns, original, work);
-    if let Some(op) = crate::common::negation::scalar_boolean_operand(arena, expr) {
-        return Ok(Selectivity::cost_only(1. - recurse(op, work)?.cost));
-    }
-    if let Some((probe, list)) = crate::common::binary_operator::scalar_in_list(arena, expr) {
-        let ratio = |n: f64| (list.len() as f64 / n).min(1.);
-        let cost = extract_column_id_scalar(arena, probe)
-            .and_then(|id| columns.get(&id))
-            .and_then(ColumnStatistic::trusted_ndv_value)
-            .map_or(IN_PREDICATE_DEFAULT_FILTER, ratio);
-        let column = grounded_column_id(arena, probe);
-        let mut grounded = column.and_then(|id| facts(&id).ndv).map(ratio);
-        for id in list {
-            if !scalar_is_literal_like(arena, *id, work)? {
-                grounded = None;
-                break;
-            }
-        }
-        return Ok(Selectivity {
-            cost,
-            grounded,
-            column,
-        });
-    }
-    if let Some((op, [left, right])) =
-        crate::common::binary_operator::scalar_comparison(arena, expr)
-    {
-        let cost = match op {
-            BinOp::Eq | BinOp::EqForNull => {
-                estimate_eq_selectivity_scalar(arena, left, right, columns, work)?
-            }
-            BinOp::Ne => {
-                return Ok(Selectivity::cost_only(
-                    1. - estimate_eq_selectivity_scalar(arena, left, right, columns, work)?,
-                ));
-            }
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                estimate_range_selectivity_scalar(arena, left, right, op, columns, work)?
-            }
-            _ => return Ok(Selectivity::cost_only(PREDICATE_UNKNOWN_FILTER)),
-        };
-        let (column, literal, op) = if matches!(op, BinOp::Eq | BinOp::EqForNull)
-            && let Some(col) = grounded_column_id(arena, right)
-        {
-            (Some(col), left, op)
-        } else {
-            range_column_and_bound(arena, left, right, op)
-        };
-        let col = if literal == right { left } else { right };
-        let column = column.filter(|id| grounded_column_id(arena, col) == Some(*id));
-        let grounded = if let Some(id) = column
-            && let Some(value) = scalar_literal_f64(arena, literal, work)?
-            && value.is_finite()
-            && valid_literal_casts(arena, literal)
-        {
-            let evidence = facts(&id);
-            if matches!(op, BinOp::Eq | BinOp::EqForNull) {
-                if evidence
-                    .bounds
-                    .is_some_and(|(lo, hi)| value < lo || value > hi)
-                {
-                    Some(0.)
-                } else {
-                    evidence.ndv.map(|n| 1. / n)
-                }
-            } else {
-                evidence
-                    .bounds
-                    .and_then(|(lo, hi)| range_fraction(lo, hi, value, op))
-            }
-        } else {
-            None
-        };
-        return Ok(Selectivity {
-            cost,
-            grounded,
-            column,
-        });
-    }
-    Ok(match arena.node(expr) {
-        ScalarNode::BooleanConnective {
-            op: BooleanOp::And, ..
-        } => {
-            let mut terms = Vec::new();
-            flatten_and_scalar(arena, expr, &mut terms, work)?;
-            let mut costs = Vec::new();
-            let mut evidence = Vec::new();
-            let mut target = None;
-            for term in terms {
-                let sel = recurse(term, work)?;
-                costs.push(sel.cost);
-                if let Some(factor) = sel.grounded {
-                    target = if evidence.is_empty() {
-                        sel.column
-                    } else {
-                        target.filter(|col| Some(*col) == sel.column)
-                    };
-                    evidence.push(factor);
-                }
-            }
-            Selectivity {
-                cost: observed_damped_conjunction(&costs, work)?,
-                grounded: (!evidence.is_empty()).then(|| damped_conjunction(&evidence)),
-                column: target,
-            }
-        }
-        ScalarNode::BooleanConnective {
-            left, op, right, ..
-        } => {
-            let a = recurse(*left, work)?;
-            let b = recurse(*right, work)?;
-            let column = a.column.filter(|id| Some(*id) == b.column);
-            match op {
-                BooleanOp::Or => {
-                    let union = |l: f64, r: f64| l + r - l * r;
-                    Selectivity {
-                        cost: union(a.cost, b.cost),
-                        grounded: a.grounded.zip(b.grounded).map(|(l, r)| union(l, r)),
-                        column,
-                    }
-                }
-                BooleanOp::ExpandedNegatedConjunction => Selectivity::cost_only(a.cost * b.cost),
-                BooleanOp::And => unreachable!("AND was flattened above"),
-                BooleanOp::ExpandedConjunction => {
-                    let values: Vec<_> = a.grounded.into_iter().chain(b.grounded).collect();
-                    let cost = a.cost * b.cost;
-                    Selectivity {
-                        cost,
-                        grounded: (!values.is_empty()).then(|| damped_conjunction(&values)),
-                        column,
-                    }
-                }
-            }
-        }
-        ScalarNode::IsNull { child, negated } => {
-            let adjust = |n: f64| if *negated { 1. - n } else { n };
-            let cost = extract_column_id_scalar(arena, *child)
-                .and_then(|id| columns.get(&id))
-                .map(|c| c.nulls_fraction)
-                .filter(|n| *n > 0.)
-                .unwrap_or(IS_NULL_FILTER);
-            let grounded = grounded_column_id(arena, *child)
-                .and_then(|id| facts(&id).nulls)
-                .filter(|n| *n > 0.)
-                .map(adjust);
-            Selectivity {
-                cost: adjust(cost),
-                grounded,
-                column: None,
-            }
-        }
-        ScalarNode::Nested(id) => recurse(*id, work)?,
-        _ => Selectivity::cost_only(PREDICATE_UNKNOWN_FILTER),
-    })
-}
-
-fn valid_literal_casts(arena: &ScalarArena, mut expr: ScalarId) -> bool {
-    loop {
-        match arena.node(expr) {
-            ScalarNode::Nested(id) => expr = *id,
-            ScalarNode::Cast {
-                child, cast_mode, ..
-            } if *cast_mode != Some(novarocks_scalar_types::TrinoCastMode::Try)
-                && super::scalar_expr::lossless_signed_widening(
-                    arena.value_type(*child),
-                    arena.value_type(expr),
-                ) =>
-            {
-                expr = *child
-            }
-            ScalarNode::Literal(_) | ScalarNode::Constant(_) => return true,
-            _ => return false,
-        }
-    }
-}
-
-fn range_fraction(min: f64, max: f64, val: f64, op: BinOp) -> Option<f64> {
-    if !min.is_finite() || !max.is_finite() || max <= min {
-        return None;
-    }
-    let range = max - min;
-    Some(match op {
-        BinOp::Lt => ((val - min) / range).clamp(0.01, 0.99),
-        BinOp::Le => ((val - min + 1.0) / range).clamp(0.01, 0.99),
-        BinOp::Gt => ((max - val) / range).clamp(0.01, 0.99),
-        BinOp::Ge => ((max - val + 1.0) / range).clamp(0.01, 0.99),
-        _ => return None,
+    let mut ids = Vec::new();
+    flatten_and_scalar(arena, expr, &mut ids, work)?;
+    let (cost, evidence) = filter::evaluate(arena, columns, &ids, work)?;
+    Ok(Selectivity {
+        cost: cost.ratio,
+        grounded: (evidence.complete || evidence.ratio < 1.).then_some(evidence.ratio),
+        default_eq: cost.default_eq,
     })
 }
 
@@ -1128,73 +874,6 @@ fn flatten_and_scalar(
     Ok(())
 }
 
-fn estimate_eq_selectivity_scalar(
-    arena: &ScalarArena,
-    left: ScalarId,
-    right: ScalarId,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<f64, SqlCompileError> {
-    if let Some((column_id, column_expr, literal_expr)) =
-        extract_column_literal_pair_scalar(arena, left, right, work)?
-        && let Some(cs) = column_stats.get(&column_id)
-    {
-        if let Some(ndv) = cs.trusted_ndv_value() {
-            return Ok(1.0 / ndv);
-        }
-        if let Some(selectivity) =
-            discrete_domain_equality_selectivity_scalar(arena, column_expr, literal_expr, cs, work)?
-        {
-            return Ok(selectivity);
-        }
-    }
-    Ok(PREDICATE_UNKNOWN_FILTER)
-}
-
-fn extract_column_literal_pair_scalar(
-    arena: &ScalarArena,
-    left: ScalarId,
-    right: ScalarId,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<(ColumnId, ScalarId, ScalarId)>, SqlCompileError> {
-    if let Some(column_id) = extract_column_id_scalar(arena, left)
-        && scalar_literal_f64(arena, right, work)?.is_some()
-    {
-        return Ok(Some((column_id, left, right)));
-    }
-    if let Some(column_id) = extract_column_id_scalar(arena, right)
-        && scalar_literal_f64(arena, left, work)?.is_some()
-    {
-        return Ok(Some((column_id, right, left)));
-    }
-    Ok(None)
-}
-
-fn discrete_domain_equality_selectivity_scalar(
-    arena: &ScalarArena,
-    column_expr: ScalarId,
-    literal_expr: ScalarId,
-    stat: &ColumnStatistic,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<f64>, SqlCompileError> {
-    if !is_discrete_numeric_domain(arena.data_type(column_expr)) {
-        return Ok(None);
-    }
-    let min = stat.min_value;
-    let max = stat.max_value;
-    if !min.is_finite() || !max.is_finite() || max < min {
-        return Ok(None);
-    }
-    let Some(value) = scalar_literal_f64(arena, literal_expr, work)? else {
-        return Ok(None);
-    };
-    if value < min || value > max {
-        return Ok(Some(0.0));
-    }
-    let domain_width = (max.floor() - min.ceil() + 1.0).max(1.0);
-    Ok(Some((1.0 / domain_width).clamp(0.0, 1.0)))
-}
-
 fn is_discrete_numeric_domain(data_type: &arrow::datatypes::DataType) -> bool {
     matches!(
         data_type,
@@ -1211,24 +890,7 @@ fn is_discrete_numeric_domain(data_type: &arrow::datatypes::DataType) -> bool {
     )
 }
 
-fn estimate_range_selectivity_scalar(
-    arena: &ScalarArena,
-    left: ScalarId,
-    right: ScalarId,
-    op: BinOp,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<f64, SqlCompileError> {
-    let (col_id, literal, op) = range_column_and_bound(arena, left, right, op);
-    let literal_val = scalar_literal_f64(arena, literal, work)?;
-    if let (Some(column_id), Some(val)) = (col_id, literal_val)
-        && let Some(cs) = column_stats.get(&column_id)
-    {
-        return Ok(range_fraction(cs.min_value, cs.max_value, val, op).unwrap_or(0.5));
-    }
-    Ok(0.5)
-}
-
+#[cfg(test)]
 fn scalar_literal_f64(
     arena: &ScalarArena,
     expr: ScalarId,
@@ -1663,6 +1325,18 @@ fn values_column_statistics_scalar(
     for (col_idx, column) in columns.iter().enumerate() {
         work.step()?;
         if column.column_id == ColumnId::UNSET {
+            continue;
+        }
+        if matches!(
+            column.value_type.value_type().temporal(),
+            Some(
+                novarocks_scalar_types::TemporalType::Timestamp(_)
+                    | novarocks_scalar_types::TemporalType::TimestampWithTimeZone(_)
+            )
+        ) {
+            if let Some(stat) = filter::timestamps(arena, rows, col_idx, column, work)? {
+                out.insert(column.column_id, stat);
+            }
             continue;
         }
         // Vector/hash-map allocation and the original library sort remain
@@ -2115,6 +1789,10 @@ fn merge_set_op_column_statistics(
             min_value,
             max_value,
             nulls_fraction,
+            nulls_estimated: !missing_child_stat
+                && stats_for_column
+                    .iter()
+                    .all(|s| s.estimated_null_fraction().is_some()),
             width,
             grounded,
             confidence,
@@ -2385,6 +2063,15 @@ fn derive_scan(
         }
     }
     .with_outputs(&scan.columns);
+    for col in &scan.columns {
+        if !col.value_type.nullable()
+            && let Some(stat) = stats.column_statistics.get_mut(&col.column_id)
+        {
+            stat.nulls_fraction = 0.;
+            stat.nulls_estimated = true;
+            stat.grounded.nulls = Some(0.);
+        }
+    }
     stats.row_layout = scan.output_columns()?.iter().map(|c| c.column_id).collect();
     filter_statistics(scalars, stats, &scan.predicates, work)
 }
@@ -2551,54 +2238,15 @@ fn estimate_join_residual_selectivity_scalar(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Selectivity, SqlCompileError> {
     let mut selectivity = estimate_selectivity_scalar(arena, expr, column_stats, work)?;
-    if (selectivity.cost - PREDICATE_UNKNOWN_FILTER).abs() < f64::EPSILON
-        && is_unknown_column_literal_eq_scalar(arena, expr, column_stats, work)?
+    if selectivity.default_eq
+        && matches!(
+            crate::common::binary_operator::scalar_comparison(arena, expr),
+            Some((BinOp::Eq | BinOp::EqForNull, _))
+        )
     {
         selectivity.cost = UNKNOWN_JOIN_RESIDUAL_EQ_FILTER;
     }
     Ok(selectivity)
-}
-
-fn is_unknown_column_literal_eq_scalar(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<bool, SqlCompileError> {
-    let Some((BinOp::Eq | BinOp::EqForNull, [left, right])) =
-        crate::common::binary_operator::scalar_comparison(arena, expr)
-    else {
-        return Ok(false);
-    };
-
-    let Some(column_id) =
-        extract_column_id_scalar(arena, left).or_else(|| extract_column_id_scalar(arena, right))
-    else {
-        return Ok(false);
-    };
-    if !(scalar_is_literal_like(arena, left, work)? || scalar_is_literal_like(arena, right, work)?)
-    {
-        return Ok(false);
-    }
-    Ok(column_stats
-        .get(&column_id)
-        .is_none_or(|cs| cs.trusted_ndv().is_none()))
-}
-
-fn scalar_is_literal_like(
-    arena: &ScalarArena,
-    mut expr: ScalarId,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<bool, SqlCompileError> {
-    loop {
-        let node = arena.node(expr);
-        work.step()?;
-        match node {
-            ScalarNode::Literal(_) | ScalarNode::Constant(_) => return Ok(true),
-            ScalarNode::Cast { child, .. } | ScalarNode::Nested(child) => expr = *child,
-            _ => return Ok(false),
-        }
-    }
 }
 
 fn combined_column_statistics(
@@ -2667,6 +2315,7 @@ fn join_statistics(
             || (matches!(kind, LeftOuter | FullOuter)
                 && right_stats.column_statistics.contains_key(id))
         {
+            stat.clear_nullable_distribution();
             stat.grounded.nulls = None;
         }
     }

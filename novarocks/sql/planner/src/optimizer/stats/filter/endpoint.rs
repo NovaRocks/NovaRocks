@@ -40,7 +40,7 @@ impl Point {
     pub(super) fn integer(n: i128) -> Self {
         Self {
             key: Key::Integer(n),
-            coordinate: Some(n as f64),
+            coordinate: (n.unsigned_abs() <= 1 << 53).then_some(n as f64),
         }
     }
 
@@ -108,7 +108,10 @@ pub(super) fn read(
                     ty,
                 ) || (dt.is_string()
                     && arena.data_type(*child).is_string()
-                    && ty.logical_type() == ValueLogicalType::Physical)) =>
+                    && matches!(
+                        ty.value_type().kind(),
+                        novarocks_scalar_types::ValueKind::String
+                    ))) =>
             {
                 id = *child;
                 continue;
@@ -129,7 +132,8 @@ pub(super) fn read(
                     let (DataType::Decimal128(p, s) | DataType::Decimal256(p, s)) = dt else {
                         return Ok(Endpoint::Unsupported);
                     };
-                    Point::decimal(novarocks_expression::typing::syntax_constant::decimal_coefficient_observed(v,*p,*s,work)?,*s)
+                    use novarocks_expression::typing::syntax_constant::decimal_coefficient_observed;
+                    Point::decimal(decimal_coefficient_observed(v, *p, *s, work)?, *s)
                 }
             },
             ScalarNode::Constant(v) => {
