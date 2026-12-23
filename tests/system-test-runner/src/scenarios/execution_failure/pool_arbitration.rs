@@ -15,11 +15,11 @@ pub(super) const LAYOUT: Layout = Layout(150, 75, 60);
 pub(super) fn loads() -> Vec<Load> {
     vec![Load {
         name: "arbitration",
-        // With both gathers on A, the first build can exhaust 196,608
-        // rows before its competitor parks. Give both builds more batches
-        // below the next directory resize at 229,376 groups. The observed
-        // blocked reservations still decide the victim.
-        queries: vec![Query::groups(225_280, 1, 0), Query::groups(221_184, 1, 8)],
+        // Even at 225,280 groups the leading build can reach the end
+        // before its competitor parks. Cross the 229,376-entry directory
+        // boundary on both sides so each still needs a large reservation.
+        // The observed blocked reservations decide the victim.
+        queries: vec![Query::groups(245_760, 1, 0), Query::groups(241_664, 1, 8)],
     }]
 }
 
