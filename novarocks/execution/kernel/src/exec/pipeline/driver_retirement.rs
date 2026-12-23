@@ -25,7 +25,7 @@ use super::{
     input::RawInput,
     instance::OperatorInstance,
     operator::{ExitObservation, FinishWatch},
-    operator_exit::{ExitAction, HookOutcome, OperatorExitScope},
+    operator_exit::{ExitAction, OperatorExitScope},
 };
 use crate::{
     exec::chunk::Chunk,
@@ -44,7 +44,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-/// Fixed custody for one original edge. Healthy Root quantum phases reuse
+/// Fixed custody for one original edge. Unused Root grants reuse
 /// this same metadata only after every temporary owner actually returned or
 /// transferred. Permanent/unknown retirement never resets its once phases.
 pub(crate) struct EdgeRetirement {
@@ -53,8 +53,7 @@ pub(crate) struct EdgeRetirement {
     upstream_permit: Option<ManuallyDrop<RootInputPermit>>,
     exchange_handoff: Option<ManuallyDrop<ExchangeHandoffObligation>>,
     permit_unresolved: bool,
-    workspace_unresolved: bool,
-    quantum_unresolved: bool,
+    grant_return_unresolved: bool,
     scope: OperatorExitScope,
 }
 impl EdgeRetirement {
@@ -65,8 +64,7 @@ impl EdgeRetirement {
             upstream_permit: None,
             exchange_handoff: None,
             permit_unresolved: false,
-            workspace_unresolved: false,
-            quantum_unresolved: false,
+            grant_return_unresolved: false,
             scope: OperatorExitScope::new(),
         }
     }
@@ -117,70 +115,25 @@ impl EdgeRetirement {
         Ok(())
     }
     pub(crate) fn is_unresolved(&self) -> bool {
-        self.quantum_unresolved
-            || self.workspace_unresolved
-            || self.permit_unresolved
-            || self.scope.is_unresolved()
+        self.grant_return_unresolved || self.permit_unresolved || self.scope.is_unresolved()
     }
-    pub(crate) fn quantum_unresolved(&self) -> bool {
-        self.quantum_unresolved
+    pub(crate) fn grant_return_unresolved(&self) -> bool {
+        self.grant_return_unresolved
     }
-    pub(crate) fn workspace_unresolved(&self) -> bool {
-        self.workspace_unresolved
-    }
-    /// The caller first installs the output Chunk and original permit together
-    /// on its edge. Normal workspace exit does not retire that transferred
-    /// permit: its receiving Root sink still owns the original input demand.
-    pub(crate) fn finish_output_quantum(
-        &mut self,
-        failures: &RuntimeErrorState,
-        release: impl FnOnce(),
-    ) -> bool {
-        assert!(self.chunk.is_none() && self.permit.is_none() && self.upstream_permit.is_none());
-        self.retire_workspace(failures, release);
-        let healthy = !self.is_unresolved() && self.scope.reset_healthy_root_quantum();
-        self.workspace_unresolved |= !healthy;
-        self.quantum_unresolved |= !healthy;
-        healthy
-    }
-    /// An unused Root grant stays in original custody before workspace code.
-    /// Only the exact permit receipt and empty healthy holders allow reuse.
-    pub(crate) fn finish_unused_quantum(
+    /// Retire an unused grant before asking for another position. A permit
+    /// with unknown custody must keep the original edge from resuming.
+    pub(crate) fn return_unused_grant(
         &mut self,
         failures: &RuntimeErrorState,
         permit: RootInputPermit,
-        release: impl FnOnce(),
     ) -> bool {
         assert!(self.chunk.is_none() && self.permit.is_none() && self.upstream_permit.is_none());
         self.retain_upstream(permit);
-        self.retire_workspace(failures, release);
         self.retire_resources(failures);
         let empty = self.chunk.is_none() && self.permit.is_none() && self.upstream_permit.is_none();
-        let healthy = empty && !self.is_unresolved() && self.scope.reset_healthy_root_quantum();
-        self.quantum_unresolved |= !healthy;
+        let healthy = empty && !self.is_unresolved() && self.scope.reset_after_unused_grant();
+        self.grant_return_unresolved |= !healthy;
         healthy
-    }
-    pub(crate) fn retire_workspace(
-        &mut self,
-        failures: &RuntimeErrorState,
-        release: impl FnOnce(),
-    ) {
-        let outcome = self.scope.run(
-            ExitAction::Begin,
-            failures,
-            || DriverFailure::ExitHookPanicked(ExitHook::ReleaseInput).into(),
-            || {
-                release();
-                Ok(())
-            },
-        );
-        // Neither a handled marker nor an already-started/unknown hook is a
-        // new positive workspace receipt. This quantum may not refund a grant
-        // unless this exact invocation returned normally.
-        self.workspace_unresolved |= !matches!(&outcome, HookOutcome::Returned(Ok(())));
-        if let Err(cause) = outcome.into_cleanup_result() {
-            failures.report_cleanup(&cause);
-        }
     }
     pub(crate) fn retire(&mut self, failures: &RuntimeErrorState) {
         self.retire_resources(failures);
@@ -205,8 +158,6 @@ impl EdgeRetirement {
     }
 
     fn retire_resources(&mut self, failures: &RuntimeErrorState) {
-        // Unknown workspace may still retain/alias this input. Neither its
-        // original Chunk nor its permission can be released or retried.
         if self.is_unresolved() {
             return;
         }
@@ -231,7 +182,7 @@ impl EdgeRetirement {
         if let Err(cause) = result {
             failures.report_cleanup(&cause);
         }
-        // A Chunk or workspace unwind cannot refund its original permission.
+        // A Chunk unwind cannot refund its original permission.
         if self.scope.is_unresolved() {
             return;
         }

@@ -400,10 +400,10 @@ fn failed_closed_preserves_residual_and_positive_registry_fact_can_finish_it() {
         Some(AbortNodeExecutionIssueState::FailedClosed)
     );
     assert!(!l.closure_confirmed());
-    l.observe_registry(
+    l.observe_convergence(
         time(1),
         p(1),
-        RegistryNodeExecutionConvergence::WorkerProcessReplaced,
+        NodeExecutionConvergence::WorkerProcessReplaced,
     )
     .unwrap();
     assert!(l.closure_confirmed());
@@ -418,29 +418,25 @@ fn failed_closed_preserves_residual_and_positive_registry_fact_can_finish_it() {
 fn finite_tracking_is_not_a_resource_proof_and_never_erases_positive_evidence() {
     let mut l = ledger(2, cancelled());
     assert_eq!(
-        l.observe_registry(
+        l.observe_convergence(
             time(99),
             p(1),
-            RegistryNodeExecutionConvergence::RemoteTrackingEnded
+            NodeExecutionConvergence::RemoteTrackingEnded
         ),
         Err(NodeExecutionStandDownError::WrongState)
     );
-    l.observe_registry(
-        time(0),
-        p(1),
-        RegistryNodeExecutionConvergence::ClosureAcknowledged,
-    )
-    .unwrap();
-    l.observe_registry(
+    l.observe_convergence(time(0), p(1), NodeExecutionConvergence::ClosureAcknowledged)
+        .unwrap();
+    l.observe_convergence(
         time(100),
         p(1),
-        RegistryNodeExecutionConvergence::RemoteTrackingEnded,
+        NodeExecutionConvergence::RemoteTrackingEnded,
     )
     .unwrap();
-    l.observe_registry(
+    l.observe_convergence(
         time(100),
         p(2),
-        RegistryNodeExecutionConvergence::RemoteTrackingEnded,
+        NodeExecutionConvergence::RemoteTrackingEnded,
     )
     .unwrap();
     assert!(l.remote_tracking_ended());
@@ -449,10 +445,10 @@ fn finite_tracking_is_not_a_resource_proof_and_never_erases_positive_evidence() 
         l.snapshot(p(1)).unwrap().closure,
         NodeExecutionClosureState::ClosureAcknowledged
     );
-    l.observe_registry(
+    l.observe_convergence(
         time(101),
         p(2),
-        RegistryNodeExecutionConvergence::WorkerProcessReplaced,
+        NodeExecutionConvergence::WorkerProcessReplaced,
     )
     .unwrap();
     assert!(l.closure_confirmed());
@@ -466,12 +462,8 @@ fn successful_cleanup_observes_remote_facts_without_stop_or_abort() {
         AbortPoll::Idle
     ));
     assert_eq!(l.next_abort_at(time(100)), None);
-    l.observe_registry(
-        time(1),
-        p(1),
-        RegistryNodeExecutionConvergence::ClosureAcknowledged,
-    )
-    .unwrap();
+    l.observe_convergence(time(1), p(1), NodeExecutionConvergence::ClosureAcknowledged)
+        .unwrap();
     assert!(l.closure_confirmed());
 }
 
@@ -482,18 +474,18 @@ fn deadline_only_shortens_and_idle_does_not_self_wake() {
     assert_eq!(l.next_abort_at(time(0)), None);
     l.shorten_remote_deadline(time(500));
     assert_eq!(
-        l.observe_registry(
+        l.observe_convergence(
             time(99),
             p(1),
-            RegistryNodeExecutionConvergence::RemoteTrackingEnded
+            NodeExecutionConvergence::RemoteTrackingEnded
         ),
         Err(NodeExecutionStandDownError::WrongState)
     );
     l.shorten_remote_deadline(time(50));
-    l.observe_registry(
+    l.observe_convergence(
         time(50),
         p(1),
-        RegistryNodeExecutionConvergence::RemoteTrackingEnded,
+        NodeExecutionConvergence::RemoteTrackingEnded,
     )
     .unwrap();
     settle(&mut l, 51, d, AbortIssueSettlement::TransportUnknown).unwrap();

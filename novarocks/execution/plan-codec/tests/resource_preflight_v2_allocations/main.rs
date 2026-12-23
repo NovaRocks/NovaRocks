@@ -358,25 +358,25 @@ fn actual_requested_allocations_cover_packed_unpacked_and_nonminimal_numeric_ite
 #[test]
 fn actual_requested_allocations_cover_overwritten_string_capacity_retention() {
     let large = vec![b'a'; 4097];
-    let mut annotation = Vec::new();
+    let mut binding = Vec::new();
     for body in [
         large.as_slice(),
         b"small".as_slice(),
         b"".as_slice(),
-        b"final-key".as_slice(),
+        b"final-function".as_slice(),
     ] {
-        bytes(2, body, &mut annotation);
+        bytes(2, body, &mut binding);
     }
-    bytes(3, &vec![b'v'; 1027], &mut annotation);
+    bytes(3, &vec![b'v'; 1027], &mut binding);
     let mut raw = Vec::new();
-    bytes(21, &annotation, &mut raw);
+    bytes(7, &binding, &mut raw);
     let proof = projection(&raw);
     let (stats, observed) = measure(&raw, |dto| {
-        dto.annotations.first().map(|value| {
+        dto.function_bindings.first().map(|value| {
             (
-                value.key == "final-key",
-                value.key.capacity(),
-                value.value.len(),
+                value.function_id == "final-function",
+                value.function_id.capacity(),
+                value.overload_id.len(),
             )
         })
     });
@@ -445,21 +445,21 @@ fn actual_requested_allocations_cover_discarded_oneof_backing() {
     assert_release_and_payload(&raw, proof, stats);
 }
 
-fn prefix_annotation(raw: &mut Vec<u8>) {
-    let mut annotation = Vec::new();
-    bytes(2, &vec![b'p'; 257], &mut annotation);
-    bytes(21, &annotation, raw);
+fn prefix_binding(raw: &mut Vec<u8>) {
+    let mut binding = Vec::new();
+    bytes(2, &vec![b'p'; 257], &mut binding);
+    bytes(7, &binding, raw);
 }
 
 #[test]
 fn actual_requested_allocations_cover_invalid_utf8_and_partial_dto_drop() {
     let mut raw = Vec::new();
-    prefix_annotation(&mut raw);
+    prefix_binding(&mut raw);
     let mut invalid = vec![b'a'; 513];
     invalid[512] = 0xff;
-    let mut annotation = Vec::new();
-    bytes(2, &invalid, &mut annotation);
-    bytes(21, &annotation, &mut raw);
+    let mut binding = Vec::new();
+    bytes(2, &invalid, &mut binding);
+    bytes(7, &binding, &mut raw);
     let proof = projection(&raw);
     let (stats, observed) = measure(&raw, |_| ());
     assert_eq!(observed, None);
@@ -472,7 +472,7 @@ fn actual_requested_allocations_cover_invalid_utf8_and_partial_dto_drop() {
 #[test]
 fn actual_requested_allocations_cover_malformed_length_after_allocated_prefix() {
     let mut raw = Vec::new();
-    prefix_annotation(&mut raw);
+    prefix_binding(&mut raw);
     // A types message whose declared payload is longer than the remaining input.
     raw.extend_from_slice(&[0x22, 8, 0x08]);
     let proof = projection(&raw);
@@ -510,12 +510,12 @@ fn short_message(tag: u32, declared: usize, body: &[u8]) -> Vec<u8> {
 #[test]
 fn actual_requested_allocations_cover_string_crossing_nested_message_boundary() {
     let payload = vec![b's'; 32769];
-    let mut annotation = Vec::new();
-    bytes(2, &payload, &mut annotation);
+    let mut binding = Vec::new();
+    bytes(2, &payload, &mut binding);
     // Prost's merge_loop passes the original Buf to each field merge. The
     // String copies from outside its enclosing declared payload, then the
     // enclosing loop detects that the field exceeded the logical boundary.
-    let raw = short_message(21, annotation.len() - payload.len(), &annotation);
+    let raw = short_message(7, binding.len() - payload.len(), &binding);
     let proof = projection(&raw);
     let (stats, observed) = measure(&raw, |_| ());
     assert_eq!(proof.status, ResourceCursorStatus::MalformedPrefix);

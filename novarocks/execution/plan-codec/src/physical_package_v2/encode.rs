@@ -58,7 +58,7 @@ use crate::physical_relation_v2::{RelationCodecError, encode_relations_in};
 use crate::physical_result_v2::{prepare_result_encode_in, result_source_backing};
 use crate::physical_schema_v2::{SchemaCodecError, prepare_schemas_encode_observed_in};
 use crate::physical_semantics_v2::{
-    SemanticsCodecError, encode_frozen_calls_observed, encode_frozen_pruning_observed,
+    SemanticsCodecError, encode_frozen_calls_observed,
     prepare_semantic_parameters_encode_observed_in,
 };
 use crate::physical_type_v2::{TypeCodecError, encode_borrowed_type_namespaces_sources_in};
@@ -326,7 +326,6 @@ fn encode_fragment_package_structural_in<'s>(
     // upper bound and inline header join every later invoice once
     // (conservative: temporary requests are included).
     let requested = Cell::new(0usize);
-    let mut unit_roots = 0;
     macro_rules! seen {
         ($field:ident) => {
             &mut |f: &_| {
@@ -553,18 +552,21 @@ fn encode_fragment_package_structural_in<'s>(
             expressions: &expressions,
             relations: &relations,
         };
+        let node_source = add(
+            source,
+            crate::physical_simple_nodes_v2::simple_node_source_backing(node, work)?,
+        )?;
         let (mut encoded, _) = prepare_node_encode_in(
             node,
             &context,
             ids,
-            source,
+            node_source,
             dispatch,
             seen!(allocation_request_bytes_upper_bound),
             work,
         )?
         .emit_in(seen!(allocation_request_bytes_upper_bound), work)?;
         if let Some(unit) = node.expressions.as_deref() {
-            super::unit_headers::admit_fragment_roots(&mut unit_roots, unit.roots().len())?;
             let _ = super::unit_headers::encode(
                 unit,
                 source,
@@ -723,14 +725,6 @@ fn encode_fragment_package_structural_in<'s>(
     )?;
 
     source = grow(source, &requested, &calls)?;
-    let (pruning, _) = encode_frozen_pruning_observed(
-        package.pruning(),
-        source,
-        None,
-        seen!(allocation_request_bytes_upper_bound),
-        work,
-    )?;
-    source = grow(source, &requested, &pruning)?;
     let cut_ids = definitions.cuts_type_ids();
     let (cuts, _) = encode_fragment_cuts_observed(
         package.cuts(),
@@ -843,14 +837,12 @@ fn encode_fragment_package_structural_in<'s>(
         read_references,
         relations,
         calls: Some(calls),
-        pruning: Some(pruning),
         parameters: Some(parameters),
         cuts: Some(cuts),
         result,
         scans,
         writes,
         layouts,
-        annotations: metadata.annotations,
         connector_expressions,
         system_relation_units,
     };

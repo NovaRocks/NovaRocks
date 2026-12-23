@@ -20,7 +20,6 @@
 use crate::testkit::writer::*;
 use crate::writer::admit_writer_family;
 use crate::{FragmentCompileError, validate_fragment_connectors};
-use novarocks_connector_types::*;
 use novarocks_iceberg_functions::{
     ICEBERG_THETA_AGGREGATE_NAME, ICEBERG_THETA_IMPLEMENTATION_IDENTITY,
     ICEBERG_THETA_STATE_FORMAT_IDENTITY, IcebergFunctionBundle,
@@ -118,8 +117,7 @@ fn a_writer_family_node_below_its_fragment_root_is_refused() {
 /// Writer statistics shapes the compiled path does not own are refused by
 /// name before any channel exists: a non-Partial writer call, a partial call
 /// over a value outside its target input, more than one logical argument, a
-/// non-Final finish call, and a grouped Unpivot mapping for a target that is
-/// not one of the finish's statistics targets.
+/// and a non-Final finish call.
 #[test]
 fn unsupported_writer_statistics_shapes_are_refused_by_name() {
     let fixture = statistics_fixture(
@@ -194,16 +192,17 @@ fn unsupported_writer_statistics_shapes_are_refused_by_name() {
         ),
         "writer final aggregate over a value outside its auxiliary writer channels"
     );
-    assert_eq!(
-        refuse(
-            &|spec| {
-                spec.grouped_unpivot.as_mut().unwrap().mappings[1].write_target_ordinal =
-                    WriteTargetOrdinal::try_new(5).unwrap()
-            },
-            &mut control
-        ),
-        "writer grouped Unpivot mapping for a target outside the finish's statistics targets"
-    );
+    let mut invalid = finish.clone();
+    let NodeKind::TableFinish(spec) = &mut invalid.kind else {
+        unreachable!()
+    };
+    spec.input_schema.fields[1].role = novarocks_physical_plan::WriterRelationFieldRole::RowCount;
+    assert!(matches!(
+        admit_writer_family(&fixture.finish, &invalid, None, dop, &mut control),
+        Err(FragmentCompileError::Invalid(
+            "writer target ordinal must be non-null Int32 at position 1"
+        ))
+    ));
     control.finish().unwrap();
 }
 
@@ -250,4 +249,40 @@ fn writer_statistics_read_projected_values_and_reject_the_original_source_port()
         ),
         "writer partial aggregate over a value outside its target input"
     );
+
+    // Both compiler stages must diagnose the first used projection and
+    // preserve the missing auxiliary tail even with a same-value prefix.
+    use crate::writer_statistics::{admit_partial_calls, lower_partial_calls};
+    use novarocks_local_program::SlotId;
+    use novarocks_scalar_types::{ValueSchemaCreation, ValueTypeStorageLifetime};
+    let NodeKind::TableWriter { target: original } = &writer.kind else {
+        unreachable!()
+    };
+    let mut target = original.clone();
+    let projection = [SlotId::new(90), SlotId::new(3)];
+    let output = [101, 102, 103, 104, 105, 106].map(SlotId::new);
+    let mut check = |target: &WriterTarget, expected_admission: &str, expected_lowering: &str| {
+        assert!(
+            matches!(admit_partial_calls(writer,target,&mut control),Err(FragmentCompileError::Invalid(reason)) if reason==expected_admission)
+        );
+        let mut request = |_: std::alloc::Layout| Ok::<_, ()>(());
+        let mut opaque = |_: usize| Ok::<_, ()>(());
+        let mut creation =
+            ValueSchemaCreation::new(ValueTypeStorageLifetime::pure(), &mut request, &mut opaque);
+        assert!(
+            matches!(lower_partial_calls(target,&projection,&output,&mut control,&mut creation),Err(crate::FragmentCreationError::Compile(FragmentCompileError::Invalid(reason))) if reason==expected_lowering)
+        );
+    };
+    target.output_schema.fields[0].value = target.partial_aggregates[1].output;
+    target.output_schema.fields[5].role = WriterRelationFieldRole::CommitFragment;
+    target.target_fields[1].projected = target.target_fields[0].projected;
+    let duplicate = "writer partial aggregate input has duplicate projected owners";
+    check(&target, duplicate, duplicate);
+    target.target_fields[1].projected = original.target_fields[1].projected;
+    check(
+        &target,
+        "writer partial aggregate output is not an auxiliary writer relation field",
+        "writer partial aggregate output has no multiplex channel",
+    );
+    control.finish().unwrap();
 }

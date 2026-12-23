@@ -111,19 +111,26 @@ fn project_root_equi_classes(
     let mut out = Vec::new();
     for class in &classes {
         let mut reps: Vec<(usize, ScalarId)> = Vec::new();
+        let mut has_multi_column_atom = false;
         for (atom_idx, atom) in atoms.iter().enumerate() {
-            let rep_column = class
-                .iter()
-                .filter(|column_id| atom_cols[atom_idx].contains(column_id))
-                .filter_map(|column_id| atom_output_column(memo, *atom, column_id))
-                .min_by_key(|column| column.column_id);
-            if let Some(column) = rep_column {
+            // ColumnIdSet iterates distinct ids in ascending order. Keep the
+            // first as the representative, but check for a second member.
+            let mut members = class.iter().filter(|id| atom_cols[atom_idx].contains(id));
+            let Some(first) = members.next() else {
+                continue;
+            };
+            has_multi_column_atom |= members.next().is_some();
+            if let Some(column) = atom_output_column(memo, *atom, first) {
                 let scalar = intern_output_column_ref(memo, &column, control)?;
                 reps.push((atom_idx, scalar));
             }
         }
         if reps.len() >= 2 {
-            out.push(EquiClass::new(class.iter().collect(), reps));
+            out.push(EquiClass {
+                columns: class.iter().collect(),
+                reps,
+                has_multi_column_atom,
+            });
         }
     }
     Ok(out)

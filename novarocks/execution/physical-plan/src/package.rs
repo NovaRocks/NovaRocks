@@ -31,9 +31,9 @@ use novarocks_scalar_types::{
 };
 
 use crate::{
-    AnnotationSubject, ConnectorReadOccurrenceId, Fragment, FragmentCutDerivation, FragmentCuts,
-    FragmentId, FrozenCallError, FrozenFragmentCalls, FrozenFragmentPruning, FrozenPruningError,
-    NodeId, PhysicalPlan, PlanAnnotation, PlanVersionId, ResultPort, ValidationErrors,
+    ConnectorReadOccurrenceId, Fragment, FragmentCutDerivation, FragmentCuts, FragmentId,
+    FrozenCallError, FrozenFragmentCalls, NodeId, PhysicalPlan, PlanVersionId, ResultPort,
+    ValidationErrors,
 };
 
 /// An owned input for the same checked constructor on FE and BE. It contains
@@ -44,9 +44,6 @@ pub struct FragmentPackageInput {
 
     pub version: PlanVersionId,
     pub fragment: Fragment,
-    /// Explicit derived-domain declarations. Structure never grants pruning
-    /// authority; the FE still proves semantics and complete consumer coverage.
-    pub pruning: FrozenFragmentPruning,
     pub cuts: FragmentCuts,
     pub result: Option<ResultPort>,
     pub parameters: SemanticParameters,
@@ -55,7 +52,6 @@ pub struct FragmentPackageInput {
     pub scans: BTreeMap<NodeId, FrozenConnectorRead>,
     pub writes: BTreeMap<NodeId, ConnectorWriteRecipeDraft>,
     pub layouts: BTreeMap<NodeId, novarocks_connector_types::ConnectorWriteLayoutRecipeDraft>,
-    pub annotations: Box<[PlanAnnotation]>,
 }
 
 /// Explicit host-authored admission for this exact coexisting source.
@@ -114,7 +110,6 @@ impl PackageValidationProfile {
 enum PackageValidation<'borrow, 'control, 'admit> {
     Plain(&'control dyn PureCompileControl),
     Caller {
-        source_retained_bytes: usize,
         admit: &'borrow mut PackageResourceAdmission<'admit>,
         work: &'borrow mut CompileCheckpoints<'control>,
     },
@@ -179,33 +174,21 @@ impl FragmentPackage {
         Self::try_new_core(
             input,
             admission.into(),
-            PackageValidation::Caller {
-                source_retained_bytes: admission.source_retained_bytes,
-                admit,
-                work,
-            },
+            PackageValidation::Caller { admit, work },
         )
     }
 
     /// Check the retained input in its caller's original scope.
-    /// `source_retained_bytes` bounds the actual backing of the metadata tables
-    /// visited by the opaque iterator. The caller retains this source and
-    /// admits the local scratch requests through its existing hook.
     pub fn try_new_input_derived_in(
         input: FragmentPackageInput,
         limits: crate::PlanLimits,
-        source_retained_bytes: usize,
         admit: &mut PackageResourceAdmission<'_>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FragmentPackageError> {
         Self::try_new_core(
             input,
             PackageValidationProfile::input_derived(limits),
-            PackageValidation::Caller {
-                source_retained_bytes,
-                admit,
-                work,
-            },
+            PackageValidation::Caller { admit, work },
         )
     }
 
@@ -263,7 +246,6 @@ impl FragmentPackage {
                     &input.fragment,
                     &input.constants,
                     true,
-                    profile.plan_limits,
                     *control,
                 )
             }
@@ -272,7 +254,6 @@ impl FragmentPackage {
                     &input.fragment,
                     &input.constants,
                     true,
-                    profile.plan_limits,
                     work,
                 )
             }
@@ -281,43 +262,7 @@ impl FragmentPackage {
             crate::ConstantReferenceError::Control(cause) => FragmentPackageError::Control(cause),
             error => FragmentPackageError::Constant(error),
         })?;
-        let call_items = match &mut observation {
-            PackageValidation::Plain(control) => {
-                input.fragment.calls().dynamic_items_observed(*control)
-            }
-            PackageValidation::Caller { work, .. } => input.fragment.calls().dynamic_items_in(work),
-        }
-        .map_err(|error| match error {
-            FrozenCallError::Control(cause) => FragmentPackageError::Control(cause),
-            error => FragmentPackageError::Calls(error),
-        })?;
-        let pruning_items = match &mut observation {
-            PackageValidation::Plain(control) => input.pruning.dynamic_items_observed(*control),
-            PackageValidation::Caller { work, .. } => input.pruning.dynamic_items_in(work),
-        }
-        .map_err(pruning_error)?;
-        let counts = match &mut observation {
-            PackageValidation::Plain(control) => {
-                visit_fragment_parameter_references(&input.fragment, *control, |_| {})
-                    .map_err(parameter_error)?
-            }
-            PackageValidation::Caller { admit, work, .. } => {
-                parameter_walk_resources(&mut resources, &input.fragment, call_items, work)?;
-                admit(&resources.facts()).map_err(FragmentPackageError::Control)?;
-                visit_fragment_parameter_references_core(&input.fragment, true, work, |_| {})
-                    .map_err(parameter_error)?
-            }
-        };
-        let semantic_items = match &observation {
-            PackageValidation::Plain(_) => call_items.saturating_add(pruning_items),
-            PackageValidation::Caller { .. } => {
-                call_items
-                    .checked_add(pruning_items)
-                    .ok_or(FragmentPackageError::Control(
-                        CompileControlError::ResourceExhausted,
-                    ))?
-            }
-        };
+
         match &mut observation {
             PackageValidation::Plain(control) => {
                 let mut resource_work =
@@ -326,7 +271,6 @@ impl FragmentPackage {
                 let result = crate::validation::validate_package(
                     &input,
                     profile.plan_limits,
-                    semantic_items,
                     &mut resource_work,
                 );
                 if matches!(result, Err(FragmentPackageError::Control(_))) {
@@ -337,22 +281,16 @@ impl FragmentPackage {
                     .map_err(FragmentPackageError::Control)?;
                 result?;
             }
-            PackageValidation::Caller {
-                source_retained_bytes,
-                admit,
-                work,
-            } => crate::validation::validate_package_in(
-                &input,
-                profile.plan_limits,
-                semantic_items,
-                *source_retained_bytes,
-                &mut resources,
-                *admit,
-                work,
-            )?,
+            PackageValidation::Caller { admit, work, .. } => {
+                crate::validation::validate_package_in(
+                    &input,
+                    profile.plan_limits,
+                    &mut resources,
+                    *admit,
+                    work,
+                )?
+            }
         }
-        // Preserve the second actual reference walk after the complete original
-        // package profile, before immutable parameter subset publication.
         let closure = match &mut observation {
             PackageValidation::Plain(control) => {
                 let references = fragment_parameter_references(&input.fragment, *control)
@@ -363,21 +301,40 @@ impl FragmentPackage {
                     .map_err(parameter_error)?
             }
             PackageValidation::Caller { admit, work, .. } => {
+                let call_items = input
+                    .fragment
+                    .calls()
+                    .parameter_walk_items_in(work)
+                    .map_err(|error| match error {
+                        FrozenCallError::Control(cause) => FragmentPackageError::Control(cause),
+                        error => FragmentPackageError::Calls(error),
+                    })?;
+                parameter_walk_resources(&mut resources, &input.fragment, call_items, work)?;
+                admit(&resources.facts()).map_err(FragmentPackageError::Control)?;
+                let mut total = 0usize;
+                visit_fragment_parameter_references_core(&input.fragment, work, |_| {
+                    total =
+                        total
+                            .checked_add(1)
+                            .ok_or(SemanticParameterProjectionError::Control(
+                                CompileControlError::ResourceExhausted,
+                            ))?;
+                    Ok(())
+                })
+                .map_err(parameter_error)?;
                 parameter_walk_resources(&mut resources, &input.fragment, call_items, work)?;
                 resources
-                    .buffer::<SemanticParameterRef>(counts.total, 1)
+                    .buffer::<SemanticParameterRef>(total, 1)
                     .map_err(package_resource_error)?;
                 admit(&resources.facts()).map_err(FragmentPackageError::Control)?;
                 let mut references = Vec::new();
-                references.try_reserve_exact(counts.total).map_err(|_| {
+                references.try_reserve_exact(total).map_err(|_| {
                     FragmentPackageError::Control(CompileControlError::ResourceExhausted)
                 })?;
-                visit_fragment_parameter_references_core(
-                    &input.fragment,
-                    true,
-                    work,
-                    |reference| references.push(reference),
-                )
+                visit_fragment_parameter_references_core(&input.fragment, work, |reference| {
+                    references.push(reference);
+                    Ok(())
+                })
                 .map_err(parameter_error)?;
                 let mut tree = novarocks_scalar_types::ControlOwnedResourceFacts::default();
                 input.parameters.project_in::<FragmentPackageError>(
@@ -399,17 +356,7 @@ impl FragmentPackage {
         if closure.entries().len() != input.parameters.entries().len() {
             return Err(FragmentPackageError::UnusedParameters);
         }
-        let package = Self(input, None);
-        match &mut observation {
-            PackageValidation::Plain(control) => {
-                package.0.pruning.validate_package(&package, *control)
-            }
-            PackageValidation::Caller { work, .. } => {
-                package.0.pruning.validate_package_in(&package, work)
-            }
-        }
-        .map_err(pruning_error)?;
-        Ok(package)
+        Ok(Self(input, None))
     }
 
     /// Derive and apply all output candidates before mandatory full admission.
@@ -506,10 +453,6 @@ impl FragmentPackage {
         self.0.fragment.calls()
     }
 
-    pub const fn pruning(&self) -> &FrozenFragmentPruning {
-        &self.0.pruning
-    }
-
     pub const fn cuts(&self) -> &FragmentCuts {
         &self.0.cuts
     }
@@ -534,10 +477,6 @@ impl FragmentPackage {
         &self,
     ) -> &BTreeMap<NodeId, novarocks_connector_types::ConnectorWriteLayoutRecipeDraft> {
         &self.0.layouts
-    }
-
-    pub fn annotations(&self) -> &[PlanAnnotation] {
-        &self.0.annotations
     }
 
     pub fn into_input(self) -> FragmentPackageInput {
@@ -567,7 +506,6 @@ pub enum FragmentPackageError {
     Constant(crate::ConstantReferenceError),
     Structure(ValidationErrors),
     Calls(FrozenCallError),
-    Pruning(FrozenPruningError),
     Parameter(SemanticParameterError),
     UnusedParameters,
 }
@@ -580,7 +518,6 @@ impl fmt::Display for FragmentPackageError {
             Self::Constant(error) => error.fmt(f),
             Self::Structure(error) => error.fmt(f),
             Self::Calls(error) => error.fmt(f),
-            Self::Pruning(error) => error.fmt(f),
             Self::Parameter(error) => error.fmt(f),
             Self::UnusedParameters => {
                 f.write_str("semantic parameter table contains unused definitions")
@@ -596,7 +533,6 @@ impl std::error::Error for FragmentPackageError {
             Self::Constant(source) => Some(source),
             Self::Structure(source) => Some(source),
             Self::Calls(source) => Some(source),
-            Self::Pruning(source) => Some(source),
             Self::Parameter(source) => Some(source),
             _ => None,
         }
@@ -741,64 +677,18 @@ fn parameter_projection_resources(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-struct ParameterReferenceCounts {
-    total: usize,
-    relation: usize,
-}
-
-// Both the allocation-free counting pass and the admitted collection pass
-// observe every actual definition, including definitions with no consumer.
-// A filtering iterator must not hide an arbitrarily long source walk.
-fn visit_fragment_parameter_references(
-    fragment: &Fragment,
-    control: &dyn PureCompileControl,
-    visit: impl FnMut(SemanticParameterRef),
-) -> Result<ParameterReferenceCounts, SemanticParameterProjectionError> {
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)
-        .map_err(SemanticParameterProjectionError::Control)?;
-    let counts = visit_fragment_parameter_references_core(fragment, false, &mut work, visit)?;
-    work.finish()
-        .map_err(SemanticParameterProjectionError::Control)?;
-    Ok(counts)
-}
-
 fn visit_fragment_parameter_references_core(
     fragment: &Fragment,
-    checked: bool,
     work: &mut CompileCheckpoints<'_>,
-    mut visit: impl FnMut(SemanticParameterRef),
-) -> Result<ParameterReferenceCounts, SemanticParameterProjectionError> {
+    mut visit: impl FnMut(SemanticParameterRef) -> Result<(), SemanticParameterProjectionError>,
+) -> Result<(), SemanticParameterProjectionError> {
     use novarocks_function_types::json_path::JsonPathSourceFact;
-    let mut counts = ParameterReferenceCounts::default();
     {
         let mut environment = |references: &[SemanticParameterRef],
-                               relation: bool,
                                work: &mut CompileCheckpoints<'_>|
          -> Result<(), SemanticParameterProjectionError> {
             for reference in references {
-                visit(*reference);
-                counts.total = if checked {
-                    counts
-                        .total
-                        .checked_add(1)
-                        .ok_or(SemanticParameterProjectionError::Control(
-                            CompileControlError::ResourceExhausted,
-                        ))?
-                } else {
-                    counts.total.saturating_add(1)
-                };
-                if relation {
-                    counts.relation = if checked {
-                        counts.relation.checked_add(1).ok_or(
-                            SemanticParameterProjectionError::Control(
-                                CompileControlError::ResourceExhausted,
-                            ),
-                        )?
-                    } else {
-                        counts.relation.saturating_add(1)
-                    };
-                }
+                visit(*reference)?;
                 work.step()
                     .map_err(SemanticParameterProjectionError::Control)?;
             }
@@ -806,7 +696,7 @@ fn visit_fragment_parameter_references_core(
                 .map_err(SemanticParameterProjectionError::Control)
         };
         for call in fragment.calls().entries().values() {
-            environment(&call.effects.environment, true, work)?;
+            environment(&call.effects.environment, work)?;
         }
         for node in fragment.nodes().values() {
             let unit = node.expressions.as_ref();
@@ -814,7 +704,7 @@ fn visit_fragment_parameter_references_core(
                 .map_err(SemanticParameterProjectionError::Control)?;
             if let Some(unit) = unit {
                 for claim in unit.claims().values() {
-                    environment(&claim.effects.environment, false, work)?;
+                    environment(&claim.effects.environment, work)?;
                 }
                 for request in unit.requests().values() {
                     work.step()
@@ -822,7 +712,7 @@ fn visit_fragment_parameter_references_core(
                     if let Some(path) = &request.json_path {
                         path.visit_source_facts(|fact| {
                             if let JsonPathSourceFact::Environment(references) = fact {
-                                environment(references, false, work)
+                                environment(references, work)
                             } else {
                                 work.step()
                                     .map_err(SemanticParameterProjectionError::Control)
@@ -833,27 +723,23 @@ fn visit_fragment_parameter_references_core(
             }
         }
     }
-    Ok(counts)
+    Ok(())
 }
 
-// Callers must first admit the allocation-free count using the existing
-// package resource profile. This second observed walk then copies references.
 fn fragment_parameter_references(
     fragment: &Fragment,
     control: &dyn PureCompileControl,
 ) -> Result<Vec<SemanticParameterRef>, SemanticParameterProjectionError> {
     let mut references = Vec::new();
-    visit_fragment_parameter_references(fragment, control, |reference| {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)
+        .map_err(SemanticParameterProjectionError::Control)?;
+    visit_fragment_parameter_references_core(fragment, &mut work, |reference| {
         references.push(reference);
+        Ok(())
     })?;
+    work.finish()
+        .map_err(SemanticParameterProjectionError::Control)?;
     Ok(references)
-}
-
-fn pruning_error(error: FrozenPruningError) -> FragmentPackageError {
-    match error {
-        FrozenPruningError::Control(error) => FragmentPackageError::Control(error),
-        error => FragmentPackageError::Pruning(error),
-    }
 }
 
 /// Extract from the immutable complete-plan authority. No second global plan
@@ -863,7 +749,6 @@ pub fn extract_fragment_packages(
     plan: &PhysicalPlan,
     scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>,
     admissions: &BTreeMap<FragmentId, FragmentPackageAdmission>,
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, FragmentPackageExtractionError> {
@@ -900,11 +785,11 @@ pub fn extract_fragment_packages(
         plan,
         scans,
         writes,
-        pruning,
         |id| admissions.get(&id).copied().map(Into::into),
         control,
         Ok,
     )
+    .map(|(packages, _)| packages)
 }
 
 /// Extract the checked local fragments from the original plan. The pure
@@ -913,11 +798,11 @@ pub fn extract_fragment_packages_input_derived(
     plan: &PhysicalPlan,
     scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>,
     limits: crate::PlanLimits,
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, FragmentPackageExtractionError> {
-    map_fragment_packages_input_derived(plan, scans, writes, pruning, limits, control, Ok)
+    map_fragment_packages_input_derived(plan, scans, writes, limits, control, Ok)
+        .map(|(packages, _)| packages)
 }
 
 /// Project each checked package before building the next one. The caller's
@@ -926,35 +811,25 @@ pub fn map_fragment_packages_input_derived<T, E: From<FragmentPackageExtractionE
     plan: &PhysicalPlan,
     scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>,
     limits: crate::PlanLimits,
     control: &dyn PureCompileControl,
     project: impl FnMut(FragmentPackage) -> Result<T, E>,
-) -> Result<BTreeMap<FragmentId, T>, E> {
+) -> Result<(BTreeMap<FragmentId, T>, Vec<crate::RuntimeFilterBinding>), E> {
     control
         .checkpoint(CompilePhase::Validate, 0)
         .map_err(FragmentPackageExtractionError::Control)?;
     let profile = PackageValidationProfile::input_derived(limits);
-    extract_fragment_packages_observed(
-        plan,
-        scans,
-        writes,
-        pruning,
-        |_| Some(profile),
-        control,
-        project,
-    )
+    extract_fragment_packages_observed(plan, scans, writes, |_| Some(profile), control, project)
 }
 
 fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>>(
     plan: &PhysicalPlan,
     scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>,
     mut validation: impl FnMut(FragmentId) -> Option<PackageValidationProfile>,
     control: &dyn PureCompileControl,
     mut project: impl FnMut(FragmentPackage) -> Result<T, E>,
-) -> Result<BTreeMap<FragmentId, T>, E> {
+) -> Result<(BTreeMap<FragmentId, T>, Vec<crate::RuntimeFilterBinding>), E> {
     crate::constants::validate_plan_constants_observed(plan, control).map_err(
         |error| match error {
             crate::ConstantReferenceError::Control(error) => {
@@ -965,28 +840,17 @@ fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>
     )?;
     let mut indexing = CompileCheckpoints::try_new(control, CompilePhase::Validate)
         .map_err(FragmentPackageExtractionError::Control)?;
-    let cuts = FragmentCutDerivation::try_new_observed(plan, &mut indexing)
-        .map_err(FragmentPackageExtractionError::Control)?
-        .ok_or(FragmentPackageExtractionError::BoundaryDerivation)?;
-    let mut total = crate::validation::CutTotals::default();
-    // Display/statistics annotations for the whole plan remain FE-owned. Index
-    // local subjects once so unrelated peer statistics cannot grow a package.
-    let mut annotations_by_fragment: BTreeMap<FragmentId, Vec<&PlanAnnotation>> = BTreeMap::new();
-    for annotation in plan.annotations() {
-        indexing
-            .step()
-            .map_err(FragmentPackageExtractionError::Control)?;
-        let id = match annotation.subject {
-            AnnotationSubject::Plan => continue,
-            AnnotationSubject::Fragment(id)
-            | AnnotationSubject::Node(id, _)
-            | AnnotationSubject::Value(id, _) => id,
-        };
-        annotations_by_fragment
-            .entry(id)
-            .or_default()
-            .push(annotation);
-    }
+    let cuts =
+        FragmentCutDerivation::try_new_observed(plan, &mut indexing).map_err(
+            |error| match error {
+                crate::FragmentCutDerivationError::Control(cause) => {
+                    FragmentPackageExtractionError::Control(cause)
+                }
+                crate::FragmentCutDerivationError::Binding(cause) => {
+                    FragmentPackageExtractionError::Binding(cause)
+                }
+            },
+        )?;
     indexing
         .finish()
         .map_err(FragmentPackageExtractionError::Control)?;
@@ -1001,7 +865,7 @@ fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>
         let mut boundary = CompileCheckpoints::try_new(control, CompilePhase::Validate)
             .map_err(FragmentPackageExtractionError::Control)?;
         let local_cuts = cuts
-            .export_counted(fragment.id(), &mut total, &mut boundary)
+            .export(fragment.id(), &mut boundary)
             .map_err(FragmentPackageExtractionError::Control)?
             .ok_or(FragmentPackageExtractionError::BoundaryDerivation)?;
         let mut local_scans = BTreeMap::new();
@@ -1030,33 +894,9 @@ fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>
                 local_writes.insert(node.id, fact.clone());
             }
         }
-        let local = annotations_by_fragment
-            .remove(&fragment.id())
-            .unwrap_or_default();
-        let mut annotations = Vec::with_capacity(local.len());
-        for annotation in local {
-            boundary
-                .step()
-                .map_err(FragmentPackageExtractionError::Control)?;
-            annotations.push(annotation.clone());
-        }
-        let annotations = annotations.into_boxed_slice();
         boundary
             .finish()
             .map_err(FragmentPackageExtractionError::Control)?;
-        let counts = visit_fragment_parameter_references(fragment, control, |_| {})
-            .map_err(extraction_parameter_error)?;
-        // The complete plan has no ownership of the external frozen call
-        // table. Admit this necessary subset of the eventual package profile
-        // before copying its potentially repeated environment references.
-        crate::validation::validate_fragment_parameter_resource_usage(
-            fragment,
-            profile.plan_limits,
-            parameter_preallocation_items(fragment, counts),
-        )
-        .map_err(|error| {
-            FragmentPackageExtractionError::Local(FragmentPackageError::Structure(error))
-        })?;
         let references =
             fragment_parameter_references(fragment, control).map_err(extraction_parameter_error)?;
         let parameters = plan
@@ -1098,12 +938,6 @@ fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>
 
                 version: plan.version(),
                 fragment: fragment.clone(),
-                pruning: pruning
-                    .get(&fragment.id())
-                    .ok_or(FragmentPackageExtractionError::MissingPruning(
-                        fragment.id(),
-                    ))?
-                    .clone(),
                 cuts: local_cuts,
                 result: plan
                     .result_port()
@@ -1117,7 +951,6 @@ fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>
                     .range((fragment.id(), NodeId::new(0))..=(fragment.id(), NodeId::new(u32::MAX)))
                     .map(|((_, node), recipe)| (*node, recipe.clone()))
                     .collect(),
-                annotations,
             },
             profile,
             control,
@@ -1137,18 +970,15 @@ fn extract_fragment_packages_observed<T, E: From<FragmentPackageExtractionError>
     if consumed_writes.len() != writes.len() {
         return Err(FragmentPackageExtractionError::UnusedWrite.into());
     }
-    // Every projected fragment consumed its exact entry.
-    if pruning.len() != outputs.len() {
-        return Err(FragmentPackageExtractionError::UnusedPruning.into());
-    }
     control
         .checkpoint(CompilePhase::Validate, 0)
         .map_err(FragmentPackageExtractionError::Control)?;
-    Ok(outputs)
+    Ok((outputs, cuts.into_bindings()))
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FragmentPackageExtractionError {
+    Binding(crate::RuntimeFilterBindingError),
     BoundaryDerivation,
     MissingScan(ConnectorReadOccurrenceId),
     UnusedScan,
@@ -1157,8 +987,6 @@ pub enum FragmentPackageExtractionError {
     Local(FragmentPackageError),
     Parameter(SemanticParameterError),
     Control(CompileControlError),
-    MissingPruning(FragmentId),
-    UnusedPruning,
     MissingAdmission(FragmentId),
     UnusedAdmission,
     UnusedParameters,
@@ -1167,6 +995,7 @@ pub enum FragmentPackageExtractionError {
 impl fmt::Display for FragmentPackageExtractionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Binding(error) => error.fmt(f),
             Self::BoundaryDerivation => f.write_str("complete plan boundary derivation failed"),
             Self::MissingScan(id) => write!(
                 f,
@@ -1181,14 +1010,6 @@ impl fmt::Display for FragmentPackageExtractionError {
             Self::Local(errors) => errors.fmt(f),
             Self::Parameter(error) => error.fmt(f),
             Self::Control(error) => error.fmt(f),
-            Self::MissingPruning(id) => write!(
-                f,
-                "frozen pruning declarations are missing for fragment {}",
-                id.get()
-            ),
-            Self::UnusedPruning => {
-                f.write_str("frozen pruning declarations name an unused fragment")
-            }
             Self::MissingAdmission(id) => {
                 write!(f, "resource admission is missing for fragment {}", id.get())
             }
@@ -1213,14 +1034,6 @@ fn extraction_parameter_error(
             FragmentPackageExtractionError::Parameter(error)
         }
     }
-}
-
-fn parameter_preallocation_items(fragment: &Fragment, counts: ParameterReferenceCounts) -> usize {
-    fragment
-        .calls()
-        .entries()
-        .len()
-        .saturating_add(counts.relation)
 }
 
 #[cfg(test)]

@@ -305,7 +305,7 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
         .clone();
     let relation = |builder: &mut FragmentBuilder, owner: NodeId, root: bool| {
         let schema = if root {
-            root_write_result_schema()
+            root_write_result_schema(0)
         } else {
             writer_output_schema()
         };
@@ -538,7 +538,7 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
                     fields: outputs.clone(),
                 },
                 final_aggregates: Box::default(),
-                grouped_unpivot: None,
+                statistics_targets: Box::default(),
             }),
         })
         .unwrap();
@@ -625,13 +625,8 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
     .unwrap();
     let plan = plan.finish_observed(&Unbounded).unwrap();
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &Unbounded).unwrap(),
-        );
         admissions.insert(
             id,
             FragmentPackageAdmission {
@@ -649,7 +644,6 @@ pub(crate) fn writer_producer_package() -> (Vec<u8>, u32) {
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, draft)]),
-        &pruning,
         &admissions,
         &Unbounded,
     )

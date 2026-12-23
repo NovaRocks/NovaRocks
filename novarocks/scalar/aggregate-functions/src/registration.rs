@@ -54,6 +54,8 @@ enum AggregateVariant {
     Primary,
     TopN,
     VariantKeys,
+    /// Every logical argument must have this exact physical scalar type.
+    Uniform(&'static DataType),
 }
 
 #[derive(Clone, Copy)]
@@ -149,6 +151,10 @@ impl Aggregate {
         self.variant = AggregateVariant::TopN;
         self.state("top-n-state-v1")
     }
+    pub(super) fn uniform(mut self, input: &'static DataType) -> Self {
+        self.variant = AggregateVariant::Uniform(input);
+        self
+    }
     pub(super) fn variant_keys(mut self) -> Self {
         self.variant = AggregateVariant::VariantKeys;
         self.state("variant-key-state-v1")
@@ -169,7 +175,7 @@ impl Aggregate {
         abi: PureKernelAbi,
     ) -> Result<ProtocolOverload<Self>, FunctionCatalogError> {
         let version = match self.variant {
-            AggregateVariant::Primary => "selected-v1",
+            AggregateVariant::Primary | AggregateVariant::Uniform(_) => "selected-v1",
             AggregateVariant::TopN => "top-n-selected-v1",
             AggregateVariant::VariantKeys => "variant-key-selected-v1",
         };
@@ -339,6 +345,29 @@ impl AggregateResolver {
             .find(|profile| profile.is_top_n() && arity == profile.min_args)
             .unwrap_or(&self.variants[0])
     }
+    fn for_arguments(
+        &self,
+        arity: usize,
+        arguments: crate::aggregate_types::AggregateTypeArguments<'_>,
+    ) -> Option<&Profile> {
+        let primary = self.logical(arity);
+        if !matches!(primary.variant, AggregateVariant::Uniform(_)) {
+            return Some(primary);
+        }
+        self.variants.iter().find(|profile| {
+            let AggregateVariant::Uniform(expected) = profile.variant else {
+                return false;
+            };
+            arity == profile.min_args
+                && arguments.len() == arity
+                && (0..arity).all(|index| {
+                    arguments.data_type(index) == Some(expected)
+                        && arguments
+                            .value_type(index)
+                            .is_none_or(|arg| arg.logical_type() == ValueLogicalType::Physical)
+                })
+        })
+    }
     fn declaration_for_overload(
         &self,
         key: &AggregateOverloadIdentity,
@@ -359,7 +388,14 @@ impl AggregateSignatureResolver for AggregateResolver {
         &self,
         argument_types: &[DataType],
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
-        let declaration = self.logical(argument_types.len());
+        let declaration = self
+            .for_arguments(
+                argument_types.len(),
+                crate::aggregate_types::AggregateTypeArguments::Arrow(argument_types),
+            )
+            .ok_or(FunctionResolutionError::NoMatchingSignature {
+                candidates: self.variants.len(),
+            })?;
         if !(declaration.min_args..=declaration.max_args).contains(&argument_types.len()) {
             return Err(FunctionResolutionError::NoMatchingSignature { candidates: 1 });
         }
@@ -387,6 +423,13 @@ impl AggregateSignatureResolver for AggregateResolver {
         update_argument_types: &[DataType],
     ) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
         let declaration = self.declaration_for_overload(selected_overload)?;
+        if let AggregateVariant::Uniform(expected) = declaration.variant
+            && update_argument_types.iter().any(|ty| ty != expected)
+        {
+            return Err(FunctionResolutionError::BadSignature(
+                "aggregate input differs from the selected width".into(),
+            ));
+        }
         let overload = selected_overload.clone();
         if !declaration.ordered
             && !(declaration.min_args..=declaration.max_args).contains(&update_argument_types.len())
@@ -525,9 +568,11 @@ impl AggregateResolver {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<AggregateDecision<'a>, FunctionBindingError> {
         request_types_with_constants(request, work)?;
-        let mut declaration = self.logical(request.logical_argument_count);
-        let name = declaration.name;
         let arguments = crate::aggregate_types::AggregateTypeArguments::Values(request.arguments);
+        let mut declaration = self
+            .for_arguments(request.logical_argument_count, arguments)
+            .ok_or(FunctionBindingError::NoMatchingOverload)?;
+        let name = declaration.name;
         for argument in request.arguments {
             work.step()?;
             if !matches!(argument, FunctionArgument::Value { .. }) {

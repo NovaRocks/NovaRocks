@@ -247,7 +247,6 @@ pub(crate) fn validate<E>(
                     ),
                     ProgramNodeKind::AssertNumRows { input, .. }
                     | ProgramNodeKind::Project { input, .. }
-                    | ProgramNodeKind::Unpivot { input, .. }
                     | ProgramNodeKind::Filter { input, .. }
                     | ProgramNodeKind::Repeat { input, .. }
                     | ProgramNodeKind::ChangeEventExpand { input, .. }

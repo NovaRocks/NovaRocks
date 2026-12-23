@@ -161,7 +161,6 @@ fn sender_package() -> FragmentPackage {
         .unwrap();
 
     let control = &Control;
-    let pruning = FrozenFragmentPruning::try_new(source_id, vec![], control).unwrap();
 
     let projected = columns.map(|value| CutValue {
         value,
@@ -240,14 +239,12 @@ fn sender_package() -> FragmentPackage {
             version: PlanVersionId::try_new([11; 16]).unwrap(),
             fragment,
 
-            pruning,
             cuts,
             result: None,
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
             layouts: BTreeMap::from([(root, layout)]),
-            annotations: Box::default(),
         },
         FragmentPackageAdmission {
             plan_limits: PlanLimits::FROZEN,

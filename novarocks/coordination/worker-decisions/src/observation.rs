@@ -173,6 +173,7 @@ impl CoveredSubscriberState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct SubscriptionId(pub u64);
 
+// Design: ADR-0373 (docs/adr/ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md)
 #[derive(Debug)]
 pub struct ObservationSource {
     node_execution: NodeExecutionRef,

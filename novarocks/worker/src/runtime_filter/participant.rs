@@ -158,8 +158,8 @@ impl RuntimeFilterMemoryDelivery {
 pub struct WorkerRuntimeFilterParticipant {
     install: BackendParticipantInstall,
     observation: Arc<RuntimeFilterObservationEmitter>,
-    producer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
-    consumer_sessions: BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>,
+    producer_sessions: Arc<BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>>,
+    consumer_sessions: Arc<BTreeMap<RuntimeFilterBindingId, Arc<WorkerRuntimeFilterSession>>>,
     delivery_dedupe: Arc<BackendIngressDedupe>,
     cancelled: Arc<AtomicBool>,
     memory_delivery: Option<RuntimeFilterMemoryDelivery>,
@@ -245,8 +245,8 @@ impl WorkerRuntimeFilterParticipant {
         Self {
             install,
             observation,
-            producer_sessions,
-            consumer_sessions,
+            producer_sessions: Arc::new(producer_sessions),
+            consumer_sessions: Arc::new(consumer_sessions),
             delivery_dedupe,
             cancelled,
             memory_delivery: None,
@@ -277,8 +277,8 @@ impl WorkerRuntimeFilterParticipant {
         Arc::new(WorkerRuntimeFilterExecutionSession::new(
             task_key,
             self.install.participant(),
-            self.producer_sessions.clone(),
-            self.consumer_sessions.clone(),
+            Arc::clone(&self.producer_sessions),
+            Arc::clone(&self.consumer_sessions),
             outbound,
             Arc::clone(&self.observation),
             Arc::clone(&self.cancelled),

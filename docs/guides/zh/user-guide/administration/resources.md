@@ -105,16 +105,18 @@ worker management HTTP 的 `/metrics` 或 `/metrics?type=json` 提供当前 RPC 
 Worker 不再有全局任务注册表锁观察指标。
 `novarocks_control_plane_pollers{worker,resource}` 从原 poller 读取阶段、
 单调时间、Core/host 推进和 timer 观察；阶段 5 只表示循环退出，不证明已 join。
+
+只有 worker（BE）导出 `novarocks_control_runtime_*`。coordinator（FE）上缺少这组指标是预期行为。
 `novarocks_control_runtime_inputs{class,resource}` 观察各输入类别的实际步数、
-工作量、panic 与时间采样；`handoff_to_step` 包含入锁前交接等待，`step_elapsed`
-使用原单调时钟，不是 CPU 时间。没有时间来源时不输出时长。
+工作量、panic 与时间采样。`handoff_to_step` 包含入锁前交接等待，`step_elapsed`
+使用单调时钟记录经过的时间。没有时间来源时不输出时长。
 `novarocks_control_runtime_ledger{resource}` 与
 `novarocks_control_runtime_capacity_refusals{reason}` 分别保留账本锁竞争、
-Scope 失效和按类型分类的容量事务结果；`exhausted` 仍是普通背压，不产生新的失败政策。
+Scope 失效和按类型分类的容量事务结果。`exhausted` 仍是普通背压，不产生新的失败政策。
 `novarocks_control_runtime_inventory{resource}` 直接遍历原账本，每次 scrape 最多
-访问 256 条记录，只有本轮完整遍历才输出新观测区间；其起止时间、访问数与
+访问 256 条记录，只有本轮完整遍历才输出新观测区间。其起止时间、访问数与
 `novarocks_control_runtime_observation_available{source}` 一起判断。
-跨页结果不是同一瞬间的库存，未完成或 busy 不使用旧缓存或默认零。
+跨页结果覆盖整个观测区间。遍历未完成或返回 busy 时，指标缺失，不用缓存或零填补。
 库存诊断失败由 `novarocks_control_runtime_observation_errors{source,reason}`
 保留准确类别，该区间不输出，其它原指标仍可采集。
 Work 的 queued/started/body-exited 阶段与原 Report/owned-position 库存分别列出；
@@ -226,6 +228,11 @@ coordinator 保留进程内存观测，并以条数和最小寿命约束查询�
 同一节点内，属于同一 QueryId 的 Task 共用这个上限。越限返回
 `EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
 见 [ADR-0318](../../../../adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md)。
+
+Worker 为接管 Task、重连后补发状态和处理晚到请求保留控制记录。这些记录及其索引由进程预留的
+headroom 覆盖，不计入单查询上限，也不单列在 `Top Consumers` 中。Task 很多时，即使查询已计内存
+没有明显增长，池外用量也可能压低有效池容量。排查时同时查看下方的进程压力指标。
+执行数据和输出缓冲仍按原归属计入查询。见 [ADR-0373](../../../../adr/ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md)。
 
 在 Worker 的 `config.properties` 中设置 `task.max-local-exchange-buffer-size=128MB` 可使用默认水位。
 每个本地交换实例按排队批次的 Arrow 存储估算和队列项大小统计留存，所有分区共用一份水位。

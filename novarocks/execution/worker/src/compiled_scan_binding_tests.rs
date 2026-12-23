@@ -389,22 +389,13 @@ fn bind(
     recipe: &ConnectorReadProgramRecipe,
     layout: &StaticLayout,
 ) -> Result<Arc<dyn ScanSource>, CompiledScanBindingError> {
-    bind_filtered(
-        runtime,
-        recipe,
-        &[],
-        &CompiledRuntimeFilterEndpoints::default(),
-        layout,
-    )
+    bind_filtered(runtime, recipe, &[], layout)
 }
 
-/// Binds a scan whose consumer sites are `consumers`, under the package
-/// binding table `endpoints`.
 fn bind_filtered(
     runtime: &ConnectorScanRuntime,
     recipe: &ConnectorReadProgramRecipe,
     consumers: &[FilterConsumerAtExpr],
-    endpoints: &CompiledRuntimeFilterEndpoints,
     layout: &StaticLayout,
 ) -> Result<Arc<dyn ScanSource>, CompiledScanBindingError> {
     let options = QueryOptions::default();
@@ -429,7 +420,6 @@ fn bind_filtered(
             query_options: &options,
             stop: StopSource::new().view(),
             physical_input_bytes: Default::default(),
-            runtime_filters: endpoints,
         },
     )
 }
@@ -549,22 +539,6 @@ impl ScanMembershipKey {
             .expect("blocking membership consumer"),
         }
     }
-}
-
-/// Binding 3 consumes runtime filter 7 at the fixture scan's source.
-fn scan_source_binding() -> CompiledRuntimeFilterEndpoints {
-    use crate::compiled_runtime_filter::{
-        CompiledRuntimeFilterEndpoint, CompiledRuntimeFilterRole,
-    };
-    CompiledRuntimeFilterEndpoints::try_from_endpoints([(
-        3,
-        CompiledRuntimeFilterEndpoint::new(
-            7,
-            u32::try_from(SCAN_NODE).unwrap(),
-            CompiledRuntimeFilterRole::Consumer { scan_source: true },
-        ),
-    )])
-    .unwrap()
 }
 
 fn refusal(
@@ -767,7 +741,6 @@ fn a_compiled_read_binds_dynamic_filters_that_match_its_consumer_bindings() {
             vec![StaticScanDynamicFilter::new(7, Arc::from("v0"))],
         )),
         &[key.consumer(3)],
-        &scan_source_binding(),
         &layout,
     )
     .expect("dynamic filter 7 is binding 3's");
@@ -789,7 +762,6 @@ fn dynamic_filters_that_do_not_match_the_consumer_bindings_are_refused_before_re
             vec![StaticScanDynamicFilter::new(filter_id, Arc::from("v0"))],
         ))
     };
-    let unfiltered = recipe(&frozen_read("fixture", TupleDomain::all(), vec![]));
     for (recipe, consumers, expected) in [
         // A dynamic filter no consumer site of the scan binds.
         (
@@ -803,27 +775,17 @@ fn dynamic_filters_that_do_not_match_the_consumer_bindings_are_refused_before_re
             vec![key.consumer(3)],
             Refusal::MissingDynamicConsumer { filter: 8 },
         ),
-        // A scan-source consumer whose dynamic filter the read does not state.
-        (
-            unfiltered,
-            vec![key.consumer(3)],
-            Refusal::MissingFrozenDynamicFilter { filter: 7 },
-        ),
-        // A site binding the package does not number.
         (
             filtered(7),
-            vec![key.consumer(4)],
-            Refusal::UnnumberedScanBinding { binding: 4 },
+            vec![key.consumer(3), key.consumer(4)],
+            Refusal::MultipleDynamicConsumers {
+                filter: 7,
+                count: 2,
+            },
         ),
     ] {
         let runtime = test_support::connector_scan_runtime();
-        let error = match bind_filtered(
-            &runtime,
-            &recipe,
-            &consumers,
-            &scan_source_binding(),
-            &layout,
-        ) {
+        let error = match bind_filtered(&runtime, &recipe, &consumers, &layout) {
             Ok(_) => panic!("the mismatched read must be refused"),
             Err(error) => error,
         };
@@ -1168,13 +1130,8 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
     .unwrap();
     let plan = plan.finish_observed(&Unbounded).unwrap();
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &Unbounded).unwrap(),
-        );
         // Include the original scan carrier and the additional physical
         // references to its relation and columns in this fixture invoice.
         let source_bytes = (64usize << 20)
@@ -1194,15 +1151,9 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
         );
     }
     let scans = BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]);
-    let mut packages = extract_fragment_packages(
-        &plan,
-        &scans,
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &Unbounded,
-    )
-    .unwrap();
+    let mut packages =
+        extract_fragment_packages(&plan, &scans, &BTreeMap::new(), &admissions, &Unbounded)
+            .unwrap();
     let package = packages.remove(&PRODUCER).unwrap();
     let bytes = encode_fragment_package(&package, &Unbounded)
         .expect("v2 bytes")

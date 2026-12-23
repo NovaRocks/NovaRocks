@@ -1104,43 +1104,19 @@ fn compiled_scan_runtime_filter_shapes_outside_m1_are_refused_by_name() {
 }
 
 #[test]
-fn compiled_runtime_filter_bindings_must_match_the_requirements_and_a_session() {
+fn compiled_runtime_filter_requires_an_execution_session() {
     let program = scan_with_consumers(1, vec![(blocking_consumer(7), V0_OUTPUT)]).unwrap();
     let message = scan_refusal(&program, None);
     assert!(
-        message.contains(
-            "compiled runtime-filter binding_id=7 at local node 0 requires an execution runtime-filter session"
-        ),
+        message
+            .contains("runtime filter binding_id=7 requires an execution runtime-filter session"),
         "{message}"
     );
+}
 
-    // A requirement without a program site.
+#[test]
+fn compiled_runtime_filter_site_must_appear_in_program_requirements() {
     let base = scan_program(1, false);
-    let extra = rebuild(
-        &base,
-        with_kind(
-            &base,
-            base.graph().root(),
-            base.graph().nodes()[base.graph().root().index()]
-                .kind()
-                .clone(),
-        ),
-        Additions {
-            requirements: vec![requirement(9)],
-            ..Additions::default()
-        },
-    )
-    .expect("a program with an extra requirement still compiles");
-    let subscription = ControlledSubscription::new();
-    let message = scan_refusal(&extra, Some(FakeSession::consumers(&[(7, &subscription)])));
-    assert!(
-        message.contains(
-            "compiled runtime-filter binding requirement binding_id=9 has no program site"
-        ),
-        "{message}"
-    );
-
-    // A program site without its requirement cannot even be compiled.
     let scan = *base.scan_inputs().keys().next().unwrap();
     let ProgramNodeKind::Scan { source, .. } = base.graph().nodes()[scan.index()].kind() else {
         unreachable!()
@@ -1594,51 +1570,6 @@ fn compiled_hash_join_producer_shapes_outside_m1_are_refused_by_name() {
         "{message}"
     );
     assert!(recording.events.lock().unwrap().is_empty());
-}
-
-// Producers and consumers each count as one binding site; a binding bound
-// twice in one program is refused before any driver is built.
-#[test]
-fn one_runtime_filter_binding_has_exactly_one_program_site() {
-    let base = single_join(false);
-    let recording = Arc::new(RecordingProducer::default());
-    let join = join_node(&base);
-    let mut kind = base.graph().nodes()[join.index()].kind().clone();
-    let ProgramNodeKind::Join {
-        condition,
-        runtime_filters,
-        ..
-    } = &mut kind
-    else {
-        unreachable!()
-    };
-    for _ in 0..2 {
-        runtime_filters.push(FilterProducerAtExpr {
-            expr_id: condition.keys()[0].build,
-            key_ordinal: 0,
-            producer: membership_producer(11, FilterNullSemantics::NeverMatches),
-        });
-    }
-    let program = rebuild(
-        &base,
-        with_kind(&base, join, kind),
-        Additions {
-            requirements: vec![requirement(11)],
-            ..Additions::default()
-        },
-    )
-    .expect("the graph accepts a covered binding");
-    let message = run_join(&program, FakeSession::producers(&[(11, &recording)]))
-        .expect_err("a binding with two sites is refused")
-        .to_string();
-    assert!(
-        message.contains(&format!(
-            "compiled runtime-filter binding_id=11 has a site at local node {} and at local node {}",
-            join.index(),
-            join.index()
-        )),
-        "{message}"
-    );
 }
 
 /// `program` whose result is a runtime-filter consumer node over its hash

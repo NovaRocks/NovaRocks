@@ -26,20 +26,10 @@ use novarocks_rpc_codec::root_statistics_codec::STATISTICS_HEADER_BYTES;
 // Author two valid StatisticsArtifactV1 records directly from the documented
 // framing contract. This assembly oracle does not depend on a producer cursor.
 fn statistics_records() -> Vec<Vec<u8>> {
-    [&b"aa"[..], &b"bbb"[..]]
+    [b"aa".as_slice(), b"bbb"]
         .into_iter()
-        .map(|body| {
-            let mut record = Vec::new();
-            let record_bytes = STATISTICS_HEADER_BYTES + 4 + 1 + body.len();
-            record.extend_from_slice(b"STA1");
-            for word in [record_bytes as u32, 1, 1, body.len() as u32, 0] {
-                record.extend_from_slice(&word.to_le_bytes());
-            }
-            record.extend_from_slice(&1_i32.to_le_bytes());
-            record.extend_from_slice(b"x");
-            record.extend_from_slice(body);
-            record
-        })
+        .enumerate()
+        .map(|(i, body)| crate::query_execution::statistics::statistics_record(i, body))
         .collect()
 }
 
@@ -146,7 +136,11 @@ fn validated_length_is_prepaid_before_replacing_the_original_header() {
     assert!(header_lifetime.upgrade().is_none());
 
     let mut invalid = stream[..first].to_vec();
-    invalid[4..8].copy_from_slice(&u32::try_from(first + 1).unwrap().to_le_bytes());
+    invalid[4..8].copy_from_slice(
+        &u32::try_from(STATISTICS_HEADER_BYTES - 1)
+            .unwrap()
+            .to_le_bytes(),
+    );
     let mut assembly = RootRecordAssembly::new(RootRecordDomain::Statistics);
     assert!(matches!(
         assembly.push_budgeted::<std::convert::Infallible>(

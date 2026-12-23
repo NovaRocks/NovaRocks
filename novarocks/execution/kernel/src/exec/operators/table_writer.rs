@@ -115,16 +115,16 @@ use arrow::record_batch::RecordBatch;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriterHandle,
-    WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX, WriterRowKind,
-    row_count_to_wire, target_ordinal_to_wire,
+    WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX,
+    WriterRowKind, row_count_to_wire, target_ordinal_to_wire,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_functions::selected_copy::null_array_buffer_capacity;
 
 use crate::exec::chunk::{Chunk, record_batch_additional_bytes, record_batch_bytes};
 use crate::exec::node::table_write_relation::{
-    ConnectorCommitFragmentEncoder, WriterMultiplexRelationTemplate, WriterRelationPreparation,
-    fragment_batch_prefix, validate_fragment_extent,
+    ConnectorCommitFragmentEncoder, FragmentBatchLayout, WriterMultiplexRelationTemplate,
+    WriterRelationPreparation, fragment_batch_prefix, validate_fragment_extent,
 };
 #[cfg(novarocks_dev_controls)]
 use crate::exec::node::table_write_relation::{
@@ -172,10 +172,12 @@ struct TableWriterPlan {
     fragment_encoder: Arc<dyn ConnectorCommitFragmentEncoder>,
     writer_multiplex_schema: WriterRelationPreparation,
     target_multiplex_batch_bytes: usize,
+    partial_columns: Arc<[Option<usize>]>,
     /// Each driver's partial aggregate over its projected pages, emitting one
     /// state row whose auxiliary channels the writer packs as sparse
     /// `AGGREGATE_PARTIAL` rows, through its genuine compiled prepared calls.
-    partial_aggregate_factory: Option<Arc<dyn OperatorFactory>>,
+    partial_aggregate_factory:
+        Option<super::compiled_writer_statistics::WriterPartialOperatorFactory>,
     #[cfg(test)]
     local_partial_source: Option<LocalPreparedWriterPartial>,
     #[cfg(novarocks_dev_controls)]
@@ -221,7 +223,9 @@ impl TableWriterOperatorFactory {
         expected_schema: arrow::datatypes::SchemaRef,
         projection: Arc<dyn WriterProjectionFactory>,
         writer_multiplex_schema: WriterMultiplexRelationTemplate,
-        partial_aggregate_factory: Option<Arc<dyn OperatorFactory>>,
+        partial_aggregate_factory: Option<
+            super::compiled_writer_statistics::WriterPartialOperatorFactory,
+        >,
         binding: &TableWriterRuntimeBinding,
         work_pages: WorkPages,
     ) -> ExecutionResult<Self> {
@@ -235,10 +239,30 @@ impl TableWriterOperatorFactory {
         } else {
             "TABLE_WRITER".to_string()
         };
+        // Partial output columns follow call order. The multiplex relation
+        // also contains channels that belong only to other writer targets.
+        let mut partial_columns = Vec::new();
+        if let Some(factory) = &partial_aggregate_factory {
+            partial_columns.resize(
+                writer_multiplex_schema.slots().len() - WRITE_RELATION_COLUMN_COUNT,
+                None,
+            );
+            for (position, output) in factory.output_positions().enumerate() {
+                if partial_columns[output - WRITE_RELATION_COLUMN_COUNT]
+                    .replace(position)
+                    .is_some()
+                {
+                    return Err(writer_contract(
+                        "writer partial calls share an auxiliary output",
+                    ));
+                }
+            }
+        }
         Ok(Self {
             name,
             plan: Arc::new(TableWriterPlan {
                 resource_factory: binding.resource_factory,
+                partial_columns: partial_columns.into(),
                 physical_written_bytes: binding.physical_written_bytes.clone(),
                 position_shards: binding.position_shards.clone(),
                 handle: binding.handle.clone(),
@@ -310,9 +334,9 @@ impl TableWriterOperatorFactory {
         };
         let projection_layout = projection.layout.clone();
         if node.partial_count != 0 {
-            Arc::get_mut(&mut factory.plan)
-                .expect("unpublished fixture plan")
-                .local_partial_source = Some(tests::prepare_count_source(
+            let plan = Arc::get_mut(&mut factory.plan).expect("unpublished fixture plan");
+            plan.partial_columns = (0..node.partial_count).map(Some).collect();
+            plan.local_partial_source = Some(tests::prepare_count_source(
                 node.partial_count,
                 projection.layout.clone(),
                 relation_layout,
@@ -385,6 +409,7 @@ impl TableWriterOperatorFactory {
             construction: None,
             runtime_error: None,
             partial_aggregate,
+            partial_columns: Arc::clone(&plan.partial_columns),
             #[cfg(test)]
             local_partial_source: plan.local_partial_source.clone(),
             #[cfg(novarocks_dev_controls)]
@@ -542,6 +567,7 @@ struct TableWriterOperator {
     partial_channels: usize,
     sparse_partial_rows: usize,
     target_multiplex_batch_bytes: usize,
+    partial_columns: Arc<[Option<usize>]>,
     readiness_observable: Arc<Observable>,
     _writer_subscription: ObserverSubscription,
     input: Option<Chunk>,
@@ -1169,6 +1195,10 @@ impl TableWriterOperator {
     fn replace_partial_aggregate_for_test(&mut self, partial: Box<dyn Operator>) {
         // A replacement is the actual child under test. Do not let prepare
         // silently overwrite it with the deferred compiled COUNT fixture.
+        // Scripted partial pages carry the complete tail in relation order.
+        self.partial_columns = (0..self.relation.slots().len() - WRITE_RELATION_COLUMN_COUNT)
+            .map(Some)
+            .collect();
         self.local_partial_source = None;
         let mut child = ChildStep::new(partial, self.readiness_observable.clone());
         if let Some(control) = &self.runtime_error {
@@ -1204,21 +1234,13 @@ impl TableWriterOperator {
         if self.aggregate_output_row >= aggregate.len() {
             return None;
         }
-        self.relation
-            .schema()
-            .ok()?
-            .contract()
-            .auxiliary_channels()
+        self.partial_columns
             .iter()
             .enumerate()
             .skip(self.next_auxiliary)
-            .find_map(|(index, channel)| {
-                let array = aggregate
-                    .column_by_slot_id(novarocks_local_program::SlotId::new(channel.slot_id()))
-                    .ok()?;
-                (array.len() > self.aggregate_output_row
-                    && !array.is_null(self.aggregate_output_row))
-                .then_some(index)
+            .find_map(|(index, position)| {
+                let position = (*position)?;
+                (!aggregate.columns()[position].is_null(self.aggregate_output_row)).then_some(index)
             })
     }
 
@@ -1244,7 +1266,7 @@ impl TableWriterOperator {
         let schema = self.relation.schema()?.chunk_schema().arrow_schema_ref();
         let completion = self.writer_completion.as_ref().expect("writer completion");
         let (rows, payload) = fragment_batch_prefix(
-            schema.as_ref(),
+            FragmentBatchLayout::Writer(schema.as_ref()),
             completion
                 .fragments
                 .iter()
@@ -1316,10 +1338,15 @@ impl TableWriterOperator {
             let mut selected_bytes = base;
             let mut selected = Vec::new();
             let mut best = 0;
-            for (index, (channel, padding)) in channels.iter().zip(padding).enumerate().skip(first)
+            for (index, (position, padding)) in self
+                .partial_columns
+                .iter()
+                .zip(padding)
+                .enumerate()
+                .skip(first)
             {
-                let array = aggregate
-                    .column_by_slot_id(novarocks_local_program::SlotId::new(channel.slot_id()))?;
+                let Some(position) = position else { continue };
+                let array = &aggregate.columns()[*position];
                 if array.is_null(self.aggregate_output_row) {
                     continue;
                 }
@@ -1383,6 +1410,7 @@ impl TableWriterOperator {
     }
 
     fn build_partial_output(&self, selected: &[usize]) -> ExecutionResult<Chunk> {
+        let mut selected = selected.iter().copied().peekable();
         let aggregate = self
             .aggregate_output
             .as_ref()
@@ -1405,12 +1433,9 @@ impl TableWriterOperator {
             .iter()
             .enumerate()
         {
-            if selected.binary_search(&index).is_ok() {
-                columns.push(
-                    aggregate
-                        .column_by_slot_id(novarocks_local_program::SlotId::new(channel.slot_id()))?
-                        .slice(self.aggregate_output_row, 1),
-                );
+            if selected.next_if_eq(&index).is_some() {
+                let position = self.partial_columns[index].expect("selected partial call");
+                columns.push(aggregate.columns()[position].slice(self.aggregate_output_row, 1));
             } else {
                 columns.push(new_null_array(channel.data_type(), 1));
             }

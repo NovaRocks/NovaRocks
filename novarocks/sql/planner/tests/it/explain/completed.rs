@@ -535,3 +535,28 @@ fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
     assert!(rendered.contains("in_rows=20, kept_rows=22, hydrated_rows=24, in_cols=21, kept_cols=23, hydrated_cols=25, unsupported_cols=26"), "{rendered}");
     assert!(rendered.contains("active=27ns, blocked=28ns, dependency-wait=29ns, exchange-wait=30ns, network=31ns, scan-io=32ns"), "{rendered}");
 }
+
+#[test]
+fn verbose_explain_distinguishes_multibyte_aliases_with_a_shared_prefix() {
+    let prefix = "名".repeat(6000);
+    let left = format!("{prefix}甲");
+    let right = format!("{prefix}乙");
+    let sql =
+        format!(r#"select x + 1 as "{left}", x + 2 as "{right}" from (values (1), (2)) t(x)"#);
+    let completed = completed_sql(
+        &sql,
+        SqlCompileIntent::Explain {
+            level: ExplainLevel::Verbose,
+            analyze: false,
+        },
+        43,
+    );
+    let rendered = completed.render_explain_lines().unwrap().join("\n");
+    for name in [left, right] {
+        assert!(rendered.contains(&format!("{{{name}}}")));
+    }
+    assert!(matches!(
+        completed.render_explain_lines_with_budget(ExplainRenderBudget::try_new(4096, prefix.len()).unwrap()),
+        Err(SqlCompileError::InvalidRequest(message)) if message.contains("exceeds budget")
+    ));
+}

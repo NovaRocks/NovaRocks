@@ -814,15 +814,6 @@ impl ChannelValidation<'_> {
                             .channel_type(site)
                             .ok_or(ProgramChannelTypeError::WrongShape)?;
                         same_value(output, contract.final_type(), false, work)?;
-                        // A directly exported internal slot must keep the same
-                        // type; an unpivot-transformed result may omit it.
-                        if let Some(root_output) = self.slot_type(
-                            node_id,
-                            Role::WriterRootResult,
-                            source.final_output_slot_id,
-                        ) {
-                            same_value(root_output, output, false, work)?;
-                        }
                     }
                 }
                 ProgramNodeKind::TableFunction {

@@ -34,18 +34,10 @@ use super::{
 impl DeriveOutput for WindowOp {
     fn derive_output(
         &self,
-        scalars: &ScalarArena,
+        _scalars: &ScalarArena,
         children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
-        let ordering = children
-            .first()
-            .map(|props| props.ordering.clone())
-            .unwrap_or(OrderingSpec::Any);
-        let distribution = common_window_partition_distribution(scalars, &self.window_exprs);
-        PhysicalPropertySet {
-            distribution,
-            ordering,
-        }
+        super::passthrough::passthrough_output(children)
     }
 }
 

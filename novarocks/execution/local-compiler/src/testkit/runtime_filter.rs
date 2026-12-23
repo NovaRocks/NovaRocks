@@ -749,27 +749,15 @@ pub fn packages_with_reads(
     plan: &PhysicalPlan,
     scans: BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
 ) -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, crate::testkit::ADMISSION);
     }
-    extract_fragment_packages(
-        plan,
-        &scans,
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &FixtureControl,
-    )
-    .unwrap_or_else(|error| panic!("runtime-filter packages extract: {error:?}"))
-    .into_iter()
-    .map(|(id, package)| (id, Arc::new(package)))
-    .collect()
+    extract_fragment_packages(plan, &scans, &BTreeMap::new(), &admissions, &FixtureControl)
+        .unwrap_or_else(|error| panic!("runtime-filter packages extract: {error:?}"))
+        .into_iter()
+        .map(|(id, package)| (id, Arc::new(package)))
+        .collect()
 }
 
 pub fn dynamic_filter() -> StaticScanDynamicFilter {
@@ -1089,4 +1077,104 @@ pub fn try_aggregate_topn_typed(
         vec![dynamic_filter()],
     );
     Ok(packages(&plan, Some(read)).remove(&PROBE).unwrap())
+}
+
+pub const JOINER: FragmentId = FragmentId::new(4);
+pub const PROBE_EDGE: EdgeId = EdgeId::new(7);
+const PROBE_RECEIVER: NodeId = NodeId::new(14);
+
+/// A scan and a literal build stream into one partitioned join. Its
+/// runtime filter travels from the join back to the scan.
+pub fn partitioned_packages() -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
+    let mut builder = FragmentBuilder::new(PROBE);
+    let scan = add_scan(&mut builder, Distribution::Unconstrained);
+    builder.attach_runtime_filter(FILTER).unwrap();
+    let probe = builder
+        .finish_fixture_definition(
+            SCAN,
+            FragmentSink::Stream { edge: PROBE_EDGE },
+            dop(),
+            novarocks_physical_plan::StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let (build, build_column, constants) = build_fragment(BUILD_EDGE, false);
+
+    let mut joiner = FragmentBuilder::new(JOINER);
+    let probe_columns = receive(
+        &mut joiner,
+        PROBE_RECEIVER,
+        PROBE_EDGE,
+        &scan,
+        int64(),
+        |imports| hash(&imports[..1]),
+        RowMultiplicity::SingleCopy,
+    );
+    let build_columns = receive(
+        &mut joiner,
+        BUILD_RECEIVER,
+        BUILD_EDGE,
+        &[build_column],
+        int64(),
+        |imports| hash(&imports[..1]),
+        RowMultiplicity::SingleCopy,
+    );
+    add_join(
+        &mut joiner,
+        (PROBE_RECEIVER, &probe_columns),
+        (BUILD_RECEIVER, build_columns[0]),
+        JoinDistribution::Partitioned,
+        false,
+    );
+    joiner.attach_runtime_filter(FILTER).unwrap();
+    let joiner = joiner
+        .finish_fixture_definition(
+            JOIN,
+            FragmentSink::Result,
+            dop(),
+            novarocks_physical_plan::StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+
+    let mut plan = PlanBuilder::new(PlanVersionId::try_new([7; 16]).unwrap());
+    for (&id, pool) in constants.entries() {
+        plan.insert_constant_pool(id, pool.clone()).unwrap();
+    }
+    plan.add_fragment(probe).unwrap();
+    plan.add_fragment(build).unwrap();
+    plan.add_fragment(joiner).unwrap();
+    plan.add_edge(edge(
+        PROBE_EDGE,
+        (PROBE, &scan),
+        (JOINER, PROBE_RECEIVER, &probe_columns),
+        hash(&scan[..1]),
+        hash(&probe_columns[..1]),
+    ))
+    .unwrap();
+    plan.add_edge(edge(
+        BUILD_EDGE,
+        (BUILD, &[build_column]),
+        (JOINER, BUILD_RECEIVER, &build_columns),
+        hash(&[build_column]),
+        hash(&build_columns),
+    ))
+    .unwrap();
+    plan.set_result_port(result_port(JOINER, JOIN, &probe_columns))
+        .unwrap();
+    plan.add_runtime_filter(join_filter(
+        Rf::blocking(),
+        JoinDistribution::Partitioned,
+        JOINER,
+        build_columns[0],
+        RuntimeFilterProducerProgress {
+            build_edges: Box::from([BUILD_EDGE]),
+            non_build_edges: Box::from([PROBE_EDGE]),
+        },
+        PROBE,
+        scan[0],
+    ))
+    .unwrap();
+    let plan = plan
+        .finish_observed(&FixtureControl)
+        .unwrap_or_else(|error| panic!("the partitioned runtime-filter plan validates: {error:?}"));
+    packages(&plan, Some(frozen_read(false, vec![dynamic_filter()])))
 }

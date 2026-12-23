@@ -177,47 +177,6 @@ pub fn relation_fields(
     if root {
         specs.extend([
             (
-                "input_fields",
-                DataType::List(Arc::new(Field::new("item", DataType::Int32, false))),
-                true,
-                R::Auxiliary,
-                K::RelationAuxiliary,
-            ),
-            (
-                "blob_type",
-                DataType::Utf8,
-                true,
-                R::Auxiliary,
-                K::RelationAuxiliary,
-            ),
-            (
-                "body",
-                DataType::Binary,
-                true,
-                R::Auxiliary,
-                K::RelationAuxiliary,
-            ),
-            (
-                "properties",
-                DataType::Map(
-                    Arc::new(Field::new(
-                        "entries",
-                        DataType::Struct(
-                            vec![
-                                Field::new("key", DataType::Utf8, false),
-                                Field::new("value", DataType::Utf8, false),
-                            ]
-                            .into(),
-                        ),
-                        false,
-                    )),
-                    false,
-                ),
-                true,
-                R::Auxiliary,
-                K::RelationAuxiliary,
-            ),
-            (
                 "requested",
                 DataType::Int64,
                 true,
@@ -497,7 +456,7 @@ pub fn fixture_with_types(
                     fields: outputs.clone(),
                 },
                 final_aggregates: Box::default(),
-                grouped_unpivot: None,
+                statistics_targets: Box::default(),
             }),
         })
         .unwrap();
@@ -564,20 +523,14 @@ pub fn fixture_with_types(
     .unwrap();
     let plan = plan.finish_observed(&FixtureControl)?;
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, crate::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, draft)]),
-        &pruning,
         &admissions,
         &FixtureControl,
     )?;
@@ -729,7 +682,6 @@ const THETA_OVERLOADS: [&str; 17] = [
     "large-binary",
     "fixed",
 ];
-pub const BLOB_TYPE: &str = "apache-datasketches-theta-v1";
 
 /// The installed Iceberg bundle sealed with its own pure owner, as the
 /// process seals it.
@@ -849,90 +801,6 @@ pub fn binary(nullable: bool) -> ValueType {
     ty(DataType::Binary, nullable)
 }
 
-fn list_type() -> DataType {
-    DataType::List(Arc::new(Field::new("item", DataType::Int32, false)))
-}
-
-fn map_type() -> DataType {
-    DataType::Map(
-        Arc::new(Field::new(
-            "entries",
-            DataType::Struct(
-                vec![
-                    Field::new("key", DataType::Utf8, false),
-                    Field::new("value", DataType::Utf8, false),
-                ]
-                .into(),
-            ),
-            false,
-        )),
-        false,
-    )
-}
-
-const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
-const MAP_POOL: ConstantPoolId = ConstantPoolId::new(2);
-
-/// One checked pool of each collection constant: input-field ID lists `[1]`
-/// and `[2]`, and one empty property map.
-fn pools() -> [(ConstantPoolId, ConstantPool); 2] {
-    use arrow_array::{Array, ListArray, MapArray, StringArray, StructArray};
-    let DataType::List(item) = list_type() else {
-        unreachable!()
-    };
-    let raw = ListArray::from_iter_primitive::<arrow_array::types::Int32Type, _, _>([
-        Some(vec![Some(1)]),
-        Some(vec![Some(2)]),
-    ]);
-    let lists = ListArray::try_new(item, raw.offsets().clone(), raw.values().clone(), None)
-        .unwrap()
-        .to_data();
-    let list_type = ty(list_type(), false);
-    let list = ConstantPool::try_new(
-        Arc::new(list_type.try_to_field("input_fields").unwrap()),
-        list_type,
-        lists,
-        crate::testkit::options().constants,
-        CompilePhase::Validate,
-        &FixtureControl,
-    )
-    .unwrap();
-    let DataType::Map(entries, _) = map_type() else {
-        unreachable!()
-    };
-    let DataType::Struct(fields) = entries.data_type().clone() else {
-        unreachable!()
-    };
-    let children = StructArray::try_new(
-        fields,
-        vec![
-            Arc::new(StringArray::from(Vec::<&str>::new())),
-            Arc::new(StringArray::from(Vec::<&str>::new())),
-        ],
-        None,
-    )
-    .unwrap();
-    let empty =
-        ListArray::from_iter_primitive::<arrow_array::types::Int32Type, _, _>([Some(Vec::<
-            Option<i32>,
-        >::new(
-        ))]);
-    let maps = MapArray::try_new(entries, empty.offsets().clone(), children, None, false)
-        .unwrap()
-        .to_data();
-    let map_type = ty(map_type(), false);
-    let map = ConstantPool::try_new(
-        Arc::new(map_type.try_to_field("properties").unwrap()),
-        map_type,
-        maps,
-        crate::testkit::options().constants,
-        CompilePhase::Validate,
-        &FixtureControl,
-    )
-    .unwrap();
-    [(LIST_POOL, list), (MAP_POOL, map)]
-}
-
 pub struct StatisticsFixture {
     pub writer: Arc<FragmentPackage>,
     pub finish: Arc<FragmentPackage>,
@@ -943,9 +811,7 @@ pub struct StatisticsFixture {
 
 /// `INSERT INTO t VALUES (1, 'a')` into a target collecting a Theta sketch of
 /// each column: the writer fragment's two partial calls write two auxiliary
-/// channels, and the finish fragment's two final calls feed one grouped
-/// Unpivot whose two mappings expand target 0's sketches into Root artifact
-/// rows with the input-field list, the blob-type literal and a property map.
+/// channels. The finish selects both final values for target zero.
 pub fn statistics_fixture(
     bundle: &dyn FunctionBundleContributor,
     name: &str,
@@ -962,9 +828,6 @@ pub fn statistics_with_catalog(
     let draft = draft();
     let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
     let mut constants = novarocks_physical_plan::ConstantPools::empty();
-    for (id, pool) in pools() {
-        constants.insert(id, pool).unwrap();
-    }
     let mut builder = FragmentBuilder::new(WRITER_FRAGMENT);
     let source = builder.reserve_node_id().unwrap();
     let cells = [
@@ -1183,7 +1046,24 @@ pub fn statistics_with_catalog(
         })
         .unwrap();
     let finish = builder.reserve_node_id().unwrap();
-    let outputs = relation_fields(&mut builder, finish, true);
+    let mut outputs = relation_fields(&mut builder, finish, true).into_vec();
+    for channel in 0..2 {
+        outputs.push(WriterRelationField {
+            value: builder
+                .add_value(
+                    binary(true),
+                    ValueOrigin::WriterDerived {
+                        writer_node: finish,
+                        kind: WriterDerivedKind::RelationAuxiliary,
+                    },
+                )
+                .unwrap(),
+            name: format!("statistics_{channel}").into(),
+            ty: binary(true),
+            role: WriterRelationFieldRole::Auxiliary,
+        });
+    }
+    let outputs = outputs.into_boxed_slice();
     let final_phase = AggregatePhase::Final;
     let final_aggregates = (0..2)
         .map(|channel| {
@@ -1201,47 +1081,6 @@ pub fn statistics_with_catalog(
                 input: imported[4 + channel].value,
                 binding,
                 output,
-            }
-        })
-        .collect::<Box<[_]>>();
-    let grouping_output = builder
-        .add_value(
-            ty(DataType::Int32, false),
-            ValueOrigin::WriterDerived {
-                writer_node: finish,
-                kind: WriterDerivedKind::GroupingKey,
-            },
-        )
-        .unwrap();
-    let mappings = (0..2u32)
-        .map(|channel| {
-            let blob = builder
-                .add_root(
-                    finish,
-                    ty(DataType::Utf8, false),
-                    crate::testkit::constants::utf8(
-                        &mut constants,
-                        &ty(DataType::Utf8, false),
-                        BLOB_TYPE,
-                        crate::testkit::options().constants,
-                    ),
-                    RootScope::Port(0),
-                )
-                .unwrap();
-            WriterGroupedUnpivotMapping {
-                write_target_ordinal: ordinal,
-                input: final_aggregates[channel as usize].output,
-                constants: Box::from([
-                    UnpivotConstant::Int32List(ConstantReference {
-                        pool: LIST_POOL,
-                        ordinal: channel,
-                    }),
-                    UnpivotConstant::Scalar(blob),
-                    UnpivotConstant::Utf8Map(ConstantReference {
-                        pool: MAP_POOL,
-                        ordinal: 0,
-                    }),
-                ]),
             }
         })
         .collect::<Box<[_]>>();
@@ -1273,21 +1112,10 @@ pub fn statistics_with_catalog(
                     fields: outputs.clone(),
                 },
                 final_aggregates: final_aggregates.clone(),
-                grouped_unpivot: Some(WriterGroupedUnpivotSpec {
-                    statistics_target_ordinals: Box::from([ordinal]),
-                    grouping_input: imported[1].value,
-                    grouping_output,
-                    passthrough_output: outputs[1].value,
-                    value_output: outputs[6].value,
-                    literal_outputs: Box::from([
-                        outputs[4].value,
-                        outputs[5].value,
-                        outputs[7].value,
-                    ]),
-                    mappings,
-                    max_output_rows: 1024,
-                    max_output_bytes: 1 << 20,
-                }),
+                statistics_targets: Box::from([WriterStatisticsTarget {
+                    write_target_ordinal: ordinal,
+                    final_outputs: final_aggregates.iter().map(|call| call.output).collect(),
+                }]),
             }),
         })
         .unwrap();
@@ -1366,20 +1194,14 @@ pub fn statistics_with_catalog(
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the statistics plan validates: {error:?}"));
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, crate::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, draft)]),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

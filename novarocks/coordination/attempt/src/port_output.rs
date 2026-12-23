@@ -20,7 +20,7 @@
 
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptIssueSettlement,
-    AttemptRequestToken, AttemptRootProjection, AttemptStopReason, ResultNodeExecutionWithdrawal,
+    AttemptRootProjection, AttemptStopReason, ResultNodeExecutionWithdrawal,
     RuntimeFilterDiagnostic,
 };
 use novarocks_execution_types::{NodeExecutionRef, OperationOutcome, TaskOperationId};
@@ -48,7 +48,6 @@ pub enum AbortIssueSettlement {
 #[derive(Clone, Debug)]
 pub struct AttemptToLogical<F> {
     pub activation: AttemptActivationIdentity,
-    pub action: AttemptActionId,
     pub body: AttemptToLogicalBody<F>,
 }
 
@@ -62,7 +61,7 @@ pub enum AttemptToLogicalBody<F> {
         settlement: AttemptIssueSettlement,
     },
     AbortSettlement {
-        /// Original actor submission and its corresponding Backend admission.
+        /// Original logical abort and its corresponding Backend admission.
         abort_action: AttemptActionId,
         generation: AttemptActionId,
         /// The canonical positive receipt can come from a different generation.
@@ -73,20 +72,12 @@ pub enum AttemptToLogicalBody<F> {
     },
     RootStatus(Box<AttemptRootProjection>),
     SealResult {
-        token: AttemptRequestToken,
         result: Result<std::sync::Arc<[ResultNodeExecutionWithdrawal]>, F>,
     },
     TerminalControlResult {
-        token: AttemptRequestToken,
         result: Result<(), F>,
     },
     AttemptTerminal(AttemptTerminal<F>),
-    /// The failed core is never read to reconstruct this host-authored fact.
-    AttemptLost {
-        failure: F,
-        unknown_node_executions: Box<[NodeExecutionRef]>,
-        unresolved_actions: Box<[AttemptActionId]>,
-    },
     ConvergenceProgress {
         local_exited: bool,
         closure: Option<std::sync::Arc<AttemptConvergenceClosure>>,

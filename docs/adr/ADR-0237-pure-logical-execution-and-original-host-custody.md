@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0370
+    scope: "FE host mechanisms in decisions 5 through 9. Keep pure decisions, query isolation, original work, delivery commitments and deadlines that can only shorten."
+    link: "ADR-0370-run-each-logical-execution-with-one-writer.md"
   - id: ADR-0340
     scope: "Allow the coordinator to transfer the original cleanup or unresolved custody before physical exit. Preserve pure decisions and original work credentials."
     link: "ADR-0340-query-failure-isolation-and-bounded-waits.md"
@@ -27,17 +30,17 @@ provenance:
   - "TST-G9b3 accepted design revision 9 and approved plan revision 4, 2026-11-17"
   - "R0 shared-runtime necessity disposition and R1 original-author model and consumer regression"
 code-anchors:
-  - "novarocks/logical-execution-protocol/src/core.rs (LogicalExecutionCore decision boundary)"
-  - "novarocks/attempt-protocol/src/core.rs (attempt protocol decisions)"
-  - "novarocks/attempt-protocol/src/port_projection.rs (passive failure and settlement projection)"
-  - "novarocks/coordination-contract/src/logical_port.rs (concrete two-core messages)"
-  - "novarocks/query-application/src/coordination/supervisor.rs (run_logical_role installation)"
-  - "novarocks/query-application/src/coordination/executor/mod.rs (supervised executor boundary)"
-  - "novarocks/query-application/src/coordination/runtime_registry.rs (original registration and exit custody)"
-  - "novarocks/frontend-application/src/control_runtime/logical/source.rs (bounded sources and real retirement)"
-  - "novarocks/frontend-application/src/control_runtime/logical/failure/supervisor.rs (original failed-owner cleanup)"
-  - "novarocks/frontend-application/src/task_execution/host/install.rs (same activation link and child host)"
-  - "novarocks/frontend-application/src/task_execution/host/port/facts.rs (original prepaid fact positions)"
+  - "novarocks/coordination/logical-execution/src/core.rs (LogicalExecutionCore)"
+  - "novarocks/coordination/attempt/src/core.rs (Core)"
+  - "novarocks/coordination/attempt/src/port_projection.rs (owner_failure)"
+  - "novarocks/coordination/types/src/logical_port.rs (LogicalToAttempt, AttemptToLogical)"
+  - "novarocks/query/statements/src/coordination/supervisor.rs (run_logical_role)"
+  - "novarocks/query/statements/src/coordination/executor/mod.rs (LogicalExecutors)"
+  - "novarocks/query/statements/src/coordination/runtime_registry.rs (LogicalExecutionRuntimeRegistry)"
+  - "novarocks/server/coordinator/src/coordination/writer/cores.rs (Writer::drive)"
+  - "novarocks/server/coordinator/src/coordination/supervision.rs (recover)"
+  - "novarocks/server/coordinator/src/coordination/install.rs (Installer)"
+  - "novarocks/server/coordinator/src/coordination/message.rs (Inbox)"
   - "novarocks/control-runtime/src/actor_turn.rs (source selection and failure publication)"
   - "novarocks/control-runtime/src/actor_turn/receiver_failed.rs (passive failed-receiver custody)"
   - "novarocks/control-runtime/src/causal_input.rs (original transaction forwarding)"

@@ -406,6 +406,43 @@ async fn wait_settled(entry: &Arc<QueryEntry>) {
 }
 
 #[tokio::test]
+async fn statement_error_survives_both_delivery_and_the_original_stop_wake() {
+    for mode in [
+        OutputMode::Rows,
+        OutputMode::Failure(QueryFailureReason::ResultProtocol),
+    ] {
+        let fixture = Fixture::configured(true, true, mode, Duration::from_secs(60), None);
+        let (entry, _) = fixture.register();
+        let initial = get(&fixture.registry, &entry, 0).await;
+        let token = next(&initial);
+        drop(initial);
+        let decision = entry.registration().decision().unwrap();
+        let error = crate::fixtures::originating_error(QueryFailureReason::ResultProtocol);
+        assert!(decision.fail(error));
+        assert_eq!(
+            fixture.captured().cancellation.reason(),
+            Some(QueryCancellationReason::ExecutionCancellationRequested)
+        );
+        fixture.release_execute();
+        let terminal = get(&fixture.registry, &entry, token).await;
+        let wire = json(&terminal);
+        assert_eq!(wire["error"]["errorCode"], 65536, "{wire}");
+        assert!(
+            wire["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("original selected write outcome"),
+            "{wire}"
+        );
+        let replay = get(&fixture.registry, &entry, token).await;
+        assert!(Arc::ptr_eq(&terminal, &replay));
+        assert_eq!(fixture.settlement_count("failed"), 1);
+        fixture.assert_released().await;
+        fixture.registry.finalize().await;
+    }
+}
+
+#[tokio::test]
 async fn original_deadline_or_shutdown_wins_before_late_delete_or_idle_abandon() {
     for shutdown in [false, true] {
         for command in [LateCommand::Delete, LateCommand::IdleAbandon] {

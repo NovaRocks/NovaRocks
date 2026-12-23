@@ -15,15 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_local_program::testkit::{
     OriginalControl, causes,
     program::{profile, values},
 };
 use novarocks_local_program::*;
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::{
     num::{NonZeroU32, NonZeroUsize},
     sync::Arc,
@@ -89,103 +86,6 @@ fn grouped_topn_shape_requires_a_complete_rank_permutation_even_at_zero_limit() 
         assert!(matches!(
             make(permutation),
             Err(LocalProgramError::InvalidNodeShape)
-        ));
-    }
-}
-
-#[test]
-fn table_finish_checks_scalar_constants_in_every_grouped_unpivot_mapping() {
-    let make_program = |last_constant: UnpivotConstant| {
-        let (values, layout) = values();
-        let units = vec![crate::fixtures::constant_unit(
-            &[crate::fixtures::integer(7)],
-            &[(0, EvaluationDemand::Value)],
-        )];
-        let unpivot = WriterGroupedUnpivotPlan {
-            grouping_input_slot_id: SlotId::new(1),
-            grouping_output_slot_id: SlotId::new(2),
-            passthrough_output_slot_id: SlotId::new(3),
-            value_output_slot_id: SlotId::new(4),
-            literal_output_slot_ids: vec![SlotId::new(5)],
-            mappings: vec![
-                WriterGroupedUnpivotMapping {
-                    grouping_key: 0,
-                    input_value_slot_id: SlotId::new(1),
-                    constants: vec![UnpivotConstant::Int32List(vec![2])],
-                },
-                WriterGroupedUnpivotMapping {
-                    grouping_key: 1,
-                    input_value_slot_id: SlotId::new(1),
-                    constants: vec![UnpivotConstant::Scalar {
-                        expr_id: crate::fixtures::root(0, 0),
-                        nullable: false,
-                    }],
-                },
-                WriterGroupedUnpivotMapping {
-                    grouping_key: 2,
-                    input_value_slot_id: SlotId::new(1),
-                    constants: vec![last_constant],
-                },
-            ],
-            max_output_rows: 16,
-            max_output_bytes: 1024,
-        };
-        LocalProgramGraph::try_new(
-            vec![
-                ProgramNode::new_local(
-                    ProgramNodeId::new(0),
-                    vec![],
-                    ProgramNodeKind::Values { values },
-                    layout.clone(),
-                ),
-                ProgramNode::new_local(
-                    ProgramNodeId::new(1),
-                    vec![],
-                    ProgramNodeKind::TableFinish {
-                        count_mode: novarocks_result_types::FinishCountMode::WriterReported,
-                        input_roles: novarocks_result_types::FinishInputs {
-                            writer_results: 0,
-                            summaries: Default::default(),
-                        },
-                        summary_layouts: novarocks_result_types::PerKind::empty(),
-                        inputs: vec![ProgramNodeId::new(0)],
-                        expected_targets: vec![WriteTargetOrdinal::try_new(0).unwrap()],
-                        writer_multiplex_layout: layout.clone(),
-                        root_result_layout: layout.clone(),
-                        final_aggregates: WriterFinalAggregatePlan {
-                            prepared: None, // Explicit legacy fixture; no runtime preparation source.
-                            calls: vec![],
-                            unpivot: Some(unpivot),
-                        },
-                    },
-                    layout.clone(),
-                ),
-            ],
-            ProgramNodeId::new(1),
-            &units,
-            profile(),
-            BindingRequirements::try_new(vec![BindingRequirement::TableFinish {
-                node: ProgramNodeId::new(1),
-                layout,
-            }])
-            .unwrap(),
-        )
-    };
-    assert!(
-        make_program(UnpivotConstant::Scalar {
-            expr_id: crate::fixtures::root(0, 0),
-            nullable: false,
-        })
-        .is_ok()
-    );
-    assert!(make_program(UnpivotConstant::Utf8Map(vec![])).is_ok());
-    for index in [1, usize::MAX] {
-        assert!(matches!(
-            make_program(UnpivotConstant::Scalar {
-                expr_id: crate::fixtures::root(0, (index) as u32),
-                nullable: false,
-            }),
-            Err(LocalProgramError::InvalidExpression)
         ));
     }
 }

@@ -38,10 +38,6 @@ pub const MAX_CONNECTOR_STATISTICS_COLUMNS: usize = 1024;
 /// [`StatisticsMetric::RowCount`] metric.
 pub const MAX_CONNECTOR_STATISTICS_METRICS: usize = MAX_CONNECTOR_STATISTICS_COLUMNS * 5;
 
-/// Preferred Arrow grouping size for prepared statistics. A legal leading
-/// artifact can exceed this target and occupy one batch.
-pub const MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES: usize = 32 * 1024 * 1024;
-
 /// Opaque connector token that pins a table's data state. It is deliberately
 /// distinct from `ConnectorTableMetadata::version`, whose current connectors
 /// may use it for a schema-level version.

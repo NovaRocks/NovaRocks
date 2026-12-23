@@ -53,7 +53,7 @@ pub(super) fn build_table_writer(
     })?;
     let factory =
         compiled_table_writer_factory(program, id, owner.id, binding, error, ctx.work_pages)?;
-    let mut build = build_node(program, input, ctx, error, ordered)?;
+    let mut build = build_node(program, input, ctx, error, ordered, false)?;
     if matches!(
         program.graph().nodes()[input.index()].kind(),
         ProgramNodeKind::ExchangeSource { .. }
@@ -178,7 +178,7 @@ pub(super) fn build_table_finish(
             ),
         ));
     };
-    let build = build_node(program, *input, ctx, error, ordered)?;
+    let build = build_node(program, *input, ctx, error, ordered, false)?;
     let mut build = gather_to_one(build, ctx, owner)?;
     owner.push(&mut build.pipeline, Box::new(factory));
     build.stream = StreamDesc::single();
@@ -237,7 +237,7 @@ fn build_logical_finish(
             )?,
         );
     }
-    let mut child = build_node(program, writer, ctx, error, ordered)?;
+    let mut child = build_node(program, writer, ctx, error, ordered, false)?;
     let producers = usize::try_from(child.pipeline.dop)
         .ok()
         .filter(|dop| *dop > 0)

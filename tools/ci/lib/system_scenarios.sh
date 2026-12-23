@@ -72,8 +72,7 @@ import json, sys
 facts = json.load(open(sys.argv[1]))
 if not facts["all_failures_quarantined"]:
     sys.exit(1)
-print("raw FAIL, quarantined " + ", ".join(
-    unit + " (" + entry["reason"].replace("|", "/") + ")" for unit, entry in facts["quarantine"].items()))
+print("raw FAIL, quarantined " + ", ".join(facts["quarantine"]))
 QUARANTINE
 }
 
@@ -128,7 +127,7 @@ ci_run_system_scenarios() {
   fi
   if [ "$list_code" -ne 0 ]; then
     ci_record_system_scenario "<registry>" "FAIL" "0" "$list_log" "-"
-    ci_mark_failure_tail "system scenario discovery failed" "$list_log"
+    ci_mark_failure system-discovery "$list_log"
     return "$list_code"
   fi
 
@@ -139,7 +138,7 @@ ci_run_system_scenarios() {
 
   if [ "${#scenarios[@]}" -eq 0 ]; then
     ci_record_system_scenario "<registry>" "FAIL" "0" "$list_log" "-"
-    ci_mark_failure_tail "system scenario registry is empty" "$list_log"
+    ci_mark_failure empty-system-selection "$list_log"
     return 1
   fi
 
@@ -164,6 +163,7 @@ SELECTION
   local duration
 
   for scenario in "${scenarios[@]}"; do
+    CI_REPORT_MEMBER="$scenario"
     slug="${scenario//\//-}"
     log_path="$CI_RUN_DIR/system/$slug.log"
     artifact_dir="$artifact_root/$slug"
@@ -217,10 +217,7 @@ INPUTS
     fi
     if [ "$code" -ne 0 ]; then
       ci_record_system_scenario "$scenario" "FAIL" "$duration" "$log_path" "$artifact_dir"
-      # The runner already printed the action history, process diagnostics and
-      # an exact rerun command; preserve that tail verbatim rather than
-      # rebuilding a second, weaker failure report here.
-      ci_mark_failure_tail "system scenario $scenario failed" "$log_path"
+      ci_mark_failure system-exit "$log_path"
       if [ "$collect" != true ] || [ "$collection_safe" != true ]; then return "$code"; fi
       [ "$first_failure" -ne 0 ] || first_failure="$code"
       continue
@@ -228,13 +225,14 @@ INPUTS
 
     if [ "$collection_safe" != true ]; then
       ci_record_system_scenario "$scenario" "FAIL" "$duration" "$log_path" "$artifact_dir"
-      ci_mark_failure_tail "system scenario $scenario has incomplete collection facts" "$log_path"
+      ci_mark_failure system-incomplete "$log_path"
       return 1
     fi
     ci_record_system_scenario "$scenario" "PASS" "$duration" "$log_path" "$artifact_dir"
     ci_render_summary "RUNNING"
   done
 
+  CI_REPORT_MEMBER=""
   CI_SYSTEM_COLLECTION_COMPLETE=true
   return "$first_failure"
 }

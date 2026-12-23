@@ -357,13 +357,16 @@ impl StaticLayout {
         let metadata = self.slot_metadata.as_ref()?.get(index)?;
         Some((metadata.binding.value_type(), metadata.unique_id))
     }
-    pub fn value_binding(&self, slot: SlotId) -> Option<&TypedValueBinding> {
-        let index = if let Some(index) = &self.slot_index {
-            index[index.binary_search_by_key(&slot, |entry| entry.0).ok()?].1
+    /// Look up a slot in this layout only. Typed compiled layouts own a sorted index.
+    pub fn slot_position(&self, slot: SlotId) -> Option<usize> {
+        if let Some(index) = &self.slot_index {
+            Some(index[index.binary_search_by_key(&slot, |entry| entry.0).ok()?].1)
         } else {
-            self.slots.iter().position(|actual| *actual == slot)?
-        };
-        Some(&self.slot_metadata.as_ref()?.get(index)?.binding)
+            self.slots.iter().position(|actual| *actual == slot)
+        }
+    }
+    pub fn value_binding(&self, slot: SlotId) -> Option<&TypedValueBinding> {
+        self.value_binding_at(self.slot_position(slot)?)
     }
     pub fn value_binding_at(&self, index: usize) -> Option<&TypedValueBinding> {
         Some(&self.slot_metadata.as_ref()?.get(index)?.binding)

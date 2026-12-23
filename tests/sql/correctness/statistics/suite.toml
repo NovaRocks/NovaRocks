@@ -6,6 +6,10 @@ default_catalog = "default_catalog"
 explicit_only = false
 catalogs = ["ice_rest"]
 
+[case_conditions.analyze_reordered_columns]
+explicit_only = false
+catalogs = ["ice_rest"]
+
 [case_conditions.analyze_synchronous_terminal]
 explicit_only = false
 catalogs = ["ice_rest"]

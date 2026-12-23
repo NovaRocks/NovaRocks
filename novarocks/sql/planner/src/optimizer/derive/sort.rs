@@ -30,14 +30,14 @@ impl DeriveOutput for SortOp {
     fn derive_output(
         &self,
         scalars: &ScalarArena,
-        _children: &[&PhysicalPropertySet],
+        children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
         let distribution = if self.analytic_partition_exprs.is_empty() {
             DistributionSpec::Gather
         } else {
-            scalar_exprs_to_column_ids(scalars, &self.analytic_partition_exprs)
-                .map(DistributionSpec::shuffle_agg)
-                .unwrap_or(DistributionSpec::Gather)
+            children
+                .first()
+                .map_or(DistributionSpec::Any, |child| child.distribution.clone())
         };
         PhysicalPropertySet {
             distribution,
@@ -132,7 +132,13 @@ mod tests {
         .unwrap();
         let op = SortOp {
             items: vec![],
-            analytic_partition_exprs: vec![partition],
+            analytic_partition_exprs: vec![
+                partition,
+                scalars.intern(
+                    crate::optimizer::scalar::ScalarNode::ColumnRef(ColumnId(8)),
+                    scalars.value_type(partition).clone(),
+                ),
+            ],
             partition_limit: None,
             topn_type: None,
         };
@@ -142,9 +148,17 @@ mod tests {
         match &reqs[0].distribution {
             DistributionSpec::HashPartitioned { cols, source } => {
                 assert_eq!(*source, HashSource::ShuffleAgg);
-                assert_eq!(cols.as_slice(), &[ColumnId(7)]);
+                assert_eq!(cols.as_slice(), &[ColumnId(7), ColumnId(8)]);
             }
-            other => panic!("expected ShuffleAgg([c7]), got {other:?}"),
+            other => panic!("expected ShuffleAgg([c7,c8]), got {other:?}"),
         }
+        let input = PhysicalPropertySet {
+            distribution: DistributionSpec::shuffle_join([ColumnId(7)]),
+            ordering: OrderingSpec::Any,
+        };
+        assert_eq!(
+            op.derive_output(&scalars, &[&input]).distribution,
+            input.distribution
+        );
     }
 }

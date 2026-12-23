@@ -25,9 +25,9 @@ use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, DeliveryRequirement, Distribution, Edge,
     EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource, Fragment, FragmentBuilder,
     FragmentCuts, FragmentId, FragmentOutputPort, FragmentPackage, FragmentPackageAdmission,
-    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, OutputRole,
-    PipelineDopDomain, PlanBuilder, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
-    ResultField, ResultPort, ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueOrigin,
+    FragmentPackageInput, FragmentSink, NodeId, OutputRole, PipelineDopDomain, PlanBuilder,
+    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
+    ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueOrigin,
     extract_fragment_packages,
 };
 use novarocks_scalar_types::{
@@ -177,20 +177,17 @@ pub(super) fn constant_key() -> (Arc<LocalProgram>, ProgramRootRef) {
             ty: integer,
         }]),
     };
-    let pruning = FrozenFragmentPruning::try_new(fragment_id, vec![], &Control).unwrap();
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
             version: PlanVersionId::try_new([220; 16]).unwrap(),
             constants,
             fragment,
 
-            pruning,
             cuts: FragmentCuts::default(),
             result: Some(result),
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         admission(),
@@ -362,20 +359,14 @@ pub(super) fn id_key(deep: &FunctionValueType) -> (Arc<LocalProgram>, ProgramRoo
         .unwrap();
     builder.set_result_port(result).unwrap();
     let plan = builder.finish().unwrap();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
-        );
         admissions.insert(id, admission());
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &Control,
     )

@@ -1,4 +1,64 @@
+-- query 11
+-- types	bigint
+_col0
+0
+
+-- query 12
+-- types	bigint
+_col0
+0
+
+-- query 13
+-- types	bigint
+_col0
+0
+
 -- query 14
+-- types	bigint
+_col0
+0
+
+-- query 16
+-- types	bigint
+_col0
+64
+
+-- query 17
+-- types	bigint
+_col0
+64
+
+-- query 28
+-- types	bigint
+_col0
+0
+
+-- query 29
+-- types	bigint
+_col0
+0
+
+-- query 31
+-- types	bigint
+_col0
+1
+
+-- query 32
+-- types	bigint
+_col0
+1
+
+-- query 43
+-- types	bigint
+_col0
+100
+
+-- query 44
+-- types	bigint
+_col0
+100
+
+-- query 58
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
@@ -68,7 +128,7 @@ PLAN FRAGMENT 3
      min-max stats
      predicates: c.c IS NOT NULL
 
--- query 16
+-- query 60
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH

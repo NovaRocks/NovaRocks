@@ -273,13 +273,16 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
             .unwrap()
         };
         let sparse = input(&[0]);
-        validate_root_chunk(&sparse).unwrap();
+        validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &sparse).unwrap();
         assert!(matches!(
             boundary.try_push_for_test(&state, RawInput::for_test(sparse)),
             InputResult::Accepted(Ok(_))
         ));
         let result = boundary.drive_for_test(&state).unwrap().output.unwrap();
-        assert!(validate_root_chunk(&result).is_ok());
+        assert!(
+            validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &result)
+                .is_ok()
+        );
         let dictionary = result.columns()[0]
             .as_any()
             .downcast_ref::<DictionaryArray<arrow::datatypes::Int32Type>>()

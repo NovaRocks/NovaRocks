@@ -108,17 +108,6 @@ fn extract(
     source: &SqlAuthoredPhysicalPlan,
     reads: BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
 ) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = source
-        .plan()
-        .fragments()
-        .keys()
-        .map(|&id| {
-            (
-                id,
-                FrozenFragmentPruning::try_new(id, Vec::new(), &Control).unwrap(),
-            )
-        })
-        .collect();
     let admissions = source
         .plan()
         .fragments()
@@ -129,7 +118,6 @@ fn extract(
         source.plan(),
         &reads,
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &Control,
     )

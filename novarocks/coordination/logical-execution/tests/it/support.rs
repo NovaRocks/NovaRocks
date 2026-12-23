@@ -17,8 +17,8 @@
 
 use novarocks_cluster_types::WorkerProcessId;
 pub use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptRequestToken,
-    ExecutionEffect, IdSeed, MonotonicInstant, OperationIds,
+    AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, ExecutionEffect, IdSeed,
+    MonotonicInstant, OperationIds,
     logical_port::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody, LogicalToAttemptBody},
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -118,7 +118,6 @@ pub struct Fixture {
     pub now: MonotonicInstant,
     pub run: Option<LogicalActionId>,
     token: u64,
-    port_action: u64,
     pub steps: usize,
 }
 impl Fixture {
@@ -134,7 +133,6 @@ impl Fixture {
             now: MonotonicInstant::ORIGIN,
             run: None,
             token: 1,
-            port_action: 1,
             steps: 0,
         }
     }
@@ -234,11 +232,8 @@ impl Fixture {
         );
     }
     pub fn port(&mut self, body: AttemptToLogicalBody) {
-        let action = self.port_action;
-        self.port_action += 1;
         self.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
             activation: activation(1),
-            action: AttemptActionId::new(NonZeroU64::new(action).unwrap()),
             body,
         })));
     }
@@ -299,15 +294,14 @@ impl Fixture {
         }
     }
     pub fn seal(&mut self) {
-        let effect=self.take(|b|matches!(b,LogicalEffectBody::AttemptPort(p) if matches!(p.body,LogicalToAttemptBody::SealRequest{..})));
+        let effect=self.take(|b|matches!(b,LogicalEffectBody::AttemptPort(p) if matches!(p.body,LogicalToAttemptBody::SealRequest)));
         let LogicalEffectBody::AttemptPort(p) = effect.body else {
             unreachable!()
         };
-        let LogicalToAttemptBody::SealRequest { token } = p.body else {
+        let LogicalToAttemptBody::SealRequest = p.body else {
             unreachable!()
         };
         self.port(AttemptToLogicalBody::SealResult {
-            token,
             result: Ok(std::sync::Arc::from([])),
         });
     }

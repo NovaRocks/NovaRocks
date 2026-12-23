@@ -21,53 +21,35 @@
 //! aggregates every writer's rows and emits them through the ordinary result
 //! sink; the coordinator fetches them like any other result and turns them back
 //! into a complete prepared write set here.
+//! Resolve each (target, ordinal) against the manifest frozen for the
+//! computation. Only complete streams with EOF can produce a prepared set.
 //!
-//! Two things make this different from decoding a user query result:
-//!
-//! * the relation is engine machinery and is never shown to a SQL client, so it
-//!   is decoded by column position against the frozen write relation rather
-//!   than by the statement's output columns;
-//! * a set is complete or it does not exist. A prefix that arrives without an
-//!   observed EOF is not "most of a write" -- it is no write at all, and the
-//!   only method that can produce a complete set takes the EOF as its
-//!   precondition.
-//!
-//! This is also a trust boundary: the same budgets the writer and the root
-//! backend already charged are charged again here, because a coordinator that
-//! trusted a backend's arithmetic would have no way to notice a backend that
-//! got it wrong.
-//!
-//! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
+//! Design: ADR-0372 (docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)
 
 use crate::query_execution::internal_result_cpu::InternalResultRetention;
 use crate::query_execution::root_record_assembly::{
     RootRecordAssembly, RootRecordAssemblyError, RootRecordDomain,
 };
 use novarocks_result_types::{DeleteVerificationCounts, PerKind, SummaryKind};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 #[cfg(test)]
-use arrow::array::{
-    Array, BinaryArray, FixedSizeBinaryArray, Int8Array, Int32Array, Int64Array, ListArray,
-    MapArray, StringArray, StructArray,
-};
+use arrow::array::{Array, BinaryArray, FixedSizeBinaryArray, Int8Array, Int32Array, Int64Array};
 use novarocks_connector_api::connector::StatisticsArtifactIdentity;
 #[cfg(test)]
 use novarocks_connector_api::connector::write_stack::{
-    ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
-    ROOT_WRITE_RESULT_FRAGMENT_INDEX, ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX,
-    ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_INDEX, ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_INDEX,
-    ROOT_WRITE_RESULT_KIND_INDEX, ROOT_WRITE_RESULT_MATCHED_INDEX,
-    ROOT_WRITE_RESULT_PROPERTIES_INDEX, ROOT_WRITE_RESULT_REQUESTED_INDEX,
-    ROOT_WRITE_RESULT_ROW_COUNT_INDEX, ROOT_WRITE_RESULT_TARGET_INDEX, RootWriteResultSchema,
+    ROOT_WRITE_RESULT_FRAGMENT_INDEX, ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_INDEX,
+    ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_INDEX, ROOT_WRITE_RESULT_KIND_INDEX,
+    ROOT_WRITE_RESULT_MATCHED_INDEX, ROOT_WRITE_RESULT_PREFIX_COLUMNS,
+    ROOT_WRITE_RESULT_REQUESTED_INDEX, ROOT_WRITE_RESULT_ROW_COUNT_INDEX,
+    ROOT_WRITE_RESULT_TARGET_INDEX, RootWriteResultSchema,
 };
 use novarocks_connector_api::connector::write_stack::{
     RootRowKind, RootWriteResultMembershipValidator, RootWriteResultRowShape,
     WriteRowCountAccumulator, WriteStatisticsArtifact, row_count_from_wire,
-    target_ordinal_from_wire, validate_artifact_draft_nested_values,
+    target_ordinal_from_wire,
 };
 use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
-use novarocks_connector_types::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES;
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 #[cfg(test)]
@@ -318,11 +300,9 @@ fn fragment_decode_author(
 /// write session generation. It is never reconstructed from RPC wire data.
 #[derive(Clone, Debug)]
 pub(crate) struct RootWriteDecodeContract {
-    expected_targets: BTreeSet<WriteTargetOrdinal>,
-    expected_artifacts: Vec<(WriteTargetOrdinal, StatisticsArtifactIdentity)>,
+    expected_targets: BTreeMap<WriteTargetOrdinal, std::ops::Range<usize>>,
+    expected_artifacts: Vec<StatisticsArtifactIdentity>,
     declared_summary_kinds: PerKind<()>,
-    #[cfg(test)]
-    schema: RootWriteResultSchema,
 }
 
 impl RootWriteDecodeContract {
@@ -335,37 +315,33 @@ impl RootWriteDecodeContract {
             query_targets,
         )
         .map_err(|error| format!("write Root query target set: {error}"))?;
-        let expected_targets = query_targets.iter().copied().collect::<BTreeSet<_>>();
-        if expected_targets.len() != query_targets.len() {
-            return Err("write Root query target set contains a duplicate ordinal".into());
-        }
+        let mut expected_targets = BTreeMap::new();
         let by_ordinal = session_targets
             .iter()
             .map(|target| (target.ordinal(), target))
             .collect::<BTreeMap<_, _>>();
-        let mut expected_artifacts = BTreeSet::new();
-        for target in &expected_targets {
+        let mut expected_artifacts = Vec::new();
+        for target in query_targets {
             let plan = by_ordinal.get(target).ok_or_else(|| {
                 format!(
                     "write Root query target {} is outside the sealed write session",
                     target.get()
                 )
             })?;
-            for requirement in plan.statistics().requirements() {
-                if !expected_artifacts.insert((*target, requirement.artifact().clone())) {
-                    return Err(format!(
-                        "write Root contract repeats an artifact for target {}",
-                        target.get()
-                    ));
-                }
-            }
+            let start = expected_artifacts.len();
+            // WriteStatisticsContract already established unique identities.
+            expected_artifacts.extend(
+                plan.statistics()
+                    .requirements()
+                    .iter()
+                    .map(|r| r.artifact().clone()),
+            );
+            expected_targets.insert(*target, start..expected_artifacts.len());
         }
         Ok(Self {
             expected_targets,
-            expected_artifacts: expected_artifacts.into_iter().collect(),
+            expected_artifacts,
             declared_summary_kinds,
-            #[cfg(test)]
-            schema: RootWriteResultSchema::new(),
         })
     }
 
@@ -374,31 +350,35 @@ impl RootWriteDecodeContract {
         targets: impl IntoIterator<Item = WriteTargetOrdinal>,
         artifacts: impl IntoIterator<Item = (WriteTargetOrdinal, StatisticsArtifactIdentity)>,
     ) -> Self {
+        let mut expected_artifacts = Vec::new();
+        let mut expected_targets = BTreeMap::new();
+        let artifacts = artifacts.into_iter().collect::<Vec<_>>();
+        for target in targets {
+            let start = expected_artifacts.len();
+            expected_artifacts.extend(
+                artifacts
+                    .iter()
+                    .filter(|(t, _)| *t == target)
+                    .map(|(_, id)| id.clone()),
+            );
+            expected_targets.insert(target, start..expected_artifacts.len());
+        }
         Self {
-            expected_targets: targets.into_iter().collect(),
-            expected_artifacts: artifacts
-                .into_iter()
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
+            expected_targets,
+            expected_artifacts,
             declared_summary_kinds: PerKind::empty(),
-            schema: RootWriteResultSchema::new(),
         }
     }
 }
 
-/// Accumulates the root result relation across fetched batches.
-/// One Root write result row, from either the Arrow relation or a relayed
-/// record. Absent values are the row's nulls.
+/// A single record from the relay or test Arrow input.
 struct RootWriteRow<'a> {
     kind: RootRowKind,
     target: Option<i32>,
     count: Option<i64>,
     fragment: Option<&'a [u8]>,
-    field_values: Option<Vec<Option<i32>>>,
-    blob_type: Option<&'a str>,
+    ordinal: usize,
     body: Option<&'a [u8]>,
-    pairs: Option<Vec<(Option<&'a str>, Option<&'a str>)>>,
     verification: [Option<i64>; 3],
     fingerprint: Option<[u8; 16]>,
 }
@@ -420,7 +400,6 @@ pub(crate) struct RootWriteResultDecoder {
     statistics_seen: Vec<bool>,
     _statistics_seen_receipt: Option<ConnectorPayloadRetentionGuard>,
     membership: RootWriteResultMembershipValidator,
-    property_bytes: usize,
     root_eof: bool,
     retention: Option<InternalResultRetention>,
     #[cfg(test)]
@@ -451,7 +430,6 @@ impl RootWriteResultDecoder {
             statistics_seen: vec![false; artifacts],
             _statistics_seen_receipt: None,
             membership: RootWriteResultMembershipValidator::default(),
-            property_bytes: 0,
             root_eof: false,
             retention: None,
             #[cfg(test)]
@@ -510,13 +488,15 @@ impl RootWriteResultDecoder {
             return Err("write Root emitted a trailing batch after EOF".into());
         }
         let schema = chunk.schema();
-        if schema.as_ref() != self.contract.schema.arrow_schema().as_ref() {
-            return Err(format!(
-                "write Root schema mismatch: expected {:?}, received {:?}",
-                self.contract.schema.arrow_schema(),
-                schema
-            )
-            .into());
+        let width = self
+            .contract
+            .expected_targets
+            .values()
+            .map(|range| range.len())
+            .max()
+            .unwrap_or(0);
+        if !RootWriteResultSchema::new(width).matches_arrow_schema(schema.as_ref()) {
+            return Err(format!("write Root schema mismatch: received {schema:?}").into());
         }
         let columns = chunk.columns();
         let kinds = downcast::<Int8Array>(&columns[ROOT_WRITE_RESULT_KIND_INDEX], "kind")?;
@@ -527,15 +507,6 @@ impl RootWriteResultDecoder {
             &columns[ROOT_WRITE_RESULT_FRAGMENT_INDEX],
             "commit fragment",
         )?;
-        let input_fields = downcast::<ListArray>(
-            &columns[ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX],
-            "input fields",
-        )?;
-        let blob_types =
-            downcast::<StringArray>(&columns[ROOT_WRITE_RESULT_BLOB_TYPE_INDEX], "blob type")?;
-        let bodies = downcast::<BinaryArray>(&columns[ROOT_WRITE_RESULT_BODY_INDEX], "body")?;
-        let properties =
-            downcast::<MapArray>(&columns[ROOT_WRITE_RESULT_PROPERTIES_INDEX], "properties")?;
         let requested =
             downcast::<Int64Array>(&columns[ROOT_WRITE_RESULT_REQUESTED_INDEX], "requested")?;
         let matched = downcast::<Int64Array>(&columns[ROOT_WRITE_RESULT_MATCHED_INDEX], "matched")?;
@@ -555,84 +526,50 @@ impl RootWriteResultDecoder {
             let kind = RootRowKind::from_wire(kinds.value(row)).map_err(|error| {
                 RootWriteDecodeFailure::source(error).context("root write result row kind")
             })?;
-            let field_values = if input_fields.is_null(row) {
-                None
+            let records = if kind == RootRowKind::ArtifactDraft {
+                width
             } else {
-                let fields = input_fields.value(row);
-                let fields = fields
-                    .as_any()
-                    .downcast_ref::<Int32Array>()
-                    .ok_or_else(|| "write Root input_fields item is not Int32".to_string())?;
-                Some(
-                    (0..fields.len())
-                        .map(|index| (!fields.is_null(index)).then(|| fields.value(index)))
-                        .collect::<Vec<_>>(),
-                )
+                1
             };
-            let entries = if properties.is_null(row) {
-                None
-            } else {
-                Some(properties.value(row))
-            };
-            let pairs = match &entries {
-                None => None,
-                Some(entries) => {
-                    let entries =
-                        entries
-                            .as_any()
-                            .downcast_ref::<StructArray>()
-                            .ok_or_else(|| {
-                                "write Root properties entries are not Struct".to_string()
-                            })?;
-                    let keys = entries
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .ok_or_else(|| "write Root property keys are not Utf8".to_string())?;
-                    let values = entries
-                        .column(1)
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .ok_or_else(|| "write Root property values are not Utf8".to_string())?;
-                    Some(
-                        (0..entries.len())
-                            .map(|index| {
-                                (
-                                    (!keys.is_null(index)).then(|| keys.value(index)),
-                                    (!values.is_null(index)).then(|| values.value(index)),
-                                )
-                            })
-                            .collect::<Vec<_>>(),
-                    )
+            for ordinal in 0..records {
+                let body = if kind == RootRowKind::ArtifactDraft {
+                    let column = downcast::<BinaryArray>(
+                        &columns[ROOT_WRITE_RESULT_PREFIX_COLUMNS + ordinal],
+                        "statistics",
+                    )?;
+                    if column.is_null(row) {
+                        continue;
+                    }
+                    Some(column.value(row))
+                } else {
+                    None
+                };
+                if let Some((target, fragment)) = self.apply_row(RootWriteRow {
+                    kind,
+                    target: (!targets.is_null(row)).then(|| targets.value(row)),
+                    count: (!counts.is_null(row)).then(|| counts.value(row)),
+                    fragment: (!fragments.is_null(row)).then(|| fragments.value(row)),
+                    ordinal,
+                    body,
+                    verification: [requested, matched, insufficient]
+                        .map(|values| (!values.is_null(row)).then(|| values.value(row))),
+                    fingerprint: (!fingerprint.is_null(row)).then(|| {
+                        fingerprint
+                            .value(row)
+                            .try_into()
+                            .expect("validated fingerprint width")
+                    }),
+                })? {
+                    self.record_fragment_arrival()?;
+                    self.retain_test_fragment(target, fragment)?;
                 }
-            };
-            if let Some((target, fragment)) = self.apply_row(RootWriteRow {
-                kind,
-                target: (!targets.is_null(row)).then(|| targets.value(row)),
-                count: (!counts.is_null(row)).then(|| counts.value(row)),
-                fragment: (!fragments.is_null(row)).then(|| fragments.value(row)),
-                field_values,
-                blob_type: (!blob_types.is_null(row)).then(|| blob_types.value(row)),
-                body: (!bodies.is_null(row)).then(|| bodies.value(row)),
-                pairs,
-                verification: [requested, matched, insufficient]
-                    .map(|values| (!values.is_null(row)).then(|| values.value(row))),
-                fingerprint: (!fingerprint.is_null(row)).then(|| {
-                    fingerprint
-                        .value(row)
-                        .try_into()
-                        .expect("validated fingerprint width")
-                }),
-            })? {
-                self.record_fragment_arrival()?;
-                self.retain_test_fragment(target, fragment)?;
             }
         }
         Ok(())
     }
 
     /// Validate complete local domain consumption before the coordinator
-    /// records End. This count is relation rows, not affected write rows.
+    /// records End. Count complete records, including each individual draft.
     pub(crate) fn check_relay_end(&self, output_rows: u64) -> Result<(), RootWriteDecodeFailure> {
         self.relay_assembly.finish()?;
         if output_rows != self.relayed_record_count {
@@ -792,33 +729,6 @@ impl RootWriteResultDecoder {
         let header = view.header();
         let kind = header.kind();
         let artifact = kind == RootRowKind::ArtifactDraft;
-        let _row_scratch = if artifact {
-            self.retention
-                .as_ref()
-                .map(|retention| {
-                    let fields = std::alloc::Layout::array::<Option<i32>>(header.field_count())
-                        .map_err(|_| {
-                            RootWriteDecodeFailure::source(write_artifact_size_overflow())
-                        })?;
-                    let properties = std::alloc::Layout::array::<(Option<&str>, Option<&str>)>(
-                        header.property_count(),
-                    )
-                    .map_err(|_| RootWriteDecodeFailure::source(write_artifact_size_overflow()))?;
-                    let bytes = fields
-                        .size()
-                        .checked_add(properties.size())
-                        .ok_or_else(|| {
-                            RootWriteDecodeFailure::source(write_artifact_size_overflow())
-                        })?;
-                    retention
-                        .spi_guard()
-                        .reserve_owned_bytes(bytes)
-                        .map_err(RootWriteDecodeFailure::source)
-                })
-                .transpose()?
-        } else {
-            None
-        };
         let verification = view.delete_verification().map(|value| value.into_wire());
         self.apply_row(RootWriteRow {
             kind,
@@ -832,14 +742,8 @@ impl RootWriteResultDecoder {
                 .transpose()
                 .map_err(|_| "write Root record row count exceeds i64".to_string())?,
             fragment: (kind == RootRowKind::PreparedFragment).then(|| view.fragment()),
-            field_values: artifact.then(|| view.field_ids().map(Some).collect()),
-            blob_type: artifact.then(|| view.blob_type()),
+            ordinal: header.artifact_ordinal() as usize,
             body: artifact.then(|| view.body()),
-            pairs: artifact.then(|| {
-                view.properties()
-                    .map(|(key, value)| (Some(key), Some(value)))
-                    .collect()
-            }),
             verification: verification.map_or([None; 3], |(counts, _)| counts.map(Some)),
             fingerprint: verification.map(|(_, fingerprint)| fingerprint),
         })
@@ -854,10 +758,8 @@ impl RootWriteResultDecoder {
             target,
             count,
             fragment,
-            field_values,
-            blob_type,
+            ordinal,
             body,
-            pairs,
             verification,
             fingerprint,
         } = row;
@@ -868,10 +770,7 @@ impl RootWriteResultDecoder {
                     target,
                     row_count: count,
                     fragment_len: fragment.map(<[u8]>::len),
-                    input_fields_len: field_values.as_ref().map(Vec::len),
-                    blob_type_len: blob_type.map(str::len),
                     body_len: body.map(<[u8]>::len),
-                    properties_len: pairs.as_ref().map(Vec::len),
                     requested: verification[0],
                     matched: verification[1],
                     insufficient_keys: verification[2],
@@ -926,7 +825,7 @@ impl RootWriteResultDecoder {
                         RootWriteDecodeFailure::source(error).context("write Root target ordinal")
                     },
                 )?;
-                if !self.contract.expected_targets.contains(&target) {
+                if !self.contract.expected_targets.contains_key(&target) {
                     return Err(format!(
                         "write Root names target {} outside this query's frozen set",
                         target.get()
@@ -941,74 +840,19 @@ impl RootWriteResultDecoder {
                         RootWriteDecodeFailure::source(error).context("write Root artifact target")
                     },
                 )?;
-                if !self.contract.expected_targets.contains(&target) {
-                    return Err(format!(
+                let range = self.contract.expected_targets.get(&target).ok_or_else(|| {
+                    format!(
                         "write Root artifact names target {} outside this query's frozen set",
                         target.get()
                     )
-                    .into());
-                }
-                let field_values = field_values.expect("validated above");
-                let pairs = pairs.expect("validated above");
-                let validation_receipt = self
-                    .retention
-                    .as_ref()
-                    .map(|retention| {
-                        use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
-                        let fields =
-                            fresh_table_layout::<i32, ()>(field_values.len()).map_err(|_| {
-                                RootWriteDecodeFailure::source(write_artifact_size_overflow())
-                            })?;
-                        let keys = fresh_table_layout::<&str, ()>(pairs.len()).map_err(|_| {
-                            RootWriteDecodeFailure::source(write_artifact_size_overflow())
-                        })?;
-                        let bytes = fields
-                            .request_bytes_upper_bound
-                            .checked_add(keys.request_bytes_upper_bound)
-                            .ok_or_else(|| {
-                                RootWriteDecodeFailure::source(write_artifact_size_overflow())
-                            })?;
-                        retention
-                            .spi_guard()
-                            .reserve_owned_bytes(bytes)
-                            .map_err(RootWriteDecodeFailure::source)
-                    })
-                    .transpose()?;
-                validate_artifact_draft_nested_values(&field_values, &pairs).map_err(|error| {
-                    RootWriteDecodeFailure::source(error).context("write Root artifact values")
                 })?;
-                drop(validation_receipt);
-                let field_ids = field_values
-                    .iter()
-                    .map(|field| field.expect("validated non-null field"));
-                let blob_type = blob_type.expect("validated above");
-                StatisticsArtifactIdentity::validate_borrowed(field_ids.clone(), blob_type)
-                    .map_err(|error| {
-                        RootWriteDecodeFailure::source(error)
-                            .context("write Root artifact identity")
-                    })?;
-                let index = self
-                    .contract
-                    .expected_artifacts
-                    .binary_search_by(|(expected_target, expected)| {
-                        expected_target
-                            .cmp(&target)
-                            .then_with(|| {
-                                expected
-                                    .input_fields()
-                                    .iter()
-                                    .copied()
-                                    .cmp(field_ids.clone())
-                            })
-                            .then_with(|| expected.blob_type().cmp(blob_type))
-                    })
-                    .map_err(|_| {
-                        format!(
-                            "write Root emitted an unexpected artifact for target {}",
-                            target.get()
-                        )
-                    })?;
-                let expected = &self.contract.expected_artifacts[index].1;
+                let index = range.clone().nth(ordinal).ok_or_else(|| {
+                    format!(
+                        "write Root emitted an unexpected artifact ordinal {ordinal} for target {}",
+                        target.get()
+                    )
+                })?;
+                let expected = &self.contract.expected_artifacts[index];
                 if self.statistics_seen[index] {
                     return Err(format!(
                         "write Root emitted a duplicate artifact for target {}: {expected:?}",
@@ -1017,34 +861,7 @@ impl RootWriteResultDecoder {
                     .into());
                 }
                 let body = body.expect("validated above");
-                let row_property_bytes = pairs
-                    .iter()
-                    .try_fold(0usize, |total, (key, value)| {
-                        total
-                            .checked_add(key.expect("validated property key").len())?
-                            .checked_add(value.expect("validated property value").len())
-                    })
-                    .ok_or_else(
-                        || RootWriteDecodeFailure::source(write_artifact_size_overflow()),
-                    )?;
-                let next_property_bytes = charge_total(
-                    self.property_bytes,
-                    row_property_bytes,
-                    MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
-                    "write Root artifact properties",
-                )?;
-                let count = pairs.len();
                 let copy_body = || bytes::Bytes::copy_from_slice(body);
-                let copy_properties = || {
-                    let mut properties = BTreeMap::new();
-                    for (key, value) in pairs {
-                        properties.insert(
-                            key.expect("validated property key").to_owned(),
-                            value.expect("validated property value").to_owned(),
-                        );
-                    }
-                    properties
-                };
                 let draft = match &self.retention {
                     Some(retention) => {
                         let author = retention.spi_guard();
@@ -1060,40 +877,19 @@ impl RootWriteResultDecoder {
                         let body = author
                             .allocate_owned(body_bytes, copy_body)
                             .map_err(RootWriteDecodeFailure::source)?;
-                        let properties = if count == 0 {
-                            None
-                        } else {
-                            let bytes =
-                                novarocks_scalar_types::owned_resources::btree::node_layout::<
-                                    String,
-                                    String,
-                                >()
-                                .ok()
-                                .and_then(|layout| layout.size().checked_mul(count))
-                                .and_then(|bytes| bytes.checked_add(row_property_bytes))
-                                .ok_or_else(|| {
-                                    RootWriteDecodeFailure::source(write_artifact_size_overflow())
-                                })?;
-                            Some(
-                                author
-                                    .allocate_owned(bytes, copy_properties)
-                                    .map_err(RootWriteDecodeFailure::source)?,
-                            )
-                        };
-                        StatisticsArtifactDraft::from_retained_parts(identity, body, properties)
+                        StatisticsArtifactDraft::from_retained_parts(identity, body, None)
                             .map_err(RootWriteDecodeFailure::source)?
                     }
                     None => StatisticsArtifactDraft::from_identity(
                         expected.clone(),
                         copy_body(),
-                        copy_properties(),
+                        BTreeMap::new(),
                     )
                     .map_err(RootWriteDecodeFailure::source)?,
                 };
                 self.statistics
                     .push(WriteStatisticsArtifact::new(target, draft));
                 self.statistics_seen[index] = true;
-                self.property_bytes = next_property_bytes;
             }
         }
         Ok(None)
@@ -1123,17 +919,14 @@ impl RootWriteResultDecoder {
         {
             return Err("write Root is missing declared summary kind DeleteVerification".into());
         }
-        if self.statistics.len() != self.contract.expected_artifacts.len() {
-            let missing = self
-                .contract
-                .expected_artifacts
+        for (target, range) in &self.contract.expected_targets {
+            if let Some(ordinal) = self.statistics_seen[range.clone()]
                 .iter()
-                .zip(&self.statistics_seen)
-                .find(|(_, seen)| !**seen);
-            return Err(format!(
-                "write Root artifact membership is incomplete; missing {missing:?}"
-            )
-            .into());
+                .position(|seen| !*seen)
+            {
+                let identity = &self.contract.expected_artifacts[range.start + ordinal];
+                return Err(format!("write Root artifact membership is incomplete; missing target {} ordinal {ordinal}: {identity:?}",target.get()).into());
+            }
         }
         self.statistics.sort_unstable_by(|left, right| {
             left.target()
@@ -1160,29 +953,6 @@ fn write_artifact_size_overflow() -> ConnectorError {
         ConnectorErrorKind::ResourceExhausted,
         "write statistics result backing size overflows",
     )
-}
-
-fn charge_total(
-    current: usize,
-    additional: usize,
-    limit: usize,
-    label: &str,
-) -> Result<usize, RootWriteDecodeFailure> {
-    let total = current.checked_add(additional).ok_or_else(|| {
-        RootWriteDecodeFailure::source(novarocks_connector_types::ConnectorError::new(
-            novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-            format!("{label} budget overflow"),
-        ))
-    })?;
-    if total > limit {
-        return Err(RootWriteDecodeFailure::source(
-            novarocks_connector_types::ConnectorError::new(
-                novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-                format!("{label} budget exceeded"),
-            ),
-        ));
-    }
-    Ok(total)
 }
 
 #[cfg(test)]

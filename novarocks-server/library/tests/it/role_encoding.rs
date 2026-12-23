@@ -206,7 +206,6 @@ fn round_trip(rows: usize, padding_bytes: usize) {
             p::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let pruning = p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &control).unwrap();
     let result = p::ResultPort {
         fragment: fragment.id(),
         output: fragment.nodes()[&node].output.clone(),
@@ -222,14 +221,12 @@ fn round_trip(rows: usize, padding_bytes: usize) {
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([0x72; 16]).unwrap(),
             fragment,
-            pruning,
             constants: p::ConstantPools::empty(),
             cuts: p::FragmentCuts::default(),
             result: Some(result),
             parameters: SemanticParameters::default(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,

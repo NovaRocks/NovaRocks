@@ -15,13 +15,8 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Test Objective:
--- 1. Lock in the G3 contract: a BROADCAST Inner Join preserves its left
---    child's distribution through passthrough join output derivation.
---    G4 source-aware semantics then require a ShuffleAgg exchange before
---    a downstream Window keyed on a narrower analytic partition.
--- 2. Regression guard for "Broadcast preserves left output" + the
---    G4 rule that ShuffleJoin output does not satisfy narrower ShuffleAgg.
+-- Each scan is partitioned once. Both inner joins preserve the single
+-- probe key, so the window requires only a sort above the joins.
 DROP TABLE IF EXISTS ${case_db}.g3_bj_left;
 DROP TABLE IF EXISTS ${case_db}.g3_bj_right;
 DROP TABLE IF EXISTS ${case_db}.g3_bj_small;
@@ -34,9 +29,6 @@ INSERT INTO ${case_db}.g3_bj_small VALUES ROW(1, 1000);
 ANALYZE ${case_db}.g3_bj_left;
 ANALYZE ${case_db}.g3_bj_right;
 ANALYZE ${case_db}.g3_bj_small;
--- Inner BROADCAST(small) join above an INNER SHUFFLE join keyed on a.k.
--- Window keyed on a.k must add a ShuffleAgg HASH EXCHANGE above the
--- Broadcast output instead of reusing the ShuffleJoin source directly.
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k, a.v, b.w, ROW_NUMBER() OVER (PARTITION BY a.k ORDER BY a.v NULLS FIRST) AS rn
 FROM ${case_db}.g3_bj_left  a

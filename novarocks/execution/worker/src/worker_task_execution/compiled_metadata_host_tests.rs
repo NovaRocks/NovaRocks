@@ -199,7 +199,7 @@ fn project_metadata_explicit_direct_product_cannot_lend_rpc_provenance() {
             panic!("only the real interpreter issues this output")
         }
     };
-    let direct = CompiledTaskProgram::direct(compiled.program, output.runtime_filters);
+    let direct = CompiledTaskProgram::direct(compiled.program);
     assert!(matches!(
         direct.program().graph().nodes()[project(direct.program()).index()].kind(),
         ProgramNodeKind::Project { .. }

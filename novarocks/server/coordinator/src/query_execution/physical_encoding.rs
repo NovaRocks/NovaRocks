@@ -655,7 +655,7 @@ fn encode_static_packages(
     let submission = compiled_plan_submission_facts(&candidate, &topology)?;
     let provenance = mint_encoding_provenance();
     let mut catalogs = BTreeMap::new();
-    let artifacts = map_checked_packages(
+    let (artifacts, bindings) = map_checked_packages(
         &candidate,
         encodings,
         &writes,
@@ -691,11 +691,11 @@ fn encode_static_packages(
     let plan_facts = AttemptPlanFacts::from_completed(
         scheduling,
         completed_plan_edge_facts(plan)?,
-        completed_plan_scan_facts(plan, encodings)?,
+        completed_plan_scan_facts(plan, &bindings, encodings)?,
         submission,
         // The attempt deploys the plan's filters by the same plan-global
         // binding numbering each package's cuts carry.
-        AttemptRuntimeFilterFacts::from_completed(plan, control)?,
+        AttemptRuntimeFilterFacts::from_completed(plan, &bindings, control)?,
         // A plan that writes states which targets its root delivers, because
         // that is what the commit is taken over; a read plan says none.
         completed_plan_write_root_facts(plan, !written.is_empty())?,
@@ -987,8 +987,9 @@ fn completed_plan_scheduling_facts(
 /// connector was offered; the plan says which runtime filter constrains which
 /// produced value. Resolving the two here, once, is what lets the attempt
 /// carry already-matched pairs instead of names to be matched again later.
-fn completed_plan_scan_facts(
+pub(super) fn completed_plan_scan_facts(
     plan: &PhysicalPlan,
+    bindings: &[novarocks_physical_plan::RuntimeFilterBinding],
     encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
 ) -> Result<Vec<AttemptScanFacts>, String> {
     // The physical plan owns the one global binding numbering. This FE
@@ -996,9 +997,7 @@ fn completed_plan_scan_facts(
     // on other endpoints (including ordered JoinBuildKey producers).
     let mut runtime_filters =
         BTreeMap::<(FragmentId, NodeId), Vec<(u32, novarocks_physical_plan::ValueId)>>::new();
-    for binding in
-        novarocks_physical_plan::runtime_filter_bindings(plan).map_err(|error| error.to_string())?
-    {
+    for binding in bindings {
         let novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) = binding.role
         else {
             continue;
@@ -1017,7 +1016,7 @@ fn completed_plan_scan_facts(
         runtime_filters
             .entry((binding.fragment, binding.node))
             .or_default()
-            .push((binding.binding_id, *value));
+            .push((binding.binding_id.get(), *value));
     }
     let mut scans = Vec::new();
     for fragment in plan.fragments().values() {
@@ -1637,7 +1636,6 @@ mod tests {
                 encoded.topology,
                 completed_plan_topology(&plan).expect("topology")
             );
-            assert!(encoded.compiled_fragments.carries_runtime_filter_bindings());
             assert!(encoded.plan_facts.scans().is_empty());
             assert_eq!(encoded.access.iter().count(), 0);
             assert_eq!(
@@ -1656,7 +1654,6 @@ mod tests {
                     i32::try_from(fragment.root().get()).unwrap()
                 );
                 assert!(!facts.declares_table_writer());
-                assert!(facts.carries_runtime_filter_bindings());
                 let expected_targets = match fragment.sink() {
                     FragmentSink::Result | FragmentSink::RootResult(_) => Vec::new(),
                     FragmentSink::Stream { edge } => {
@@ -1764,6 +1761,259 @@ mod tests {
 
     /// Decode the FE's own v2 bytes and compile every fragment with the
     /// independent local compiler, as a BE host would.
+    fn ordered_filter_plan(
+        second_c: bool,
+        invalid_tail: bool,
+    ) -> Result<PhysicalPlan, novarocks_physical_plan::BuildError> {
+        use arrow::{
+            array::{BooleanArray, Int32Array},
+            datatypes::{DataType, Field, Schema},
+            record_batch::RecordBatch,
+        };
+        use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
+        use novarocks_physical_plan as p;
+        use novarocks_scalar_types::{EvaluationDemand, ValueTypeStorageLifetime};
+        let fields = [
+            Field::new("id", DataType::Int32, false),
+            Field::new("a", DataType::Boolean, false),
+            Field::new("b", DataType::Boolean, true),
+            Field::new("c", DataType::Boolean, false),
+        ]
+        .map(Arc::new);
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(fields.to_vec())),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2, 3, 4])),
+                Arc::new(BooleanArray::from(vec![true, true, true, false])),
+                Arc::new(BooleanArray::from(vec![
+                    Some(true),
+                    Some(true),
+                    None,
+                    Some(true),
+                ])),
+                Arc::new(BooleanArray::from(vec![true, second_c, true, true])),
+            ],
+        )
+        .unwrap();
+        let id = p::FragmentId::new(1);
+        let mut builder = p::FragmentBuilder::new(id);
+        let mut node = builder.reserve_node_id()?;
+        let types = fields
+            .each_ref()
+            .map(|field| p::ValueType::new(field.data_type().clone(), field.is_nullable()));
+        let values = types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                builder.add_value(
+                    ty.clone(),
+                    p::ValueOrigin::NodeOutput {
+                        node,
+                        output_ordinal: u32::try_from(i).unwrap(),
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        builder.add_system_relation(
+            node,
+            values.clone().into(),
+            fields.into(),
+            p::SystemRelationData::Batches {
+                batches: Arc::from([batch]),
+                storage: ValueTypeStorageLifetime::pure(),
+            },
+        )?;
+        let control = SqlCompileControl::unbounded();
+        for (column, count) in [(1, 32_768), (2, 32_768), (3, 1)] {
+            let input = node;
+            node = builder.reserve_node_id()?;
+            let draft = builder.unit(node)?;
+            let definition = draft
+                .add(None, types[column].clone(), ExprKind::input(values[column]))
+                .unwrap();
+            let mut predicates = (0..count)
+                .map(|_| {
+                    draft
+                        .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
+                        .unwrap()
+                })
+                .collect::<Box<[_]>>();
+            if column == 3 && invalid_tail {
+                predicates[0] = RootOrdinal::new(1);
+            }
+            builder.add_filter(node, input, predicates)?;
+            let ports = builder.node_ports(node)?;
+            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+            let sealed = builder
+                .take_unit_builder(node)?
+                .seal(ports, &mut work)
+                .unwrap();
+            let unit = sealed.finish(BTreeMap::new(), &mut work).unwrap();
+            work.finish().unwrap();
+            builder.install_unit(node, Arc::new(unit))?;
+        }
+        let fragment = builder
+            .finish_definition(
+                node,
+                FragmentSink::Result,
+                PipelineDopDomain {
+                    min: 1,
+                    max: 1,
+                    requires_power_of_two: false,
+                },
+                p::StagePlacementPolicy::Singleton,
+            )
+            .unwrap();
+        let mut plan = p::PlanBuilder::new(PlanVersionId::try_new([9; 16]).unwrap());
+        plan.add_fragment(fragment)?;
+        plan.set_result_port(p::ResultPort {
+            fragment: id,
+            output: p::OutputPort {
+                node,
+                columns: values.clone().into(),
+            },
+            fields: values
+                .iter()
+                .zip(types)
+                .zip(["id", "a", "b", "c"])
+                .map(|((&value, ty), name)| p::ResultField {
+                    domain: p::ResultValueDomain::Plain,
+                    name: name.into(),
+                    alias: None,
+                    value,
+                    ty,
+                })
+                .collect(),
+        })?;
+        Ok(plan.finish_observed(&control).unwrap())
+    }
+
+    #[test]
+    fn ordered_filters_execute_the_original_frozen_package_and_bind_the_tail() {
+        use arrow::array::{BooleanArray, Int32Array};
+        use novarocks_connector_api::PureConnectorProgramCatalog;
+        use novarocks_expression::{
+            CompiledFilterConjunctionInstance, EvaluationInput, testkit::PassThroughCallHost,
+        };
+        use novarocks_functions::{KernelEvaluationControl, KernelFailure, Selection};
+        use novarocks_local_compiler::{
+            LocalCompileOptions, compile_fragment, validate_fragment_connectors,
+        };
+        use novarocks_local_program::ProgramNodeKind;
+        use novarocks_physical_plan::BuildError;
+        use novarocks_plan_codec::physical_package_v2::{
+            PackageDecodeLimits, decode_fragment_package,
+        };
+        use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+        use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
+        use std::num::NonZeroUsize;
+        struct Evaluation;
+        impl KernelEvaluationControl for Evaluation {
+            fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+                Ok(())
+            }
+            fn wait(&self, _: std::time::Duration) -> Result<(), KernelFailure> {
+                panic!("input references never wait")
+            }
+        }
+        assert!(
+            matches!(ordered_filter_plan(false,true),Err(BuildError::UndefinedRoot{root,..}) if root.get()==1)
+        );
+        let control = SqlCompileControl::unbounded();
+        let connectors =
+            PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &control).unwrap();
+        let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
+        let functions = identity_only();
+        for second_c in [false, true] {
+            let plan = ordered_filter_plan(second_c, false).unwrap();
+            let candidate = CompletedPhysicalPlanCandidate::for_program(plan, &control).unwrap();
+            let encoded = encode_static_packages(
+                candidate,
+                &BTreeMap::new(),
+                &compiled_carrier(),
+                None,
+                &control,
+                EncodingAuthor::SemanticFixture,
+            )
+            .unwrap();
+            let artifact = encoded.compiled_fragments.get(1).unwrap();
+            let decoded = decode_fragment_package(
+                artifact.content().bytes(),
+                &model,
+                &PackageDecodeLimits::FROZEN,
+                &control,
+            )
+            .unwrap();
+            let validated =
+                validate_fragment_connectors(Arc::new(decoded), &connectors, &control).unwrap();
+            let program = compile_fragment(
+                validated,
+                &functions,
+                LocalCompileOptions {
+                    pipeline_dop: NonZeroUsize::MIN,
+                    root_sink_dop: Some(NonZeroUsize::MIN),
+                    kernel_abi: novarocks_local_program::KernelAbiVersion::CURRENT,
+                    constants: crate::application::test_constant_policy(),
+                },
+                &control,
+            )
+            .unwrap();
+            let nodes = program.graph().nodes();
+            let mut batch = nodes
+                .iter()
+                .find_map(|node| match node.kind() {
+                    ProgramNodeKind::SystemRelation { batches } => {
+                        Some(batches.batches()[0].clone())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let mut filters = nodes.iter().filter_map(|node| match node.kind() {
+                ProgramNodeKind::Filter { predicates, .. } => Some(predicates),
+                _ => None,
+            });
+            let tail = if second_c { vec![1, 2] } else { vec![1] };
+            for (count, expected) in [(32_768, vec![1, 2, 3]), (32_768, vec![1, 2]), (1, tail)] {
+                let predicates = filters.next().unwrap();
+                assert_eq!(predicates.len(), count);
+                let sites = predicates
+                    .iter()
+                    .map(|site| (program.unit(site.unit).unwrap().clone(), site.root))
+                    .collect::<Vec<_>>();
+                let mut instance = CompiledFilterConjunctionInstance::try_new_with_allocator(
+                    &sites,
+                    &Evaluation,
+                    None,
+                )
+                .unwrap();
+                let mask = instance
+                    .evaluate(
+                        EvaluationInput::Batch {
+                            batch: &batch,
+                            source: None,
+                        },
+                        Selection::all(batch.num_rows()),
+                        &Evaluation,
+                        &mut PassThroughCallHost,
+                    )
+                    .unwrap();
+                let mask = mask.as_any().downcast_ref::<BooleanArray>().unwrap();
+                batch = arrow::compute::filter_record_batch(&batch, mask).unwrap();
+                assert_eq!(
+                    batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int32Array>()
+                        .unwrap()
+                        .values()
+                        .as_ref(),
+                    expected.as_slice()
+                );
+            }
+            assert!(filters.next().is_none());
+        }
+    }
+
     fn compiled_programs(
         sql: &str,
         functions: Arc<PureEngineFunctionCatalog>,

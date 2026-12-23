@@ -43,7 +43,7 @@ pub struct SelectedUtf8List<'a> {
     len: usize,
 }
 /// One selected ordinary UTF-8 map in its original entry order. Empty, duplicate
-/// and NULL keys/values are preserved; no Unpivot-specific policy is imposed.
+/// and NULL keys/values are preserved.
 pub struct SelectedUtf8Map<'a> {
     source: &'a ConstantValue,
     keys: &'a ArrayData,

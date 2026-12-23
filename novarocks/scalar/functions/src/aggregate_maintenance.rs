@@ -1064,6 +1064,11 @@ pub enum AggregateSemantics {
     BitwiseOr,
     BitwiseXor,
     Checksum,
+    GeometricMean,
+    Skewness,
+    Kurtosis,
+    RegressionSlope,
+    RegressionIntercept,
 }
 
 // Design: ADR-0364 (docs/adr/ADR-0364-preserve-grouping-before-pruning-aggregate-order.md)
@@ -1073,7 +1078,15 @@ impl AggregateSemantics {
     pub fn ignores_input_order(self) -> bool {
         matches!(
             self,
-            Self::BitwiseAnd | Self::BitwiseOr | Self::BitwiseXor | Self::Checksum
+            Self::BitwiseAnd
+                | Self::BitwiseOr
+                | Self::BitwiseXor
+                | Self::Checksum
+                | Self::GeometricMean
+                | Self::Skewness
+                | Self::Kurtosis
+                | Self::RegressionSlope
+                | Self::RegressionIntercept
         )
     }
 }

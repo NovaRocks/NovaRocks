@@ -243,13 +243,11 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
                 constants: pools,
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(FragmentId::new(37), vec![], &c).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: BTreeMap::new(),
             },
             admission,

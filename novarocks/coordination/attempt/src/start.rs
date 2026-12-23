@@ -20,7 +20,6 @@
 
 use crate::config::{CoordinationBudgets, FrozenTransportLimits, TaskUpdateRetryPolicy};
 use crate::ids::IdSeed;
-use crate::input::AttemptSourceId;
 use novarocks_coordination_types::{AttemptActivation, MonotonicInstant};
 use novarocks_execution_types::descriptor::FragmentNodeId;
 use novarocks_execution_types::{
@@ -102,28 +101,10 @@ pub struct AttemptStart {
     pub plan: FrozenAttemptPlan,
     pub ids: IdSeed,
     pub initial_now: MonotonicInstant,
-    pub sources: AttemptSources,
     /// Whether the original host registered a development root observer.
     pub observe_dev_root: bool,
     /// Whether the original host collects the final lifecycle RF rollup.
     pub observe_lifecycle_diagnostics: bool,
-}
-
-/// Fixed roles from the original actor registration. These identities and
-/// mailbox geometry are metadata, with no admission or access authority.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttemptSources {
-    pub actor: AttemptSourceId,
-    /// Exact logical owner producer, independent of the attempt actor identity.
-    pub owner: AttemptSourceId,
-    pub publication: AttemptSourceId,
-    pub process: AttemptSourceId,
-    pub backend_source: AttemptSourceId,
-    pub transport: AttemptSourceId,
-    pub subscription: AttemptSourceId,
-    pub observation: AttemptSourceId,
-    pub membership: AttemptSourceId,
-    pub mailbox: [usize; 4],
 }
 
 /// The codec includes the enclosing repeated/optional field prefix in each size.

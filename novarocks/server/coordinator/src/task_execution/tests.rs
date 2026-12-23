@@ -27,6 +27,7 @@ use crate::query_execution::attempt_plan_facts::AttemptPartitionKind;
 use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
 use crate::rpc::fragment_encoder::frozen::tests as frozen_tests;
 use crate::rpc::fragment_encoder::frozen::{FragmentArtifact, StaticSinkTarget};
+use novarocks_attempt::{effect::OperationIntent, input::OperationReply};
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::task_execution::{OperationKind, TaskIdentity};
@@ -1067,8 +1068,7 @@ fn a_union_node_counts_every_producer_of_every_edge_that_feeds_it() {
 }
 
 #[test]
-fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
-    use super::host::{geometry::AttemptHostGeometry, publication::PublicationRecord};
+fn original_manifest_and_passive_activation_form_one_attempt_projection() {
     use super::manifest_projection::{
         AttemptActivationInputs, AttemptManifestProjection, AttemptPlanPolicy,
         ManifestAttemptInputs,
@@ -1077,12 +1077,9 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
     use novarocks_attempt::{
         AttemptCore, Core,
         config::CoordinationBudgets,
-        effect::Publication,
         ids::IdSeed,
-        input::PublicationApplied,
         publication::{ProtocolMembership, ProtocolPublication},
     };
-    use novarocks_control_runtime_core::identity::ScopeId;
     use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicInstant};
     use novarocks_execution::task_execution::{
         CredentialDomainId, CredentialEpoch, CredentialUpdate, NodeExecutionRef,
@@ -1173,18 +1170,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
     let mut protocol_facts = prepared.publications.protocol_facts.take().unwrap();
     drop(manifest);
 
-    let geometry = AttemptHostGeometry::derive(
-        ScopeId::new(1).unwrap(),
-        NonZeroUsize::new(roster.len()).unwrap(),
-        task_count,
-        CoordinationBudgets::DEFAULT.control_permits,
-        &[],
-        true,
-        0,
-    )
-    .unwrap();
-    let mut creation_header_preparation =
-        super::host::transport::CreationHeaderMaterialPreparation::new();
+    let mut creation_header_preparation = super::send::CreationHeaderMaterialPreparation::new();
     creation_header_preparation
         .freeze(
             &FakeCreationHeader,
@@ -1219,12 +1205,7 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         Box::new([]),
         &mut next,
     )
-    .unwrap()
-    .bind_sources(geometry.sources);
-    assert_eq!(
-        geometry.actor_config(&projected.start).unwrap().mailbox,
-        geometry.sources.mailbox,
-    );
+    .unwrap();
     let plan = &projected.start.plan;
     assert_eq!(projected.start.activation.identity, activation);
     assert_eq!(plan.wait_caps, wait_caps);
@@ -1279,13 +1260,11 @@ fn original_manifest_and_passive_activation_form_one_attempt_host_projection() {
         selected_failure: None,
         root_success_sealed: false,
     };
-    let mut publication =
-        PublicationRecord::new(activation, projected.publications.protocol, None, None);
-    assert_eq!(
+    let mut publication = projected.publications.protocol;
+    assert!(
         publication
-            .publish(&Publication::ProtocolBatch(initial), None)
-            .unwrap(),
-        PublicationApplied::ProtocolBatch { published: true },
+            .publish_core_batch(activation, &initial)
+            .unwrap()
     );
     assert!(
         protocol_facts
@@ -1308,4 +1287,174 @@ pub(crate) fn split_component_chain_graph() -> TaskGraph {
     let schedule = chain_schedule(&[0], &[1]);
     build_graph(&schedule, &chain_edges(), &backends(2), 64)
         .expect("the original split component chain is a legal graph")
+}
+
+pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
+    use novarocks_attempt::{
+        config::{CoordinationBudgets, FrozenTransportLimits},
+        ids::IdSeed,
+        start::{
+            AttemptStart, FrozenAttemptPlan, FrozenCreation, FrozenHeader, FrozenTask,
+            FrozenTaskGraph, OperationSize, PayloadRef,
+        },
+    };
+    use novarocks_coordination_types::{
+        AttemptActivation, AttemptActivationIdentity, AttemptCompletionPolicy,
+        AttemptLifecyclePolicy, MonotonicInstant,
+    };
+    use std::time::Duration;
+    let positive = |n| NonZeroU64::new(n).unwrap();
+    let graph = crate::task_execution::tests::unstarted_chain_graph();
+    let root = graph.root_identity();
+    let original = graph.task(root.task_id()).unwrap();
+    let node_execution = original.node_execution();
+    let activation = AttemptActivationIdentity::from_parts(92, root.query_execution_id(), 1);
+    let coordination = CoordinationBudgets::DEFAULT;
+    AttemptStart {
+        activation: AttemptActivation {
+            identity: activation,
+            policy: AttemptLifecyclePolicy {
+                completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
+                retain_diagnostics: false,
+                observe_task_summaries: false,
+            },
+        },
+        plan: FrozenAttemptPlan {
+            graph: FrozenTaskGraph {
+                root,
+                tasks: [(
+                    root.task_id(),
+                    FrozenTask {
+                        identity: root,
+                        node_execution,
+                        fragment_id: original.fragment_id(),
+                        split_plan_nodes: Box::new([]),
+                        creation: FrozenCreation {
+                            resource: PayloadRef(positive(1)),
+                            size: OperationSize {
+                                request: 256,
+                                reply: 256,
+                            },
+                        },
+                    },
+                )]
+                .into(),
+                stages: [(root.stage_id(), Box::<[_]>::from([root]))].into(),
+                edges: Default::default(),
+            },
+            writers: Default::default(),
+            summary_sources: Default::default(),
+            wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
+            max_error_duration: Duration::from_secs(20),
+            statement_deadline: None,
+            headers: [(
+                node_execution,
+                FrozenHeader {
+                    material: PayloadRef(positive(2)),
+                    size: OperationSize {
+                        request: 256,
+                        reply: 256,
+                    },
+                    has_runtime_filter: false,
+                },
+            )]
+            .into(),
+            coordination,
+            transport: {
+                let limits = novarocks_rpc_codec::TransportBudget::DEFAULT.message_limits();
+                let field = |control| {
+                    let method = crate::rpc::task_transport::wire::apply_method(control);
+                    novarocks_rpc_codec::operation::wire_size::apply_response_limit_size(
+                        crate::rpc::transport::apply_response_limit(limits, method),
+                    )
+                };
+                FrozenTransportLimits {
+                    ordinary_request_max_bytes: limits.request_max_bytes(false),
+                    ordinary_response_max_bytes: limits.response_max_bytes(false),
+                    control_request_max_bytes: limits.request_max_bytes(true),
+                    control_response_max_bytes: limits.response_max_bytes(true),
+                    ordinary_response_limit_field_bytes: field(false),
+                    control_response_limit_field_bytes: field(true),
+                }
+            },
+            retry: Default::default(),
+            pumps: Box::new([]),
+            require_all_task_terminals: false,
+        },
+        ids: IdSeed::new(1, 100),
+        initial_now: MonotonicInstant::from_origin(Duration::ZERO),
+        observe_dev_root: false,
+        observe_lifecycle_diagnostics: false,
+    }
+}
+
+// This chain sends no split updates. Every installed scan still publishes
+// its actual empty queue, including the closed state at termination.
+pub(crate) fn chain_queues(
+    nodes: &[novarocks_execution_types::PlanNodeId],
+    closed: bool,
+) -> novarocks_execution_types::SplitProgressSnapshot {
+    nodes
+        .iter()
+        .copied()
+        .map(|plan_node_id| novarocks_execution_types::SplitProgress {
+            plan_node_id,
+            received_through: None,
+            dequeued_through: None,
+            queued_items: 0,
+            queued_bytes: 0,
+            window_bytes: novarocks_rpc_codec::connector_read::SPLIT_QUEUE_WINDOW_BYTES,
+            closed,
+        })
+        .collect()
+}
+
+pub(crate) fn accepted(op: &OperationIntent) -> OperationReply {
+    use novarocks_attempt::{
+        effect::TaskDomainIntent,
+        input::{AckPayload, OperationReplyResult},
+    };
+    use novarocks_execution_types::{
+        CreateTaskReceipt, NodeExecutionReceipt, NodeExecutionState, OperationOutcome,
+        TaskDomainReceipt, TaskStatus, UpdateTaskReceipt, operation::OperationResult,
+    };
+    let acknowledgement = match op {
+        OperationIntent::CreationHeader { node_execution, .. } => AckPayload::NodeExecution(
+            NodeExecutionReceipt::new(*node_execution, NodeExecutionState::Active),
+        ),
+        OperationIntent::CreateTask { identity, .. } => AckPayload::Create(Box::new(
+            CreateTaskReceipt::new(*identity, TaskStatus::created(*identity)),
+        )),
+        OperationIntent::UpdateTask {
+            identity, domain, ..
+        } => {
+            let receipt = match domain.as_ref() {
+                TaskDomainIntent::OpenExchangeEdges { edges } => {
+                    TaskDomainReceipt::OpenExchangeEdges {
+                        opened: edges.clone(),
+                    }
+                }
+                TaskDomainIntent::CloseExchangeDestination { destinations } => {
+                    TaskDomainReceipt::CloseExchangeDestination {
+                        destinations: destinations.clone(),
+                    }
+                }
+                other => panic!(
+                    "no split or dynamic input exists in the frozen preinstalled prefix: {other:?}"
+                ),
+            };
+            AckPayload::Update(UpdateTaskReceipt::new(*identity, receipt))
+        }
+        other => panic!("unexpected operation during initial subscriptions: {other:?}"),
+    };
+
+    OperationReply {
+        operation_id: op.operation_id(),
+        kind: op.kind(),
+        result: OperationReplyResult::Worker(OperationResult::Verdict {
+            outcome: OperationOutcome::Accepted,
+            detail: None,
+            acknowledgement: Some(acknowledgement),
+        }),
+    }
 }

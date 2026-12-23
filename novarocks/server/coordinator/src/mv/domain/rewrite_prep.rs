@@ -58,7 +58,7 @@ pub(crate) fn admitted_runtime(
     }
 }
 
-// Design: ADR-0370 (docs/adr/ADR-0370-keep-sql-completion-independent-of-estimated-batch-bytes.md)
+// Design: ADR-0374 (docs/adr/ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md)
 // Match the StarRocks default candidate limit. Count names before any lake
 // reads, including ineligible names and aliases for the same public UUID.
 const MAX_REWRITE_NAMES: usize = 16;

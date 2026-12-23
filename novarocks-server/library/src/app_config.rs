@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::deployment_config::PreparedCatalogDeployment;
-use novarocks_attempt::config::{CoordinationBudgets, DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET};
+use novarocks_attempt::config::DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET;
 use novarocks_cluster_types::ClusterRole;
 use novarocks_execution::runtime::execution_runtime::{
     DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES, DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
@@ -309,7 +309,6 @@ pub struct RuntimeConfig {
     pub query_control_task_update_retry_error_duration_ms: u64,
     pub query_control_task_update_retry_initial_backoff_ms: u64,
     pub query_control_task_update_retry_max_backoff_ms: u64,
-    pub task_dispatch_control_permits: usize,
     pub task_preparation_max_workers: usize,
     pub task_operation_create_wait_cap_ms: u64,
     pub task_operation_update_wait_cap_ms: u64,
@@ -615,10 +614,6 @@ fn default_query_control_task_update_retry_max_backoff_ms() -> u64 {
     1_000
 }
 
-fn default_task_dispatch_control_permits() -> usize {
-    CoordinationBudgets::DEFAULT.control_permits
-}
-
 fn default_task_preparation_max_workers() -> usize {
     novarocks_worker::TaskPreparationLimits::default().workers()
 }
@@ -644,20 +639,8 @@ fn duration_millis(value: Duration) -> u64 {
 }
 
 fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
-    let nonzero_counts = [
-        (
-            "runtime.task_dispatch_control_permits",
-            runtime.task_dispatch_control_permits,
-        ),
-        (
-            "runtime.task_preparation_max_workers",
-            runtime.task_preparation_max_workers,
-        ),
-    ];
-    for (field, value) in nonzero_counts {
-        if value == 0 {
-            bail!("{field} must be greater than 0");
-        }
+    if runtime.task_preparation_max_workers == 0 {
+        bail!("runtime.task_preparation_max_workers must be greater than 0");
     }
     if runtime.task_status_subscription_error_budget == 0 {
         bail!("runtime.task_status_subscription_error_budget must be greater than 0");
@@ -1015,7 +998,6 @@ impl Default for RuntimeConfig {
                 default_query_control_task_update_retry_initial_backoff_ms(),
             query_control_task_update_retry_max_backoff_ms:
                 default_query_control_task_update_retry_max_backoff_ms(),
-            task_dispatch_control_permits: default_task_dispatch_control_permits(),
             task_preparation_max_workers: default_task_preparation_max_workers(),
             task_operation_create_wait_cap_ms: default_task_operation_create_wait_cap_ms(),
             task_operation_update_wait_cap_ms: default_task_operation_update_wait_cap_ms(),

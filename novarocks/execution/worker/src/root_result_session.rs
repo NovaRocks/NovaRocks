@@ -1459,7 +1459,7 @@ impl RootResultSession for RpcRootResultSession {
                 return Err(io_error(cause));
             }
         }
-        validate_root_chunk(original.chunk()).map_err(io_error)?;
+        validate_root_chunk(self.spec().contract.kind(), original.chunk()).map_err(io_error)?;
         let mut state = self.shared.state();
         if let Some(cause) = self.shared.input_refusal(&state) {
             drop(state);

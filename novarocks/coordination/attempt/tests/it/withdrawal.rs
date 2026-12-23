@@ -37,16 +37,13 @@ fn stop_keeps_prefix_and_withdraws_only_unstarted_business() {
         "cancel original query",
         ExecutionFailureSite::Coordinator,
     ));
-    let step = run.turn(
-        run.sources.owner,
-        AttemptInput::Port(LogicalToAttempt {
-            activation: run.activation,
-            body: LogicalToAttemptBody::Stop {
-                reason: AttemptStopReason::LogicalExecutionFailed,
-                failure: original,
-            },
-        }),
-    );
+    let step = run.turn(AttemptInput::Port(LogicalToAttempt {
+        activation: run.activation,
+        body: LogicalToAttemptBody::Stop {
+            reason: AttemptStopReason::LogicalExecutionFailed,
+            failure: original,
+        },
+    }));
     assert!(step.stop_producing);
     let ids: BTreeSet<_> = step
         .effects
@@ -58,13 +55,10 @@ fn stop_keeps_prefix_and_withdraws_only_unstarted_business() {
         .collect();
     assert!(ids.contains(&first));
     assert_eq!(ids.len(), 3);
-    let step = run.turn(
-        run.sources.transport,
-        AttemptInput::Executor(ExecutorFact::Withdrawn {
-            effect: first,
-            outcome: WithdrawalOutcome::TooLate,
-        }),
-    );
+    let step = run.turn(AttemptInput::Executor(ExecutorFact::Withdrawn {
+        effect: first,
+        outcome: WithdrawalOutcome::TooLate,
+    }));
     assert!(step.stop_producing);
     let effects = run.send(first, lost(&batch.items()[0]));
     assert!(
@@ -81,23 +75,17 @@ fn only_same_send_withdrawal_releases_the_current_establish_generation() {
     assert!(effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::HeaderDispatch{send,settlement:AttemptIssueSettlement::TransportUnknown,..} if send==first))));
     run.send(first, lost(&batch.items()[0]));
     run.now = run.core.next_deadline().unwrap();
-    let step = run.turn(run.sources.actor, AttemptInput::Timer);
+    let step = run.turn(AttemptInput::Timer);
     let next=step.effects.iter().find(|e|matches!(&e.body,EffectBody::SendBatch{batch:other} if other.backend==batch.backend)).unwrap();
     assert_ne!(next.id, first);
-    let stale = run.turn(
-        run.sources.transport,
-        AttemptInput::Executor(ExecutorFact::Withdrawn {
-            effect: first,
-            outcome: WithdrawalOutcome::DefinitelyUnsent,
-        }),
-    );
+    let stale = run.turn(AttemptInput::Executor(ExecutorFact::Withdrawn {
+        effect: first,
+        outcome: WithdrawalOutcome::DefinitelyUnsent,
+    }));
     assert!(stale.effects.is_empty());
-    let current = run.turn(
-        run.sources.transport,
-        AttemptInput::Executor(ExecutorFact::Withdrawn {
-            effect: next.id,
-            outcome: WithdrawalOutcome::DefinitelyUnsent,
-        }),
-    );
+    let current = run.turn(AttemptInput::Executor(ExecutorFact::Withdrawn {
+        effect: next.id,
+        outcome: WithdrawalOutcome::DefinitelyUnsent,
+    }));
     assert!(current.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::HeaderDispatch{send,settlement:AttemptIssueSettlement::DefinitelyUnsent,..} if send==next.id))));
 }

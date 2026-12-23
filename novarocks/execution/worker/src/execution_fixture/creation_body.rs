@@ -190,7 +190,7 @@ pub(crate) fn package(fragment: Fragment, constants: ConstantPools, cuts: Fragme
                         novarocks_result_types::FrozenRootOutput::InternalFacts(
                             novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
                         ) => {
-                            ["input_fields", "blob_type", "body", "properties"][ordinal].to_owned()
+                            format!("analyze_body_{ordinal}")
                         }
                         _ => format!("result-{ordinal}"),
                     },
@@ -215,7 +215,6 @@ pub(crate) fn package(fragment: Fragment, constants: ConstantPools, cuts: Fragme
         FragmentPackageInput {
             constants,
             version: PlanVersionId::try_new([1; 16]).unwrap(),
-            pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control).unwrap(),
             fragment,
 
             cuts,
@@ -223,7 +222,6 @@ pub(crate) fn package(fragment: Fragment, constants: ConstantPools, cuts: Fragme
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         FragmentPackageAdmission {
@@ -446,56 +444,12 @@ impl Body {
     }
     #[cfg(test)]
     pub(crate) fn bounded_statistics() -> Self {
-        Self::bounded_statistics_with_field_id(7)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn bounded_statistics_with_field_id(field_id: i32) -> Self {
-        use arrow::array::{
-            BinaryArray, Int32Array, ListArray, MapArray, StringArray, StructArray,
-        };
-        use arrow::buffer::OffsetBuffer;
+        use arrow::array::BinaryArray;
         let mut builder = FragmentBuilder::new(FragmentId::new(7));
         let child = NodeId::new(9);
         let root = NodeId::new(10);
         let binary = pool(
             Arc::new(BinaryArray::from(vec![[255_u8, 0, 3].as_slice()])),
-            false,
-        );
-        let label = pool(Arc::new(StringArray::from(vec!["theta"])), false);
-        let list = pool(
-            Arc::new(ListArray::new(
-                Arc::new(Field::new("item", DataType::Int32, false)),
-                OffsetBuffer::new(vec![0_i32, 1].into()),
-                Arc::new(Int32Array::from(vec![field_id])),
-                None,
-            )),
-            false,
-        );
-        let entries_fields = arrow::datatypes::Fields::from(vec![
-            Field::new("key", DataType::Utf8, false),
-            Field::new("value", DataType::Utf8, false),
-        ]);
-        let entries = StructArray::new(
-            entries_fields.clone(),
-            vec![
-                Arc::new(StringArray::from(Vec::<String>::new())),
-                Arc::new(StringArray::from(Vec::<String>::new())),
-            ],
-            None,
-        );
-        let map = pool(
-            Arc::new(MapArray::new(
-                Arc::new(Field::new(
-                    "entries",
-                    DataType::Struct(entries_fields),
-                    false,
-                )),
-                OffsetBuffer::new(vec![0_i32, 0].into()),
-                entries,
-                None,
-                false,
-            )),
             false,
         );
         let input = builder
@@ -532,83 +486,36 @@ impl Body {
                 Box::from([input]),
             )
             .unwrap();
-        let mut outputs = Vec::new();
-        for (ordinal, value) in [
-            list.value_type(),
-            label.value_type(),
-            binary.value_type(),
-            map.value_type(),
-        ]
-        .iter()
-        .enumerate()
-        {
-            outputs.push(
-                builder
-                    .add_value(
-                        (*value).clone(),
-                        ValueOrigin::NodeOutput {
-                            node: root,
-                            output_ordinal: ordinal as u32,
-                        },
-                    )
-                    .unwrap(),
-            );
-        }
+        // Group the binary input itself so this host fixture exercises the real
+        // aggregate and final projection without requiring a connector catalogue.
+        let properties = builder.node_output_properties(child).unwrap().clone();
         let unit = builder.unit(root).unwrap();
-        let label_expression = unit
-            .add(
-                None,
-                label.value_type().clone(),
-                ExprKind::Constant(ConstantReference {
-                    pool: ConstantPoolId::new(1),
-                    ordinal: 0,
-                }),
-            )
+        let expr = unit
+            .add(None, binary.value_type().clone(), ExprKind::input(input))
             .unwrap();
-        let label_root = unit
-            .root(
-                label_expression,
-                EvaluationDemand::Value,
-                RootScope::Port(0),
-            )
+        let key = unit
+            .root(expr, EvaluationDemand::Value, RootScope::Port(0))
             .unwrap();
         builder
-            .add_row_rewriting(
-                root,
-                child,
-                Some(&BTreeMap::new()),
-                outputs.clone().into_boxed_slice(),
-                NodeKind::Unpivot {
-                    spec: UnpivotSpec {
-                        passthrough: Box::default(),
-                        value_output: outputs[2],
-                        literal_outputs: Box::from([outputs[0], outputs[1], outputs[3]]),
-                        mappings: Box::from([UnpivotValueMapping {
-                            input,
-                            constants: Box::from([
-                                UnpivotConstant::Int32List(ConstantReference {
-                                    pool: ConstantPoolId::new(2),
-                                    ordinal: 0,
-                                }),
-                                UnpivotConstant::Scalar(label_root),
-                                UnpivotConstant::Utf8Map(ConstantReference {
-                                    pool: ConstantPoolId::new(3),
-                                    ordinal: 0,
-                                }),
-                            ]),
-                        }]),
-                        max_output_rows: 4096,
-                        max_output_bytes: 32 << 20,
-                    },
+            .insert_node_unchecked(PhysicalNode {
+                expressions: None,
+                id: root,
+                inputs: Box::from([child]),
+                required_inputs: Box::from([properties.clone()]),
+                output_properties: properties,
+                output: OutputPort {
+                    node: root,
+                    columns: Box::from([input]),
                 },
-            )
+                kind: NodeKind::Aggregate {
+                    group_by: Box::from([(key, input)]),
+                    calls: Box::default(),
+                    grouping: AggregateGrouping::Complete,
+                },
+            })
             .unwrap();
         let mut constants = ConstantPools::empty();
-        for (id, source) in [binary, label, list, map].into_iter().enumerate() {
-            constants
-                .insert(ConstantPoolId::new(id as u32), source)
-                .unwrap();
-        }
+        constants.insert(ConstantPoolId::new(0), binary).unwrap();
         finish(
             builder,
             root,

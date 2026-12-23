@@ -165,11 +165,48 @@ SELECT g, count(DISTINCT x % 2) AS kinds,
 FROM ${case_db}.filter_two_phase GROUP BY g;
 
 -- query 17
+-- @float_epsilon=1e-12
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH EXCHANGE
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+SELECT g, geometric_mean(x ORDER BY part_id DESC) FILTER (WHERE keep_row) AS gm,
+       skewness(x) FILTER (WHERE NOT keep_row) AS skew,
+       kurtosis(x) FILTER (WHERE keep_row) AS excess,
+       regr_slope(2e0 * x + 3, CAST(x AS DOUBLE)) FILTER (WHERE keep_row) AS slope,
+       regr_intercept(2e0 * x + 3, CAST(x AS DOUBLE)) FILTER (WHERE NOT keep_row) AS intercept,
+       geometric_mean(x) FILTER (WHERE part_id = 1 AND keep_row) AS sparse_mean,
+       regr_slope(x, x) FILTER (WHERE false) AS empty_slope
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 18
+-- @float_epsilon=1e-12
+-- @explain_contains=HASH AGGREGATE (SINGLE,
+-- @explain_not_contains=HASH AGGREGATE (LOCAL,
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
+SELECT g, geometric_mean(x ORDER BY part_id DESC) FILTER (WHERE keep_row) AS gm,
+       skewness(x) FILTER (WHERE NOT keep_row) AS skew,
+       kurtosis(x) FILTER (WHERE keep_row) AS excess,
+       regr_slope(2e0 * x + 3, CAST(x AS DOUBLE)) FILTER (WHERE keep_row) AS slope,
+       regr_intercept(2e0 * x + 3, CAST(x AS DOUBLE)) FILTER (WHERE NOT keep_row) AS intercept,
+       geometric_mean(x) FILTER (WHERE part_id = 1 AND keep_row) AS sparse_mean,
+       regr_slope(x, x) FILTER (WHERE false) AS empty_slope
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 19
+-- @float_epsilon=1e-12
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+-- Each y occurs at x = y and x = y + 100. Reducing to one x per y changes the slope.
+SELECT g, count(DISTINCT part_id) AS kinds,
+       regr_slope(CAST(part_id AS DOUBLE), CAST(x AS DOUBLE)) AS slope
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 20
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.filter_two_phase;
 
--- query 18
+-- query 21
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.approx_distinct_vectors (
     part_id INTEGER, g INTEGER, x BIGINT
@@ -178,7 +215,7 @@ INSERT INTO ${case_db}.approx_distinct_vectors
 SELECT CAST((x - 1) % 6 AS INTEGER), 7, x
 FROM TABLE(sequence(1, 8192)) AS vector(x);
 
--- query 19
+-- query 22
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
@@ -192,7 +229,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 20
+-- query 23
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
 WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
@@ -206,7 +243,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 21
+-- query 24
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.approx_distinct_vectors;

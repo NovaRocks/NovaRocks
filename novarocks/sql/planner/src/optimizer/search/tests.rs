@@ -1125,7 +1125,7 @@ fn search_reuses_child_shuffle_output_without_top_hash_enforcer() {
     let (memo, root, left, right) = make_join_over_prepartitioned_children_for_test();
     let mut ctx = SearchContext::new_for_test(empty_stats_input());
     let required = PhysicalPropertySet {
-        distribution: DistributionSpec::shuffle_join([ColumnId(10), ColumnId(20)]),
+        distribution: DistributionSpec::shuffle_join([ColumnId(10)]),
         ordering: OrderingSpec::Any,
     };
 
@@ -1260,3 +1260,187 @@ fn equal_cost_winner_is_lowest_index_alternative() {
 mod cascaded_derivation;
 mod control;
 mod statistics_control;
+
+fn hash_request(keys: &[u32], source: HashSource) -> PhysicalPropertySet {
+    PhysicalPropertySet {
+        distribution: DistributionSpec::hash_partitioned(
+            keys.iter().copied().map(ColumnId),
+            source,
+        ),
+        ordering: OrderingSpec::Any,
+    }
+}
+
+fn key_column(id: u32) -> crate::analysis::OutputColumn {
+    crate::analysis::OutputColumn {
+        column_id: ColumnId(id),
+        name: format!("k{id}"),
+        value_type: test_col(id, "k").value_type,
+        is_internal: false,
+    }
+}
+
+#[test]
+fn equivalent_columns_only_satisfy_join_requests_in_either_cache_order() {
+    let (mut memo, root, _, _) = make_join_over_prepartitioned_children_for_test();
+    let mut props =
+        crate::optimizer::memo::LogicalProperties::new((10..=20).map(key_column).collect(), 10.);
+    for other in 11..=20 {
+        props
+            .equivalence_classes
+            .merge_pair(ColumnId(10), ColumnId(other));
+    }
+    memo.groups[root].logical_props = Some(props);
+    let requests = [
+        (hash_request(&[20], HashSource::ShuffleJoin), false),
+        (hash_request(&[20], HashSource::ShuffleSet), true),
+        (hash_request(&[10, 20], HashSource::ShuffleJoin), true),
+        (hash_request(&[10], HashSource::ShuffleAgg), false),
+        (hash_request(&[20], HashSource::ShuffleAgg), true),
+    ];
+    for reverse in [false, true] {
+        let mut ctx = SearchContext::new_for_test(empty_stats_input());
+        let mut order = requests.clone();
+        if reverse {
+            order.reverse();
+        }
+        for (required, exchange) in order {
+            ctx.optimize_group(&memo, root, &required).unwrap();
+            let w = &ctx.winners[&(root, required.clone())];
+            assert_eq!(w.enforcer.is_some(), exchange, "{required:?}");
+            let actual = if exchange {
+                required
+            } else {
+                hash_request(&[10], HashSource::ShuffleJoin)
+            };
+            assert_eq!(w.output, actual);
+        }
+        assert_eq!(
+            ctx.winners.keys().filter(|(id, _)| *id == root).count(),
+            requests.len()
+        );
+    }
+}
+
+#[test]
+fn only_the_input_group_can_prove_a_join_partition() {
+    for kind in [
+        JoinKind::Inner,
+        JoinKind::LeftOuter,
+        JoinKind::RightOuter,
+        JoinKind::LeftSemi,
+        JoinKind::RightSemi,
+        JoinKind::LeftAnti,
+        JoinKind::RightAnti,
+        JoinKind::FullOuter,
+    ] {
+        for proven in [false, true] {
+            let (mut memo, root, left, _) = make_join_over_prepartitioned_children_for_test();
+            let key = eq_cond(&mut memo, test_col(11, "b"), test_col(20, "c"));
+            let Operator::PhysicalHashJoin(join) = &mut memo.groups[root].physical_exprs[0].op
+            else {
+                unreachable!()
+            };
+            join.distribution = JoinDistribution::Shuffle;
+            join.join_type = kind;
+            join.build_side = exact_hash_join_build_side(kind).unwrap();
+            *join.condition.keys_mut() = vec![key];
+            for id in [root, left] {
+                let mut props = crate::optimizer::memo::LogicalProperties::new(
+                    vec![key_column(10), key_column(11)],
+                    1.,
+                );
+                if proven || (id == root && kind == JoinKind::Inner) {
+                    props
+                        .equivalence_classes
+                        .merge_pair(ColumnId(10), ColumnId(11));
+                }
+                memo.groups[id].logical_props = Some(props);
+            }
+            let mut ctx = SearchContext::new_for_test(empty_stats_input());
+            let any = PhysicalPropertySet::any();
+            ctx.optimize_group(&memo, root, &any).unwrap();
+            let w = &ctx.winners[&(root, any.clone())];
+            let actual = hash_request(&[if proven { 10 } else { 11 }], HashSource::ShuffleJoin);
+            assert_eq!(w.child_outputs[0], actual);
+            assert_eq!(
+                ctx.winners[&(left, w.child_props[0].clone())]
+                    .enforcer
+                    .is_none(),
+                proven
+            );
+            let expected = match kind {
+                JoinKind::RightOuter | JoinKind::RightSemi | JoinKind::RightAnti => {
+                    w.child_outputs[1].clone()
+                }
+                JoinKind::FullOuter => any,
+                _ => actual,
+            };
+            assert_eq!(w.output, expected, "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn set_operations_reuse_exact_join_partitions() {
+    let (mut memo, _, left, right) = make_join_over_prepartitioned_children_for_test();
+    let output_columns = vec![key_column(30)];
+    let child_output_columns = vec![vec![key_column(10)], vec![key_column(20)]];
+    for op in [
+        Operator::PhysicalUnion(UnionOp {
+            all: false,
+            output_columns: output_columns.clone(),
+            child_output_columns: child_output_columns.clone(),
+        }),
+        Operator::PhysicalIntersect(IntersectOp {
+            output_columns: output_columns.clone(),
+            child_output_columns: child_output_columns.clone(),
+        }),
+        Operator::PhysicalExcept(ExceptOp {
+            output_columns,
+            child_output_columns,
+        }),
+    ] {
+        let root = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op,
+            children: vec![left, right],
+        });
+        let mut ctx = SearchContext::new_for_test(empty_stats_input());
+        let any = PhysicalPropertySet::any();
+        ctx.optimize_group(&memo, root, &any).unwrap();
+        let w = &ctx.winners[&(root, any)];
+        for (index, child) in [left, right].into_iter().enumerate() {
+            assert_eq!(
+                w.child_props[index].distribution.hash_source(),
+                Some(HashSource::ShuffleSet)
+            );
+            assert_eq!(
+                w.child_outputs[index].distribution.hash_source(),
+                Some(HashSource::ShuffleJoin)
+            );
+            assert!(
+                ctx.winners[&(child, w.child_props[index].clone())]
+                    .enforcer
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn reversed_join_key_positions_need_an_exchange() {
+    let (mut memo, _, left, _) = make_join_over_prepartitioned_children_for_test();
+    let Operator::PhysicalDistribution(dist) = &mut memo.groups[left].physical_exprs[0].op else {
+        unreachable!()
+    };
+    dist.spec = DistributionSpec::shuffle_join([ColumnId(10), ColumnId(11)]);
+    memo.groups[left].logical_props = Some(crate::optimizer::memo::LogicalProperties::new(
+        vec![key_column(10), key_column(11)],
+        1.,
+    ));
+    let mut ctx = SearchContext::new_for_test(empty_stats_input());
+    let required = hash_request(&[11, 10], HashSource::ShuffleJoin);
+    ctx.optimize_group(&memo, left, &required).unwrap();
+    assert!(ctx.winners[&(left, required)].enforcer.is_some());
+}

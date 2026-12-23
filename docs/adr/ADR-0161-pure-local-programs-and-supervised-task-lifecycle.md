@@ -31,6 +31,8 @@ partially-superseded-by:
 date: 2026-09-28
 provenance:
   - "discussion: 2026-09-24 pure local programs, accepted/installed creation, covered observation and normal convergence"
+related:
+  - "ADR-0370-run-each-logical-execution-with-one-writer.md"
 code-anchors:
   - "novarocks/local-program/src/program.rs (LocalProgram)"
   - "novarocks/execution/src/exec/node/lowering.rs (LocalRuntimeBindings)"
@@ -38,9 +40,9 @@ code-anchors:
   - "novarocks/worker-protocol/src/{control,context}.rs (pure admission, replay, quiesce and retention)"
   - "novarocks/worker/src/control_runtime/{node,context_host}.rs (original request and host custody)"
   - "novarocks/worker/src/observation.rs (covered observation source)"
-  - "novarocks/frontend-application/src/task_execution/execution.rs (QueryTaskExecution)"
-  - "novarocks/frontend-application/src/task_execution/manifest_round.rs (ManifestAssembledRound)"
-  - "novarocks/query-application/src/coordination/supervisor.rs (LogicalExecutionSupervisor)"
+  - "novarocks/server/coordinator/src/coordination/writer.rs (Writer::step)"
+  - "novarocks/server/coordinator/src/task_execution/manifest_projection.rs (ManifestAttemptInputs::freeze)"
+  - "novarocks/query/statements/src/coordination/supervisor.rs (LogicalExecutionSupervisor)"
   - "novarocks/native-adapter/src/native_ingress.rs (NativeIngressService)"
   - "novarocks/execution/src/runtime/fragment/io/exchange_edge.rs (destination demand and open barrier)"
   - "novarocks/execution-contract/src/task_convergence.rs (TaskConvergenceReceipt)"
@@ -56,7 +58,7 @@ FE 的 accepted/installed、业务结论与 actual convergence 仍分别成立�
 
 ## 背景与执行事实
 
-一个逻辑执行固定用户请求、输入绑定、输出契约和恢复政策；一个物理 attempt 固定 QueryExecutionId、完整 Task/Context/process identity、placement 和结果序列。Query Application 的 actor、Supervisor 与 registry 串行拥有 attempts、visibility、恢复预算、业务结论和 residual responsibility；Worker 拥有本机 Task/Context 实体，Native Adapter 只投影 wire 与装配角色能力。
+一个逻辑执行固定用户请求、输入绑定、输出契约和恢复政策；一个物理 attempt 固定 QueryExecutionId、完整 Task/Context/process identity、placement 和结果序列。Query Application 的 actor、Supervisor 与 registry（[现行 FE 写者与注册表](ADR-0370-run-each-logical-execution-with-one-writer.md)）串行拥有 attempts、visibility、恢复预算、业务结论和 residual responsibility；Worker 拥有本机 Task/Context 实体，Native Adapter 只投影 wire 与装配角色能力。
 
 | 对象或事实 | 唯一 owner 与意义 | 不代表什么 |
 |---|---|---|

@@ -209,7 +209,6 @@ fn cut() -> p::FragmentCuts {
             payload: p::ExchangePayloadContract::Relational,
         }]),
         runtime_filters: Box::default(),
-        runtime_filter_bindings: Box::default(),
     }
 }
 fn raw_route(cut: &wire::InboundFragmentCut) -> &wire::ChangeStreamWriterCut {
@@ -377,21 +376,6 @@ fn cte_delivery_mode_survives_protobuf_and_preflight_refuses_invalid_presence() 
     assert!(decode(&wrong_kind, &control, limits()).is_err());
 }
 
-fn coverage() -> p::RuntimeFilterCoverage {
-    p::RuntimeFilterCoverage {
-        nodes: Box::from([
-            p::RuntimeFilterCoverageNode::Witness(p::RuntimeFilterWitnessId::new(0)),
-            p::RuntimeFilterCoverageNode::Witness(p::RuntimeFilterWitnessId::new(u32::MAX)),
-            p::RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0, 1]),
-            },
-            p::RuntimeFilterCoverageNode::AnyOf {
-                children: Box::from([0, 2]),
-            },
-        ]),
-        root: 3,
-    }
-}
 fn endpoint() -> p::RuntimeFilterEndpoint {
     p::RuntimeFilterEndpoint {
         fragment: p::FragmentId::new(u32::MAX),
@@ -403,10 +387,9 @@ fn endpoint() -> p::RuntimeFilterEndpoint {
         ]),
     }
 }
-fn filter() -> p::RuntimeFilter {
-    p::RuntimeFilter {
+fn filter() -> p::FragmentRuntimeFilter {
+    p::FragmentRuntimeFilter {
         id: p::RuntimeFilterId::new(u32::MAX),
-        kind: p::RuntimeFilterKind::MinMax,
         domain: p::RuntimeFilterDomain::Ordered {
             key: p::RuntimeFilterOrderKey {
                 ty: ty(),
@@ -418,8 +401,6 @@ fn filter() -> p::RuntimeFilter {
         },
         lifecycle: p::RuntimeFilterLifecycle::MonotonicUpdates,
         reduction: p::RuntimeFilterReduction::TightenOrderedBound,
-        availability_coverage: coverage(),
-        terminal_coverage: coverage(),
         equality_witnesses: Box::from([p::RuntimeFilterEqualityWitness {
             id: p::RuntimeFilterEqualityWitnessId::new(0),
             fragment: p::FragmentId::new(u32::MAX),
@@ -427,7 +408,7 @@ fn filter() -> p::RuntimeFilter {
             key_ordinal: 7,
             domain_side: p::JoinSide::Right,
         }]),
-        producers: Box::from([p::RuntimeFilterProducer {
+        producers: Box::from([p::FragmentRuntimeFilterProducer {
             witness: p::RuntimeFilterWitnessId::new(0),
             endpoint: endpoint(),
             apply_point: p::RuntimeFilterApplyPoint::NodeInput { input_ordinal: 5 },
@@ -439,10 +420,7 @@ fn filter() -> p::RuntimeFilter {
                 p::RuntimeFilterContributionKind::ProducerClosed,
             ]),
             completion: p::RuntimeFilterCompletion::FencedCommittedDomain,
-            progress: p::RuntimeFilterProducerProgress {
-                build_edges: Box::from([p::EdgeId::new(u32::MAX), p::EdgeId::new(0)]),
-                non_build_edges: Box::from([p::EdgeId::new(0), p::EdgeId::new(0)]),
-            },
+            binding_id: std::num::NonZeroU32::new(u32::MAX).unwrap(),
             target: p::RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 4,
                 topn: p::NodeId::new(u32::MAX),
@@ -454,31 +432,28 @@ fn filter() -> p::RuntimeFilter {
                 null_ordering: p::NullOrdering::First,
             },
         }]),
-        consumers: Box::from([p::RuntimeFilterConsumer {
-            endpoint: endpoint(),
-            apply_point: p::RuntimeFilterApplyPoint::ScanSource,
-            capabilities: Box::from([
-                p::RuntimeFilterArtifactCapability::Membership,
-                p::RuntimeFilterArtifactCapability::OrderedRange,
-                p::RuntimeFilterArtifactCapability::EmptyDomain,
-            ]),
-            activation: p::RuntimeFilterConsumerActivation::NonBlockingLive {
-                late_apply: p::LateApplyGranularity::File,
-            },
-            target: p::RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                producer: p::RuntimeFilterWitnessId::new(u32::MAX),
+        consumers: Box::from([p::FragmentRuntimeFilterConsumer {
+            binding_id: std::num::NonZeroU32::new(1 << 31).unwrap(),
+            consumer: p::RuntimeFilterConsumer {
+                endpoint: endpoint(),
+                apply_point: p::RuntimeFilterApplyPoint::ScanSource,
+                capabilities: Box::from([
+                    p::RuntimeFilterArtifactCapability::Membership,
+                    p::RuntimeFilterArtifactCapability::OrderedRange,
+                    p::RuntimeFilterArtifactCapability::EmptyDomain,
+                ]),
+                activation: p::RuntimeFilterConsumerActivation::NonBlockingLive {
+                    late_apply: p::LateApplyGranularity::File,
+                },
+                target: p::RuntimeFilterConsumerTarget::AggregateTopNScanField {
+                    producer: p::RuntimeFilterWitnessId::new(u32::MAX),
+                },
             },
         }]),
-        policy: p::RuntimeFilterPolicy {
-            max_contribution_bytes: 0,
-            max_artifact_bytes: u64::MAX,
-            deadline_ms: 17,
-            max_retries: u32::MAX,
-        },
     }
 }
 #[test]
-fn runtime_filter_full_flat_coverage_targets_and_progress_have_hand_oracles() {
+fn runtime_filter_endpoints_preserve_sparse_unsigned_binding_ids_and_targets() {
     let c = Control::default();
     let src = p::FragmentCuts {
         runtime_filters: Box::from([filter()]),
@@ -486,23 +461,8 @@ fn runtime_filter_full_flat_coverage_targets_and_progress_have_hand_oracles() {
     };
     let (raw, _) = encode(&src, &c, limits()).unwrap();
     let f = &raw.runtime_filters[0];
-    assert_eq!(
-        f.policy.as_ref().unwrap(),
-        &wire::RuntimeFilterPolicy {
-            max_contribution_bytes: 0,
-            max_artifact_bytes: u64::MAX,
-            deadline_ms: 17,
-            max_retries: u32::MAX
-        }
-    );
-    assert_eq!(
-        f.availability_coverage.as_ref().unwrap().root_index,
-        Some(3)
-    );
-    assert_eq!(
-        f.producers[0].progress.as_ref().unwrap().non_build_edge_ids,
-        [0, 0]
-    );
+    assert_eq!(f.producers[0].binding_id, Some(u32::MAX));
+    assert_eq!(f.consumers[0].binding_id, Some(1 << 31));
     assert_eq!(
         f.consumers[0].endpoint.as_ref().unwrap().value_ids,
         [0, u32::MAX, 0]
@@ -525,7 +485,6 @@ fn runtime_filter_full_flat_coverage_targets_and_progress_have_hand_oracles() {
 fn remaining_closed_options_preserve_authored_phase_and_activation() {
     let c = Control::default();
     let mut f = filter();
-    f.kind = p::RuntimeFilterKind::Bloom;
     f.domain = p::RuntimeFilterDomain::Membership {
         ty: ty(),
         null_semantics: p::RuntimeFilterNullSemantics::NullSafeEqual,
@@ -537,8 +496,8 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
     };
     f.producers[0].completion = p::RuntimeFilterCompletion::ProducerClosed;
     f.producers[0].apply_point = p::RuntimeFilterApplyPoint::NodeOutput;
-    let base = f.consumers[0].clone();
-    f.consumers = Box::from([
+    let base = f.consumers[0].consumer.clone();
+    f.consumers = [
         p::RuntimeFilterConsumer {
             activation: p::RuntimeFilterConsumerActivation::BlockingSnapshot,
             target: p::RuntimeFilterConsumerTarget::JoinProbeKey {
@@ -573,14 +532,20 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
             },
             ..base
         },
-    ]);
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, consumer)| p::FragmentRuntimeFilterConsumer {
+        binding_id: std::num::NonZeroU32::new(i as u32 + 1).unwrap(),
+        consumer,
+    })
+    .collect();
     let source = p::FragmentCuts {
         runtime_filters: Box::from([f]),
         ..Default::default()
     };
     let (raw, _) = encode(&source, &c, limits()).unwrap();
     let f = &raw.runtime_filters[0];
-    assert_eq!(f.kind, wire::RuntimeFilterKind::Bloom as i32);
     assert_eq!(
         f.lifecycle,
         wire::RuntimeFilterLifecycle::CompleteOnce as i32
@@ -616,7 +581,6 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
         );
     }
     let mut source = source;
-    source.runtime_filters[0].kind = p::RuntimeFilterKind::InList;
     source.runtime_filters[0].domain = p::RuntimeFilterDomain::Membership {
         ty: ty(),
         null_semantics: p::RuntimeFilterNullSemantics::NeverMatches,
@@ -658,14 +622,8 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
             9 => raw_route_mut(&mut x.inbound[0]).write_target_ordinal = 4096,
             10 => raw_writer_mut(&mut x.inbound[1]).fields[0].role = i32::MAX,
             11 => x.runtime_filters[0].domain = None,
-            12 => {
-                x.runtime_filters[0]
-                    .availability_coverage
-                    .as_mut()
-                    .unwrap()
-                    .root_index = None
-            }
-            13 => x.runtime_filters[0].producers[0].progress = None,
+            12 => x.runtime_filters[0].producers[0].binding_id = None,
+            13 => x.runtime_filters[0].consumers[0].binding_id = None,
             14 => {
                 x.runtime_filters[0].consumers[0]
                     .activation
@@ -673,7 +631,7 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
                     .unwrap()
                     .kind = None
             }
-            15 => x.runtime_filters[0].policy = None,
+            15 => x.runtime_filters[0].lifecycle = 0,
             16 => x.runtime_filters[0].consumers[0].capabilities[0] = 0,
             17 => x.inbound[0].payload = None,
             18 => x.inbound[0].source_port = 0,
@@ -1216,182 +1174,6 @@ fn lawful_original_checked_package_cuts_project_without_fake_topology() {
     );
     assert!(admitted.is_ok());
 }
-fn bindings() -> Box<[p::RuntimeFilterBindingCut]> {
-    Box::from([
-        p::RuntimeFilterBindingCut {
-            binding_id: 1,
-            filter: p::RuntimeFilterId::new(u32::MAX),
-            role: p::RuntimeFilterBindingRole::Producer(0),
-        },
-        p::RuntimeFilterBindingCut {
-            binding_id: u32::MAX,
-            filter: p::RuntimeFilterId::new(0),
-            role: p::RuntimeFilterBindingRole::Consumer(u32::MAX as usize),
-        },
-        p::RuntimeFilterBindingCut {
-            binding_id: 0,
-            filter: p::RuntimeFilterId::new(u32::MAX),
-            role: p::RuntimeFilterBindingRole::Consumer(0),
-        },
-    ])
-}
-// Remote identities are preserved exactly, including ones the Package law
-// will refuse: the codec projects the table, the Package judges it.
-#[test]
-fn runtime_filter_bindings_have_hand_oracles_and_roundtrip_byte_identically() {
-    use prost::Message;
-    use wire::runtime_filter_binding_cut::Role;
-    let c = Control::default();
-    let mut src = cut();
-    src.runtime_filters = Box::from([filter()]);
-    src.runtime_filter_bindings = bindings();
-    let (raw, _) = encode(&src, &c, limits()).unwrap();
-    assert_eq!(
-        raw.runtime_filter_bindings,
-        [
-            wire::RuntimeFilterBindingCut {
-                binding_id: Some(1),
-                runtime_filter_id: Some(u32::MAX),
-                role: Some(Role::ProducerIndex(0)),
-            },
-            wire::RuntimeFilterBindingCut {
-                binding_id: Some(u32::MAX),
-                runtime_filter_id: Some(0),
-                role: Some(Role::ConsumerIndex(u32::MAX)),
-            },
-            wire::RuntimeFilterBindingCut {
-                binding_id: Some(0),
-                runtime_filter_id: Some(u32::MAX),
-                role: Some(Role::ConsumerIndex(0)),
-            },
-        ]
-    );
-    let (owned, _) = decode(&raw, &c, limits()).unwrap();
-    assert_eq!(owned, src);
-    let (again, _) = encode(&owned, &c, limits()).unwrap();
-    assert_eq!(again.encode_to_vec(), raw.encode_to_vec());
-
-    for case in 0..3 {
-        let mut x = raw.clone();
-        match case {
-            0 => x.runtime_filter_bindings[1].binding_id = None,
-            1 => x.runtime_filter_bindings[1].runtime_filter_id = None,
-            _ => x.runtime_filter_bindings[1].role = None,
-        }
-        assert!(
-            matches!(
-                decode(&x, &c, limits()),
-                Err(E::InvalidShape("cut required field is absent"))
-            ),
-            "case {case}"
-        );
-    }
-    if let Ok(index) = usize::try_from(u64::from(u32::MAX) + 1) {
-        let mut wide = src;
-        wide.runtime_filter_bindings[0].role = p::RuntimeFilterBindingRole::Producer(index);
-        assert!(matches!(
-            encode(&wide, &c, limits()),
-            Err(E::InvalidShape(
-                "cut runtime-filter binding index exceeds u32"
-            ))
-        ));
-    }
-}
-#[test]
-fn runtime_filter_bindings_are_one_admitted_root_extent_under_all_seven_envelopes() {
-    let c = Control::default();
-    let source = p::FragmentCuts {
-        runtime_filter_bindings: bindings(),
-        ..Default::default()
-    };
-    let (raw, ef) = encode(&source, &c, limits()).unwrap();
-    let (_, df) = decode(&raw, &c, limits()).unwrap();
-    // One table of three fixed-size entries, one filter reference each.
-    assert_eq!(
-        (
-            ef.input_node_count,
-            ef.value_reference_count,
-            ef.allocation_requests_upper_bound,
-            ef.allocation_request_bytes_upper_bound
-        ),
-        (
-            3,
-            3,
-            1,
-            Layout::array::<wire::RuntimeFilterBindingCut>(3)
-                .unwrap()
-                .size()
-        )
-    );
-    assert_eq!(
-        (
-            df.input_node_count,
-            df.value_reference_count,
-            df.allocation_requests_upper_bound,
-            df.allocation_request_bytes_upper_bound
-        ),
-        (
-            3,
-            3,
-            2,
-            2 * Layout::array::<p::RuntimeFilterBindingCut>(3)
-                .unwrap()
-                .size()
-        )
-    );
-    for receiving in [false, true] {
-        let f = if receiving { df } else { ef };
-        let mut exact = limits();
-        exact.node.as_mut().unwrap().max_input_nodes = f.input_node_count;
-        exact.node.as_mut().unwrap().max_value_references = f.value_reference_count;
-        exact.node.as_mut().unwrap().max_list_items = f.list_item_count;
-        exact.node.as_mut().unwrap().max_allocation_requests = f.allocation_requests_upper_bound;
-        exact.node.as_mut().unwrap().max_allocation_request_bytes =
-            f.allocation_request_bytes_upper_bound;
-        exact
-            .node
-            .as_mut()
-            .unwrap()
-            .max_coexisting_source_and_request_bytes =
-            f.coexisting_source_and_request_bytes_upper_bound;
-        exact.node.as_mut().unwrap().max_work = f.cumulative_work_upper_bound;
-        if receiving {
-            decode(&raw, &c, exact).unwrap();
-        } else {
-            encode(&source, &c, exact).unwrap();
-        }
-        for axis in 0..7 {
-            let mut l = exact;
-            let v = match axis {
-                0 => &mut l.node.as_mut().unwrap().max_input_nodes,
-                1 => &mut l.node.as_mut().unwrap().max_value_references,
-                2 => &mut l.node.as_mut().unwrap().max_list_items,
-                3 => &mut l.node.as_mut().unwrap().max_allocation_requests,
-                4 => &mut l.node.as_mut().unwrap().max_allocation_request_bytes,
-                5 => {
-                    &mut l
-                        .node
-                        .as_mut()
-                        .unwrap()
-                        .max_coexisting_source_and_request_bytes
-                }
-                _ => &mut l.node.as_mut().unwrap().max_work,
-            };
-            assert!(*v > 0);
-            *v -= 1;
-            let error = if receiving {
-                decode(&raw, &c, l).unwrap_err()
-            } else {
-                encode(&source, &c, l).unwrap_err()
-            };
-            assert!(
-                matches!(error, E::Control(CompileControlError::ResourceExhausted)),
-                "receiving {receiving} axis {axis}"
-            );
-        }
-    }
-}
-
 #[test]
 fn position_contributions_and_final_shards_roundtrip_as_distinct_cut_roles() {
     use prost::Message;

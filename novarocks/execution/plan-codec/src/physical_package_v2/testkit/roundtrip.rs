@@ -66,16 +66,11 @@ pub fn refused(bytes: &[u8]) -> PackageDecodeError {
 }
 
 /// Every checked package of one plan that reads and writes nothing: eager
-/// node-local units already sealed by its author and explicit empty pruning tables.
+/// node-local units already sealed by its author.
 pub fn plan_packages(plan: &p::PhysicalPlan) -> BTreeMap<p::FragmentId, p::FragmentPackage> {
     let setup = Control::default();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for id in plan.fragments().keys() {
-        pruning.insert(
-            *id,
-            p::FrozenFragmentPruning::try_new(*id, vec![], &setup).unwrap(),
-        );
         admissions.insert(
             *id,
             p::FragmentPackageAdmission {
@@ -93,7 +88,6 @@ pub fn plan_packages(plan: &p::PhysicalPlan) -> BTreeMap<p::FragmentId, p::Fragm
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &setup,
     )

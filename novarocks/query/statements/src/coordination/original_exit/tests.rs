@@ -211,14 +211,9 @@ fn isolated_owner_failure_keeps_original_verdict_without_process_health_or_inven
     assert_eq!(source.owner_failure(), Some(error));
     assert!(source.has_failure());
     assert!(!source.has_unhandled_failure());
-    assert!(
-        !source.run_failed(),
-        "a typed owner failure is not a fabricated backend panic"
-    );
     let state = source.lock();
     assert_eq!(state.phase, LogicalActorExitPhase::Installed);
     assert!(state.runtime.is_none() && state.role.is_none());
-    assert!(state.run_panic.is_none() && state.run_cleanup_panic.is_none());
     drop(state);
     assert!(
         source.disposition().is_none(),

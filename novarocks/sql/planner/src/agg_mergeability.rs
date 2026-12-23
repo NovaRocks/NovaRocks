@@ -46,6 +46,11 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
                 | BitwiseOr
                 | BitwiseXor
                 | Checksum
+                | GeometricMean
+                | Skewness
+                | Kurtosis
+                | RegressionSlope
+                | RegressionIntercept
                 | Min
                 | Max
                 | Count
@@ -156,6 +161,8 @@ mod tests {
                 arg(DataType::Utf8),
                 arg(DataType::Boolean),
             ]
+        } else if matches!(name, "regr_slope" | "regr_intercept") {
+            vec![arg(DataType::Float64), arg(DataType::Float64)]
         } else {
             vec![arg(DataType::Int64)]
         };
@@ -225,12 +232,17 @@ mod tests {
     }
 
     #[test]
-    fn bitwise_and_checksum_split_only_after_order_pruning_and_without_distinct() {
+    fn order_insensitive_aggregates_split_only_after_order_pruning_and_without_distinct() {
         for name in [
             "bitwise_and_agg",
             "bitwise_or_agg",
             "bitwise_xor_agg",
             "checksum",
+            "geometric_mean",
+            "skewness",
+            "kurtosis",
+            "regr_slope",
+            "regr_intercept",
         ] {
             for (distinct, ordered, expected) in [
                 (false, false, AggMergeability::TwoPhase),

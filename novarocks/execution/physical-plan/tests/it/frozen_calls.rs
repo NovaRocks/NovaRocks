@@ -21,7 +21,7 @@ use novarocks_physical_plan::testkit::frozen_calls::{
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
     ArgumentControl, CallProofScope, CompileControlError, CompilePhase, EffectContractError,
-    EvaluationDemand, ExpressionUseId, MAX_CONTROL_USE_REFERENCES,
+    EvaluationDemand, ExpressionUseId,
 };
 use std::sync::Mutex;
 
@@ -154,25 +154,16 @@ fn relational_occurrences_require_fresh_ids_value_demand_actual_domain_and_kind(
 }
 
 #[test]
-fn combined_expression_and_relational_occurrences_share_one_near_over_budget() {
+fn mixed_occurrences_bind_the_last_call_and_detect_its_omission() {
     let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    for (rows, accepted) in [
-        (MAX_CONTROL_USE_REFERENCES - 4, true),
-        (MAX_CONTROL_USE_REFERENCES - 3, false),
-    ] {
-        let result = special_fixture_with_rows(rows, &mut constants);
-        assert_eq!(
-            rows + 4,
-            MAX_CONTROL_USE_REFERENCES + usize::from(!accepted)
-        );
-        if accepted {
-            let fixture = result.expect("exact original mixed boundary");
-            assert_eq!(fixture.unit().control_flow().use_reference_count(), rows);
-            assert_eq!(fixture.checked().unwrap().entries().len(), 4);
-        } else {
-            assert!(matches!(result, Err(FrozenCallError::TooManyItems)));
-        }
-    }
+    let fixture = special_fixture_with_rows(7, &mut constants).unwrap();
+    assert_eq!(fixture.unit().control_flow().use_reference_count(), 7);
+    let checked = fixture.checked().unwrap();
+    let tail = fixture.relations().values().last().unwrap().site;
+    assert!(checked.binding(&fixture.fragment, tail).is_some());
+    assert!(
+        matches!(fixture.candidate_relations(|calls| { calls.pop(); }), Err(FrozenCallError::MissingSite(site)) if site==tail)
+    );
 }
 
 #[test]
@@ -229,20 +220,14 @@ fn entry_and_mid_quantum_compile_failures_keep_exact_outer_categories() {
 }
 
 #[test]
-fn call_count_preflight_rejects_over_budget_without_visiting_entries() {
-    let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let fixture = special_fixture(&mut constants);
-    let calls =
-        vec![fixture.relations().values().next().unwrap().clone(); MAX_CONTROL_USE_REFERENCES + 1];
-    let control = Control::default();
+fn repeating_the_last_declared_call_fails_at_its_site() {
+    let fixture = wide_relation_fixture(3);
     assert!(matches!(
-        FrozenFragmentCalls::try_new(&fixture.fragment, calls, &control),
-        Err(FrozenCallError::TooManyItems)
+        fixture.candidate_relations(|calls| {
+            calls.push(calls.last().unwrap().clone());
+        }),
+        Err(FrozenCallError::DuplicateSite)
     ));
-    assert_eq!(
-        *control.observations.lock().unwrap(),
-        vec![(CompilePhase::Validate, 0), (CompilePhase::Validate, 0)]
-    );
 }
 
 #[test]

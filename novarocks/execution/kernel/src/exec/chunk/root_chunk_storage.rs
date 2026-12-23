@@ -104,10 +104,18 @@ fn inspect_indices<'a>(
     }
 }
 use super::{Chunk, ChunkSchema, RootArrayStorageError};
-use novarocks_result_types::RootProfileV1;
-pub fn validate_root_chunk(chunk: &Chunk) -> Result<(), RootArrayStorageError> {
-    if chunk.record_batch().num_columns() > RootProfileV1::MAX_COLUMNS
-        || chunk.chunk_schema().slots().len() > RootProfileV1::MAX_COLUMNS
+use novarocks_result_types::{RootOutputKind, RootProfileV1};
+
+/// All roots validate provenance, nesting depth and concrete carriers. The
+/// client profile also limits the width and structural work of a result.
+pub fn validate_root_chunk(
+    kind: RootOutputKind,
+    chunk: &Chunk,
+) -> Result<(), RootArrayStorageError> {
+    let client = kind == RootOutputKind::ClientRows;
+    if client
+        && (chunk.record_batch().num_columns() > RootProfileV1::MAX_COLUMNS
+            || chunk.chunk_schema().slots().len() > RootProfileV1::MAX_COLUMNS)
     {
         return Err(RootArrayStorageError::WorkExceeded);
     }
@@ -123,15 +131,12 @@ pub fn validate_root_chunk(chunk: &Chunk) -> Result<(), RootArrayStorageError> {
             if std::sync::Arc::ptr_eq(&actual, &schema.arrow_schema_ref()) => {}
         _ => return Err(RootArrayStorageError::UnknownMetadataOwner),
     }
-    let mut metadata = RootSchemaInspection::new(
-        2 * RootProfileV1::SCHEMA_TYPE_NODES,
-        RootProfileV1::MAX_DEPTH,
-    );
+    let mut metadata = RootSchemaInspection::for_root(client);
     inspect_indices(schema, origins, &mut metadata)?;
     metadata
         .inspect_schema_source(&actual, top, origins)
         .map_err(map_error)?;
-    validate_carriers(chunk.record_batch(), &mut |ty| {
+    validate_carriers(client, chunk.record_batch(), &mut |ty| {
         metadata
             .inspect_data_type_source(ty, origins)
             .map_err(map_error)

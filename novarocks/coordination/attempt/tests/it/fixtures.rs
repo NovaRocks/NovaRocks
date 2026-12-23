@@ -15,11 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public serial actor with explicit publication replies and one strict input.
+//! Run the public protocol with explicit publication replies.
 
 use novarocks_attempt::{
-    AttemptCore, AttemptStep, Core, config::FrozenTransportLimits, effect::*, input::*,
-    port_output::AttemptToLogicalBody as Output, start::*,
+    AttemptCore, AttemptStep, Core, config::FrozenTransportLimits, effect::*, input::*, start::*,
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
@@ -93,29 +92,9 @@ pub(super) fn start() -> AttemptStart {
         initial_now: Time::from_origin(Duration::from_secs(2)),
         observe_dev_root: false,
         observe_lifecycle_diagnostics: false,
-        sources: AttemptSources {
-            actor: AttemptSourceId(id(3)),
-            owner: AttemptSourceId(id(3)),
-            publication: AttemptSourceId(id(4)),
-            process: AttemptSourceId(id(6)),
-            backend_source: AttemptSourceId(id(7)),
-            observation: AttemptSourceId(id(8)),
-            membership: AttemptSourceId(id(10)),
-            subscription: AttemptSourceId(id(11)),
-            transport: AttemptSourceId(id(12)),
-            mailbox: [4; 4],
-        },
     }
 }
 
-pub(super) fn claim(source: AttemptSourceId) -> AttemptInputClaim {
-    AttemptInputClaim {
-        source,
-        input: AttemptInputId(id(1)),
-        backend_cut: None,
-        selected_cut: None,
-    }
-}
 pub(super) fn worker(
     op: &OperationIntent,
     outcome: OperationOutcome,
@@ -234,17 +213,16 @@ fn strict_graph() -> (FrozenTaskGraph, AttemptActivationIdentity) {
 
 pub(super) struct Run {
     pub core: Core,
-    pub sources: AttemptSources,
     pub activation: AttemptActivationIdentity,
     pub now: Time,
     pub first: Vec<(Action, DispatchBatch)>,
-    pub next: u64,
 }
 impl Run {
     pub fn start() -> Self {
-        let input = start();
+        Self::from_start(start())
+    }
+    pub fn from_start(input: AttemptStart) -> Self {
         let now = input.initial_now;
-        let sources = input.sources;
         let activation = input.activation.identity;
         let mut run = Self {
             core: Core::new(input, |_| {
@@ -254,13 +232,11 @@ impl Run {
                 })
             })
             .unwrap(),
-            sources,
             activation,
             now,
             first: Vec::new(),
-            next: 0,
         };
-        let step = run.turn(sources.actor, AttemptInput::StartProtocol);
+        let step = run.turn(AttemptInput::StartProtocol);
         let effects = run.apply(step);
         run.first = effects
             .iter()
@@ -276,11 +252,9 @@ impl Run {
         assert_eq!(run.first.len(), 3);
         run
     }
-    pub fn turn(&mut self, source: AttemptSourceId, input: AttemptInput) -> AttemptStep {
-        self.next += 1;
-        let mut original = claim(source);
-        original.input = AttemptInputId(id(self.next));
-        self.core.handle(self.now, original, input).unwrap()
+    pub fn turn(&mut self, input: AttemptInput) -> AttemptStep {
+        self.core.apply(self.now, input).unwrap();
+        self.core.drive(self.now).unwrap()
     }
     pub fn apply(&mut self, mut step: AttemptStep) -> Vec<AttemptEffect> {
         let mut effects = Vec::new();
@@ -289,35 +263,26 @@ impl Run {
                 EffectBody::Publish(Publication::ProtocolBatch(_)) => {
                     Some((e.id, PublicationApplied::ProtocolBatch { published: true }))
                 }
-                EffectBody::Port(m) => match m.body {
-                    Output::RootStatus(_) => Some((e.id, PublicationApplied::RootStatus)),
-                    Output::SealResult { .. } => Some((e.id, PublicationApplied::SealResult)),
-                    _ => None,
-                },
                 _ => None,
             });
             effects.append(&mut step.effects);
             let Some((effect, result)) = pending else {
                 return effects;
             };
-            step = self.turn(
-                self.sources.publication,
-                AttemptInput::Executor(ExecutorFact::PublicationApplied {
-                    effect,
-                    result: Ok(result),
-                }),
-            );
+            step = self.turn(AttemptInput::Executor(ExecutorFact::PublicationApplied {
+                effect,
+                result: Ok(result),
+            }));
         }
     }
     pub fn send(&mut self, generation: Action, reply: OperationReply) -> Vec<AttemptEffect> {
-        let step = self.turn(
-            self.sources.backend_source,
-            AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
+        let step = self.turn(AttemptInput::Executor(ExecutorFact::Operation(
+            OperationObservation {
                 reply_contract_violation: false,
                 generation,
                 reply,
-            })),
-        );
+            },
+        )));
         self.apply(step)
     }
     pub fn confirm(&mut self, n: usize) -> Vec<AttemptEffect> {

@@ -47,12 +47,12 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{KernelAbiVersion, LimitScope, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning,
-    HashDefinition, HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering,
-    PartitionCountDomain, PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId,
-    PhysicalPlan, PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
-    ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, ValueId,
-    ValueOrigin, extract_fragment_packages,
+    FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, HashDefinition,
+    HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering, PartitionCountDomain,
+    PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId, PhysicalPlan,
+    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
+    ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, ValueId, ValueOrigin,
+    extract_fragment_packages,
 };
 use novarocks_scalar_types::EvaluationDemand;
 
@@ -345,7 +345,7 @@ fn edge(
 
 /// `Values(a, b) -> Stream(Hash[b])` | `ExchangeSource -> Partial ->
 /// Stream(Gather)` | `ExchangeSource -> Final -> Result`.
-fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
+fn plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
     let mut source = crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
@@ -383,6 +383,48 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
     let partial_columns = receive(&mut partial, partial_receiver, HASH_EDGE, columns, |c| {
         hash(c[1])
     });
+    let imported = partial_columns;
+    let (partial_input, partial_columns) = if filtered {
+        use super::family_fixture::{boolean, constant_sources};
+        let filter = partial.reserve_node_id().unwrap();
+        let truth = partial.constant(filter, boolean(false), constant_sources::boolean(true));
+        let predicate = partial
+            .unit(filter)
+            .unwrap()
+            .root(truth, EvaluationDemand::TruthOnly, RootScope::Port(0))
+            .unwrap();
+        partial
+            .add_filter(filter, partial_receiver, Box::from([predicate]))
+            .unwrap();
+        let project = partial.reserve_node_id().unwrap();
+        let expressions = [0, 1].map(|i| {
+            let ty = int64(i == 0);
+            let unit = partial.unit(project).unwrap();
+            let input = unit
+                .add(None, ty.clone(), ExprKind::input(imported[i]))
+                .unwrap();
+            let root = unit
+                .root(input, EvaluationDemand::Value, RootScope::Port(0))
+                .unwrap();
+            let value = partial
+                .add_value(
+                    ty,
+                    ValueOrigin::Expr {
+                        node: project,
+                        root,
+                    },
+                )
+                .unwrap();
+            (root, value)
+        });
+        let output = expressions.map(|(_, id)| id);
+        partial
+            .add_project(project, filter, Box::from(expressions), Box::from(output))
+            .unwrap();
+        (project, output)
+    } else {
+        (partial_receiver, imported)
+    };
     let partial_root = partial.reserve_node_id().unwrap();
     // A partial carries the whole final window as its row budget, no offset.
     match keys {
@@ -402,7 +444,7 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
         None => partial
             .add_limit(
                 partial_root,
-                partial_receiver,
+                partial_input,
                 Some(limit + offset),
                 0,
                 LimitPhase::Partial {
@@ -484,9 +526,9 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
     plan.add_edge(edge(
         HASH_EDGE,
         (SOURCE, columns),
-        (PARTIAL, partial_receiver, partial_columns),
+        (PARTIAL, partial_receiver, imported),
         hash(columns[1]),
-        hash(partial_columns[1]),
+        hash(imported[1]),
     ))
     .unwrap();
     // Gather: the edge carries every partial row to the one Final.
@@ -537,16 +579,6 @@ fn admission() -> FragmentPackageAdmission {
 }
 
 fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     let admissions = plan
         .fragments()
         .keys()
@@ -556,7 +588,6 @@ fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
@@ -824,7 +855,16 @@ struct SplitRun {
 }
 
 fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
-    let plan = plan(keys, limit, offset);
+    run_plan(keys, limit, offset, false)
+}
+
+pub(super) fn filtered_limit_stages() -> ([Vec<Row>; 2], [Vec<Row>; 2], Vec<Row>) {
+    let run = run_plan(None, 2, 1, true);
+    (run.partial_inputs, run.partial_outputs, run.result)
+}
+
+fn run_plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> SplitRun {
+    let plan = plan(keys, limit, offset, filtered);
     let mut packages = packages(&plan);
     let source = compile(packages.remove(&SOURCE).unwrap(), 1, false);
     let partial = compile(packages.remove(&PARTIAL).unwrap(), PARTIAL_DOP, false);

@@ -311,21 +311,16 @@ impl LogicalExecutionCore {
         let deadline = attempt
             .remote_deadline
             .expect("closing attempt retains its original observation bound");
-        // A live attempt owns the Backend input cut. Its completion can
-        // reach us after D even when every original receipt arrived before D.
-        // A failed attempt reports its cut through its original supervisor.
+        // The writer settles activated attempts using original receipt times.
+        // Only an inactive one needs to expire its own remote tracking.
         if self.now >= deadline
-            && (!attempt.activated || attempt.supervisor_settled)
+            && !attempt.activated
             && !attempt.stand_down.progress().tracking_complete
         {
             for &p in attempt.node_executions.iter() {
                 attempt
                     .stand_down
-                    .observe_registry(
-                        self.now,
-                        p,
-                        RegistryNodeExecutionConvergence::RemoteTrackingEnded,
-                    )
+                    .observe_convergence(self.now, p, NodeExecutionConvergence::RemoteTrackingEnded)
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
         }
@@ -344,7 +339,7 @@ impl LogicalExecutionCore {
         if self.attempt.read_owner && !self.attempt.read_sealed {
             return Ok(());
         }
-        while !self.attempt.attempt_lost {
+        loop {
             let reserved = self.fresh_action();
             let abort_action = AttemptActionId::new(NonZeroU64::new(reserved.get()).unwrap());
             let attempt = &mut self.attempt;
@@ -448,7 +443,7 @@ impl LogicalExecutionCore {
         now: MonotonicInstant,
         closure: &AttemptConvergenceClosure,
     ) -> Result<(), CoreFault> {
-        use RegistryNodeExecutionConvergence as C;
+        use NodeExecutionConvergence as C;
         use novarocks_coordination_types::AttemptNodeExecutionConvergence as F;
         let project = |evidence| match evidence {
             F::NeverEstablished => C::NeverEstablished,
@@ -480,13 +475,16 @@ impl LogicalExecutionCore {
     fn apply_closure(
         attempt: &mut Attempt,
         now: MonotonicInstant,
-        rows: impl ExactSizeIterator<Item = (NodeExecutionRef, RegistryNodeExecutionConvergence)>
-        + Clone,
+        rows: impl ExactSizeIterator<Item = (NodeExecutionRef, NodeExecutionConvergence)> + Clone,
     ) -> Result<(), CoreFault> {
         let mut seen = BTreeSet::new();
         if rows.len() != attempt.node_executions.len()
             || rows.clone().any(|(p, fact)| {
-                !seen.insert(p) || attempt.stand_down.validate_registry(now, p, fact).is_err()
+                !seen.insert(p)
+                    || attempt
+                        .stand_down
+                        .validate_convergence(now, p, fact)
+                        .is_err()
             })
         {
             return Err(CoreFault::UnexpectedInput);
@@ -494,7 +492,7 @@ impl LogicalExecutionCore {
         for (p, fact) in rows {
             attempt
                 .stand_down
-                .observe_registry(now, p, fact)
+                .observe_convergence(now, p, fact)
                 .map_err(|_| CoreFault::UnexpectedInput)?;
         }
         Ok(())
@@ -604,9 +602,7 @@ impl LogicalExecutionCore {
             && self.outbox.iter().all(|effect| {
                 matches!(
                     effect.body,
-                    LogicalEffectBody::RegistryJoinReply { .. }
-                        | LogicalEffectBody::SnapshotReply { .. }
-                        | LogicalEffectBody::Retirable
+                    LogicalEffectBody::RegistryJoinReply { .. } | LogicalEffectBody::Retirable
                 )
             })
     }
@@ -626,13 +622,12 @@ impl LogicalExecutionCore {
             // Abort dispatch waits for the original read-close result. An
             // eligible retry time is not runnable work while that action is
             // still pending; its actual result supplies the next wake.
-            if !attempt.attempt_lost
-                && (!attempt.read_owner || attempt.read_sealed)
+            if (!attempt.read_owner || attempt.read_sealed)
                 && let Some(at) = attempt.stand_down.next_abort_at(self.now)
             {
                 offer(at);
             }
-            if (!attempt.activated || attempt.supervisor_settled)
+            if !attempt.activated
                 && !attempt.stand_down.progress().tracking_complete
                 && let Some(at) = attempt.remote_deadline
             {

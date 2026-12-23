@@ -577,11 +577,19 @@ fn make_hash_join_winner_with_shuffle_child_props_for_test() -> (
         null_safe: false,
         match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
     };
+    let left_columns = vec![
+        output_column_for_test(10, "a", false),
+        output_column_for_test(11, "b", true),
+    ];
+    let right_columns = vec![
+        output_column_for_test(20, "c", false),
+        output_column_for_test(21, "d", true),
+    ];
     let left = memo.new_group(MExpr {
         id: memo.next_expr_id(),
         op: Operator::PhysicalValues(ValuesOp {
             rows: vec![],
-            columns: vec![],
+            columns: left_columns.clone(),
         }),
         children: vec![],
     });
@@ -589,7 +597,7 @@ fn make_hash_join_winner_with_shuffle_child_props_for_test() -> (
         id: memo.next_expr_id(),
         op: Operator::PhysicalValues(ValuesOp {
             rows: vec![],
-            columns: vec![],
+            columns: right_columns.clone(),
         }),
         children: vec![],
     });
@@ -606,7 +614,15 @@ fn make_hash_join_winner_with_shuffle_child_props_for_test() -> (
         }),
         children: vec![left, right],
     });
-    install_empty_logical_props(&mut memo, &[left, right, root]);
+    let root_columns = [left_columns.clone(), right_columns.clone()].concat();
+    for (id, columns) in [
+        (left, left_columns),
+        (right, right_columns),
+        (root, root_columns),
+    ] {
+        memo.groups[id].logical_props =
+            Some(crate::optimizer::memo::LogicalProperties::new(columns, 0.));
+    }
 
     let required = PhysicalPropertySet::gather();
     let left_req = PhysicalPropertySet {
@@ -618,7 +634,7 @@ fn make_hash_join_winner_with_shuffle_child_props_for_test() -> (
         ordering: OrderingSpec::Any,
     };
     let root_output = PhysicalPropertySet {
-        distribution: DistributionSpec::shuffle_join([ColumnId(10), ColumnId(20)]),
+        distribution: DistributionSpec::shuffle_join([ColumnId(10)]),
         ordering: OrderingSpec::Any,
     };
 
@@ -1423,4 +1439,152 @@ fn sort_enforcer_actual_insertion_retains_full_source_and_typed_control_failure(
         );
         assert_eq!(keys[0].expr, expected);
     }
+}
+
+#[test]
+fn extraction_binds_one_or_both_partition_keys_from_child_outputs() {
+    for actual in [[11, 20], [10, 21], [11, 21]] {
+        let (mut memo, root, mut winners, required) =
+            make_hash_join_winner_with_shuffle_child_props_for_test();
+        let root_key = (root, required.clone());
+        let children = memo.groups[root].physical_exprs[0].children.clone();
+        for (side, id) in actual.into_iter().enumerate() {
+            let mut delivered = winners[&root_key].child_props[side].clone();
+            let request = delivered.clone();
+            delivered.distribution = DistributionSpec::shuffle_join([ColumnId(id)]);
+            winners.get_mut(&(children[side], request)).unwrap().output = delivered.clone();
+            winners.get_mut(&root_key).unwrap().child_outputs[side] = delivered;
+        }
+        winners.get_mut(&root_key).unwrap().output = winners[&root_key].child_outputs[0].clone();
+        let plan = extract_best(
+            &mut memo,
+            root,
+            &required,
+            &winners,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
+        let Operator::PhysicalHashJoin(join) = &plan.op else {
+            unreachable!()
+        };
+        let key = &join.condition.keys()[0];
+        for (operand, id) in [key.left, key.right].into_iter().zip(actual) {
+            assert_eq!(
+                crate::optimizer::derive::scalar_expr_to_column_id(&memo.scalars, operand),
+                Some(ColumnId(id))
+            );
+            assert_eq!(
+                memo.scalars.value_type(operand),
+                &output_column_for_test(id, "", id % 10 == 1).value_type
+            );
+        }
+        let Operator::PhysicalHashJoin(original) = &memo.groups[root].physical_exprs[0].op else {
+            unreachable!()
+        };
+        let key = &original.condition.keys()[0];
+        assert_eq!(
+            [key.left, key.right]
+                .map(|op| crate::optimizer::derive::scalar_expr_to_column_id(&memo.scalars, op)),
+            [Some(ColumnId(10)), Some(ColumnId(20))]
+        );
+    }
+}
+
+#[test]
+fn partition_keys_keep_comparison_facts_repeated_occurrences_and_private_columns() {
+    use crate::optimizer::property::HashSource;
+    use novarocks_scalar_types::JoinKeyMatch;
+    let (mut memo, root, mut winners, required) =
+        make_hash_join_winner_with_shuffle_child_props_for_test();
+    let winner = winners.get_mut(&(root, required)).unwrap();
+    let Operator::PhysicalHashJoin(join) = &memo.groups[root].physical_exprs[0].op else {
+        unreachable!()
+    };
+    let first = join.condition.keys()[0].clone();
+    let control = crate::optimizer::test_optimizer_control();
+    let mut second = first.clone();
+    second.left = intern_typed(&mut memo.scalars, &test_col(11), control).unwrap();
+    second.right = intern_typed(&mut memo.scalars, &test_col(21), control).unwrap();
+    second.null_safe = true;
+    second.facts.runtime_filter_eligible = false;
+    second.match_relation = JoinKeyMatch::IeeeFloat;
+    let layout = |ids: [u32; 2]| PhysicalPropertySet {
+        distribution: DistributionSpec::HashPartitioned {
+            cols: ids.map(ColumnId).to_vec(),
+            source: HashSource::ShuffleJoin,
+        },
+        ordering: OrderingSpec::Any,
+    };
+    let inputs = [[10, 11], [20, 21]].map(|ids| {
+        physical_node_with_outputs(
+            ids.into_iter()
+                .map(|id| output_column_for_test(id, "", false))
+                .collect(),
+        )
+    });
+    for (left, right, private) in [
+        ([11, 10], [21, 20], false),
+        ([10, 11], [20, 20], false),
+        ([10, 11], [20, 21], true),
+    ] {
+        let mut keys = [first.clone(), second.clone()];
+        if right[0] == right[1] {
+            keys[1].right = first.right;
+        }
+        if private {
+            keys[1].facts.private_left = Some(ColumnId(11));
+        }
+        winner.child_props = vec![layout(left), layout(right)];
+        winner.child_outputs = winner.child_props.clone();
+        bind_partitioned_keys(&mut memo.scalars, &mut keys, winner, &inputs, control).unwrap();
+        for (i, key) in keys.iter().enumerate() {
+            let is_second = left[i] == 11;
+            assert_eq!(
+                crate::optimizer::derive::scalar_expr_to_column_id(&memo.scalars, key.left),
+                Some(ColumnId(left[i]))
+            );
+            assert_eq!(
+                crate::optimizer::derive::scalar_expr_to_column_id(&memo.scalars, key.right),
+                Some(ColumnId(right[i]))
+            );
+            assert_eq!(key.null_safe, is_second);
+            assert_eq!(key.facts.runtime_filter_eligible, !is_second);
+            assert_eq!(
+                key.facts.private_left,
+                (is_second && private).then_some(ColumnId(11))
+            );
+            assert_eq!(
+                key.match_relation,
+                if is_second {
+                    second.match_relation
+                } else {
+                    first.match_relation
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn extraction_reports_unmatched_comparisons_and_missing_replacements_at_the_key_position() {
+    let (mut memo, root, mut winners, required) =
+        make_hash_join_winner_with_shuffle_child_props_for_test();
+    let winner = winners.get_mut(&(root, required)).unwrap();
+    let Operator::PhysicalHashJoin(join) = &memo.groups[root].physical_exprs[0].op else {
+        unreachable!()
+    };
+    let mut keys = join.condition.keys().to_vec();
+    let inputs = [
+        physical_node_with_outputs(vec![output_column_for_test(10, "a", false)]),
+        physical_node_with_outputs(vec![output_column_for_test(20, "b", false)]),
+    ];
+    winner.child_outputs[0].distribution = DistributionSpec::shuffle_join([ColumnId(12)]);
+    let control = crate::optimizer::test_optimizer_control();
+    let err =
+        bind_partitioned_keys(&mut memo.scalars, &mut keys, winner, &inputs, control).unwrap_err();
+    assert!(err.to_string().contains("Partition key 0 column"));
+    winner.child_props[0] = winner.child_outputs[0].clone();
+    let err =
+        bind_partitioned_keys(&mut memo.scalars, &mut keys, winner, &inputs, control).unwrap_err();
+    assert!(err.to_string().contains("comparison for partition key 0"));
 }

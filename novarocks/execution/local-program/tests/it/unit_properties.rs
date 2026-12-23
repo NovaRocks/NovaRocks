@@ -73,7 +73,9 @@ fn graph(
     let requirements = if filters.is_empty() {
         vec![]
     } else {
-        vec![BindingRequirement::RuntimeFilter { binding_id: 7 }]
+        vec![BindingRequirement::RuntimeFilter {
+            binding_id: std::num::NonZeroU32::new(7).unwrap(),
+        }]
     };
     LocalProgramGraph::try_new(
         vec![

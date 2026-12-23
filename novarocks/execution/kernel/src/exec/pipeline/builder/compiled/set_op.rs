@@ -55,7 +55,7 @@ pub(super) fn build_set_op(
 
     let mut branches = Vec::with_capacity(inputs.len());
     for input in inputs {
-        let child = build_node(program, *input, ctx, error, ordered)?;
+        let child = build_node(program, *input, ctx, error, ordered, false)?;
         let positions = installed_positions(child.pipeline.dop)?;
         branches.push((child, positions.get()));
     }

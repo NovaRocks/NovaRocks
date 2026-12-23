@@ -42,8 +42,8 @@ use novarocks_connector_types::{
     StaticScanDynamicFilter, TupleDomain, ValueSet,
 };
 use novarocks_physical_plan::{
-    ConnectorReadOccurrenceId, Fragment, NodeKind, PhysicalNode, PhysicalPlan, Relation,
-    RuntimeFilterId, ValueId,
+    ConnectorReadOccurrenceId, NodeKind, PhysicalNode, PhysicalPlan, Relation, RuntimeFilterId,
+    ValueId,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
@@ -78,6 +78,23 @@ fn author_all(
     encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>, PackageFreezeError> {
+    // Collect in the plan's filter order. Resolve each group only when
+    // authoring its original scan so that a conflict cannot mask an earlier
+    // malformed read.
+    let mut by_scan = BTreeMap::<_, Vec<_>>::new();
+    for filter in plan.runtime_filters().values() {
+        work.step().map_err(PackageFreezeError::Control)?;
+        for consumer in &filter.consumers {
+            work.step().map_err(PackageFreezeError::Control)?;
+            if consumer.constrains_connector_scan_value() {
+                let endpoint = &consumer.endpoint;
+                by_scan
+                    .entry((endpoint.fragment, endpoint.node))
+                    .or_default()
+                    .push((filter.id, endpoint.values.as_ref()));
+            }
+        }
+    }
     let mut reads = BTreeMap::new();
     for fragment in plan.fragments().values() {
         for node in fragment.nodes().values() {
@@ -92,7 +109,11 @@ fn author_all(
                     occurrence.get()
                 ))
             })?;
-            let read = author_read(plan, fragment, node, encoding, work)?;
+            let filters = by_scan
+                .get(&(fragment.id(), node.id))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let read = author_read(filters, node, encoding, work)?;
             if reads.insert(*occurrence, read).is_some() {
                 return Err(PackageFreezeError::Facts(format!(
                     "connector read occurrence {} is scanned by more than one node",
@@ -113,11 +134,10 @@ fn author_all(
     Ok(reads)
 }
 
-// Design: ADR-0371 (docs/adr/ADR-0371-share-scan-payloads-and-freeze-predicates-by-use.md)
+// Design: ADR-0375 (docs/adr/ADR-0375-share-scan-payloads-and-freeze-predicates-by-use.md)
 /// One scan's complete frozen read.
 fn author_read(
-    plan: &PhysicalPlan,
-    fragment: &Fragment,
+    filters: &[(RuntimeFilterId, &[ValueId])],
     node: &PhysicalNode,
     encoding: &FrozenReadEncoding,
     work: &mut CompileCheckpoints<'_>,
@@ -194,11 +214,11 @@ fn author_read(
     let unenforced = scan_domain(&encoding.unenforced_predicate, &ordinals, None)
         .map_err(|detail| refused(format!("unenforced predicate {detail}")))?;
     let dynamic_filters =
-        scan_dynamic_filters(plan, fragment, node, connector_outputs, encoding).map_err(refused)?;
+        scan_dynamic_filters(filters, connector_outputs, encoding).map_err(refused)?;
     let frozen_scan = FrozenConnectorScan::try_new(
         recipe,
         assignments,
-        // This path authors no pruning witnesses. The original domains stay
+        // Workers bind columns by ordinal and type. The original domains stay
         // in FrozenReadEncoding for planning and split enumeration.
         ScanPredicate::bindings(&enforced),
         ScanPredicate::bindings(&unenforced),
@@ -400,30 +420,20 @@ fn scan_static_facts(
 /// They come from the plan's own runtime-filter consumers, the same facts the
 /// package validator checks them against, not from any wire encoding.
 fn scan_dynamic_filters(
-    plan: &PhysicalPlan,
-    fragment: &Fragment,
-    node: &PhysicalNode,
+    filters: &[(RuntimeFilterId, &[ValueId])],
     connector_outputs: &[(novarocks_physical_plan::ConnectorColumnReference, ValueId)],
     encoding: &FrozenReadEncoding,
 ) -> Result<Vec<StaticScanDynamicFilter>, String> {
     let mut values = BTreeMap::<RuntimeFilterId, BTreeSet<ValueId>>::new();
-    for filter in plan.runtime_filters().values() {
-        for consumer in &filter.consumers {
-            if consumer.endpoint.fragment != fragment.id()
-                || consumer.endpoint.node != node.id
-                || !consumer.constrains_connector_scan_value()
-            {
-                continue;
-            }
-            let [value] = consumer.endpoint.values.as_ref() else {
-                return Err(format!(
-                    "runtime filter {} constrains {} values at the scan source",
-                    filter.id.get(),
-                    consumer.endpoint.values.len()
-                ));
-            };
-            values.entry(filter.id).or_default().insert(*value);
-        }
+    for &(filter, columns) in filters {
+        let [value] = columns else {
+            return Err(format!(
+                "runtime filter {} constrains {} values at the scan source",
+                filter.get(),
+                columns.len()
+            ));
+        };
+        values.entry(filter).or_default().insert(*value);
     }
     values
         .into_iter()

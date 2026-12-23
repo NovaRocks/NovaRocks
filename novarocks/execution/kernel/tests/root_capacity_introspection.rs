@@ -160,7 +160,10 @@ fn whole_chunk_proof_refuses_foreign_equal_schema_with_unknown_empty_table_histo
     assert!(Arc::ptr_eq(&chunk.record_batch().schema(), &actual));
     assert!(!Arc::ptr_eq(&actual, &schema.arrow_schema_ref()));
     assert_eq!(
-        no_allocation(|| validate_root_chunk(&chunk)),
+        no_allocation(|| validate_root_chunk(
+            novarocks_result_types::RootOutputKind::ClientRows,
+            &chunk
+        )),
         Err(RootArrayStorageError::UnknownMetadataOwner)
     );
 }
@@ -187,7 +190,10 @@ fn whole_chunk_proof_refuses_foreign_nested_array_field_even_with_known_batch_sc
     let batch = RecordBatch::try_new(schema.arrow_schema_ref(), vec![Arc::new(array)]).unwrap();
     let chunk = Chunk::try_new_with_chunk_schema(batch, schema).unwrap();
     assert_eq!(
-        no_allocation(|| validate_root_chunk(&chunk)),
+        no_allocation(|| validate_root_chunk(
+            novarocks_result_types::RootOutputKind::ClientRows,
+            &chunk
+        )),
         Err(RootArrayStorageError::UnknownMetadataOwner)
     );
 }
@@ -225,5 +231,8 @@ fn whole_chunk_proof_accepts_maximum_flat_dictionary_columns_with_shared_physica
     let schema = Arc::new(ChunkSchema::try_new(slots).unwrap());
     let batch = RecordBatch::try_new(schema.arrow_schema_ref(), vec![dictionary; 4096]).unwrap();
     let chunk = Chunk::try_new_with_chunk_schema(batch, schema).unwrap();
-    no_allocation(|| validate_root_chunk(&chunk)).unwrap();
+    no_allocation(|| {
+        validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &chunk)
+    })
+    .unwrap();
 }

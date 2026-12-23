@@ -18,7 +18,7 @@
 use super::*;
 use crate::physical_properties_v2::PhysicalPropertyProjectionLimits;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl, SemanticParameters};
-use std::{alloc::Layout, collections::BTreeMap, sync::Mutex};
+use std::{collections::BTreeMap, sync::Mutex};
 const SOURCE: usize = 1 << 20;
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -79,7 +79,7 @@ fn admission() -> p::FragmentPackageAdmission {
         },
     }
 }
-fn package(annotations: Vec<p::PlanAnnotation>) -> p::FragmentPackage {
+fn package() -> p::FragmentPackage {
     let control = Control::default();
     let node = p::NodeId::new(u32::MAX);
     let fragment = p::Fragment::try_from_structure_observed(
@@ -125,19 +125,16 @@ fn package(annotations: Vec<p::PlanAnnotation>) -> p::FragmentPackage {
     .unwrap()
     .with_call_requests_observed(vec![], &control)
     .unwrap();
-    let pruning = p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &control).unwrap();
     p::FragmentPackage::try_new(
         p::FragmentPackageInput {
             constants: p::ConstantPools::empty(),
             version: p::PlanVersionId::try_new([19; 16]).unwrap(),
             fragment,
-            pruning,
             cuts: p::FragmentCuts::default(),
             result: None,
             parameters: SemanticParameters::default(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: annotations.into_boxed_slice(),
             layouts: Default::default(),
         },
         admission(),
@@ -148,18 +145,6 @@ fn package(annotations: Vec<p::PlanAnnotation>) -> p::FragmentPackage {
 fn raw() -> wire::FragmentPackage {
     wire::FragmentPackage {
         plan_version: vec![19; 16],
-        annotations: vec![wire::PlanAnnotation {
-            subject: Some(wire::AnnotationSubject {
-                kind: Some(wire::annotation_subject::Kind::Node(
-                    wire::FragmentNodeSubject {
-                        fragment_id: Some(0),
-                        node_id: Some(u32::MAX),
-                    },
-                )),
-            }),
-            key: "计量".into(),
-            value: "é".into(),
-        }],
         ..Default::default()
     }
 }
@@ -201,79 +186,18 @@ fn encode(
 }
 
 #[test]
-fn metadata_real_package_and_hand_wire_preserve_local_subjects_and_detach_text() {
-    let source = package(vec![
-        p::PlanAnnotation {
-            subject: p::AnnotationSubject::Fragment(p::FragmentId::new(0)),
-            key: "fragment".into(),
-            value: "".into(),
-        },
-        p::PlanAnnotation {
-            subject: p::AnnotationSubject::Node(p::FragmentId::new(0), p::NodeId::new(u32::MAX)),
-            key: "计量".into(),
-            value: "é".into(),
-        },
-    ]);
-    let (out, _) = encode(&source, &Control::default(), limits());
-    let (out, _) = out.unwrap();
-    assert_eq!(out.plan_version, [19; 16]);
-    assert_eq!(
-        out.annotations[0].subject.as_ref().unwrap().kind,
-        Some(wire::annotation_subject::Kind::FragmentId(0))
-    );
-    assert_eq!(out.annotations[1], raw().annotations[0]);
-    assert_eq!(out.annotations[0].key, "fragment");
-    drop(source);
-    assert_eq!(out.annotations[1].value, "é");
-    let mut wire = raw();
-    wire.annotations.push(wire::PlanAnnotation {
-        subject: Some(wire::AnnotationSubject {
-            kind: Some(wire::annotation_subject::Kind::Value(
-                wire::FragmentValueSubject {
-                    fragment_id: Some(u32::MAX),
-                    value_id: Some(0),
-                },
-            )),
-        }),
-        key: "".into(),
-        value: "value".into(),
-    });
-    let decoded = decode(&wire, &Control::default(), limits()).0.unwrap().0;
-    assert_eq!(decoded.version.as_bytes(), &[19; 16]);
-    assert_eq!(
-        decoded.annotations[1].subject,
-        p::AnnotationSubject::Value(p::FragmentId::new(u32::MAX), p::ValueId::new(0))
-    );
-    assert_ne!(
-        decoded.annotations[0].key.as_ptr(),
-        wire.annotations[0].key.as_ptr()
-    );
-    drop(wire);
-    assert_eq!(&*decoded.annotations[0].key, "计量");
+fn metadata_round_trip_preserves_version_identity() {
+    let source = package();
+    let encoded = encode(&source, &Control::default(), limits()).0.unwrap().0;
+    assert_eq!(encoded.plan_version, raw().plan_version);
+    let decoded = decode(&raw(), &Control::default(), limits()).0.unwrap().0;
+    assert_eq!(decoded.version, source.version());
 }
 #[test]
-fn metadata_malformed_presence_and_zero_version_retain_typed_errors() {
-    let cases: [fn(&mut wire::FragmentPackage); 6] = [
+fn metadata_malformed_and_zero_version_retain_typed_errors() {
+    let cases: [fn(&mut wire::FragmentPackage); 2] = [
         |v| v.plan_version.pop().map(drop).unwrap(),
         |v| v.plan_version = vec![0; 16],
-        |v| v.annotations[0].subject = None,
-        |v| v.annotations[0].subject.as_mut().unwrap().kind = None,
-        |v| {
-            v.annotations[0].subject.as_mut().unwrap().kind = Some(
-                wire::annotation_subject::Kind::Node(wire::FragmentNodeSubject {
-                    fragment_id: None,
-                    node_id: Some(0),
-                }),
-            )
-        },
-        |v| {
-            v.annotations[0].subject.as_mut().unwrap().kind = Some(
-                wire::annotation_subject::Kind::Value(wire::FragmentValueSubject {
-                    fragment_id: Some(0),
-                    value_id: None,
-                }),
-            )
-        },
     ];
     for (at, mutate) in cases.into_iter().enumerate() {
         let mut input = raw();
@@ -292,79 +216,38 @@ fn metadata_malformed_presence_and_zero_version_retain_typed_errors() {
         }
     }
 }
-#[test]
-fn metadata_publication_rechecks_annotation_references() {
-    let input = package(vec![]).into_input();
-    let mut wrong = input.clone();
-    wrong.annotations = vec![p::PlanAnnotation {
-        subject: p::AnnotationSubject::Plan,
-        key: "k".into(),
-        value: "v".into(),
-    }]
-    .into_boxed_slice();
-    assert!(p::FragmentPackage::try_new(wrong, admission(), &Control::default()).is_err());
-    let decoded = decode(&raw(), &Control::default(), limits()).0.unwrap().0;
-    let mut fresh = input.clone();
-    fresh.version = decoded.version;
-    fresh.annotations = decoded.annotations;
-    let published = p::FragmentPackage::try_new(fresh, admission(), &Control::default()).unwrap();
-    assert_eq!(published.version(), decoded.version);
-    assert_eq!(&*published.annotations()[0].key, "计量");
-    let mut missing = input;
-    missing.annotations = vec![p::PlanAnnotation {
-        subject: p::AnnotationSubject::Value(p::FragmentId::new(0), p::ValueId::new(0)),
-        key: "k".into(),
-        value: "v".into(),
-    }]
-    .into_boxed_slice();
-    assert!(p::FragmentPackage::try_new(missing, admission(), &Control::default()).is_err());
-}
+
 #[test]
 fn metadata_hand_layout_inventory_and_each_nonzero_axis_have_exact_and_under_gates() {
-    let input = raw();
-    let facts = decode(&input, &Control::default(), limits()).0.unwrap().1;
-    let expected =
-        2 * Layout::array::<p::PlanAnnotation>(1).unwrap().size() + 2 * ("计量".len() + "é".len());
-    assert_eq!(facts.allocation_requests_upper_bound, 6);
-    assert_eq!(facts.allocation_request_bytes_upper_bound, expected);
+    let source = package();
+    let facts = encode(&source, &Control::default(), limits()).0.unwrap().1;
+    assert_eq!(facts.allocation_requests_upper_bound, 1);
+    assert_eq!(facts.allocation_request_bytes_upper_bound, 16);
     assert_eq!(
         facts.coexisting_source_and_request_bytes_upper_bound,
-        SOURCE + expected
+        SOURCE + 16
     );
-    assert_eq!(facts.list_item_count, 1);
-    assert_eq!(facts.cumulative_work_upper_bound, 256 + 32 + 4 * expected);
+    assert_eq!(facts.list_item_count, 0);
     let mut exact = limits();
-    exact.max_list_items = 1;
-    exact.max_allocation_requests = 6;
-    exact.max_allocation_request_bytes = expected;
-    exact.max_coexisting_source_and_request_bytes = SOURCE + expected;
+    exact.max_list_items = 0;
+    exact.max_allocation_requests = 1;
+    exact.max_allocation_request_bytes = 16;
+    exact.max_coexisting_source_and_request_bytes = SOURCE + 16;
     exact.max_work = facts.cumulative_work_upper_bound;
-    assert!(decode(&input, &Control::default(), exact).0.is_ok());
-    for axis in 0..5 {
+    assert!(encode(&source, &Control::default(), exact).0.is_ok());
+    for axis in 0..4 {
         let mut under = exact;
         match axis {
-            0 => under.max_list_items -= 1,
-            1 => under.max_allocation_requests -= 1,
-            2 => under.max_allocation_request_bytes -= 1,
-            3 => under.max_coexisting_source_and_request_bytes -= 1,
+            0 => under.max_allocation_requests -= 1,
+            1 => under.max_allocation_request_bytes -= 1,
+            2 => under.max_coexisting_source_and_request_bytes -= 1,
             _ => under.max_work -= 1,
         };
         assert!(matches!(
-            decode(&input, &Control::default(), under).0,
+            encode(&source, &Control::default(), under).0,
             Err(Error::Control(CompileControlError::ResourceExhausted))
         ));
     }
-    let source = package(vec![p::PlanAnnotation {
-        subject: p::AnnotationSubject::Node(p::FragmentId::new(0), p::NodeId::new(u32::MAX)),
-        key: "计量".into(),
-        value: "é".into(),
-    }]);
-    let facts = encode(&source, &Control::default(), limits()).0.unwrap().1;
-    assert_eq!(facts.allocation_requests_upper_bound, 4);
-    assert_eq!(
-        facts.allocation_request_bytes_upper_bound,
-        16 + size_of::<wire::PlanAnnotation>() + 8
-    );
 }
 #[test]
 fn metadata_all_actual_small_success_and_ordinary_control_prefixes_keep_three_causes() {
@@ -372,7 +255,7 @@ fn metadata_all_actual_small_success_and_ordinary_control_prefixes_keep_three_ca
     let good = decode(&input, &Control::default(), limits());
     assert!(good.0.is_ok());
     let mut bad = raw();
-    bad.annotations[0].subject = None;
+    bad.plan_version.clear();
     let ordinary = decode(&bad, &Control::default(), limits());
     assert!(matches!(ordinary.0, Err(Error::InvalidShape(_))));
     for (input, baseline) in [(&input, good.1), (&bad, ordinary.1)] {
@@ -388,11 +271,7 @@ fn metadata_all_actual_small_success_and_ordinary_control_prefixes_keep_three_ca
             }
         }
     }
-    let source = package(vec![p::PlanAnnotation {
-        subject: p::AnnotationSubject::Fragment(p::FragmentId::new(0)),
-        key: "a".into(),
-        value: "b".into(),
-    }]);
+    let source = package();
     let good = encode(&source, &Control::default(), limits());
     assert!(good.0.is_ok());
     for at in 0..good.1.len() {
@@ -408,13 +287,9 @@ fn metadata_all_actual_small_success_and_ordinary_control_prefixes_keep_three_ca
     }
 }
 #[test]
-fn metadata_known_text_parent_numeric_refusal_precedes_pending_255_late_control() {
+fn metadata_parent_numeric_refusal_precedes_pending_255_late_control() {
     let input = raw();
-    let source = package(vec![p::PlanAnnotation {
-        subject: p::AnnotationSubject::Fragment(p::FragmentId::new(0)),
-        key: "known".into(),
-        value: "text".into(),
-    }]);
+    let source = package();
     for cause in CAUSES {
         for decode_direction in [false, true] {
             let c = Control {
@@ -434,11 +309,7 @@ fn metadata_known_text_parent_numeric_refusal_precedes_pending_255_late_control(
                 work.step().unwrap();
             }
             let mut cap = limits();
-            cap.max_allocation_request_bytes = if decode_direction {
-                2 * size_of::<p::PlanAnnotation>()
-            } else {
-                16 + size_of::<wire::PlanAnnotation>()
-            };
+            cap.max_coexisting_source_and_request_bytes = SOURCE - 1;
             let result = if decode_direction {
                 decode_package_metadata_observed(&input, SOURCE, cap, &mut |_| Ok(()), &mut work)
                     .map(|_| ())
@@ -461,8 +332,8 @@ fn metadata_known_text_parent_numeric_refusal_precedes_pending_255_late_control(
         SOURCE,
         limits(),
         &mut |f| {
-            largest = largest.max(f.allocation_request_bytes_upper_bound);
-            if f.allocation_requests_upper_bound > 2 {
+            largest = largest.max(f.coexisting_source_and_request_bytes_upper_bound);
+            if largest >= SOURCE {
                 Err(CompileControlError::ResourceExhausted)
             } else {
                 Ok(())
@@ -472,7 +343,7 @@ fn metadata_known_text_parent_numeric_refusal_precedes_pending_255_late_control(
     )
     .err()
     .unwrap();
-    assert!(largest > 2 * size_of::<p::PlanAnnotation>());
+    assert_eq!(largest, SOURCE);
     assert!(matches!(
         error,
         Error::Control(CompileControlError::ResourceExhausted)
@@ -483,13 +354,8 @@ fn metadata_known_text_parent_numeric_refusal_precedes_pending_255_late_control(
 #[test]
 fn metadata_source_capacity_floor_and_arithmetic_overflow_are_checked_before_copy() {
     let mut input = raw();
-    input.annotations[0].key = String::with_capacity(10_000);
-    input.annotations[0].key.push('k');
-    let known = size_of::<wire::FragmentPackage>()
-        + input.plan_version.capacity()
-        + input.annotations.capacity() * size_of::<wire::PlanAnnotation>()
-        + input.annotations[0].key.capacity()
-        + input.annotations[0].value.capacity();
+    input.plan_version.reserve(10_000);
+    let known = size_of::<wire::FragmentPackage>() + input.plan_version.capacity();
     for (invoice, accepted) in [(known, true), (known - 1, false)] {
         let c = Control::default();
         let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Decode).unwrap();
@@ -497,10 +363,10 @@ fn metadata_source_capacity_floor_and_arithmetic_overflow_are_checked_before_cop
             decode_package_metadata_observed(&input, invoice, limits(), &mut |_| Ok(()), &mut work);
         if accepted {
             let (decoded, facts) = result.unwrap();
-            assert_eq!(&*decoded.annotations[0].key, "k");
+            assert_eq!(decoded.version.as_bytes(), &[19; 16]);
             assert_eq!(
                 facts.coexisting_source_and_request_bytes_upper_bound,
-                invoice + 2 * size_of::<p::PlanAnnotation>() + 6
+                invoice
             );
         } else {
             assert!(matches!(

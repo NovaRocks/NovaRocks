@@ -175,16 +175,16 @@ pub(crate) fn sort_by_id<T, H>(
 
 /// The same interruptible sort for a borrowed scratch index whose actual
 /// allocation belongs to its enclosing constructor. Sorting requests nothing.
-pub(crate) fn sort_by_id_work_observed<T, E>(
+pub(crate) fn sort_by_id_work_observed<T, E, K: Ord>(
     values: &mut [T],
-    key: impl Fn(&T) -> u32 + Copy,
+    key: impl Fn(&T) -> K + Copy,
     step: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(), E> {
-    fn sift<T, E>(
+    fn sift<T, E, K: Ord>(
         values: &mut [T],
         mut root: usize,
         end: usize,
-        key: impl Fn(&T) -> u32 + Copy,
+        key: impl Fn(&T) -> K + Copy,
         step: &mut impl FnMut() -> Result<(), E>,
     ) -> Result<(), E> {
         while root < end / 2 {

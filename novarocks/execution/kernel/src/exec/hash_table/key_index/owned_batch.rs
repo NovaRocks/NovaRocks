@@ -150,6 +150,28 @@ impl OwnedKeyBatch {
             _storage: owner.storage_lifetime(),
         })
     }
+    pub(super) fn payload_bytes(&self, row: usize) -> ExecutionResult<u128> {
+        use novarocks_value_arrays::{ByteLayout, access::ByteSource};
+        let mut bytes = 0;
+        for column in &self.columns {
+            bytes += match column {
+                Column::Fixed(data) => super::fixed_store::fixed_width(data.binding().data_type())?,
+                Column::Canonical(data) => data.encoded_len(row)?,
+                Column::Bytes { pages, locations } => {
+                    let pos = locations[row];
+                    let array = pages[pos.page].array_ref();
+                    let layout = ByteLayout::from_data_type(array.data_type())
+                        .ok_or_else(|| invariant(ValueViolation::Carrier))?;
+                    ByteSource::parse(array, layout, None)
+                        .and_then(|source| source.value_len(pos.row))
+                        .map_err(ExecutionFailure::from_domain)?
+                        .unwrap_or(0)
+                }
+            } as u128;
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn append_reads<'a>(
         &'a self,
         column: usize,

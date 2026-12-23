@@ -342,12 +342,12 @@ impl OperatorExitScope {
         }
     }
 
-    /// Root's healthy quantum released all of its original temporary holders.
+    /// The edge returned an unused upstream grant through its Cancel action.
     /// Reuse only fully returned actions with no opaque custody. The stable
     /// unknown watch is retained; no per-batch Observable or phase grows here.
-    pub(crate) fn reset_healthy_root_quantum(&mut self) -> bool {
+    pub(crate) fn reset_after_unused_grant(&mut self) -> bool {
         if self.unresolved
-            || self.states[ExitAction::Begin as usize] != ActionState::Returned
+            || self.states[ExitAction::Cancel as usize] != ActionState::Returned
             || self
                 .states
                 .iter()
@@ -521,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn healthy_root_quanta_reset_once_actions_without_replacing_original_watch() {
+    fn unused_root_grants_reset_once_actions_without_replacing_original_watch() {
         let (port, failures) = binding();
         let mut scope = OperatorExitScope::new();
         let original_watch = Arc::clone(&scope.unknown_watch);
@@ -529,7 +529,7 @@ mod tests {
         for _ in 0..2 {
             assert!(matches!(
                 scope.run(
-                    ExitAction::Begin,
+                    ExitAction::Cancel,
                     &failures,
                     || panic!("healthy root release has no fault"),
                     || {
@@ -539,7 +539,7 @@ mod tests {
                 ),
                 HookOutcome::Returned(Ok(()))
             ));
-            assert!(scope.reset_healthy_root_quantum());
+            assert!(scope.reset_after_unused_grant());
             assert!(Arc::ptr_eq(&original_watch, &scope.unknown_watch));
         }
         assert_eq!(calls, 2);
@@ -547,22 +547,22 @@ mod tests {
         assert_eq!(port.cleanups.load(Ordering::SeqCst), 0);
     }
     #[test]
-    fn unknown_root_quantum_never_resets_or_repeats_its_foreign_action() {
+    fn unknown_grant_retirement_never_resets_or_repeats_its_foreign_action() {
         let (port, failures) = binding();
         let mut scope = OperatorExitScope::new();
         let original_watch = Arc::clone(&scope.unknown_watch);
         let mut calls = 0;
         assert!(matches!(
-            scope.run(ExitAction::Begin, &failures, fault, || {
+            scope.run(ExitAction::Cancel, &failures, fault, || {
                 calls += 1;
-                panic!("real root workspace unwind")
+                panic!("real permit retirement unwind")
             }),
             HookOutcome::Unresolved
         ));
-        assert!(!scope.reset_healthy_root_quantum());
+        assert!(!scope.reset_after_unused_grant());
         assert!(matches!(
             scope.run(
-                ExitAction::Begin,
+                ExitAction::Cancel,
                 &failures,
                 || panic!("unknown must not reconstruct failure"),
                 || {

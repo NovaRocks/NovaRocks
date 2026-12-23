@@ -20,7 +20,6 @@
 use super::super::*;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl, ValueLogicalType};
 use std::{
-    alloc::Layout,
     collections::HashMap,
     sync::{Arc, Mutex},
 };
@@ -79,52 +78,38 @@ fn gate(facts: &ControlOwnedResourceFacts, caps: Caps) -> Result<(), CompileCont
 }
 #[derive(Debug)]
 struct Outcome {
-    items: usize,
-    bytes: usize,
     errors: Vec<ValidationError>,
     facts: ControlOwnedResourceFacts,
 }
-fn run(
-    ty: &ValueType,
-    source: usize,
-    caps: Caps,
-    control: &Control,
-) -> Result<Outcome, ControlResourceError> {
+fn run(ty: &ValueType, caps: Caps, control: &Control) -> Result<Outcome, ControlResourceError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let mut resources = ControlResourceCounter::default();
-    let mut cut = CutResourcePreflight::new();
     let mut errors = ValidationContext::new();
-    cut.add_value_type_in(
+    validate_result_type_in(
         ty,
         "types.actual",
         &mut errors,
-        source,
         &mut resources,
         &mut |facts| gate(facts, caps),
         &mut work,
     )?;
     work.finish()?;
     Ok(Outcome {
-        items: cut.usage.items,
-        bytes: cut.usage.bytes,
         errors: errors.into_vec(),
         facts: resources.facts(),
     })
 }
 fn run_raw(
     root: &DataType,
-    _source: usize,
     caps: Caps,
     control: &Control,
 ) -> Result<Outcome, ControlResourceError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let mut resources = ControlResourceCounter::default();
-    let mut usage = ResourceUsage::limited(MAX_FRAGMENT_DYNAMIC_ITEMS, MAX_FRAGMENT_DYNAMIC_BYTES);
     let mut errors = ValidationContext::new();
     validate_data_type_core(
         root,
         "types.actual",
-        &mut usage,
         &mut errors,
         &mut CallerTypeValidation {
             resources: &mut resources,
@@ -134,81 +119,29 @@ fn run_raw(
     )?;
     work.finish()?;
     Ok(Outcome {
-        items: usage.items,
-        bytes: usage.bytes,
         errors: errors.into_vec(),
         facts: resources.facts(),
     })
 }
-fn raw(root: &DataType, source: usize) -> Outcome {
-    run_raw(root, source, OPEN, &Control::default()).unwrap()
+fn raw(root: &DataType) -> Outcome {
+    run_raw(root, OPEN, &Control::default()).unwrap()
 }
-fn plain(ty: &ValueType) -> (usize, usize, Vec<ValidationError>) {
-    let mut cut = CutResourcePreflight::new();
+fn plain(ty: &ValueType) -> Vec<ValidationError> {
     let mut errors = ValidationContext::new();
-    cut.add_value_type(ty, "types.actual", &mut errors);
-    (cut.usage.items, cut.usage.bytes, errors.into_vec())
+    validate_value_type(ty, "types.actual", &mut errors);
+    errors.into_vec()
 }
 fn assert_plain(ty: &ValueType, actual: &Outcome) {
-    let (items, bytes, errors) = plain(ty);
-    assert_eq!(actual.items, items);
-    assert_eq!(actual.bytes, bytes);
+    let errors = plain(ty);
     assert_eq!(actual.errors, errors);
 }
-fn wide_raw(count: usize) -> (DataType, usize) {
-    // These fresh source Fields have empty String/HashMap backings. Their
-    // actual Arc<Field> and Arc<[FieldRef]> layouts give a truthful union
-    // source invoice without guessing existing HashMap deleted capacity.
+fn wide(count: usize) -> ValueType {
     let fields: Vec<_> = (0..count)
         .map(|_| Arc::new(Field::new("", DataType::Int64, false)))
         .collect();
-    let field_bytes =
-        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Field>())
-            .unwrap()
-            .size();
-    let slice = novarocks_scalar_types::owned_resources::layout::arc_layout(
-        Layout::array::<Arc<Field>>(count).unwrap(),
-    )
-    .unwrap()
-    .size();
-    (
-        DataType::Struct(fields.into()),
-        std::mem::size_of::<ValueType>() + slice + count * field_bytes,
-    )
+    ValueType::new(DataType::Struct(fields.into()), false)
 }
-fn wide(count: usize) -> (ValueType, usize) {
-    let (data_type, source) = wide_raw(count);
-    let ty = ValueType::new(data_type, false);
-    // The checked author retains independent semantic holders alongside the
-    // normalized Arrow tree. Query their actual private layouts, not mirrors.
-    let mut source = source
-        + novarocks_scalar_types::ValueLayout::storage_allocation_layout()
-            .unwrap()
-            .size();
-    novarocks_scalar_types::visit_value_type_observed(ty.value_type(), |visit| {
-        match visit {
-            novarocks_scalar_types::ValueSemanticVisit::Node(value) => {
-                source += novarocks_scalar_types::ValueTypeRef::storage_allocation_layout()
-                    .unwrap()
-                    .size();
-                if let novarocks_scalar_types::ValueKind::Struct(fields) = value.kind() {
-                    source += Layout::array::<novarocks_scalar_types::ValueField>(fields.len())
-                        .unwrap()
-                        .size();
-                }
-            }
-            novarocks_scalar_types::ValueSemanticVisit::NamedField(_) => {
-                source += novarocks_scalar_types::ValueField::storage_allocation_layout()
-                    .unwrap()
-                    .size();
-            }
-        }
-        Ok::<_, std::convert::Infallible>(())
-    })
-    .unwrap();
-    (ty, source)
-}
-fn metadata_field(reserved: usize, retained: usize) -> (DataType, usize) {
+fn metadata_field(reserved: usize, retained: usize) -> DataType {
     let mut metadata = HashMap::new();
     metadata.try_reserve(reserved).unwrap();
     for i in 0..reserved {
@@ -217,38 +150,20 @@ fn metadata_field(reserved: usize, retained: usize) -> (DataType, usize) {
     for i in retained..reserved {
         metadata.remove(&format!("k{i}"));
     }
-    let string_backings: usize = metadata
-        .iter()
-        .map(|(k, v)| k.capacity() + v.capacity())
-        .sum();
-    // This is the original one-reserve fresh-table owner, retained after
-    // deletions. The public len/capacity is deliberately not the bucket model.
-    let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
-        String,
-        String,
-    >(reserved)
-    .unwrap();
     let field = Arc::new(Field::new("", DataType::Int64, false).with_metadata(metadata));
-    let source = std::mem::size_of::<ValueType>()
-        + novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<Field>())
-            .unwrap()
-            .size()
-        + table.request_bytes_upper_bound
-        + string_backings;
-    (DataType::List(field), source)
+    DataType::List(field)
 }
 
 #[test]
 fn type_cursor_accepts_wide_nodes_without_allocation_requests() {
-    let primitive = raw(&DataType::Int64, std::mem::size_of::<ValueType>());
+    let primitive = raw(&DataType::Int64);
     assert_eq!(primitive.facts.allocation_requests_upper_bound, 0);
     assert_eq!(primitive.facts.allocation_request_bytes_upper_bound, 0);
 
     let width = 4096;
-    let (ty, source) = wide(width);
-    let out = raw(ty.data_type(), source);
+    let ty = wide(width);
+    let out = raw(ty.data_type());
     assert!(out.errors.is_empty());
-    assert_eq!(out.items, 2 * width + 1);
     assert_eq!(out.facts.allocation_requests_upper_bound, 0);
     assert_eq!(out.facts.allocation_request_bytes_upper_bound, 0);
 }
@@ -265,7 +180,7 @@ fn declaration_order_preserves_decimal_dictionary_and_negative_fixed_size_diagno
     assert!(
         ValueType::try_with_logical_type(ty.clone(), false, ValueLogicalType::Physical).is_err()
     );
-    let out = raw(&ty, 4096);
+    let out = raw(&ty);
     assert_eq!(
         out.errors.iter().map(|e| e.message()).collect::<Vec<_>>(),
         [
@@ -285,7 +200,7 @@ fn declaration_order_preserves_decimal_dictionary_and_negative_fixed_size_diagno
         ValueType::try_with_logical_type(dictionary.clone(), false, ValueLogicalType::Physical)
             .is_err()
     );
-    let out = raw(&dictionary, 4096);
+    let out = raw(&dictionary);
     assert_eq!(out.errors.len(), 1);
     assert_eq!(out.errors[0].message(), "invalid Arrow dictionary key type");
     assert_eq!(
@@ -296,19 +211,16 @@ fn declaration_order_preserves_decimal_dictionary_and_negative_fixed_size_diagno
 
 #[test]
 fn discarded_hashmap_capacity_does_not_affect_arrow_metadata_walk() {
-    let (fresh, fresh_source) = metadata_field(1, 1);
-    let (deleted, deleted_source) = metadata_field(2048, 1);
-    assert!(deleted_source > fresh_source);
+    let fresh = metadata_field(1, 1);
+    let deleted = metadata_field(2048, 1);
     let original_metadata = match &deleted {
         DataType::List(field) => field.metadata(),
         _ => unreachable!(),
     };
     assert_eq!(original_metadata.len(), 1);
-    let fresh = raw(&fresh, fresh_source);
-    let out = raw(&deleted, deleted_source);
+    let fresh = raw(&fresh);
+    let out = raw(&deleted);
     assert!(out.errors.is_empty());
-    assert_eq!(out.items, fresh.items);
-    assert_eq!(out.bytes, fresh.bytes);
     assert_eq!(
         out.facts.allocation_requests_upper_bound,
         fresh.facts.allocation_requests_upper_bound
@@ -336,7 +248,7 @@ fn typed_semantic_author_refuses_invalid_domains_and_does_not_read_metadata() {
         ),
     );
     let nested = ValueType::new(DataType::List(field), false);
-    let out = run(&nested, 4096, OPEN, &Control::default()).unwrap();
+    let out = run(&nested, OPEN, &Control::default()).unwrap();
     assert_plain(&nested, &out);
     assert!(out.errors.is_empty());
     let DataType::List(field) = nested.data_type() else {
@@ -344,14 +256,8 @@ fn typed_semantic_author_refuses_invalid_domains_and_does_not_read_metadata() {
     };
     assert!(field.metadata().is_empty());
     let primitive = ValueType::new(DataType::Int64, false);
-    let out = run(
-        &primitive,
-        std::mem::size_of::<ValueType>(),
-        OPEN,
-        &Control::default(),
-    )
-    .unwrap();
-    let carrier = raw(primitive.data_type(), std::mem::size_of::<ValueType>());
+    let out = run(&primitive, OPEN, &Control::default()).unwrap();
+    let carrier = raw(primitive.data_type());
     assert_eq!(
         out.facts.allocation_requests_upper_bound,
         carrier.facts.allocation_requests_upper_bound
@@ -369,7 +275,7 @@ fn every_actual_small_success_and_ordinary_type_callback_preserves_three_causes(
         ValueType::new(DataType::Decimal32(9, 0), false),
     ] {
         let good = Control::default();
-        let result = run(&ty, 4096, OPEN, &good).unwrap();
+        let result = run(&ty, OPEN, &good).unwrap();
         assert_plain(&ty, &result);
         let trace = good.trace();
         assert!(trace.len() > 1 && trace.iter().any(|u| *u > 0));
@@ -380,7 +286,7 @@ fn every_actual_small_success_and_ordinary_type_callback_preserves_three_causes(
                     ..Control::default()
                 };
                 assert!(
-                    matches!(run(&ty,4096,OPEN,&control), Err(ControlResourceError::Control(actual)) if actual==cause)
+                    matches!(run(&ty,OPEN,&control), Err(ControlResourceError::Control(actual)) if actual==cause)
                 );
                 assert_eq!(control.trace(), trace[..=at]);
             }
@@ -390,11 +296,10 @@ fn every_actual_small_success_and_ordinary_type_callback_preserves_three_causes(
 
 #[test]
 fn type_cursor_observes_work_without_allocation_admission() {
-    let (ty, source) = wide(3);
+    let ty = wide(3);
     let control = Control::default();
     let facts = run(
         &ty,
-        source,
         Caps {
             requests: 0,
             bytes: 0,
@@ -408,7 +313,7 @@ fn type_cursor_observes_work_without_allocation_admission() {
     assert_eq!(facts.allocation_request_bytes_upper_bound, 0);
     assert!(facts.cumulative_work_upper_bound > 0);
     assert!(matches!(
-        run(&ty, source, Caps { work: 0, ..OPEN }, &Control::default()),
+        run(&ty, Caps { work: 0, ..OPEN }, &Control::default()),
         Err(ControlResourceError::Control(
             CompileControlError::ResourceExhausted
         ))
@@ -416,24 +321,11 @@ fn type_cursor_observes_work_without_allocation_admission() {
 }
 
 #[test]
-fn metadata_past_the_old_limit_is_observed_and_charged_by_actual_entries() {
-    let (ty, source) = metadata_field(320, 320);
+fn metadata_observes_each_actual_entry_and_preserves_control() {
+    let ty = metadata_field(320, 320);
     let good = Control::default();
-    let out = run_raw(&ty, source, OPEN, &good).unwrap();
+    let out = run_raw(&ty, OPEN, &good).unwrap();
     assert!(out.errors.is_empty());
-    let DataType::List(field) = &ty else {
-        unreachable!()
-    };
-    assert_eq!(out.items, 2 + field.metadata().len());
-    assert_eq!(
-        out.bytes,
-        field.name().len()
-            + field
-                .metadata()
-                .iter()
-                .map(|(key, value)| key.len() + value.len())
-                .sum::<usize>()
-    );
     let trace = good.trace();
     let quantum = trace.iter().position(|u| *u == 256).unwrap();
     for at in [0, quantum, trace.len() - 1] {
@@ -442,7 +334,7 @@ fn metadata_past_the_old_limit_is_observed_and_charged_by_actual_entries() {
                 refusal: Some((at, cause.clone())),
                 ..Control::default()
             };
-            assert!(matches!(run_raw(&ty,source,OPEN,&control),
+            assert!(matches!(run_raw(&ty,OPEN,&control),
             Err(ControlResourceError::Control(actual)) if actual==cause));
             assert_eq!(control.trace(), trace[..=at]);
         }
@@ -450,22 +342,20 @@ fn metadata_past_the_old_limit_is_observed_and_charged_by_actual_entries() {
 }
 
 #[test]
-fn exact_work_replay_and_saturated_original_usage_remain_distinct() {
+fn exact_work_replay_needs_the_original_work_capacity() {
     let ty = ValueType::new(DataType::Int64, false);
-    let source = std::mem::size_of::<ValueType>();
-    let measured = run(&ty, source, OPEN, &Control::default()).unwrap();
+    let measured = run(&ty, OPEN, &Control::default()).unwrap();
     let f = measured.facts;
     let exact = Caps {
         requests: f.allocation_requests_upper_bound,
         bytes: f.allocation_request_bytes_upper_bound,
         work: f.cumulative_work_upper_bound,
     };
-    let replay = run(&ty, source, exact, &Control::default()).unwrap();
+    let replay = run(&ty, exact, &Control::default()).unwrap();
     assert_eq!(replay.facts, f);
     assert!(matches!(
         run(
             &ty,
-            source,
             Caps {
                 work: exact.work - 1,
                 ..exact
@@ -476,30 +366,10 @@ fn exact_work_replay_and_saturated_original_usage_remain_distinct() {
             CompileControlError::ResourceExhausted
         ))
     ));
-    let control = Control::default();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let mut resources = ControlResourceCounter::default();
-    let mut errors = ValidationContext::new();
-    let mut cut = CutResourcePreflight::new();
-    cut.add_items(MAX_FRAGMENT_DYNAMIC_ITEMS + 1);
-    cut.add_value_type_in(
-        &ty,
-        "types.actual",
-        &mut errors,
-        source,
-        &mut resources,
-        &mut |_| Ok(()),
-        &mut work,
-    )
-    .unwrap();
-    work.finish().unwrap();
-    assert_eq!(resources.facts(), ControlOwnedResourceFacts::default());
-    assert!(errors.is_empty());
-    assert_eq!(control.trace(), [0, 0]);
 }
 
 #[test]
-fn field_and_semantic_work_is_independent_of_the_total_source_invoice() {
+fn field_and_semantic_work_observes_nested_types() {
     let ty = ValueType::new(
         DataType::Struct(
             vec![
@@ -510,13 +380,10 @@ fn field_and_semantic_work_is_independent_of_the_total_source_invoice() {
         ),
         false,
     );
-    let work = |source| {
-        let out = run(&ty, source, OPEN, &Control::default()).unwrap();
-        assert_plain(&ty, &out);
-        assert!(out.errors.is_empty());
-        out.facts.cumulative_work_upper_bound
-    };
-    assert_eq!(work(1), work(usize::MAX));
+    let out = run(&ty, OPEN, &Control::default()).unwrap();
+    assert_plain(&ty, &out);
+    assert!(out.errors.is_empty());
+    assert!(out.facts.cumulative_work_upper_bound > 0);
 }
 
 fn map_type(layers: usize) -> DataType {
@@ -541,29 +408,18 @@ fn map_type(layers: usize) -> DataType {
 }
 
 #[test]
-fn typed_map_logical64_keeps_plan_owned_node_and_name_usage() {
+fn typed_map_logical64_validates_all_levels_without_allocating() {
     let ty = ValueType::new(map_type(MAX_VALUE_TYPE_DEPTH - 1), false);
-    let out = run(&ty, 1024 * 1024, OPEN, &Control::default()).unwrap();
+    let out = run(&ty, OPEN, &Control::default()).unwrap();
     assert!(out.errors.is_empty(), "{:?}", out.errors);
     assert_plain(&ty, &out);
-    // All 190 physical carriers and both entries fields for each Map remain
-    // in the original dynamic item quota; no scaffold visit was erased.
-    assert_eq!(out.items, 3 * 63 + 1 + 2 * 63);
-    assert_eq!(
-        out.bytes,
-        63 * ("entries".len() + "key".len() + "value".len())
-    );
     assert_eq!(out.facts.allocation_requests_upper_bound, 0);
 }
 
 #[test]
 fn raw_plan_type_uses_logical_depth_for_map_scaffolding() {
-    assert!(
-        raw(&map_type(MAX_VALUE_TYPE_DEPTH - 1), 1024 * 1024)
-            .errors
-            .is_empty()
-    );
-    let over = raw(&map_type(MAX_VALUE_TYPE_DEPTH), 1024 * 1024);
+    assert!(raw(&map_type(MAX_VALUE_TYPE_DEPTH - 1)).errors.is_empty());
+    let over = raw(&map_type(MAX_VALUE_TYPE_DEPTH));
     assert_eq!(
         over.errors[0].category(),
         ValidationErrorCategory::UnsupportedCapability
@@ -575,7 +431,7 @@ fn raw_plan_type_uses_logical_depth_for_map_scaffolding() {
 }
 
 #[test]
-fn raw_plan_type_accounts_for_wide_parameters_and_actual_field_bytes() {
+fn raw_plan_type_accepts_wide_parameters_and_field_metadata() {
     let name = "n".repeat(1025);
     let key = "k".repeat(1025);
     let value = "v".repeat(65537);
@@ -606,12 +462,8 @@ fn raw_plan_type_accounts_for_wide_parameters_and_actual_field_bytes() {
         ]
         .into(),
     );
-    let out = raw(&source, 0);
+    let out = raw(&source);
     assert!(out.errors.is_empty());
-    assert_eq!(
-        out.bytes,
-        name.len() + key.len() + value.len() + zone.len() + "binlistitem".len()
-    );
     assert_eq!(out.facts.allocation_requests_upper_bound, 0);
 }
 
@@ -621,7 +473,7 @@ fn assert_decimal_source_out_of_range_scale() {
         (DataType::Decimal128(1, -127), 38),
         (DataType::Decimal256(1, -127), 76),
     ] {
-        let out = raw(&source, std::mem::size_of::<ValueType>());
+        let out = raw(&source);
         assert_eq!(out.errors.len(), 1);
         assert_eq!(
             out.errors[0].category(),

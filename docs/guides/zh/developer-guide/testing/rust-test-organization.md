@@ -414,9 +414,9 @@ Execution 保有算子与真实宿主绑定的原边界。接缝 package 的允�
 这两类观察都依赖原实例。测试借用 Execution 开发构建中的驱动或控制对象，断言留在接缝。
 在接收端启用对应的 `debug_assertions` 条件，核对开发配置的实际发现与执行，并检查 release 库没有引入这些入口。
 
-[统计物化算子](../../../../../novarocks/execution/kernel/src/exec/operators/statistics_materializer/tests.rs)直接构造局部输入，
-检查原内存授权和释放。[统计映射](../../../../../tests/compile-to-execute/tests/it/statistics_materializer.rs)从 SQL 出发，
-检查冻结映射与实际输出。两处各自构造所需输入。
+[统计记录编码](../../../../../novarocks/execution/worker/tests/root_codecs/statistics.rs)直接构造批次，
+检查分轮续写和记录计数。[统计根输出](../../../../../tests/compile-to-execute/tests/it/statistics_root.rs)从 SQL 出发，
+核对编译后的最终聚合和实际投影列序。两处各自构造所需输入。
 
 ## fixture 归属阶梯
 

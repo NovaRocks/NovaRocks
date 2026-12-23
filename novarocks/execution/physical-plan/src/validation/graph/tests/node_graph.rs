@@ -299,20 +299,16 @@ fn node_graph_wide_real_events_reach_quantum_and_keep_child_first_order() {
 }
 
 fn package_input(fragment: Fragment) -> FragmentPackageInput {
-    let setup = Control::default();
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &setup).unwrap();
     FragmentPackageInput {
         constants: ConstantPools::empty(),
         version: PlanVersionId::try_new([9; 16]).unwrap(),
         fragment,
 
-        pruning,
         cuts: FragmentCuts::default(),
         result: None,
         parameters: SemanticParameters::default(),
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
-        annotations: Box::default(),
         layouts: Default::default(),
     }
 }

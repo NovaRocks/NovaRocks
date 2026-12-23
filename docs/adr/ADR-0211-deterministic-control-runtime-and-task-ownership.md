@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0370
+    scope: "Only the plan to run FE logical executions on the common control runtime. Worker scheduling, settlement and custody remain unchanged."
+    link: "ADR-0370-run-each-logical-execution-with-one-writer.md"
   - id: ADR-0355
     scope: "Scheduling and supervision of membership, worker announcements, control connections and query cleanup. Existing task decisions, Work custody and protocol retention remain active."
     link: "ADR-0355-supervise-role-coordination-separately-from-query-execution.md"
@@ -28,7 +31,7 @@ code-anchors:
   - "novarocks/control-runtime-core/src/scope.rs (ScopeState, WorkHeaderPin)"
   - "novarocks/control-runtime-core/src/scheduler.rs (ReadyQueue, TurnBudget)"
   - "novarocks/control-runtime-core/src/timer.rs (TimerIndex)"
-  - "novarocks/control-runtime/src/driver.rs (ActorRuntime, ActorRegistration, PollerPool)"
+  - "novarocks/control-runtime/src/actor_turn.rs (ActorRuntime, ActorRegistration, PollerPool)"
   - "novarocks/control-runtime/src/driver/execution_detach.rs (execution detachment)"
   - "novarocks/control-runtime/src/driver/failed_custodian_timer.rs (arm_failed_custodian_deadline)"
   - "novarocks/control-runtime/src/completion/actor_consumer.rs (ActorReportConsumer)"
@@ -113,7 +116,7 @@ ADR-0193 的提议交接、单一接受 owner、首个获胜及派生原因细�
 
 | 消费者 | 当前接缝 | 必须续接的责任 |
 |---|---|---|
-| G9b2 / G9b3 的应用 owner | [Actor 与 step](../../novarocks/control-runtime/src/actor.rs)、[ActorRuntime 与输入/effect](../../novarocks/control-runtime/src/driver.rs)、[Scope 与完整容量事务](../../novarocks/control-runtime/src/transaction.rs) | 领域 core 决定业务；共用运行时保管原输入、effect 与回报。当前 FE 的协议实现仍有自己的后续迁移范围，不能因为共同 crate 存在就宣称已经统一。 |
+| G9b2 / G9b3 的应用 owner | [Actor 与 step](../../novarocks/control-runtime/src/actor.rs)、[ActorRuntime 与输入/effect](../../novarocks/control-runtime/src/actor_turn.rs)、[Scope 与完整容量事务](../../novarocks/control-runtime/src/transaction.rs) | 领域 core 决定业务；共用运行时保管原输入、effect 与回报。当前 FE 的协议实现仍有自己的后续迁移范围，不能因为共同 crate 存在就宣称已经统一。 |
 | G9c 的模拟 driver 与世界 | [纯运行时模块](../../novarocks/control-runtime-core/src/lib.rs)、[Worker 纯协议](../../novarocks/worker-protocol/src/lib.rs)、[历史端口](../../novarocks/control-runtime/src/history.rs)、[WorkerNodeRuntime::start_with_history](../../novarocks/worker/src/control_runtime/node_bootstrap.rs) | 原 Node 可把同一个可选有界 capture 接入实际 driver 与原账本；普通启动不分配历史。复用实际转换及失败路径，替换时钟、同步和 I/O 原语；历史溢出或缺事实保持不完整。通用历史记录运行时事实，Task/wire 的业务承诺仍由原发布与响应端口取证；它本身不证明完整 Node DST。历史序号表示观察顺序，不把异步回报最近一次 tick 当实际墙钟退出时间。 |
 | WRK-1 的工作监督 | [WorkLease 与原件保管](../../novarocks/control-runtime/src/lease.rs)、[ExitRole / ExitAuthority](../../novarocks/control-runtime/src/exit_role.rs)、[进程关闭](../../novarocks/control-runtime/src/shutdown.rs) | 入口准入、未执行撤销、实际 body/capture 退出、回报消费与 join 各有证明；取消不伪造退出。全执行器入口接线属于该消费者的后续工作。 |
 | Execution 的结算消费者 | [SettlementPermit / TaskConclusionPort](../../novarocks/execution-contract/src/conclusion.rs)、[原 finisher](../../novarocks/execution-contract/src/finisher.rs) | 只能移动真实准入角色签发的凭证；公共构造器本身不签发资源。不从 Task 句柄派生无限权限，不把一次结算快照当最终退役结论。 |

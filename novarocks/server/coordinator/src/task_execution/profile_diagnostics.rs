@@ -24,8 +24,6 @@ use std::sync::Arc;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
 
 use super::graph::{TaskGraph, TaskNode};
-use crate::rpc::task_result_transport::TaskResultTransport;
-use crate::wake::StatusIntakeWake;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::{FinalTaskInfo, OperationOutcome, TaskIdentity};
@@ -186,13 +184,11 @@ struct ProfileDiagnosticPublication {
 /// nothing else. That is why a failed read is logged and skipped rather than
 /// failing a query that already completed.
 pub(crate) struct TaskFinalInfoCollector {
-    pub(crate) collected: Vec<Arc<FinalTaskInfo>>,
     expected: Arc<[TaskIdentity]>,
     expected_fragments: Arc<[(TaskIdentity, crate::query_execution::artifact::FragmentId)]>,
     expected_node_executions: Arc<[novarocks_execution_types::NodeExecutionRef]>,
     root: TaskIdentity,
     publication: Option<ProfileDiagnosticPublication>,
-    enabled: bool,
 }
 /// Borrowed original frozen metadata. These private values grant no Ready,
 /// source access, publication authority, capacity or new selection policy.
@@ -206,7 +202,7 @@ fn resolve_selected_diagnostic_sources(
     original: novarocks_coordination_types::AttemptComputationCut,
     binding: DiagnosticSelectionBinding<'_>,
     cut: &novarocks_attempt::publication::DiagnosticPublication,
-    sources: super::host::publication::DiagnosticSourceSnapshot,
+    sources: super::diagnostics::DiagnosticSourceSnapshot,
 ) -> Result<
     (
         NodeExecutionRuntimeFilterContributions,
@@ -287,20 +283,9 @@ fn expand_selected_diagnostic_rows(
 }
 
 impl TaskFinalInfoCollector {
-    pub(crate) fn from_graph(
-        transport: Arc<dyn TaskResultTransport>,
-        enabled: bool,
-        graph: &TaskGraph,
-        wake: Arc<dyn StatusIntakeWake>,
-    ) -> Self {
-        let _ = (transport, wake);
-        let expected: Arc<[TaskIdentity]> = if enabled {
-            graph.tasks().map(TaskNode::identity).collect()
-        } else {
-            Arc::from([])
-        };
+    pub(crate) fn for_profile(graph: &TaskGraph) -> Self {
+        let expected = graph.tasks().map(TaskNode::identity).collect();
         Self {
-            collected: Vec::new(),
             expected,
             expected_fragments: graph
                 .tasks()
@@ -309,14 +294,13 @@ impl TaskFinalInfoCollector {
             expected_node_executions: graph.node_executions().copied().collect(),
             root: graph.root_identity(),
             publication: None,
-            enabled,
         }
     }
 
     pub(crate) fn enable_profile_observation(
         &mut self,
     ) -> Result<ProfileDiagnosticObserver, super::error::TaskExecutionError> {
-        if !self.enabled || self.publication.is_some() {
+        if self.publication.is_some() {
             return Err(super::error::TaskExecutionError::Schedule(
                 "profile diagnostic observation is unavailable or already attached".to_owned(),
             ));
@@ -370,7 +354,7 @@ impl TaskFinalInfoCollector {
         &mut self,
         ready: ComputationReadyToken,
         cut: &novarocks_attempt::publication::DiagnosticPublication,
-        sources: super::host::publication::DiagnosticSourceSnapshot,
+        sources: super::diagnostics::DiagnosticSourceSnapshot,
         mut resolve: impl FnMut(
             novarocks_attempt::input::FinalTaskInfoRef,
         ) -> Result<Arc<FinalTaskInfo>, super::error::TaskExecutionError>,
@@ -423,10 +407,6 @@ impl TaskFinalInfoCollector {
         Ok(true)
     }
 }
-
-#[cfg(test)]
-#[path = "profile_diagnostics/property_tests.rs"]
-mod property_tests;
 
 #[cfg(all(test, novarocks_dev_controls))]
 mod core_publication_tests;

@@ -38,13 +38,12 @@ pub enum WriterDerivedKind {
     ChangeEvent,
     RelationAuxiliary,
     WriteTargetOrdinal,
-    GroupingKey,
     /// A writer-private value produced by one checked input projection.
     ProjectedInput,
 }
 
 pub const WRITER_MULTIPLEX_SCHEMA_REVISION: u32 = 1;
-pub const ROOT_WRITE_RESULT_SCHEMA_REVISION: u32 = 2;
+pub const ROOT_WRITE_RESULT_SCHEMA_REVISION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ValueOrigin {
@@ -640,57 +639,11 @@ pub struct WriterAggregateCall {
     pub output: ValueId,
 }
 
+/// Final aggregate outputs in this target's original manifest order.
 #[derive(Clone, Debug, PartialEq)]
-pub enum UnpivotConstant {
-    Scalar(RootOrdinal),
-    /// Selected rows in the enclosing plan's original checked constant pools.
-    /// These addresses do not authorize a logical domain or reconstruct data.
-    Int32List(crate::ConstantReference),
-    Utf8Map(crate::ConstantReference),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct UnpivotValueMapping {
-    pub input: ValueId,
-    pub constants: Box<[UnpivotConstant]>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct UnpivotSpec {
-    pub passthrough: Box<[(ValueId, ValueId)]>,
-    pub value_output: ValueId,
-    pub literal_outputs: Box<[ValueId]>,
-    pub mappings: Box<[UnpivotValueMapping]>,
-    pub max_output_rows: u64,
-    pub max_output_bytes: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct WriterGroupedUnpivotMapping {
-    /// Exact writer target whose final aggregate group selects this mapping.
+pub struct WriterStatisticsTarget {
     pub write_target_ordinal: WriteTargetOrdinal,
-    pub input: ValueId,
-    pub constants: Box<[UnpivotConstant]>,
-}
-
-/// Writer-statistics expansion after target-grouped final aggregation.
-///
-/// This is distinct from an ordinary relational Unpivot: the grouping key
-/// selects a target-local mapping set before expansion. Without that key,
-/// constants belonging to different write targets would be cross-expanded.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WriterGroupedUnpivotSpec {
-    /// Exact subset of write targets that requested statistics expansion.
-    /// Targets absent here still participate in the write and final summary.
-    pub statistics_target_ordinals: Box<[WriteTargetOrdinal]>,
-    pub grouping_input: ValueId,
-    pub grouping_output: ValueId,
-    pub passthrough_output: ValueId,
-    pub value_output: ValueId,
-    pub literal_outputs: Box<[ValueId]>,
-    pub mappings: Box<[WriterGroupedUnpivotMapping]>,
-    pub max_output_rows: u64,
-    pub max_output_bytes: u64,
+    pub final_outputs: Box<[ValueId]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -702,7 +655,7 @@ pub struct WriterFinishSpec {
     pub input_schema: WriterRelationSchema,
     pub output_schema: WriterRelationSchema,
     pub final_aggregates: Box<[WriterAggregateCall]>,
-    pub grouped_unpivot: Option<WriterGroupedUnpivotSpec>,
+    pub statistics_targets: Box<[WriterStatisticsTarget]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1060,9 +1013,7 @@ pub enum NodeKind {
         grouping_values: Box<[(ValueId, ValueId)]>,
         grouping_outputs: Box<[GroupingOutput]>,
     },
-    Unpivot {
-        spec: UnpivotSpec,
-    },
+
     GenerateSeries {
         start: RootOrdinal,
         stop: RootOrdinal,
@@ -1219,15 +1170,7 @@ impl NodeKind {
                 output.extend(*step);
             }
             Self::TableFunction { arguments, .. } => output.extend(arguments.iter().copied()),
-            Self::Unpivot { spec } => {
-                for mapping in &spec.mappings {
-                    for constant in &mapping.constants {
-                        if let UnpivotConstant::Scalar(expression) = constant {
-                            output.push(*expression);
-                        }
-                    }
-                }
-            }
+
             Self::ChangeEventExpand { events, .. } => {
                 for event in events {
                     output.extend(event.predicate);
@@ -1239,18 +1182,8 @@ impl NodeKind {
                     );
                 }
             }
-            Self::TableFinish(spec) => {
-                if let Some(unpivot) = &spec.grouped_unpivot {
-                    for mapping in &unpivot.mappings {
-                        for constant in &mapping.constants {
-                            if let UnpivotConstant::Scalar(expression) = constant {
-                                output.push(*expression);
-                            }
-                        }
-                    }
-                }
-            }
-            Self::SystemRelation { .. }
+            Self::TableFinish(_)
+            | Self::SystemRelation { .. }
             | Self::Limit { .. }
             | Self::SetOp { .. }
             | Self::Repeat { .. }
@@ -1690,25 +1623,42 @@ pub enum RuntimeFilterBindingRole {
     Consumer(usize),
 }
 
-/// One local runtime-filter endpoint and the plan-global binding identity
-/// [`crate::runtime_filter_bindings`] numbered it with.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterBindingCut {
-    pub binding_id: u32,
-    pub filter: RuntimeFilterId,
-    pub role: RuntimeFilterBindingRole,
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FragmentCuts {
     pub inbound: Box<[InboundFragmentCut]>,
     pub outbound: Box<[OutboundFragmentCut]>,
-    /// Complete static runtime-filter contracts with at least one local endpoint.
-    pub runtime_filters: Box<[RuntimeFilter]>,
-    /// Plan-global binding identities of every local runtime-filter endpoint,
-    /// in numbering order. One package cannot recompute them: the numbering
-    /// depends on every other fragment's attachments.
-    pub runtime_filter_bindings: Box<[RuntimeFilterBindingCut]>,
+    /// Runtime filters projected onto their local endpoints.
+    pub runtime_filters: Box<[FragmentRuntimeFilter]>,
+}
+
+/// Only endpoints and equality definitions owned by this fragment cross the package boundary.
+// Design: ADR-0371 (docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md)
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentRuntimeFilter {
+    pub id: RuntimeFilterId,
+    pub domain: RuntimeFilterDomain,
+    pub lifecycle: RuntimeFilterLifecycle,
+    pub reduction: RuntimeFilterReduction,
+    pub equality_witnesses: Box<[RuntimeFilterEqualityWitness]>,
+    pub producers: Box<[FragmentRuntimeFilterProducer]>,
+    pub consumers: Box<[FragmentRuntimeFilterConsumer]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentRuntimeFilterProducer {
+    pub binding_id: std::num::NonZeroU32,
+    pub witness: crate::RuntimeFilterWitnessId,
+    pub endpoint: RuntimeFilterEndpoint,
+    pub apply_point: RuntimeFilterApplyPoint,
+    pub contribution_kinds: Box<[RuntimeFilterContributionKind]>,
+    pub completion: RuntimeFilterCompletion,
+    pub target: RuntimeFilterProducerTarget,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentRuntimeFilterConsumer {
+    pub binding_id: std::num::NonZeroU32,
+    pub consumer: RuntimeFilterConsumer,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

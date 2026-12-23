@@ -19,7 +19,6 @@
 //! evidence that remote closure or a Ready decision implies actual exit.
 mod ownership;
 
-use super::runtime_installed::RuntimeReplyValue;
 use super::*;
 use crate::api::logical_runtime::{
     LogicalFactSource, LogicalFuture, LogicalSourceClosed, LogicalSourceRefusal,
@@ -46,7 +45,6 @@ struct PortState {
     facts: Vec<LogicalHostFact>,
     closes: Vec<novarocks_logical_execution::input::RegistryClose>,
     readiness_requests: Vec<bool>,
-    owner_failed: bool,
     failure_ingress_closed: bool,
 }
 type CommitObservation =
@@ -135,28 +133,6 @@ impl InstalledRuntime for Installed {
             })
             .await
         })
-    }
-    fn begin_owner_failed_registry_close(&self) -> Result<(), LogicalSourceClosed> {
-        {
-            let mut state = self.0.state.lock().unwrap();
-            if !state.owner_failed {
-                return Err(LogicalSourceClosed);
-            }
-            state.failure_ingress_closed = true;
-        }
-        self.request_close(novarocks_logical_execution::input::RegistryClose::Retire);
-        self.0.progress();
-        Ok(())
-    }
-    fn poll_owner_failed_registry_closed(
-        &self,
-        _: &mut Context<'_>,
-    ) -> Poll<Result<(), LogicalSourceClosed>> {
-        if self.0.state.lock().unwrap().failure_ingress_closed {
-            Poll::Ready(Ok(()))
-        } else {
-            Poll::Pending
-        }
     }
     fn poll_exit(&self, cx: &mut Context<'_>) -> Poll<LogicalExit> {
         self.0.exit_wake.register(cx.waker());
@@ -437,8 +413,7 @@ async fn dropping_latest_waiter_does_not_steal_previous_original_wakeup() {
 }
 
 #[tokio::test]
-async fn successor_convergence_uses_exact_activation_beyond_initial_empty_roster() {
-    use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
+async fn successor_registration_checks_the_exact_activation_beyond_the_initial_empty_roster() {
     let mut registry = LogicalExecutionRuntimeRegistry::new();
     let handle = registry.handle();
     let reservation = handle.reserve(execution(), vec![]).unwrap();
@@ -459,28 +434,14 @@ async fn successor_convergence_uses_exact_activation_beyond_initial_empty_roster
     handle
         .register_runtime_activation(&installed._registration, activation)
         .unwrap();
-    let mut front = [1; 16];
-    front[6] = 0x71;
-    front[8] = 0x81;
-    for tag in [2, 3] {
-        let mut back = [tag; 16];
-        back[6] = 0x71;
-        back[8] = 0x81;
-        let node_execution = NodeExecutionRef::new(
-            successor,
-            CoordinatorProcessId::try_from_bytes(front).unwrap(),
-            WorkerProcessId::try_from_bytes(back).unwrap(),
-        );
-        handle
-            .observe_node_execution_never_established(&installed._registration, node_execution)
-            .await
-            .unwrap();
-    }
-    {
-        let state = port.state.lock().unwrap();
-        assert_eq!(state.facts.len(), 2);
-        assert!(state.facts.iter().all(|fact| matches!(fact, LogicalHostFact::RegistryNodeExecution { activation: found, .. } if *found == activation)));
-    }
+    handle
+        .register_runtime_activation(&installed._registration, activation)
+        .unwrap();
+    let stale = AttemptActivationIdentity::from_parts(start.actor_instance.get(), successor, 3);
+    assert!(matches!(
+        handle.register_runtime_activation(&installed._registration, stale),
+        Err(LogicalExecutionRuntimeRegistryError::StaleGeneration)
+    ));
     port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
     let mut borrowed = LogicalExecutionRegistration {
         registry_id: installed._registration.registry_id,
@@ -831,15 +792,8 @@ async fn runtime_exit_and_ready_cannot_retire_held_original_backend_return() {
         crate::coordination::original_exit::LogicalExecutionExitObserver::new(source.clone());
     let (registration, port) =
         install_for_original(&handle, execution(), vec![member], Some(source));
-    port.state.lock().unwrap().allow_fact = true;
     port.state.lock().unwrap().exit = Some(LogicalExit::Completed);
     let mut original = return_only_backend(&handle, &registration, member);
-    // Explicit component input tests the neutral fact delivery. A local
-    // activation return never authors remote NeverEstablished evidence.
-    handle
-        .observe_node_execution_never_established(&registration, member)
-        .await
-        .unwrap();
     assert_eq!(
         handle.join_readiness(&registration).await.unwrap(),
         LogicalExecutionJoinReadiness::WaitingForConvergence
@@ -871,8 +825,6 @@ async fn runtime_exit_and_ready_cannot_retire_held_original_backend_return() {
     assert_eq!(handle.entry_count(), 0);
     drop(original);
     assert_eq!(handle.active_backend_custody_count(), 0);
-    assert!(matches!(port.state.lock().unwrap().facts.as_slice(),
-        [LogicalHostFact::RegistryNodeExecution { node_execution: found, .. }] if *found == member));
     registry
         .shutdown_until(Instant::now() + Duration::from_secs(1))
         .await
@@ -1026,8 +978,8 @@ async fn failed_owner_ingress_close_returns_original_source_without_waiting_for_
     drop(pending);
     let second = carrier.enqueue_fact(LogicalHostFact::ConsumerClosed);
     let readiness = carrier.enqueue_readiness(true);
-    port.state.lock().unwrap().owner_failed = true;
-    carrier.close_ingress_after_owner_failure().await.unwrap();
+    port.state.lock().unwrap().failure_ingress_closed = true;
+    carrier.drain_failed_source().await;
     assert!(carrier.source_idle());
     assert!(!carrier.explicit_join_claimed());
     for original in [&first, &second, &readiness] {
@@ -1046,23 +998,6 @@ async fn failed_owner_ingress_close_returns_original_source_without_waiting_for_
     assert!(state.exit.is_none());
     assert!(state.facts.is_empty());
     assert!(state.readiness_requests.is_empty());
-}
-
-#[tokio::test]
-async fn failed_owner_close_refuses_healthy_carrier_without_closing_its_original_queue() {
-    let (carrier, port) = carrier();
-    assert_eq!(
-        carrier.close_ingress_after_owner_failure().await,
-        Err(LogicalSourceClosed)
-    );
-    assert!(port.state.lock().unwrap().closes.is_empty());
-    port.state.lock().unwrap().allow_fact = true;
-    let original = carrier.enqueue_fact(LogicalHostFact::ConsumerClosed);
-    assert!(matches!(
-        carrier.wait_reply(&original).await,
-        Ok(RuntimeReplyValue::Fact)
-    ));
-    assert_eq!(port.state.lock().unwrap().facts.len(), 1);
 }
 
 #[tokio::test]

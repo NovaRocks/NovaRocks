@@ -25,8 +25,8 @@ use novarocks_connector_types::{
 };
 
 use crate::{
-    AggregatePhase, ConnectorColumnReference, ConnectorReadReference, Distribution, ExprKind,
-    Fragment, FrozenCallError, FunctionKind, NodeId, NodeKind, PhysicalNode, Relation, RootOrdinal,
+    AggregatePhase, ConnectorColumnReference, ConnectorReadReference, Distribution, Fragment,
+    FrozenCallError, FunctionKind, NodeId, NodeKind, PhysicalNode, Relation, RootOrdinal,
     RowMultiplicity, ValueDef, ValueId, ValueOrigin,
 };
 
@@ -465,10 +465,7 @@ pub(crate) fn validate_node_output_closure(
                     .collect(),
             )
         }
-        // The explicit output port orders Unpivot's independently assigned
-        // roles. validate_unpivot proves exact, distinct role coverage; the
-        // value-origin checks below still bind every produced port ordinal.
-        NodeKind::Unpivot { .. } => None,
+
         NodeKind::TableFunction { outputs, .. } => {
             Some(outputs.iter().map(|output| output.value()).collect())
         }
@@ -773,7 +770,6 @@ pub(crate) fn value_origin_allowed(
             | NodeKind::Values { .. }
             | NodeKind::SystemRelation { .. }
             | NodeKind::Repeat { .. }
-            | NodeKind::Unpivot { .. }
             | NodeKind::GenerateSeries { .. }
             | NodeKind::TableFunction { .. }
             | NodeKind::ChangeEventExpand { .. }
@@ -1776,15 +1772,7 @@ pub(crate) fn validate_node_semantics(
                 path,
                 errors,
             );
-            if spec.final_aggregates.is_empty() != spec.grouped_unpivot.is_none() {
-                errors.push(ValidationError::new(
-                    path,
-                    "table finish final aggregates and grouped Unpivot must be both absent or both present",
-                ));
-            }
-            if let Some(unpivot) = &spec.grouped_unpivot {
-                validate_writer_grouped_unpivot(fragment, node.id, spec, unpivot, path, errors);
-            }
+            validate_writer_statistics_targets(fragment, spec, path, errors);
         }
         NodeKind::TableFunction {
             function,
@@ -2366,7 +2354,6 @@ pub(crate) fn validate_node_semantics(
                 }
             }
         }
-        NodeKind::Unpivot { spec } => validate_unpivot(fragment, node, indexes, spec, path, errors),
     }
 }
 
@@ -2464,7 +2451,7 @@ pub(crate) fn validate_writer_schema(
     };
     let valid_width = match contract {
         WriterRelationContract::Multiplex => schema.fields.len() >= 4,
-        WriterRelationContract::RootResult => schema.fields.len() == 12,
+        WriterRelationContract::RootResult => schema.fields.len() >= 8,
     };
     if schema.revision != expected_revision || !valid_width {
         errors.push(ValidationError::new(
@@ -2555,14 +2542,15 @@ pub(crate) fn writer_relation_field_matches(
             crate::WriterRelationFieldRole::RowCount => 2,
             crate::WriterRelationFieldRole::CommitFragment => 3,
             crate::WriterRelationFieldRole::Auxiliary => match field.name.as_ref() {
-                "input_fields" => 4,
-                "blob_type" => 5,
-                "body" => 6,
-                "properties" => 7,
-                "requested" => 8,
-                "matched" => 9,
-                "insufficient_keys" => 10,
-                "insufficient_fingerprint" => 11,
+                "requested" => 4,
+                "matched" => 5,
+                "insufficient_keys" => 6,
+                "insufficient_fingerprint" => 7,
+                name if actual_ordinal >= 8
+                    && name == format!("statistics_{}", actual_ordinal - 8) =>
+                {
+                    actual_ordinal
+                }
                 _ => return false,
             },
         },
@@ -2596,47 +2584,14 @@ pub(crate) fn writer_relation_field_matches(
                 && field.role == crate::WriterRelationFieldRole::CommitFragment
                 && super::value_binding_is_primitive(&field.ty, &DataType::Binary, true)
         }
-        (WriterRelationContract::RootResult, 4) => {
-            matches!(
-                &field.ty.data_type(),
-                DataType::List(item)
-                    if item.name() == "item"
-                        && item.data_type() == &DataType::Int32
-                        && !item.is_nullable()
-                        && item.metadata().is_empty()
-            ) && field.ty.nullable()
-        }
-        (WriterRelationContract::RootResult, 5) => {
-            super::value_binding_is_primitive(&field.ty, &DataType::Utf8, true)
-        }
-        (WriterRelationContract::RootResult, 6) => {
-            super::value_binding_is_primitive(&field.ty, &DataType::Binary, true)
-        }
-        (WriterRelationContract::RootResult, 8..=10) => {
+        (WriterRelationContract::RootResult, 4..=6) => {
             super::value_binding_is_primitive(&field.ty, &DataType::Int64, true)
         }
-        (WriterRelationContract::RootResult, 11) => {
+        (WriterRelationContract::RootResult, 7) => {
             super::value_binding_is_primitive(&field.ty, &DataType::FixedSizeBinary(16), true)
         }
-        (WriterRelationContract::RootResult, 7) => {
-            matches!(
-                &field.ty.data_type(),
-                DataType::Map(entries, false)
-                    if entries.name() == "entries"
-                        && !entries.is_nullable()
-                        && entries.metadata().is_empty()
-                        && matches!(entries.data_type(), DataType::Struct(fields)
-                            if fields.len() == 2
-                                && fields[0].name() == "key"
-                                && fields[0].data_type() == &DataType::Utf8
-                                && !fields[0].is_nullable()
-                                && fields[0].metadata().is_empty()
-                                && fields[1].name() == "value"
-                                && fields[1].data_type() == &DataType::Utf8
-                                && !fields[1].is_nullable()
-                                && fields[1].metadata().is_empty())
-            ) && field.ty.nullable()
-                && super::value_has_plain_string_map_semantics(&field.ty)
+        (WriterRelationContract::RootResult, 8..) => {
+            super::value_binding_is_primitive(&field.ty, &DataType::Binary, true)
         }
         _ => false,
     }
@@ -2768,556 +2723,88 @@ pub(crate) fn validate_writer_aggregate_ports(
     }
 }
 
-pub(crate) fn validate_unpivot(
+fn validate_writer_statistics_targets(
     fragment: &Fragment,
-    node: &PhysicalNode,
-    indexes: &FragmentValidationIndexes,
-    spec: &crate::UnpivotSpec,
-    path: &str,
-    errors: &mut ValidationContext,
-) {
-    if spec.mappings.is_empty() {
-        errors.push(ValidationError::new(path, "unpivot requires mappings"));
-    }
-    if !validate_unpivot_resource_limits(
-        fragment,
-        spec.mappings.len(),
-        spec.mappings
-            .iter()
-            .map(|mapping| mapping.constants.as_ref()),
-        spec.max_output_rows,
-        spec.max_output_bytes,
-        path,
-        errors,
-    ) {
-        return;
-    }
-    let child_values = indexes
-        .visible_input(node.id)
-        .expect("every fragment node has one indexed visible-input port");
-    let mut output_roles = BTreeSet::new();
-    for (input, output) in &spec.passthrough {
-        require_value(fragment, *input, path, errors);
-        require_value(fragment, *output, path, errors);
-        if !child_values.contains(input) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot passthrough input is absent from its exact child output",
-            ));
-        }
-        if !output_roles.insert(*output) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot output roles contain a duplicate value",
-            ));
-        }
-        if let (Some(input), Some(output)) =
-            (fragment.values().get(input), fragment.values().get(output))
-            && input.ty != output.ty
-        {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot passthrough changes the value type",
-            ));
-        }
-    }
-    require_value(fragment, spec.value_output, path, errors);
-    if !output_roles.insert(spec.value_output) {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot output roles contain a duplicate value",
-        ));
-    }
-    for value in &spec.literal_outputs {
-        require_value(fragment, *value, path, errors);
-        if !output_roles.insert(*value) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot output roles contain a duplicate value",
-            ));
-        }
-    }
-    let port_values = node.output.columns.iter().copied().collect::<BTreeSet<_>>();
-    if port_values.len() != node.output.columns.len() || port_values != output_roles {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot output roles do not exactly cover the node output port",
-        ));
-    }
-    let mut value_nullable = false;
-    let mut literal_nullable = vec![false; spec.literal_outputs.len()];
-    for mapping in &spec.mappings {
-        require_value(fragment, mapping.input, path, errors);
-        if !child_values.contains(&mapping.input) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot mapping input is absent from its exact child output",
-            ));
-        }
-        if let (Some(input), Some(output)) = (
-            fragment.values().get(&mapping.input),
-            fragment.values().get(&spec.value_output),
-        ) {
-            if !super::value_bindings_match_ignoring_root_nullability(&input.ty, &output.ty) {
-                errors.push(ValidationError::new(
-                    path,
-                    "unpivot mapping input type differs from its value output",
-                ));
-            }
-            value_nullable |= input.ty.nullable();
-        }
-        if mapping.constants.len() != spec.literal_outputs.len() {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot constant width differs from literal output width",
-            ));
-        }
-        for (index, (constant, output)) in mapping
-            .constants
-            .iter()
-            .zip(&spec.literal_outputs)
-            .enumerate()
-        {
-            if let Some(nullable) = validate_unpivot_constant(
-                fragment, node, constant, *output, "unpivot", path, errors,
-            ) {
-                literal_nullable[index] |= nullable;
-            }
-        }
-    }
-    if fragment
-        .values()
-        .get(&spec.value_output)
-        .is_some_and(|output| output.ty.nullable() != value_nullable)
-    {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot value output nullability differs from its mapping inputs",
-        ));
-    }
-    for (output, nullable) in spec.literal_outputs.iter().zip(literal_nullable) {
-        if fragment
-            .values()
-            .get(output)
-            .is_some_and(|output| output.ty.nullable() != nullable)
-        {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot literal output nullability differs from its constants",
-            ));
-        }
-    }
-}
-
-pub(crate) fn validate_writer_grouped_unpivot(
-    fragment: &Fragment,
-    owner: NodeId,
     finish: &crate::WriterFinishSpec,
-    spec: &crate::WriterGroupedUnpivotSpec,
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    if finish.final_aggregates.is_empty() || spec.mappings.is_empty() {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot requires final aggregates and mappings",
-        ));
-    }
-    if !validate_unpivot_resource_limits(
-        fragment,
-        spec.mappings.len(),
-        spec.mappings
-            .iter()
-            .map(|mapping| mapping.constants.as_ref()),
-        spec.max_output_rows,
-        spec.max_output_bytes,
-        path,
-        errors,
-    ) {
-        return;
-    }
-
-    let input_values = finish
-        .input_schema
-        .fields
-        .iter()
-        .map(|field| field.value)
-        .collect::<BTreeSet<_>>();
-    let output_fields = finish
-        .output_schema
-        .fields
-        .iter()
-        .map(|field| (field.value, field.role))
-        .collect::<BTreeMap<_, _>>();
-    let aggregate_outputs = finish
+    let outputs = finish
         .final_aggregates
         .iter()
         .map(|call| call.output)
         .collect::<BTreeSet<_>>();
-    let write_targets = finish
-        .expected_target_ordinals
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>();
-    let statistics_targets = spec
-        .statistics_target_ordinals
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>();
-    if spec.statistics_target_ordinals.is_empty()
-        || statistics_targets.len() != spec.statistics_target_ordinals.len()
-        || spec
-            .statistics_target_ordinals
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot statistics target ordinals must be non-empty and strictly increasing",
-        ));
-    }
-    if !statistics_targets.is_subset(&write_targets) {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot statistics targets are not write targets",
-        ));
-    }
-
-    if !input_values.contains(&spec.grouping_input) {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot grouping input is absent from the finish input schema",
-        ));
-    }
-    if finish
-        .input_schema
-        .fields
-        .iter()
-        .find(|field| field.value == spec.grouping_input)
-        .is_none_or(|field| field.role != crate::WriterRelationFieldRole::TargetOrdinal)
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot grouping input is not the finish target ordinal field",
-        ));
-    }
-    for (label, value) in [
-        ("grouping input", spec.grouping_input),
-        ("grouping output", spec.grouping_output),
-    ] {
-        match fragment.values().get(&value) {
-            Some(definition)
-                if super::value_binding_is_primitive(&definition.ty, &DataType::Int32, false) => {}
-            Some(_) => errors.push(ValidationError::new(
-                path,
-                format!("writer grouped Unpivot {label} must be non-null Int32"),
-            )),
-            None => require_value(fragment, value, path, errors),
-        }
-    }
-    match fragment.values().get(&spec.passthrough_output) {
-        Some(definition) if *definition.ty.data_type() == DataType::Int32 => {}
-        Some(_) => errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot passthrough output must be Int32",
-        )),
-        None => require_value(fragment, spec.passthrough_output, path, errors),
-    }
-    if !fragment
-        .values()
-        .get(&spec.grouping_output)
-        .is_some_and(|value| {
-            matches!(
-                value.origin,
-                ValueOrigin::WriterDerived {
-                    writer_node,
-                    kind: crate::WriterDerivedKind::GroupingKey,
-                } if writer_node == owner
-            )
-        })
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot grouping output is not owned by this finish node",
-        ));
-    }
-    if output_fields.get(&spec.passthrough_output)
-        != Some(&crate::WriterRelationFieldRole::TargetOrdinal)
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot passthrough output is not the finish target ordinal field",
-        ));
-    }
-    if !fragment
-        .values()
-        .get(&spec.passthrough_output)
-        .is_some_and(|value| {
-            matches!(
-                value.origin,
-                ValueOrigin::WriterDerived {
-                    writer_node,
-                    kind: crate::WriterDerivedKind::WriteTargetOrdinal,
-                } if writer_node == owner
-            )
-        })
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot passthrough output is not this finish node's target ordinal",
-        ));
-    }
-    if output_fields.get(&spec.value_output) != Some(&crate::WriterRelationFieldRole::Auxiliary)
-        || spec.literal_outputs.iter().any(|value| {
-            output_fields.get(value) != Some(&crate::WriterRelationFieldRole::Auxiliary)
-        })
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot value and literal outputs are not auxiliary finish fields",
-        ));
-    }
-    let unpivot_auxiliary_outputs = std::iter::once(spec.value_output)
-        .chain(spec.literal_outputs.iter().copied())
-        .collect::<BTreeSet<_>>();
-    // Grouped Unpivot authors only the four ArtifactDraft payload fields.
-    // The verification tail is owned by a separate Root record.
-    let schema_auxiliary_outputs = finish
-        .output_schema
-        .fields
-        .get(4..8)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|field| {
-            (field.role == crate::WriterRelationFieldRole::Auxiliary).then_some(field.value)
-        })
-        .collect::<BTreeSet<_>>();
-    if unpivot_auxiliary_outputs.len() != spec.literal_outputs.len() + 1
-        || unpivot_auxiliary_outputs != schema_auxiliary_outputs
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot roles do not exactly cover distinct auxiliary finish fields",
-        ));
-    }
-
-    let mut mapped_targets = BTreeSet::new();
-    let mut mapped_inputs = BTreeSet::new();
-    let mut mapping_keys = BTreeSet::new();
-    let mut previous_target = None;
-    for mapping in &spec.mappings {
-        if previous_target.is_some_and(|previous| previous > mapping.write_target_ordinal) {
+    let mut covered = BTreeSet::new();
+    let mut previous = None;
+    let mut width = 0;
+    for target in &finish.statistics_targets {
+        let ordinal = target.write_target_ordinal;
+        if previous.is_some_and(|last| last >= ordinal) {
             errors.push(ValidationError::new(
                 path,
-                "writer grouped Unpivot mappings are not ordered by target ordinal",
+                "writer statistics targets must be strictly increasing",
             ));
         }
-        previous_target = Some(mapping.write_target_ordinal);
-        if !statistics_targets.contains(&mapping.write_target_ordinal) {
-            errors.push(ValidationError::new(
-                path,
-                "writer grouped Unpivot mapping names an unexpected write target",
-            ));
-        }
-        mapped_targets.insert(mapping.write_target_ordinal);
-        if !mapping_keys.insert((mapping.write_target_ordinal, mapping.input)) {
-            errors.push(ValidationError::new(
-                path,
-                "writer grouped Unpivot repeats a target and aggregate output mapping",
-            ));
-        }
-        if !aggregate_outputs.contains(&mapping.input) {
-            errors.push(ValidationError::new(
-                path,
-                "writer grouped Unpivot mapping input is not a final aggregate output",
-            ));
-        }
-        if let (Some(input), Some(output)) = (
-            fragment.values().get(&mapping.input),
-            fragment.values().get(&spec.value_output),
-        ) && !super::value_bindings_match_ignoring_root_nullability(&input.ty, &output.ty)
+        previous = Some(ordinal);
+        if finish
+            .expected_target_ordinals
+            .binary_search(&ordinal)
+            .is_err()
         {
             errors.push(ValidationError::new(
                 path,
-                "writer grouped Unpivot aggregate type differs from its value output",
+                "writer statistics target is not a write target",
             ));
         }
-        mapped_inputs.insert(mapping.input);
-        if mapping.constants.len() != spec.literal_outputs.len() {
+        if target.final_outputs.is_empty() {
             errors.push(ValidationError::new(
                 path,
-                "writer grouped Unpivot constant width differs from its literal output width",
+                "writer statistics target has no final outputs",
             ));
         }
-        for (constant, output) in mapping.constants.iter().zip(&spec.literal_outputs) {
-            validate_unpivot_constant(
-                fragment,
-                fragment
-                    .nodes()
-                    .get(&owner)
-                    .expect("finish owner was checked"),
-                constant,
-                *output,
-                "writer grouped Unpivot",
-                path,
-                errors,
-            );
-        }
-    }
-    if mapped_targets != statistics_targets {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot mappings do not cover every statistics target",
-        ));
-    }
-    if mapped_inputs != aggregate_outputs {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot mappings do not cover every final aggregate output",
-        ));
-    }
-}
-
-pub(crate) fn validate_unpivot_resource_limits<'a>(
-    _fragment: &Fragment,
-    mapping_count: usize,
-    constants: impl IntoIterator<Item = &'a [crate::UnpivotConstant]>,
-    max_output_rows: u64,
-    max_output_bytes: u64,
-    path: &str,
-    errors: &mut ValidationContext,
-) -> bool {
-    if max_output_rows == 0
-        || max_output_bytes == 0
-        || max_output_rows > MAX_UNPIVOT_OUTPUT_ROWS
-        || max_output_bytes > MAX_UNPIVOT_OUTPUT_BYTES
-    {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot row/byte bounds are zero or exceed the contract maximum",
-        ));
-        return false;
-    }
-    if mapping_count > errors.limits().unpivot_mappings {
-        errors.push(ValidationError::resource_limit(
-            path,
-            "unpivot mapping count exceeds the contract maximum",
-        ));
-        return false;
-    }
-
-    let mut constant_count = 0_usize;
-    for constants in constants {
-        constant_count = match constant_count.checked_add(constants.len()) {
-            Some(count) if count <= errors.limits().unpivot_constants => count,
-            _ => {
-                errors.push(ValidationError::resource_limit(
+        width = width.max(target.final_outputs.len());
+        let mut selected = BTreeSet::new();
+        for (index, value) in target.final_outputs.iter().enumerate() {
+            if !outputs.contains(value) {
+                errors.push(ValidationError::new(
                     path,
-                    "unpivot constant count exceeds the contract maximum",
+                    "writer statistics input is not a final aggregate output",
                 ));
-                return false;
+                continue;
             }
-        };
-        // Scalar and collection payloads belong to the checked pools. Their
-        // actual item/byte checks run at mandatory observed publication.
-    }
-    true
-}
-
-pub(crate) fn unpivot_collection_binding_matches(
-    constant: &crate::UnpivotConstant,
-    value: &crate::ValueType,
-) -> bool {
-    use novarocks_scalar_types::ValueKind;
-    unpivot_collection_carrier_matches(constant, value.data_type())
-        && match constant {
-            crate::UnpivotConstant::Int32List(_) => {
-                matches!(value.value_type().kind(),ValueKind::List(item)
-            if matches!(item.kind(),ValueKind::Scalar(DataType::Int32)))
+            if !selected.insert(value) {
+                errors.push(ValidationError::new(
+                    path,
+                    "writer statistics target repeats a final aggregate output",
+                ));
             }
-            crate::UnpivotConstant::Utf8Map(_) => {
-                super::value_has_plain_string_map_semantics(value)
-            }
-            crate::UnpivotConstant::Scalar(_) => false,
-        }
-}
-
-pub(crate) fn unpivot_collection_carrier_matches(
-    constant: &crate::UnpivotConstant,
-    data_type: &DataType,
-) -> bool {
-    match constant {
-        crate::UnpivotConstant::Int32List(_) => matches!(
-            data_type,
-            DataType::List(field)
-                if field.name() == "item"
-                    && field.data_type() == &DataType::Int32
-                    && !field.is_nullable()
-                    && field.metadata().is_empty()
-        ),
-        crate::UnpivotConstant::Utf8Map(_) => matches!(
-            data_type,
-            DataType::Map(entries, false)
-                if entries.name() == "entries"
-                    && !entries.is_nullable()
-                    && entries.metadata().is_empty()
-                    && matches!(entries.data_type(), DataType::Struct(fields)
-                        if fields.len() == 2
-                            && fields[0].name() == "key"
-                            && fields[0].data_type() == &DataType::Utf8
-                            && !fields[0].is_nullable()
-                            && fields[0].metadata().is_empty()
-                            && fields[1].name() == "value"
-                            && fields[1].data_type() == &DataType::Utf8
-                            && !fields[1].is_nullable()
-                            && fields[1].metadata().is_empty())
-        ),
-        crate::UnpivotConstant::Scalar(_) => false,
-    }
-}
-
-pub(crate) fn validate_unpivot_constant(
-    fragment: &Fragment,
-    node: &PhysicalNode,
-    constant: &crate::UnpivotConstant,
-    output: ValueId,
-    context: &str,
-    path: &str,
-    errors: &mut ValidationContext,
-) -> Option<bool> {
-    let output_type = fragment.values().get(&output).map(|value| &value.ty)?;
-    let (matches, nullable) = match constant {
-        crate::UnpivotConstant::Scalar(expression) => {
-            match fragment.root_expression(node.id, *expression) {
-                Some(expression) => (
-                    matches!(expression.kind, ExprKind::Constant(_))
-                        && super::value_bindings_match_ignoring_root_nullability(
-                            &expression.ty,
-                            output_type,
-                        ),
-                    expression.ty.nullable(),
-                ),
-                None => {
-                    errors.push(ValidationError::new(
-                        path,
-                        format!("{context} scalar constant expression is not defined"),
-                    ));
-                    return None;
-                }
+            covered.insert(*value);
+            if let (Some(source), Some(destination)) = (
+                fragment.values().get(value),
+                finish.output_schema.fields.get(8 + index),
+            ) && !super::value_bindings_match_ignoring_root_nullability(
+                &source.ty,
+                &destination.ty,
+            ) {
+                errors.push(ValidationError::new(
+                    path,
+                    "writer statistics aggregate type differs from its result column",
+                ));
             }
         }
-        crate::UnpivotConstant::Int32List(_) | crate::UnpivotConstant::Utf8Map(_) => (
-            unpivot_collection_binding_matches(constant, output_type),
-            false,
-        ),
-    };
-    if !matches {
+    }
+    if covered != outputs {
         errors.push(ValidationError::new(
             path,
-            format!("{context} constant type differs from its literal output"),
+            "writer statistics targets do not cover every final aggregate output",
         ));
     }
-    Some(nullable)
+    if finish.output_schema.fields.len().checked_sub(8) != Some(width) {
+        errors.push(ValidationError::new(
+            path,
+            "writer statistics width differs from the widest target",
+        ));
+    }
 }
 
 pub(crate) fn validate_relation(
@@ -3353,12 +2840,11 @@ pub(crate) fn validate_relation(
         require_value(fragment, key.value, path, errors);
     }
     if let Relation::Metadata(metadata) = relation
-        && (metadata.coverage_evidence.is_empty()
-            || metadata.coverage_evidence.len() > MAX_METADATA_COVERAGE_EVIDENCE_BYTES)
+        && metadata.coverage_evidence.is_empty()
     {
         errors.push(ValidationError::new(
             path,
-            "metadata relation coverage evidence must be bounded and non-empty",
+            "metadata relation coverage evidence must be non-empty",
         ));
     }
 }

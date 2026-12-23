@@ -456,21 +456,7 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
         &[destination_value, destination_value]
     );
 
-    // The same plan is accepted or refused purely by the bounds it is given,
-    // and a refusal is reported as admission information rather than as a
-    // malformed plan. That difference is the whole reason the bounds are a
-    // value: an operator can act on the first and cannot act on the second.
     validate_plan_with_limits(&plan, PlanLimits::FROZEN).expect("valid under the frozen bounds");
-    let errors = validate_plan_with_limits(
-        &plan,
-        PlanLimits {
-            plan_fragments: 1,
-            ..PlanLimits::FROZEN
-        },
-    )
-    .expect_err("a two-fragment plan cannot fit a one-fragment bound");
-    assert!(errors.has(ValidationErrorCategory::ResourceLimit));
-    assert!(!errors.is_producer_defect());
     let cuts = fragment_cuts(&plan, FragmentId::new(2)).unwrap();
     assert_eq!(cuts.inbound.len(), 1);
     let all_cuts = derive_fragment_cuts(&plan).unwrap();
@@ -480,9 +466,7 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
         novarocks_scalar_types::CompilePhase::Validate,
     )
     .unwrap();
-    let index = FragmentCutDerivation::try_new_observed(&plan, &mut work)
-        .unwrap()
-        .unwrap();
+    let index = FragmentCutDerivation::try_new_observed(&plan, &mut work).unwrap();
     let [incoming] = index.inbound(FragmentId::new(2)) else {
         panic!("expected one incoming edge")
     };
@@ -965,24 +949,21 @@ fn metadata_relation_retains_its_closed_source_contract() {
                     .contains("relation selection digest is zero")
             })
     );
-    for evidence in [
-        Box::<[u8]>::default(),
-        vec![4; MAX_METADATA_COVERAGE_EVIDENCE_BYTES + 1].into_boxed_slice(),
-    ] {
+    {
         let mut invalid_coverage = relation.clone();
         let Relation::Metadata(metadata) = &mut invalid_coverage else {
             unreachable!()
         };
-        metadata.coverage_evidence = evidence;
+        metadata.coverage_evidence = Box::default();
         assert!(
             build(invalid_coverage)
                 .unwrap_err()
                 .errors()
                 .iter()
                 .any(|error| {
-                    error.message().contains(
-                        "metadata relation coverage evidence must be bounded and non-empty",
-                    )
+                    error
+                        .message()
+                        .contains("metadata relation coverage evidence must be non-empty")
                 })
         );
     }
@@ -1981,51 +1962,6 @@ fn declared_value_names_are_exact_and_connector_metadata_is_not_execution_semant
 }
 
 #[test]
-fn annotation_count_and_value_bytes_are_bounded() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, _) = literal_fragment(
-        FragmentId::new(31),
-        FragmentSink::Noop,
-        false,
-        &mut fixture_constants,
-    );
-    let mut plan = PlanBuilder::new(version());
-    plan.add_fragment(fragment).unwrap();
-    for _ in 0..=MAX_ANNOTATIONS {
-        plan.add_annotation(PlanAnnotation {
-            subject: AnnotationSubject::Plan,
-            key: "diagnostic".into(),
-            value: "ok".into(),
-        });
-    }
-    let count_error =
-        novarocks_physical_plan::testkit::constant_fixture::publish_plan(plan, &fixture_constants)
-            .unwrap_err()
-            .to_string();
-    assert!(count_error.contains("annotations: contains 4097 items, exceeding 4096"));
-
-    let (fragment, _) = literal_fragment(
-        FragmentId::new(32),
-        FragmentSink::Noop,
-        false,
-        &mut fixture_constants,
-    );
-    let mut plan = PlanBuilder::new(version());
-    plan.add_fragment(fragment).unwrap();
-    plan.add_annotation(PlanAnnotation {
-        subject: AnnotationSubject::Plan,
-        key: "diagnostic".into(),
-        value: "v".repeat(MAX_ANNOTATION_VALUE_BYTES + 1).into(),
-    });
-    let value_error =
-        novarocks_physical_plan::testkit::constant_fixture::publish_plan(plan, &fixture_constants)
-            .unwrap_err()
-            .to_string();
-    assert!(value_error.contains("annotation `diagnostic` value is 16385 bytes, exceeding 16384"));
-}
-
-#[test]
 fn independent_fragment_cut_checks_complete_valid_value_binding() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
@@ -2059,8 +1995,49 @@ fn independent_fragment_cut_checks_complete_valid_value_binding() {
             delivery: novarocks_physical_plan::DeliveryRequirement::DemandDriven,
         }]),
         runtime_filters: Box::default(),
-        runtime_filter_bindings: Box::default(),
     };
     let error = validate_fragment(&fragment, &cuts).unwrap_err().to_string();
     assert!(error.contains("outbound cut type differs from its source value"));
+}
+
+#[test]
+fn annotations_preserve_order_and_require_a_known_subject_and_nonempty_key() {
+    use novarocks_physical_plan::testkit::constant_fixture::{ConstantFixture, publish_plan};
+    let mut constants = ConstantFixture::new();
+    let id = FragmentId::new(31);
+    let (fragment, value) = literal_fragment(id, FragmentSink::Noop, false, &mut constants);
+    let publish = |subject, key: &str| {
+        let mut plan = PlanBuilder::new(version());
+        plan.add_fragment(fragment.clone()).unwrap();
+        for text in ["z", "a"] {
+            plan.add_annotation(PlanAnnotation {
+                subject,
+                key: key.into(),
+                value: text.into(),
+            });
+        }
+        publish_plan(plan, &constants)
+    };
+    let subject = AnnotationSubject::Value(id, value);
+    let plan = publish(subject, "label").unwrap();
+    assert_eq!(
+        plan.annotations()
+            .iter()
+            .map(|a| a.value.as_ref())
+            .collect::<Vec<_>>(),
+        ["z", "a"]
+    );
+    assert!(
+        publish(subject, "")
+            .unwrap_err()
+            .to_string()
+            .contains("empty key")
+    );
+    let unknown = AnnotationSubject::Node(FragmentId::new(32), fragment.root());
+    assert!(
+        publish(unknown, "label")
+            .unwrap_err()
+            .to_string()
+            .contains("subject this plan does not have")
+    );
 }

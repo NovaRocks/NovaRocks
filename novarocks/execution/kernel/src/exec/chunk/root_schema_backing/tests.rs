@@ -328,3 +328,34 @@ fn unknown_schema_with_owned_metadata_is_rejected() {
         Err(RootSchemaBackingError::UnknownSchemaMetadataOwner)
     );
 }
+
+#[test]
+fn internal_width_is_independent_of_client_work_but_retains_depth_and_origin_checks() {
+    let count = 2 * RootProfileV1::SCHEMA_TYPE_NODES + 1;
+    let owners: Vec<_> = (0..count)
+        .map(|i| field(i.to_string(), DataType::Binary))
+        .collect();
+    let schema =
+        metadata(vec![]).into_schema(owners.iter().map(|owner| owner.field().clone()).collect());
+    let origins = FieldMetadataOrigins::try_new(owners, count).unwrap();
+    let mut state = RootSchemaInspection::for_root(false);
+    state.inspect_origin_index(&origins).unwrap();
+    state
+        .inspect_schema(schema.schema(), &schema, &origins)
+        .unwrap();
+    assert_eq!(state.nodes, count);
+    for _ in 0..MAX_AUXILIARY_NODES {
+        state.enter_auxiliary_node(0).unwrap();
+    }
+    assert_eq!(
+        state.enter_auxiliary_node(RootProfileV1::MAX_DEPTH + 1),
+        Err(RootSchemaBackingError::WorkExceeded)
+    );
+    let empty = FieldMetadataOrigins::try_new(vec![], 0).unwrap();
+    let mut unknown = RootSchemaInspection::for_root(false);
+    unknown.inspect_origin_index(&empty).unwrap();
+    assert_eq!(
+        unknown.inspect_schema(schema.schema(), &schema, &empty),
+        Err(RootSchemaBackingError::UnknownFieldMetadataOwner)
+    );
+}

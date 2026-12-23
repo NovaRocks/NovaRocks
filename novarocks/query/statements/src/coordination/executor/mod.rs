@@ -20,6 +20,23 @@
 
 use std::sync::Arc;
 
+/// An action either finished on the writer or owns work to be joined.
+/// Creating a waiting step may already have handed off an End or signalled stop.
+#[must_use]
+pub enum ExecutorStep<'a, T> {
+    Done(T),
+    Wait(crate::api::LogicalFuture<'a, T>),
+}
+
+impl<T> ExecutorStep<'_, T> {
+    async fn finish(self) -> T {
+        match self {
+            Self::Done(fact) => fact,
+            Self::Wait(work) => work.await,
+        }
+    }
+}
+
 /// All application owners for one installed logical execution. The carrier
 /// retains this exact set through cleanup; no process-global executor registry.
 #[derive(Clone)]

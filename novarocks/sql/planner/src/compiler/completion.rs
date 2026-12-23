@@ -53,7 +53,7 @@ use crate::planner::table::{SqlScanKind, SqlTableVersionSelector};
 use crate::planning::catalog::MetadataTableKind;
 use crate::planning::dml::DmlStatisticsEvidence;
 
-// Design: ADR-0370 (docs/adr/ADR-0370-keep-sql-completion-independent-of-estimated-batch-bytes.md)
+// Design: ADR-0374 (docs/adr/ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md)
 /// UEA-4 completion limits shared by every physical-plan producer.
 pub const DEFAULT_COMPLETION_LIMITS: CompletionLimits = CompletionLimits {
     // A query can use all seven fixed phases: initial catalog, read authorization,

@@ -260,10 +260,10 @@ fn occurrence_lookup_all_actual_callbacks_keep_primary_causes_and_known_work_pre
         );
         let prefix = control.events.lock().unwrap().clone();
         if reject {
-            // A real lookup contributes a full known linear comparison
+            // A real lookup contributes a known comparison
             // upper bound before its first completed observation.
             budget.admission.as_mut().unwrap().1.max_work =
-                budget.facts().cumulative_work_upper_bound + views.occurrences().len() * 2 - 1;
+                budget.facts().cumulative_work_upper_bound;
             let first = &views.occurrences()[0];
             let PackageTypeSource::Value(original) = first.source else {
                 panic!("original Value");

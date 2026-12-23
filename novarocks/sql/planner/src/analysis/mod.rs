@@ -33,52 +33,6 @@ use novarocks_sql_parser::ast::{AstBox, AstVec, Expr as SqlExpr, Query as SqlQue
 use crate::column_id::ColumnId;
 pub use crate::common::LiteralValue;
 
-/// A typed constant attached to one generic Unpivot mapping. Scalar values
-/// retain the ordinary typed-expression authority; the nested variants cover
-/// Arrow literals not representable by the scalar expression carrier.
-#[derive(Clone, Debug)]
-pub enum UnpivotConstant {
-    Scalar(TypedExpr),
-    Int32List(Vec<i32>),
-    Utf8Map(Vec<(String, String)>),
-}
-
-impl UnpivotConstant {
-    pub fn data_type(&self) -> arrow::datatypes::DataType {
-        match self {
-            Self::Scalar(expression) => expression.value_type.data_type().clone(),
-            Self::Int32List(_) => arrow::datatypes::DataType::List(std::sync::Arc::new(
-                arrow::datatypes::Field::new("item", arrow::datatypes::DataType::Int32, false),
-            )),
-            Self::Utf8Map(_) => arrow::datatypes::DataType::Map(
-                std::sync::Arc::new(arrow::datatypes::Field::new(
-                    "entries",
-                    arrow::datatypes::DataType::Struct(arrow::datatypes::Fields::from(vec![
-                        arrow::datatypes::Field::new(
-                            "key",
-                            arrow::datatypes::DataType::Utf8,
-                            false,
-                        ),
-                        arrow::datatypes::Field::new(
-                            "value",
-                            arrow::datatypes::DataType::Utf8,
-                            false,
-                        ),
-                    ])),
-                    false,
-                )),
-                false,
-            ),
-        }
-    }
-
-    pub fn nullable(&self) -> bool {
-        match self {
-            Self::Scalar(expression) => expression.value_type.nullable(),
-            Self::Int32List(_) | Self::Utf8Map(_) => false,
-        }
-    }
-}
 pub(crate) use crate::common::{
     BinOp, JoinKind, LambdaParam, OutputColumn, WindowBound, WindowFrame, WindowFrameType,
 };

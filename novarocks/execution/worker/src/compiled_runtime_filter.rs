@@ -15,162 +15,21 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The runtime-filter facts one compiled task is bound with.
-//!
-//! A compiled program names every runtime-filter site by its plan-global
-//! binding identity and declares one `RuntimeFilter` binding requirement per
-//! site. The package it was compiled from carries its own slice of that
-//! numbering in its cuts: each binding names one filter and one endpoint of
-//! it. This module projects that slice once per task, so that
-//!
-//! - the host asks the query context for a session hosting exactly the
-//!   program's bindings for this fragment instance, and
-//! - the scan binder matches each frozen scan dynamic filter, which is keyed
-//!   by its runtime-filter id, to the one consumer binding of that scan.
-//!
-//! This milestone prunes nothing at the connector: a compiled scan's
-//! consumers are applied to its rows by the compiled scan source, and the
-//! connector keeps the truthful complete-all dynamic filter.
-
-use std::collections::{BTreeMap, BTreeSet};
+//! Resolve a frozen scan's dynamic filters against that node's compiled
+//! value consumers. Required-scope gates are opened by the FE.
 
 use novarocks_connector_types::StaticScanDynamicFilter;
-use novarocks_local_program::{BindingRequirement, BindingRequirements, FilterConsumerAtExpr};
-use novarocks_physical_plan::{FragmentPackage, RuntimeFilterBindingRole, RuntimeFilterEndpoint};
+use novarocks_local_program::FilterConsumerAtExpr;
+use std::collections::BTreeMap;
 
-/// What one binding is at its endpoint.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CompiledRuntimeFilterRole {
-    Producer,
-    /// `scan_source` says the consumer applies at a scan's source, which is
-    /// exactly the consumer a frozen scan dynamic filter describes.
-    Consumer {
-        scan_source: bool,
-    },
-}
-
-/// The filter and endpoint one plan-global binding identity names.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CompiledRuntimeFilterEndpoint {
-    filter_id: u32,
-    node: u32,
-    role: CompiledRuntimeFilterRole,
-}
-
-impl CompiledRuntimeFilterEndpoint {
-    pub const fn new(filter_id: u32, node: u32, role: CompiledRuntimeFilterRole) -> Self {
-        Self {
-            filter_id,
-            node,
-            role,
-        }
-    }
-
-    pub const fn filter_id(&self) -> u32 {
-        self.filter_id
-    }
-
-    /// The physical node of the endpoint, in the package's own fragment.
-    pub const fn node(&self) -> u32 {
-        self.node
-    }
-
-    pub const fn role(&self) -> CompiledRuntimeFilterRole {
-        self.role
-    }
-}
-
-/// Every runtime-filter binding one package numbers, by binding identity.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct CompiledRuntimeFilterEndpoints {
-    by_binding: BTreeMap<u32, CompiledRuntimeFilterEndpoint>,
-}
-
-/// Why the package's own numbered binding cannot resolve to its endpoint.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CompiledRuntimeFilterBindingError {
-    UnnumberedScanBinding {
-        binding: u32,
-    },
-    ProducerAtScan {
-        binding: u32,
-    },
-    WrongScanNode {
-        binding: u32,
-        actual: u32,
-        expected: u32,
-    },
-    DuplicateDynamicFilter {
-        filter: u32,
-    },
-    MissingDynamicConsumer {
-        filter: u32,
-    },
-    MultipleDynamicConsumers {
-        filter: u32,
-        count: usize,
-    },
-    MissingFrozenDynamicFilter {
-        filter: u32,
-    },
-    NegativeRequirement {
-        binding: i32,
-    },
-    DuplicateRequirement {
-        binding: u32,
-    },
-    UnknownRequirement {
-        binding: u32,
-    },
-    MissingRequirement {
-        binding: u32,
-    },
-    ForeignFragment {
-        binding: u32,
-        actual: u32,
-        expected: u32,
-    },
-    UnknownFilter {
-        binding: u32,
-        filter: u32,
-    },
-    MissingProducer {
-        binding: u32,
-        filter: u32,
-        index: usize,
-    },
-    MissingConsumer {
-        binding: u32,
-        filter: u32,
-        index: usize,
-    },
-    DuplicateBinding {
-        binding: u32,
-    },
+    MissingDynamicConsumer { filter: u32 },
+    MultipleDynamicConsumers { filter: u32, count: usize },
 }
 impl std::fmt::Display for CompiledRuntimeFilterBindingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnnumberedScanBinding { binding } => write!(
-                f,
-                "runtime-filter binding_id={binding} is not numbered by the scan's package"
-            ),
-            Self::ProducerAtScan { binding } => write!(
-                f,
-                "runtime-filter binding_id={binding} is a producer, not a consumer of the scan"
-            ),
-            Self::WrongScanNode {
-                binding,
-                actual,
-                expected,
-            } => write!(
-                f,
-                "runtime-filter binding_id={binding} consumes at node {actual}, not at this scan {expected}"
-            ),
-            Self::DuplicateDynamicFilter { filter } => write!(
-                f,
-                "frozen dynamic filter of runtime filter {filter} is stated twice"
-            ),
             Self::MissingDynamicConsumer { filter } => write!(
                 f,
                 "frozen dynamic filter of runtime filter {filter} has no scan-source consumer binding at this scan"
@@ -179,57 +38,6 @@ impl std::fmt::Display for CompiledRuntimeFilterBindingError {
                 f,
                 "frozen dynamic filter of runtime filter {filter} corresponds to {count} scan-source consumer bindings, not exactly one"
             ),
-            Self::MissingFrozenDynamicFilter { filter } => write!(
-                f,
-                "scan-source consumer of runtime filter {filter} has no frozen dynamic filter"
-            ),
-            Self::NegativeRequirement { binding } => write!(
-                f,
-                "compiled program requires negative runtime-filter binding_id={binding}"
-            ),
-            Self::DuplicateRequirement { binding } => write!(
-                f,
-                "compiled program requires runtime-filter binding_id={binding} twice"
-            ),
-            Self::UnknownRequirement { binding } => write!(
-                f,
-                "compiled program requires runtime-filter binding_id={binding}, which its package does not number"
-            ),
-            Self::MissingRequirement { binding } => write!(
-                f,
-                "package runtime-filter binding_id={binding} has no requirement in its compiled program"
-            ),
-            Self::ForeignFragment {
-                binding,
-                actual,
-                expected,
-            } => write!(
-                f,
-                "runtime-filter binding_id={binding} names an endpoint in fragment {actual}, not in its package's fragment {expected}"
-            ),
-            Self::UnknownFilter { binding, filter } => write!(
-                f,
-                "runtime-filter binding_id={binding} names filter {filter}, which the package's cuts do not carry"
-            ),
-            Self::MissingProducer {
-                binding,
-                filter,
-                index,
-            } => write!(
-                f,
-                "runtime-filter binding_id={binding} names absent producer {index} of filter {filter}"
-            ),
-            Self::MissingConsumer {
-                binding,
-                filter,
-                index,
-            } => write!(
-                f,
-                "runtime-filter binding_id={binding} names absent consumer {index} of filter {filter}"
-            ),
-            Self::DuplicateBinding { binding } => {
-                write!(f, "runtime-filter binding_id={binding} is numbered twice")
-            }
         }
     }
 }
@@ -238,22 +46,8 @@ impl novarocks_execution_types::failure::FailureProjection for CompiledRuntimeFi
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use novarocks_execution_types::failure::*;
         let code = match self {
-            Self::UnnumberedScanBinding { .. } => 9310,
-            Self::ProducerAtScan { .. } => 9311,
-            Self::WrongScanNode { .. } => 9312,
-            Self::DuplicateDynamicFilter { .. } => 9313,
             Self::MissingDynamicConsumer { .. } => 9314,
             Self::MultipleDynamicConsumers { .. } => 9315,
-            Self::MissingFrozenDynamicFilter { .. } => 9316,
-            Self::NegativeRequirement { .. } => 9305,
-            Self::DuplicateRequirement { .. } => 9306,
-            Self::UnknownRequirement { .. } => 9307,
-            Self::MissingRequirement { .. } => 9308,
-            Self::ForeignFragment { .. } => 9300,
-            Self::UnknownFilter { .. } => 9301,
-            Self::MissingProducer { .. } => 9302,
-            Self::MissingConsumer { .. } => 9303,
-            Self::DuplicateBinding { .. } => 9304,
         };
         FailureFact::new(
             FailureClass::Invariant,
@@ -262,195 +56,24 @@ impl novarocks_execution_types::failure::FailureProjection for CompiledRuntimeFi
     }
 }
 
-impl CompiledRuntimeFilterEndpoints {
-    /// Projects the task-executed bindings of the package's cuts.
-    /// Every binding still resolves to one of the package's own endpoints
-    /// in this fragment, including coordinator-only scan activation gates.
-    pub fn from_package(
-        package: &FragmentPackage,
-    ) -> Result<Self, CompiledRuntimeFilterBindingError> {
-        let fragment = package.fragment().id();
-        let cuts = package.cuts();
-        let filters = cuts
-            .runtime_filters
-            .iter()
-            .map(|filter| (filter.id, filter))
-            .collect::<BTreeMap<_, _>>();
-        let local = |binding: u32, endpoint: &RuntimeFilterEndpoint| {
-            if endpoint.fragment == fragment {
-                Ok(endpoint.node.get())
-            } else {
-                Err(CompiledRuntimeFilterBindingError::ForeignFragment {
-                    binding,
-                    actual: endpoint.fragment.get(),
-                    expected: fragment.get(),
-                })
-            }
-        };
-        let mut endpoints = Vec::with_capacity(cuts.runtime_filter_bindings.len());
-        for cut in cuts.runtime_filter_bindings.iter() {
-            let filter = filters.get(&cut.filter).ok_or(
-                CompiledRuntimeFilterBindingError::UnknownFilter {
-                    binding: cut.binding_id,
-                    filter: cut.filter.get(),
-                },
-            )?;
-            let endpoint = match cut.role {
-                RuntimeFilterBindingRole::Producer(index) => {
-                    let producer = filter.producers.get(index).ok_or(
-                        CompiledRuntimeFilterBindingError::MissingProducer {
-                            binding: cut.binding_id,
-                            filter: filter.id.get(),
-                            index,
-                        },
-                    )?;
-                    CompiledRuntimeFilterEndpoint::new(
-                        filter.id.get(),
-                        local(cut.binding_id, &producer.endpoint)?,
-                        CompiledRuntimeFilterRole::Producer,
-                    )
-                }
-                RuntimeFilterBindingRole::Consumer(index) => {
-                    let consumer = filter.consumers.get(index).ok_or(
-                        CompiledRuntimeFilterBindingError::MissingConsumer {
-                            binding: cut.binding_id,
-                            filter: filter.id.get(),
-                            index,
-                        },
-                    )?;
-                    let node = local(cut.binding_id, &consumer.endpoint)?;
-                    // The package retains the original mandatory cut. The FE
-                    // consumes its presence feedback before the connector opens.
-                    if consumer.is_required_scope_scan() {
-                        continue;
-                    }
-                    CompiledRuntimeFilterEndpoint::new(
-                        filter.id.get(),
-                        node,
-                        CompiledRuntimeFilterRole::Consumer {
-                            scan_source: consumer.constrains_connector_scan_value(),
-                        },
-                    )
-                }
-            };
-            endpoints.push((cut.binding_id, endpoint));
-        }
-        Self::try_from_endpoints(endpoints)
-    }
-
-    /// One endpoint per binding identity; duplicates are a local contract failure.
-    pub fn try_from_endpoints(
-        endpoints: impl IntoIterator<Item = (u32, CompiledRuntimeFilterEndpoint)>,
-    ) -> Result<Self, CompiledRuntimeFilterBindingError> {
-        let mut by_binding = BTreeMap::new();
-        for (binding, endpoint) in endpoints {
-            if by_binding.insert(binding, endpoint).is_some() {
-                return Err(CompiledRuntimeFilterBindingError::DuplicateBinding { binding });
-            }
-        }
-        Ok(Self { by_binding })
-    }
-
-    pub fn get(&self, binding_id: u32) -> Option<&CompiledRuntimeFilterEndpoint> {
-        self.by_binding.get(&binding_id)
-    }
-
-    pub fn binding_ids(&self) -> BTreeSet<u32> {
-        self.by_binding.keys().copied().collect()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.by_binding.is_empty()
-    }
-}
-
-/// The runtime-filter bindings a compiled program's `requirements` name,
-/// which must be exactly the executable bindings in its package's cut.
-///
-/// The program's `RuntimeFilter` requirements are its statement of the
-/// bindings it executes; Execution separately proves each one has exactly one
-/// site. A program that requires a binding its package never numbered, or
-/// that drops one of those bindings, would bind a session that disagrees
-/// with what the coordinator deployed for this fragment, so both are refused.
-/// An empty answer is the ordinary case: the task binds no runtime filter.
-pub fn program_runtime_filter_bindings(
-    requirements: &BindingRequirements,
-    endpoints: &CompiledRuntimeFilterEndpoints,
-) -> Result<BTreeSet<u32>, CompiledRuntimeFilterBindingError> {
-    let mut bindings = BTreeSet::new();
-    for requirement in requirements.entries() {
-        let BindingRequirement::RuntimeFilter { binding_id } = requirement else {
-            continue;
-        };
-        let binding = u32::try_from(*binding_id).map_err(|_| {
-            CompiledRuntimeFilterBindingError::NegativeRequirement {
-                binding: *binding_id,
-            }
-        })?;
-        if !bindings.insert(binding) {
-            return Err(CompiledRuntimeFilterBindingError::DuplicateRequirement { binding });
-        }
-    }
-    let numbered = endpoints.binding_ids();
-    if let Some(binding) = bindings.difference(&numbered).next() {
-        return Err(CompiledRuntimeFilterBindingError::UnknownRequirement { binding: *binding });
-    }
-    if let Some(binding) = numbered.difference(&bindings).next() {
-        return Err(CompiledRuntimeFilterBindingError::MissingRequirement { binding: *binding });
-    }
-    Ok(bindings)
-}
-
-/// One compiled scan's frozen dynamic filters against its consumer sites.
-///
-/// A frozen dynamic filter is keyed by its runtime-filter id; a consumer site
-/// is keyed by its plan-global binding identity. Every consumer site of the
-/// scan must be a consumer endpoint of this scan node, and the scan-source
-/// consumers and the dynamic filters must correspond one to one through the
-/// package's binding table. A consumer applied elsewhere at the scan carries
-/// no dynamic filter. Nothing here subscribes or prunes: the correspondence
-/// is what lets the connector's filter later be keyed by binding.
+/// A compiled consumer already carries its channel and binding identities.
+/// Each requested channel must resolve to one site on this scan.
 pub fn validate_scan_dynamic_filters(
-    scan_node: u32,
     dynamic_filters: &[StaticScanDynamicFilter],
     consumers: &[FilterConsumerAtExpr],
-    endpoints: &CompiledRuntimeFilterEndpoints,
 ) -> Result<(), CompiledRuntimeFilterBindingError> {
     use CompiledRuntimeFilterBindingError as Refusal;
     let mut by_filter = BTreeMap::<u32, usize>::new();
     for site in consumers {
-        let binding = site.consumer.binding_id();
-        let endpoint = endpoints
-            .get(binding)
-            .ok_or(Refusal::UnnumberedScanBinding { binding })?;
-        let CompiledRuntimeFilterRole::Consumer { scan_source } = endpoint.role() else {
-            return Err(Refusal::ProducerAtScan { binding });
-        };
-        if endpoint.node() != scan_node {
-            return Err(Refusal::WrongScanNode {
-                binding,
-                actual: endpoint.node(),
-                expected: scan_node,
-            });
-        }
-        if scan_source {
-            *by_filter.entry(endpoint.filter_id()).or_default() += 1;
-        }
+        *by_filter.entry(site.consumer.channel_id()).or_default() += 1;
     }
-    let mut frozen = BTreeSet::new();
     for dynamic in dynamic_filters {
         let filter = dynamic.filter_id();
-        if !frozen.insert(filter) {
-            return Err(Refusal::DuplicateDynamicFilter { filter });
-        }
         match by_filter.get(&filter).copied() {
             Some(1) => {}
             None | Some(0) => return Err(Refusal::MissingDynamicConsumer { filter }),
             Some(count) => return Err(Refusal::MultipleDynamicConsumers { filter, count }),
         }
-    }
-    if let Some(filter) = by_filter.keys().find(|filter| !frozen.contains(filter)) {
-        return Err(Refusal::MissingFrozenDynamicFilter { filter: *filter });
     }
     Ok(())
 }
@@ -462,90 +85,25 @@ mod tests {
     use crate::compiled_scan_binding::tests::{ScanMembershipKey, layout};
 
     use super::*;
-
-    const SCAN: u32 = 10;
-
     fn dynamic(filter_id: u32) -> StaticScanDynamicFilter {
         StaticScanDynamicFilter::new(filter_id, Arc::from("v0"))
-    }
-
-    fn endpoints(
-        entries: &[(u32, u32, u32, CompiledRuntimeFilterRole)],
-    ) -> CompiledRuntimeFilterEndpoints {
-        CompiledRuntimeFilterEndpoints::try_from_endpoints(entries.iter().map(
-            |(binding_id, filter_id, node, role)| {
-                (
-                    *binding_id,
-                    CompiledRuntimeFilterEndpoint::new(*filter_id, *node, *role),
-                )
-            },
-        ))
-        .expect("distinct bindings")
-    }
-
-    const SCAN_SOURCE: CompiledRuntimeFilterRole =
-        CompiledRuntimeFilterRole::Consumer { scan_source: true };
-    const NODE_OUTPUT: CompiledRuntimeFilterRole =
-        CompiledRuntimeFilterRole::Consumer { scan_source: false };
-
-    #[test]
-    fn each_dynamic_filter_matches_exactly_one_scan_source_consumer_binding() {
-        let key = ScanMembershipKey::new(&layout());
-        // Filter 7 is consumed at the scan source through binding 3; filter
-        // 9 is consumed at the scan's output through binding 4 and carries no
-        // dynamic filter.
-        let table = endpoints(&[(3, 7, SCAN, SCAN_SOURCE), (4, 9, SCAN, NODE_OUTPUT)]);
-        validate_scan_dynamic_filters(
-            SCAN,
-            &[dynamic(7)],
-            &[key.consumer(3), key.consumer(4)],
-            &table,
-        )
-        .expect("filter 7 is binding 3's");
-        validate_scan_dynamic_filters(SCAN, &[], &[], &table).expect("an unfiltered scan");
     }
 
     #[test]
     fn a_dynamic_filter_without_its_consumer_binding_is_refused() {
         let key = ScanMembershipKey::new(&layout());
-        let table = endpoints(&[(3, 7, SCAN, SCAN_SOURCE)]);
-        let missing = validate_scan_dynamic_filters(SCAN, &[dynamic(7)], &[], &table)
-            .expect_err("no site consumes filter 7");
         assert_eq!(
-            missing,
-            CompiledRuntimeFilterBindingError::MissingDynamicConsumer { filter: 7 }
-        );
-        let other = validate_scan_dynamic_filters(SCAN, &[dynamic(8)], &[key.consumer(3)], &table)
-            .expect_err("filter 8 is nobody's");
-        assert_eq!(
-            other,
-            CompiledRuntimeFilterBindingError::MissingDynamicConsumer { filter: 8 }
-        );
-    }
-
-    #[test]
-    fn a_scan_source_consumer_without_its_dynamic_filter_is_refused() {
-        let key = ScanMembershipKey::new(&layout());
-        let table = endpoints(&[(3, 7, SCAN, SCAN_SOURCE)]);
-        let error = validate_scan_dynamic_filters(SCAN, &[], &[key.consumer(3)], &table)
-            .expect_err("binding 3 applies at the source");
-        assert_eq!(
-            error,
-            CompiledRuntimeFilterBindingError::MissingFrozenDynamicFilter { filter: 7 }
+            validate_scan_dynamic_filters(&[dynamic(8)], &[key.consumer(3)]),
+            Err(CompiledRuntimeFilterBindingError::MissingDynamicConsumer { filter: 8 })
         );
     }
 
     #[test]
     fn two_consumer_bindings_of_one_dynamic_filter_are_refused() {
         let key = ScanMembershipKey::new(&layout());
-        let table = endpoints(&[(3, 7, SCAN, SCAN_SOURCE), (5, 7, SCAN, SCAN_SOURCE)]);
-        let error = validate_scan_dynamic_filters(
-            SCAN,
-            &[dynamic(7)],
-            &[key.consumer(3), key.consumer(5)],
-            &table,
-        )
-        .expect_err("one dynamic filter, two bindings");
+        let error =
+            validate_scan_dynamic_filters(&[dynamic(7)], &[key.consumer(3), key.consumer(5)])
+                .expect_err("one dynamic filter, two bindings");
         assert_eq!(
             error,
             CompiledRuntimeFilterBindingError::MultipleDynamicConsumers {
@@ -553,116 +111,5 @@ mod tests {
                 count: 2
             }
         );
-        let twice = validate_scan_dynamic_filters(
-            SCAN,
-            &[dynamic(7), dynamic(7)],
-            &[key.consumer(3)],
-            &endpoints(&[(3, 7, SCAN, SCAN_SOURCE)]),
-        )
-        .expect_err("a dynamic filter stated twice");
-        assert_eq!(
-            twice,
-            CompiledRuntimeFilterBindingError::DuplicateDynamicFilter { filter: 7 }
-        );
-    }
-
-    #[test]
-    fn a_site_binding_that_is_not_a_consumer_of_this_scan_is_refused() {
-        let key = ScanMembershipKey::new(&layout());
-        let table = endpoints(&[
-            (3, 7, SCAN + 1, SCAN_SOURCE),
-            (4, 7, SCAN, CompiledRuntimeFilterRole::Producer),
-        ]);
-        let elsewhere = validate_scan_dynamic_filters(SCAN, &[], &[key.consumer(3)], &table)
-            .expect_err("binding 3 consumes at another node");
-        assert_eq!(
-            elsewhere,
-            CompiledRuntimeFilterBindingError::WrongScanNode {
-                binding: 3,
-                actual: SCAN + 1,
-                expected: SCAN
-            }
-        );
-        let producer = validate_scan_dynamic_filters(SCAN, &[], &[key.consumer(4)], &table)
-            .expect_err("binding 4 is a producer");
-        assert_eq!(
-            producer,
-            CompiledRuntimeFilterBindingError::ProducerAtScan { binding: 4 }
-        );
-        let unnumbered = validate_scan_dynamic_filters(SCAN, &[], &[key.consumer(6)], &table)
-            .expect_err("binding 6 is unnumbered");
-        assert_eq!(
-            unnumbered,
-            CompiledRuntimeFilterBindingError::UnnumberedScanBinding { binding: 6 }
-        );
-    }
-
-    fn requirements(binding_ids: &[i32]) -> BindingRequirements {
-        BindingRequirements::try_new(
-            binding_ids
-                .iter()
-                .map(|binding_id| BindingRequirement::RuntimeFilter {
-                    binding_id: *binding_id,
-                })
-                .collect(),
-        )
-        .expect("distinct requirements")
-    }
-
-    #[test]
-    fn a_program_binds_exactly_the_bindings_its_package_numbers() {
-        let table = endpoints(&[
-            (3, 7, SCAN, SCAN_SOURCE),
-            (4, 7, SCAN + 1, CompiledRuntimeFilterRole::Producer),
-        ]);
-        assert_eq!(
-            program_runtime_filter_bindings(&requirements(&[3, 4]), &table),
-            Ok(BTreeSet::from([3, 4]))
-        );
-        // The ordinary case: no site, nothing numbered, nothing to bind.
-        assert_eq!(
-            program_runtime_filter_bindings(
-                &requirements(&[]),
-                &CompiledRuntimeFilterEndpoints::default()
-            ),
-            Ok(BTreeSet::new())
-        );
-
-        let invented = program_runtime_filter_bindings(&requirements(&[3, 4, 5]), &table)
-            .expect_err("binding 5 is not the package's");
-        assert_eq!(
-            invented,
-            super::CompiledRuntimeFilterBindingError::UnknownRequirement { binding: 5 }
-        );
-        let dropped = program_runtime_filter_bindings(&requirements(&[3]), &table)
-            .expect_err("binding 4 has no site");
-        assert_eq!(
-            dropped,
-            super::CompiledRuntimeFilterBindingError::MissingRequirement { binding: 4 }
-        );
-        let negative = program_runtime_filter_bindings(
-            &requirements(&[-1]),
-            &CompiledRuntimeFilterEndpoints::default(),
-        )
-        .expect_err("a negative binding identity");
-        assert_eq!(
-            negative,
-            super::CompiledRuntimeFilterBindingError::NegativeRequirement { binding: -1 }
-        );
-    }
-
-    #[test]
-    fn a_binding_numbered_twice_is_refused() {
-        let endpoint = CompiledRuntimeFilterEndpoint::new(7, SCAN, SCAN_SOURCE);
-        let error =
-            CompiledRuntimeFilterEndpoints::try_from_endpoints([(3, endpoint), (3, endpoint)])
-                .expect_err("binding 3 twice");
-        assert_eq!(
-            error,
-            super::CompiledRuntimeFilterBindingError::DuplicateBinding { binding: 3 }
-        );
-        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-        assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-        assert_eq!(error.failure_fact().reason().code(), 9304);
     }
 }

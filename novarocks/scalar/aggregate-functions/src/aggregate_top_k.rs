@@ -237,7 +237,7 @@ fn state_resources(
     let mut total = ScalarOutputResources::from_tracked::<HostAggregateAllocator>(ty, None, work)?;
     total.slots = 0;
     total.heap_bytes = 0;
-    for entry in state.core.counts.values() {
+    for (_, entry) in state.core.entries() {
         let actual = ScalarOutputResources::from_tracked(ty, entry.value.as_ref(), work)?;
         total.slots = plus(total.slots, actual.slots)?;
         total.heap_bytes = plus(total.heap_bytes, actual.heap_bytes)?;
@@ -427,8 +427,8 @@ impl PreparedAggregateKernel for TopKKernel {
         AggregateStateMemoryPolicy::AllocationTracked
     }
     // All containers and payload descendants use this host allocator directly.
-    fn retained_bytes(&self, _state: &TopKState) -> usize {
-        0
+    fn retained_bytes(&self, state: &TopKState) -> usize {
+        state.core.allocator.metadata_bytes() + state.core.retained_bytes()
     }
     fn has_invocation_data(&self) -> bool {
         true

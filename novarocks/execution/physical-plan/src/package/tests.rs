@@ -154,7 +154,7 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
         ),
     )])
     .unwrap();
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control).unwrap();
+
     let admission = crate::testkit::package::package_admission();
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
@@ -162,14 +162,12 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
 
             version: PlanVersionId::try_new([29; 16]).unwrap(),
             fragment: fragment.clone(),
-            pruning: pruning.clone(),
             cuts: FragmentCuts::default(),
             result: None,
             parameters: parameters.clone(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
             layouts: BTreeMap::new(),
-            annotations: Box::default(),
         },
         admission,
         &Control,
@@ -182,14 +180,17 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &BTreeMap::from([(fragment.id(), pruning)]),
         &BTreeMap::from([(fragment.id(), admission)]),
         &Control,
     )
     .unwrap();
     assert_eq!(extracted[&fragment.id()].fragment(), package.fragment());
-    let counts = visit_fragment_parameter_references(&fragment, &Control, |_| {}).unwrap();
-    assert_eq!(counts.total, 1);
+    assert_eq!(
+        fragment_parameter_references(&fragment, &Control)
+            .unwrap()
+            .len(),
+        1
+    );
     assert!(fragment.calls().entries().is_empty());
     assert_eq!(
         fragment
@@ -201,8 +202,4 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
             .sum::<usize>(),
         1
     );
-    // The full source already owns this one scalar environment reference.
-    // No external relation/intrinsic item remains to add to that source.
-    // Red on the extracted current production expression: left=1/right=0.
-    assert_eq!(parameter_preallocation_items(&fragment, counts), 0);
 }

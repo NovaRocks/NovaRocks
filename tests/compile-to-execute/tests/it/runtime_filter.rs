@@ -179,3 +179,172 @@ fn runtime_scalar_memory_actual_scan_driver_bind_funds_original_shift_key() {
         assert_eq!(claims, 1, "the Scan must claim its source exactly once");
     }
 }
+
+/// Install an additional FE-only gate at the checked Scan. Its producer is
+/// remote. Only the value predicate should claim a Worker subscription.
+fn with_scope_gate(
+    package: novarocks_physical_plan::FragmentPackage,
+) -> novarocks_physical_plan::FragmentPackage {
+    use novarocks_local_compiler::testkit::{ADMISSION, runtime_filter::*, scan::FixtureControl};
+    use novarocks_physical_plan::*;
+    use std::num::NonZeroU32;
+    let mut input = package.into_input();
+    let scope_id = RuntimeFilterId::new(34);
+    let mut builder = FragmentBuilder::new(PROBE);
+    add_scan(&mut builder, Distribution::Unconstrained);
+    builder.attach_runtime_filter(FILTER).unwrap();
+    builder.attach_runtime_filter(scope_id).unwrap();
+    input.fragment = builder
+        .finish_fixture_definition(
+            SCAN,
+            FragmentSink::Stream { edge: PROBE_EDGE },
+            dop(),
+            StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let mut gate = input.cuts.runtime_filters[0].clone();
+    gate.id = scope_id;
+    gate.domain = RuntimeFilterDomain::Membership {
+        ty: ValueType::new(DataType::Boolean, false),
+        null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
+    };
+    gate.consumers[0].binding_id = NonZeroU32::new(40).unwrap();
+    let consumer = &mut gate.consumers[0].consumer;
+    consumer.endpoint.values = Box::default();
+    consumer.target = RuntimeFilterConsumerTarget::RequiredScopeScan {
+        producer: RuntimeFilterWitnessId::new(35),
+    };
+    input.cuts.runtime_filters = Box::from([input.cuts.runtime_filters[0].clone(), gate]);
+    FragmentPackage::try_new(input, ADMISSION, &FixtureControl).unwrap()
+}
+
+#[test]
+fn partitioned_join_executes_its_remote_scan_filter_with_sparse_unsigned_bindings() {
+    use arrow::{array::Int64Array, record_batch::RecordBatch};
+    use novarocks_execution::exec::pipeline::builder::run_partitioned_membership_for_test;
+    use novarocks_local_compiler::{
+        compile_fragment,
+        testkit::{
+            runtime_filter::{BUILD, JOINER, PROBE, partitioned_packages},
+            scan::{FixtureControl, connectors, options},
+        },
+        validate_fragment_connectors,
+    };
+    use novarocks_local_program::BindingRequirement;
+    use novarocks_plan_codec::{
+        physical_package_v2::{
+            decode_fragment_package, encode_fragment_package, testkit::decode_limits,
+        },
+        resource_preflight_v2::FragmentDecodeResourceModel,
+    };
+    use prost::Message;
+    use std::collections::{BTreeMap, BTreeSet};
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let model = FragmentDecodeResourceModel::try_new(&FixtureControl).unwrap();
+    for (producer_id, consumer_id, scope) in [(2, 1, false), (u32::MAX, 1 << 31, true)] {
+        let mut programs = BTreeMap::new();
+        for (id, package) in partitioned_packages() {
+            let package = if id == PROBE && scope {
+                Arc::new(with_scope_gate(Arc::unwrap_or_clone(package)))
+            } else {
+                package
+            };
+            let mut wire = encode_fragment_package(&package, &FixtureControl).unwrap();
+            let filters = &mut wire.cuts.as_mut().unwrap().runtime_filters;
+            let expected = if id == PROBE {
+                assert_eq!(filters.len(), if scope { 2 } else { 1 });
+                assert!(
+                    filters
+                        .iter()
+                        .all(|f| f.producers.is_empty() && f.equality_witnesses.is_empty())
+                );
+                assert_eq!(filters[0].consumers[0].binding_id, Some(1));
+                filters[0].consumers[0].binding_id = Some(consumer_id);
+                vec![consumer_id]
+            } else if id == JOINER {
+                assert_eq!(filters.len(), 1);
+                assert!(filters[0].consumers.is_empty());
+                assert_eq!(filters[0].equality_witnesses.len(), 1);
+                assert_eq!(filters[0].producers[0].binding_id, Some(2));
+                filters[0].producers[0].binding_id = Some(producer_id);
+                vec![producer_id]
+            } else {
+                assert_eq!(id, BUILD);
+                assert!(filters.is_empty());
+                vec![]
+            };
+            let decoded = decode_fragment_package(
+                &wire.encode_to_vec(),
+                &model,
+                &decode_limits(),
+                &FixtureControl,
+            )
+            .unwrap();
+            let checked =
+                validate_fragment_connectors(Arc::new(decoded), &connectors(), &FixtureControl)
+                    .unwrap();
+            let program = compile_fragment(
+                checked,
+                &functions,
+                options((id == JOINER).then_some(1)),
+                &FixtureControl,
+            )
+            .unwrap();
+            let required = program
+                .graph()
+                .requirements()
+                .entries()
+                .iter()
+                .filter_map(|r| match r {
+                    BindingRequirement::RuntimeFilter { binding_id } => Some(binding_id.get()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(required, expected);
+            programs.insert(id, Arc::new(program));
+        }
+        let probe = programs.remove(&PROBE).unwrap();
+        let scan = probe.scan_inputs().keys().next().unwrap();
+        let schema = probe.graph().nodes()[scan.index()]
+            .output_layout()
+            .schema()
+            .clone();
+        let batch = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(Int64Array::from(vec![1, 20, 7, 20, 9])),
+                Arc::new(Int64Array::from(vec![10, 200, 70, 201, 90])),
+            ],
+        )
+        .unwrap();
+        let mut worker = ExecutionFunctionSetBuilder::new();
+        AggregateFunctions
+            .contribute(worker.catalog_builder_mut())
+            .unwrap();
+        let (published, chunks, records) = run_partitioned_membership_for_test(
+            programs.remove(&BUILD).unwrap(),
+            probe,
+            programs.remove(&JOINER).unwrap(),
+            batch,
+            producer_id,
+            consumer_id,
+            Arc::new(worker.seal().unwrap()),
+        );
+        assert_eq!(published, BTreeSet::from([7, 8, 20]));
+        assert_eq!(records, ["published"]);
+        let mut rows = Vec::new();
+        for chunk in chunks {
+            let column = |i: usize| {
+                chunk.columns()[i]
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+            };
+            for i in 0..chunk.len() {
+                rows.push((column(0).value(i), column(1).value(i)));
+            }
+        }
+        rows.sort();
+        assert_eq!(rows, [(7, 70), (20, 200), (20, 201)]);
+    }
+}

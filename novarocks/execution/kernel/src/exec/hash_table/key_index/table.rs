@@ -577,6 +577,27 @@ impl KeyIndex {
         self.latch(result)
     }
 
+    pub(crate) fn fixed_key_width(&self) -> ExecutionResult<Option<u128>> {
+        self.spec.fixed_key_width()
+    }
+
+    /// Inspect one representative without exporting it or freezing the tail.
+    pub(crate) fn key_payload_bytes(&self, id: usize) -> ExecutionResult<u128> {
+        self.check()?;
+        let location = self.key_location(id)?;
+        if location.batch == self.batches.len() {
+            return self
+                .tail
+                .as_ref()
+                .ok_or_else(|| invariant(ValueViolation::Bounds))?
+                .payload_bytes(location.row);
+        }
+        self.batches
+            .get(location.batch)
+            .ok_or_else(|| invariant(ValueViolation::Bounds))?
+            .payload_bytes(location.row)
+    }
+
     fn key_location(&self, handle: usize) -> ExecutionResult<StoredKey> {
         self.classes
             .get(handle)

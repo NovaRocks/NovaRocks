@@ -257,12 +257,12 @@ async fn build_coordinator_role_products(
             Some(config) => QueryApplicationControl::with_client_query_history(process, config),
             None => QueryApplicationControl::new(process),
         }
-        .with_termination_timeout(host.attempt_runtime().termination.timeout()),
+        .with_termination_timeout(host.termination().timeout()),
     );
     let query_control = novarocks_query::session_control::QueryControlService::new(
         query_application_control.clone(),
     )
-    .with_reclaimer(host.attempt_runtime().reclaimer.clone());
+    .with_reclaimer(host.execution_process().reaper.clone());
     host.install_statement_control(query_control.clone())?;
     #[cfg(novarocks_dev_controls)]
     if let Some(owner) = host
@@ -616,7 +616,7 @@ fn build_coordinator_query_session_factory_from_role_products(
         ),
     );
     let query_service = crate::query::CoordinatorQueryService::new(
-        host.attempt_runtime().reclaimer.clone(),
+        host.execution_process().reaper.clone(),
         session_catalog_resolver,
         host.session_properties(),
         host.required_constant_interpreter(),
@@ -787,7 +787,7 @@ pub fn start_coordinator_management_server(
 ) -> Result<CoordinatorManagementServer, CoordinatorApplicationError> {
     let metrics_registry = crate::metrics::CoordinatorMetricsRegistry::with_role_observations(
         config.process_memory.clone(),
-        Some(&host.attempt_runtime()),
+        Some(host.termination()),
     )
     .map_err(CoordinatorApplicationError::server)?;
     metrics_registry

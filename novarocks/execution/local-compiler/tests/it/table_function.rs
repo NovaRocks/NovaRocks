@@ -151,15 +151,15 @@ fn table_function_lowers_to_an_argument_project_and_a_local_table_function() {
         root_slot(&program, lowered.project, 1),
         Some(values_slots[1])
     );
-    // Only the argument Project references scalar roots; the relation owns its cursor call.
+    // Only the argument Project references scalar roots; the relation owns its expansion.
     assert!(program.units().iter().all(|unit| unit.calls().is_empty()));
-    // The prepared call is the table function's own cursor lifecycle.
-    let Some(ProgramStateTemplate::TableCursor { node, kernel }) =
+    // The prepared call is the table function's own expansion.
+    let Some(ProgramStateTemplate::TableExpansion { node, kernel }) =
         program.state_template(ProgramCallSite::Table {
             node: lowered.table,
         })
     else {
-        panic!("prepared table cursor");
+        panic!("prepared table expansion");
     };
     assert_eq!(node, lowered.table);
     assert_eq!(kernel.contract().argument_types().len(), 1);

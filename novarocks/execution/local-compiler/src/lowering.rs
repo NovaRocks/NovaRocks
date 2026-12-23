@@ -38,7 +38,6 @@ use crate::{
         plan_multicast_output,
     },
     topn::lower_topn,
-    unpivot::{UnpivotLoweringError, UnpivotLoweringInput, lower_unpivot_with_creation},
     values::lower_values_with_creation,
 };
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
@@ -219,18 +218,7 @@ impl From<RepeatLoweringError> for FragmentCompileError {
         }
     }
 }
-impl From<UnpivotLoweringError> for FragmentCompileError {
-    fn from(error: UnpivotLoweringError) -> Self {
-        match error {
-            UnpivotLoweringError::Control(c) => Self::Control(c),
-            UnpivotLoweringError::Invalid(m) => Self::Invalid(m),
-            e => Self::Owner {
-                phase: "Unpivot",
-                error: novarocks_failure_types::SharedFailureCause::new(e),
-            },
-        }
-    }
-}
+
 owner_error!(LayoutCompileError, "layout");
 owner_error!(ValuesCompileError, "values");
 owner_error!(BindingRequirementsCompileError, "requirements");
@@ -442,7 +430,6 @@ fn lower_with_creation<
     // own scan or join.
     let mut runtime_filters = crate::runtime_filter::plan_runtime_filters(
         package,
-        &reads,
         factory,
         crate::creation::borrow_scope(&mut temporary),
         work,
@@ -464,7 +451,6 @@ fn lower_with_creation<
     let mut writers = BTreeSet::new();
     let mut stack = Vec::new();
     let mut expanded_nodes = physical.nodes().len();
-    let mut derived_definitions = 0usize;
     let mut channel_count = 0usize;
     for node in physical.nodes().values() {
         let pieces = if matches!(node.kind, NodeKind::SetOp { .. }) {
@@ -488,16 +474,12 @@ fn lower_with_creation<
             .ok_or(CompileControlError::ResourceExhausted)?;
         // A join also owns its side and scope roles, and may publish its
         // output through one selection Project of derived slot reads.
-        if let Some((pieces, channels, definitions)) = crate::join::resource_bound(physical, node)?
-        {
+        if let Some((pieces, channels)) = crate::join::resource_bound(physical, node)? {
             expanded_nodes = expanded_nodes
                 .checked_add(pieces)
                 .ok_or(CompileControlError::ResourceExhausted)?;
             channel_count = channel_count
                 .checked_add(channels)
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            derived_definitions = derived_definitions
-                .checked_add(definitions)
                 .ok_or(CompileControlError::ResourceExhausted)?;
         }
         if let Some((pieces, channels)) = crate::generate_series::resource_bound(node) {
@@ -510,29 +492,17 @@ fn lower_with_creation<
         }
         // A table function also owns its argument Project, that Project's
         // channels and pass-through reads, and its relation result channels.
-        if let Some((pieces, channels, definitions)) = crate::table_function::resource_bound(node)?
-        {
+        if let Some((pieces, channels)) = crate::table_function::resource_bound(node)? {
             expanded_nodes = expanded_nodes
                 .checked_add(pieces)
                 .ok_or(CompileControlError::ResourceExhausted)?;
             channel_count = channel_count
                 .checked_add(channels)
                 .ok_or(CompileControlError::ResourceExhausted)?;
-            derived_definitions = derived_definitions
-                .checked_add(definitions)
-                .ok_or(CompileControlError::ResourceExhausted)?;
         }
         if matches!(node.kind, NodeKind::SetOp { .. }) {
             expanded_nodes = expanded_nodes
                 .checked_add(node.inputs.len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            derived_definitions = derived_definitions
-                .checked_add(
-                    node.inputs
-                        .len()
-                        .checked_mul(node.output.columns.len())
-                        .ok_or(CompileControlError::ResourceExhausted)?,
-                )
                 .ok_or(CompileControlError::ResourceExhausted)?;
         }
         work.step()?;
@@ -561,53 +531,9 @@ fn lower_with_creation<
         expanded_nodes = expanded_nodes
             .checked_add(1)
             .ok_or(CompileControlError::ResourceExhausted)?;
-        derived_definitions = derived_definitions
-            .checked_add(width)
-            .ok_or(CompileControlError::ResourceExhausted)?;
         channel_count = channel_count
             .checked_add(width)
             .ok_or(CompileControlError::ResourceExhausted)?;
-    }
-    // Each scan runtime-filter consumer key is one derived slot read.
-    derived_definitions = derived_definitions
-        .checked_add(runtime_filters.consumer_count()?)
-        .ok_or(CompileControlError::ResourceExhausted)?;
-    let derived_roots = derived_definitions
-        .checked_add(runtime_filters.join_consumer_count()?)
-        .ok_or(CompileControlError::ResourceExhausted)?;
-    let mut definition_count = 0usize;
-    let mut region_count = 0usize;
-    let mut use_count = 0usize;
-    let mut references = derived_roots;
-    for node in physical.nodes().values() {
-        work.step()?;
-        if let Some(unit) = &node.expressions {
-            definition_count = definition_count
-                .checked_add(unit.definitions().len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            region_count = region_count
-                .checked_add(unit.control_flow().regions().len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            use_count = use_count
-                .checked_add(unit.control_flow().uses().len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            references = references
-                .checked_add(unit.control_flow().use_reference_count())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-        }
-    }
-    if definition_count
-        .checked_add(derived_definitions)
-        .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
-        || region_count
-            .checked_add(derived_roots)
-            .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
-        || use_count
-            .checked_add(derived_roots)
-            .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
-        || references > novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
     }
     std::alloc::Layout::array::<(NodeId, bool)>(expanded_nodes)
         .map_err(|_| CompileControlError::ResourceExhausted)?;
@@ -680,7 +606,6 @@ fn lower_with_creation<
             | NodeKind::Limit { .. }
             | NodeKind::AssertOneRow(_)
             | NodeKind::Repeat { .. }
-            | NodeKind::Unpivot { .. }
             | NodeKind::ChangeEventExpand { .. }
             | NodeKind::Aggregate { .. } => node.inputs.len() == 1,
             NodeKind::WriteLayoutKey { .. } => node.id == physical.root() && node.inputs.len() == 1,
@@ -1654,32 +1579,7 @@ fn lower_with_creation<
                     nodes[child.index()].output_layout().clone(),
                 )
             }
-            NodeKind::Unpivot { .. } => {
-                let child =
-                    *local_ids
-                        .get(&node.inputs[0])
-                        .ok_or(FragmentCompileError::Invalid(
-                            "missing lowered Unpivot child",
-                        ))?;
-                let sources = channels_plan.unpivot_sources.get(&source).ok_or(
-                    FragmentCompileError::Invalid("missing planned Unpivot input sources"),
-                )?;
-                work.flush()?;
-                lower_unpivot_with_creation(
-                    package,
-                    node,
-                    id,
-                    UnpivotLoweringInput {
-                        node: child,
-                        layout: nodes[child.index()].output_layout(),
-                        sources,
-                        expressions: expressions.roots(source)?,
-                    },
-                    &planned.slots,
-                    work.control(),
-                    creation,
-                )?
-            }
+
             NodeKind::WriteLayoutKey {
                 key_inputs,
                 output_key,
@@ -2010,7 +1910,6 @@ fn lower_with_creation<
                 )?;
                 work.flush()?;
                 let lowered = crate::writer::lower_finish_with_creation(
-                    package,
                     node,
                     id,
                     crate::writer::FinishLoweringInput {
@@ -2022,7 +1921,6 @@ fn lower_with_creation<
                         }),
                         slots: &planned.slots,
                         statistics_slots,
-                        expressions: expressions.roots(source)?,
                     },
                     work.control(),
                     creation,

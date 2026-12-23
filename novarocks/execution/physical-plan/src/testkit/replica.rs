@@ -17,7 +17,7 @@
 
 //! Use the same request shape, control and package admission for replica checks.
 
-use crate::testkit::frozen_calls::{Control, Fixture};
+use crate::testkit::frozen_calls::Fixture;
 use crate::*;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, SemanticParameters,
@@ -89,14 +89,11 @@ pub fn scalar_package_input(fixture: &Fixture) -> FragmentPackageInput {
         version: PlanVersionId::try_new([71; 16]).unwrap(),
         fragment: fixture.fragment.clone(),
 
-        pruning: FrozenFragmentPruning::try_new(fixture.fragment.id(), vec![], &Control::default())
-            .unwrap(),
         cuts: FragmentCuts::default(),
         result: None,
         parameters: SemanticParameters::default(),
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
-        annotations: Box::default(),
         layouts: Default::default(),
     }
 }

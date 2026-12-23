@@ -22,10 +22,8 @@ mod logical_finish;
 
 use std::time::{Duration, Instant};
 
-use arrow::array::{ArrayRef, Int32Array, ListArray, MapArray, StructArray};
+use arrow::array::{ArrayRef, Int32Array};
 use novarocks_connector_api::connector::write_stack::{
-    ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
-    ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX, ROOT_WRITE_RESULT_PROPERTIES_INDEX,
     WriterAuxiliaryChannel, WriterMultiplexSchema, WriterRowKind,
 };
 use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
@@ -41,9 +39,8 @@ use novarocks_iceberg_functions::{
 };
 use novarocks_local_program::KernelAbiVersion;
 use novarocks_physical_plan::{
-    AggregateBinding, AggregatePhase, ConstantPool, ConstantPoolId, ConstantReference,
-    PhysicalCallSite, PlanLimits, StaticFunctionArgument, UnpivotConstant, WriterAggregateCall,
-    WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
+    AggregateBinding, AggregatePhase, PhysicalCallSite, PlanLimits, StaticFunctionArgument,
+    WriterAggregateCall, WriterStatisticsTarget,
 };
 use novarocks_scalar_types::SemanticParameters;
 
@@ -102,9 +99,6 @@ const THETA_OVERLOADS: [&str; 17] = [
     "large-binary",
     "fixed",
 ];
-const BLOB_TYPE: &str = "apache-datasketches-theta-v1";
-const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
-const MAP_POOL: ConstantPoolId = ConstantPoolId::new(2);
 // Independent SPI relation schema; slot numbering grants no call authority.
 const EXPECTED_CHANNELS: [u32; 2] = [10_000, 10_001];
 
@@ -254,84 +248,6 @@ fn constants() -> ConstantValidation {
 
 /// The input-field ID lists `[1]` and `[2]` and one empty property map,
 /// typed exactly as the Root relation's `input_fields` and `properties`.
-fn pools() -> [(ConstantPoolId, ConstantPool); 2] {
-    let root = root_write_result_schema();
-    let list_type = ty(
-        root.field(ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX)
-            .data_type()
-            .clone(),
-        false,
-    );
-    let DataType::List(item) = &list_type.data_type() else {
-        unreachable!()
-    };
-    let raw = ListArray::from_iter_primitive::<arrow::datatypes::Int32Type, _, _>([
-        Some(vec![Some(1)]),
-        Some(vec![Some(2)]),
-    ]);
-    let lists = ListArray::try_new(
-        Arc::clone(item),
-        raw.offsets().clone(),
-        raw.values().clone(),
-        None,
-    )
-    .unwrap()
-    .to_data();
-    let list = ConstantPool::try_new(
-        Arc::new(list_type.try_to_field("input_fields").unwrap()),
-        list_type,
-        lists,
-        constants(),
-        CompilePhase::Validate,
-        &FixtureControl,
-    )
-    .unwrap();
-    let map_type = ty(
-        root.field(ROOT_WRITE_RESULT_PROPERTIES_INDEX)
-            .data_type()
-            .clone(),
-        false,
-    );
-    let DataType::Map(entries, sorted) = &map_type.data_type() else {
-        unreachable!()
-    };
-    let DataType::Struct(fields) = entries.data_type() else {
-        unreachable!()
-    };
-    let children = StructArray::try_new(
-        fields.clone(),
-        vec![
-            Arc::new(StringArray::from(Vec::<&str>::new())) as ArrayRef,
-            Arc::new(StringArray::from(Vec::<&str>::new())),
-        ],
-        None,
-    )
-    .unwrap();
-    let empty = ListArray::from_iter_primitive::<arrow::datatypes::Int32Type, _, _>([Some(Vec::<
-        Option<i32>,
-    >::new(
-    ))]);
-    let maps = MapArray::try_new(
-        Arc::clone(entries),
-        empty.offsets().clone(),
-        children,
-        None,
-        *sorted,
-    )
-    .unwrap()
-    .to_data();
-    let map = ConstantPool::try_new(
-        Arc::new(map_type.try_to_field("properties").unwrap()),
-        map_type,
-        maps,
-        constants(),
-        CompilePhase::Validate,
-        &FixtureControl,
-    )
-    .unwrap();
-    [(LIST_POOL, list), (MAP_POOL, map)]
-}
-
 fn with_requests<'a>(
     fragment: crate::exec::operators::family_fixture::constant_sources::Fragment,
     sites: impl Iterator<Item = (PhysicalCallSite, &'a AggregateBinding)>,
@@ -368,7 +284,14 @@ fn with_requests<'a>(
 
 /// The two-fragment plan of `INSERT INTO t VALUES <rows>` into write
 /// target `target`, collecting a Theta sketch of each column.
-fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
+#[derive(Clone, Copy)]
+enum Channels {
+    Ordered,
+    Sparse,
+    Permuted,
+}
+
+fn plan(target: u32, rows: &[(i64, Option<&str>)], layout: Channels) -> (PhysicalPlan, NodeId) {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
     let catalog = theta_catalog();
@@ -442,8 +365,13 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
         })
         .unwrap();
     let writer = builder.reserve_node_id().unwrap();
-    let mut fields = relation_fields(&mut builder, writer, false).into_vec();
-    for channel in 0..2 {
+    let mut fields = relation_fields(&mut builder, writer, None).into_vec();
+    let (positions, width) = match layout {
+        Channels::Ordered => (&[4, 5][..], 2),
+        Channels::Sparse => (&[6, 4][..], 3),
+        Channels::Permuted => (&[6, 4, 5][..], 3),
+    };
+    for channel in 0..width {
         let value = builder
             .add_value(
                 ty(DataType::Binary, true),
@@ -461,11 +389,11 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
         });
     }
     let partial = AggregatePhase::Partial;
-    let partial_aggregates = (0..2)
+    let partial_aggregates = (0..positions.len())
         .map(|channel| WriterAggregateCall {
-            input: values[channel],
-            binding: theta_binding(&catalog, &inputs()[channel], partial),
-            output: fields[4 + channel].value,
+            input: values[channel % 2],
+            binding: theta_binding(&catalog, &inputs()[channel % 2], partial),
+            output: fields[positions[channel]].value,
         })
         .collect::<Box<[_]>>();
     let draft = draft();
@@ -611,11 +539,11 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
         })
         .unwrap();
     let finish = builder.reserve_node_id().unwrap();
-    let outputs = relation_fields(&mut builder, finish, true);
+    let outputs = relation_fields(&mut builder, finish, Some(positions.len()));
     let final_phase = AggregatePhase::Final;
-    let final_aggregates = (0..2)
+    let mut final_aggregates = (0..positions.len())
         .map(|channel| {
-            let binding = theta_binding(&catalog, &inputs()[channel], final_phase);
+            let binding = theta_binding(&catalog, &inputs()[channel % 2], final_phase);
             let output = builder
                 .add_value(
                     binding.function.result_type.clone(),
@@ -626,50 +554,16 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
                 )
                 .unwrap();
             WriterAggregateCall {
-                input: imported[4 + channel].value,
+                input: imported[positions[channel]].value,
                 binding,
                 output,
             }
         })
         .collect::<Box<[_]>>();
-    let grouping_output = builder
-        .add_value(
-            ty(DataType::Int32, false),
-            ValueOrigin::WriterDerived {
-                writer_node: finish,
-                kind: WriterDerivedKind::GroupingKey,
-            },
-        )
-        .unwrap();
-    let mappings = (0..2u32)
-        .map(|channel| {
-            let blob = builder.constant(
-                finish,
-                ty(DataType::Utf8, false),
-                crate::exec::operators::family_fixture::constant_sources::utf8(BLOB_TYPE.into()),
-            );
-            let blob = builder
-                .unit(finish)
-                .unwrap()
-                .root(blob, EvaluationDemand::Value, RootScope::Port(0))
-                .unwrap();
-            WriterGroupedUnpivotMapping {
-                write_target_ordinal: ordinal,
-                input: final_aggregates[channel as usize].output,
-                constants: Box::from([
-                    UnpivotConstant::Int32List(ConstantReference {
-                        pool: LIST_POOL,
-                        ordinal: channel,
-                    }),
-                    UnpivotConstant::Scalar(blob),
-                    UnpivotConstant::Utf8Map(ConstantReference {
-                        pool: MAP_POOL,
-                        ordinal: 0,
-                    }),
-                ]),
-            }
-        })
-        .collect::<Box<[_]>>();
+    let final_outputs = final_aggregates.iter().map(|call| call.output).collect();
+    if matches!(layout, Channels::Permuted) {
+        final_aggregates.swap(0, 1);
+    }
     builder
         .insert_node_unchecked(PhysicalNode {
             expressions: None,
@@ -698,21 +592,10 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
                     fields: outputs.clone(),
                 },
                 final_aggregates: final_aggregates.clone(),
-                grouped_unpivot: Some(WriterGroupedUnpivotSpec {
-                    statistics_target_ordinals: Box::from([ordinal]),
-                    grouping_input: imported[1].value,
-                    grouping_output,
-                    passthrough_output: outputs[1].value,
-                    value_output: outputs[ROOT_WRITE_RESULT_BODY_INDEX].value,
-                    literal_outputs: Box::from([
-                        outputs[ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX].value,
-                        outputs[ROOT_WRITE_RESULT_BLOB_TYPE_INDEX].value,
-                        outputs[ROOT_WRITE_RESULT_PROPERTIES_INDEX].value,
-                    ]),
-                    mappings,
-                    max_output_rows: 1024,
-                    max_output_bytes: 1 << 20,
-                }),
+                statistics_targets: Box::from([WriterStatisticsTarget {
+                    write_target_ordinal: ordinal,
+                    final_outputs,
+                }]),
             }),
         })
         .unwrap();
@@ -746,9 +629,6 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)]) -> (PhysicalPlan, NodeId) {
         &fixture_sources,
     )
     .with_semantic_parameters(parameters);
-    for (id, pool) in pools() {
-        plan.insert_constant_pool(id, pool).unwrap();
-    }
     plan.add_fragment(producer).unwrap();
     plan.add_fragment(consumer).unwrap();
     plan.add_edge(Edge {
@@ -817,23 +697,32 @@ fn compiled_with_finish_package(
     finish_dop: usize,
     finish_package: impl FnOnce(FragmentPackage) -> FragmentPackage,
 ) -> Compiled {
+    compile_statistics_plan(
+        plan(target, rows, Channels::Ordered),
+        target,
+        writer_dop,
+        finish_dop,
+        finish_package,
+    )
+}
+
+fn compile_statistics_plan(
+    (plan, receiver): (PhysicalPlan, NodeId),
+    target: u32,
+    writer_dop: usize,
+    finish_dop: usize,
+    finish_package: impl FnOnce(FragmentPackage) -> FragmentPackage,
+) -> Compiled {
     let catalog = theta_catalog();
     let ordinal = WriteTargetOrdinal::try_new(target).unwrap();
-    let (plan, receiver) = plan(target, rows);
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, admission());
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, draft())]),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
@@ -1248,90 +1137,43 @@ fn expected_writer_batches(target: u32, rows: &[(i64, Option<&str>)]) -> Vec<Rec
     ]
 }
 
-// Fixed SPI root rows: kind, target, count, fragment, one input field id,
-// artifact body. These are expected data, not output read back as an oracle.
+// The two sketches come from the independent oracle in requirement order.
 type ExpectedRootRow = (
     i8,
     Option<i32>,
     Option<i64>,
     Option<Vec<u8>>,
-    Option<i32>,
+    Option<Vec<u8>>,
     Option<Vec<u8>>,
 );
 fn expected_root_batch(rows: &[ExpectedRootRow]) -> RecordBatch {
-    let schema = root_write_result_schema();
-    let DataType::List(item) = schema.field(4).data_type() else {
-        unreachable!()
-    };
-    let lists = ListArray::from_iter_primitive::<arrow::datatypes::Int32Type, _, _>(
-        rows.iter().map(|row| row.4.map(|id| vec![Some(id)])),
-    );
-    let lists = ListArray::new(
-        item.clone(),
-        lists.offsets().clone(),
-        lists.values().clone(),
-        lists.nulls().cloned(),
-    );
-    let DataType::Map(entries, sorted) = schema.field(7).data_type() else {
-        unreachable!()
-    };
-    let DataType::Struct(fields) = entries.data_type() else {
-        unreachable!()
-    };
-    let children = StructArray::new(
-        fields.clone(),
-        vec![
-            Arc::new(StringArray::from(Vec::<&str>::new())) as ArrayRef,
-            Arc::new(StringArray::from(Vec::<&str>::new())),
-        ],
-        None,
-    );
-    let maps = MapArray::try_new(
-        entries.clone(),
-        arrow::buffer::OffsetBuffer::new(arrow::buffer::ScalarBuffer::from(vec![
-            0_i32;
-            rows.len() + 1
-        ])),
-        children,
-        Some(arrow::buffer::NullBuffer::from(
-            rows.iter().map(|row| row.4.is_some()).collect::<Vec<_>>(),
+    let schema = root_write_result_schema(2);
+    let mut columns = vec![
+        Arc::new(arrow::array::Int8Array::from_iter_values(
+            rows.iter().map(|row| row.0),
+        )) as ArrayRef,
+        Arc::new(Int32Array::from_iter(rows.iter().map(|row| row.1))),
+        Arc::new(arrow::array::Int64Array::from_iter(
+            rows.iter().map(|row| row.2),
         )),
-        *sorted,
-    )
-    .unwrap();
-    RecordBatch::try_new(
-        schema,
-        vec![
-            Arc::new(Int8Array::from(
-                rows.iter().map(|row| row.0).collect::<Vec<_>>(),
-            )) as ArrayRef,
-            Arc::new(Int32Array::from(
-                rows.iter().map(|row| row.1).collect::<Vec<_>>(),
-            )),
-            Arc::new(Int64Array::from(
-                rows.iter().map(|row| row.2).collect::<Vec<_>>(),
-            )),
-            Arc::new(BinaryArray::from(
-                rows.iter().map(|row| row.3.as_deref()).collect::<Vec<_>>(),
-            )),
-            Arc::new(lists),
-            Arc::new(StringArray::from(
-                rows.iter()
-                    .map(|row| row.4.map(|_| BLOB_TYPE))
-                    .collect::<Vec<_>>(),
-            )),
-            Arc::new(BinaryArray::from(
-                rows.iter().map(|row| row.5.as_deref()).collect::<Vec<_>>(),
-            )),
-            Arc::new(maps),
-            arrow::array::new_null_array(&DataType::Int64, rows.len()),
-            arrow::array::new_null_array(&DataType::Int64, rows.len()),
-            arrow::array::new_null_array(&DataType::Int64, rows.len()),
-            arrow::array::new_null_array(&DataType::FixedSizeBinary(16), rows.len()),
-        ],
-    )
-    .unwrap()
+        Arc::new(arrow::array::BinaryArray::from_iter(
+            rows.iter().map(|row| row.3.as_deref()),
+        )),
+    ];
+    columns.extend(
+        schema.fields()[4..8]
+            .iter()
+            .map(|field| arrow::array::new_null_array(field.data_type(), rows.len())),
+    );
+    columns.push(Arc::new(arrow::array::BinaryArray::from_iter(
+        rows.iter().map(|row| row.4.as_deref()),
+    )));
+    columns.push(Arc::new(arrow::array::BinaryArray::from_iter(
+        rows.iter().map(|row| row.5.as_deref()),
+    )));
+    RecordBatch::try_new(schema, columns).unwrap()
 }
+
 fn expected_root_batches(
     target: u32,
     drivers: usize,
@@ -1363,24 +1205,14 @@ fn expected_root_batches(
                 })
                 .collect::<Vec<_>>(),
         ),
-        expected_root_batch(&[
-            (
-                RootRowKind::ArtifactDraft.to_wire(),
-                Some(target),
-                None,
-                None,
-                Some(1),
-                Some(sketches[0].clone()),
-            ),
-            (
-                RootRowKind::ArtifactDraft.to_wire(),
-                Some(target),
-                None,
-                None,
-                Some(2),
-                Some(sketches[1].clone()),
-            ),
-        ]),
+        expected_root_batch(&[(
+            RootRowKind::ArtifactDraft.to_wire(),
+            Some(target),
+            None,
+            None,
+            Some(sketches[0].clone()),
+            Some(sketches[1].clone()),
+        )]),
     ]
 }
 
@@ -1493,39 +1325,17 @@ fn statistics_run(
     }
 }
 
-/// The Theta body of each Root artifact row, in row order.
-fn bodies(root: &[Chunk]) -> Vec<(i32, Vec<i32>, Vec<u8>)> {
+/// Theta values in manifest order per target.
+fn bodies(root: &[Chunk]) -> Vec<(i32, usize, Vec<u8>)> {
     let mut bodies = Vec::new();
     for chunk in root {
-        let kinds = chunk
-            .record_batch()
-            .column(0)
+        let kinds = chunk.columns()[0]
             .as_any()
-            .downcast_ref::<Int8Array>()
+            .downcast_ref::<arrow::array::Int8Array>()
             .unwrap();
-        let targets = chunk
-            .record_batch()
-            .column(1)
+        let targets = chunk.columns()[1]
             .as_any()
             .downcast_ref::<Int32Array>()
-            .unwrap();
-        let fields = chunk
-            .record_batch()
-            .column(4)
-            .as_any()
-            .downcast_ref::<ListArray>()
-            .unwrap();
-        let blob = chunk
-            .record_batch()
-            .column(5)
-            .as_any()
-            .downcast_ref::<StringArray>()
-            .unwrap();
-        let body = chunk
-            .record_batch()
-            .column(6)
-            .as_any()
-            .downcast_ref::<BinaryArray>()
             .unwrap();
         for row in 0..chunk.len() {
             if kinds.value(row)
@@ -1534,14 +1344,13 @@ fn bodies(root: &[Chunk]) -> Vec<(i32, Vec<i32>, Vec<u8>)> {
             {
                 continue;
             }
-            assert_eq!(blob.value(row), BLOB_TYPE);
-            let ids = fields.value(row);
-            let ids = ids.as_any().downcast_ref::<Int32Array>().unwrap();
-            bodies.push((
-                targets.value(row),
-                ids.values().to_vec(),
-                body.value(row).to_vec(),
-            ));
+            for (ordinal, column) in chunk.columns()[8..].iter().enumerate() {
+                let body = column
+                    .as_any()
+                    .downcast_ref::<arrow::array::BinaryArray>()
+                    .unwrap();
+                bodies.push((targets.value(row), ordinal, body.value(row).to_vec()));
+            }
         }
     }
     bodies
@@ -1581,9 +1390,9 @@ fn compiled_statistics_match_the_plan_tree_writer_and_finish_byte_for_byte() {
     let compiled_root = run.compiled_root.expect("the compiled finish publishes");
     assert_same_rows(&compiled_root, &run.expected_root);
     let bodies = bodies(&compiled_root);
-    assert_eq!(bodies.len(), 2, "one artifact per mapping");
-    assert_eq!((bodies[0].0, bodies[0].1.as_slice()), (0, [1].as_slice()));
-    assert_eq!((bodies[1].0, bodies[1].1.as_slice()), (0, [2].as_slice()));
+    assert_eq!(bodies.len(), 2);
+    assert_eq!((bodies[0].0, bodies[0].1), (0, 0));
+    assert_eq!((bodies[1].0, bodies[1].1), (0, 1));
     // Four distinct BIGINTs and three distinct non-NULL strings.
     assert_eq!(estimate_compact_theta(&bodies[0].2).unwrap(), 4.0);
     assert_eq!(estimate_compact_theta(&bodies[1].2).unwrap(), 3.0);
@@ -1591,6 +1400,23 @@ fn compiled_statistics_match_the_plan_tree_writer_and_finish_byte_for_byte() {
 
 /// A writer that receives no row still emits each call's initial sketch,
 /// so the finish covers every channel and publishes empty sketches.
+#[test]
+fn a_single_target_uses_its_actual_ordinal_and_zero_based_statistics() {
+    let run = statistics_run(5, &[vec![(7, Some("a")), (8, Some("a"))]], |_| true);
+    let actual = run.compiled_root.unwrap();
+    assert_same_rows(&actual, &run.expected_root);
+    let values = bodies(&actual);
+    assert_eq!(
+        values
+            .iter()
+            .map(|(target, ordinal, _)| (*target, *ordinal))
+            .collect::<Vec<_>>(),
+        [(5, 0), (5, 1)]
+    );
+    assert_eq!(estimate_compact_theta(&values[0].2).unwrap(), 2.0);
+    assert_eq!(estimate_compact_theta(&values[1].2).unwrap(), 1.0);
+}
+
 #[test]
 fn an_empty_writer_emits_its_initial_sketches() {
     let run = statistics_run(0, &[Vec::new()], |_| true);
@@ -1867,7 +1693,7 @@ fn the_task_aggregate_guard_rejects_compiled_statistics_work() {
 
 /// The statistics insert runs end to end through compiled pipelines:
 /// the writer's auxiliary sketch channels cross the real exchange encoding
-/// and the finish's Root relation carries one artifact per mapping beside
+/// and the finish's Root relation carries one row per target beside
 /// the summary and the prepared fragment.
 #[test]
 fn a_compiled_statistics_insert_runs_end_to_end_through_pipelines() {
@@ -1892,7 +1718,10 @@ fn a_compiled_statistics_insert_runs_end_to_end_through_pipelines() {
     );
     let mut kinds = Vec::new();
     for chunk in &chunks {
-        assert_eq!(chunk.schema().as_ref(), root_write_result_schema().as_ref());
+        assert_eq!(
+            chunk.schema().as_ref(),
+            root_write_result_schema(2).as_ref()
+        );
         let column = chunk
             .record_batch()
             .column(0)
@@ -1902,7 +1731,7 @@ fn a_compiled_statistics_insert_runs_end_to_end_through_pipelines() {
         kinds.extend(column.values().iter().copied());
     }
     kinds.sort_unstable();
-    assert_eq!(kinds, [1, 2, 3, 3], "summary, fragment and two artifacts");
+    assert_eq!(kinds, [1, 2, 3], "summary, fragment and one statistics row");
     let bodies = bodies(&chunks);
     assert_eq!(estimate_compact_theta(&bodies[0].2).unwrap(), 2.0);
     assert_eq!(estimate_compact_theta(&bodies[1].2).unwrap(), 2.0);
@@ -2066,8 +1895,100 @@ fn root_positive_source_structural_compiled_statistics_canonical_owner() {
             assert!(chunk.chunk_schema().metadata_materializations().is_none());
             assert!(chunk.chunk_schema().field_metadata_origins().is_none());
             assert!(chunk.chunk_schema().schema_metadata_origin().is_none());
-            crate::exec::chunk::validate_root_chunk(&chunk)
-                .expect("canonical schema and actual batch carriers");
+            crate::exec::chunk::validate_root_chunk(
+                novarocks_result_types::RootOutputKind::InternalFacts(
+                    novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+                ),
+                &chunk,
+            )
+            .expect("canonical schema and actual batch carriers");
         }
+    }
+}
+
+#[test]
+fn statistics_bind_sparse_channels_and_reordered_final_calls_in_manifest_order() {
+    let rows = [(12, Some("one")), (23, None), (42, Some("one"))];
+    for layout in [Channels::Sparse, Channels::Permuted] {
+        let compiled = compile_statistics_plan(plan(0, &rows, layout), 0, 1, 1, |package| package);
+        let state = statistics_state(theta_function_set());
+        let recorded = Arc::new(Mutex::new(Recorded::default()));
+        let writer = compiled_table_writer_factory(
+            &compiled.writer,
+            compiled.writer.graph().root(),
+            0,
+            &binding(&recorded),
+            &state.error_state(),
+            crate::exec::pipeline::driver_step::WorkPages::ENGINE,
+        )
+        .unwrap();
+        let output = run_writer(&writer, &[vec![page(&compiled.writer, &rows)]], &state);
+        let [number, text] = expected_theta(&rows);
+        let partial = output[0]
+            .iter()
+            .find(|chunk| {
+                chunk.columns()[0]
+                    .as_any()
+                    .downcast_ref::<Int8Array>()
+                    .unwrap()
+                    .value(0)
+                    == WriterRowKind::AggregatePartial.to_wire()
+            })
+            .unwrap();
+        let channel = |i: usize| {
+            partial.columns()[i]
+                .as_any()
+                .downcast_ref::<BinaryArray>()
+                .unwrap()
+        };
+        assert_eq!(channel(4).value(0), text);
+        assert_eq!(channel(6).value(0), number);
+        if matches!(layout, Channels::Sparse) {
+            assert!(channel(5).is_null(0));
+            continue;
+        }
+        assert_eq!(channel(5).value(0), number);
+
+        let root = compiled.finish.graph().root();
+        let ProgramNodeKind::TableFinish {
+            final_aggregates,
+            writer_multiplex_layout,
+            ..
+        } = compiled.finish.graph().nodes()[root.index()].kind()
+        else {
+            panic!("actual finish")
+        };
+        let statistics = final_aggregates.statistics.as_ref().unwrap();
+        assert_eq!(
+            writer_multiplex_layout.slot_position(statistics.grouping_input_slot_id),
+            Some(1)
+        );
+        assert_eq!(
+            statistics.targets[0].final_output_slots,
+            [
+                final_aggregates.calls[1].final_output_slot_id,
+                final_aggregates.calls[0].final_output_slot_id,
+                final_aggregates.calls[2].final_output_slot_id
+            ]
+        );
+        let finish = compiled_table_finish_factory(
+            &compiled.finish,
+            root,
+            0,
+            &TableFinishRuntimeBinding::new(Arc::new(AcceptCarriers)),
+            &state.error_state(),
+        )
+        .unwrap();
+        let result = run_finish(
+            &finish,
+            &compiled_relation(&compiled.finish),
+            &output[0],
+            &state,
+        )
+        .unwrap();
+        assert_eq!(
+            bodies(&result),
+            [(0, 0, number.clone()), (0, 1, text), (0, 2, number)]
+        );
     }
 }

@@ -173,7 +173,7 @@ fn relation_fields(
     // The relation is the SPI's own schema, field by field; only the planner
     // roles are stated here.
     let schema = if root {
-        root_write_result_schema()
+        root_write_result_schema(0)
     } else {
         writer_output_schema()
     };
@@ -465,7 +465,7 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
                     fields: outputs.clone(),
                 },
                 final_aggregates: Box::default(),
-                grouped_unpivot: None,
+                statistics_targets: Box::default(),
             }),
         })
         .expect("finish");
@@ -566,23 +566,11 @@ fn extract(
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
 ) -> Result<BTreeMap<p::FragmentId, p::FragmentPackage>, p::FragmentPackageExtractionError> {
     let control = SqlCompileControl::unbounded();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            p::FrozenFragmentPruning::try_new(id, vec![], &control).expect("pruning"),
-        );
         admissions.insert(id, admission());
     }
-    p::extract_fragment_packages(
-        plan,
-        &BTreeMap::new(),
-        writes,
-        &pruning,
-        &admissions,
-        &control,
-    )
+    p::extract_fragment_packages(plan, &BTreeMap::new(), writes, &admissions, &control)
 }
 
 /// Real checked writer/finish packages frozen by the production artifact author.
@@ -871,18 +859,14 @@ fn a_compiled_root_relation_passes_the_coordinator_exact_schema_decoder() {
     assert_eq!(set.row_count(), 2);
     assert_eq!(set.fragments(), &[(ordinal, b"staged".to_vec())]);
 
-    // The decoder is exact: a list child named `element` is another relation.
+    // The decoder is exact: the verification columns have distinct roles.
     let mut drifted = root_result_layout
         .schema()
         .fields()
         .iter()
         .map(|field| field.as_ref().clone())
         .collect::<Vec<_>>();
-    drifted[4] = Field::new(
-        "input_fields",
-        DataType::List(Arc::new(Field::new("element", DataType::Int32, false))),
-        true,
-    );
+    drifted[4] = Field::new("matched", DataType::Int64, true);
     let drifted = ChunkSchema::try_ref_from_schema_and_slot_ids(
         &arrow::datatypes::Schema::new(drifted),
         root_result_layout.slots(),

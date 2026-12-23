@@ -65,7 +65,6 @@ use crate::query_execution::logical_execution::{
     ComputationDiagnostics, InitialComputationCredentials, LogicalExecutionLauncher,
     PreparedLogicalComputation, validate_initial_computation_start,
 };
-use crate::query_execution::split_assignment_round::RoundSplitAssignmentPlan;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::rpc::fragment_encoder::instance::encode_query_options;
 use crate::rpc::fragment_encoder::submission::encode_rpc_submission;
@@ -76,19 +75,16 @@ use crate::runtime_filter::compiler::{
     CoordinatorRuntimeFilterDeploymentCompilerConfig, compile_scheduled_runtime_filter_deployment,
 };
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
-use crate::task_execution::host::{
-    install::{InstallAttemptHost, InstalledAttemptHost},
-    pumps::DynamicFilterRecords,
-    transport::{
-        FrozenSubscriptionStageInputs, StagedSubscriptionEndpoints, stage_subscription_endpoints,
-    },
-};
 use crate::task_execution::manifest_projection::{
     AttemptPlanPolicy, ManifestAttemptInputs, PreparedManifestAttempt,
 };
 use crate::task_execution::profile_diagnostics::TaskFinalInfoCollector;
 use crate::task_execution::sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans};
-use crate::wake::NotifyWake;
+use crate::task_execution::{
+    activation::{Activation, release::BackendOriginals},
+    manifest_projection::AttemptActivationInputs,
+    send::CreationHeaderMaterialPreparation,
+};
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_query::api::{WorkerProcessObservationService, WorkerTopologyService};
 
@@ -131,7 +127,7 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     topology: WorkerTopologyService,
     process_observation: WorkerProcessObservationService,
     data_runtime: CoordinatorDataRuntime,
-    attempt_runtime: Weak<crate::control_runtime::CoordinatorAttemptRuntime>,
+    attempt_runtime: Weak<crate::coordination::install::Process>,
     transport_budget: TransportBudget,
     runtime_filter_worker_count: NonZeroUsize,
     task_update_retry_policy: TaskUpdateRetryPolicy,
@@ -186,13 +182,14 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             retain_profile,
             self.lifecycle_diagnostics.clone(),
         );
-        let installer = crate::control_runtime::logical::LogicalRuntimeInstaller::new(
-            process,
-            self.data_runtime.handle().clone(),
-            binding.clone(),
-        );
+        let installer = binding.writer_installer(&process);
         #[cfg(novarocks_dev_controls)]
-        let installer = installer.with_memory_observer(self.statement_observation.clone());
+        let installer = {
+            let mut installer = installer;
+            installer.memory_observer = self.statement_observation.clone();
+            installer.control = self.data_runtime.control_rpc.clone();
+            installer
+        };
         let composition = novarocks_query::api::LogicalRuntimeComposition::new(
             Arc::new(installer),
             binding.clone(),
@@ -202,7 +199,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         Ok((binding, composition))
     }
 
-    fn transport_budget(&self) -> TransportBudget {
+    pub(crate) fn transport_budget(&self) -> TransportBudget {
         self.transport_budget
     }
 
@@ -232,7 +229,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         topology: WorkerTopologyService,
         process_observation: WorkerProcessObservationService,
         data_runtime: CoordinatorDataRuntime,
-        attempt_runtime: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
+        attempt_runtime: Arc<crate::coordination::install::Process>,
         runtime_filter_worker_count: NonZeroUsize,
         task_update_retry_policy: TaskUpdateRetryPolicy,
         split_initial_wait_cap: Duration,
@@ -242,7 +239,7 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         >,
         clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     ) -> Self {
-        let transport_budget = attempt_runtime.transport_budget();
+        let transport_budget = data_runtime.transport_budget();
         Self {
             #[cfg(all(test, novarocks_dev_controls))]
             original_install_probe: None,
@@ -725,7 +722,7 @@ pub(crate) trait CoordinatorManifestAttemptProjection:
 pub(crate) struct ProjectedManifestAttempt {
     #[cfg(all(test, novarocks_dev_controls))]
     original_root_port: Weak<RpcBoundedRootReadPort>,
-    host: DormantManifestHost,
+    host: DormantManifest,
     rows: Option<CoordinatorRootRowsRuntime>,
     _prepared: Option<TaskExecutionPreparedQuery>,
     _credential_storage:
@@ -734,187 +731,7 @@ pub(crate) struct ProjectedManifestAttempt {
     profile_observer: Option<crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver>,
 }
 
-/// The original Backend captures transferred once to the AP Source. This
-/// obligation is not checked by Drop: the Source retains it in ManuallyDrop
-/// until its original credentialed disposal body destroys these captures.
-/// Neither transfer nor the body returning proves the disposal Join exited.
-#[must_use = "Retain the same Backend originals until their controlled disposal"]
-pub(crate) struct AttemptSourceOriginalsObligation {
-    activation: novarocks_coordination_types::AttemptActivationIdentity,
-    captures: AttemptSourceCaptures,
-}
-struct DistributedAttemptSourceCaptures {
-    inputs: crate::query_execution::artifact::ManifestBoundAttemptOriginals,
-    prepared: Option<TaskExecutionPreparedQuery>,
-    credential_storage: Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>,
-    ready: AttemptReady,
-    handoff: Option<AttemptHandoffProducer>,
-    profile_observer: Option<crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver>,
-    #[cfg(all(test, novarocks_dev_controls))]
-    original_disposal_gate: Option<Weak<crate::fixtures::recipe::ReadCloseGate>>,
-}
-enum AttemptSourceCaptures {
-    Backend(Box<DistributedAttemptSourceCaptures>),
-    #[cfg(test)]
-    ProtocolHandoff(AttemptHandoffProducer),
-}
-impl AttemptSourceOriginalsObligation {
-    pub(crate) fn activation(&self) -> novarocks_coordination_types::AttemptActivationIdentity {
-        self.activation
-    }
-    /// The existing observation author pays both actual Backend allocations.
-    /// Protocol fixtures retain less backing and receive no additional quota.
-    pub(crate) const fn backing_bytes() -> usize {
-        std::mem::size_of::<Self>() + std::mem::size_of::<DistributedAttemptSourceCaptures>()
-    }
-    /// Only the original blocking disposal body calls this. Returning from
-    /// this body still requires the same actual Join/report/header retirement.
-    pub(crate) fn dispose_on_executor(self) {
-        match self.captures {
-            AttemptSourceCaptures::Backend(mut original) => {
-                if let Some(handoff) = &mut original.handoff {
-                    handoff.retire_unclaimed();
-                }
-                // Pause the SAME credentialed disposal body with its actual
-                // Backend captures intact, after Root read admission is sealed.
-                #[cfg(all(test, novarocks_dev_controls))]
-                if let Some(gate) = original.original_disposal_gate.take() {
-                    gate.upgrade()
-                        .expect("the caller retains its original disposal gate")
-                        .wait();
-                }
-                let DistributedAttemptSourceCaptures {
-                    inputs,
-                    prepared,
-                    credential_storage,
-                    ready,
-                    handoff,
-                    profile_observer,
-                    #[cfg(all(test, novarocks_dev_controls))]
-                        original_disposal_gate: _,
-                } = *original;
-                drop((
-                    inputs,
-                    prepared,
-                    credential_storage,
-                    ready,
-                    handoff,
-                    profile_observer,
-                ));
-            }
-            #[cfg(test)]
-            AttemptSourceCaptures::ProtocolHandoff(mut original) => {
-                original.retire_unclaimed();
-                drop(original);
-            }
-        }
-    }
-}
-
-/// A synchronous borrow of the original pending slots. It owns no new
-/// captures, makes no copy and never crosses an async boundary. The sole
-/// installer consumes it only after every typed Source preflight succeeds.
-pub(crate) struct BackendOriginalSourceSlots<'a> {
-    pub(crate) activation: novarocks_coordination_types::AttemptActivationIdentity,
-    pub(crate) inputs: &'a mut ManifestBoundAttemptInputs,
-    pub(crate) prepared: &'a mut Option<TaskExecutionPreparedQuery>,
-    pub(crate) credential_storage:
-        &'a mut Option<Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>>,
-    pub(crate) ready: &'a mut Option<AttemptReady>,
-    pub(crate) handoff: &'a mut Option<AttemptHandoffProducer>,
-    pub(crate) profile_observer:
-        &'a mut Option<crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver>,
-    #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) original_disposal_gate: Option<Weak<crate::fixtures::recipe::ReadCloseGate>>,
-}
-impl BackendOriginalSourceSlots<'_> {
-    pub(crate) fn split_plan_mut(
-        &mut self,
-    ) -> &mut Option<crate::query_execution::split_assignment_round::RoundSplitAssignmentPlan> {
-        self.ready
-            .as_mut()
-            .expect("same original Backend ready remainder")
-            .split_plan_mut()
-    }
-    pub(crate) fn take(self) -> AttemptSourceOriginalsObligation {
-        assert_eq!(self.activation.execution(), self.inputs.execution_id());
-        assert!(
-            self.ready
-                .as_ref()
-                .is_some_and(AttemptReady::can_transfer_remainder)
-        );
-        assert!(
-            self.credential_storage.is_some(),
-            "retain the original storage table, including its empty identity"
-        );
-        AttemptSourceOriginalsObligation {
-            activation: self.activation,
-            captures: AttemptSourceCaptures::Backend(Box::new(DistributedAttemptSourceCaptures {
-                inputs: self.inputs.take_for_source(),
-                prepared: self.prepared.take(),
-                credential_storage: self.credential_storage.take().unwrap(),
-                ready: self.ready.take().unwrap(),
-                handoff: self.handoff.take(),
-                profile_observer: self.profile_observer.take(),
-                #[cfg(all(test, novarocks_dev_controls))]
-                original_disposal_gate: self.original_disposal_gate,
-            })),
-        }
-    }
-}
-
-/// Production always supplies its original Backend pending slots. Protocol
-/// fixtures exercise this same AP assembler without ever having a Backend M,
-/// Ready or access owner; they cannot manufacture those missing originals.
-pub(crate) enum AttemptSourceInputs<'a> {
-    Backend(BackendOriginalSourceSlots<'a>),
-    #[cfg(test)]
-    ProtocolFixture {
-        activation: novarocks_coordination_types::AttemptActivationIdentity,
-        split: &'a mut Option<RoundSplitAssignmentPlan>,
-        handoff: &'a mut Option<AttemptHandoffProducer>,
-    },
-}
-impl AttemptSourceInputs<'_> {
-    pub(crate) fn activation(&self) -> novarocks_coordination_types::AttemptActivationIdentity {
-        match self {
-            Self::Backend(original) => original.activation,
-            #[cfg(test)]
-            Self::ProtocolFixture { activation, .. } => *activation,
-        }
-    }
-    pub(crate) fn split_plan_mut(&mut self) -> &mut Option<RoundSplitAssignmentPlan> {
-        match self {
-            Self::Backend(original) => original.split_plan_mut(),
-            #[cfg(test)]
-            Self::ProtocolFixture { split, .. } => split,
-        }
-    }
-    pub(crate) fn take(self) -> Option<AttemptSourceOriginalsObligation> {
-        match self {
-            Self::Backend(original) => Some(original.take()),
-            #[cfg(test)]
-            Self::ProtocolFixture {
-                activation,
-                split,
-                handoff,
-            } => {
-                assert!(
-                    split.is_none(),
-                    "the original fixture split must already belong to its Source"
-                );
-                handoff
-                    .take()
-                    .map(|original| AttemptSourceOriginalsObligation {
-                        activation,
-                        captures: AttemptSourceCaptures::ProtocolHandoff(original),
-                    })
-            }
-        }
-    }
-}
-
-struct DormantManifestHost {
+struct DormantManifest {
     statement: Option<super::logical_execution::StatementExecutionProjection>,
     statement_deadline: Option<Instant>,
     activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
@@ -923,18 +740,17 @@ struct DormantManifestHost {
     prepared: Option<PreparedManifestAttempt>,
     ready: Option<AttemptReady>,
     creation_header: AttemptCreationHeaderFacts,
-    creation_header_preparation:
-        crate::task_execution::host::transport::CreationHeaderMaterialPreparation,
+    creation_header_preparation: CreationHeaderMaterialPreparation,
     node_executions: Box<[NodeExecutionRef]>,
-    subscriptions: Option<StagedSubscriptionEndpoints>,
     result_transport: Arc<RpcTaskResultTransport>,
     profile: Option<TaskFinalInfoCollector>,
-    dynamic: Option<Arc<DynamicFilterRecords>>,
+    dynamic: Option<Arc<RuntimeFilterFeedbackState>>,
+    #[cfg(novarocks_dev_controls)]
+    filter_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     retain_diagnostics: bool,
-    original_exit: Option<crate::control_runtime::host::HostExit>,
 }
 
-impl DormantManifestHost {
+impl DormantManifest {
     fn root(&self) -> novarocks_execution_types::TaskIdentity {
         self.prepared
             .as_ref()
@@ -952,11 +768,9 @@ impl DormantManifestHost {
     async fn converge_unstarted(
         &mut self,
     ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
-        drop(self.subscriptions.take());
         match self.ready.as_mut() {
             Some(original) => original.close().await,
-            // An empty shell is not exit evidence. Await only the SAME
-            // installed Source's original health and actual HostExit.
+            // Once transferred, only the joined release job can prove exit.
             None => {
                 novarocks_query::api::BackendInstalledAttemptPort::resources_exited(
                     self.logical_binding.as_ref(),
@@ -969,11 +783,10 @@ impl DormantManifestHost {
 }
 
 impl ProjectedManifestAttempt {
-    async fn install_original_source(
+    async fn prepare_activation(
         &mut self,
         inputs: &mut ManifestBoundAttemptInputs,
-        cancellation: &CancellationView,
-    ) -> Result<InstalledAttemptHost, AttemptActivationFailure> {
+    ) -> Result<(), AttemptActivationFailure> {
         let host = &mut self.host;
         let activation = host.activation_identity;
         if inputs.execution_id() != activation.execution() {
@@ -982,7 +795,7 @@ impl ProjectedManifestAttempt {
             ));
         }
         // Test-only metadata/pause of this SAME stable original projection.
-        // No Source has installed, and every rich field remains in self/host.
+        // All materials are still retained by the original preparation owner.
         #[cfg(all(test, novarocks_dev_controls))]
         let fixture_row = if let Some(probe) = &host.runtime.original_install_probe {
             let row = probe.capture(
@@ -1003,39 +816,20 @@ impl ProjectedManifestAttempt {
         } else {
             None
         };
-        let logical = host.logical_binding.bound().map_err(|error| {
-            AttemptActivationFailure::local_exit_unproven(
-                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
-                    "original logical installation is unavailable",
-                    Arc::new(error),
-                ),
-            )
-        })?;
-        let link = logical.links.borrow(activation).ok_or_else(|| {
-            projection_message("original Backend installation has no issued activation link")
-        })?;
-        let mut logical_inputs = logical.inputs.loan().await.map_err(|error| {
-            AttemptActivationFailure::local_exit_unproven(
-                novarocks_query::api::StatementBackendHealthFailure::actual_exit_unproven(
-                    "original logical input inventory closed before activation binding",
-                    Arc::new(error),
-                ),
-            )
-        })?;
-        let process = host.runtime.attempt_runtime.upgrade().ok_or_else(|| {
-            projection_message("the original coordinator attempt runtime is closed")
-        })?;
-        // The original clock and opaque node execution getters run while their
-        // entire pending projection still owns the M/Ready/resource slots.
+        let binding = host
+            .logical_binding
+            .writer_binding()
+            .filter(|bound| bound.activation == activation)
+            .ok_or_else(|| projection_message("original writer has no matching activation"))?;
+        let slot = &binding.slot;
+        let request = slot.request;
         let initial_now = host.runtime.clock.now();
         host.creation_header_preparation
             .freeze(
                 &host.creation_header,
                 host.node_executions.iter().copied(),
-                logical
-                    .start
-                    .budgets
-                    .operation_wait_caps
+                request
+                    .wait_caps
                     .for_kind(novarocks_execution_types::OperationKind::CreationHeader),
             )
             .map_err(|error| {
@@ -1068,137 +862,81 @@ impl ProjectedManifestAttempt {
         let observe_dev_root = root_observer.is_some();
         #[cfg(not(novarocks_dev_controls))]
         let observe_dev_root = false;
-        let original = InstallAttemptHost {
-            #[cfg(test)]
-            fixture_observation_budget: None,
-            #[cfg(all(test, novarocks_dev_controls))]
-            fixture_send_handoff: fixture_row.as_deref().and_then(
-                original_install_fixture::OriginalInstallRow::original_send_handoff_fixture,
-            ),
-            #[cfg(all(test, not(novarocks_dev_controls)))]
-            fixture_send_handoff: None,
-            initial_now,
-            process: &process,
-            data: &host.runtime.data_runtime,
-            clock: host.runtime.clock.clone(),
-            activation,
-            logical: &logical,
-            link: &link,
-            logical_inputs: &mut logical_inputs,
-            original_exit: &mut host.original_exit,
+        use novarocks_coordination_types::{AttemptCompletionPolicy, AttemptLifecyclePolicy};
+        let result = Activation {
+            inputs: AttemptActivationInputs {
+                identity: activation,
+                ids: attempt_id_seed(),
+                initial_now,
+                lifecycle: AttemptLifecyclePolicy {
+                    completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
+                    retain_diagnostics: host.retain_diagnostics,
+                    observe_task_summaries: observed,
+                },
+                observe_dev_root,
+                observe_lifecycle_diagnostics: observe_dev_root,
+            },
             prepared,
-            creation_header: &mut host.creation_header_preparation,
-            subscriptions: host
-                .subscriptions
-                .take()
-                .expect("same original staged WC Sources"),
-            results: host.result_transport.clone(),
-            profile: host.profile.take(),
-            dynamic: host.dynamic.take(),
-            originals: AttemptSourceInputs::Backend(BackendOriginalSourceSlots {
-                activation,
-                inputs,
-                prepared: &mut self._prepared,
-                credential_storage: &mut self._credential_storage,
-                ready: &mut host.ready,
-                handoff: &mut self.handoff,
-                profile_observer: &mut self.profile_observer,
-                #[cfg(all(test, novarocks_dev_controls))]
-                original_disposal_gate: fixture_row
-                    .as_ref()
-                    .and_then(|row| row.original_disposal_gate()),
-            }),
+            split_plan: host
+                .ready
+                .as_mut()
+                .expect("opened sources")
+                .split_plan_mut(),
+            header: &mut host.creation_header_preparation,
             policy: AttemptPlanPolicy {
                 coordination: host.runtime.coordination_budgets,
                 retry: host.runtime.task_update_retry_policy,
-                wait_caps: logical.start.budgets.operation_wait_caps,
-                max_error_duration: logical.start.budgets.remote_cleanup_timeout,
-                statement_deadline: logical.start.statement_deadline,
+                wait_caps: request.wait_caps,
+                max_error_duration: request.max_error_duration,
+                statement_deadline: request.statement_deadline,
             },
-            ids: attempt_id_seed(),
-            retain_diagnostics: host.retain_diagnostics,
-            observe_task_summaries: observed,
-            observe_dev_root,
-            // Installing a role session does not select every query on the FE.
-            // The same exact attempt binding receives the lifecycle snapshot.
-            observe_lifecycle: observe_dev_root,
+            process: host.runtime.process_observation.clone(),
+            data: &host.runtime.data_runtime,
+            clock: host.runtime.clock.clone(),
+            transport: host.result_transport.clone(),
+            rpc: host.result_transport.clone(),
+            feedback: host.dynamic.take(),
+            profile: host.profile.take(),
+            observation: host
+                .logical_binding
+                .bind_writer_observation(activation, observe_dev_root),
             #[cfg(novarocks_dev_controls)]
             root_observer,
+            #[cfg(novarocks_dev_controls)]
+            filter_observer: host.filter_observer.take(),
         }
-        .install();
-        let original = match original {
-            Ok(original) => original,
-            Err(error) => {
-                // Install returns before releasing the original startup gate.
-                // This graph consequently did not issue any Worker Tasks.
-                if observed
-                    && let Some(observation) = &host.statement
-                    && let Err(detail) = observation
-                        .writer
-                        .close_unstarted_attempt(activation.execution())
-                {
-                    tracing::error!(execution = ?activation.execution(), %detail, "Unstarted statement graph observation conflicts");
-                }
-                return Err(error);
+        .prepare(slot);
+        if let Err(error) = result {
+            if observed && let Some(observation) = &host.statement {
+                crate::task_execution::statement::close_unstarted(
+                    activation.execution(),
+                    &observation.writer,
+                );
             }
+            return Err(error);
+        }
+        let mut release = slot
+            .release
+            .try_lock()
+            .expect("activation retains exclusive release inputs");
+        release.originals = BackendOriginals {
+            inputs: Some(inputs.take_for_source()),
+            prepared: self._prepared.take(),
+            credentials: self._credential_storage.take(),
+            ready: host.ready.take(),
+            handoff: self.handoff.take(),
+            profile: self.profile_observer.take(),
         };
         #[cfg(all(test, novarocks_dev_controls))]
-        if let Some(row) = &fixture_row {
-            row.bind_actual_exit(
-                original.fixture_exit.observe_actual_exit(),
-                original.fixture_sources.0,
-            );
+        if let Some(row) = fixture_row {
+            row.bind_actual_exit(slot.exit.clone());
+            if let Some(header) = row.original_establish_handoff() {
+                assert!(slot.header.set(header).is_ok());
+            }
+            release.disposal_gate = row.original_disposal_gate();
         }
-        // Return the same two exclusive loans before initialization may await
-        // LP/AP progress. The installed Source already owns every rich capture.
-        drop(logical_inputs);
-        drop(link);
-        let mut startup = original.startup.clone();
-        wait_original_attempt_initialization(
-            &mut startup,
-            host.logical_binding.as_ref(),
-            activation,
-            cancellation,
-        )
-        .await?;
-        Ok(original)
+        Ok(())
     }
-}
-
-/// A closed startup is not itself a raw infrastructure failure or local-exit
-/// receipt. Observe the SAME installed Source's actual health and exit before
-/// returning an ordinary initialization refusal. Unproven exit stays sticky in
-/// the original Backend custody; no retry, timeout or replacement receipt exists.
-pub(crate) async fn wait_original_attempt_initialization(
-    startup: &mut crate::task_execution::host::startup::AttemptStartup,
-    binding: &super::logical_binding::LogicalAttemptBindingCell,
-    activation: novarocks_coordination_types::AttemptActivationIdentity,
-    cancellation: &CancellationView,
-) -> Result<(), AttemptActivationFailure> {
-    let Err(original_refusal) = startup.wait_initialized().await else {
-        return Ok(());
-    };
-    novarocks_query::api::BackendInstalledAttemptPort::resources_exited(binding, activation)
-        .await
-        .map_err(AttemptActivationFailure::local_exit_unproven)?;
-    let cancellation = cancellation.reason();
-    if let Some(reason @ novarocks_workload_control::CancellationReason::ClusterMemory(_)) =
-        cancellation
-    {
-        return Err(AttemptActivationFailure::new(
-            AttemptPreparationFailure::from_input(
-                novarocks_query::session_outcome::governed_cancellation_failure_input(reason),
-            ),
-        ));
-    }
-    let reason = cancellation
-        .as_ref()
-        .map(query_cancellation_reason)
-        .unwrap_or(QueryFailureReason::PreparationProtocol);
-    Err(AttemptActivationFailure::new(attempt_runtime_failure(
-        reason,
-        original_refusal,
-    )))
 }
 
 fn attempt_id_seed() -> novarocks_attempt::ids::IdSeed {
@@ -1635,8 +1373,8 @@ impl ProductionManifestAttemptProjection {
             ));
         }
 
-        let scheduled = crate::runtime_filter::plan_encoder::bind_runtime_filters(artifacts)
-            .and_then(|artifacts| artifacts.bind_schedule(schedule))
+        let scheduled = artifacts
+            .bind_schedule(schedule)
             .map_err(projection_failure)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
@@ -1803,14 +1541,11 @@ impl ProductionManifestAttemptProjection {
             )
             .map_err(projection_message)?,
         );
-        let dynamic = (feedback_declaration.channels().len() != 0).then(|| {
-            DynamicFilterRecords::new(
-                result_transport.clone(),
-                feedback,
-                #[cfg(novarocks_dev_controls)]
-                self.attempt_observation.clone(),
-            )
-        });
+        let dynamic = feedback_declaration
+            .channels()
+            .next()
+            .is_some()
+            .then_some(feedback);
         #[cfg(all(test, novarocks_dev_controls))]
         let original_root_port;
         let root_binding = match &self.delivery {
@@ -1848,12 +1583,7 @@ impl ProductionManifestAttemptProjection {
         };
         let retain_diagnostics = matches!(self.diagnostics, ComputationDiagnostics::Profile);
         let (profile, profile_observer) = if retain_diagnostics {
-            let mut original = TaskFinalInfoCollector::from_graph(
-                result_transport.clone(),
-                true,
-                &inputs.graph,
-                Arc::new(NotifyWake::new(Arc::new(tokio::sync::Notify::new()))),
-            );
+            let mut original = TaskFinalInfoCollector::for_profile(&inputs.graph);
             let observer = original
                 .enable_profile_observation()
                 .map_err(|error| projection_message(error.to_string()))?;
@@ -1861,25 +1591,13 @@ impl ProductionManifestAttemptProjection {
         } else {
             (None, None)
         };
-        let subscriptions = stage_subscription_endpoints(
-            &inputs.members,
-            FrozenSubscriptionStageInputs {
-                backends: &inputs.backends,
-                data: &self.runtime.data_runtime,
-                scope: &self.work_scope,
-                execution,
-            },
-        )
-        .map_err(|error| {
-            projection_message(format!("stage original Backend subscriptions: {error:?}"))
-        })?;
         let prepared = inputs
             .prepare_publications()
             .map_err(|error| projection_message(error.to_string()))?;
         self.pending_projected = Some(ProjectedManifestAttempt {
             #[cfg(all(test, novarocks_dev_controls))]
             original_root_port,
-            host: DormantManifestHost {
+            host: DormantManifest {
                 statement: self.statement.clone(),
                 statement_deadline: self.statement_deadline,
                 activation_identity,
@@ -1888,15 +1606,14 @@ impl ProductionManifestAttemptProjection {
                 prepared: Some(prepared),
                 ready: Some(self.pending_ready.take().expect("original opened Sources")),
                 creation_header,
-                creation_header_preparation:
-                    crate::task_execution::host::transport::CreationHeaderMaterialPreparation::new(),
+                creation_header_preparation: CreationHeaderMaterialPreparation::new(),
                 node_executions,
-                subscriptions: Some(subscriptions),
                 result_transport,
                 profile,
                 dynamic,
                 retain_diagnostics,
-                original_exit: None,
+                #[cfg(novarocks_dev_controls)]
+                filter_observer: self.attempt_observation.clone(),
             },
             rows: Some(root_binding),
             _prepared: Some(task_prepared),
@@ -1946,7 +1663,7 @@ fn projection_failure(error: DistributedQueryError) -> AttemptActivationFailure 
     ))
 }
 
-fn projection_message(message: impl Into<String>) -> AttemptActivationFailure {
+pub(crate) fn projection_message(message: impl Into<String>) -> AttemptActivationFailure {
     AttemptActivationFailure::new(attempt_runtime_failure(
         QueryFailureReason::PreparationProtocol,
         message.into(),
@@ -2017,11 +1734,10 @@ where
                     )
                     .await?
             });
-            let _installed = self
-                .pending_projected
+            self.pending_projected
                 .as_mut()
                 .unwrap()
-                .install_original_source(inputs, &cancellation)
+                .prepare_activation(inputs)
                 .await?;
             let attempt = self.pending_projected.take().unwrap();
             Ok(match attempt.rows {
@@ -2496,18 +2212,6 @@ fn capture_attempt_topology(
             format!("failed to capture Attempt topology: {error}"),
         )
     })
-}
-
-fn query_cancellation_reason(
-    reason: &novarocks_workload_control::CancellationReason,
-) -> QueryFailureReason {
-    match reason {
-        novarocks_workload_control::CancellationReason::DeadlineExceeded
-        | novarocks_workload_control::CancellationReason::CoordinatorDrainDeadlineExceeded => {
-            QueryFailureReason::DeadlineExceeded
-        }
-        _ => QueryFailureReason::Cancelled,
-    }
 }
 
 fn attempt_failure(

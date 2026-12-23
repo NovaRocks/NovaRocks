@@ -47,7 +47,7 @@ pub(crate) enum ExecutionReason {
     )]
     SourceColumnCount = 20,
     ReceiverUnexpectedRootGrant = 21,
-    FilterArrow = 24,
+    // 24 was the Arrow record-batch filter failure.
     #[expect(
         dead_code,
         reason = "Stable Execution failure reason slot retained after its producer retired; never renumber or reuse."
@@ -86,8 +86,6 @@ pub(crate) enum ExecutionReason {
     AsyncSinkInputAfterFinish = 44,
     AsyncSinkInterrupted = 46,
     AsyncSinkPanicked = 47,
-    StatisticsInputAfterFinish = 48,
-    StatisticsMissingRootGrant = 49,
     ReceiverMissingRootGrant = 50,
     ReceiverForeignRootTask = 51,
     RootInvalidDop = 52,
@@ -195,15 +193,10 @@ pub(crate) enum ExecutionReason {
     SeriesInputPort = 196,
     SeriesArrow = 197,
     SeriesAlreadyFailed = 198,
-    TableCursorCapacity = 199,
-    TableCursorErrorOrdinal = 200,
-    TableCursorRowAfterCompletion = 201,
-    TableCursorDuplicateCompletion = 202,
-    TableCursorIncompleteParents = 203,
-    TableCursorArrow = 204,
-    TableCursorOutputExtent = 205,
-    TableCursorInputPort = 206,
-    TableCursorAlreadyFailed = 207,
+    // 199-203 and 205 retired with paged table cursor negotiation.
+    TableArrow = 204,
+    TableInputPort = 206,
+    TableAlreadyFailed = 207,
     // 208 and 209 retired with runtime-configured table function batch sizing.
     ChunkSplitExceedsReservation = 211,
     #[expect(
@@ -287,7 +280,6 @@ pub(crate) enum ExecutionReason {
     FinishRelation = 280,
     FinishCoverage = 281,
     FinishFinalGroups = 282,
-    FinishRootArtifact = 283,
     FinishBinding = 284,
     FinishArrow = 285,
     FinishArrowMemory = 286,
@@ -305,15 +297,7 @@ pub(crate) enum ExecutionReason {
     WriterArrowMemory = 298,
     WriterArrowOffset = 299,
     WriterArrowUnexpected = 300,
-    UnpivotIpcBytes = 301,
-    UnpivotIpcRows = 302,
-    UnpivotIpcMemory = 303,
-    UnpivotIpcOffset = 304,
-    UnpivotIpcUnexpected = 305,
-    UnpivotIpcShape = 306,
-    UnpivotContract = 307,
-    UnpivotLimit = 308,
-    UnpivotLiteralOffset = 309,
+
     #[cfg(test)]
     RepeatConfiguration = 310,
     #[cfg(test)]
@@ -578,11 +562,7 @@ pub(crate) enum ExecutionReason {
     AnalyticArrowAllocation = 509,
     AnalyticRowIndexExtent = 511,
     ExecutorDrainDeadline = 513,
-    StatisticsContract = 536,
     // 537 retired with the statistics result credit.
-    StatisticsArtifactExtent = 538,
-    StatisticsArrowContract = 540,
-    StatisticsArrowAllocation = 541,
     // 544 is reserved for the retired derived Variant Scan output.
     FilterOperationContract = 546,
     FilterArrowContract = 547,
@@ -649,8 +629,6 @@ pub(crate) enum ExecutionReason {
     CompletionWorkUnresolved = 640,
     TaskExecutionOwnerRetired = 641,
     ReceiverConstructionClosed = 642,
-    UnpivotExtension = 616,
-    UnpivotExtensionAllocation = 617,
     DriverStartRuntimeMetadata = 646,
     DriverStartInitialFailurePublication = 647,
     DriverStartInitialFailureCaptureDrop = 648,

@@ -1193,6 +1193,17 @@ fn theta_pure_actual_erased_layout_owner_and_output_capacity_are_not_guessed() {
         .initialize_in(storage.bytes(&handle), &runtime)
         .unwrap();
     assert!(fresh.retained_heap_bytes() > 0);
+    let mut column = novarocks_functions::AggregateStateColumn::try_new(
+        handle.clone(),
+        Arc::new(novarocks_functions::UnaccountedAggregateStateAllocator),
+        std::num::NonZeroUsize::MIN,
+    )
+    .unwrap();
+    column.push(&runtime).unwrap();
+    assert_eq!(
+        column.group_state_bytes(0).unwrap(),
+        (handle.state_layout().pad_to_align().size() + fresh.retained_heap_bytes()) as u128
+    );
     drop(fresh);
     let mut small = Storage::new();
     let size = handle.state_layout().size();

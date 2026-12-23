@@ -16,7 +16,7 @@
 // under the License.
 
 //! Complete cut representation projection. Remote identities are preserved;
-//! topology, coverage legality and runtime-filter laws remain Package duties.
+//! The checked package owns topology and local endpoint validation.
 //! The caller admits the truthful source union and opaque host allocations,
 //! lends one scope, and owns its entry and ordinary/success footer.
 use crate::{
@@ -123,15 +123,6 @@ closed!(
     ExchangeInputOrder,
     Unordered,
     OrderedPerStream
-);
-closed!(
-    filter_kind,
-    read_filter_kind,
-    RuntimeFilterKind,
-    RuntimeFilterKind,
-    Bloom,
-    MinMax,
-    InList
 );
 fn null_sem(p: p::RuntimeFilterNullSemantics) -> i32 {
     match p {
@@ -599,47 +590,6 @@ fn count_extra(
     }
     Ok(())
 }
-fn count_coverage(
-    c: &mut Count,
-    p: Option<&p::RuntimeFilterCoverage>,
-    raw: Option<&wire::RuntimeFilterCoverage>,
-    w: &mut CompileCheckpoints<'_>,
-) -> Result<(), E> {
-    if let Some(p) = p {
-        c.list::<p::RuntimeFilterCoverageNode, wire::RuntimeFilterCoverageNode>(
-            p.nodes.len(),
-            p.nodes.len(),
-            w,
-        )?;
-        for n in &p.nodes {
-            match n {
-                p::RuntimeFilterCoverageNode::Witness(_) => c.id(w)?,
-                p::RuntimeFilterCoverageNode::AllOf { children }
-                | p::RuntimeFilterCoverageNode::AnyOf { children } => {
-                    c.list::<u32, u32>(children.len(), children.len(), w)?
-                }
-            }
-        }
-    } else {
-        let p = req(raw)?;
-        req(p.root_index)?;
-        c.list::<p::RuntimeFilterCoverageNode, wire::RuntimeFilterCoverageNode>(
-            p.nodes.len(),
-            p.nodes.capacity(),
-            w,
-        )?;
-        for n in &p.nodes {
-            use wire::runtime_filter_coverage_node::Kind as K;
-            match req(n.kind.as_ref())? {
-                K::WitnessId(_) => c.id(w)?,
-                K::AllOf(x) | K::AnyOf(x) => {
-                    c.list::<u32, u32>(x.node_indices.len(), x.node_indices.capacity(), w)?
-                }
-            }
-        }
-    }
-    Ok(())
-}
 fn count_endpoint(
     c: &mut Count,
     p: Option<&p::RuntimeFilterEndpoint>,
@@ -664,21 +614,19 @@ fn count_endpoint(
 }
 fn count_filters(
     c: &mut Count,
-    p: Option<&[p::RuntimeFilter]>,
+    p: Option<&[p::FragmentRuntimeFilter]>,
     raw: Option<&Vec<wire::RuntimeFilter>>,
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<(), E> {
     if let Some(xs) = p {
         for x in xs {
             c.ty(w)?;
-            count_coverage(c, Some(&x.availability_coverage), None, w)?;
-            count_coverage(c, Some(&x.terminal_coverage), None, w)?;
             c.list::<p::RuntimeFilterEqualityWitness, wire::RuntimeFilterEqualityWitness>(
                 x.equality_witnesses.len(),
                 x.equality_witnesses.len(),
                 w,
             )?;
-            c.list::<p::RuntimeFilterProducer, wire::RuntimeFilterProducer>(
+            c.list::<p::FragmentRuntimeFilterProducer, wire::RuntimeFilterProducer>(
                 x.producers.len(),
                 x.producers.len(),
                 w,
@@ -690,23 +638,14 @@ fn count_filters(
                     p.contribution_kinds.len(),
                     w,
                 )?;
-                c.list::<p::EdgeId, u32>(
-                    p.progress.build_edges.len(),
-                    p.progress.build_edges.len(),
-                    w,
-                )?;
-                c.list::<p::EdgeId, u32>(
-                    p.progress.non_build_edges.len(),
-                    p.progress.non_build_edges.len(),
-                    w,
-                )?;
             }
-            c.list::<p::RuntimeFilterConsumer, wire::RuntimeFilterConsumer>(
+            c.list::<p::FragmentRuntimeFilterConsumer, wire::RuntimeFilterConsumer>(
                 x.consumers.len(),
                 x.consumers.len(),
                 w,
             )?;
-            for p in &x.consumers {
+            for bound in &x.consumers {
+                let p = &bound.consumer;
                 count_endpoint(c, Some(&p.endpoint), None, w)?;
                 c.list::<p::RuntimeFilterArtifactCapability, i32>(
                     p.capabilities.len(),
@@ -720,10 +659,8 @@ fn count_filters(
         let xs = req(raw)?;
         for x in xs {
             req(x.id)?;
-            read_filter_kind(x.kind)?;
             read_lifecycle(x.lifecycle)?;
             read_reduction(x.reduction)?;
-            req(x.policy.as_ref())?;
             use wire::runtime_filter_domain::Kind as D;
             match req(req(x.domain.as_ref())?.kind.as_ref())? {
                 D::Membership(d) => {
@@ -739,8 +676,6 @@ fn count_filters(
                 }
             }
             c.ty(w)?;
-            count_coverage(c, None, x.availability_coverage.as_ref(), w)?;
-            count_coverage(c, None, x.terminal_coverage.as_ref(), w)?;
             c.list::<p::RuntimeFilterEqualityWitness, wire::RuntimeFilterEqualityWitness>(
                 x.equality_witnesses.len(),
                 x.equality_witnesses.capacity(),
@@ -752,7 +687,7 @@ fn count_filters(
                 req(p.join_node_id)?;
                 decode_join_side(p.domain_side, w)?;
             }
-            c.list::<p::RuntimeFilterProducer, wire::RuntimeFilterProducer>(
+            c.list::<p::FragmentRuntimeFilterProducer, wire::RuntimeFilterProducer>(
                 x.producers.len(),
                 x.producers.capacity(),
                 w,
@@ -771,25 +706,16 @@ fn count_filters(
                     read_contribution(*k)?;
                     w.step()?;
                 }
-                let progress = req(p.progress.as_ref())?;
-                c.list::<p::EdgeId, u32>(
-                    progress.build_edge_ids.len(),
-                    progress.build_edge_ids.capacity(),
-                    w,
-                )?;
-                c.list::<p::EdgeId, u32>(
-                    progress.non_build_edge_ids.len(),
-                    progress.non_build_edge_ids.capacity(),
-                    w,
-                )?;
+                binding_id(p.binding_id)?;
                 read_producer_target(req(p.target.as_ref())?)?;
             }
-            c.list::<p::RuntimeFilterConsumer, wire::RuntimeFilterConsumer>(
+            c.list::<p::FragmentRuntimeFilterConsumer, wire::RuntimeFilterConsumer>(
                 x.consumers.len(),
                 x.consumers.capacity(),
                 w,
             )?;
             for p in &x.consumers {
+                binding_id(p.binding_id)?;
                 count_endpoint(c, None, p.endpoint.as_ref(), w)?;
                 read_apply(req(p.apply_point.as_ref())?)?;
                 read_activation(req(p.activation.as_ref())?)?;
@@ -821,95 +747,54 @@ fn count_filters(
     }
     Ok(())
 }
-/// Each binding is one fixed-size entry with one runtime-filter reference.
-/// Its closed shape is checked here, before any materialization; whether it
-/// names exactly the local endpoints remains a Package law.
-fn count_bindings(
-    c: &mut Count,
-    p: Option<&[p::RuntimeFilterBindingCut]>,
-    raw: Option<&Vec<wire::RuntimeFilterBindingCut>>,
-    w: &mut CompileCheckpoints<'_>,
-) -> Result<(), E> {
-    if let Some(xs) = p {
-        for x in xs {
-            encode_binding(x)?;
-            c.id(w)?;
-        }
-    } else {
-        for x in req(raw)? {
-            decode_binding(x)?;
-            c.id(w)?;
-        }
-    }
-    Ok(())
-}
 fn count(
     c: &mut Count,
     p: Option<&p::FragmentCuts>,
     raw: Option<&wire::FragmentCuts>,
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<(), E> {
-    // All four root extents are O(1) and known together before any callback.
-    let ([a, b, d, g], [ac, bc, dc, gc]) = if let Some(p) = p {
-        let n = [
-            p.inbound.len(),
-            p.outbound.len(),
-            p.runtime_filters.len(),
-            p.runtime_filter_bindings.len(),
-        ];
+    // All root extents are known together before any callback.
+    let ([a, b, d], [ac, bc, dc]) = if let Some(p) = p {
+        let n = [p.inbound.len(), p.outbound.len(), p.runtime_filters.len()];
         (n, n)
     } else {
         let p = req(raw)?;
         (
-            [
-                p.inbound.len(),
-                p.outbound.len(),
-                p.runtime_filters.len(),
-                p.runtime_filter_bindings.len(),
-            ],
+            [p.inbound.len(), p.outbound.len(), p.runtime_filters.len()],
             [
                 p.inbound.capacity(),
                 p.outbound.capacity(),
                 p.runtime_filters.capacity(),
-                p.runtime_filter_bindings.capacity(),
             ],
         )
     };
-    c.model.inputs = r::add(r::add(r::add(a, b)?, d)?, g)?;
+    c.model.inputs = r::add(r::add(a, b)?, d)?;
     c.model.items = c.model.inputs;
     if c.encode {
         c.model.request::<wire::InboundFragmentCut>(a, 1)?;
         c.model.request::<wire::OutboundFragmentCut>(b, 1)?;
         c.model.request::<wire::RuntimeFilter>(d, 1)?;
-        c.model.request::<wire::RuntimeFilterBindingCut>(g, 1)?;
         c.known = r::add(
             c.known,
             r::add(
                 r::bytes::<p::InboundFragmentCut>(a)?,
                 r::add(
                     r::bytes::<p::OutboundFragmentCut>(b)?,
-                    r::add(
-                        r::bytes::<p::RuntimeFilter>(d)?,
-                        r::bytes::<p::RuntimeFilterBindingCut>(g)?,
-                    )?,
+                    r::bytes::<p::FragmentRuntimeFilter>(d)?,
                 )?,
             )?,
         )?;
     } else {
         c.model.request::<p::InboundFragmentCut>(a, 2)?;
         c.model.request::<p::OutboundFragmentCut>(b, 2)?;
-        c.model.request::<p::RuntimeFilter>(d, 2)?;
-        c.model.request::<p::RuntimeFilterBindingCut>(g, 2)?;
+        c.model.request::<p::FragmentRuntimeFilter>(d, 2)?;
         c.known = r::add(
             c.known,
             r::add(
                 r::bytes::<wire::InboundFragmentCut>(ac)?,
                 r::add(
                     r::bytes::<wire::OutboundFragmentCut>(bc)?,
-                    r::add(
-                        r::bytes::<wire::RuntimeFilter>(dc)?,
-                        r::bytes::<wire::RuntimeFilterBindingCut>(gc)?,
-                    )?,
+                    r::bytes::<wire::RuntimeFilter>(dc)?,
                 )?,
             )?,
         )?;
@@ -948,7 +833,6 @@ fn count(
             count_payload(c, Some(&x.payload), None, w)?;
         }
         count_filters(c, Some(&p.runtime_filters), None, w)?;
-        count_bindings(c, Some(&p.runtime_filter_bindings), None, w)?;
     } else {
         let p = req(raw)?;
         for x in &p.inbound {
@@ -1004,7 +888,6 @@ fn count(
             count_payload(c, None, Some(raw_outbound_payload(x.payload.as_ref())?), w)?;
         }
         count_filters(c, None, Some(&p.runtime_filters), w)?;
-        count_bindings(c, None, Some(&p.runtime_filter_bindings), w)?;
     }
     Ok(())
 }
@@ -1175,9 +1058,6 @@ pub fn encode_fragment_cuts_observed(
         runtime_filters: vec_map(&source.runtime_filters, w, |x, w| {
             encode_filter(x, &mut e, w)
         })?,
-        runtime_filter_bindings: vec_map(&source.runtime_filter_bindings, w, |x, _| {
-            encode_binding(x)
-        })?,
     };
     Ok((out, f))
 }
@@ -1241,9 +1121,6 @@ pub fn decode_fragment_cuts_observed(
         outbound: box_map(&source.outbound, w, |x, w| decode_outbound(x, types, w))?,
         runtime_filters: box_map(&source.runtime_filters, w, |x, w| {
             decode_filter(x, types, w)
-        })?,
-        runtime_filter_bindings: box_map(&source.runtime_filter_bindings, w, |x, _| {
-            decode_binding(x)
         })?,
     };
     Ok((out, f))
@@ -1522,54 +1399,6 @@ fn decode_outbound(
         payload: decode_payload(raw_outbound_payload(p.payload.as_ref())?, t, w)?,
     })
 }
-fn encode_coverage(
-    p: &p::RuntimeFilterCoverage,
-    w: &mut CompileCheckpoints<'_>,
-) -> Result<wire::RuntimeFilterCoverage, E> {
-    use wire::runtime_filter_coverage_node::Kind as K;
-    Ok(wire::RuntimeFilterCoverage {
-        nodes: vec_map(&p.nodes, w, |n, w| {
-            Ok(wire::RuntimeFilterCoverageNode {
-                kind: Some(match n {
-                    p::RuntimeFilterCoverageNode::Witness(id) => K::WitnessId(id.get()),
-                    p::RuntimeFilterCoverageNode::AllOf { children } => {
-                        K::AllOf(wire::CoverageChildren {
-                            node_indices: vec_map(children, w, |x, _| Ok(*x))?,
-                        })
-                    }
-                    p::RuntimeFilterCoverageNode::AnyOf { children } => {
-                        K::AnyOf(wire::CoverageChildren {
-                            node_indices: vec_map(children, w, |x, _| Ok(*x))?,
-                        })
-                    }
-                }),
-            })
-        })?,
-        root_index: Some(p.root),
-    })
-}
-fn decode_coverage(
-    p: &wire::RuntimeFilterCoverage,
-    w: &mut CompileCheckpoints<'_>,
-) -> Result<p::RuntimeFilterCoverage, E> {
-    use wire::runtime_filter_coverage_node::Kind as K;
-    Ok(p::RuntimeFilterCoverage {
-        nodes: box_map(&p.nodes, w, |n, w| {
-            Ok(match req(n.kind.as_ref())? {
-                K::WitnessId(id) => {
-                    p::RuntimeFilterCoverageNode::Witness(p::RuntimeFilterWitnessId::new(*id))
-                }
-                K::AllOf(x) => p::RuntimeFilterCoverageNode::AllOf {
-                    children: box_map(&x.node_indices, w, |x, _| Ok(*x))?,
-                },
-                K::AnyOf(x) => p::RuntimeFilterCoverageNode::AnyOf {
-                    children: box_map(&x.node_indices, w, |x, _| Ok(*x))?,
-                },
-            })
-        })?,
-        root: req(p.root_index)?,
-    })
-}
 fn encode_endpoint(
     p: &p::RuntimeFilterEndpoint,
     w: &mut CompileCheckpoints<'_>,
@@ -1750,7 +1579,7 @@ fn decode_consumer_target(
     })
 }
 fn encode_filter(
-    p: &p::RuntimeFilter,
+    p: &p::FragmentRuntimeFilter,
     e: &mut Encode<'_>,
     w: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::RuntimeFilter, E> {
@@ -1780,12 +1609,9 @@ fn encode_filter(
     };
     Ok(wire::RuntimeFilter {
         id: Some(p.id.get()),
-        kind: filter_kind(p.kind),
         domain: Some(domain),
         lifecycle: lifecycle(p.lifecycle),
         reduction: reduction(p.reduction),
-        availability_coverage: Some(encode_coverage(&p.availability_coverage, w)?),
-        terminal_coverage: Some(encode_coverage(&p.terminal_coverage, w)?),
         equality_witnesses: vec_map(&p.equality_witnesses, w, |p, _| {
             Ok(wire::RuntimeFilterEqualityWitness {
                 id: Some(p.id.get()),
@@ -1802,19 +1628,14 @@ fn encode_filter(
                 apply_point: Some(encode_apply(p.apply_point)),
                 contribution_kinds: vec_map(&p.contribution_kinds, w, |k, _| Ok(contribution(*k)))?,
                 completion: completion(p.completion),
-                progress: Some(wire::RuntimeFilterProducerProgress {
-                    build_edge_ids: vec_map(&p.progress.build_edges, w, |e, _| Ok(e.get()))?,
-                    non_build_edge_ids: vec_map(
-                        &p.progress.non_build_edges,
-                        w,
-                        |e, _| Ok(e.get()),
-                    )?,
-                }),
+                binding_id: Some(p.binding_id.get()),
                 target: Some(encode_producer_target(&p.target)),
             })
         })?,
-        consumers: vec_map(&p.consumers, w, |p, w| {
+        consumers: vec_map(&p.consumers, w, |bound, w| {
+            let p = &bound.consumer;
             Ok(wire::RuntimeFilterConsumer {
+                binding_id: Some(bound.binding_id.get()),
                 endpoint: Some(encode_endpoint(&p.endpoint, w)?),
                 apply_point: Some(encode_apply(p.apply_point)),
                 capabilities: vec_map(&p.capabilities, w, |k, _| Ok(capability(*k)))?,
@@ -1822,47 +1643,17 @@ fn encode_filter(
                 target: Some(encode_consumer_target(&p.target)),
             })
         })?,
-        policy: Some(wire::RuntimeFilterPolicy {
-            max_contribution_bytes: p.policy.max_contribution_bytes,
-            max_artifact_bytes: p.policy.max_artifact_bytes,
-            deadline_ms: p.policy.deadline_ms,
-            max_retries: p.policy.max_retries,
-        }),
     })
 }
-fn encode_binding(p: &p::RuntimeFilterBindingCut) -> Result<wire::RuntimeFilterBindingCut, E> {
-    use wire::runtime_filter_binding_cut::Role as R;
-    let index = |index: usize| {
-        u32::try_from(index).map_err(|_| shape("cut runtime-filter binding index exceeds u32"))
-    };
-    Ok(wire::RuntimeFilterBindingCut {
-        binding_id: Some(p.binding_id),
-        runtime_filter_id: Some(p.filter.get()),
-        role: Some(match p.role {
-            p::RuntimeFilterBindingRole::Producer(i) => R::ProducerIndex(index(i)?),
-            p::RuntimeFilterBindingRole::Consumer(i) => R::ConsumerIndex(index(i)?),
-        }),
-    })
-}
-fn decode_binding(p: &wire::RuntimeFilterBindingCut) -> Result<p::RuntimeFilterBindingCut, E> {
-    use wire::runtime_filter_binding_cut::Role as R;
-    let index = |index: u32| {
-        usize::try_from(index).map_err(|_| shape("cut runtime-filter binding index exceeds usize"))
-    };
-    Ok(p::RuntimeFilterBindingCut {
-        binding_id: req(p.binding_id)?,
-        filter: p::RuntimeFilterId::new(req(p.runtime_filter_id)?),
-        role: match req(p.role.as_ref())? {
-            R::ProducerIndex(i) => p::RuntimeFilterBindingRole::Producer(index(*i)?),
-            R::ConsumerIndex(i) => p::RuntimeFilterBindingRole::Consumer(index(*i)?),
-        },
-    })
+fn binding_id(raw: Option<u32>) -> Result<std::num::NonZeroU32, E> {
+    std::num::NonZeroU32::new(req(raw)?)
+        .ok_or_else(|| shape("runtime filter binding id must be nonzero"))
 }
 fn decode_filter(
     p: &wire::RuntimeFilter,
     t: &DecodedTypeTable,
     w: &mut CompileCheckpoints<'_>,
-) -> Result<p::RuntimeFilter, E> {
+) -> Result<p::FragmentRuntimeFilter, E> {
     use wire::runtime_filter_domain::Kind as D;
     let domain = match req(req(p.domain.as_ref())?.kind.as_ref())? {
         D::Membership(p) => p::RuntimeFilterDomain::Membership {
@@ -1882,15 +1673,11 @@ fn decode_filter(
             }
         }
     };
-    let policy = req(p.policy.as_ref())?;
-    Ok(p::RuntimeFilter {
+    Ok(p::FragmentRuntimeFilter {
         id: p::RuntimeFilterId::new(req(p.id)?),
-        kind: read_filter_kind(p.kind)?,
         domain,
         lifecycle: read_lifecycle(p.lifecycle)?,
         reduction: read_reduction(p.reduction)?,
-        availability_coverage: decode_coverage(req(p.availability_coverage.as_ref())?, w)?,
-        terminal_coverage: decode_coverage(req(p.terminal_coverage.as_ref())?, w)?,
         equality_witnesses: box_map(&p.equality_witnesses, w, |p, w| {
             Ok(p::RuntimeFilterEqualityWitness {
                 id: p::RuntimeFilterEqualityWitnessId::new(req(p.id)?),
@@ -1901,8 +1688,7 @@ fn decode_filter(
             })
         })?,
         producers: box_map(&p.producers, w, |p, w| {
-            let progress = req(p.progress.as_ref())?;
-            Ok(p::RuntimeFilterProducer {
+            Ok(p::FragmentRuntimeFilterProducer {
                 witness: p::RuntimeFilterWitnessId::new(req(p.witness_id)?),
                 endpoint: decode_endpoint(req(p.endpoint.as_ref())?, w)?,
                 apply_point: read_apply(req(p.apply_point.as_ref())?)?,
@@ -1910,32 +1696,22 @@ fn decode_filter(
                     read_contribution(*k)
                 })?,
                 completion: read_completion(p.completion)?,
-                progress: p::RuntimeFilterProducerProgress {
-                    build_edges: box_map(&progress.build_edge_ids, w, |e, _| {
-                        Ok(p::EdgeId::new(*e))
-                    })?,
-                    non_build_edges: box_map(&progress.non_build_edge_ids, w, |e, _| {
-                        Ok(p::EdgeId::new(*e))
-                    })?,
-                },
+                binding_id: binding_id(p.binding_id)?,
                 target: read_producer_target(req(p.target.as_ref())?)?,
             })
         })?,
         consumers: box_map(&p.consumers, w, |p, w| {
-            Ok(p::RuntimeFilterConsumer {
-                endpoint: decode_endpoint(req(p.endpoint.as_ref())?, w)?,
-                apply_point: read_apply(req(p.apply_point.as_ref())?)?,
-                capabilities: box_map(&p.capabilities, w, |k, _| read_capability(*k))?,
-                activation: read_activation(req(p.activation.as_ref())?)?,
-                target: decode_consumer_target(req(p.target.as_ref())?)?,
+            Ok(p::FragmentRuntimeFilterConsumer {
+                binding_id: binding_id(p.binding_id)?,
+                consumer: p::RuntimeFilterConsumer {
+                    endpoint: decode_endpoint(req(p.endpoint.as_ref())?, w)?,
+                    apply_point: read_apply(req(p.apply_point.as_ref())?)?,
+                    capabilities: box_map(&p.capabilities, w, |k, _| read_capability(*k))?,
+                    activation: read_activation(req(p.activation.as_ref())?)?,
+                    target: decode_consumer_target(req(p.target.as_ref())?)?,
+                },
             })
         })?,
-        policy: p::RuntimeFilterPolicy {
-            max_contribution_bytes: policy.max_contribution_bytes,
-            max_artifact_bytes: policy.max_artifact_bytes,
-            deadline_ms: policy.deadline_ms,
-            max_retries: policy.max_retries,
-        },
     })
 }
 #[cfg(test)]

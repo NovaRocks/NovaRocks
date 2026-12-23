@@ -36,6 +36,7 @@ from .declarations import native_selector_requests, validate_declarations
 from .materials import read_json
 from .model import Scope
 from .record import write_record
+from .report_inventory import Inventory
 from identity_snapshot import atomic_json, source_snapshot
 
 
@@ -70,9 +71,10 @@ def freeze(repo, options, inputs, declaration):
         profile=options.profile)
 
 
-def declarations(repo, inputs):
-    native = run.inventory(repo, inputs)
-    listing = run.native_list(inputs, ignored='all')
+def declarations(repo, inputs, observer=None):
+    observer = observer or Inventory(repo, None)
+    native = run.inventory(repo, inputs, observer)
+    listing = observer.read('rust', run.native_list, inputs, None, 'all')
     bindings = read_json(inputs / 'test-artifacts.json', 2)
     results = {}
     for request in native_selector_requests(native['metadata']):
@@ -138,6 +140,8 @@ def main(argv=None):
         command.add_argument('--profile')
         command.add_argument('--sql-config', type=Path)
         command.add_argument('--system-role-template-dir', type=Path)
+        if name == 'check-declarations':
+            command.add_argument('--inventory-dir', type=Path)
         if name in ('plan', 'run'):
             command.add_argument('--declaration', type=Path, required=True)
         if name in ('resume', 'compose'):
@@ -154,7 +158,9 @@ def main(argv=None):
     root = (options.root or run.default_root(repo)).expanduser().resolve()
     if options.action in ('plan', 'check-declarations'):
         if options.action == 'check-declarations':
-            return declarations(repo, preparation(repo, root, options))
+            observer = Inventory(repo, options.inventory_dir)
+            inputs = observer.read('preparation', preparation, repo, root, options)
+            return declarations(repo, inputs, observer)
         declaration = functional.read_declaration(options.declaration)
         inputs = preparation(repo, root, options)
         saved = freeze(repo, options, inputs, declaration)

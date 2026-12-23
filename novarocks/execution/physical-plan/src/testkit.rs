@@ -27,8 +27,6 @@ pub mod mark_join;
 pub mod ordering;
 pub mod package;
 pub mod plan;
-pub mod pruning;
-pub mod pruning_work;
 pub mod replica;
 pub mod router_writer;
 pub mod runtime_filter;

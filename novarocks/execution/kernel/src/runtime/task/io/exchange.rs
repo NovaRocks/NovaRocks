@@ -101,7 +101,7 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
     ) -> Result<(), novarocks_failure_types::FailureFact>;
 }
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) mod test_support {
     use super::*;
     use crate::runtime::execution_runtime::ExecutionRuntime;
@@ -124,6 +124,7 @@ pub(crate) mod test_support {
         states: Mutex<HashMap<UniqueId, Arc<RuntimeState>>>,
     }
     impl Fixture {
+        #[cfg(test)]
         pub(crate) fn new() -> Arc<Self> {
             Self::with_runtime(crate::runtime::execution_runtime::test_execution_runtime())
         }
@@ -418,6 +419,13 @@ pub(crate) mod test_support {
         fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
             self.watches.lock().unwrap().remove(&stream);
         }
+        #[cfg_attr(
+            not(test),
+            expect(
+                clippy::disallowed_methods,
+                reason = "The development-only loopback holds the sender's ExchangeCallActivity through the retry callback and reports exit on drop. See ADR-0218."
+            )
+        )]
         fn schedule_unit_retry(
             &self,
             delay: std::time::Duration,
@@ -435,7 +443,9 @@ pub(crate) mod test_support {
 
     // Result-only programs have no outbound route; an accidental use fails the
     // fixture immediately instead of manufacturing receiver custody.
+    #[cfg(test)]
     pub(crate) struct UnusedTransport;
+    #[cfg(test)]
     impl ExchangeFrameTransmitter for UnusedTransport {
         fn exchange_delivery_fits(&self, _: ExchangeDeliverySizing<'_>) -> bool {
             true

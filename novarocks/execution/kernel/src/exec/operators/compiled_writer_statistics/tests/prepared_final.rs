@@ -101,6 +101,9 @@ fn source() -> Source {
         calls.push(PreparedWriterAggregateCall::new(
             kernel.clone(),
             call.intermediate_input_slot_id,
+            writer_multiplex_layout
+                .slot_position(call.intermediate_input_slot_id)
+                .unwrap(),
             call.final_output_slot_id,
             ordinal + 1,
             owner.storage_lifetime(),
@@ -126,12 +129,12 @@ fn source() -> Source {
         },
     )
     .unwrap();
-    let unpivot = final_aggregates
-        .unpivot
+    let statistics = final_aggregates
+        .statistics
         .as_ref()
         .expect("actual grouped declaration");
-    let grouping_input = unpivot.grouping_input_slot_id;
-    let grouping_output = unpivot.grouping_output_slot_id;
+    let grouping_input = statistics.grouping_input_slot_id;
+    let grouping_output = statistics.grouping_output_slot_id;
     drop(owner);
     Source {
         state,
@@ -162,10 +165,9 @@ fn create(source: &Source) -> Box<WriterFinalAggregationStep> {
     operator
 }
 #[test]
-fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target() {
+fn prepared_statistics_preserve_large_and_small_bodies_in_one_target_row() {
     use arrow::array::BinaryArray;
     use arrow::record_batch::RecordBatch;
-    use novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_BODY_INDEX;
 
     let (program, _, state) = compiled_statistics_finish_fixture();
     let construction = try_runtime_input_construction_factory(
@@ -176,8 +178,7 @@ fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target
     .unwrap();
     let node = program.graph().root();
     let ProgramNodeKind::TableFinish {
-        writer_multiplex_layout,
-        ..
+        root_result_layout, ..
     } = program.graph().nodes()[node.index()].kind()
     else {
         panic!("fixture must bind the prepared TableFinish");
@@ -185,8 +186,11 @@ fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target
     let (_, statistics) = CompiledFinishStatistics::try_new(&program, node, state.error_state())
         .unwrap()
         .unwrap();
-    assert_eq!(statistics.plan.max_output_bytes, 1 << 20);
 
+    assert_eq!(statistics.grouping.position, 1);
+    assert_eq!(statistics.positions[&0], [1, 2]);
+    assert_eq!(statistics.calls[0].input.position, 4);
+    assert_eq!(statistics.calls[1].input.position, 5);
     // The compiled layout supplies the original writer relation to the
     // final aggregate. Build its actual grouped output declaration here.
     let owner = construction
@@ -198,11 +202,8 @@ fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target
         owner.as_ref(),
     )
     .unwrap();
-    let writer = construction
-        .create_compiled_chunk_schema(writer_multiplex_layout)
-        .unwrap();
     let root = construction
-        .create_compiled_chunk_schema(&statistics.root_port)
+        .create_compiled_chunk_schema(root_result_layout)
         .unwrap();
     // Supply the physical final values at the original grouped source boundary.
     let wide = vec![0xae; (1 << 20) + 1];
@@ -216,27 +217,26 @@ fn prepared_grouped_statistics_emits_a_legal_first_row_above_the_grouping_target
     let batch = RecordBatch::try_new(input.arrow_schema_ref(), arrays).unwrap();
     let chunk = Chunk::try_new_with_chunk_schema(batch, input).unwrap();
     let mut operator = statistics
-        .grouped_unpivot(
+        .statistics_rows(
             &RuntimeKernelControl::new(state.error_state()),
             chunk,
-            &writer,
             root,
             construction,
         )
         .unwrap();
 
+    let step = operator.drive_for_test(&state).unwrap();
+    assert!(matches!(step.next, NextStep::Finished));
     for (index, body) in bodies.into_iter().enumerate() {
-        let step = operator.drive_for_test(&state).unwrap();
-        let chunk = step.output.expect("one complete artifact");
+        let chunk = step.output.as_ref().expect("one complete target");
         assert_eq!(chunk.len(), 1);
         let actual = chunk
             .record_batch()
-            .column(ROOT_WRITE_RESULT_BODY_INDEX)
+            .column(8 + index)
             .as_any()
             .downcast_ref::<BinaryArray>()
             .unwrap();
         assert_eq!(actual.value(0), body);
-        assert_eq!(matches!(step.next, NextStep::Finished), index == 1);
     }
 }
 

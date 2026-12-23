@@ -207,13 +207,11 @@ fn logical_package(original: p::FragmentPackage) -> p::FragmentPackage {
             version: original.version(),
             fragment,
 
-            pruning: original.pruning().clone(),
             cuts,
             result: original.result().cloned(),
             parameters: original.parameters().clone(),
             scans: original.scans().clone(),
             writes: original.writes().clone(),
-            annotations: original.annotations().to_vec().into(),
             layouts: Default::default(),
         },
         admission(),

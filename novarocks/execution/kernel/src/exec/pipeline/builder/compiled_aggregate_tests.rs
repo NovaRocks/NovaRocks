@@ -121,7 +121,7 @@ fn version() -> PlanVersionId {
     PlanVersionId::try_new([97; 16]).unwrap()
 }
 
-fn result_port(
+pub(super) fn result_port(
     fragment: FragmentId,
     output: OutputPort,
     types: &[FunctionValueType],
@@ -634,8 +634,7 @@ fn grouped_count_plan(
 }
 
 pub(super) fn sliced_aggregate_program() -> (std::sync::Arc<LocalProgram>, Vec<Vec<Option<i64>>>) {
-    // Complete aggregation retains its existing 4,096-row transmission
-    // boundary. Include a full batch and an independent short tail.
+    // Cross the former fixed transmission boundary with a three-row policy.
     let keys = (0..4_109)
         .flat_map(|key| std::iter::repeat_n(Some(key), 1 + (key as usize % 3)))
         .chain([None, None])
@@ -814,7 +813,7 @@ const SUM_ROWS: [Row; 12] = [
     (Some(4), Some(2)),
 ];
 
-fn sum_catalog() -> novarocks_functions::PureEngineFunctionCatalog {
+pub(super) fn sum_catalog() -> novarocks_functions::PureEngineFunctionCatalog {
     super::aggregate_fixture::aggregate_catalog(&[(
         "sum",
         novarocks_functions::PureKernelAbi::AggregateWindowV1,

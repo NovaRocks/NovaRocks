@@ -16,9 +16,9 @@
 // under the License.
 
 use super::{
-    ClusterConfig, ClusterRole, CoordinationBudgets, DEFAULT_MEM_LIMIT_SPEC, MaxWait,
-    RpcIngressRuntimeConfig, RuntimeConfig, validate_query_control_config,
-    validate_root_producer_config, validate_task_execution_config,
+    ClusterConfig, ClusterRole, DEFAULT_MEM_LIMIT_SPEC, MaxWait, RpcIngressRuntimeConfig,
+    RuntimeConfig, validate_query_control_config, validate_root_producer_config,
+    validate_task_execution_config,
 };
 
 #[test]
@@ -260,10 +260,6 @@ fn task_execution_config_uses_operation_waits_and_independent_role_timeouts() {
     assert_eq!(runtime.task_client_timeout_ms, 120_000);
     assert_eq!(runtime.task_info_max_age_ms, 300_000);
     assert_eq!(
-        runtime.task_dispatch_control_permits,
-        CoordinationBudgets::DEFAULT.control_permits
-    );
-    assert_eq!(
         runtime.task_operation_create_wait_cap_ms,
         MaxWait::DEFAULT_CREATE.as_millis() as u64
     );
@@ -281,14 +277,11 @@ fn task_execution_config_uses_operation_waits_and_independent_role_timeouts() {
     reason = "The table-driven validation fixture keeps each field mutator explicit."
 )]
 fn task_execution_config_rejects_zero_values() {
-    let cases: [(&str, fn(&mut RuntimeConfig)); 8] = [
+    let cases: [(&str, fn(&mut RuntimeConfig)); 7] = [
         ("task.info.max-age", |r| r.task_info_max_age_ms = 0),
         ("task.client.timeout", |r| r.task_client_timeout_ms = 0),
         ("query.remote-task.max-error-duration", |r| {
             r.remote_task_max_error_duration_ms = 0
-        }),
-        ("task_dispatch_control_permits", |runtime| {
-            runtime.task_dispatch_control_permits = 0;
         }),
         ("task_preparation_max_workers", |runtime| {
             runtime.task_preparation_max_workers = 0;

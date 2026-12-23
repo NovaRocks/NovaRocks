@@ -1067,6 +1067,12 @@ pub(crate) struct PositionShardChunkSource {
     sender_ordinal: usize,
 }
 
+impl PartialEq for PositionShardChunkSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.sender_ordinal == other.sender_ordinal && Arc::ptr_eq(&self.roster, &other.roster)
+    }
+}
+
 impl PositionShardWriterSources {
     pub(crate) fn matches_receiver(
         &self,

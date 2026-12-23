@@ -65,20 +65,18 @@ fn admission() -> FragmentPackageAdmission {
 }
 fn input(fixture: Fixture, cuts: FragmentCuts) -> FragmentPackageInput {
     fixture.checked().unwrap();
-    let pruning =
-        FrozenFragmentPruning::try_new(fixture.fragment.id(), vec![], &Control::default()).unwrap();
+
     FragmentPackageInput {
         constants: ConstantPools::empty(),
 
         version: PlanVersionId::try_new([17; 16]).unwrap(),
         fragment: fixture.fragment,
-        pruning,
+
         cuts,
         result: None,
         parameters: SemanticParameters::default(),
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
-        annotations: Box::default(),
         layouts: Default::default(),
     }
 }
@@ -325,8 +323,8 @@ fn policy() -> ConstantPolicy {
 }
 
 #[test]
-fn owned_finalization_runs_final_package_constants_parameters_pruning_and_cuts() {
-    for fault in 0..4 {
+fn owned_finalization_runs_final_package_constants_parameters_and_cuts() {
+    for fault in 0..3 {
         let mut source = input(unsafe_filter(), FragmentCuts::default());
         match fault {
             0 => {
@@ -354,11 +352,6 @@ fn owned_finalization_runs_final_package_constants_parameters_pruning_and_cuts()
                 .unwrap()
             }
             2 => {
-                source.pruning =
-                    FrozenFragmentPruning::try_new(FragmentId::new(42), vec![], &Control::default())
-                        .unwrap()
-            }
-            3 => {
                 source.cuts.outbound = Box::from([OutboundFragmentCut {
                     edge: EdgeId::new(u32::MAX),
                     kind: EdgeKind::Stream,
@@ -388,11 +381,7 @@ fn owned_finalization_runs_final_package_constants_parameters_pruning_and_cuts()
                 FragmentPackageError::Constant(ConstantReferenceError::UnusedPools)
             )),
             1 => assert!(matches!(error, FragmentPackageError::UnusedParameters)),
-            2 => assert!(matches!(
-                error,
-                FragmentPackageError::Pruning(FrozenPruningError::WrongFragment)
-            )),
-            3 => assert!(matches!(error, FragmentPackageError::Structure(_))),
+            2 => assert!(matches!(error, FragmentPackageError::Structure(_))),
             _ => unreachable!(),
         }
         prefixes(&source, false, true);

@@ -83,18 +83,16 @@ fn input() -> FragmentPackageInput {
         .unwrap()
         .with_calls_observed(vec![], &control)
         .unwrap();
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &control).unwrap();
+
     FragmentPackageInput {
         version: PlanVersionId::try_new([1; 16]).unwrap(),
         fragment,
-        pruning,
         cuts: FragmentCuts::default(),
         result: None,
         parameters: SemanticParameters::default(),
         constants: novarocks_physical_plan::ConstantPools::empty(),
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
-        annotations: Box::default(),
         layouts: Default::default(),
     }
 }
@@ -108,10 +106,9 @@ fn public_semantics_projection_preserves_explicit_empty_components_and_same_pack
     let encoded = encode_fragment_semantics(&package, &Control::default()).unwrap();
     assert!(encoded.parameters.entries.is_empty());
     assert!(encoded.calls.entries.is_empty());
-    assert!(encoded.pruning.witnesses.is_empty());
     let decoded =
         decode_fragment_semantics(package.fragment(), &encoded, &Control::default()).unwrap();
-    let (parameters, calls, pruning) = decoded.into_parts();
+    let (parameters, calls) = decoded.into_parts();
     let fragment = original
         .fragment
         .clone()
@@ -124,7 +121,7 @@ fn public_semantics_projection_preserves_explicit_empty_components_and_same_pack
         FragmentPackageInput {
             parameters,
             fragment,
-            pruning,
+
             ..original
         },
         package_admission(),
@@ -137,11 +134,9 @@ fn public_semantics_projection_preserves_explicit_empty_components_and_same_pack
     assert_eq!(reconstructed.cuts(), package.cuts());
     assert_eq!(reconstructed.result(), package.result());
     assert!(reconstructed.calls().entries().is_empty());
-    assert!(reconstructed.pruning().witnesses().is_empty());
     assert!(reconstructed.constants().entries().is_empty());
     assert!(reconstructed.scans().is_empty());
     assert!(reconstructed.writes().is_empty());
-    assert!(reconstructed.annotations().is_empty());
 }
 
 #[test]
@@ -160,7 +155,7 @@ fn decoded_semantic_parts_require_actual_package_parameter_closure() {
             },
         )),
     });
-    let (parameters, calls, pruning) =
+    let (parameters, calls) =
         decode_fragment_semantics(package.fragment(), &encoded, &Control::default())
             .unwrap()
             .into_parts();
@@ -183,7 +178,6 @@ fn decoded_semantic_parts_require_actual_package_parameter_closure() {
             FragmentPackageInput {
                 parameters,
                 fragment,
-                pruning,
                 ..original
             },
             package_admission(),
@@ -245,18 +239,11 @@ fn ordinary_decode_failure_observes_completed_tail_and_preserves_control_categor
     let package =
         FragmentPackage::try_new(input(), package_admission(), &Control::default()).unwrap();
     let encoded = encode_fragment_semantics(&package, &Control::default()).unwrap();
-    for malformed_parameters in [false, true] {
+    {
         let mut bad = encoded.clone();
-        if malformed_parameters {
-            bad.parameters
-                .entries
-                .push(wire::SemanticParameter { id: 0, value: None });
-        } else {
-            bad.pruning.witnesses.push(wire::PruningDomainWitness {
-                target: None,
-                sources: vec![],
-            });
-        }
+        bad.parameters
+            .entries
+            .push(wire::SemanticParameter { id: 0, value: None });
         assert!(matches!(
             decode_fragment_semantics(package.fragment(), &bad, &Control::default()),
             Err(SemanticsCodecError::InvalidShape(_))
@@ -288,9 +275,6 @@ fn nested_owner_control_failures_keep_the_original_semantics_codec_category() {
             SemanticsCodecError::from(FrozenCallError::Control(error.clone())),
             SemanticsCodecError::from(ControlCodecError::Flow(
                 novarocks_scalar_types::ExpressionControlFlowError::Control(error.clone()),
-            )),
-            SemanticsCodecError::from(FrozenPruningError::Structure(
-                PruningStructureError::Source(PredicateSourceError::Control(error.clone())),
             )),
         ] {
             assert_eq!(projected, SemanticsCodecError::Control(error.clone()));

@@ -22,8 +22,7 @@ use crate::units::{compiled_root, input_ordinal};
 use novarocks_local_compiler::FragmentCompileError;
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, EvaluationDemand, MAX_CONTROL_USE_REFERENCES,
-    PureCompileControl,
+    CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -164,19 +163,22 @@ fn union_flow_every_actual_small_control_prefix_preserves_all_three_first_causes
     }
 }
 #[test]
-fn union_flow_reference_ceiling_refuses_before_reserve_or_output_publication() {
-    // Four real source roots coexist with both normalization branches. No raw
-    // malformed flow or duplicate numeric use is needed to exceed the sum.
-    let width = MAX_CONTROL_USE_REFERENCES / 2;
+fn union_flow_last_projection_occurrence_survives_each_normalization() {
+    let width = 13;
     let source = fixture::fixture_width(width);
     let original = source.package.clone();
-    let control = Control::default();
-    assert!(matches!(
-        fixture::compile(&source, &fixture::functions(), &control),
-        Err(FragmentCompileError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
+    let program = fixture::compile(&source, &fixture::functions(), &Control::default()).unwrap();
+    let roots = synthetic(&program);
+    assert_eq!(roots.len(), 2);
+    for branch in roots {
+        assert_eq!(branch.len(), width);
+        let (unit, root) = compiled_root(&program, branch[width - 1]);
+        assert_eq!(
+            unit.control_flow().uses()[&root.use_id].definition,
+            root.definition
+        );
+        assert_eq!(root.demand, EvaluationDemand::Value);
+    }
     assert!(std::sync::Arc::ptr_eq(&source.package, &original));
     assert_eq!(source.package.fragment().nodes().len(), 3);
 }

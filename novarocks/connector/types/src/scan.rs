@@ -94,8 +94,8 @@ impl StaticScanDynamicFilter {
     }
 }
 
-/// Public facts for one side of a frozen scan. Only Full supplies evidence
-/// to a pruning witness. The other variants retain just the binding contract.
+/// Public facts for one side of a frozen scan. Only Full carries domain
+/// values. The other variants retain just the binding contract.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ScanPredicate {
     All,

@@ -201,3 +201,96 @@ fn values_enters_the_scan_union_through_a_single_copy_round_robin_edge() {
         ) && node.inputs.contains(&edge.destination.node)
     }));
 }
+
+#[test]
+fn comparison_set_operations_reuse_both_exact_join_outputs() {
+    use super::join_distribution::{hash_edges, partitioned_query};
+    for op in ["INTERSECT", "EXCEPT"] {
+        let compiled = partitioned_query(
+            &format!(
+                "SELECT a.ak FROM a JOIN b ON a.ak=b.bk {op} SELECT c.ck FROM c JOIN d ON c.ck=d.dk"
+            ),
+            &["ak", "bk", "ck", "dk"],
+        );
+        let plan = compiled.plan();
+        assert_eq!(
+            hash_edges(plan),
+            [vec!["ak"], vec!["bk"], vec!["ck"], vec!["dk"]]
+        );
+        let stage = plan
+            .fragments()
+            .values()
+            .find(|f| {
+                f.nodes()
+                    .values()
+                    .any(|n| matches!(n.kind, NodeKind::SetOp { .. }))
+            })
+            .unwrap();
+        assert_eq!(
+            stage
+                .nodes()
+                .values()
+                .filter(|n| matches!(n.kind, NodeKind::HashJoin { .. }))
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn intersection_repartitions_above_window_and_ordered_aggregate() {
+    use super::join_distribution::partitioned_query;
+    for (statement, window) in [
+        (
+            "SELECT k,n,row_number() OVER (PARTITION BY k,n ORDER BY k) AS rn FROM g",
+            true,
+        ),
+        (
+            "SELECT k,n,array_agg(k ORDER BY k) AS items FROM g GROUP BY k,n",
+            false,
+        ),
+    ] {
+        let predicate = if window {
+            "rn=1"
+        } else {
+            "cardinality(items)=1"
+        };
+        let sql = format!(
+            "WITH g AS (SELECT k,count(*) AS n FROM a GROUP BY k), w AS ({statement})
+            SELECT k,n FROM w WHERE {predicate} INTERSECT SELECT k,v FROM b"
+        );
+        let compiled = partitioned_query(&sql, &["k", "v"]);
+        let plan = compiled.plan();
+        let stage = plan
+            .fragments()
+            .values()
+            .find(|f| {
+                f.nodes().values().any(|node| match &node.kind {
+                    NodeKind::Window(_) => window,
+                    NodeKind::Aggregate { group_by, .. } => !window && group_by.len() == 2,
+                    _ => false,
+                })
+            })
+            .expect("second grouping or window");
+        assert!(stage.nodes().values().any(
+            |node| matches!(&node.kind,NodeKind::Aggregate{group_by,..} if group_by.len()==1)
+        ));
+        let outgoing = plan
+            .edges()
+            .values()
+            .find(|edge| edge.source.fragment == stage.id())
+            .unwrap();
+        let Distribution::Hash { keys, .. } = &outgoing.partitioning.source else {
+            panic!("comparison requires both keys")
+        };
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys.as_ref(), outgoing.source.projection.as_ref());
+        let target = &plan.fragments()[&outgoing.destination.fragment];
+        assert!(
+            target
+                .nodes()
+                .values()
+                .any(|node| matches!(node.kind, NodeKind::SetOp { .. }))
+        );
+    }
+}

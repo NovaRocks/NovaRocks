@@ -17,14 +17,13 @@
 
 //! Passive messages exchanged by the logical execution and attempt cores.
 //!
-//! Request tokens correlate exactly one prepaid reply. Failure values are
-//! concrete passive facts; host object references remain with their owner.
+//! The writer delivers replies in order. Send and abort identities
+//! correlate asynchronous operations with their original decisions.
 
 use crate::{
     AttemptActionId, AttemptActivationIdentity, AttemptComputationCut, AttemptConvergenceClosure,
-    AttemptConvergenceMode, AttemptIssueSettlement, AttemptRequestToken, AttemptRootProjection,
-    AttemptStopReason, ExecutionFailure, MonotonicInstant, ResultNodeExecutionWithdrawal,
-    RuntimeFilterDiagnostic,
+    AttemptConvergenceMode, AttemptIssueSettlement, AttemptRootProjection, AttemptStopReason,
+    ExecutionFailure, MonotonicInstant, ResultNodeExecutionWithdrawal, RuntimeFilterDiagnostic,
 };
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, NodeExecutionRef, NodeExecutionState, OperationOutcome,
@@ -99,10 +98,9 @@ pub enum LogicalToAttemptBody {
         reason: AttemptStopReason,
         failure: ExecutionFailure,
     },
-    /// Must share the observation source FIFO, including across mailbox classes.
-    SealRequest { token: AttemptRequestToken },
+    /// Share the order of frames reserved by the status readers.
+    SealRequest,
     TerminalControlDemand {
-        token: AttemptRequestToken,
         root: TaskIdentity,
     },
     BeginConvergence {
@@ -116,7 +114,6 @@ pub enum LogicalToAttemptBody {
 #[derive(Clone, Debug)]
 pub struct AttemptToLogical {
     pub activation: AttemptActivationIdentity,
-    pub action: AttemptActionId,
     pub body: AttemptToLogicalBody,
 }
 
@@ -139,25 +136,12 @@ pub enum AttemptToLogicalBody {
     },
     RootStatus(Box<AttemptRootProjection>),
     SealResult {
-        token: AttemptRequestToken,
         result: Result<std::sync::Arc<[ResultNodeExecutionWithdrawal]>, ExecutionFailure>,
     },
     TerminalControlResult {
-        token: AttemptRequestToken,
         result: Result<(), ExecutionFailure>,
     },
     AttemptTerminal(AttemptTerminal),
-    /// The failed core is never read to reconstruct this host-authored fact.
-    AttemptLost {
-        failure: ExecutionFailure,
-        unknown_node_executions: Box<[NodeExecutionRef]>,
-        unresolved_actions: Box<[AttemptActionId]>,
-    },
-    /// Final handoff from the original failure supervisor. Each decision
-    /// crossed its own receipt boundary before that node's cleanup deadline.
-    SupervisorSettled {
-        confirmed: Box<[(NodeExecutionRef, WorkerClosure)]>,
-    },
     /// The original computation profile has been published. Lifecycle RF
     /// telemetry has its own observers and is not this acknowledgement.
     DiagnosticsPublished,

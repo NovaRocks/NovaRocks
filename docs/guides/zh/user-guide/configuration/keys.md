@@ -222,7 +222,6 @@
 | [`novarocks.runtime.scan-range-process-window`](runtime-keys.md#novarocksruntimescan-range-process-window) | worker | supported |
 | [`novarocks.runtime.scan-range-queue-capacity`](runtime-keys.md#novarocksruntimescan-range-queue-capacity) | worker | supported |
 | [`novarocks.runtime.scan-range-source-window`](runtime-keys.md#novarocksruntimescan-range-source-window) | worker | supported |
-| [`novarocks.runtime.task-dispatch-control-permits`](runtime-keys.md#novarocksruntimetask-dispatch-control-permits) | coordinator | supported |
 | [`novarocks.runtime.task-operation-create-wait-cap-ms`](runtime-keys.md#novarocksruntimetask-operation-create-wait-cap-ms) | coordinator | supported |
 | [`novarocks.runtime.task-operation-update-wait-cap-ms`](runtime-keys.md#novarocksruntimetask-operation-update-wait-cap-ms) | coordinator | supported |
 | [`novarocks.runtime.task-preparation-max-workers`](runtime-keys.md#novarocksruntimetask-preparation-max-workers) | worker | supported |

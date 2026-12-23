@@ -80,14 +80,16 @@ impl novarocks_failure_types::FailureProjection for RootArrayStorageError {
 
 /// Check standard Arrow representations without scanning rows or buffers.
 pub(super) fn validate_carriers(
+    client: bool,
     batch: &RecordBatch,
     inspect_type: &mut dyn FnMut(&DataType) -> Result<(), RootArrayStorageError>,
 ) -> Result<(), RootArrayStorageError> {
-    if batch.num_columns() > RootProfileV1::MAX_COLUMNS {
+    if client && batch.num_columns() > RootProfileV1::MAX_COLUMNS {
         return Err(RootArrayStorageError::WorkExceeded);
     }
     let mut state = Inspection {
         nodes: 0,
+        client,
         inspect_type,
     };
     for array in batch.columns() {
@@ -98,6 +100,7 @@ pub(super) fn validate_carriers(
 
 struct Inspection<'a> {
     nodes: usize,
+    client: bool,
     inspect_type: &'a mut dyn FnMut(&DataType) -> Result<(), RootArrayStorageError>,
 }
 impl Inspection<'_> {
@@ -176,7 +179,7 @@ impl Inspection<'_> {
         self.nodes = self
             .nodes
             .checked_add(1)
-            .filter(|nodes| *nodes <= 2 * RootProfileV1::SCHEMA_TYPE_NODES)
+            .filter(|nodes| !self.client || *nodes <= 2 * RootProfileV1::SCHEMA_TYPE_NODES)
             .ok_or(RootArrayStorageError::WorkExceeded)?;
         if depth > RootProfileV1::MAX_DEPTH {
             return Err(RootArrayStorageError::WorkExceeded);
@@ -215,6 +218,7 @@ fn exact<T: Array + 'static>(array: &dyn Array) -> Result<&T, RootArrayStorageEr
 pub(crate) fn validate_array(array: &dyn Array) -> Result<(), RootArrayStorageError> {
     Inspection {
         nodes: 0,
+        client: true,
         inspect_type: &mut |_| Ok(()),
     }
     .array(array, 0)

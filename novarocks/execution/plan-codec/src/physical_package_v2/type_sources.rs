@@ -32,7 +32,7 @@ use novarocks_physical_plan as p;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum BindingOccurrence {
     Scalar {
         node: p::NodeId,
@@ -63,7 +63,7 @@ pub(crate) enum BindingOccurrence {
 }
 
 /// A static source key keeps unit definitions separate from relation sites.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum RequestAddress {
     Unit {
         node: p::NodeId,
@@ -72,13 +72,13 @@ pub(crate) enum RequestAddress {
     Relation(p::PhysicalCallSite),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum CutDirection {
     Inbound,
     Outbound,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum PackageTypeOwner {
     Value(p::ValueId),
     SystemRelation(p::NodeId),
@@ -118,7 +118,7 @@ pub(crate) enum PackageTypeOwner {
     Recipe(p::NodeId),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) enum PackageTypeChannel {
     Value,
     Result(usize),
@@ -158,7 +158,7 @@ pub(crate) enum PackageTypeChannel {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct PackageTypeOccurrence {
     pub fragment: p::FragmentId,
     pub owner: PackageTypeOwner,
@@ -631,7 +631,6 @@ pub(crate) fn visit_package_type_sources_admitted_in<'source, E: From<CompileCon
             | p::NodeKind::SetOp { .. }
             | p::NodeKind::Values { .. }
             | p::NodeKind::Repeat { .. }
-            | p::NodeKind::Unpivot { .. }
             | p::NodeKind::GenerateSeries { .. }
             | p::NodeKind::AssertOneRow(_)
             | p::NodeKind::PositionShard(_)

@@ -246,11 +246,11 @@ fn all_origins() -> Vec<(p::ValueOrigin, wire::value_origin::Kind)> {
         (
             p::ValueOrigin::WriterDerived {
                 writer_node: p::NodeId::new(u32::MAX),
-                kind: p::WriterDerivedKind::GroupingKey,
+                kind: p::WriterDerivedKind::ProjectedInput,
             },
             wire::value_origin::Kind::WriterDerived(wire::WriterDerivedOrigin {
                 writer_node_id: Some(u32::MAX),
-                kind: 7,
+                kind: 8,
             }),
         ),
     ]

@@ -40,10 +40,9 @@ use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
     AggregateBinding, AggregatePhase, ConstantPoolId, ConstantPools, ConstantReference,
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind,
-    NullOrdering, PhysicalCallSite, PipelineDopDomain, PlanLimits, PlanVersionId, ResultField,
-    ResultPort, SortDirection, SortExpr, SortMode, StaticFunctionArgument, ValueOrigin,
-    WindowCallSpec, WindowSpec,
+    FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind, NullOrdering, PhysicalCallSite,
+    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, SortDirection, SortExpr,
+    SortMode, StaticFunctionArgument, ValueOrigin, WindowCallSpec, WindowSpec,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionEffects,
@@ -656,7 +655,6 @@ pub fn package(
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     };
-    let id = fragment.id();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -664,13 +662,11 @@ pub fn package(
 
                 version: PlanVersionId::try_new([97; 16]).unwrap(),
                 fragment,
-                pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters,
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             crate::testkit::ADMISSION,

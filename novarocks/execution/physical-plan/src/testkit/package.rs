@@ -66,20 +66,17 @@ pub fn package_input(
     fragment: Fragment,
     fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
 ) -> FragmentPackageInput {
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), Vec::new(), &Control).unwrap();
     let parameters = SemanticParameters::default();
     FragmentPackageInput {
         constants: fixture_constants.for_fragment(&fragment),
 
         version: version(),
-        pruning,
         fragment,
         cuts: FragmentCuts::default(),
         result: None,
         parameters,
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
-        annotations: Box::default(),
         layouts: Default::default(),
     }
 }
@@ -213,13 +210,11 @@ pub fn assert_no_constant_package_equal(left: &FragmentPackage, right: &Fragment
     assert_eq!(left.version(), right.version());
     assert_eq!(left.fragment(), right.fragment());
     assert_eq!(left.calls(), right.calls());
-    assert_eq!(left.pruning(), right.pruning());
     assert_eq!(left.cuts(), right.cuts());
     assert_eq!(left.result(), right.result());
     assert_eq!(left.parameters(), right.parameters());
     assert_eq!(left.scans(), right.scans());
     assert_eq!(left.writes(), right.writes());
-    assert_eq!(left.annotations(), right.annotations());
 }
 
 pub fn parameter_fragment(reference: novarocks_scalar_types::SemanticParameterRef) -> Fragment {
@@ -461,19 +456,7 @@ pub fn package_admissions(
         .collect()
 }
 
-pub fn fixture_pruning_tables(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FrozenFragmentPruning> {
-    plan.fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, Vec::new(), &Control).unwrap(),
-            )
-        })
-        .collect()
-}
-
-/// Extract the plan's own parameter bindings with explicit empty pruning tables.
+/// Extract the plan's own parameter bindings.
 pub fn extract(
     plan: &PhysicalPlan,
     scans: &BTreeMap<ConnectorReadOccurrenceId, FrozenConnectorRead>,
@@ -483,7 +466,6 @@ pub fn extract(
         plan,
         scans,
         &BTreeMap::new(),
-        &fixture_pruning_tables(plan),
         &package_admissions(plan),
         &Control,
     )

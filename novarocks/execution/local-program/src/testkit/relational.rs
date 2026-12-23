@@ -825,88 +825,38 @@ struct Table {
     pub counts: Arc<Counts>,
 }
 
-struct Cursor<'a> {
-    input: SelectedTableInput<'a, 'a>,
-    pub counts: Arc<Counts>,
-    position: usize,
-}
-
-impl Drop for Cursor<'_> {
-    fn drop(&mut self) {
-        self.counts.instance_drop.fetch_add(1, Ordering::Relaxed);
-    }
-}
-
 impl PreparedTableKernel for Table {
     fn contract(&self) -> &Arc<TableCallContract> {
         &self.contract
     }
-    fn cursor_retained_upper_bound(&self, _: usize) -> Result<usize, KernelFailure> {
-        Ok(size_of::<Cursor<'_>>())
-    }
-    fn begin_selected<'a>(
-        self: Arc<Self>,
-        input: SelectedTableInput<'a, 'a>,
+    fn expansion_lengths(
+        &self,
+        arguments: &[ArrayRef],
         control: &dyn KernelEvaluationControl,
-    ) -> Result<Box<dyn TableKernelCursor + 'a>, KernelFailure> {
+    ) -> Result<Vec<usize>, KernelFailure> {
         control.checkpoint(1)?;
         self.counts.begin.fetch_add(1, Ordering::Relaxed);
-        Ok(Box::new(Cursor {
-            input,
-            counts: self.counts.clone(),
-            position: 0,
-        }))
+        Ok(vec![1; arguments[0].len()])
     }
-}
-
-impl TableKernelCursor for Cursor<'_> {
-    fn next(
-        &mut self,
-        capacity: TableStepCapacity,
+    fn expand(
+        &self,
+        arguments: &[ArrayRef],
+        ranges: &[ExpansionRange],
         control: &dyn KernelEvaluationControl,
-    ) -> Result<TableCursorStep, KernelFailure> {
+    ) -> Result<Box<[ArrayRef]>, KernelFailure> {
         control.checkpoint(1)?;
-        let selection = self.input.selection();
-        if capacity.page.rows == 0 || capacity.page.completions == 0 {
-            return Ok(TableCursorStep::CapacityRequired(
-                TableCapacityRequirements {
-                    row: capacity.page.rows == 0,
-                    completion: capacity.page.completions == 0,
-                    parent_error: false,
-                },
-            ));
-        }
-        let end = selection
-            .len()
-            .min(self.position + capacity.page.rows.min(capacity.page.completions));
-        let output: ArrayRef = Arc::new(Int64Array::from(
-            (self.position..end)
-                .map(|ordinal| {
-                    number(
-                        self.input.arguments()[0],
-                        ordinal,
-                        selection.row(ordinal).unwrap(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-        ));
-        let parents: Box<[usize]> = (self.position..end).collect();
-        self.position = end;
-        Ok(TableCursorStep::Page(OwnedTableOutputPage {
-            columns: vec![output].into(),
-            parent_ordinals: parents.clone(),
-            completed_parents: parents,
-            parent_errors: Box::default(),
-            eof: end == selection.len(),
-        }))
-    }
-    fn finish(&mut self, control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
-        control.checkpoint(1)?;
-        self.counts.finish.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-    fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
+        let values = ranges
+            .iter()
+            .map(|range| {
+                assert_eq!((range.start, range.len), (0, 1));
+                number(
+                    EvaluatedArgument::Column(&arguments[0]),
+                    range.parent,
+                    range.parent,
+                )
+            })
+            .collect::<Vec<_>>();
+        Ok(Box::new([Arc::new(Int64Array::from(values)) as ArrayRef]))
     }
 }
 
@@ -1191,7 +1141,7 @@ pub fn writer_program(
                         intermediate_input_slot_id: SlotId::new(final_input_slot),
                         final_output_slot_id: SlotId::new(999),
                     }],
-                    unpivot: None,
+                    statistics: None,
                 },
             },
             final_layout.clone(),

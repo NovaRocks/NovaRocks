@@ -21,16 +21,14 @@
 use super::*;
 use crate::fixtures::recipe::ReadCloseGate;
 use crate::query_execution::lifecycle_plan::AttemptCredentialStorage;
-use crate::task_execution::host::transport::{
-    OriginalSendHandoff, OriginalSendHandoffFixture, OriginalSendTarget,
-};
+use crate::task_execution::activation::release::ResourceExit;
+use crate::task_execution::send::job::HeaderPause;
 use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::TaskIdentity;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
 };
-use tokio::sync::watch;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OriginalEstablishFixtureRefusal {
@@ -54,11 +52,10 @@ pub(crate) struct OriginalInstallRow {
         Arc<crate::rpc::task_result_transport::OriginalRootReadObservation>,
     released: AtomicBool,
     changed: tokio::sync::Notify,
-    actual_exit: Mutex<Option<watch::Receiver<bool>>>,
-    actual_actor: Mutex<Option<novarocks_control_runtime_core::identity::ActorId>>,
+    actual_exit: Mutex<Option<ResourceExit>>,
     original_disposal_gate: Mutex<Option<Weak<ReadCloseGate>>>,
     establish_target: Mutex<Option<NodeExecutionRef>>,
-    establish_handoff: Mutex<Weak<OriginalSendHandoff>>,
+    establish_handoff: Mutex<Option<Arc<HeaderPause>>>,
 }
 impl OriginalInstallProbe {
     pub(crate) fn row(&self, index: usize) -> Option<Arc<OriginalInstallRow>> {
@@ -101,10 +98,9 @@ impl OriginalInstallProbe {
             released: AtomicBool::new(false),
             changed: tokio::sync::Notify::new(),
             actual_exit: Mutex::new(None),
-            actual_actor: Mutex::new(None),
             original_disposal_gate: Mutex::new(None),
             establish_target: Mutex::new(None),
-            establish_handoff: Mutex::new(Weak::new()),
+            establish_handoff: Mutex::new(None),
         });
         rows.push(row.clone());
         row
@@ -129,23 +125,13 @@ impl OriginalInstallRow {
             return Err(OriginalEstablishFixtureRefusal::AlreadyConfigured);
         }
         *configured = Some(target);
+        *self.establish_handoff.lock().unwrap() = Some(Arc::new(HeaderPause::new(target)));
         Ok(())
     }
 
-    pub(crate) fn original_establish_handoff(&self) -> Option<Arc<OriginalSendHandoff>> {
-        self.establish_handoff.lock().unwrap().upgrade()
+    pub(crate) fn original_establish_handoff(&self) -> Option<Arc<HeaderPause>> {
+        self.establish_handoff.lock().unwrap().clone()
     }
-
-    pub(super) fn original_send_handoff_fixture(&self) -> Option<OriginalSendHandoffFixture<'_>> {
-        self.establish_target
-            .lock()
-            .unwrap()
-            .map(|node_execution| OriginalSendHandoffFixture {
-                target: OriginalSendTarget::CreationHeader(node_execution),
-                observation: &self.establish_handoff,
-            })
-    }
-
     pub(crate) fn hold_original_disposal(&self, original: &Arc<ReadCloseGate>) {
         assert!(!self.released.load(Ordering::Acquire));
         assert!(
@@ -178,27 +164,18 @@ impl OriginalInstallRow {
             notified.await;
         }
     }
-    pub(super) fn bind_actual_exit(
-        &self,
-        original: watch::Receiver<bool>,
-        actor: novarocks_control_runtime_core::identity::ActorId,
-    ) {
-        assert!(self.actual_actor.lock().unwrap().replace(actor).is_none());
+    pub(super) fn bind_actual_exit(&self, original: ResourceExit) {
         assert!(self.actual_exit.lock().unwrap().replace(original).is_none());
-    }
-    pub(crate) fn actual_actor(&self) -> Option<novarocks_control_runtime_core::identity::ActorId> {
-        *self.actual_actor.lock().unwrap()
     }
     pub(crate) fn actual_exit_observed(&self) -> bool {
         self.actual_exit
             .lock()
             .unwrap()
             .as_ref()
-            .is_some_and(|original| *original.borrow())
+            .is_some_and(ResourceExit::confirmed)
     }
 }
 
-/// The original bound manifest before control admission and Source install.
 pub(crate) struct OriginalCandidateObservation {
     pub(crate) execution: novarocks_execution_types::QueryExecutionId,
     pub(crate) root: TaskIdentity,

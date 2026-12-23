@@ -32,7 +32,6 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{
     BindingRequirement, LocalProgram, ProgramCallSite, ProgramChannelLayoutRole,
     ProgramChannelSite, ProgramNodeKind, ProgramRootRef, ProgramStateTemplate, StaticSinkProgram,
-    UnpivotConstant as LocalConstant,
 };
 use novarocks_physical_plan::{FragmentPackage, NodeId, *};
 use novarocks_scalar_types::{
@@ -256,7 +255,7 @@ fn finish_fragment_reads_the_writer_relation_and_publishes_the_root_relation() {
         panic!("the finish fragment roots at its TableFinish");
     };
     assert_eq!(expected_targets.len(), 1);
-    assert!(final_aggregates.calls.is_empty() && final_aggregates.unpivot.is_none());
+    assert!(final_aggregates.calls.is_empty() && final_aggregates.statistics.is_none());
     let [input] = inputs.as_slice() else {
         panic!("one writer-result receiver");
     };
@@ -275,7 +274,7 @@ fn finish_fragment_reads_the_writer_relation_and_publishes_the_root_relation() {
         writer_multiplex_layout.schema(),
         receiver.output_layout().schema()
     );
-    // The Root relation keeps its exact nested child names.
+    // A write without statistics has only the fixed Root prefix.
     assert_eq!(
         names(root_result_layout),
         [
@@ -283,25 +282,12 @@ fn finish_fragment_reads_the_writer_relation_and_publishes_the_root_relation() {
             "write_target_ordinal",
             "row_count",
             "commit_fragment",
-            "input_fields",
-            "blob_type",
-            "body",
-            "properties",
             "requested",
             "matched",
             "insufficient_keys",
             "insufficient_fingerprint"
         ]
     );
-    let properties = root_result_layout.schema().field(7);
-    let DataType::Map(entries, false) = properties.data_type() else {
-        panic!("properties is a map");
-    };
-    assert_eq!(entries.name(), "entries");
-    let DataType::List(item) = root_result_layout.schema().field(4).data_type() else {
-        panic!("input_fields is a list");
-    };
-    assert_eq!(item.name(), "item");
     assert!(program.write_recipes().is_empty());
     assert!(
         graph
@@ -444,11 +430,9 @@ fn a_writer_call_input_is_its_own_materialized_occurrence_and_the_frozen_prepara
 }
 
 /// Each final call merges its auxiliary receiver channel into a fresh
-/// internal final channel; the grouped Unpivot groups by the receiver's
-/// target ordinal, passes it through to the Root's, and expands each target
-/// mapping's final value with its list, blob-type root and map constants.
+/// internal channel. The finish selects both outputs in the target's order.
 #[test]
-fn finish_final_calls_and_the_grouped_unpivot_lower_onto_their_relations() {
+fn finish_selects_final_calls_on_their_bound_relations() {
     let fixture = statistics_fixture(
         &IcebergFunctionBundle,
         ICEBERG_THETA_AGGREGATE_NAME,
@@ -471,10 +455,7 @@ fn finish_final_calls_and_the_grouped_unpivot_lower_onto_their_relations() {
     };
     let receiver = graph.nodes()[inputs[0].index()].output_layout();
     assert_eq!(writer_multiplex_layout.slots(), receiver.slots());
-    let unpivot = final_aggregates
-        .unpivot
-        .as_ref()
-        .expect("a grouped Unpivot");
+    let statistics = final_aggregates.statistics.as_ref().unwrap();
     let mut internal = Vec::new();
     for (channel, call) in final_aggregates.calls.iter().enumerate() {
         assert_eq!(
@@ -501,7 +482,7 @@ fn finish_final_calls_and_the_grouped_unpivot_lower_onto_their_relations() {
             .expect("a typed final output channel");
         assert_eq!(output, &binary(false));
     }
-    internal.push(unpivot.grouping_output_slot_id);
+    internal.push(statistics.grouping_output_slot_id);
     // Every internal channel is fresh: no relation slot carries it.
     for slot in &internal {
         assert!(!receiver.slots().contains(slot));
@@ -510,47 +491,17 @@ fn finish_final_calls_and_the_grouped_unpivot_lower_onto_their_relations() {
     internal.sort();
     internal.dedup();
     assert_eq!(internal.len(), 3);
-    let root_slots = root_result_layout.slots();
-    assert_eq!(unpivot.grouping_input_slot_id, receiver.slots()[1]);
-    assert_eq!(unpivot.passthrough_output_slot_id, root_slots[1]);
-    assert_eq!(unpivot.value_output_slot_id, root_slots[6]);
+    assert_eq!(statistics.grouping_input_slot_id, receiver.slots()[1]);
+    assert_eq!(statistics.targets.len(), 1);
+    assert_eq!(statistics.targets[0].write_target_ordinal, 0);
     assert_eq!(
-        unpivot.literal_output_slot_ids,
-        [root_slots[4], root_slots[5], root_slots[7]]
+        statistics.targets[0].final_output_slots,
+        final_aggregates
+            .calls
+            .iter()
+            .map(|call| call.final_output_slot_id)
+            .collect::<Vec<_>>()
     );
-    assert_eq!(
-        (unpivot.max_output_rows, unpivot.max_output_bytes),
-        (1024, 1 << 20)
-    );
-    assert_eq!(unpivot.mappings.len(), 2);
-    for (mapping, lowered) in unpivot.mappings.iter().enumerate() {
-        assert_eq!(lowered.grouping_key, 0);
-        assert_eq!(
-            lowered.input_value_slot_id,
-            final_aggregates.calls[mapping].final_output_slot_id
-        );
-        let [
-            LocalConstant::Int32List(fields),
-            LocalConstant::Scalar { expr_id, nullable },
-            LocalConstant::Utf8Map(properties),
-        ] = lowered.constants.as_slice()
-        else {
-            panic!("mapping {mapping} keeps its list, scalar and map constants");
-        };
-        assert_eq!(fields, &vec![mapping as i32 + 1]);
-        assert!(properties.is_empty());
-        assert!(!nullable);
-        // The blob type is the actual node-unit constant root, preserving its CV source.
-        let unit = program.unit(expr_id.unit).unwrap();
-        let root = unit.root(expr_id.root).unwrap();
-        assert!(unit.control_flow().root_use_ids().contains(&root.use_id));
-        let novarocks_expression::StaticExprKind::Constant(value) =
-            unit.definitions().node(root.definition).unwrap().kind()
-        else {
-            panic!("actual grouped Unpivot blob constant")
-        };
-        assert_eq!(value.try_utf8().unwrap(), Some(BLOB_TYPE));
-    }
 }
 
 #[test]

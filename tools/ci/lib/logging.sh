@@ -30,11 +30,13 @@ ci_init_summary_state() {
   CI_STARTED_EPOCH="$(ci_epoch)"
   CI_STAGE_ROWS=""
   CI_SQL_ROWS=""
-  CI_SQL_CASE_ROWS=""
   CI_SYSTEM_ROWS=""
   CI_KNOWN_FAILURE_ROWS=""
-  CI_BLOCKED_ROWS=""
-  CI_FAILURE_TAIL=""
+  CI_FIRST_ERROR=""
+  CI_FIRST_LOG=""
+  CI_REPORT_STEP="initialization"
+  CI_REPORT_MEMBER=""
+  CI_REPORT_ISSUE=""
   CI_REPO_PATH=""
   CI_BRANCH_NAME=""
   CI_COMMIT_SHA=""
@@ -67,7 +69,7 @@ ci_rel_log() {
       printf "%s" "${log_path#"$CI_RUN_DIR"/}"
       ;;
     *)
-      printf "%s" "$log_path"
+      printf "%s" "external"
       ;;
   esac
 }
@@ -92,45 +94,6 @@ ci_record_sql_suite() {
   rel_log="$(ci_rel_log "$log_path")"
   CI_SQL_ROWS="${CI_SQL_ROWS}| ${suite} | ${suite_status} | ${duration}s | ${rel_log} | ${5:-unknown} |
 "
-  ci_record_sql_case_timings "$log_path"
-}
-
-ci_record_sql_case_timings() {
-  local log_path="$1"
-  local in_case_timings="false"
-  local line
-  local suite_name
-  local case_id
-  local case_status
-  local elapsed
-
-  [ -f "$log_path" ] || return 0
-
-  while IFS= read -r line || [ -n "$line" ]; do
-    if [ "$line" = "case timings (all):" ]; then
-      in_case_timings="true"
-      continue
-    fi
-
-    if [ "$in_case_timings" != "true" ]; then
-      continue
-    fi
-
-    case "$line" in
-      =*)
-        break
-        ;;
-    esac
-
-    if [[ "$line" =~ ^[[:space:]]+\[([^]]+)\][[:space:]]+([^[:space:]]+)[[:space:]]+([A-Z]+)[[:space:]]+([0-9]+(\.[0-9]+)?)s$ ]]; then
-      suite_name="${BASH_REMATCH[1]}"
-      case_id="${BASH_REMATCH[2]}"
-      case_status="${BASH_REMATCH[3]}"
-      elapsed="${BASH_REMATCH[4]}"
-      CI_SQL_CASE_ROWS="${CI_SQL_CASE_ROWS}| ${suite_name} | ${case_status} | ${case_id} | ${elapsed}s |
-"
-    fi
-  done <"$log_path"
 }
 
 ci_record_system_scenario() {
@@ -152,47 +115,15 @@ ci_record_sql_classification() {
   local case_name="$2"
   local status="$3"
   local error_code="$4"
-  local reason="$5"
-
-  suite="${suite//|/\\|}"
-  case_name="${case_name//|/\\|}"
-  status="${status//|/\\|}"
-  error_code="${error_code//|/\\|}"
-  reason="${reason//|/\\|}"
-
-  CI_KNOWN_FAILURE_ROWS="${CI_KNOWN_FAILURE_ROWS}| ${suite} | ${case_name} | ${status} | ${error_code} | ${reason} |
+  [[ "$error_code" =~ ^[A-Za-z0-9_.+-]+$ ]] || error_code="-"
+  CI_KNOWN_FAILURE_ROWS="${CI_KNOWN_FAILURE_ROWS}| ${suite} | ${case_name} | ${status} | ${error_code} |
 "
 }
 
-ci_record_blocked() {
-  local reason="$1"
-  local log_path="$2"
-  local rel_log
-  rel_log="$(ci_rel_log "$log_path")"
-  reason="${reason//|/\\|}"
-  CI_BLOCKED_ROWS="${CI_BLOCKED_ROWS}| ${reason} | ${rel_log} |
-"
-}
-
-ci_mark_failure_tail() {
-  local title="$1"
-  local log_path="$2"
-  local tail_text
-
-  if [ -f "$log_path" ]; then
-    tail_text="$(tail -40 "$log_path" 2>/dev/null || true)"
-  else
-    tail_text="log file not found: $log_path"
-  fi
-
-  CI_FAILURE_TAIL="$(cat <<EOF
-### ${title}
-
-\`\`\`text
-${tail_text}
-\`\`\`
-EOF
-)"
+ci_mark_failure() {
+  [ -z "$CI_FIRST_ERROR" ] || return 0
+  CI_FIRST_ERROR="$1"
+  CI_FIRST_LOG="$(ci_rel_log "$2")"
 }
 
 ci_render_summary() {
@@ -200,6 +131,8 @@ ci_render_summary() {
   local finished_at
   local finished_epoch
   local duration
+  local system_size="${SYSTEM_SCENARIO_CLUSTER_SIZE:-unknown}"
+  [[ "$system_size" =~ ^[0-9]+$ ]] || system_size=unknown
 
   finished_at="$(ci_now_utc)"
   finished_epoch="$(ci_epoch)"
@@ -214,7 +147,7 @@ ci_render_summary() {
       printf "# NovaRocks manual verification\n\n"
       printf -- "- Scope: %s\n- Collect all: %s\n" "${CI_SCOPE:-partial}" "${CI_COLLECT_ALL:-false}"
       if [ "${CARGO_ONLY:-false}" != true ]; then
-        printf -- "- SQL: %s, %s BE, profile %s; System: %s BE\n" "${SQL_CLUSTER_MODE:-unknown}" "${SQL_CLUSTER_SIZE:-unknown}" "${SQL_CLUSTER_LAUNCH_PROFILE:-native}" "${SYSTEM_SCENARIO_CLUSTER_SIZE:-unknown}"
+        printf -- "- SQL: %s, %s BE, profile %s; System: %s BE\n" "${SQL_CLUSTER_MODE:-unknown}" "${SQL_CLUSTER_SIZE:-unknown}" "${SQL_CLUSTER_LAUNCH_PROFILE:-native}" "$system_size"
       fi
       if [ "${CI_SCOPE:-}" = full ]; then
         printf -- "- INCOMPLETE: explicit SQL selection\n- INCOMPLETE: explicit System selection\n"
@@ -224,13 +157,14 @@ ci_render_summary() {
     printf -- "- Started at: %s\n" "$CI_STARTED_AT"
     printf -- "- Finished at: %s\n" "$finished_at"
     printf -- "- Duration: %ss\n" "$duration"
-    printf -- "- Repo: %s\n" "$CI_REPO_PATH"
-    printf -- "- Branch: %s\n" "$CI_BRANCH_NAME"
     printf -- "- Commit: %s\n" "$CI_COMMIT_SHA"
-    printf -- "- Run dir: %s\n" "$CI_RUN_DIR"
-    printf -- "- Runtime config: %s\n" "${CI_RUNTIME_CONFIG:-unknown}"
-    printf -- "- SQL config: %s\n" "${CI_SQL_CONFIG:-unknown}"
-    printf -- "- Trino port: %s\n\n" "${CI_TRINO_PORT:-unknown}"
+    if [[ "$CI_TRINO_PORT" =~ ^[0-9]+$ ]]; then
+      printf -- "- Trino port: %s\n" "$CI_TRINO_PORT"
+    fi
+    printf "\n"
+    if [ -n "$CI_FIRST_ERROR" ]; then
+      printf -- "- First reported error: %s (%s)\n\n" "$CI_FIRST_ERROR" "$CI_FIRST_LOG"
+    fi
 
     if [ -z "${CI_FROM_RUN_DIR:-}" ]; then
       printf "## Stages\n\n"
@@ -240,14 +174,6 @@ ci_render_summary() {
         printf "%s" "$CI_STAGE_ROWS"
       fi
       printf "\n"
-
-      if [ -n "$CI_BLOCKED_ROWS" ]; then
-        printf "## Blocked prerequisites\n\n"
-        printf "| Reason | Log |\n"
-        printf "| --- | --- |\n"
-        printf "%s" "$CI_BLOCKED_ROWS"
-        printf "\n"
-      fi
 
       printf "## System Scenarios\n\n"
       printf "| Scenario | Status | Duration | Log | Artifact |\n"
@@ -266,25 +192,90 @@ ci_render_summary() {
     fi
     printf "\n"
 
-    if [ -n "$CI_SQL_CASE_ROWS" ]; then
-      printf "## SQL Case Timings\n\n"
-      printf "| Suite | Status | Case | Duration |\n"
-      printf "| --- | --- | --- | --- |\n"
-      printf "%s" "$CI_SQL_CASE_ROWS"
-      printf "\n"
-    fi
-
     if [ -n "$CI_KNOWN_FAILURE_ROWS" ]; then
       printf "## SQL Failure Classification\n\n"
-      printf "| Suite | Case | Status | Error Code | Reason |\n"
-      printf "| --- | --- | --- | --- | --- |\n"
+      printf "| Suite | Case | Status | Error Code |\n"
+      printf "| --- | --- | --- | --- |\n"
       printf "%s" "$CI_KNOWN_FAILURE_ROWS"
       printf "\n"
     fi
 
-    if [ -n "$CI_FAILURE_TAIL" ]; then
-      printf "## Failure Tail\n\n"
-      printf "%s\n" "$CI_FAILURE_TAIL"
-    fi
   } >"$CI_SUMMARY"
+}
+
+# Run on the manual path only. Keep command lines, environment, diagnostics and
+# configuration in their native files. Unknown inputs are never re-enumerated.
+ci_record_request() {
+  (cd "$SCRIPT_DIR" && python3 -B - "$CI_RUN_DIR" "$CI_STARTED_AT" "$CI_SCOPE" \
+    "$CI_COLLECT_ALL" "$CARGO_ONLY" "$SKIP_SYSTEM_SCENARIOS" "$SKIP_CARGO_TEST" \
+    "$ALL_DISCOVERED_REQUESTED" "$CI_TIER" "$SQL_CLUSTER_MODE" "$SQL_CLUSTER_SIZE" \
+    "$SQL_CLUSTER_LAUNCH_PROFILE" "$SYSTEM_SCENARIO_CLUSTER_SIZE" "$RESET_EXCLUSIVE_FIXTURE" \
+    ${REQUESTED_SUITES[@]+"${REQUESTED_SUITES[@]}"} <<'REQUEST'
+from pathlib import Path
+import re
+import sys
+from verification.record import write_record
+
+(root, start, scope, collect, cargo_only, skip_system, skip_tests, all_suites,
+ tier, mode, size, profile, system_size, reset, *suites) = sys.argv[1:]
+write_record(Path(root) / 'request.json', dict(
+    schema=1, started_at=start, scope=scope, collect_all=collect == 'true',
+    cargo_only=cargo_only == 'true', skip_system=skip_system == 'true',
+    skip_cargo_test=skip_tests == 'true', all_discovered=all_suites == 'true',
+    tier=tier, reset_exclusive_fixture=reset == 'true',
+    suites=[name if re.fullmatch(r'[a-zA-Z0-9_.+-]+', name) else '<invalid>' for name in suites],
+    topology=dict(sql_mode=mode, sql_size=int(size),
+                  sql_profile=profile if profile in ("fault-scenario", "performance") else None,
+                  system_size=int(system_size) if system_size.isdecimal() else None)))
+REQUEST
+  )
+}
+
+ci_record_outcome() {
+  (cd "$SCRIPT_DIR" && python3 -B - "$CI_RUN_DIR" "$(ci_now_utc)" "$CI_REPORT_STEP" \
+    "$CI_REPORT_MEMBER" "$CI_FIRST_ERROR" "$CI_FIRST_LOG" "$CI_REPORT_ISSUE" \
+    "$CI_RUN_REACHED_END" "$CI_COLLECTION_REACHED_END" "$CI_SCOPE" "$CI_COLLECT_ALL" "$@" <<'OUTCOME'
+from pathlib import Path
+import sys
+from verification.record import write_record
+
+(root, end, step, member, first, log, issue, reached, collected, scope, collect,
+ status, source, stop, summary, collection) = sys.argv[1:]
+reason = step
+if int(collection) or int(summary):
+    reason = 'persistence'
+elif int(stop) or int(source):
+    reason = 'finalization'
+elif reached == 'true':
+    reason = ('explicit-coverage-unconnected' if scope == 'full' else
+              'collection-finished' if collect == 'true' else 'finished')
+write_record(Path(root) / 'outcome.json', dict(
+    schema=1, ended_at=end, status=int(status), stop=reason, last_step=step,
+    member=member or None, first_error=first or None, first_log=log or None,
+    report_issue=issue or None, run_reached_end=reached == 'true',
+    collection_reached_end=collected == 'true', summary_write_exit=int(summary),
+    collection_write_exit=int(collection) if collect == 'true' else None,
+    cleanup=dict(source_end_exit=int(source), server_stop_exit=int(stop)),
+    invocation_exit='caller-must-observe'))
+OUTCOME
+  )
+}
+
+ci_publish_coverage() {
+  local fragment combined
+  if [ -n "$CI_REPORT_ISSUE" ]; then
+    echo "warning: incomplete coverage input ($CI_REPORT_ISSUE)" >&2
+    printf '\nIncomplete coverage input (%s).\n' "$CI_REPORT_ISSUE" >>"$CI_SUMMARY" || true
+  fi
+  ci_record_outcome "$@" || return 1
+  fragment="$(cd "$SCRIPT_DIR" && python3 -B -m verification.regression_report "$CI_RUN_DIR")" || return 1
+  combined="$(mktemp "$CI_RUN_DIR/.summary-XXXXXXXX")" || return 1
+  # The required summary and original verdict are durable before enrichment.
+  # Keep the original header first for --from and place coverage before tables.
+  printf '%s\n' "$fragment" | python3 -B -c '
+from pathlib import Path
+import sys
+header, separator, tables = Path(sys.argv[1]).read_text().partition("## ")
+print(header + sys.stdin.read() + "\n" + separator + tables, end="")
+' "$CI_SUMMARY" >"$combined" && mv "$combined" "$CI_SUMMARY"
 }

@@ -337,3 +337,29 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
     };
     (fragment, filter)
 }
+
+/// Check the original filter graph in isolation from the unrelated writer and summary.
+pub fn validate_content_filter(
+    apply: &Fragment,
+    scan: &Fragment,
+    edges: &[Edge],
+    filter: &RuntimeFilter,
+) -> Vec<ValidationError> {
+    let plan = crate::plan::PhysicalPlanParts {
+        constants: ConstantPools::empty(),
+        parameters: novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
+        version: crate::testkit::plan::version(),
+        fragments: [(apply.id(), apply.clone()), (scan.id(), scan.clone())].into(),
+        edges: edges.iter().map(|edge| (edge.id, edge.clone())).collect(),
+        runtime_filters: [(filter.id, filter.clone())].into(),
+        result_port: None,
+        annotations: Box::default(),
+        write_layouts: Default::default(),
+    }
+    .into();
+    let mut errors = crate::validation::ValidationContext::new();
+    let mut work = crate::validation::plain_validation_work();
+    crate::validation::validate_runtime_filters(&plan, &mut errors, &mut work).unwrap();
+    work.finish().unwrap();
+    errors.into_vec()
+}

@@ -332,7 +332,6 @@ fn add_writer(
     let cuts = FragmentCuts {
         inbound: Box::default(),
         runtime_filters: Box::default(),
-        runtime_filter_bindings: Box::default(),
         outbound: Box::from([OutboundFragmentCut {
             edge: EdgeId::new(8),
             kind: EdgeKind::Stream,
@@ -476,7 +475,7 @@ fn checked_package(
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &FixtureControl).unwrap();
+
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -484,13 +483,11 @@ fn checked_package(
                 constants: novarocks_physical_plan::ConstantPools::empty(),
                 fragment,
 
-                pruning,
                 cuts,
                 result: None,
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans,
                 writes,
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             novarocks_local_compiler::testkit::ADMISSION,

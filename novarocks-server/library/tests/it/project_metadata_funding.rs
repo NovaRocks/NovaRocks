@@ -240,20 +240,17 @@ fn source(
             ty,
         }]),
     });
-    let id = fragment.id();
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
             version: PlanVersionId::try_new([57; 16]).unwrap(),
             fragment,
             constants: ConstantPools::empty(),
 
-            pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
             cuts,
             result,
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         FragmentPackageAdmission {

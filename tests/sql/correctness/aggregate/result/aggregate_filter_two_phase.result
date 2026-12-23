@@ -58,12 +58,27 @@ g	band	bor	bxor	digest	empty_hash
 g	kinds	digest
 7	2	2A295401103A12F8
 
+-- query 17
+-- types	integer	double	double	double	double	double	double	real
+g	gm	skew	excess	slope	intercept	sparse_mean	empty_slope
+7	2.993795165523909	0.0	-1.2	2.0	3.0	1.0	NULL
+
+-- query 18
+-- types	integer	double	double	double	double	double	double	real
+g	gm	skew	excess	slope	intercept	sparse_mean	empty_slope
+7	2.993795165523909	0.0	-1.2	2.0	3.0	1.0	NULL
+
 -- query 19
+-- types	integer	bigint	double
+g	kinds	slope
+7	6	0.001165307141668054
+
+-- query 22
 -- types	integer	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
 g	crossing_low	sparse_default	crossing_default	crossing_explicit	sparse_high	dense_low	dense_default	crossing_high
 7	5	251	247	247	8191	6342	8237	8238
 
--- query 20
+-- query 23
 -- types	integer	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
 g	crossing_low	sparse_default	crossing_default	crossing_explicit	sparse_high	dense_low	dense_default	crossing_high
 7	5	251	247	247	8191	6342	8237	8238

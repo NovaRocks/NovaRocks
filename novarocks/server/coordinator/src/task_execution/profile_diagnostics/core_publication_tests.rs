@@ -18,12 +18,12 @@
 //! Core-selected diagnostic cut publication through the original owner.
 
 use super::*;
-use crate::task_execution::error::TaskExecutionError;
-use crate::task_execution::graph::TaskGraph;
-use crate::task_execution::host::publication::{
+use crate::task_execution::diagnostics::{
     DiagnosticPayloadAddress, DiagnosticSourceSnapshot, OriginalDiagnosticBinding,
     OriginalDiagnosticPayload, OriginalDiagnosticRecords,
 };
+use crate::task_execution::error::TaskExecutionError;
+use crate::task_execution::graph::TaskGraph;
 use novarocks_attempt::publication::{
     DiagnosticClosure, DiagnosticMissing, DiagnosticPublication, DiagnosticSources,
     DiagnosticTaskObservation, RuntimeFilterDiagnostic, SplitDiagnosticObservation,
@@ -533,38 +533,18 @@ fn core_publication_expands_the_exact_original_three_task_rows_without_ready() {
     assert!(matches!(split, ProfileSplitDiagnostic::Available(profile) if profile == before));
 }
 
-async fn drive_profile_original<F: std::future::Future>(
-    fixture: &mut crate::fixtures::CoordinatorFixture,
+async fn drive_profile_original<F: Future>(
     clock: &crate::task_execution::clock::ManualClock,
     allow_original_clock: bool,
     original: F,
 ) -> F::Output {
-    use crate::fixtures::{ProgressBudget, ProgressSelection};
-    let mut original = Box::pin(original);
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if let std::task::Poll::Ready(result) = futures::poll!(original.as_mut()) {
-            return result;
-        }
-        let progressed = fixture
-            .progress(ProgressSelection::All, ProgressBudget::default())
-            .await;
-        if allow_original_clock
-            && progressed.actors == 0
-            && progressed.hosts == 0
-            && let Some(next) = fixture.runtime().next_deadline()
-            && std::time::Duration::from_nanos(next.0) > clock.now().since_origin()
-        {
-            clock.advance(Duration::from_nanos(
-                next.0 - u64::try_from(clock.now().since_origin().as_nanos()).unwrap(),
-            ));
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "original diagnostic fixture work did not exit"
-        );
-        tokio::task::yield_now().await;
-    }
+    crate::fixtures::drive_until_with_original_clock(
+        original,
+        std::time::Instant::now() + Duration::from_secs(5),
+        allow_original_clock.then_some(clock),
+    )
+    .await
+    .expect("original diagnostic fixture work did not exit")
 }
 
 #[tokio::test]
@@ -581,7 +561,6 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
     let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
-    let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     let PreparedOriginalRecipeProcess {
         mut fixture,
         process,
@@ -590,9 +569,8 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
         mut supervisor,
         client,
         capacity,
-        handle,
         descriptor,
-    } = prepare_original_recipe_process(&data, descriptor, history, None);
+    } = prepare_original_recipe_process(&data, descriptor, None);
     let root_work = workload
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -609,7 +587,6 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
             process: &process,
             data: &data,
             clock: &clock,
-            handle,
             descriptor,
             client,
         },
@@ -628,7 +605,7 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
         .probe
         .profile_capture_requested
         .store(true, Ordering::Release);
-    let installed = fixture.activate_attempt(&logical, (), false).await;
+    let installed = fixture.activate_attempt(&logical).await;
     let root = logical.probe.root.lock().unwrap().unwrap();
     let mut collector = logical
         .probe
@@ -643,20 +620,18 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
         logical.probe.tasks.lock().unwrap().as_slice()
     );
     peer.enable_single_root_lifecycle(root, novarocks_result_types::RootOutputKind::CountOnly);
+    // These assertions require the peer to observe the final ACK. A normal
+    // Release is otherwise free to close the stream before that last read.
+    let _release = peer.hold_single_root_release_for_final_ack().unwrap();
     logical.probe.release_activation();
-    let mut original = drive_profile_original(
-        &mut fixture,
-        clock.as_ref(),
-        false,
-        logical.ready.take().unwrap(),
-    )
-    .await
-    .unwrap();
+    let mut original = drive_profile_original(clock.as_ref(), false, logical.ready.take().unwrap())
+        .await
+        .unwrap();
     let ready = *original
         .ready_token()
         .expect("actual Relay/Consumer accepted original Ready");
     let received = output.take_ready(ready).unwrap();
-    let bound = logical.binding.bound().unwrap();
+    let bound = logical.binding.writer_binding().unwrap();
     assert_eq!(
         ready.activation(),
         logical.probe.activation.lock().unwrap().unwrap()
@@ -665,15 +640,11 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     assert_eq!(ready.cut(), clock.now());
     assert_eq!(
         ready.diagnostic_deadline(),
-        ready
-            .cut()
-            .saturating_add(bound.start.budgets.observation.diagnostics)
+        ready.cut().saturating_add(bound.observation.diagnostics)
     );
     assert_eq!(
         ready.convergence_deadline(),
-        ready
-            .cut()
-            .saturating_add(bound.start.budgets.observation.convergence)
+        ready.cut().saturating_add(bound.observation.convergence)
     );
     let exact = AttemptComputationCut {
         activation: ready.activation(),
@@ -759,24 +730,20 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     );
     assert!(!second.runtime_filters.is_complete());
     assert!(collector.final_info_closed());
-    drop((first, second, observer, collector, records, bound));
+    drop((first, second, observer, collector, records));
     let mut exit = original
         .take_exit_observer()
         .or_else(|| logical.exit.take())
         .expect("same original logical physical-exit observer");
     drop((received, original));
     let receipt = drive_profile_original(
-        &mut fixture,
         clock.as_ref(),
         true,
         std::future::poll_fn(|cx| exit.poll_exit(cx)),
     )
     .await
     .unwrap();
-    assert!(
-        *installed.fixture_exit.observe_actual_exit().borrow(),
-        "actual AP Actor and Scope removed"
-    );
+    assert!(installed.exit.confirmed(), "original resources released");
     assert_eq!(
         peer.single_root_result_progress(),
         (true, 1),
@@ -784,7 +751,6 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     );
     drop((receipt, exit, installed, logical, output, window, capacity));
     drive_profile_original(
-        &mut fixture,
         clock.as_ref(),
         true,
         supervisor.shutdown_until(std::time::Instant::now() + Duration::from_secs(5)),
@@ -792,7 +758,6 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
     .await
     .unwrap();
     drop(supervisor);
-    process.close_original_host_registration_for_fixture();
     fixture.finish().await;
     drop(fixture);
     business.release();
@@ -809,5 +774,5 @@ async fn core_publication_rejects_foreign_cut_and_keeps_original_snapshot_immuta
         .await
         .unwrap();
     assert!(peer.settle().await);
-    assert!(process.original_registries_empty_for_fixture());
+    assert!(process.running.remaining().is_empty());
 }

@@ -15,8 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Test-only facade over the original FE process and logical/attempt owners.
-pub(crate) use crate::control_runtime::logical::test_fixtures::*;
+//! Test-only protocol operands and the production execution writer.
+mod logical;
+pub(crate) use logical::{CoordinatorFixture, drive_until, drive_until_with_original_clock};
 pub(crate) mod facts;
 pub(crate) mod functions;
-pub(crate) mod history;
+pub(crate) mod recipe;

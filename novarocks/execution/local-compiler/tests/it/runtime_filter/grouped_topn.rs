@@ -310,10 +310,6 @@ pub(crate) fn ordered_scan_package(
         &plan,
         &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
         &BTreeMap::new(),
-        &BTreeMap::from([(
-            PROBE,
-            FrozenFragmentPruning::try_new(PROBE, vec![], &FixtureControl).unwrap(),
-        )]),
         &BTreeMap::from([(PROBE, novarocks_local_compiler::testkit::ADMISSION)]),
         &FixtureControl,
     )
@@ -383,25 +379,17 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
                     }
                 );
                 assert_eq!(consumer.consumer.channel_id(), FILTER.get());
-                for (role, actual) in [
-                    (
-                        RuntimeFilterBindingRole::Producer(0),
-                        filter.producer.binding_id(),
-                    ),
-                    (
-                        RuntimeFilterBindingRole::Consumer(0),
-                        consumer.consumer.binding_id(),
-                    ),
-                ] {
-                    let original = package
-                        .cuts()
-                        .runtime_filter_bindings
-                        .iter()
-                        .find(|binding| binding.role == role)
-                        .unwrap();
-                    assert_eq!(actual, original.binding_id);
-                    assert_ne!(actual, FILTER.get());
-                }
+                let original = &package.cuts().runtime_filters[0];
+                assert_eq!(
+                    filter.producer.binding_id(),
+                    original.producers[0].binding_id.get()
+                );
+                assert_eq!(
+                    consumer.consumer.binding_id(),
+                    original.consumers[0].binding_id.get()
+                );
+                assert_ne!(filter.producer.binding_id(), FILTER.get());
+                assert_ne!(consumer.consumer.binding_id(), FILTER.get());
                 let StaticFilterContract::Ordered { keys, .. } = filter.producer.contract() else {
                     unreachable!()
                 };

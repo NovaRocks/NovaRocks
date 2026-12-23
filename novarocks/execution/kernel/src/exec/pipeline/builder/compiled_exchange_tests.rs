@@ -38,10 +38,10 @@ use novarocks_local_program::{
 };
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentId, FragmentPackage, FragmentSink, FrozenFragmentPruning, HashDefinition,
-    HashPartitionScheme, NodeId, PartitionCountDomain, PartitionCountParameter,
-    PartitionCountParameterId, PartitionSpaceId, PhysicalPlan, PlanVersionId, ResultField,
-    ResultPort, RowMultiplicity, ValueId, ValueOrigin, extract_fragment_packages,
+    FragmentId, FragmentPackage, FragmentSink, HashDefinition, HashPartitionScheme, NodeId,
+    PartitionCountDomain, PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId,
+    PhysicalPlan, PlanVersionId, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
+    extract_fragment_packages,
 };
 use novarocks_scalar_types::{EvaluationDemand, FunctionValueType};
 
@@ -299,16 +299,6 @@ fn plan_with_local_nullability(
 }
 
 fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     let admissions = plan
         .fragments()
         .keys()
@@ -318,7 +308,6 @@ fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

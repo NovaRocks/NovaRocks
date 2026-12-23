@@ -136,7 +136,6 @@ pub(crate) struct FragmentFacts {
     table_writers: Box<[StaticTableWriter]>,
     #[cfg(novarocks_dev_controls)]
     has_left_mark_join: bool,
-    carries_runtime_filter_bindings: bool,
 }
 
 impl FragmentFacts {
@@ -189,13 +188,6 @@ impl FragmentFacts {
 
     pub(crate) fn table_writers(&self) -> &[StaticTableWriter] {
         &self.table_writers
-    }
-
-    /// Whether this fragment was encoded with its runtime-filter binding
-    /// table. The backend requires the table on every fragment, empty or not,
-    /// so this is not the same question as whether the plan declares a filter.
-    pub(crate) const fn carries_runtime_filter_bindings(&self) -> bool {
-        self.carries_runtime_filter_bindings
     }
 }
 
@@ -306,9 +298,6 @@ impl FragmentArtifact {
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-            // The package states the fragment's complete runtime-filter
-            // node execution itself; no binding table is attached to it later.
-            carries_runtime_filter_bindings: true,
         };
         let encoded =
             encode_checked_package_with_creator(package, carrier, control, &mut creation)?;
@@ -578,8 +567,7 @@ pub(crate) mod tests {
                 novarocks_physical_plan::StagePlacementPolicy::Singleton,
             )
             .expect("checked fragment definition");
-        let pruning =
-            p::FrozenFragmentPruning::try_new(id, vec![], &control).expect("empty pruning");
+
         let mut edges = BTreeMap::new();
         let mut cuts = p::FragmentCuts::default();
         let result = match target {
@@ -674,13 +662,11 @@ pub(crate) mod tests {
                 version: p::PlanVersionId::try_new(version).expect("nonzero version"),
                 fragment,
 
-                pruning,
                 cuts,
                 result,
                 parameters: SemanticParameters::default(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
@@ -893,7 +879,6 @@ pub(crate) mod tests {
         );
         assert!(!facts.declares_table_writer());
         assert!(facts.summary_outputs().is_empty());
-        assert!(facts.carries_runtime_filter_bindings());
         let frozen = artifact.content();
         assert!(!frozen.is_empty());
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();

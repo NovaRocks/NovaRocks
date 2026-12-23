@@ -22,10 +22,9 @@ use novarocks_physical_plan::{
     testkit::{
         constant_fixture::{ConstantFixture, publish_plan},
         package::{
-            Control, ParameterClaimSpec, assert_no_constant_package_equal, extract,
-            fixture_pruning_tables, frozen_scan, package_admission, package_admissions,
-            package_input, parameter_fragment_with_claims, parameter_occurrences_fragment,
-            parameter_unit, public_read,
+            Control, ParameterClaimSpec, assert_no_constant_package_equal, extract, frozen_scan,
+            package_admission, package_admissions, package_input, parameter_fragment_with_claims,
+            parameter_occurrences_fragment, parameter_unit, public_read,
         },
         plan::{
             connector_binding, encoded, finish_scan_relation, literal_fragment, metadata_relation,
@@ -39,86 +38,6 @@ use novarocks_scalar_types::{
     SemanticParameterKey, SemanticParameterRef, SemanticParameterValue, SemanticParameters,
 };
 use std::collections::BTreeMap;
-
-#[test]
-fn extraction_requires_explicit_pruning_table_for_every_fragment() {
-    let mut fixture_constants = ConstantFixture::new();
-    let (fragment, _) = literal_fragment(
-        FragmentId::new(81),
-        FragmentSink::Noop,
-        false,
-        &mut fixture_constants,
-    );
-    let mut builder = PlanBuilder::new(version());
-    builder.add_fragment(fragment.clone()).unwrap();
-    let plan = publish_plan(builder, &fixture_constants).unwrap();
-    let pruning = fixture_pruning_tables(&plan);
-    let extract_with = |pruning: &BTreeMap<FragmentId, FrozenFragmentPruning>| {
-        extract_fragment_packages(
-            &plan,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            pruning,
-            &package_admissions(&plan),
-            &Control,
-        )
-    };
-    let packages = extract_with(&pruning).unwrap();
-    let package = &packages[&fragment.id()];
-    assert_eq!(package.pruning(), &pruning[&fragment.id()]);
-    assert_eq!(package.pruning().fragment(), fragment.id());
-    assert!(package.pruning().witnesses().is_empty());
-    assert_eq!(
-        extract_with(&BTreeMap::new()).unwrap_err(),
-        FragmentPackageExtractionError::MissingPruning(fragment.id())
-    );
-    let mut extra = pruning;
-    let extra_id = FragmentId::new(82);
-    extra.insert(
-        extra_id,
-        FrozenFragmentPruning::try_new(extra_id, Vec::new(), &Control).unwrap(),
-    );
-    assert_eq!(
-        extract_with(&extra).unwrap_err(),
-        FragmentPackageExtractionError::UnusedPruning
-    );
-}
-
-#[test]
-fn package_and_extraction_reject_pruning_table_fragment_identity_mismatch() {
-    let mut fixture_constants = ConstantFixture::new();
-    let (fragment, _) = literal_fragment(
-        FragmentId::new(81),
-        FragmentSink::Noop,
-        false,
-        &mut fixture_constants,
-    );
-    let wrong = FrozenFragmentPruning::try_new(FragmentId::new(82), Vec::new(), &Control).unwrap();
-    let mut input = package_input(fragment.clone(), &mut fixture_constants);
-    input.pruning = wrong.clone();
-    assert_eq!(
-        FragmentPackage::try_new(input, package_admission(), &Control).unwrap_err(),
-        FragmentPackageError::Pruning(FrozenPruningError::WrongFragment)
-    );
-    let mut builder = PlanBuilder::new(version());
-    builder.add_fragment(fragment.clone()).unwrap();
-    let plan = publish_plan(builder, &fixture_constants).unwrap();
-    // The map key is correct; the table's own exact fragment identity is not.
-    assert_eq!(
-        extract_fragment_packages(
-            &plan,
-            &BTreeMap::new(),
-            &BTreeMap::new(),
-            &BTreeMap::from([(fragment.id(), wrong)]),
-            &package_admissions(&plan),
-            &Control,
-        )
-        .unwrap_err(),
-        FragmentPackageExtractionError::Local(FragmentPackageError::Pruning(
-            FrozenPruningError::WrongFragment
-        ))
-    );
-}
 
 struct FailureControl {
     failure: CompileControlError,
@@ -179,7 +98,6 @@ fn package_and_extraction_keep_typed_control_failures_before_and_during_validati
                     &plan,
                     &BTreeMap::new(),
                     &BTreeMap::new(),
-                    &fixture_pruning_tables(&plan),
                     &package_admissions(&plan),
                     &control,
                 )
@@ -218,7 +136,6 @@ fn package_extracts_metadata_without_losing_public_scan_facts() {
     assert_eq!(package.fragment(), &fragment);
     assert!(package.parameters().entries().is_empty());
     assert_eq!(package.scans()[&node_id], scan);
-    assert_eq!(package.annotations(), plan.annotations());
     assert!(
         matches!(&package.fragment().nodes()[&node_id].kind, NodeKind::Scan { relation, .. } if matches!(relation.as_ref(), Relation::Metadata(_)))
     );
@@ -235,7 +152,7 @@ fn package_extracts_metadata_without_losing_public_scan_facts() {
 }
 
 #[test]
-fn explicit_empty_pruning_table_keeps_actual_scan_and_connector_domains() {
+fn extraction_keeps_actual_scan_and_connector_domains() {
     let mut fixture_constants = ConstantFixture::new();
     use novarocks_connector_types::{ConnectorValue, Domain};
     let binding = connector_binding();
@@ -266,10 +183,8 @@ fn explicit_empty_pruning_table_keeps_actual_scan_and_connector_domains() {
     .unwrap();
     let read = public_read(&fragment, fragment.root(), frozen).unwrap();
     let mut input = package_input(fragment.clone(), &mut fixture_constants);
-    assert!(input.pruning.witnesses().is_empty());
     input.scans.insert(fragment.root(), read.clone());
     let package = FragmentPackage::try_new(input, package_admission(), &Control).unwrap();
-    assert!(package.pruning().witnesses().is_empty());
     assert_eq!(package.fragment(), &fragment);
     assert_eq!(package.calls(), fragment.calls());
     assert_eq!(package.scans().len(), 1);
@@ -287,8 +202,6 @@ fn explicit_empty_pruning_table_keeps_actual_scan_and_connector_domains() {
             .unwrap(),
         &unenforced
     );
-    // Empty structural declarations retain these actual owner-frozen facts;
-    // they establish neither implication nor runtime pruning permission.
     let mut builder = PlanBuilder::new(version());
     builder.add_fragment(fragment.clone()).unwrap();
     let plan = publish_plan(builder, &fixture_constants).unwrap();
@@ -298,7 +211,6 @@ fn explicit_empty_pruning_table_keeps_actual_scan_and_connector_domains() {
     )
     .unwrap();
     let extracted = &packages[&fragment.id()];
-    assert!(extracted.pruning().witnesses().is_empty());
     assert_eq!(extracted.fragment(), &fragment);
     assert_eq!(extracted.calls(), fragment.calls());
     assert_eq!(
@@ -416,7 +328,6 @@ fn package_preserves_same_key_different_lexical_references_for_shared_definition
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &fixture_pruning_tables(&plan),
         &package_admissions(&plan),
         &Control,
     )
@@ -571,14 +482,12 @@ fn failed_projection_releases_earlier_outputs_and_restarts_from_the_original_pla
         builder.add_fragment(fragment).unwrap();
     }
     let plan = publish_plan(builder, &constants).unwrap();
-    let pruning = fixture_pruning_tables(&plan);
     let marker = std::rc::Rc::new(());
     let project = |stop, visited: &mut Vec<_>| {
         map_fragment_packages_input_derived(
             &plan,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &pruning,
             PlanLimits::FROZEN,
             &Control,
             |package| {
@@ -602,10 +511,11 @@ fn failed_projection_releases_earlier_outputs_and_restarts_from_the_original_pla
     assert_eq!(visited, [FragmentId::new(81), second]);
     assert_eq!(std::rc::Rc::strong_count(&marker), 1);
     visited.clear();
-    let projected = project(None, &mut visited).unwrap();
+    let (projected, bindings) = project(None, &mut visited).unwrap();
     assert_eq!(
         visited,
         plan.fragments().keys().copied().collect::<Vec<_>>()
     );
+    assert!(bindings.is_empty());
     assert_eq!(projected.keys().copied().collect::<Vec<_>>(), visited);
 }

@@ -75,7 +75,7 @@ fn required(id: Option<u32>, w: &mut CompileCheckpoints<'_>) -> Result<u32, Erro
     id.ok_or_else(|| invalid("simple node required payload reference is absent"))
 }
 /// O(1) outer shape facts, before the first variable-length source walk.
-fn physical_outer(input: &p::PhysicalNode) -> Result<(usize, usize), Error> {
+fn physical_outer(input: &p::PhysicalNode) -> Result<Option<(usize, usize)>, Error> {
     let (items, backing) = match &input.kind {
         p::NodeKind::Filter { predicates } => (
             predicates.len(),
@@ -97,13 +97,36 @@ fn physical_outer(input: &p::PhysicalNode) -> Result<(usize, usize), Error> {
             spec.inputs.len(),
             bytes::<p::PositionShardInput>(spec.inputs.len())?,
         ),
-        p::NodeKind::ContentApply(spec) => return content_apply::physical_shape(spec),
+        p::NodeKind::ContentApply(spec) => content_apply::physical_shape(spec)?,
         p::NodeKind::SystemRelation { .. } | p::NodeKind::Limit { .. } => (0, 0),
         p::NodeKind::GenerateSeries { step, .. } => (2 + usize::from(step.is_some()), 0),
-        _ => return Err(invalid("physical node is outside the simple node family")),
+        _ => return Ok(None),
     };
-    Ok((items, backing))
+    Ok(Some((items, backing)))
 }
+
+/// The package collector accounts for its own indexes, not the slices
+/// borrowed from this node. Many ordered roots can share one definition.
+pub(crate) fn simple_node_source_backing(
+    input: &p::PhysicalNode,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<usize, Error> {
+    let Some((_, outer)) = physical_outer(input)? else {
+        return Ok(0);
+    };
+    let mut backing = add(physical_header_floor(input)?, outer)?;
+    if let p::NodeKind::Values { rows } = &input.kind {
+        for row in rows {
+            work.step()?;
+            backing = add(
+                backing,
+                bytes::<novarocks_expression_types::RootOrdinal>(row.len())?,
+            )?;
+        }
+    }
+    Ok(backing)
+}
+
 fn wire_outer(input: &wire::PhysicalNode) -> Result<(usize, usize), Error> {
     let (items, backing) = match input.kind.as_ref() {
         Some(wire::physical_node::Kind::Filter(v)) => (
@@ -188,7 +211,8 @@ fn prepare_encode(
             "simple node namespaces differ in type table or original control",
         ));
     }
-    let (payload_items, backing) = physical_outer(input)?;
+    let (payload_items, backing) = physical_outer(input)?
+        .ok_or_else(|| invalid("physical node is outside the simple node family"))?;
     let items = add(
         payload_items,
         add(input.required_inputs.len(), input.output.columns.len())?,

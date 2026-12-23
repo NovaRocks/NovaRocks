@@ -167,11 +167,11 @@ fn frozen_dynamic_item_invoice_success_uses_original_control_for_each_tail() {
             .map(|call| call.effects.environment.len())
             .sum::<usize>();
     assert_eq!(
-        checked.dynamic_items_observed(&ReplicaControl::default()),
+        checked.parameter_walk_items_observed(&ReplicaControl::default()),
         Ok(expected)
     );
     prefixes(
-        |control| checked.dynamic_items_observed(control).map(|_| ()),
+        |control| checked.parameter_walk_items_observed(control).map(|_| ()),
         true,
         true,
     );

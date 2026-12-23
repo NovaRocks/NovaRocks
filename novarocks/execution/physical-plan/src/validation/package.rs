@@ -16,64 +16,26 @@
 // under the License.
 
 use super::*;
-use crate::resource::CutResourcePreflight;
 use crate::{FragmentPackageInput, FragmentSink};
-
-// Extraction must bound the externally supplied call references before
-// materializing them. This is a necessary subset of the same package profile;
-// the final package constructor still checks cuts and all other owned facts.
-pub(crate) fn validate_fragment_parameter_resource_usage(
-    fragment: &Fragment,
-    limits: PlanLimits,
-    semantic_items: usize,
-) -> Result<(), ValidationErrors> {
-    let mut errors = ValidationContext::for_construction(limits);
-    let mut usage = CutResourcePreflight::new();
-    usage.add_fragment(fragment, &mut errors);
-    usage.add_items(semantic_items);
-    usage.validate("package.resources", &mut errors);
-    if errors.is_empty() {
-        Ok(())
-    } else {
-        Err(ValidationErrors::from_collector(errors))
-    }
-}
 
 pub(crate) fn validate_package(
     input: &FragmentPackageInput,
     limits: PlanLimits,
-    semantic_items: usize,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
-    validate_package_core(
-        input,
-        limits,
-        semantic_items,
-        crate::constants::ConstantValidationMode::Plain,
-        None,
-        work,
-    )
+    validate_package_core(input, limits, None, work)
 }
 
 pub(crate) fn validate_package_in(
     input: &FragmentPackageInput,
     limits: PlanLimits,
-    semantic_items: usize,
-    source_retained_bytes: usize,
     resources: &mut novarocks_scalar_types::ControlResourceCounter,
     admit: &mut dyn FnMut(
         &novarocks_scalar_types::ControlOwnedResourceFacts,
     ) -> Result<(), novarocks_scalar_types::CompileControlError>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
-    validate_package_core(
-        input,
-        limits,
-        semantic_items,
-        crate::constants::ConstantValidationMode::Caller,
-        Some((resources, admit, source_retained_bytes)),
-        work,
-    )
+    validate_package_core(input, limits, Some((resources, admit)), work)
 }
 
 type PackageScratch<'a> = (
@@ -81,119 +43,55 @@ type PackageScratch<'a> = (
     &'a mut dyn FnMut(
         &novarocks_scalar_types::ControlOwnedResourceFacts,
     ) -> Result<(), novarocks_scalar_types::CompileControlError>,
-    usize,
 );
 
 fn validate_package_core(
     input: &FragmentPackageInput,
     limits: PlanLimits,
-    semantic_items: usize,
-    mode: crate::constants::ConstantValidationMode,
     mut scratch: Option<PackageScratch<'_>>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
     let mut errors = ValidationContext::for_construction(limits);
     let fragment = &input.fragment;
-    let mut usage = CutResourcePreflight::new();
-    if let Some((resources, admit, source_retained_bytes)) = scratch.as_mut() {
-        usage
-            .add_fragment_in(
-                fragment,
-                &mut errors,
-                *source_retained_bytes,
-                resources,
-                *admit,
-                work,
-            )
+    if let Some((resources, admit)) = scratch.as_mut() {
+        crate::resource::validate_fragment_types_in(fragment, &mut errors, resources, *admit, work)
             .map_err(crate::package::package_resource_error)?;
-        usage
-            .add_cuts_in(
-                fragment,
-                &input.cuts,
-                &mut errors,
-                *source_retained_bytes,
-                resources,
-                *admit,
-                work,
-            )
-            .map_err(crate::package::package_resource_error)?;
+        crate::resource::validate_cut_types_in(
+            fragment,
+            &input.cuts,
+            &mut errors,
+            resources,
+            *admit,
+            work,
+        )
+        .map_err(crate::package::package_resource_error)?;
     } else {
-        usage.add_fragment(fragment, &mut errors);
-        usage.add_cuts(fragment, &input.cuts, &mut errors);
-    }
-    usage
-        .add_constants_observed(&input.constants, work)
-        .map_err(crate::FragmentPackageError::Control)?;
-    let unpivot = match mode {
-        crate::constants::ConstantValidationMode::Plain => {
-            usage.add_unpivot_sources_observed(fragment, &input.constants, limits, work)
-        }
-        crate::constants::ConstantValidationMode::Caller => {
-            usage.add_unpivot_sources_in(fragment, &input.constants, limits, work)
-        }
-    };
-    unpivot.map_err(|error| match error {
-        crate::ConstantReferenceError::Control(cause) => {
-            crate::FragmentPackageError::Control(cause)
-        }
-        error => crate::FragmentPackageError::Constant(error),
-    })?;
-    // Unit-owned control representation is counted by add_fragment above.
-    usage.add_items(semantic_items);
-    usage.add_items(input.scans.len());
-    for scan in input.scans.values() {
-        // FrozenConnectorRead already checked its retained layout. The
-        // request and the receiving Task own byte capacity for reads.
-        usage.add_items(scan.scan().assignments().len());
-    }
-    usage.add_items(input.layouts.len());
-    for layout in input.layouts.values() {
-        usage.add_items(layout.inputs().len());
-        usage.add_bytes(layout.inputs().len().saturating_mul(std::mem::size_of::<
-            novarocks_connector_types::ConnectorWriteFieldToken,
-        >()));
-        usage.add_bytes(layout.payload().payload().len());
-    }
-    usage.add_items(input.writes.len());
-    for write in input.writes.values() {
-        usage.add_bytes(write.charged_bytes());
-        usage.add_items(write.input().field_count());
+        crate::resource::validate_fragment_types(fragment, &mut errors);
+        crate::resource::validate_cut_types(fragment, &input.cuts, &mut errors);
     }
     if let Some(result) = &input.result {
-        usage.add_items(result.fields.len());
         for field in &result.fields {
-            usage.add_bytes(field.name.len());
-            usage.add_bytes(field.alias.as_ref().map_or(0, |alias| alias.len()));
-            if let Some((resources, admit, source_retained_bytes)) = scratch.as_mut() {
-                usage
-                    .add_value_type_in(
-                        &field.ty,
-                        "package.result.type",
-                        &mut errors,
-                        *source_retained_bytes,
-                        resources,
-                        *admit,
-                        work,
-                    )
-                    .map_err(crate::package::package_resource_error)?;
+            if let Some((resources, admit)) = scratch.as_mut() {
+                crate::resource::validate_result_type_in(
+                    &field.ty,
+                    "package.result.type",
+                    &mut errors,
+                    resources,
+                    *admit,
+                    work,
+                )
+                .map_err(crate::package::package_resource_error)?;
             } else {
-                usage.add_value_type(&field.ty, "package.result.type", &mut errors);
+                crate::resource::validate_value_type(&field.ty, "package.result.type", &mut errors);
             }
         }
     }
-    usage.add_items(input.parameters.entries().len());
-    usage.add_items(input.annotations.len());
-    for annotation in &input.annotations {
-        usage.add_bytes(annotation.key.len());
-        usage.add_bytes(annotation.value.len());
-    }
-    usage.validate("package.resources", &mut errors);
     if !errors.is_empty() {
         return Err(crate::FragmentPackageError::Structure(
             ValidationErrors::from_collector(errors),
         ));
     }
-    if let Some((resources, admit, _)) = scratch {
+    if let Some((resources, admit)) = scratch {
         validate_fragment_structure_into_in(fragment, &mut errors, resources, admit, work)
             .map_err(crate::package::package_resource_error)?;
     } else {
@@ -220,20 +118,6 @@ fn validate_package_core(
         )),
         (_, None) => {}
     }
-    validate_annotation_table(
-        &input.annotations,
-        |subject| match subject {
-            AnnotationSubject::Plan => false,
-            AnnotationSubject::Fragment(id) => id == fragment.id(),
-            AnnotationSubject::Node(id, node) => {
-                id == fragment.id() && fragment.nodes().contains_key(&node)
-            }
-            AnnotationSubject::Value(id, value) => {
-                id == fragment.id() && fragment.values().contains_key(&value)
-            }
-        },
-        &mut errors,
-    );
     validate_package_scans(input, &mut errors);
     validate_package_writes(input, &mut errors);
     super::graph::validate_write_layout_recipes(
@@ -255,7 +139,8 @@ fn validate_package_scans(input: &FragmentPackageInput, errors: &mut ValidationC
     let mut consumers_by_scan: BTreeMap<NodeId, BTreeMap<crate::RuntimeFilterId, Vec<_>>> =
         BTreeMap::new();
     for filter in &input.cuts.runtime_filters {
-        for consumer in &filter.consumers {
+        for bound in &filter.consumers {
+            let consumer = &bound.consumer;
             if consumer.endpoint.fragment == fragment.id()
                 && consumer.constrains_connector_scan_value()
             {

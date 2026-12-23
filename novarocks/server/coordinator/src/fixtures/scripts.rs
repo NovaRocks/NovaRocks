@@ -15,477 +15,114 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Scripted application contracts. Governance is always the real WC owner;
-//! scripts own no opaque resources and never assert their exit.
-use super::*;
-use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
-use novarocks_coordination_types::logical_port::LogicalToAttempt;
-use novarocks_coordination_types::{ExecutionEffect, IdSeed, MonotonicInstant, OperationIds};
-use novarocks_execution_types::NodeExecutionRef;
-use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+//! Drive an original logical execution with explicit inputs and an effect log.
+use crate::task_execution::tests::start;
+use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicInstant};
 use novarocks_logical_execution::{
-    effect::{BackendEffect, ConsumerEffect},
-    input::{ActionResult, BackendFact, ConsumerFact},
+    EffectSink, LogicalActionId, LogicalExecutionCore,
+    effect::{BackendEffect, LogicalEffect, LogicalEffectBody},
+    input::{ActionResult, LogicalInput},
     start::{
         InitialAttempt, LogicalBudgets, LogicalFinishBoundary, LogicalOutputMode, LogicalPolicy,
-        ObservationBudgets,
+        LogicalStart, ObservationBudgets,
     },
 };
-use novarocks_query::{
-    api::LogicalFuture,
-    coordination::executor::{BackendCleanupActive, BackendCleanupInventory},
-};
-use novarocks_workload_control::{Stage, WorkClass, WorkRequest, WorkloadControl};
-use tokio::sync::Notify;
+use std::time::Duration;
 
 #[derive(Default)]
-pub(crate) struct Gate {
-    open: AtomicBool,
-    changed: Notify,
-}
-impl Gate {
-    pub(crate) fn open(&self) {
-        if !self.open.swap(true, Ordering::AcqRel) {
-            self.changed.notify_waiters();
-        }
-    }
-    pub(crate) fn is_open(&self) -> bool {
-        self.open.load(Ordering::Acquire)
-    }
-    async fn wait(&self) {
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            if self.is_open() {
-                return;
-            }
-            changed.await;
-        }
+pub(super) struct Log(pub Vec<LogicalEffect>);
+impl EffectSink for Log {
+    fn emit(&mut self, effect: LogicalEffect) {
+        self.0.push(effect);
     }
 }
-#[derive(Clone, Default)]
-pub(crate) struct LogicalScript {
-    pub(crate) run: Arc<Gate>,
-    pub(crate) snapshot: Arc<Gate>,
-    pub(crate) omit_run_result: Arc<AtomicBool>,
-    pub(crate) panic_run: Arc<AtomicBool>,
-    pub(crate) core_panic: Arc<AtomicBool>,
-    seen: Arc<Mutex<Vec<LogicalEffectBody>>>,
-    calls: Arc<Mutex<Vec<BackendEffect>>>,
-    governor_seen: Arc<Mutex<Vec<GovernanceObligationSnapshot>>>,
+
+pub(super) struct Logical {
+    pub activation: AttemptActivationIdentity,
+    pub core: LogicalExecutionCore,
+    pub log: Log,
+    pub action: LogicalActionId,
 }
-pub(crate) fn node_executions(execution: QueryExecutionId, n: usize) -> Vec<NodeExecutionRef> {
-    let mut process = OperationIds::new(IdSeed::new(500, 1));
-    let coordinator = CoordinatorProcessId::try_from_bytes(process.issue().to_bytes()).unwrap();
-    let mut ids = OperationIds::new(IdSeed::new(
-        1000 + u128::from(execution.query_id().low().unsigned_abs()) * 10_000
-            + u128::from(execution.attempt_id().get()) * 100,
-        1,
-    ));
-    (0..n)
-        .map(|_| {
-            NodeExecutionRef::new(
-                execution,
-                coordinator,
-                WorkerProcessId::try_from_bytes(ids.issue().to_bytes()).unwrap(),
-            )
-        })
-        .collect()
-}
-impl LogicalScript {
-    pub(crate) fn start(ordinal: u64, roster: usize) -> LogicalStart {
-        let query = QueryId::new(9000, i64::try_from(ordinal).unwrap());
-        let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
-        let activation = AttemptActivationIdentity::from_parts(ordinal + 100, execution, 1);
-        LogicalStart {
-            identity: query,
+impl Logical {
+    pub fn new(stream: bool) -> Self {
+        let original = start();
+        let activation = original.activation.identity;
+        let start = LogicalStart {
+            identity: activation.execution().query_id(),
             actor_instance: activation.actor(),
             policy: LogicalPolicy {
-                effect: ExecutionEffect::None,
-                output: LogicalOutputMode::CompletionOnly,
-                finish: LogicalFinishBoundary::TaskCompletion,
+                effect: novarocks_coordination_types::ExecutionEffect::None,
+                output: if stream {
+                    LogicalOutputMode::ResultStream
+                } else {
+                    LogicalOutputMode::CompletionOnly
+                },
+                finish: if stream {
+                    LogicalFinishBoundary::ClientEof
+                } else {
+                    LogicalFinishBoundary::TaskCompletion
+                },
                 retain_diagnostics: false,
-                root_carrier: None,
+                root_carrier: stream.then(|| novarocks_logical_execution::start::RootCarrier {
+                    kind: novarocks_result_types::RootOutputKind::ClientRows,
+                    client_rows: Some(
+                        novarocks_result_types::ClientRowProfile::try_new(16, 64).unwrap(),
+                    ),
+                }),
                 internal_plan: None,
             },
             budgets: LogicalBudgets {
                 operation_wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 remote_cleanup_timeout: Duration::from_secs(1),
                 observation: ObservationBudgets {
-                    diagnostics: Duration::from_millis(20),
+                    diagnostics: Duration::from_millis(10),
                     convergence: Duration::from_secs(1),
                 },
             },
             first_attempt: InitialAttempt {
                 activation,
-                node_executions: node_executions(execution, roster).into_boxed_slice(),
+                node_executions: original.plan.headers.keys().copied().collect(),
             },
             statement_deadline: None,
-            id_seed: IdSeed::new(u128::from(ordinal) + 1000, 100),
+            id_seed: novarocks_coordination_types::IdSeed::new(1001, 100),
             started_at: MonotonicInstant::ORIGIN,
-        }
-    }
-    pub(crate) fn effects(&self) -> Vec<LogicalEffectBody> {
-        self.seen.lock().unwrap().clone()
-    }
-    pub(crate) fn cleanup(&self) -> Vec<BackendEffect> {
-        self.calls.lock().unwrap().clone()
-    }
-    pub(crate) fn governor_snapshot(&self) -> Vec<GovernanceObligationSnapshot> {
-        self.governor_seen.lock().unwrap().clone()
-    }
-}
-pub(super) fn governor(
-    start: &LogicalStart,
-    control: &WorkloadControl,
-) -> (
-    Arc<GovernanceExecutor>,
-    novarocks_workload_control::WorkCancellationRequester,
-) {
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
-    let stage = root.owner.scope().track_stage(Stage::Execution).unwrap();
-    let cancellation = root.owner.cancellation_requester();
-    root.business.release();
-    (
-        Arc::new(
-            GovernanceExecutor::new(start.first_attempt.activation, root.owner, stage).unwrap(),
-        ),
-        cancellation,
-    )
-}
-struct State {
-    active: Option<BackendCleanupActive>,
-    preparation_retired: bool,
-    body_closed: bool,
-}
-struct ScriptOriginals {
-    runtime: ActorRuntime<CoordinatorActor>,
-    script: LogicalScript,
-    governor: Arc<GovernanceExecutor>,
-    cancel: Arc<novarocks_query::coordination::executor::CancelObserver>,
-    links: Arc<LogicalAttemptLinks>,
-    initial: AttemptActivationIdentity,
-    backend: Mutex<State>,
-    failure: Mutex<Option<QueryExecutionError>>,
-}
-impl ScriptOriginals {
-    fn remember_governor(&self) {
-        *self.script.governor_seen.lock().unwrap() =
-            self.governor.cleanup_inventory().into_iter().collect();
-    }
-    async fn backend(&self, effect: BackendEffect) -> BackendFact {
-        self.script.calls.lock().unwrap().push(effect.clone());
-        match effect {
-            BackendEffect::ActivateAttempt { activation, .. } => {
-                let changes = self.links.changes();
-                loop {
-                    let changed = changes.notified();
-                    tokio::pin!(changed);
-                    changed.as_mut().enable();
-                    if let Some(endpoint) = self.links.endpoint(activation) {
-                        let mut startup = endpoint.startup();
-                        startup
-                            .wait_initialized()
-                            .await
-                            .expect("same original AP bootstrap exited");
-                        self.backend.lock().unwrap().active = Some(BackendCleanupActive {
-                            activation,
-                            read_root: None,
-                            read_closing: false,
-                            read_sealed: false,
-                            resources_exited: false,
-                            adopted: false,
-                            dormant_retired: false,
-                            terminal_cut: None,
-                        });
-                        return BackendFact::AttemptActivated {
-                            activation,
-                            root: None,
-                        };
-                    }
-                    changed.await;
-                }
-            }
-            BackendEffect::RunAttempt { activation } => {
-                assert!(
-                    !self.script.panic_run.load(Ordering::Acquire),
-                    "scripted original backend run factory panic"
-                );
-                self.links
-                    .endpoint(activation)
-                    .expect("same original installed AP endpoints")
-                    .startup()
-                    .release_protocol(&self.runtime)
-                    .expect("original LP RunAttempt releases initialized AP");
-                self.script.run.wait().await;
-                BackendFact::RunCompleted { activation }
-            }
-            BackendEffect::SealRootRead { .. } => {
-                panic!("Script Backend declares no original root read port")
-            }
-            BackendEffect::FinishResources { activation }
-            | BackendEffect::AbandonResources { activation } => {
-                let mut state = self.backend.lock().unwrap();
-                let original = state
-                    .active
-                    .iter_mut()
-                    .find(|a| a.activation == activation)
-                    .expect("same activated script owner");
-                original.resources_exited = true;
-                self.remember_governor();
-                BackendFact::Applied
-            }
-            BackendEffect::RecordTerminalCut {
-                activation,
-                cut,
-                remote_deadline,
-            } => {
-                if let Some(original) = self
-                    .backend
-                    .lock()
-                    .unwrap()
-                    .active
-                    .iter_mut()
-                    .find(|a| a.activation == activation)
-                {
-                    original.terminal_cut = Some((cut, remote_deadline));
-                }
-                BackendFact::Applied
-            }
-            BackendEffect::RetirePreparation => {
-                self.backend.lock().unwrap().preparation_retired = true;
-                BackendFact::Applied
-            }
-            BackendEffect::RecordStreamingSuccess { .. }
-            | BackendEffect::RecordComputationReady { .. } => BackendFact::Applied,
-        }
-    }
-}
-impl LogicalFailureOriginals for ScriptOriginals {
-    fn computation_cut(
-        &self,
-        _: AttemptActivationIdentity,
-    ) -> Result<Option<novarocks_coordination_types::AttemptComputationCut>, QueryExecutionError>
-    {
-        // This backend has no Internal Ready publisher. P12 real-source
-        // composition supplies the actual consumer/original cuts.
-        Ok(None)
-    }
-    fn governance(&self) -> Arc<GovernanceExecutor> {
-        self.governor.clone()
-    }
-    fn begin_failure(&self, error: QueryExecutionError) {
-        self.cancel.stop();
-        *self.failure.lock().unwrap() = Some(error);
-        self.script.run.open();
-        self.script.snapshot.open();
-    }
-    fn fail_one_pending_request(&self) -> bool {
-        false
-    }
-    fn cleanup_inventory(&self) -> Result<BackendCleanupInventory, QueryExecutionError> {
-        Ok(BackendCleanupInventory {
-            initial_activation: self.initial,
-            preparation: None,
-            active: self.backend.lock().unwrap().active,
-        })
-    }
-    fn execute_backend(&self, effect: BackendEffect) -> LogicalFuture<'_, BackendFact> {
-        Box::pin(self.backend(effect))
-    }
-    fn close_registry_ingress_after_owner_failure(
-        &self,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        Box::pin(async {
-            assert!(self.failure.lock().unwrap().is_some());
-            Ok(())
-        })
-    }
-    fn adopt_pending_activation_for_cleanup(
-        &self,
-    ) -> LogicalFuture<'_, Result<Option<AttemptActivationIdentity>, QueryExecutionError>> {
-        Box::pin(async { Ok(None) })
-    }
-    fn converge_dormant_for_owner_failure(
-        &self,
-        _: QueryExecutionId,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn retire_adopted_dormant_for_cleanup(
-        &self,
-        _: AttemptActivationIdentity,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        Box::pin(async { Ok(()) })
-    }
-    fn close_original_body_for_cleanup(
-        &self,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        Box::pin(async {
-            let mut state = self.backend.lock().unwrap();
-            assert!(state.preparation_retired && state.active.iter().all(|a| a.resources_exited));
-            state.body_closed = true;
-            self.remember_governor();
-            Ok(())
-        })
-    }
-}
-pub(super) struct ScriptExecutor {
-    bootstrap: Arc<LogicalBootstrapPublisher>,
-    state: Arc<LogicalInstalledState>,
-    originals: Arc<ScriptOriginals>,
-}
-impl ScriptExecutor {
-    pub(super) fn new(
-        parts: &LogicalParts,
-        runtime: ActorRuntime<CoordinatorActor>,
-        script: LogicalScript,
-        governor: Arc<GovernanceExecutor>,
-        start: LogicalStart,
-    ) -> Self {
-        let cancel = Arc::new(
-            novarocks_query::coordination::executor::CancelObserver::new(
-                governor.scope().cancellation().unwrap(),
-            ),
-        );
-        Self {
-            bootstrap: parts.bootstrap.clone(),
-            state: parts.state.clone(),
-            originals: Arc::new(ScriptOriginals {
-                runtime,
-                script,
-                governor,
-                cancel,
-                links: parts.links.clone(),
-                initial: start.first_attempt.activation,
-                backend: Mutex::new(State {
-                    active: None,
-                    preparation_retired: false,
-                    body_closed: false,
-                }),
-                failure: Mutex::new(None),
-            }),
-        }
-    }
-}
-impl LogicalJobExecutor for ScriptExecutor {
-    fn failure_executors(&self) -> Option<Arc<dyn LogicalFailureOriginals>> {
-        Some(self.originals.clone())
-    }
-    fn deliver_port_now(
-        &self,
-        runtime: &ActorRuntime<CoordinatorActor>,
-        ticket: &novarocks_control_runtime::actor_turn::EffectTicket<CoordinatorEffect>,
-        original: LogicalToAttempt,
-    ) -> Option<Result<(), QueryExecutionError>> {
-        runtime
-            .validate_effect_ticket(ticket)
-            .expect("same live LP source ticket");
-        self.originals
-            .script
-            .seen
-            .lock()
+        };
+        let mut core = LogicalExecutionCore::new(start);
+        let mut log = Log::default();
+        core.handle(MonotonicInstant::ORIGIN, LogicalInput::Started, &mut log)
+            .unwrap();
+        let action = log
+            .0
+            .iter()
+            .find(|e| {
+                matches!(
+                    e.body,
+                    LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
+                )
+            })
             .unwrap()
-            .push(LogicalEffectBody::AttemptPort(Box::new(original.clone())));
-        let endpoint = self
-            .originals
-            .links
-            .endpoint(original.activation)
-            .expect("same activated AP endpoint");
-        Some(
-            endpoint
-                .deliver(runtime, ticket, original.clone())
-                .map_err(|e| {
-                    panic!("original endpoint refused LP handoff: {e:?}; message={original:?}")
-                }),
-        )
+            .action;
+        Self {
+            activation,
+            core,
+            log,
+            action,
+        }
     }
-    fn execute(&self, body: LogicalHostEffect) -> LogicalFuture<'_, Option<ActionResult>> {
-        Box::pin(async move {
-            let effect = match body {
-                LogicalHostEffect::Bootstrap => {
-                    use novarocks_query::api::logical_runtime::{
-                        InstalledLogicalExecution, LogicalSourceKind,
-                    };
-                    self.bootstrap.publish_started().await.unwrap();
-                    let mut source = self.state.source(LogicalSourceKind::Cancellation).unwrap();
-                    // Exactly the same public observer used by the concrete
-                    // application, under this same paid Bootstrap job.
-                    self.originals
-                        .cancel
-                        .observe(&mut *source)
-                        .await
-                        .expect("the original cancellation source remains admitted until stopped");
-                    return None;
-                }
-                LogicalHostEffect::ClientCloseObservation => {
-                    panic!("script CompletionOnly has no client observer")
-                }
-                LogicalHostEffect::JoinReadiness(ready) => {
-                    self.state.readiness_changed(ready);
-                    return None;
-                }
-                LogicalHostEffect::PortDelivered(_) => return None,
-                LogicalHostEffect::Protocol(effect) => *effect,
-            };
-            self.originals
-                .script
-                .seen
-                .lock()
-                .unwrap()
-                .push(effect.body.clone());
-            match effect.body {
-                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
-                    if self
-                        .originals
-                        .script
-                        .omit_run_result
-                        .load(Ordering::Acquire) =>
-                {
-                    None
-                }
-                LogicalEffectBody::Backend(effect) => {
-                    Some(ActionResult::Backend(self.originals.backend(effect).await))
-                }
-                LogicalEffectBody::Governance(effect) => {
-                    let fact = self.originals.governor.execute(effect).await;
-                    self.originals.remember_governor();
-                    Some(ActionResult::Governance(fact))
-                }
-                LogicalEffectBody::Consumer(effect) => Some(ActionResult::Consumer(match effect {
-                    ConsumerEffect::PublishDiagnostics { .. } => ConsumerFact::DiagnosticsPublished,
-                    ConsumerEffect::PublishConvergence { .. } => ConsumerFact::ConvergencePublished,
-                    ConsumerEffect::PublishReady { .. } => ConsumerFact::ReadyHandedOff,
-                    ConsumerEffect::WriteSchema { .. } => ConsumerFact::SchemaWritten,
-                    ConsumerEffect::ReserveEndSlot { .. } => ConsumerFact::EndSlotReady,
-                    ConsumerEffect::EnqueueEnd { .. } => ConsumerFact::EndEnqueued,
-                    ConsumerEffect::ExposeOutput { .. } => ConsumerFact::OutputExposed,
-                    _ => ConsumerFact::Applied,
-                })),
-                LogicalEffectBody::AttemptLifecycleDiagnostic(_) => None,
-                LogicalEffectBody::SnapshotReply { source, token } => {
-                    self.originals.script.snapshot.wait().await;
-                    self.state.snapshot_reply(source, token);
-                    None
-                }
-                LogicalEffectBody::RegistryJoinReply {
-                    source,
-                    token,
-                    ready,
-                } => {
-                    self.state.registry_reply(source, token, ready);
-                    None
-                }
-                LogicalEffectBody::Retirable => {
-                    self.originals.cancel.stop();
-                    self.state.retirable();
-                    None
-                }
-                other => panic!("unsupported scripted application contract: {other:?}"),
-            }
-        })
+    pub fn apply(&mut self, input: LogicalInput) {
+        self.core
+            .handle(MonotonicInstant::ORIGIN, input, &mut self.log)
+            .unwrap();
+    }
+    pub fn result(&mut self, result: ActionResult) {
+        self.apply(LogicalInput::ActionResult {
+            action: self.action,
+            result,
+        });
+    }
+    pub fn cancel(&mut self) {
+        self.apply(LogicalInput::Cancelled(
+            novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
+        ));
     }
 }

@@ -246,9 +246,10 @@ impl Scenario for RangeFunctional {
         if self.case == RangeCase::ShortConcurrent {
             ScenarioFeatures::primary("iceberg.read")
         } else {
+            // The two-source round also checks scan preparation while a peer manifest is held.
             ScenarioFeatures {
                 primary: "iceberg.read",
-                secondary: &["table-function"],
+                secondary: &["table-function", "catalog.planning"],
             }
         }
     }

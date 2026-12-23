@@ -49,6 +49,7 @@ pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     use super::registration::Aggregate;
+    super::aggregate_statistics::register(builder)?;
     for (name, meaning) in [
         ("bitwise_and_agg", AggregateSemantics::BitwiseAnd),
         ("bitwise_or_agg", AggregateSemantics::BitwiseOr),
@@ -193,9 +194,9 @@ fn bitwise_definition(
     build(name, declaration, resolver, operation)
 }
 
-/// Both families validate the binding, its effect scope and its exact
+/// These families validate the binding, its effect scope and its exact
 /// Single contract once. Only their concrete state and frame strategy differ.
-trait Fold: Copy + Send + Sync + 'static {
+pub(super) trait Fold: Copy + Send + Sync + 'static {
     type Kernel: PreparedAggregateKernel;
     fn arity(self) -> usize;
     fn supports_distinct(self) -> bool;
@@ -267,11 +268,11 @@ impl Fold for BitwiseFold {
         contract: Arc<WindowCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
-        super::aggregate_bitwise::prepare_window(aggregate, contract, control)
+        super::aggregate_fold_window::prepare_window(aggregate, contract, control)
     }
 }
 
-fn build<O: Fold>(
+pub(super) fn build<O: Fold>(
     name: &str,
     declaration: FunctionBindingDeclaration,
     resolver: Arc<AggregateResolver>,
@@ -279,7 +280,6 @@ fn build<O: Fold>(
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let visibility = resolver.visibility();
     let owner = Arc::new(BasicOwner {
-        state_format: resolver.primary_state(),
         operation,
         implementations: resolver.implementations.clone(),
         resolver,
@@ -294,7 +294,6 @@ fn build<O: Fold>(
 }
 
 struct BasicOwner<O> {
-    state_format: novarocks_functions::AggregateStateFormatIdentity,
     operation: O,
     resolver: Arc<AggregateResolver>,
     declaration: FunctionBindingDeclaration,
@@ -466,9 +465,9 @@ impl<O: Fold> PureAggregateImplementation for BasicOwner<O> {
 
     fn installed_state_format(
         &self,
-        _overload: &novarocks_functions::FunctionOverloadId,
+        overload: &novarocks_functions::FunctionOverloadId,
     ) -> Option<novarocks_functions::AggregateStateFormatIdentity> {
-        Some(self.state_format.clone())
+        self.resolver.state(overload)
     }
 
     type Kernel = O::Kernel;

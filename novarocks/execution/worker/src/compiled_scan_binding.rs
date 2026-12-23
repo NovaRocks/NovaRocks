@@ -30,12 +30,8 @@
 //! physical scan node, and that node is registered with the Task's read
 //! context so split delivery decodes against the same installed execution.
 //!
-//! A scan with runtime-filter consumers is bound too. Its frozen dynamic
-//! filters, keyed by runtime-filter id, must correspond one to one to its
-//! scan-source consumer bindings through the package's binding table. This
-//! milestone prunes nothing at the connector: the compiled scan source
-//! applies the consumers to rows, and the connector is handed the truthful
-//! complete-all filter, which never narrows a read.
+//! The compiled scan source applies its consumers to rows. Each frozen
+//! dynamic filter must name a unique consumer at this node.
 
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime::task::connector_failure::{
@@ -69,9 +65,7 @@ use novarocks_worker::connector_scan_filter::ConnectorScanLiveDynamicFilterFacto
 use novarocks_worker::connector_scan_source::ConnectorScanSource;
 use novarocks_worker::{ConnectorReadDescriptor, ConnectorScanRuntime};
 
-use crate::compiled_runtime_filter::{
-    CompiledRuntimeFilterEndpoints, validate_scan_dynamic_filters,
-};
+use crate::compiled_runtime_filter::validate_scan_dynamic_filters;
 
 /// The Task facts every compiled scan of one task binds with.
 pub(crate) struct CompiledScanTaskFacts<'a> {
@@ -89,8 +83,6 @@ pub(crate) struct CompiledScanTaskFacts<'a> {
     pub(crate) identity: &'a novarocks_connector_types::OperationIdentity,
     pub(crate) stop: StopToken,
     pub(crate) physical_input_bytes: novarocks_connector_api::connector::ConnectorIoBytes,
-    /// The runtime-filter bindings the task's package numbers.
-    pub(crate) runtime_filters: &'a CompiledRuntimeFilterEndpoints,
 }
 
 /// Why a compiled scan could not be bound to its Task.
@@ -352,10 +344,7 @@ pub(crate) fn bind_compiled_scan(
             ));
         }
     }
-    // Each frozen dynamic filter names its consumer binding through the
-    // package's table; the source applies the consumers, the connector
-    // prunes nothing.
-    let physical_node = u32::try_from(scan_node).map_err(|source| {
+    u32::try_from(scan_node).map_err(|source| {
         CompiledScanBindingError::at_domain(
             scan_node,
             ScanBindingContractFailure::NegativeNode {
@@ -364,13 +353,8 @@ pub(crate) fn bind_compiled_scan(
             },
         )
     })?;
-    validate_scan_dynamic_filters(
-        physical_node,
-        scan.dynamic_filters(),
-        consumers,
-        task.runtime_filters,
-    )
-    .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
+    validate_scan_dynamic_filters(scan.dynamic_filters(), consumers)
+        .map_err(|source| CompiledScanBindingError::at_domain(scan_node, source))?;
     // `slot_ids[i]` names page channel `i`, and a channel exists for each
     // assignment, so the layout is exactly one slot per assignment.
     if layout.slots().len() != scan.assignments().len() {

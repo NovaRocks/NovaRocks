@@ -2916,7 +2916,7 @@ mod conditional_compiled_selection {
     use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind, ProgramRootRef};
     use novarocks_physical_plan::{
         FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentPackageInput,
-        FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
+        FragmentSink, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
         PropertyProofProjectionLimits, ResultField, ResultPort, ResultValueDomain,
         StagePlacementPolicy, ValueId, ValueOrigin,
     };
@@ -3068,14 +3068,11 @@ mod conditional_compiled_selection {
                     constants,
                     fragment,
 
-                    pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &FixtureControl)
-                        .unwrap(),
                     cuts: FragmentCuts::default(),
                     result: Some(result),
                     parameters: SemanticParameters::default(),
                     scans: BTreeMap::new(),
                     writes: BTreeMap::new(),
-                    annotations: Box::default(),
                     layouts: Default::default(),
                 },
                 // Explicit bounded fixture invoices; no production defaults.

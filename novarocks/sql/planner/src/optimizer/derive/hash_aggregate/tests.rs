@@ -128,7 +128,11 @@ fn global_grouped_aggregate_outputs_shuffle_by_group_key() {
         }],
         state_inputs: vec![],
     };
-    let props = op.derive_output(&scalars, &[]);
+    let child = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_agg([ColumnId(3)]),
+        ordering: OrderingSpec::Any,
+    };
+    let props = op.derive_output(&scalars, &[&child]);
     match &props.distribution {
         DistributionSpec::HashPartitioned { cols, source } => {
             assert_eq!(*source, HashSource::ShuffleAgg);
@@ -172,7 +176,11 @@ fn global_grouped_aggregate_distribution_uses_layout_not_visible_outputs() {
         output_columns: vec![],
         state_inputs: vec![],
     };
-    let props = op.derive_output(&scalars, &[]);
+    let child = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_agg([ColumnId(3)]),
+        ordering: OrderingSpec::Any,
+    };
+    let props = op.derive_output(&scalars, &[&child]);
     match &props.distribution {
         DistributionSpec::HashPartitioned { cols, source } => {
             assert_eq!(*source, HashSource::ShuffleAgg);
@@ -367,4 +375,74 @@ fn single_scalar_aggregate_keeps_gather_output_and_requirement() {
     let reqs = op.derive_required(&scalars, &PhysicalPropertySet::any(), 1);
     assert_eq!(reqs.len(), 1);
     assert!(matches!(reqs[0].distribution, DistributionSpec::Gather));
+}
+
+#[test]
+fn grouped_aggregation_maps_only_actual_hash_positions() {
+    use crate::optimizer::scalar::{ScalarNode, SortKey};
+    use arrow::datatypes::DataType;
+    let mut scalars = ScalarArena::new();
+    let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true);
+    let [k, n] = [1, 2].map(|id| scalars.intern(ScalarNode::ColumnRef(ColumnId(id)), ty.clone()));
+    let groups = [11, 12].map(|id| OutputColumn {
+        column_id: ColumnId(id),
+        name: format!("k{id}"),
+        value_type: ty.clone(),
+        is_internal: false,
+    });
+    let mut op = PhysicalHashAggregateOp {
+        mode: AggMode::Global,
+        group_by: vec![k, n],
+        aggregates: vec![],
+        output_layout: AggregateOutputLayout::new(groups.to_vec(), vec![]),
+        output_columns: groups.to_vec(),
+        state_inputs: vec![],
+    };
+    let hash = |id| PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_join([ColumnId(id)]),
+        ordering: OrderingSpec::Any,
+    };
+    for mode in [AggMode::Global, AggMode::DistinctGlobal, AggMode::Single] {
+        op.mode = mode;
+        if mode == AggMode::Single {
+            let order = vec![SortKey {
+                expr: k,
+                asc: true,
+                nulls_first: false,
+                display: None,
+            }];
+            let binding = crate::optimizer::scalar::resolve_aggregate_binding(
+                sql_catalog![Aggregate],
+                &scalars,
+                "array_agg",
+                &[k],
+                &order,
+                false,
+                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
+            op.aggregates
+                .push(crate::optimizer::operator::ScalarAggregateSpec {
+                    output_column_id: ColumnId(13),
+                    name: "array_agg".into(),
+                    distinct: false,
+                    source: crate::binding::AggregateArgumentSource::uncertified(
+                        vec![k],
+                        order,
+                        binding,
+                    ),
+                });
+            op.state_inputs.push(None);
+        }
+        assert_eq!(op.derive_output(&scalars, &[&hash(1)]), hash(11));
+        assert_eq!(
+            op.derive_output(&scalars, &[&hash(3)]),
+            PhysicalPropertySet::any()
+        );
+        assert_eq!(
+            op.derive_output(&scalars, &[&PhysicalPropertySet::gather()]),
+            PhysicalPropertySet::gather()
+        );
+    }
 }

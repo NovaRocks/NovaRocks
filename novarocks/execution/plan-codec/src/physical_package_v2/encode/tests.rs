@@ -95,7 +95,6 @@ fn whole_sender_emits_every_component_of_actual_checked_packages() {
         assert_eq!(out.plan_version.len(), 16, "{name}");
         assert!(out.types.is_some(), "{name}");
         assert!(out.calls.is_some(), "{name}");
-        assert!(out.pruning.is_some(), "{name}");
         assert!(out.parameters.is_some(), "{name}");
         assert!(out.cuts.is_some(), "{name}");
         assert!(
@@ -143,7 +142,6 @@ fn whole_sender_emits_every_component_of_actual_checked_packages() {
         );
         assert_eq!(out.scans.len(), package.scans().len(), "{name}");
         assert_eq!(out.writes.len(), package.writes().len(), "{name}");
-        assert_eq!(out.annotations.len(), package.annotations().len(), "{name}");
     }
 }
 

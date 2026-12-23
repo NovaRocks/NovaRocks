@@ -98,13 +98,12 @@ pub(crate) fn derive_for_expr(
                 inherit_from_child(memo, expr, 0, &output_ids, &mut props);
                 inherit_from_child(memo, expr, 1, &output_ids, &mut props);
                 for eq in join.condition.keys() {
-                    if eq.null_safe {
-                        continue;
-                    }
-                    if let (Some(left), Some(right)) = (
-                        column_id_from_scalar(&memo.scalars, eq.left),
-                        column_id_from_scalar(&memo.scalars, eq.right),
-                    ) {
+                    if !eq.null_safe
+                        && !eq.facts.has_private_columns()
+                        && eq.match_relation != novarocks_scalar_types::JoinKeyMatch::JsonCanonical
+                        && let Some((left, right)) =
+                            substitutable_columns(&memo.scalars, eq.left, eq.right)
+                    {
                         props.equivalence_classes.merge_pair(left, right);
                     }
                 }
@@ -213,6 +212,22 @@ pub(crate) fn collect_strict_column_equalities(
     out
 }
 
+fn substitutable_columns(
+    scalars: &ScalarArena,
+    left: ScalarId,
+    right: ScalarId,
+) -> Option<(ColumnId, ColumnId)> {
+    if ![left, right].into_iter().all(|operand| {
+        crate::common::binary_operator::permits_equality_substitution(scalars.value_type(operand))
+    }) {
+        return None;
+    }
+    Some((
+        column_id_from_scalar(scalars, left)?,
+        column_id_from_scalar(scalars, right)?,
+    ))
+}
+
 fn collect_strict_column_equalities_inner(
     scalars: &ScalarArena,
     expr: ScalarId,
@@ -220,15 +235,7 @@ fn collect_strict_column_equalities_inner(
 ) {
     if let Some((BinOp::Eq, [left, right])) =
         crate::common::binary_operator::scalar_comparison(scalars, expr)
-        && [left, right].iter().all(|&operand| {
-            crate::common::binary_operator::permits_equality_substitution(
-                scalars.value_type(operand),
-            )
-        })
-        && let (Some(left_id), Some(right_id)) = (
-            column_id_from_scalar(scalars, left),
-            column_id_from_scalar(scalars, right),
-        )
+        && let Some((left_id, right_id)) = substitutable_columns(scalars, left, right)
     {
         out.push((left_id, right_id));
         return;

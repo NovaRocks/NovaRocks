@@ -215,6 +215,47 @@ SELECT bitwise_or_agg(x) FILTER (WHERE x=1) RESPECT NULLS OVER () FROM (VALUES 1
 SELECT bitwise_xor_agg(1 ORDER BY row_number() OVER ()) OVER ();
 
 -- query 24
+-- @explain_contains=WINDOW
+WITH samples AS (
+    SELECT seq AS i, IF(seq = 1, 9007199254740992e0, 9007199254740994e0) AS x
+    FROM ${case_db}.b9_mixed WHERE part_id = 1 AND subpart = 1 AND seq <= 2
+)
+SELECT i,
+       regr_slope(x,x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS prefix_ordered,
+       regr_slope(x,x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS prefix_plain,
+       regr_slope(x,x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS suffix_ordered,
+       regr_slope(x,x) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS suffix_plain
+FROM samples ORDER BY i;
+
+-- query 25
+SELECT i, round(kurtosis(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) AS excess
+FROM (VALUES (1,-3e76),(2,-3e76),(3,3e76),(4,3e76)) t(i,x) ORDER BY i;
+
+-- query 26
+-- @float_epsilon=1e-12
+SELECT i, geometric_mean(DISTINCT x ORDER BY x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS unique_mean,
+       geometric_mean(x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS all_mean
+FROM (VALUES (1,2),(2,2),(3,1)) t(i,x) ORDER BY i;
+
+-- query 27
+SELECT geometric_mean(1 ORDER BY sum(x)) OVER () AS mean_value FROM (VALUES 1,2) t(x);
+
+-- query 28
+SELECT geometric_mean(1) OVER () AS mean_value FROM (VALUES 1,2) t(x);
+
+-- query 29
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT geometric_mean(x) RESPECT NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 30
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT geometric_mean(x) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 31
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT geometric_mean(x) FILTER (WHERE x = 1) OVER () FROM (VALUES 1,2) t(x);
+
+-- query 32
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

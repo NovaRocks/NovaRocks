@@ -18,6 +18,7 @@
 //! Original result queues, decoded receipts and domain source capabilities.
 //! Logical decisions arrive as effects; no domain completeness rule lives here.
 
+use super::ExecutorStep;
 use crate::api::*;
 use futures::{FutureExt, future::Shared};
 use novarocks_coordination_types::{
@@ -66,6 +67,14 @@ pub trait ConsumerObservationPort: Send + Sync {
         remote_tracking_ended: bool,
         local_resources_exited: bool,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>>;
+    /// The single writer has already registered the computation cut.
+    fn publish_registered_convergence(
+        &self,
+        activation: AttemptActivationIdentity,
+        all_node_executions_closed: bool,
+        remote_tracking_ended: bool,
+        local_resources_exited: bool,
+    ) -> Result<(), QueryExecutionError>;
 }
 
 #[derive(Clone)]
@@ -1182,27 +1191,76 @@ impl ConsumerExecutor {
     }
     pub fn execute(&self, effect: ConsumerEffect) -> LogicalFuture<'_, ConsumerFact> {
         Box::pin(async move {
-            let result: Result<ConsumerFact, QueryExecutionError> = async {
-                if !matches!(
-                    effect,
-                    ConsumerEffect::PublishDiagnostics { .. }
-                        | ConsumerEffect::PublishConvergence { .. }
-                ) && let Some(error) = self.lock().supervision.clone()
-                {
-                    return Err(error);
+            // The original port can run before its separately scheduled Ready registration.
+            if let ConsumerEffect::PublishConvergence {
+                activation,
+                all_node_executions_closed,
+                remote_tracking_ended,
+                local_resources_exited,
+            } = effect
+            {
+                return async {
+                    self.observations
+                        .as_ref()
+                        .ok_or_else(|| {
+                            protocol("original convergence publication owner is not configured")
+                        })?
+                        .convergence(
+                            activation,
+                            all_node_executions_closed,
+                            remote_tracking_ended,
+                            local_resources_exited,
+                        )
+                        .await?;
+                    Ok(ConsumerFact::ConvergencePublished)
                 }
-                match effect {
-                    ConsumerEffect::WriteSchema { .. } => {
+                .await
+                .unwrap_or_else(ConsumerFact::Failed);
+            }
+
+            Self::begin(self, effect)
+                .unwrap_or_else(|e| ExecutorStep::Done(ConsumerFact::Failed(e)))
+                .finish()
+                .await
+        })
+    }
+
+    pub fn start(self: &Arc<Self>, effect: ConsumerEffect) -> ExecutorStep<'static, ConsumerFact> {
+        Self::begin(Arc::clone(self), effect)
+            .unwrap_or_else(|e| ExecutorStep::Done(ConsumerFact::Failed(e)))
+    }
+
+    fn begin<'a>(
+        owner: impl std::ops::Deref<Target = Self> + Send + Sync + 'a,
+        effect: ConsumerEffect,
+    ) -> Result<ExecutorStep<'a, ConsumerFact>, QueryExecutionError> {
+        if !matches!(
+            effect,
+            ConsumerEffect::PublishDiagnostics { .. } | ConsumerEffect::PublishConvergence { .. }
+        ) && let Some(error) = owner.lock().supervision.clone()
+        {
+            return Err(error);
+        }
+        let result: Result<_, QueryExecutionError> = match effect {
+            ConsumerEffect::WriteSchema { .. } => {
+                return Ok(ExecutorStep::Wait(Box::pin(async move {
+                    let result: Result<_, QueryExecutionError> = async {
                         let receipt =
-                            self.lock().schema.take().ok_or_else(|| {
+                            owner.lock().schema.take().ok_or_else(|| {
                                 protocol("original schema receipt was already taken")
                             })?;
                         consumed(receipt).await?;
                         Ok(ConsumerFact::SchemaWritten)
                     }
-                    ConsumerEffect::ReserveEndSlot { activation } => {
-                        let slot = self.transport(activation)?.reserve().await?;
-                        let mut state = self.lock();
+                    .await;
+                    result.unwrap_or_else(ConsumerFact::Failed)
+                })));
+            }
+            ConsumerEffect::ReserveEndSlot { activation } => {
+                return Ok(ExecutorStep::Wait(Box::pin(async move {
+                    let result: Result<_, QueryExecutionError> = async {
+                        let slot = owner.transport(activation)?.reserve().await?;
+                        let mut state = owner.lock();
                         if let Some(error) = &state.supervision {
                             return Err(error.clone());
                         }
@@ -1217,209 +1275,18 @@ impl ConsumerExecutor {
                         state.end_slot = Some(slot);
                         Ok(ConsumerFact::EndSlotReady)
                     }
-                    ConsumerEffect::EnqueueEnd { activation } => {
-                        if activation != self.activation {
-                            return Err(protocol("client EOF has a foreign activation"));
-                        }
-                        let (transport, slot, end) = {
-                            let mut state = self.lock();
-                            if let Some(error) = &state.supervision {
-                                return Err(error.clone());
-                            }
-                            if let Some(error) = &state.client_failure_issued {
-                                return Err(error.clone());
-                            }
-                            if state.client_end_publication != ClientEndPublication::Owed {
-                                return Err(protocol(
-                                    "original successful End handoff already started",
-                                ));
-                            }
-                            if !matches!(state.end_slot.as_ref(), Some(ConsumerSlot::Client(_))) {
-                                return Err(protocol(
-                                    "successful client EOF has no original client position",
-                                ));
-                            }
-                            let end = state.end.ok_or_else(|| {
-                                protocol("successful client EOF has no original End")
-                            })?;
-                            let transport = state.client.clone().ok_or_else(|| {
-                                protocol("successful client EOF has no original channel")
-                            })?;
-                            state.client_end_publication = ClientEndPublication::Publishing;
-                            (
-                                transport,
-                                state.end_slot.take().ok_or_else(|| {
-                                    protocol("successful client EOF has no reserved position")
-                                })?,
-                                end,
-                            )
-                        };
-                        let (delivery, receipt) = EndDelivery::success_eof_with_root_rows(
-                            activation.execution(),
-                            ResultPacketSequence::new(end.sequence.get() - 1),
-                            Some(end.output_rows),
-                        );
-                        match (transport, slot) {
-                            (Transport::Client(t), ConsumerSlot::Client(s)) => {
-                                t.enqueue(s, ResultDelivery::End(delivery));
-                                self.lock().client_end_publication =
-                                    ClientEndPublication::HandedOff;
-                            }
-                            _ => {
-                                return Err(protocol(
-                                    "successful client EOF has another consumer position",
-                                ));
-                            }
-                        }
-                        consumed(receipt).await?;
-                        Ok(ConsumerFact::EndSettled)
-                    }
-                    ConsumerEffect::ExposeOutput { .. } => {
-                        let mut state = self.lock();
-                        if let Some(error) = &state.supervision {
-                            return Err(error.clone());
-                        }
-                        if state.exposed || state.output.is_none() {
-                            return Err(protocol(
-                                "original output was already exposed or is absent",
-                            ));
-                        }
-                        let publication = state
-                            .start_reply
-                            .as_mut()
-                            .map(StartReply::reserve_success)
-                            .transpose()?
-                            .flatten()
-                            .map(|(reply, requester)| {
-                                let stream =
-                                    state.output.take().expect("validated original stream");
-                                (
-                                    reply,
-                                    ExecutionOutputObligation::new(
-                                        requester,
-                                        ExecutionOutput::Rows(stream),
-                                    ),
-                                )
-                            });
-                        state.exposed = true;
-                        drop(state);
-                        if let Some((reply, output)) = publication {
-                            let _ = reply.send(Ok(output));
-                        }
-                        Ok(ConsumerFact::OutputExposed)
-                    }
-                    ConsumerEffect::PublishCompletion => {
-                        if self.carrier.is_some() {
-                            return Err(protocol(
-                                "row or Internal Ready output cannot be published as completion",
-                            ));
-                        }
-                        let mut state = self.lock();
-                        if let Some(error) = &state.supervision {
-                            return Err(error.clone());
-                        }
-                        let original = state.start_reply.as_mut().ok_or_else(|| {
-                            protocol("completion publication has no original completion reply")
-                        })?;
-                        if let Some(Err(error)) = &original.published {
-                            return Err(error.clone());
-                        }
-                        let publication = if original.published.is_none() {
-                            let reply = original
-                                .reply
-                                .take()
-                                .ok_or_else(|| protocol("original completion reply is absent"))?;
-                            original.published = Some(Ok(()));
-                            let output = ExecutionOutputObligation::new(
-                                original.requester.clone(),
-                                ExecutionOutput::Completion,
-                            );
-                            Some((reply, output))
-                        } else {
-                            None
-                        };
-                        drop(state);
-                        if let Some((reply, output)) = publication {
-                            let _ = reply.send(Ok(output));
-                        }
-                        Ok(ConsumerFact::Applied)
-                    }
-                    ConsumerEffect::PublishAttemptFailure { activation, error } => {
-                        let original = {
-                            let mut state = self.lock();
-                            if let Some(error) = &state.supervision {
-                                return Err(error.clone());
-                            }
-                            let original = state
-                                .internal
-                                .as_mut()
-                                .filter(|i| i.seal.activation == activation)
-                                .ok_or_else(|| {
-                                    protocol("attempt failure has no original internal source")
-                                })?;
-                            original
-                                .ready_issued
-                                .is_none()
-                                .then(|| InternalFailureNotice::reserve(original, error))
-                        };
-                        if let Some(original) = original {
-                            original.notify();
-                        }
-                        Ok(ConsumerFact::Applied)
-                    }
-                    ConsumerEffect::PublishFailure(error) => {
-                        let (completion, failure, internal) = {
-                            let mut state = self.lock();
-                            if let Some(error) = &state.supervision {
-                                return Err(error.clone());
-                            }
-                            let completion = state.start_reply.as_mut().and_then(|original| {
-                                if original.published.is_none() {
-                                    original.published = Some(Err(error.clone()));
-                                    original.reply.take()
-                                } else {
-                                    None
-                                }
-                            });
-                            let failure = reserve_client_failure(&mut state, error.clone());
-                            let internal = state
-                                .internal
-                                .as_mut()
-                                .filter(|original| original.ready_issued.is_none())
-                                .map(|original| {
-                                    InternalFailureNotice::reserve(original, error.clone())
-                                });
-                            (completion, failure, internal)
-                        };
-                        if let Some(reply) = completion {
-                            let _ = reply.send(Err(error));
-                        }
-                        if let Some((failure, original)) = failure {
-                            notify_original_failure(&failure, original);
-                        }
-                        if let Some(original) = internal {
-                            original.notify();
-                        }
-                        Ok(ConsumerFact::Applied)
-                    }
-                    ConsumerEffect::InternalReply {
-                        source,
-                        token,
-                        activation,
-                        response,
-                    } => {
-                        self.reply(source, token, activation, response)?;
-                        Ok(ConsumerFact::Applied)
-                    }
-                    ConsumerEffect::PublishReady { source, token, cut } => {
-                        self.publish_ready(source, token, cut)?;
-                        Ok(ConsumerFact::ReadyHandedOff)
-                    }
-                    ConsumerEffect::PublishDiagnostics {
-                        activation,
-                        deadline,
-                    } => {
-                        self.observations
+                    .await;
+                    result.unwrap_or_else(ConsumerFact::Failed)
+                })));
+            }
+            ConsumerEffect::PublishDiagnostics {
+                activation,
+                deadline,
+            } => {
+                return Ok(ExecutorStep::Wait(Box::pin(async move {
+                    let result: Result<_, QueryExecutionError> = async {
+                        owner
+                            .observations
                             .as_ref()
                             .ok_or_else(|| {
                                 protocol("original diagnostic publication owner is not configured")
@@ -1428,31 +1295,233 @@ impl ConsumerExecutor {
                             .await?;
                         Ok(ConsumerFact::DiagnosticsPublished)
                     }
-                    ConsumerEffect::PublishConvergence {
+                    .await;
+                    result.unwrap_or_else(ConsumerFact::Failed)
+                })));
+            }
+            ConsumerEffect::EnqueueEnd { activation } => {
+                if activation != owner.activation {
+                    return Err(protocol("client EOF has a foreign activation"));
+                }
+                let (transport, slot, end, failure_owner) = {
+                    let mut state = owner.lock();
+                    if let Some(error) = &state.supervision {
+                        return Err(error.clone());
+                    }
+                    if let Some(error) = &state.client_failure_issued {
+                        return Err(error.clone());
+                    }
+                    if state.client_end_publication != ClientEndPublication::Owed {
+                        return Err(protocol("original successful End handoff already started"));
+                    }
+                    if !matches!(state.end_slot.as_ref(), Some(ConsumerSlot::Client(_))) {
+                        return Err(protocol(
+                            "successful client EOF has no original client position",
+                        ));
+                    }
+                    let end = state
+                        .end
+                        .ok_or_else(|| protocol("successful client EOF has no original End"))?;
+                    let transport = state
+                        .client
+                        .clone()
+                        .ok_or_else(|| protocol("successful client EOF has no original channel"))?;
+                    let failure_owner = state.failure.clone().ok_or_else(|| {
+                        protocol("successful client EOF has no original failure channel")
+                    })?;
+                    state.client_end_publication = ClientEndPublication::Publishing;
+                    (
+                        transport,
+                        state.end_slot.take().ok_or_else(|| {
+                            protocol("successful client EOF has no reserved position")
+                        })?,
+                        end,
+                        failure_owner,
+                    )
+                };
+                let (delivery, receipt) = EndDelivery::success_eof_with_root_rows(
+                    activation.execution(),
+                    ResultPacketSequence::new(end.sequence.get() - 1),
+                    end.output_rows,
+                    failure_owner,
+                );
+                match (transport, slot) {
+                    (Transport::Client(t), ConsumerSlot::Client(s)) => {
+                        t.enqueue(s, ResultDelivery::End(delivery));
+                        owner.lock().client_end_publication = ClientEndPublication::HandedOff;
+                    }
+                    _ => {
+                        return Err(protocol(
+                            "successful client EOF has another consumer position",
+                        ));
+                    }
+                }
+
+                return Ok(ExecutorStep::Wait(Box::pin(async move {
+                    match consumed(receipt).await {
+                        Ok(()) => ConsumerFact::EndSettled,
+                        Err(error) => ConsumerFact::Failed(error),
+                    }
+                })));
+            }
+            ConsumerEffect::ExposeOutput { .. } => {
+                let mut state = owner.lock();
+                if let Some(error) = &state.supervision {
+                    return Err(error.clone());
+                }
+                if state.exposed || state.output.is_none() {
+                    return Err(protocol("original output was already exposed or is absent"));
+                }
+                let publication = state
+                    .start_reply
+                    .as_mut()
+                    .map(StartReply::reserve_success)
+                    .transpose()?
+                    .flatten()
+                    .map(|(reply, requester)| {
+                        let stream = state.output.take().expect("validated original stream");
+                        (
+                            reply,
+                            ExecutionOutputObligation::new(
+                                requester,
+                                ExecutionOutput::Rows(stream),
+                            ),
+                        )
+                    });
+                state.exposed = true;
+                drop(state);
+                if let Some((reply, output)) = publication {
+                    let _ = reply.send(Ok(output));
+                }
+                Ok(ConsumerFact::OutputExposed)
+            }
+            ConsumerEffect::PublishCompletion => {
+                if owner.carrier.is_some() {
+                    return Err(protocol(
+                        "row or Internal Ready output cannot be published as completion",
+                    ));
+                }
+                let mut state = owner.lock();
+                if let Some(error) = &state.supervision {
+                    return Err(error.clone());
+                }
+                let original = state.start_reply.as_mut().ok_or_else(|| {
+                    protocol("completion publication has no original completion reply")
+                })?;
+                if let Some(Err(error)) = &original.published {
+                    return Err(error.clone());
+                }
+                let publication = if original.published.is_none() {
+                    let reply = original
+                        .reply
+                        .take()
+                        .ok_or_else(|| protocol("original completion reply is absent"))?;
+                    original.published = Some(Ok(()));
+                    let output = ExecutionOutputObligation::new(
+                        original.requester.clone(),
+                        ExecutionOutput::Completion,
+                    );
+                    Some((reply, output))
+                } else {
+                    None
+                };
+                drop(state);
+                if let Some((reply, output)) = publication {
+                    let _ = reply.send(Ok(output));
+                }
+                Ok(ConsumerFact::Applied)
+            }
+            ConsumerEffect::PublishAttemptFailure { activation, error } => {
+                let original = {
+                    let mut state = owner.lock();
+                    if let Some(error) = &state.supervision {
+                        return Err(error.clone());
+                    }
+                    let original = state
+                        .internal
+                        .as_mut()
+                        .filter(|i| i.seal.activation == activation)
+                        .ok_or_else(|| {
+                            protocol("attempt failure has no original internal source")
+                        })?;
+                    original
+                        .ready_issued
+                        .is_none()
+                        .then(|| InternalFailureNotice::reserve(original, error))
+                };
+                if let Some(original) = original {
+                    original.notify();
+                }
+                Ok(ConsumerFact::Applied)
+            }
+            ConsumerEffect::PublishFailure(error) => {
+                let (completion, failure, internal) = {
+                    let mut state = owner.lock();
+                    if let Some(error) = &state.supervision {
+                        return Err(error.clone());
+                    }
+                    let completion = state.start_reply.as_mut().and_then(|original| {
+                        if original.published.is_none() {
+                            original.published = Some(Err(error.clone()));
+                            original.reply.take()
+                        } else {
+                            None
+                        }
+                    });
+                    let failure = reserve_client_failure(&mut state, error.clone());
+                    let internal = state
+                        .internal
+                        .as_mut()
+                        .filter(|original| original.ready_issued.is_none())
+                        .map(|original| InternalFailureNotice::reserve(original, error.clone()));
+                    (completion, failure, internal)
+                };
+                if let Some(reply) = completion {
+                    let _ = reply.send(Err(error));
+                }
+                if let Some((failure, original)) = failure {
+                    notify_original_failure(&failure, original);
+                }
+                if let Some(original) = internal {
+                    original.notify();
+                }
+                Ok(ConsumerFact::Applied)
+            }
+            ConsumerEffect::InternalReply {
+                source,
+                token,
+                activation,
+                response,
+            } => {
+                owner.reply(source, token, activation, response)?;
+                Ok(ConsumerFact::Applied)
+            }
+            ConsumerEffect::PublishReady { source, token, cut } => {
+                owner.publish_ready(source, token, cut)?;
+                Ok(ConsumerFact::ReadyHandedOff)
+            }
+            ConsumerEffect::PublishConvergence {
+                activation,
+                all_node_executions_closed,
+                remote_tracking_ended,
+                local_resources_exited,
+            } => {
+                owner
+                    .observations
+                    .as_ref()
+                    .ok_or_else(|| {
+                        protocol("original convergence publication owner is not configured")
+                    })?
+                    .publish_registered_convergence(
                         activation,
                         all_node_executions_closed,
                         remote_tracking_ended,
                         local_resources_exited,
-                    } => {
-                        self.observations
-                            .as_ref()
-                            .ok_or_else(|| {
-                                protocol("original convergence publication owner is not configured")
-                            })?
-                            .convergence(
-                                activation,
-                                all_node_executions_closed,
-                                remote_tracking_ended,
-                                local_resources_exited,
-                            )
-                            .await?;
-                        Ok(ConsumerFact::ConvergencePublished)
-                    }
-                }
+                    )?;
+                Ok(ConsumerFact::ConvergencePublished)
             }
-            .await;
-            result.unwrap_or_else(ConsumerFact::Failed)
-        })
+        };
+        result.map(ExecutorStep::Done)
     }
 }
 

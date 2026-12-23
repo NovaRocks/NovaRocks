@@ -17,6 +17,8 @@
 
 //! Functional owner tests for content identity. IEEE bit patterns and explicit
 //! class tables are the independent oracle; no cluster or external input is used.
+//! Internal payload estimates are checked against the source and encoded keys
+//! before any representative is exported.
 
 use super::*;
 #[cfg(test)]
@@ -539,6 +541,23 @@ fn content_identity_survives_bulk_capture_partition_build_read_and_export() {
                 .collect::<Vec<_>>(),
             vec![Some((-0.0f64).to_bits()), Some(0), Some(FIRST_NAN), None]
         );
+        let (view, _) = ready.into_parts();
+        assert_eq!(view.fixed_key_width().unwrap(), (kind == 0).then_some(8));
+        for (key, row) in ids.into_iter().zip([0, 1, 2, 4]) {
+            let expected = if kind == 0 {
+                8
+            } else {
+                values
+                    .encode_component_row::<true, true>(0, row, &|| Ok(()))
+                    .unwrap()
+                    .len()
+            };
+            assert_eq!(
+                view.partition_key_payload_bytes(key.partition(), key.id().index())
+                    .unwrap(),
+                expected as u128
+            );
+        }
     }
 }
 
@@ -681,6 +700,13 @@ fn content_json_classes_keep_original_bytes_in_storage_and_export() {
             .matches(),
         [KeyMatch::Found(KeyId(0)), KeyMatch::Found(KeyId(1))]
     );
+    assert_eq!(index.fixed_key_width().unwrap(), None);
+    for row in 0..2 {
+        assert_eq!(
+            index.key_payload_bytes(row).unwrap(),
+            documents.value(row).len() as u128
+        );
+    }
     let exported = index
         .export_keys(&[KeyId(1), KeyId(0)], &[ty], owner.as_ref(), &CopyControl)
         .unwrap();
@@ -688,6 +714,13 @@ fn content_json_classes_keep_original_bytes_in_storage_and_export() {
         .as_any()
         .downcast_ref::<LargeBinaryArray>()
         .unwrap();
+    // The first read seals the open tail. Both representations agree.
+    for row in 0..2 {
+        assert_eq!(
+            index.key_payload_bytes(row).unwrap(),
+            documents.value(row).len() as u128
+        );
+    }
     assert_eq!(actual.value(0), documents.value(1));
     assert_eq!(actual.value(1), documents.value(0));
 }

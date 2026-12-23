@@ -23,8 +23,8 @@ use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantPool;
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
-    FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanVersionId, ResultField, ResultPort, ValueOrigin,
+    FragmentPackage, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanVersionId,
+    ResultField, ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
     EvaluationDemand, FunctionValueType, SemanticParameters, ValueLogicalType,
@@ -220,7 +220,7 @@ pub fn cast_package_with_cells(
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control::good()).unwrap();
+
     let output = fragment.nodes()[&root].output.clone();
     let result = ResultPort {
         fragment: fragment.id(),
@@ -250,8 +250,6 @@ pub fn cast_package_with_cells(
                 parameters: SemanticParameters::default(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
-                pruning,
                 layouts: Default::default(),
             },
             crate::testkit::ADMISSION,

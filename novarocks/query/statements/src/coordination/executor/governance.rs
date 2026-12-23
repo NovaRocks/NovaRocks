@@ -18,6 +18,7 @@
 //! Executes decisions on the original workload objects. The FE carrier owns
 //! execution and reports result and actual capture exit separately.
 
+use super::ExecutorStep;
 use crate::{
     api::{QueryExecutionError, logical_runtime::LogicalFuture},
     execution_error::{ExecutionFailureInput, ExecutionFailureSite},
@@ -104,7 +105,7 @@ impl GovernanceExecutor {
     /// Installation refused before publishing a Source or issuing any action.
     /// This settles only the original uninstalled control owner; original
     /// Backend preparation/body exit remains with its independent fixed source.
-    pub(in crate::coordination) fn close_uninstalled(&self) -> Result<(), QueryExecutionError> {
+    pub fn close_uninstalled(&self) -> Result<(), QueryExecutionError> {
         let (owner, stage) = {
             let mut state = self.lock();
             if state.completed
@@ -197,8 +198,12 @@ impl GovernanceExecutor {
         self.lock().stage.is_some()
     }
 
+    pub fn start(&self, effect: GovernanceEffect) -> ExecutorStep<'static, GovernanceFact> {
+        ExecutorStep::Done(self.apply(effect).unwrap_or_else(GovernanceFact::Failed))
+    }
+
     pub fn execute(&self, effect: GovernanceEffect) -> LogicalFuture<'_, GovernanceFact> {
-        Box::pin(async move { self.apply(effect).unwrap_or_else(GovernanceFact::Failed) })
+        Box::pin(async move { self.start(effect).finish().await })
     }
 
     fn apply(&self, effect: GovernanceEffect) -> Result<GovernanceFact, QueryExecutionError> {

@@ -48,12 +48,14 @@ impl<A: ScalarStateAllocator> Equivalent<scalar::ScalarSlice<u8, A>> for Borrowe
 #[derive(Debug)]
 pub struct CountDistinctState<A: ScalarStateAllocator> {
     pub allocator: A,
-    pub values: HashSet<scalar::ScalarSlice<u8, A>, DefaultHashBuilder, A>,
+    key_bytes: usize,
+    values: HashSet<scalar::ScalarSlice<u8, A>, DefaultHashBuilder, A>,
 }
 impl<A: ScalarStateAllocator> CountDistinctState<A> {
     pub fn new(allocator: impl Into<A>) -> Self {
         let allocator = allocator.into();
         Self {
+            key_bytes: 0,
             values: HashSet::with_hasher_in(DefaultHashBuilder::default(), allocator.clone()),
             allocator,
         }
@@ -68,7 +70,7 @@ impl<A: ScalarStateAllocator> CountDistinctState<A> {
         self.values.iter()
     }
     pub fn retained_bytes(&self) -> usize {
-        0
+        self.values.raw_table().allocation_info().1.size() + self.key_bytes
     }
     pub fn insert_with_work(
         &mut self,
@@ -88,7 +90,9 @@ impl<A: ScalarStateAllocator> CountDistinctState<A> {
         self.allocator
             .try_reserve_operation("reserve distinct hash set", || self.values.try_reserve(1))?;
         let key = scalar::scalar_bytes(self.allocator.clone(), value, work)?;
-        self.values.insert(scalar::ScalarSlice::from_exact(key));
+        if self.values.insert(scalar::ScalarSlice::from_exact(key)) {
+            self.key_bytes += value.len();
+        }
         work.flush()?;
         Ok(())
     }
@@ -96,6 +100,7 @@ impl<A: ScalarStateAllocator> CountDistinctState<A> {
         self.insert_with_work(&value, &mut ScalarWork::new(None))
     }
     pub fn clear(&mut self) {
+        self.key_bytes = 0;
         // Dropping the table releases its capacity, unlike HashSet::clear.
         self.values =
             HashSet::with_hasher_in(DefaultHashBuilder::default(), self.allocator.clone());

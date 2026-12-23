@@ -34,7 +34,7 @@ use std::sync::Arc;
 use super::package_window_fragment;
 use std::alloc::Layout;
 #[test]
-fn borrowed_package_keeps_original_requests_constants_and_pruning_error_order() {
+fn borrowed_package_keeps_original_requests_and_constants_error_order() {
     let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let input = parameter_input(1, &mut fixture_constants);
     let request_input = package_input(package_window_fragment(), &mut fixture_constants);
@@ -53,15 +53,6 @@ fn borrowed_package_keeps_original_requests_constants_and_pruning_error_order() 
         &missing,
         Err(FragmentPackageError::Requests(
             crate::CallRequestError::MissingDefinition(definition),
-        )),
-    );
-    let mut pruning = input.clone();
-    pruning.pruning =
-        FrozenFragmentPruning::try_new(FragmentId::new(82), Vec::new(), &Control).unwrap();
-    every_prefix(
-        &pruning,
-        Err(FragmentPackageError::Pruning(
-            crate::FrozenPruningError::WrongFragment,
         )),
     );
     let mut unused = input.clone();
@@ -113,8 +104,6 @@ fn borrowed_package_resource_stage_visits_original_fragment_types_on_decode_scop
     let result = crate::validation::validate_package_in(
         &input,
         PlanLimits::FROZEN,
-        0,
-        package_admission().source_retained_bytes,
         &mut resources,
         &mut |facts| {
             snapshots.push(*facts);
@@ -176,8 +165,6 @@ fn borrowed_package_fragment_type_visit_preserves_pending_control_refusal() {
         let result = crate::validation::validate_package_in(
             &input,
             PlanLimits::FROZEN,
-            0,
-            package_admission().source_retained_bytes,
             &mut resources,
             &mut |facts| {
                 if facts.allocation_requests_upper_bound > 1 {

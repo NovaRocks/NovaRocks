@@ -253,6 +253,43 @@ fn check_public_forms(rows: &[Value]) -> Result<()> {
             "Expected one deterministic aggregate {name}({argument}) returning {result}, got {row}"
         );
     }
+    for (name, forms) in [
+        (
+            "geometric_mean",
+            &[("bigint", "double"), ("double", "double"), ("real", "real")][..],
+        ),
+        (
+            "skewness",
+            &[("bigint", "double"), ("double", "double")][..],
+        ),
+        (
+            "kurtosis",
+            &[("bigint", "double"), ("double", "double")][..],
+        ),
+        (
+            "regr_slope",
+            &[("double, double", "double"), ("real, real", "real")][..],
+        ),
+        (
+            "regr_intercept",
+            &[("double, double", "double"), ("real, real", "real")][..],
+        ),
+    ] {
+        let actual = rows.iter().filter(|row| row[0] == name).collect::<Vec<_>>();
+        ensure!(
+            actual.len() == forms.len(),
+            "Unexpected overload count for {name}: {actual:?}"
+        );
+        for &(args, result) in forms {
+            ensure!(
+                actual.iter().any(|row| row[1] == result
+                    && row[2] == args
+                    && row[3] == "aggregate"
+                    && row[4] == true),
+                "Missing deterministic aggregate {name}({args}) returning {result}: {actual:?}"
+            );
+        }
+    }
     for (name, args, result) in [
         ("count", "", "bigint"),
         (

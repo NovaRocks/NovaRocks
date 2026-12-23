@@ -175,7 +175,6 @@ struct AccumulatedWriteSet {
         WriteTargetOrdinal,
         novarocks_connector_api::connector::StatisticsArtifactIdentity,
     )>,
-    statistics_property_bytes: usize,
     retention: Option<crate::query_execution::internal_result_cpu::InternalResultRetention>,
 }
 
@@ -364,7 +363,6 @@ impl ConnectorWriteSession {
             && !union.has_fragments
             && union.statistics.is_empty()
             && union.statistics_identities.is_empty()
-            && union.statistics_property_bytes == 0
             && union.retention.is_none()
             && union.received.is_none()
             && publication.is_none())

@@ -1288,6 +1288,26 @@ fn cli_float_epsilon_records_effective_policy_and_still_compares() {
                 if expected_code != 0 {
                     assert_eq!(case["failure"]["class"], "mismatch");
                     assert_eq!(case["failure"]["statement_index"], 1);
+                    assert_eq!(case["artifacts"], case["oracle"]["artifacts"]);
+                    let differences = case["artifacts"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|path| Path::new(path.as_str().unwrap()))
+                        .filter(|path| path.join("diff.txt").is_file())
+                        .collect::<Vec<_>>();
+                    assert_eq!(differences.len(), 1);
+                    let difference = differences[0];
+                    assert!(difference.starts_with(&failure_dir));
+                    let expected = fs::read_to_string(difference.join("expected.result")).unwrap();
+                    let actual = fs::read_to_string(difference.join("actual.result")).unwrap();
+                    assert!(expected.lines().any(|line| line == "1.0"));
+                    assert!(actual.lines().any(|line| line == "1.05"));
+                    assert!(
+                        !fs::read_to_string(difference.join("diff.txt"))
+                            .unwrap()
+                            .is_empty()
+                    );
                 }
                 assert_eq!(records.last().unwrap()["exit_code"], expected_code);
             }

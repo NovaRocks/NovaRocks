@@ -27,22 +27,10 @@ use novarocks_scalar_types::CompilePhase;
 fn raw_site_refusal(
     package: &FragmentPackage,
     producer: bool,
-    change: impl FnOnce(&mut RuntimeFilter),
+    change: impl FnOnce(&mut FragmentRuntimeFilter),
 ) -> FragmentCompileError {
     let mut filter = package.cuts().runtime_filters[0].clone();
     change(&mut filter);
-    let binding = package
-        .cuts()
-        .runtime_filter_bindings
-        .iter()
-        .find(|binding| {
-            matches!(
-                (producer, binding.role),
-                (true, RuntimeFilterBindingRole::Producer(0))
-                    | (false, RuntimeFilterBindingRole::Consumer(0))
-            )
-        })
-        .unwrap();
     let mut planned = crate::runtime_filter::PlannedRuntimeFilters::default();
     let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &FixtureControl,
@@ -53,8 +41,7 @@ fn raw_site_refusal(
         crate::runtime_filter::plan_producer::<std::convert::Infallible, crate::creation::NoFactory>(
             package,
             &filter,
-            binding,
-            0,
+            &filter.producers[0],
             &mut planned,
             None,
             None,
@@ -64,8 +51,7 @@ fn raw_site_refusal(
         crate::runtime_filter::plan_consumer::<std::convert::Infallible, crate::creation::NoFactory>(
             package,
             &filter,
-            binding,
-            0,
+            &filter.consumers[0],
             &mut planned,
             None,
             None,
@@ -81,7 +67,7 @@ fn raw_site_refusal(
 fn invalid_site(
     package: &FragmentPackage,
     producer: bool,
-    change: impl FnOnce(&mut RuntimeFilter),
+    change: impl FnOnce(&mut FragmentRuntimeFilter),
     expected: &'static str,
 ) {
     assert!(
@@ -150,7 +136,7 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
     invalid_site(
         &scan,
         false,
-        |f| f.consumers[0].apply_point = RuntimeFilterApplyPoint::NodeOutput,
+        |f| f.consumers[0].consumer.apply_point = RuntimeFilterApplyPoint::NodeOutput,
         "runtime-filter consumer at a node input or output",
     );
     for activation in [
@@ -164,7 +150,7 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
         invalid_site(
             &scan,
             false,
-            |f| f.consumers[0].activation = activation,
+            |f| f.consumers[0].consumer.activation = activation,
             "membership late application requires Row or Batch granularity",
         );
     }
@@ -184,7 +170,7 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
         invalid_site(
             &scan,
             false,
-            |f| f.consumers[0].capabilities = caps,
+            |f| f.consumers[0].consumer.capabilities = caps,
             "membership consumer capabilities differ from its channel matrix",
         );
     }
@@ -196,7 +182,7 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
         &probe,
         false,
         |f| {
-            f.consumers[0].endpoint.node = SCAN;
+            f.consumers[0].consumer.endpoint.node = SCAN;
             f.equality_witnesses[0].join = SCAN;
         },
         "runtime-filter probe consumer outside a hash join",
@@ -204,7 +190,10 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
     invalid_site(
         &probe,
         false,
-        |f| f.consumers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
+        |f| {
+            f.consumers[0].consumer.apply_point =
+                RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 }
+        },
         "runtime-filter probe consumer apply point differs from its probe input",
     );
     invalid_site(
@@ -286,13 +275,16 @@ fn ordered_contract_inconsistencies_keep_their_contract_classification() {
     invalid_site(
         &package,
         false,
-        |f| f.consumers[0].endpoint.node = AGGREGATE,
+        |f| f.consumers[0].consumer.endpoint.node = AGGREGATE,
         "Aggregate TopN runtime-filter consumer requires a scan source",
     );
     invalid_site(
         &package,
         false,
-        |f| f.consumers[0].capabilities = Box::from([RuntimeFilterArtifactCapability::EmptyDomain]),
+        |f| {
+            f.consumers[0].consumer.capabilities =
+                Box::from([RuntimeFilterArtifactCapability::EmptyDomain])
+        },
         "Aggregate TopN runtime-filter consumer capabilities differ from its channel matrix",
     );
     for activation in [
@@ -304,7 +296,7 @@ fn ordered_contract_inconsistencies_keep_their_contract_classification() {
         invalid_site(
             &package,
             false,
-            |f| f.consumers[0].activation = activation,
+            |f| f.consumers[0].consumer.activation = activation,
             "Aggregate TopN runtime-filter consumer requires live scan activation",
         );
     }
@@ -329,9 +321,10 @@ fn ordered_contract_inconsistencies_keep_their_contract_classification() {
                 *limit = u64::from(u32::MAX) + 1;
             }
             _ => {
-                f.consumers[0].activation = RuntimeFilterConsumerActivation::NonBlockingLive {
-                    late_apply: LateApplyGranularity::RowGroup,
-                }
+                f.consumers[0].consumer.activation =
+                    RuntimeFilterConsumerActivation::NonBlockingLive {
+                        late_apply: LateApplyGranularity::RowGroup,
+                    }
             }
         });
         assert!(
@@ -357,7 +350,7 @@ fn legal_extra_membership_capabilities_stay_named_installation_refusals() {
             ..Rf::blocking()
         });
         let error = raw_site_refusal(&package, false, |filter| {
-            filter.consumers[0].capabilities = Box::from([
+            filter.consumers[0].consumer.capabilities = Box::from([
                 RuntimeFilterArtifactCapability::Membership,
                 RuntimeFilterArtifactCapability::OrderedRange,
                 RuntimeFilterArtifactCapability::EmptyDomain,

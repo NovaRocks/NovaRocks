@@ -56,12 +56,23 @@ pub struct ApproxTopKState<A: ScalarStateAllocator> {
     pub initialized: bool,
     pub k: usize,
     pub counter_num: usize,
-    pub counts: HashMap<ScalarVec<u8, A>, TopKEntry<A>, DefaultHashBuilder, A>,
+    payload_bytes: usize,
+    counts: HashMap<ScalarVec<u8, A>, TopKEntry<A>, DefaultHashBuilder, A>,
 }
 
 impl<A: ScalarStateAllocator> ApproxTopKState<A> {
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = SortedTopEntry<'_, A>> {
+        self.counts.iter()
+    }
+
+    /// Counter slots and the separately allocated fingerprints and scalar trees.
+    pub fn retained_bytes(&self) -> usize {
+        self.counts.raw_table().allocation_info().1.size() + self.payload_bytes
+    }
+
     pub fn new(allocator: A) -> Self {
         Self {
+            payload_bytes: 0,
             counts: HashMap::with_hasher_in(DefaultHashBuilder::default(), allocator.clone()),
             allocator,
             initialized: false,
@@ -466,6 +477,18 @@ pub fn ensure_initialized<A: ScalarStateAllocator>(state: &mut ApproxTopKState<A
     }
 }
 
+fn payload_bytes<A: ScalarStateAllocator>(
+    key: &ScalarVec<u8, A>,
+    value: Option<&TrackedAggScalarValue<A>>,
+    work: &mut ScalarWork<'_, '_>,
+) -> Result<usize, KernelFailure> {
+    let descendants = match value {
+        None => 0,
+        Some(value) => scalar::tracked_scalar_heap_capacity(value, work)?,
+    };
+    Ok(key.capacity() + descendants)
+}
+
 pub fn evict_one_counter_observed<A: ScalarStateAllocator>(
     state: &mut ApproxTopKState<A>,
     work: &mut ScalarWork<'_, '_>,
@@ -478,14 +501,17 @@ pub fn evict_one_counter_observed<A: ScalarStateAllocator>(
             left.count
                 .cmp(&right.count)
                 .then_with(|| left_key.cmp(right_key))
-        })
-        .map(|(key, entry)| (key as *const ScalarVec<u8, A> as usize, entry.count));
-    let Some((key_address, count)) = victim else {
+        });
+    let Some((key, entry)) = victim else {
         return Ok(0);
     };
+    let key_address = key as *const ScalarVec<u8, A> as usize;
+    let count = entry.count;
+    let bytes = payload_bytes(key, entry.value.as_ref(), work)?;
     state
         .counts
         .retain(|key, _| key as *const ScalarVec<u8, A> as usize != key_address);
+    state.payload_bytes -= bytes;
     work.flush()?;
     Ok(count)
 }
@@ -525,6 +551,7 @@ pub fn update_one_observed<A: ScalarStateAllocator>(
             .allocator
             .scalar_allocation_error("reserve approx_top_k counter", source)
     })?;
+    let bytes = payload_bytes(&key, value.as_ref(), work)?;
     state.counts.insert(
         key,
         TopKEntry {
@@ -532,6 +559,7 @@ pub fn update_one_observed<A: ScalarStateAllocator>(
             count: inherited.saturating_add(count),
         },
     );
+    state.payload_bytes += bytes;
     Ok(())
 }
 

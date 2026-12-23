@@ -137,28 +137,6 @@ impl std::ops::Deref for ProjectExpressionSlots {
 }
 
 #[derive(Clone, Debug)]
-pub struct UnpivotPassthrough {
-    pub input_slot_id: SlotId,
-    pub output_slot_id: SlotId,
-}
-
-#[derive(Clone, Debug)]
-pub enum UnpivotConstant {
-    Scalar {
-        expr_id: ProgramRootRef,
-        nullable: bool,
-    },
-    Int32List(Vec<i32>),
-    Utf8Map(Vec<(Arc<str>, Arc<str>)>),
-}
-
-#[derive(Clone, Debug)]
-pub struct UnpivotMapping {
-    pub input_value_slot_id: SlotId,
-    pub constants: Vec<UnpivotConstant>,
-}
-
-#[derive(Clone, Debug)]
 pub struct ChangeEventOutputExpr {
     pub write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
     pub output_slot_id: SlotId,
@@ -437,29 +415,23 @@ pub struct WriterFinalAggregateCall {
 }
 
 #[derive(Clone, Debug)]
-pub struct WriterGroupedUnpivotMapping {
-    pub grouping_key: u32,
-    pub input_value_slot_id: SlotId,
-    pub constants: Vec<UnpivotConstant>,
+pub struct WriterStatisticsTarget {
+    pub write_target_ordinal: u32,
+    pub final_output_slots: Vec<SlotId>,
 }
 
 #[derive(Clone, Debug)]
-pub struct WriterGroupedUnpivotPlan {
+pub struct WriterStatisticsPlan {
     pub grouping_input_slot_id: SlotId,
     pub grouping_output_slot_id: SlotId,
-    pub passthrough_output_slot_id: SlotId,
-    pub value_output_slot_id: SlotId,
-    pub literal_output_slot_ids: Vec<SlotId>,
-    pub mappings: Vec<WriterGroupedUnpivotMapping>,
-    pub max_output_rows: usize,
-    pub max_output_bytes: usize,
+    pub targets: Vec<WriterStatisticsTarget>,
 }
 
 #[derive(Clone, Debug)]
 pub struct WriterFinalAggregatePlan {
     pub prepared: Option<crate::PreparedWriterAggregateCalls>,
     pub calls: Vec<WriterFinalAggregateCall>,
-    pub unpivot: Option<WriterGroupedUnpivotPlan>,
+    pub statistics: Option<WriterStatisticsPlan>,
 }
 
 #[derive(Clone, Debug)]
@@ -617,15 +589,7 @@ pub enum ProgramNodeKind {
         expr_slot_schemas: Option<ProjectExpressionSlots>,
         output_indices: Option<Vec<usize>>,
     },
-    Unpivot {
-        input: ProgramNodeId,
-        passthrough_columns: Vec<UnpivotPassthrough>,
-        value_output_slot_id: SlotId,
-        literal_output_slot_ids: Vec<SlotId>,
-        value_mappings: Vec<UnpivotMapping>,
-        max_output_rows: usize,
-        max_output_bytes: usize,
-    },
+
     Filter {
         input: ProgramNodeId,
         predicates: Box<[ProgramRootRef]>,
@@ -802,7 +766,6 @@ impl ProgramNodeKind {
             | Self::ExchangeSource { .. } => {}
             Self::AssertNumRows { input, .. }
             | Self::Project { input, .. }
-            | Self::Unpivot { input, .. }
             | Self::Filter { input, .. }
             | Self::Repeat { input, .. }
             | Self::ChangeEventExpand { input, .. }
@@ -874,20 +837,7 @@ impl ProgramNodeKind {
                     visit(Some(*id), Value)?;
                 }
             }
-            Self::Unpivot { value_mappings, .. } => {
-                for mapping in value_mappings {
-                    visit(None, Value)?;
-                    for value in &mapping.constants {
-                        visit(
-                            match value {
-                                UnpivotConstant::Scalar { expr_id, .. } => Some(*expr_id),
-                                _ => None,
-                            },
-                            Value,
-                        )?;
-                    }
-                }
-            }
+
             Self::Filter { predicates, .. } => {
                 for predicate in predicates {
                     visit(Some(*predicate), TruthOnly)?;
@@ -1026,24 +976,7 @@ impl ProgramNodeKind {
                     visit(Some(binding.expr_id), Value)?;
                 }
             }
-            Self::TableFinish {
-                final_aggregates, ..
-            } => {
-                if let Some(unpivot) = &final_aggregates.unpivot {
-                    for mapping in &unpivot.mappings {
-                        visit(None, Value)?;
-                        for value in &mapping.constants {
-                            visit(
-                                match value {
-                                    UnpivotConstant::Scalar { expr_id, .. } => Some(*expr_id),
-                                    _ => None,
-                                },
-                                Value,
-                            )?;
-                        }
-                    }
-                }
-            }
+            Self::TableFinish { .. } => {}
             Self::ChangeEventExpand { events, .. } => {
                 for event in events {
                     visit(None, Value)?;
@@ -1509,7 +1442,7 @@ impl LocalProgramGraph {
                     work.step()?;
                 }
                 BindingRequirement::RuntimeFilter { binding_id } => {
-                    required_filters.insert(*binding_id);
+                    required_filters.insert(binding_id.get());
                     work.step()?;
                 }
                 BindingRequirement::ExchangeInput {
@@ -1997,12 +1930,10 @@ fn check_node_layout(
 fn node_filter_ids(
     kind: &ProgramNodeKind,
     work: &mut ProgramWork<'_>,
-) -> Result<Vec<i32>, ProgramCompileError> {
+) -> Result<Vec<u32>, ProgramCompileError> {
     let mut ids = Vec::new();
     let mut add = |id: u32| -> Result<(), ProgramCompileError> {
-        let id = i32::try_from(id);
-        work.step()?;
-        ids.push(id.map_err(|_| LocalProgramError::InvalidRequirement)?);
+        ids.push(id);
         work.step()?;
         Ok(())
     };
@@ -2358,13 +2289,7 @@ fn validate_shape(
                 }
             }
         }
-        ProgramNodeKind::Unpivot {
-            max_output_rows,
-            max_output_bytes,
-            ..
-        } if *max_output_rows == 0 || *max_output_bytes == 0 => {
-            return Err(LocalProgramError::InvalidNodeShape.into());
-        }
+
         ProgramNodeKind::Repeat {
             null_slot_ids,
             grouping_slot_ids,
@@ -2596,7 +2521,6 @@ fn validate_shape(
             input_roles,
             summary_layouts,
             expected_targets,
-            final_aggregates,
             ..
         } => {
             let mut unique_targets = BTreeSet::new();
@@ -2629,10 +2553,7 @@ fn validate_shape(
             }
             let bad = !roles_valid
                 || expected_targets.is_empty()
-                || unique_targets.len() != expected_targets.len()
-                || final_aggregates.unpivot.as_ref().is_some_and(|unpivot| {
-                    unpivot.max_output_rows == 0 || unpivot.max_output_bytes == 0
-                });
+                || unique_targets.len() != expected_targets.len();
             work.step()?;
             if bad {
                 return Err(LocalProgramError::InvalidNodeShape.into());

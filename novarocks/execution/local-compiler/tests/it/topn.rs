@@ -900,24 +900,12 @@ mod scan_split {
             ConnectorReadOccurrenceId::new(0),
             FrozenConnectorRead::try_new(scan, public).unwrap(),
         )]);
-        let mut pruning = BTreeMap::new();
         let mut admissions = BTreeMap::new();
         for &id in plan.fragments().keys() {
-            pruning.insert(
-                id,
-                FrozenFragmentPruning::try_new(id, vec![], &Good).unwrap(),
-            );
             admissions.insert(id, novarocks_local_compiler::testkit::ADMISSION);
         }
-        extract_fragment_packages(
-            &plan,
-            &scans,
-            &BTreeMap::new(),
-            &pruning,
-            &admissions,
-            &Good,
-        )
-        .map_err(|error| format!("{error:?}"))
+        extract_fragment_packages(&plan, &scans, &BTreeMap::new(), &admissions, &Good)
+            .map_err(|error| format!("{error:?}"))
     }
 
     fn compile(

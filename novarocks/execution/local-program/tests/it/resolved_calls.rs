@@ -22,9 +22,7 @@ use arrow_array::{ArrayRef, Int64Array};
 use arrow_schema::{DataType, Field, Schema};
 use novarocks_functions::*;
 use novarocks_local_program::*;
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, MAX_CONTROL_USE_REFERENCES, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 use std::sync::{Mutex, atomic::Ordering};
 
@@ -214,7 +212,7 @@ fn window_and_aggregate_over_keep_different_identity_with_the_same_partition_lif
 }
 
 #[test]
-fn table_scope_borrows_the_exact_frozen_cursor_and_samples_only_selected_parent_rows() {
+fn table_scope_borrows_the_exact_frozen_kernel_and_expands_only_requested_rows() {
     let (owner, catalog) = table_fixture();
     let call = Call::new(expressions().inputs(), &owner, 0);
     let token = prepare_table_token(&catalog, &call);
@@ -230,48 +228,32 @@ fn table_scope_borrows_the_exact_frozen_cursor_and_samples_only_selected_parent_
             .is_empty()
     );
     let entry = &resolved.calls()[&table_site()];
-    let ProgramStateTemplate::TableCursor { node, kernel } = entry.state_template() else {
-        panic!("cursor template")
+    let ProgramStateTemplate::TableExpansion { node, kernel } = entry.state_template() else {
+        panic!("expansion template")
     };
     assert_eq!(node, ProgramNodeId::new(1));
     let PreparedPureKernel::Table(actual) = entry.specialization().prepared() else {
         panic!("actual table")
     };
     assert!(std::ptr::eq(kernel, actual));
-    let contract = kernel.contract().clone();
     let array: ArrayRef = Arc::new(Int64Array::from(vec![3, 999, 5]));
-    let args = [EvaluatedArgument::Column(&array)];
-    let rows = [0, 2];
-    let input = SelectedTableInput::try_new(
-        &contract,
-        Selection::try_sparse(3, &rows).unwrap(),
-        &args,
-        &RUNTIME,
-    )
-    .unwrap();
-    let mut cursor = TableEvaluationCursor::begin(kernel.clone(), input, &RUNTIME).unwrap();
-    let capacity = TableStepCapacity {
-        page: TablePageCapacity {
-            rows: 1,
-            completions: 1,
-        },
-        parent_errors: 0,
-    };
-    for (ordinal, value, eof) in [(0, 3, false), (1, 5, true)] {
-        let TableCursorStep::Page(page) = cursor.next(capacity, &RUNTIME).unwrap() else {
-            panic!("actual CPU page")
-        };
-        assert_eq!(integers(&page.columns[0]), [value]);
-        assert_eq!(page.parent_ordinals.as_ref(), [ordinal]);
-        assert_eq!(page.completed_parents.as_ref(), [ordinal]);
-        assert_eq!(page.eof, eof);
+    let mut expansion = TableExpansion::begin(kernel.clone(), 3, vec![array], &RUNTIME).unwrap();
+    assert_eq!(expansion.lengths(), [1, 1, 1]);
+    for (parent, value) in [(0, 3), (2, 5)] {
+        let columns = expansion
+            .expand(
+                &[ExpansionRange {
+                    parent,
+                    start: 0,
+                    len: 1,
+                }],
+                &RUNTIME,
+            )
+            .unwrap();
+        assert_eq!(integers(&columns[0]), [value]);
     }
-    cursor.finish(&RUNTIME).unwrap();
-    drop(cursor);
     assert_eq!(owner.counts.refine.load(Ordering::Relaxed), 1);
     assert_eq!(owner.counts.begin.load(Ordering::Relaxed), 1);
-    assert_eq!(owner.counts.finish.load(Ordering::Relaxed), 1);
-    assert_eq!(owner.counts.instance_drop.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -672,7 +654,7 @@ fn resolved_relational_entry_and_positive_quantum_keep_all_three_typed_controls(
 }
 
 #[test]
-fn graph_reference_and_actual_relational_call_share_one_combined_near_over_budget() {
+fn relational_call_is_bound_after_all_group_and_argument_occurrences() {
     let owner = Arc::new(Owner::new(
         FunctionKind::Aggregate,
         &[PureKernelAbi::AggregateWindowV1],
@@ -680,34 +662,11 @@ fn graph_reference_and_actual_relational_call_share_one_combined_near_over_budge
     let catalog = aggregate_catalog(owner.clone());
     let call = Call::new(expressions().inputs(), &owner, 0);
     let token = prepare_aggregate_token(&catalog, &call, AggregateKernelPhase::Partial);
-    // One actual argument root plus group occurrences, then one actual call.
-    let near = aggregate_node(
-        &owner,
-        false,
-        false,
-        StaticAggregateOrder::default(),
-        MAX_CONTROL_USE_REFERENCES - 2,
-    );
-    assert_eq!(
-        near.units[0].control_flow().use_reference_count(),
-        MAX_CONTROL_USE_REFERENCES - 1
-    );
-    resolve(near, vec![(aggregate_site(), token.clone())], &COMPILE).unwrap();
-    let over = aggregate_node(
-        &owner,
-        false,
-        false,
-        StaticAggregateOrder::default(),
-        MAX_CONTROL_USE_REFERENCES - 1,
-    );
-    assert_eq!(
-        over.units[0].control_flow().use_reference_count(),
-        MAX_CONTROL_USE_REFERENCES
-    );
-    assert_eq!(
-        resolve(over, vec![(aggregate_site(), token)], &COMPILE).unwrap_err(),
-        ProgramResolvedCallsError::TooManyItems
-    );
+    let fixture = aggregate_node(&owner, false, false, StaticAggregateOrder::default(), 3);
+    assert_eq!(fixture.units[0].control_flow().use_reference_count(), 4);
+    let bound = resolve(fixture, vec![(aggregate_site(), token)], &COMPILE).unwrap();
+    assert_eq!(bound.calls().len(), 1);
+    assert!(bound.calls().contains_key(&aggregate_site()));
 }
 
 #[test]

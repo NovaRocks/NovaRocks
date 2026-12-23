@@ -82,11 +82,9 @@ impl AttemptFixture {
         }
     }
     pub(crate) fn send_port(&mut self, a: AttemptActivationIdentity, body: AttemptToLogicalBody) {
-        self.next += 1;
         self.f
             .send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
                 activation: a,
-                action: AttemptActionId::new(NonZeroU64::new(self.next).unwrap()),
                 body,
             })));
     }
@@ -117,7 +115,6 @@ impl AttemptFixture {
             self.f.now,
             LogicalInput::AttemptPort(Box::new(AttemptToLogical {
                 activation: issue.activation,
-                action: AttemptActionId::new(NonZeroU64::new(self.next).unwrap()),
                 body: AttemptToLogicalBody::HeaderDispatch {
                     send: issue.send,
                     node_execution: issue.node_execution,

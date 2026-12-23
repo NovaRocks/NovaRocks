@@ -22,11 +22,8 @@ use novarocks_attempt::{
     effect::{AttemptEffect, EffectBody},
     error::TaskExecutionError,
     failure::AttemptFailure,
-    input::{
-        AttemptInput, AttemptInputClaim, AttemptInputId, AttemptSourceCut, AttemptSourceId,
-        ExecutorFact, PublicationApplied,
-    },
-    start::{AttemptSources, AttemptStart},
+    input::{AttemptInput, ExecutorFact, PublicationApplied},
+    start::AttemptStart,
 };
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivationIdentity, LogicalToAttempt, LogicalToAttemptBody,
@@ -45,11 +42,9 @@ fn positive(value: u64) -> NonZeroU64 {
 // Drive the exact abort identity through a real host and a delayed peer verdict.
 pub(super) struct LateAbortCore {
     core: Core,
-    sources: AttemptSources,
     activation: AttemptActivationIdentity,
     request: AbortNodeExecution,
     now: MonotonicInstant,
-    ordinal: u64,
 }
 
 impl LateAbortCore {
@@ -60,7 +55,6 @@ impl LateAbortCore {
     ) -> Self {
         start.activation.identity = activation;
         let mut trace = Self {
-            sources: start.sources,
             activation,
             request,
             now: start.initial_now,
@@ -69,61 +63,36 @@ impl LateAbortCore {
                 crate::task_execution::manifest_projection::price_task,
             )
             .unwrap(),
-            ordinal: 100,
         };
         // A late backend verdict belongs to an active protocol round.
         // Leave its first ordinary send outstanding while exercising Abort.
-        let start = trace.step(trace.sources.actor, AttemptInput::StartProtocol);
+        let start = trace.step(AttemptInput::StartProtocol);
         let [initial] = start.effects.as_slice() else {
             panic!("expected the initial publication")
         };
-        let running = trace.step(
-            trace.sources.publication,
-            AttemptInput::Executor(ExecutorFact::PublicationApplied {
-                effect: initial.id,
-                result: Ok(PublicationApplied::ProtocolBatch { published: true }),
-            }),
-        );
+        let running = trace.step(AttemptInput::Executor(ExecutorFact::PublicationApplied {
+            effect: initial.id,
+            result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+        }));
         assert!(running.effects.iter().any(
             |effect| matches!(&effect.body,EffectBody::SendBatch{batch} if batch.header().is_some())
         ));
         trace
     }
 
-    fn step(&mut self, source: AttemptSourceId, input: AttemptInput) -> AttemptStep {
-        self.ordinal += 1;
-        let input_id = AttemptInputId(positive(self.ordinal));
-        self.core
-            .handle(
-                self.now,
-                AttemptInputClaim {
-                    source,
-                    input: input_id,
-                    backend_cut: Some(AttemptSourceCut {
-                        source: self.sources.backend_source,
-                        tail: (source == self.sources.backend_source).then_some(input_id),
-                    }),
-                    selected_cut: Some(AttemptSourceCut {
-                        source: self.sources.observation,
-                        tail: None,
-                    }),
-                },
-                input,
-            )
-            .unwrap()
+    fn step(&mut self, input: AttemptInput) -> AttemptStep {
+        self.core.apply(self.now, input).unwrap();
+        self.core.drive(self.now).unwrap()
     }
 
     pub(super) fn begin(&mut self, number: u64) -> AttemptEffect {
-        let step = self.step(
-            self.sources.owner,
-            AttemptInput::Port(LogicalToAttempt {
-                activation: self.activation,
-                body: LogicalToAttemptBody::Abort {
-                    action: AttemptActionId::new(positive(number)),
-                    request: self.request,
-                },
-            }),
-        );
+        let step = self.step(AttemptInput::Port(LogicalToAttempt {
+            activation: self.activation,
+            body: LogicalToAttemptBody::Abort {
+                action: AttemptActionId::new(positive(number)),
+                request: self.request,
+            },
+        }));
         step.effects
             .into_iter()
             .find(|e| matches!(e.body, EffectBody::SendBatch { .. }))
@@ -139,9 +108,9 @@ impl LateAbortCore {
             panic!("the first Send physically started");
         };
         self.now = started_at;
-        let first = self.step(self.sources.transport, AttemptInput::Executor(started));
+        let first = self.step(AttemptInput::Executor(started));
         assert!(!first.round_result.is_some_and(|r| r.is_err()));
-        let settled = self.step(self.sources.backend_source, AttemptInput::Executor(unknown));
+        let settled = self.step(AttemptInput::Executor(unknown));
         self.assert_abort_settlement(
             &settled,
             generation,
@@ -177,10 +146,7 @@ impl LateAbortCore {
         let late = ack
             .attempt_observation(operation, first_generation, false, None)
             .unwrap();
-        let mut selected = self.step(
-            self.sources.backend_source,
-            AttemptInput::Executor(ExecutorFact::Operation(late)),
-        );
+        let mut selected = self.step(AttemptInput::Executor(ExecutorFact::Operation(late)));
         if verdict == OperationOutcome::OwnerFailed {
             assert!(selected.stop_producing);
             self.assert_abort_settlement(

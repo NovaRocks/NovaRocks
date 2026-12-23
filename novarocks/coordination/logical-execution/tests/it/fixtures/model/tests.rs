@@ -39,7 +39,7 @@ fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
         port.settle_all(&mut f);
         let original_end = end(2, 8);
         let request = port.consume_end(&mut f, original_end);
-        world_success_seal(&mut f, |token| port.observe_success_seal(token));
+        world_success_seal(&mut f, || port.observe_success_seal());
         let slot = port.reserve_end_slot(&mut f);
         assert_eq!(f.core.facts().conclusion(), None);
         port.end_slot_ready(&mut f, slot);
@@ -102,7 +102,7 @@ fn seeded_consumer_close_and_scope_cancel_cannot_write_an_unsealed_end() {
         port.settle_all(&mut f);
         let original_end = end(0, 0);
         port.consume_end(&mut f, original_end);
-        world_success_seal(&mut f, |token| port.observe_success_seal(token));
+        world_success_seal(&mut f, || port.observe_success_seal());
         let slot = port.reserve_end_slot(&mut f);
         port.close_consumer(&mut f);
         assert_eq!(f.core.facts().conclusion(), None);

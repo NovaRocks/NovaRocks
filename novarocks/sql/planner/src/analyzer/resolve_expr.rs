@@ -2234,6 +2234,15 @@ impl<'a> super::AnalyzerContext<'a> {
             arg_types[0] = DataType::Int64;
         }
 
+        if let Some(target) = statistical_aggregate_target(&name, &args_typed) {
+            let target = novarocks_scalar_types::FunctionValueType::new(target, true);
+            args_typed = args_typed
+                .into_iter()
+                .map(|arg| self.coerce_common_value(arg, &target, func.span))
+                .collect::<Result<_, _>>()?;
+            arg_types.fill(target.data_type().clone());
+        }
+
         let needs_statistical_float_args = matches!(
             name.as_str(),
             "corr"
@@ -3990,6 +3999,27 @@ pub(super) fn resolve_aggregate_function_call(
 fn ordered_aggregate_syntax(expression: &ast::Expr) -> Result<String, AnalyzeError> {
     novarocks_sql_parser::printer::print_expression(expression)
         .map_err(|error| AnalyzeError::unsupported_expression(error.to_string(), expression.span()))
+}
+
+// Try the most specific applicable signature first. BIGINT can widen to
+// REAL and REAL to DOUBLE. Regression widens both coordinates together.
+fn statistical_aggregate_target(name: &str, args: &[TypedExpr]) -> Option<DataType> {
+    use DataType::{Float32, Float64, Int64};
+    use novarocks_scalar_types::{ValueKind, trino_can_coerce_scalar};
+    let candidates: &[DataType] = match (name, args.len()) {
+        ("geometric_mean", 1) => &[Int64, Float32, Float64],
+        ("skewness" | "kurtosis", 1) => &[Int64, Float64],
+        ("regr_slope" | "regr_intercept", 2) => &[Float32, Float64],
+        _ => return None,
+    };
+    candidates
+        .iter()
+        .find(|&ty| {
+            let target = ValueKind::Scalar(ty.clone());
+            args.iter()
+                .all(|arg| trino_can_coerce_scalar(arg.value_type.value_type().kind(), &target))
+        })
+        .cloned()
 }
 
 fn approximate_aggregate_target(

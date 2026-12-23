@@ -187,11 +187,6 @@ pub enum LogicalEffectBody {
     Consumer(ConsumerEffect),
     Governance(GovernanceEffect),
     AttemptLifecycleDiagnostic(Box<AttemptLifecycleDiagnostic>),
-    /// The adapter reads the core's immutable facts in this same exclusive turn.
-    SnapshotReply {
-        source: LogicalSourceId,
-        token: LogicalRequestToken,
-    },
     RegistryJoinReply {
         source: LogicalSourceId,
         token: LogicalRequestToken,
@@ -224,8 +219,7 @@ impl LogicalEffect {
                 LogicalLane::Governance
             }
             LogicalEffectBody::AttemptLifecycleDiagnostic(_)
-            | LogicalEffectBody::SupervisionFailed(_)
-            | LogicalEffectBody::SnapshotReply { .. } => LogicalLane::Diagnostics,
+            | LogicalEffectBody::SupervisionFailed(_) => LogicalLane::Diagnostics,
         }
     }
 
@@ -274,7 +268,6 @@ impl LogicalEffect {
             )
             | LogicalEffectBody::AttemptLifecycleDiagnostic(_)
             | LogicalEffectBody::SupervisionFailed(_)
-            | LogicalEffectBody::SnapshotReply { .. }
             | LogicalEffectBody::RegistryJoinReply { .. }
             | LogicalEffectBody::Retirable => LogicalWorkKind::Settlement,
         }
