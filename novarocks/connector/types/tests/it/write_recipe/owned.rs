@@ -111,8 +111,13 @@ fn original_five_roles_and_charged_invoice_survive_observed_construction() {
     ];
     for input in shapes {
         let (binding, payload) = envelope();
-        let expected = ConnectorWriteRecipeDraft::try_new(binding, payload, input.clone()).unwrap();
+        let payload = Arc::new(payload);
+        let expected =
+            ConnectorWriteRecipeDraft::try_new(binding, payload.clone(), input.clone()).unwrap();
         let (actual, facts) = construct(&input, &Control::default());
+        assert!(Arc::ptr_eq(expected.payload(), &payload));
+        assert!(!Arc::ptr_eq(actual.payload(), &payload));
+        assert_eq!(actual.charged_bytes(), expected.charged_bytes());
         assert_eq!(actual, expected);
         assert_eq!(actual.input(), &input);
         assert!(facts.allocation_requests > 16);

@@ -202,8 +202,11 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
                     requires_power_of_two: true,
                 },
                 DmlFinalizedConnectorReadSet::empty(),
-                DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget { ordinal, handle }])
-                    .unwrap(),
+                DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
+                    ordinal,
+                    handle: handle.into(),
+                }])
+                .unwrap(),
                 &control,
             )
             .unwrap();

@@ -142,7 +142,7 @@ fn all_sites(constants: &mut crate::testkit::constant_fixture::ConstantFixture) 
             30,
             NodeKind::TableWriter {
                 target: WriterTarget {
-                    handle: payload,
+                    handle: payload.into(),
                     write_target_ordinal: WriteTargetOrdinal::try_new(0).unwrap(),
                     input: Box::default(),
                     required_distribution: Distribution::Singleton,

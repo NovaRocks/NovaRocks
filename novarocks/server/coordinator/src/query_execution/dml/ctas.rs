@@ -1161,19 +1161,8 @@ async fn prepare_planned_ctas_connector_write_async(
 > {
     let completion_control =
         crate::query_execution::planning::sql_compile_control_from_execution(execution);
-    // The session both selects this plan shape and owns the writer recipes it
-    // carries, so the two are sealed together rather than by two independent
-    // choices that could disagree. Sealing first also means the plan's write
-    // target ordinal is read off the session instead of assumed.
-    let sealed = session
-        .seal_write_targets()
-        .map_err(|error| error.to_string())?;
-    let write_target_ordinal = sealed.sole_target_ordinal()?;
-    let write_target = session
-        .targets()
-        .iter()
-        .find(|write_target| write_target.ordinal() == write_target_ordinal)
-        .ok_or_else(|| "CTAS session omitted its sealed write target".to_string())?;
+    let write_target = session.sole_target()?;
+    let write_target_ordinal = write_target.ordinal();
     let target_binding =
         crate::query_execution::planning::write_sink::admit_session_connector_write_target(
             planned.table_bindings.as_ref(),
@@ -1228,7 +1217,7 @@ async fn prepare_planned_ctas_connector_write_async(
         novarocks_sql::planning::dml::DmlFinalizedWriteTarget {
             ordinal: write_target_ordinal,
             handle: session
-                .encode_writer_handle_payload(write_target.handle())
+                .writer_payload(write_target_ordinal)
                 .map_err(|error| error.to_string())?,
         },
     ])?;

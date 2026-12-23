@@ -15,38 +15,20 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The four directional write codec facets.
-//!
-//! The split is the point. An **encoder** can only create carrier values from
-//! values its own connector already owns; it has no method that turns untrusted
-//! carrier data into a connector value. A **decoder** is the only interface
-//! allowed to do that, and it is reached only through the exact role binding of
-//! the generation that is supposed to own the value.
-//!
-//! Each process role holds one direction of each pair:
-//!
-//! | role | writer handle | commit fragment |
-//! |---|---|---|
-//! | coordinator | encode | decode |
-//! | backend | decode | encode |
-//!
-//! A role therefore structurally cannot forge the carrier it is supposed to
-//! consume, nor interpret the one it is supposed to produce.
+//! Workers encode commit fragments and coordinators decode them with
+//! the connector generation that owns the value.
 
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::write_stack::{
-    ConnectorCommitFragment, ConnectorWriterHandle,
-};
+use novarocks_connector_api::connector::write_stack::ConnectorCommitFragment;
 use novarocks_connector_api::connector::{
     ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
-    ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder,
 };
 use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind};
 use novarocks_proto::connector_write as dto;
 
-use super::{ValidatedCommitFragment, ValidatedWriterHandle};
+use super::ValidatedCommitFragment;
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 /// A codec error keeps the original wire field path and adds the binding owner
@@ -107,78 +89,6 @@ impl std::error::Error for ConnectorWriteCodecError {
 impl novarocks_execution_types::failure::FailureProjection for ConnectorWriteCodecError {
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         self.protocol.failure_fact()
-    }
-}
-
-/// Coordinator half: turn one logical write recipe into its carrier.
-pub trait ConnectorWriteHandleEncoder: Send + Sync {
-    fn owner(&self) -> &str;
-
-    fn encode_writer_handle(
-        &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<dto::ConnectorWriterHandle, ConnectorWriteCodecError>;
-
-    /// The canonical encoding a budget is charged against.
-    ///
-    /// It is defined here rather than left to a caller so that the bytes the
-    /// coordinator charges and the bytes it submits are the same bytes.
-    fn canonical_writer_handle_bytes(
-        &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<Vec<u8>, ConnectorWriteCodecError> {
-        use prost::Message;
-        Ok(self.encode_writer_handle(handle)?.encode_to_vec())
-    }
-}
-
-impl<T> ConnectorWriteHandleEncoder for T
-where
-    T: ConnectorWriteHandleWireEncoder + ?Sized,
-{
-    fn owner(&self) -> &str {
-        ConnectorWriteHandleWireEncoder::owner(self)
-    }
-
-    fn encode_writer_handle(
-        &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<dto::ConnectorWriterHandle, ConnectorWriteCodecError> {
-        let payload = self
-            .encode_writer_handle_payload(handle)
-            .map_err(|error| wire_error(self.owner(), error))?;
-        Ok(dto::ConnectorWriterHandle {
-            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
-                &payload,
-            )),
-        })
-    }
-}
-
-/// Backend half: turn a validated carrier back into a connector recipe.
-pub trait ConnectorWriteHandleDecoder: Send + Sync {
-    fn owner(&self) -> &str;
-
-    fn decode_writer_handle(
-        &self,
-        handle: &ValidatedWriterHandle,
-    ) -> Result<ConnectorWriterHandle, ConnectorWriteCodecError>;
-}
-
-impl<T> ConnectorWriteHandleDecoder for T
-where
-    T: ConnectorWriteHandleWireDecoder + ?Sized,
-{
-    fn owner(&self) -> &str {
-        ConnectorWriteHandleWireDecoder::owner(self)
-    }
-
-    fn decode_writer_handle(
-        &self,
-        handle: &ValidatedWriterHandle,
-    ) -> Result<ConnectorWriterHandle, ConnectorWriteCodecError> {
-        self.decode_writer_handle_payload(handle.connector_payload())
-            .map_err(|error| wire_error(self.owner(), error))
     }
 }
 

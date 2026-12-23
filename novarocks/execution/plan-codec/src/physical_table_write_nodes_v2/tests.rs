@@ -379,7 +379,7 @@ fn header(kind: p::NodeKind) -> p::PhysicalNode {
 fn writer() -> p::PhysicalNode {
     header(p::NodeKind::TableWriter {
         target: p::WriterTarget {
-            handle: payload(),
+            handle: payload().into(),
             write_target_ordinal: WriteTargetOrdinal::try_new(4095).unwrap(),
             input: Box::from([
                 p::ValueId::new(u32::MAX),
@@ -746,7 +746,7 @@ impl Fixture {
         let types = encode_type_table_sources(&self.roots, &[], tl(), c).unwrap();
         let read_types = decode_type_table(types.as_wire(), tl(), c).unwrap();
         let payload_sources = match physical(n).unwrap() {
-            Body::Writer(t) => vec![(u32::MAX, &t.handle)],
+            Body::Writer(t) => vec![(u32::MAX, t.handle.as_ref())],
             Body::Finish(_) => vec![],
         };
         let payloads = encode_connector_payloads(&payload_sources, 16 << 10, pl(), c).unwrap();

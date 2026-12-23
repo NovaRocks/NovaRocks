@@ -198,7 +198,12 @@ fn with_encoded_storage_roots<T>(
     let payloads = recipes
         .iter()
         .enumerate()
-        .map(|(i, r)| (if i == 0 { u32::MAX } else { i as u32 }, r.payload()))
+        .map(|(i, r)| {
+            (
+                if i == 0 { u32::MAX } else { i as u32 },
+                r.payload().as_ref(),
+            )
+        })
         .collect::<Vec<_>>();
     let mut values = Vec::new();
     let value_ids = recipes

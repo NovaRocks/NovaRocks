@@ -482,25 +482,30 @@ pub(crate) struct MvWriteFinishInput {
     pub(crate) options: novarocks_rpc_codec::lifecycle::QueryOptions,
     pub(crate) control: SqlCompileControl,
 }
+fn finalized_write_targets(
+    session: &ConnectorWriteSession,
+) -> Result<novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet, MvApplicationError> {
+    use novarocks_sql::planning::dml::{DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet};
+    DmlFinalizedWriteTargetSet::try_new(
+        session
+            .targets()
+            .iter()
+            .map(|target| {
+                Ok(DmlFinalizedWriteTarget {
+                    ordinal: target.ordinal(),
+                    handle: session
+                        .writer_payload(target.ordinal())
+                        .map_err(connector_error)?,
+                })
+            })
+            .collect::<Result<Vec<_>, MvApplicationError>>()?,
+    )
+    .map_err(contract_error)
+}
 impl MvWriteFinishInput {
     fn finish(&mut self) -> Result<PreparedMvWriteParts, MvApplicationError> {
         use novarocks_sql::planning::dml::*;
-        let targets = DmlFinalizedWriteTargetSet::try_new(
-            self.session
-                .targets()
-                .iter()
-                .map(|target| {
-                    Ok(DmlFinalizedWriteTarget {
-                        ordinal: target.ordinal(),
-                        handle: self
-                            .session
-                            .encode_writer_handle_payload(target.handle())
-                            .map_err(connector_error)?,
-                    })
-                })
-                .collect::<Result<Vec<_>, MvApplicationError>>()?,
-        )
-        .map_err(contract_error)?;
+        let targets = finalized_write_targets(&self.session)?;
         let version = crate::query_execution::physical_encoding::mint_plan_version();
         let dop = crate::query_execution::contract::completed_plan_dop_domain(None)
             .map_err(contract_error)?;
@@ -819,5 +824,56 @@ impl MvWriteActivationOriginal {
         }
         *target = body.result.take();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod original_failure_tests {
+    use super::*;
+    use novarocks_connector_types::ConnectorCodecError;
+    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
+
+    #[test]
+    fn actual_session_encoding_refusal_keeps_its_connector_fact_and_one_received_cause() {
+        let (fixture, original) = crate::query_execution::write_session::tests::refusing_writer();
+        let error = finalized_write_targets(&fixture.session)
+            .err()
+            .expect("the session encoder refuses the payload");
+        let cause = error
+            .original_failure()
+            .expect("actual Connector refusal is retained")
+            .clone();
+        let codec = cause
+            .downcast_ref::<ConnectorCodecError>()
+            .expect("the session preserves the original codec error");
+        assert_eq!(codec, &original);
+        assert_eq!(cause.failure_fact(), original.failure_fact());
+        assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
+        assert_eq!(
+            error.kind(),
+            crate::mv::domain::application::MvApplicationErrorKind::Engine
+        );
+        assert_eq!(error.compile_control_error(), None);
+        let received = error.clone();
+        assert_eq!(received.original_failure(), Some(&cause));
+        assert_eq!(
+            std::error::Error::source(&received)
+                .and_then(|source| source.downcast_ref::<SharedFailureCause>()),
+            Some(&cause)
+        );
+        assert_eq!(
+            received.original_failure().unwrap().failure_fact(),
+            codec.failure_fact()
+        );
+        let recorded = fixture.recorded.lock().unwrap();
+        assert_eq!(recorded.begin, 1);
+        assert_eq!(recorded.finish, 0);
+        assert_eq!(recorded.abort, 0);
+        drop(recorded);
+        fixture
+            .session
+            .abort_for_test(crate::query_execution::write_session::tests::request_context())
+            .expect("retire the same original uncommitted session");
+        assert_eq!(fixture.recorded.lock().unwrap().abort, 1);
     }
 }

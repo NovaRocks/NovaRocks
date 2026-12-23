@@ -24,7 +24,7 @@ use arrow::datatypes::DataType;
 use super::*;
 use crate::binding::SqlTableBindingScopeId;
 
-fn write_handle(byte: u8) -> ConnectorEncodedPayload {
+fn write_handle(byte: u8) -> std::sync::Arc<ConnectorEncodedPayload> {
     use novarocks_connector_types::{
         CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
         ConnectorEnvelopeHeader, ConnectorName,
@@ -42,6 +42,7 @@ fn write_handle(byte: u8) -> ConnectorEncodedPayload {
         ),
         vec![byte].into(),
     )
+    .into()
 }
 
 fn binding() -> SqlTableBindingId {

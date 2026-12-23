@@ -514,15 +514,8 @@ fn freeze_rewrite_cohort_recipe(
         .write_target(recipe.cohort_id)
         .map_err(|e| e.to_string())?;
     let optimizer_settings = execution.optimizer_settings().clone();
-    // The handle the plan states is the same one the session sealed, encoded
-    // as the payload a plan carries rather than as the wire form the encoder
-    // stamps. Both come from this session's own handle encoder, so a plan
-    // cannot name a target the commit does not.
-    let _sealed_write_targets = write_session
-        .seal_write_targets()
-        .map_err(|error| format!("seal distributed rewrite write targets: {error}"))?;
     let write_handle = write_session
-        .encode_writer_handle_payload(write_target.handle())
+        .writer_payload(write_target.ordinal())
         .map_err(|error| format!("encode distributed rewrite writer handle: {error}"))?;
     // The plan names each written field by the token the connector issued, and
     // the connector matches its own schema by name, so the names travel beside

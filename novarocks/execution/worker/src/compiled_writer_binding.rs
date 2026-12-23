@@ -38,7 +38,6 @@ use std::sync::Arc;
 
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::ConnectorWriteRecipe;
-use novarocks_connector_api::connector::write_stack::validate_writer_handle_bytes;
 use novarocks_execution::exec::node::table_finish::TableFinishRuntimeBinding;
 use novarocks_execution::exec::node::table_writer::{
     TableWriterPhysicalContextTemplate, TableWriterRuntimeBinding,
@@ -392,10 +391,6 @@ pub(crate) fn bind_compiled_writer(
     let draft = recipe.draft();
     let node_id = display_id(id)?;
 
-    // Only the single-handle cap: the query-wide unique-handle budget is the
-    // coordinator's, the only owner that sees the whole unique set.
-    validate_writer_handle_bytes(draft.payload().payload().len())
-        .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
     let binding = task
         .runtime
         .catalog_write_execution(draft.binding().catalog_handle())

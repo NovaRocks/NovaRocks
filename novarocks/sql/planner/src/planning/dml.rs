@@ -399,7 +399,7 @@ pub struct DmlWritePlanInput(crate::planner::distributed::write::contract::SqlWr
 /// One connector-sealed write target admitted for final plan completion.
 pub struct DmlFinalizedWriteTarget {
     pub ordinal: novarocks_connector_types::WriteTargetOrdinal,
-    pub handle: novarocks_connector_types::ConnectorEncodedPayload,
+    pub handle: std::sync::Arc<novarocks_connector_types::ConnectorEncodedPayload>,
 }
 
 /// Value-only completion input keyed by the exact target ordinal.
@@ -4266,8 +4266,11 @@ mod tests {
             &SessionOptimizerSettings::default(),
             DmlFinalWritePlanContext::new(
                 statistics_final_context(),
-                DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget { ordinal, handle }])
-                    .unwrap(),
+                DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
+                    ordinal,
+                    handle: handle.into(),
+                }])
+                .unwrap(),
             ),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),

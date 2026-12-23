@@ -82,7 +82,7 @@ pub(super) fn values(columns: Vec<OutputColumn>, rows: Vec<Vec<TypedExpr>>) -> P
     }
 }
 
-pub(super) fn write_handle() -> ConnectorEncodedPayload {
+pub(super) fn write_handle() -> std::sync::Arc<ConnectorEncodedPayload> {
     let connector = ConnectorName::parse("iceberg").unwrap();
     let selected_catalog_name = CatalogName::parse("warehouse").unwrap();
     ConnectorEncodedPayload::new(
@@ -93,4 +93,5 @@ pub(super) fn write_handle() -> ConnectorEncodedPayload {
         ),
         vec![7].into(),
     )
+    .into()
 }

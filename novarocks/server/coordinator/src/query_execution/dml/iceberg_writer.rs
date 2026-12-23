@@ -267,15 +267,7 @@ pub(crate) fn connector_write_begin_request_on_base(
 pub(crate) fn sole_session_write_target(
     session: &crate::query_execution::write_session::ConnectorWriteSession,
 ) -> Result<&novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan, String> {
-    let ordinal = session
-        .seal_write_targets()
-        .map_err(|error| error.to_string())?
-        .sole_target_ordinal()?;
-    session
-        .targets()
-        .iter()
-        .find(|target| target.ordinal() == ordinal)
-        .ok_or_else(|| "write session omitted its sealed write target".to_string())
+    session.sole_target()
 }
 
 // Resolve an opaque Iceberg write target through the connector metadata

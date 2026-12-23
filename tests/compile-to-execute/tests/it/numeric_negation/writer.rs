@@ -177,8 +177,11 @@ fn source(
                 },
                 DmlFinalizedConnectorReadSet::empty(),
             ),
-            DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget { ordinal, handle }])
-                .unwrap(),
+            DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
+                ordinal,
+                handle: handle.into(),
+            }])
+            .unwrap(),
         ),
         DecimalOverflowPolicy::OutputNull,
     )
@@ -510,7 +513,7 @@ fn wide_collect_true_source() -> (
             DmlFinalizedConnectorReadSet::empty(),
             DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
                 ordinal,
-                handle: handle.clone(),
+                handle: handle.clone().into(),
             }])
             .unwrap(),
             &control,

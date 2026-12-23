@@ -321,6 +321,13 @@ fn encode_fragment_package_structural_in<'s>(
         result_source_backing(package.result(), work)?,
     )?;
 
+    // Writer schemas may retain field metadata larger than the collection
+    // buffers. Component projections borrow the original recipe backing.
+    for recipe in package.writes().values() {
+        work.step()?;
+        source = source.max(recipe.charged_bytes());
+    }
+
     // Original component encoders in hard dependency order. A completed
     // namespace stays live for later components, so its requested-backing
     // upper bound and inline header join every later invoice once

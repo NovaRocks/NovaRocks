@@ -39,7 +39,7 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteFinishPublication, ConnectorWriteQueryIdentity,
     ConnectorWriteRowChange, ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor,
     ConnectorWriteSessionPlan, ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan,
-    UniqueWriterHandleLedger, WriteRowCountAccumulator,
+    WriteRowCountAccumulator,
 };
 use novarocks_connector_api::connector::{
     ConnectorDocumentPublicationDeclaration, ConnectorRequestContext, ConnectorStorageResolver,
@@ -48,14 +48,15 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_proto::connector_write as write_dto;
-use novarocks_rpc_codec::connector_write::{
-    ConnectorWriteFragmentDecoder, ConnectorWriteHandleEncoder,
-};
+use novarocks_rpc_codec::connector_write::ConnectorWriteFragmentDecoder;
 
 #[cfg(test)]
 use crate::query_execution::write_result::DecodedPreparedWriteSet;
 use novarocks_catalog::ConnectorWriteStackPin;
-use novarocks_plan_codec::SealedWriteTargets;
+use novarocks_connector_types::ConnectorEncodedPayload;
+use std::sync::OnceLock;
+
+type WriterPayload = Result<Arc<ConnectorEncodedPayload>, ConnectorError>;
 
 mod computation;
 #[path = "write_production.rs"]
@@ -112,6 +113,7 @@ pub(crate) struct ConnectorWriteSession {
     >,
     write_stack_pin: ConnectorWriteStackPin,
     plan: ConnectorWriteSessionPlan,
+    encoded_handles: Box<[OnceLock<WriterPayload>]>,
     metadata_only_publication: bool,
     mv_command_rows: std::sync::OnceLock<u64>,
     /// The application-owned publication attached to the connector's single
@@ -533,6 +535,7 @@ impl ConnectorWriteSession {
                     .collect(),
             ),
             write_stack_pin,
+            encoded_handles: plan.targets().iter().map(|_| OnceLock::new()).collect(),
             plan,
             metadata_only_publication,
             mv_command_rows: std::sync::OnceLock::new(),
@@ -617,13 +620,6 @@ impl ConnectorWriteSession {
         self.finish_invocations.load(Ordering::SeqCst)
     }
 
-    /// Encode every logical recipe once and charge the query's unique-handle
-    /// budget.
-    ///
-    /// A recipe is charged per logical target, not per placement: copying the
-    /// same canonical bytes to more backends causes no additional connector
-    /// planning, so charging per copy would refuse writes that cost nothing
-    /// extra to plan.
     /// The catalog this write executes against, as the backend must materialize
     /// it. It belongs in the query's Init catalog set beside every connector read's.
     pub(crate) const fn catalog_properties(&self) -> &novarocks_connector_types::CatalogProperties {
@@ -638,64 +634,54 @@ impl ConnectorWriteSession {
         target: WriteTargetOrdinal,
     ) -> Result<&[novarocks_connector_api::connector::StatisticsRequiredAggregation], ConnectorError>
     {
-        self.plan
-            .targets()
-            .iter()
-            .find(|candidate| candidate.ordinal() == target)
-            .map(|candidate| candidate.statistics().requirements())
-            .ok_or_else(|| {
-                ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    format!(
-                        "connector write target {} is outside the sealed session",
-                        target.get()
-                    ),
-                )
-            })
+        Ok(self.target(target)?.statistics().requirements())
     }
 
-    /// The plan-carried form of one target's writer handle.
-    ///
-    /// A completed plan states the handle it writes, and the wire encoder
-    /// stamps the same handle in its own form. Both come from this session's
-    /// handle encoder, so the plan cannot name a target the commit does not.
-    pub(crate) fn encode_writer_handle_payload(
-        &self,
-        handle: &novarocks_connector_api::connector::write_stack::ConnectorWriterHandle,
-    ) -> Result<novarocks_connector_types::ConnectorEncodedPayload, ConnectorError> {
-        self.write_stack_pin
-            .handle_encoder()
-            .encode_writer_handle_payload(handle)
-            .map_err(|error| ConnectorError::from_domain(ConnectorErrorKind::Internal, error))
-    }
-
-    pub(crate) fn seal_write_targets(&self) -> Result<SealedWriteTargets, ConnectorError> {
-        let encoder = self.write_stack_pin.handle_encoder();
-        let mut ledger = UniqueWriterHandleLedger::new();
-        let mut handles = std::collections::BTreeMap::new();
-        for target in self.plan.targets() {
-            let encoded = encoder
-                .encode_writer_handle(target.handle())
-                .map_err(|error| {
-                    ConnectorError::from_domain(ConnectorErrorKind::Internal, error)
-                })?;
-            let canonical = encoder
-                .canonical_writer_handle_bytes(target.handle())
-                .map_err(|error| {
-                    ConnectorError::from_domain(ConnectorErrorKind::Internal, error)
-                })?;
-            ledger.charge(target.ordinal(), canonical.len())?;
-            if handles.insert(target.ordinal().get(), encoded).is_some() {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "connector write session sealed one logical target twice",
-                ));
-            }
+    pub(crate) fn sole_target(&self) -> Result<&ConnectorWriteTargetPlan, String> {
+        match self.targets() {
+            [target] => Ok(target),
+            targets => Err(format!(
+                "a single-writer plan requires a write session with exactly one target, but the session sealed {}",
+                targets.len()
+            )),
         }
-        Ok(SealedWriteTargets::new(
-            self.catalog_properties.handle().clone(),
-            handles,
-        ))
+    }
+
+    fn target(
+        &self,
+        ordinal: WriteTargetOrdinal,
+    ) -> Result<&ConnectorWriteTargetPlan, ConnectorError> {
+        self.targets().get(ordinal.get() as usize).ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                format!(
+                    "connector write target {} is outside the session",
+                    ordinal.get()
+                ),
+            )
+        })
+    }
+
+    /// Each used target owns one encoding, shared by every plan node and recipe.
+    pub(crate) fn writer_payload(&self, ordinal: WriteTargetOrdinal) -> WriterPayload {
+        let target = self.target(ordinal)?;
+        self.encoded_handles[ordinal.get() as usize]
+            .get_or_init(|| {
+                let payload = self
+                    .write_stack_pin
+                    .handle_encoder()
+                    .encode_writer_handle_payload(target.handle())
+                    .map_err(|error| {
+                        ConnectorError::from_domain(ConnectorErrorKind::Internal, error)
+                    })?;
+                // A small slice returned by a connector may retain a large backing allocation.
+                let (header, body) = payload.into_parts();
+                Ok(Arc::new(ConnectorEncodedPayload::new(
+                    header,
+                    bytes::Bytes::copy_from_slice(&body),
+                )))
+            })
+            .clone()
     }
 
     /// Project the exact already-received union without decoding it again.

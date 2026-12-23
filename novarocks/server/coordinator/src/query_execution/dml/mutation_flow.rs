@@ -313,12 +313,6 @@ pub(crate) fn bind_change_stream_routes(
     String,
 > {
     use novarocks_connector_types::ConnectorWriteInputShape;
-    // The recipes are sealed before the plan is compiled because the plan's
-    // writer nodes carry them: a plan and the session that sealed it must not be
-    // separable.
-    let _sealed_write_targets = write_session
-        .seal_write_targets()
-        .map_err(|error| format!("seal row-mutation write targets: {error}"))?;
     let routed_targets = change_stream_routed_targets(write_session)?;
     let mut routes = Vec::with_capacity(routed_targets.len());
     let mut statistics_targets = Vec::with_capacity(routed_targets.len());
@@ -404,7 +398,7 @@ fn finish_change_stream_write(
                 Ok(novarocks_sql::planning::dml::DmlFinalizedWriteTarget {
                     ordinal: target.ordinal(),
                     handle: write_session
-                        .encode_writer_handle_payload(target.handle())
+                        .writer_payload(target.ordinal())
                         .map_err(|error| error.to_string())?,
                 })
             })

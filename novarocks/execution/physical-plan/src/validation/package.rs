@@ -312,7 +312,9 @@ fn validate_package_writes(input: &FragmentPackageInput, errors: &mut Validation
         };
         // The path names the first differing part, so a refusal says which
         // side of the recipe disagrees with the plan.
-        let differing = if write.payload() != &target.handle {
+        let differing = if !std::sync::Arc::ptr_eq(write.payload(), &target.handle)
+            && write.payload() != &target.handle
+        {
             Some(".handle".to_owned())
         } else if write.input().field_count() != target.target_fields.len() {
             Some(".fields".to_owned())

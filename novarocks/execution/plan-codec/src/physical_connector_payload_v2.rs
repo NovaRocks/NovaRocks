@@ -32,7 +32,7 @@ use novarocks_proto::{catalog, connector_common as dto, physical_package_v2 as w
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use std::{alloc::Layout, fmt, mem::size_of};
+use std::{alloc::Layout, fmt, mem::size_of, sync::Arc};
 
 #[derive(Clone, Copy, Debug)]
 pub struct ConnectorPayloadProjectionLimits {
@@ -230,6 +230,16 @@ pub(crate) fn arc_u8_slice_bytes_for_mode(n: usize, observed: bool) -> Result<us
             )
         })
 }
+fn payload_arc_bytes(observed: bool) -> Result<usize, Error> {
+    novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<
+        ConnectorEncodedPayload,
+    >())
+    .map(|layout| layout.size())
+    .map_err(|error| {
+        layout_resource_error_for_mode(error, observed, "connector payload Arc layout overflow")
+    })
+}
+
 #[derive(Default)]
 struct Requests {
     observed: bool,
@@ -518,7 +528,7 @@ impl<'source, 'control> EncodedConnectorPayloads<'source, 'control> {
 /// reference closure still belong to their original public owners.
 pub struct DecodedConnectorPayloads<'wire, 'control> {
     wire: &'wire [wire::ConnectorPayloadDefinition],
-    payloads: Vec<ConnectorEncodedPayload>,
+    payloads: Vec<Arc<ConnectorEncodedPayload>>,
     indices: BindingIndex,
     facts: ConnectorPayloadProjectionFacts,
     control: &'control dyn PureCompileControl,
@@ -538,7 +548,7 @@ impl<'wire, 'control> DecodedConnectorPayloads<'wire, 'control> {
         floor = add(floor, self.indices.backing_bytes()?)?;
         add(
             floor,
-            bytes::<ConnectorEncodedPayload>(self.payloads.capacity())?,
+            bytes::<Arc<ConnectorEncodedPayload>>(self.payloads.capacity())?,
         )
     }
     pub(crate) fn retained_floor_header_admitted(&self) -> Result<usize, CompileControlError> {
@@ -552,6 +562,7 @@ impl<'wire, 'control> DecodedConnectorPayloads<'wire, 'control> {
         let mut floor = self.retained_floor_header()?;
         work.step()?;
         for payload in &self.payloads {
+            floor = add(floor, payload_arc_bytes(false)?)?;
             let header = payload.header();
             floor = add(
                 floor,
@@ -584,6 +595,13 @@ impl<'wire, 'control> DecodedConnectorPayloads<'wire, 'control> {
         id: u32,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Option<&ConnectorEncodedPayload>, Error> {
+        Ok(self.shared_payload_observed(id, work)?.map(Arc::as_ref))
+    }
+    pub(crate) fn shared_payload_observed(
+        &self,
+        id: u32,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<&Arc<ConnectorEncodedPayload>>, Error> {
         let at = self.indices.find(id, |at| self.wire[at].id, work)?;
         Ok(at.map(|at| &self.payloads[at]))
     }
@@ -802,7 +820,7 @@ fn decode_core<'wire, 'control>(
     };
     if observed {
         requests.record(numerical_bytes::<usize>(definitions.len(), true)?)?;
-        requests.record(numerical_bytes::<ConnectorEncodedPayload>(
+        requests.record(numerical_bytes::<Arc<ConnectorEncodedPayload>>(
             definitions.len(),
             true,
         )?)?;
@@ -823,7 +841,7 @@ fn decode_core<'wire, 'control>(
     let mut known = roots;
     if !observed {
         requests.record(numerical_bytes::<usize>(definitions.len(), false)?)?;
-        requests.record(numerical_bytes::<ConnectorEncodedPayload>(
+        requests.record(numerical_bytes::<Arc<ConnectorEncodedPayload>>(
             definitions.len(),
             false,
         )?)?;
@@ -831,6 +849,7 @@ fn decode_core<'wire, 'control>(
     let mut payload = 0;
     let mut input_bytes = 0;
     for definition in definitions {
+        requests.record(payload_arc_bytes(observed)?)?;
         if observed {
             if let Some(value) = definition.payload.as_ref() {
                 known = add(known, value.payload.capacity())?;
@@ -940,7 +959,7 @@ fn decode_core<'wire, 'control>(
             ConnectorEnvelopeHeader::new(connector, CatalogHandle::new(name, version), category);
         let body = copy(&value.payload, work)?;
         work.flush()?;
-        let value = ConnectorEncodedPayload::new(header, body.into());
+        let value = Arc::new(ConnectorEncodedPayload::new(header, body.into()));
         work.flush()?;
         payloads.push(value);
         work.step()?;

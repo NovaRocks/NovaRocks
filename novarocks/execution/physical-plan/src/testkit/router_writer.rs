@@ -445,7 +445,7 @@ pub fn finish_router_writer_fixture(
             },
             kind: NodeKind::TableWriter {
                 target: WriterTarget {
-                    handle: encoded(&binding, ConnectorCodecCategory::WriteHandle, 7),
+                    handle: encoded(&binding, ConnectorCodecCategory::WriteHandle, 7).into(),
                     write_target_ordinal: writer_ordinal,
                     input: Box::from([imported]),
                     required_distribution: edge_distribution.clone(),
@@ -627,7 +627,7 @@ pub fn finish_router_writer_fixture(
                 },
                 kind: NodeKind::TableWriter {
                     target: WriterTarget {
-                        handle: encoded(&binding, ConnectorCodecCategory::WriteHandle, 8),
+                        handle: encoded(&binding, ConnectorCodecCategory::WriteHandle, 8).into(),
                         write_target_ordinal: write_target_ordinal(1),
                         input: Box::from([local_input_value]),
                         required_distribution: Distribution::Singleton,

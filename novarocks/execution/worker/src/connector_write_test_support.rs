@@ -42,8 +42,6 @@ use novarocks_connector_types::{
 };
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_proto::catalog as catalog_dto;
-use novarocks_proto::connector_write as write_dto;
-use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 
 pub const TEST_WRITE_CATALOG: &str = "write_catalog";
 const TEST_WRITE_CONNECTOR: &str = "test";
@@ -335,15 +333,5 @@ pub fn wire_catalog_handle(name: &str) -> catalog_dto::CatalogHandle {
     catalog_dto::CatalogHandle {
         catalog_name: name.to_string(),
         version: vec![9; 32],
-    }
-}
-
-pub fn iceberg_writer_handle(value: String) -> write_dto::ConnectorWriterHandle {
-    let payload = ConnectorEncodedPayload::new(
-        synthetic_header(ConnectorCodecCategory::WriteHandle),
-        Bytes::from(value),
-    );
-    write_dto::ConnectorWriterHandle {
-        connector_payload: Some(encode_connector_payload_message(&payload)),
     }
 }

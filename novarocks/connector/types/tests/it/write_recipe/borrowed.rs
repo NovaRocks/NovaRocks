@@ -397,11 +397,11 @@ fn borrowed_one_field_request_inventory_counts_actual_strings_once_and_rejects_b
         long_facts.allocation_requests,
         short_facts.allocation_requests
     );
-    // Count the role reserve and trim, the handle copy, the input Arc,
+    // Count the role reserve and trim, the handle copy and its Arc, the input Arc,
     // both strings, the field receipt, the Field and the metadata namespace.
     assert_eq!(
         short_facts.allocation_requests,
-        16 + 2 + 1 + 1 + 2 + 1 + 1 + 1
+        16 + 2 + 2 + 1 + 2 + 1 + 1 + 1
     );
     assert_eq!(
         short_facts.coexistence_bytes,
@@ -430,7 +430,7 @@ fn borrowed_one_field_request_inventory_counts_actual_strings_once_and_rejects_b
     )
     .unwrap();
     work.finish().unwrap();
-    assert_eq!(copied.payload(), &payload);
+    assert_eq!(copied.payload().as_ref(), &payload);
     assert_ne!(
         copied.payload().payload().as_ptr(),
         payload.payload().as_ptr()
