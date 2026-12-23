@@ -132,28 +132,13 @@ pub enum TruncatePlanError {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TruncatePlanSummary {
-    pub file_count: u32,
-    pub row_count: u64,
-    pub total_bytes: u64,
-}
-
-/// Connector-neutral facts that the coordinator persists before execute.
+/// Target of the statement publication attempt.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TruncatePlanFacts {
     pub catalog: String,
     pub namespace: String,
     pub table: String,
     pub target_ref: String,
-    pub connector_name: String,
-    pub catalog_name: String,
-    pub incarnation: [u8; 16],
-    pub mutation_operation_id: [u8; 16],
-    pub request_digest: [u8; 32],
-    pub plan_digest: [u8; 32],
-    pub state_digest: [u8; 32],
-    pub summary: TruncatePlanSummary,
 }
 
 pub trait TruncatePrepared: Send + Sync {
@@ -172,21 +157,6 @@ pub enum TruncateEffect {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TruncateReceipt {
-    pub connector_name: String,
-    pub catalog_name: String,
-    pub incarnation: [u8; 16],
-    pub mutation_operation_id: [u8; 16],
-    pub operation_kind: String,
-    pub request_digest: [u8; 32],
-    pub plan_digest: [u8; 32],
-    pub state_digest: [u8; 32],
-    pub summary: TruncatePlanSummary,
-    pub opaque_payload: Vec<u8>,
-    pub opaque_payload_digest: [u8; 32],
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TruncateFinalization {
     Complete,
     Failed(TruncateFailure),
@@ -202,14 +172,9 @@ pub struct TruncateEvidence {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The external TRUNCATE outcome retains its direct typed payload contract."
-)]
 pub enum TruncateOutcome {
     KnownCommitted {
         effect: TruncateEffect,
-        receipt: TruncateReceipt,
         finalization: TruncateFinalization,
     },
     KnownUncommitted {
@@ -316,26 +281,11 @@ impl TruncateEngine for DmlExecutionKernel {
             connector_context,
         )
         .map_err(project_plan_error)?;
-        let descriptor = session.descriptor_ref();
-        let plan = session.plan_ref();
-        let summary = plan.summary();
         let facts = TruncatePlanFacts {
             catalog: target.catalog,
             namespace: target.namespace,
             table: target.table,
             target_ref: request.command.target.ref_name().to_owned(),
-            connector_name: descriptor.connector_name.as_str().to_string(),
-            catalog_name: descriptor.catalog_name.as_str().to_string(),
-            incarnation: plan.owner().incarnation.to_bytes(),
-            mutation_operation_id: plan.operation_id().to_bytes(),
-            request_digest: plan.request_digest(),
-            plan_digest: plan.plan_digest(),
-            state_digest: plan.state_digest(),
-            summary: TruncatePlanSummary {
-                file_count: summary.file_count(),
-                row_count: summary.row_count(),
-                total_bytes: summary.total_bytes(),
-            },
         };
         Ok(PreparedTruncate {
             facts,
@@ -390,10 +340,6 @@ impl TruncateEngine for DmlExecutionKernel {
     }
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "The externally visible TRUNCATE outcome preserves its typed failure payload."
-)]
 fn downcast_prepared(
     prepared: &dyn TruncatePrepared,
 ) -> Result<&CorePreparedTruncate, TruncateOutcome> {
@@ -482,40 +428,11 @@ fn project_outcome(outcome: ResolvedDataMutation) -> TruncateOutcome {
 }
 
 fn project_committed(completed: CompletedDataMutation) -> TruncateOutcome {
-    let summary = completed.receipt.summary();
-    let receipt = TruncateReceipt {
-        connector_name: completed
-            .receipt
-            .descriptor()
-            .connector_name
-            .as_str()
-            .to_string(),
-        catalog_name: completed
-            .receipt
-            .descriptor()
-            .catalog_name
-            .as_str()
-            .to_string(),
-        incarnation: completed.receipt.incarnation().to_bytes(),
-        mutation_operation_id: completed.receipt.operation_id().to_bytes(),
-        operation_kind: completed.receipt.operation_kind().to_string(),
-        request_digest: completed.receipt.request_digest(),
-        plan_digest: completed.receipt.plan_digest(),
-        state_digest: completed.receipt.state_digest(),
-        summary: TruncatePlanSummary {
-            file_count: summary.file_count(),
-            row_count: summary.row_count(),
-            total_bytes: summary.total_bytes(),
-        },
-        opaque_payload: completed.receipt.connector_payload().to_vec(),
-        opaque_payload_digest: completed.receipt.connector_payload_digest(),
-    };
     TruncateOutcome::KnownCommitted {
         effect: match completed.effect {
             ExternalMutationEffect::Applied => TruncateEffect::Applied,
             ExternalMutationEffect::NoOp => TruncateEffect::NoOp,
         },
-        receipt,
         finalization: match completed.finalization {
             ExternalMutationFinalization::Complete => TruncateFinalization::Complete,
             ExternalMutationFinalization::Failed(failure) => {

@@ -36,7 +36,6 @@ use crate::catalog::transaction::CommitProof;
 use crate::commit::attempt;
 #[cfg(test)]
 use crate::commit::attempt::Publisher;
-use crate::commit::attempt::observation::PublicationJournal;
 use crate::commit::attempt::prepared::{CatalogPublisher, PublicationPreparer};
 use crate::commit::model::{
     ArtifactWriter, CommitProtocol, Dependency, FileChanges, FrozenRequest, OperationIntent,
@@ -244,7 +243,6 @@ impl RegisteredIcebergDataMutationBackend {
     pub(super) fn execute_publication(
         &self,
         planned: &PlannedIcebergMutation,
-        condition: Option<Arc<IcebergDeleteConditionFact>>,
         marker: &IcebergDataMutationMarkerV1,
         recovery: &MutationRecoveryTemplate,
         context: &ConnectorRequestContext,
@@ -358,6 +356,10 @@ impl RegisteredIcebergDataMutationBackend {
                 (direct, PreparedChange::default())
             };
         let publisher = journal.observe_prepared(publisher);
+        let condition = match planned {
+            PlannedIcebergMutation::Delete { condition, .. } => condition.clone(),
+            _ => None,
+        };
         let running_operation = operation.clone();
         let report = operation.runtime().block_on(async move {
             let filtered = intent.protocol().requires_target_branch().then(|| {
@@ -444,28 +446,9 @@ impl RegisteredIcebergDataMutationBackend {
         let mut recovery = MutationRecoveryTemplate::new(
             descriptor.clone(),
             key.clone(),
-            request.plan.clone(),
+            request.plan.facts().clone(),
             facts,
         );
-        let marker = recovery.marker();
-        let marker_result = find_marker(
-            table.metadata(),
-            "main",
-            &marker.operation_id_hex,
-            &marker.identity_digest_hex,
-        );
-        match marker_result {
-            Ok(MarkerLookup::Matching { .. } | MarkerLookup::Conflicting) => {
-                return Ok(ExternalMutationOutcome::CommitUnknown {
-                    failure: registration_unknown(
-                        "An existing data mutation marker has no original local send journal",
-                    ),
-                    evidence: recovery.evidence(RecoveryPublication::MarkerOnly {})?,
-                });
-            }
-            Ok(MarkerLookup::Missing) => {}
-            Err(error) => return Ok(refused_registration(commit_error(error.message()))),
-        }
         let binding = self
             .runtime
             .resources()
@@ -506,7 +489,7 @@ impl RegisteredIcebergDataMutationBackend {
         let result = (|| {
             anchor_committed_write(&self.runtime, &table)?;
             let operation = IcebergCommitOperation::new(
-                OperationToken::from_mutation(request.plan.operation_id()),
+                OperationToken::from_mutation(request.plan.facts().operation_id()),
                 source.location(),
                 self.runtime.resources().planning_binding().clone(),
                 context.clone(),
@@ -560,7 +543,7 @@ impl RegisteredIcebergDataMutationBackend {
         self.finish_committed(&journal, &recovery.finalization(), context, &mut outcome);
         Ok(project_for_operation(
             outcome,
-            request.plan.operation_kind(),
+            request.plan.facts().operation_kind(),
         ))
     }
 
@@ -574,26 +557,18 @@ impl RegisteredIcebergDataMutationBackend {
     ) -> Arc<CatalogPublisher> {
         let preflight_journal = journal.clone();
         let template = recovery.clone();
-        let preflight = Arc::new(
-            move |request: &FrozenRequest, operation: &IcebergCommitOperation| {
-                let facts = FrozenPublicationFacts::from_request(request, operation)?;
-                let evidence = template
-                    .evidence(RecoveryPublication::WithPublicationFacts {
-                        facts: Box::new(facts),
-                    })
-                    .map_err(format_error)?;
-                let snapshot = request
-                    .ref_snapshot_after(&template.source.target_ref)
-                    .ok_or_else(|| {
-                        format_error(corrupt(
-                            "Snapshot-producing mutation has no published snapshot",
-                        ))
-                    })?;
-                let receipt =
-                    preflight_receipt(&template, request, snapshot).map_err(format_error)?;
-                preflight_journal.record(evidence, receipt, request)
-            },
-        );
+        let preflight = Arc::new(move |request: &FrozenRequest, _: &IcebergCommitOperation| {
+            let evidence = template.evidence().map_err(format_error)?;
+            let snapshot = request
+                .ref_snapshot_after(&template.source.target_ref)
+                .ok_or_else(|| {
+                    format_error(corrupt(
+                        "Snapshot-producing mutation has no published snapshot",
+                    ))
+                })?;
+            let receipt = preflight_receipt(&template, request, snapshot).map_err(format_error)?;
+            preflight_journal.record(evidence, receipt, request)
+        });
         Arc::new(CatalogPublisher {
             expected_table_uuid: (catalog_operation == CatalogOperation::RegisterFiles).then(
                 || {
@@ -707,7 +682,7 @@ fn preflight_receipt(
     request: &FrozenRequest,
     snapshot_id: i64,
 ) -> Result<DataPublication, ConnectorError> {
-    let mut publication = template.publication_receipt(snapshot_id)?;
+    let mut publication = template.publication_receipt()?;
     if template.plan.operation_kind() == DELETE_KIND {
         let summary = request
             .updates()

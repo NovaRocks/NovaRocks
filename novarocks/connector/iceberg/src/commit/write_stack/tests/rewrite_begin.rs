@@ -196,7 +196,7 @@ fn truncate_table(lake: &FrozenRewriteLake) {
         )
         .unwrap();
     let outcome = mutation
-        .execute(ConnectorDataMutationExecuteRequest::try_new(plan, context).unwrap())
+        .execute(ConnectorDataMutationExecuteRequest::new(plan, context))
         .unwrap();
     assert!(matches!(
         outcome,

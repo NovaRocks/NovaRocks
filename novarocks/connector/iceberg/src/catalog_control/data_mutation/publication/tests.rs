@@ -25,6 +25,48 @@ use crate::commit::model::ArtifactKind;
 use novarocks_connector_api::connector::ConnectorMetadata;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+/// Capture only actual mutation sends. In the lost-reply case the inner
+/// catalog really applies the request before its response is discarded.
+fn observe_mutation(
+    base: &Arc<IcebergMetadata>,
+    reject: bool,
+) -> (Arc<IcebergMetadata>, Arc<AtomicUsize>) {
+    use crate::catalog::admission_test_support::{
+        all_admitted_recording_with_lost_reply,
+        all_admitted_recording_with_snapshot_trace_and_send_fault,
+    };
+    let sends = Arc::new(AtomicUsize::new(0));
+    let recorded = Arc::clone(&sends);
+    let record = Arc::new(
+        move |_: &[crate::iceberg::TableRequirement], _: &[TableUpdate]| {
+            recorded.fetch_add(1, Ordering::SeqCst);
+        },
+    );
+    let inner = Arc::clone(base.runtime().novarocks_catalog());
+    let catalog = if reject {
+        all_admitted_recording_with_snapshot_trace_and_send_fault(
+            inner,
+            record,
+            Arc::default(),
+            Arc::new(Mutex::new(Some(
+                crate::iceberg::ErrorKind::CatalogCommitConflicts,
+            ))),
+        )
+    } else {
+        all_admitted_recording_with_lost_reply(inner, record)
+    };
+    let connector = Arc::new(IcebergMetadata::new(
+        base.descriptor().clone(),
+        base.incarnation(),
+        Arc::new(IcebergMetadataContext::with_catalog_for_test(
+            base.runtime().control_state().clone(),
+            base.runtime().resources().clone(),
+            catalog,
+        )),
+    ));
+    (connector, sends)
+}
+
 #[derive(Clone, Copy)]
 enum Behavior {
     Commit,
@@ -63,19 +105,10 @@ impl Publisher for ControlledPublisher {
     fn preflight_recovery(
         &self,
         request: &FrozenRequest,
-        operation: &IcebergCommitOperation,
+        _: &IcebergCommitOperation,
     ) -> crate::iceberg::Result<()> {
-        let facts = FrozenPublicationFacts::from_request(request, operation)?;
-        let evidence = self
-            .template
-            .evidence(RecoveryPublication::WithPublicationFacts {
-                facts: Box::new(facts),
-            })
-            .map_err(format_error)?;
-        let receipt = self
-            .template
-            .publication_receipt(request.ref_snapshot_after(request.target_ref()).unwrap())
-            .map_err(format_error)?;
+        let evidence = self.template.evidence().map_err(format_error)?;
+        let receipt = self.template.publication_receipt().map_err(format_error)?;
         *self.checked.lock().unwrap() = Some(evidence.clone());
         self.journal.record(evidence, receipt, request)
     }
@@ -127,21 +160,15 @@ fn exercise_truncate(behavior: Behavior) {
             .unwrap(),
         )
         .unwrap();
-    let cached = adapter
-        .plans
-        .lock()
-        .unwrap()
-        .get(&plan.operation_id())
-        .unwrap()
-        .clone();
-    let (payload, _) = cached.private.truncate_parts().unwrap();
-    let marker = adapter.marker(&plan, payload);
+    let private = plan.frozen::<PlannedIcebergMutation>().unwrap();
+    let (payload, _) = private.truncate_parts().unwrap();
     let template = MutationRecoveryTemplate::new(
         adapter.descriptor.clone(),
         adapter.key.clone(),
-        plan.clone(),
+        plan.facts().clone(),
         payload.into(),
     );
+    let marker = template.marker();
     let runtime = connector.runtime();
     let table = runtime
         .load_table_for_request("db", "t", &table_context())
@@ -152,7 +179,7 @@ fn exercise_truncate(behavior: Behavior) {
         metadata_location: table.metadata_location().unwrap().into(),
     };
     let operation = IcebergCommitOperation::new(
-        OperationToken::from_mutation(plan.operation_id()),
+        OperationToken::from_mutation(plan.facts().operation_id()),
         table.metadata().location(),
         runtime.resources().planning_binding().clone(),
         table_context(),
@@ -162,8 +189,6 @@ fn exercise_truncate(behavior: Behavior) {
     .unwrap();
     if let Behavior::Capacity(count) = behavior {
         // Unselected allocations remain owned, including outputs that were never opened.
-        // Prepare them before the publication attempt so the recovery envelope records
-        // an actual earlier attempt, rather than inventing a future attempt in preflight.
         let allocation = operation.begin_attempt().unwrap();
         for _ in 0..count {
             allocation.allocate(ArtifactKind::Manifest).unwrap();
@@ -180,7 +205,7 @@ fn exercise_truncate(behavior: Behavior) {
         checked: checked.clone(),
         behavior,
     }));
-    let intent = freeze_intent(&cached.private, &operation, &marker).unwrap();
+    let intent = freeze_intent(private, &operation, &marker).unwrap();
     assert!(matches!(intent.protocol(), CommitProtocol::Truncate));
     assert_eq!(intent.start(), None);
     assert!(intent.dependencies().is_empty());
@@ -224,13 +249,18 @@ fn exercise_truncate(behavior: Behavior) {
             let ExternalMutationOutcome::CommitUnknown { evidence, .. } = outcome else {
                 panic!("issued mutation lost its unknown verdict")
             };
-            let payload: IcebergDataMutationEvidenceV4 =
-                decode_canonical_json(evidence.connector_payload(), "actual recovery").unwrap();
-            assert!(matches!(
-                &payload.publication,
-                RecoveryPublication::WithPublicationFacts { .. }
-            ));
-            validate_recovery_facts(&payload, plan.operation_id()).unwrap();
+            assert!(evidence.connector_payload().is_empty());
+            let (owner, entry) = PublicationJournal::<DataPublication>::from_evidence(&evidence)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                owner
+                    .entry_applied_facts(entry)
+                    .unwrap()
+                    .receipt
+                    .operation_id(),
+                plan.facts().operation_id()
+            );
             let records = operation.artifacts().unwrap();
             assert!(!records.is_empty());
             for record in records {
@@ -310,17 +340,14 @@ fn exercise_truncate(behavior: Behavior) {
                 "{outcome:?}"
             );
             let evidence = checked.lock().unwrap().clone().unwrap();
-            assert!(
-                evidence.connector_payload().len()
-                    <= novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
-            );
+            assert!(evidence.connector_payload().is_empty());
             assert!(operation.artifacts().unwrap().is_empty());
         }
     }
 }
 
 #[test]
-fn mutation_large_owned_ledger_publishes_with_bounded_recovery() {
+fn mutation_large_owned_ledger_releases_unselected_artifacts_after_commit() {
     exercise_truncate(Behavior::Capacity(1200));
 }
 

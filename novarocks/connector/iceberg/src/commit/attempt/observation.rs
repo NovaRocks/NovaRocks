@@ -1141,6 +1141,17 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .clone()
     }
 
+    /// Facts frozen before send for a possible application. Reading these
+    /// to locate the target for attribution does not establish a commit.
+    pub(crate) fn entry_applied_facts(&self, entry: JournalEntryRef) -> Option<R> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .get(&entry.0)
+            .map(|entry| entry.checked.receipts.applied.clone())
+    }
+
     pub(crate) fn entry_descriptor(
         &self,
         entry_ref: JournalEntryRef,

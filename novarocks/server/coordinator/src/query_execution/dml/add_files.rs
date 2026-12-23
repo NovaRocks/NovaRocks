@@ -143,29 +143,12 @@ pub enum AddFilesPlanError {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AddFilesPlanSummary {
-    pub file_count: u32,
-    pub row_count: u64,
-    pub total_bytes: u64,
-}
-
-/// Connector-neutral facts retained only by this statement. `public_plan_wire`
-/// is the canonical SPI wire, whose connector payload remains opaque to the
-/// coordinator.
+/// Target of the statement publication attempt.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AddFilesPlanFacts {
     pub catalog: String,
     pub namespace: String,
     pub table: String,
-    pub connector_name: String,
-    pub catalog_name: String,
-    pub incarnation: [u8; 16],
-    pub mutation_operation_id: [u8; 16],
-    pub request_digest: [u8; 32],
-    pub plan_digest: [u8; 32],
-    pub state_digest: [u8; 32],
-    pub public_plan_wire: Vec<u8>,
 }
 
 pub trait AddFilesPrepared: Send + Sync {
@@ -181,21 +164,6 @@ pub struct PreparedAddFiles {
 pub enum AddFilesEffect {
     Applied,
     NoOp,
-}
-
-/// The canonical SPI receipt wire stays on the statement stack.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AddFilesReceipt {
-    pub connector_name: String,
-    pub catalog_name: String,
-    pub incarnation: [u8; 16],
-    pub mutation_operation_id: [u8; 16],
-    pub operation_kind: String,
-    pub request_digest: [u8; 32],
-    pub plan_digest: [u8; 32],
-    pub state_digest: [u8; 32],
-    pub summary: AddFilesPlanSummary,
-    pub public_receipt_wire: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -217,7 +185,7 @@ pub struct AddFilesEvidence {
 pub enum AddFilesOutcome {
     KnownCommitted {
         effect: AddFilesEffect,
-        receipt: AddFilesReceipt,
+        file_count: u32,
         finalization: AddFilesFinalization,
     },
     KnownUncommitted {
@@ -329,26 +297,10 @@ impl AddFilesEngine for DmlExecutionKernel {
             connector_context,
         )
         .map_err(project_plan_error)?;
-        let descriptor = session.descriptor_ref();
-        let plan = session.plan_ref();
-        let public_plan_wire =
-            plan.try_to_wire_v1()
-                .map_err(|error| AddFilesPlanError::ContractFailure {
-                    failure: AddFilesFailure::from_connector(error),
-                    send_state: AddFilesSendState::ConfirmedNotSent,
-                })?;
         let facts = AddFilesPlanFacts {
             catalog: target.catalog,
             namespace: target.namespace,
             table: target.table,
-            connector_name: descriptor.connector_name.as_str().to_string(),
-            catalog_name: descriptor.catalog_name.as_str().to_string(),
-            incarnation: plan.owner().incarnation.to_bytes(),
-            mutation_operation_id: plan.operation_id().to_bytes(),
-            request_digest: plan.request_digest(),
-            plan_digest: plan.plan_digest(),
-            state_digest: plan.state_digest(),
-            public_plan_wire: public_plan_wire.to_vec(),
         };
         Ok(PreparedAddFiles {
             facts,
@@ -407,10 +359,6 @@ impl AddFilesEngine for DmlExecutionKernel {
     }
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "The externally visible ADD FILES outcome preserves its typed failure payload."
-)]
 fn downcast_prepared(
     prepared: &dyn AddFilesPrepared,
 ) -> Result<&CorePreparedAddFiles, AddFilesOutcome> {
@@ -499,42 +447,12 @@ fn project_outcome(outcome: ResolvedDataMutation) -> AddFilesOutcome {
 }
 
 fn project_committed(completed: CompletedDataMutation) -> AddFilesOutcome {
-    let summary = completed.receipt.summary();
-    let receipt = match completed.receipt.try_to_wire_v1() {
-        Ok(wire) => AddFilesReceipt {
-            connector_name: completed
-                .receipt
-                .descriptor()
-                .connector_name
-                .as_str()
-                .to_string(),
-            catalog_name: completed
-                .receipt
-                .descriptor()
-                .catalog_name
-                .as_str()
-                .to_string(),
-            incarnation: completed.receipt.incarnation().to_bytes(),
-            mutation_operation_id: completed.receipt.operation_id().to_bytes(),
-            operation_kind: completed.receipt.operation_kind().to_string(),
-            request_digest: completed.receipt.request_digest(),
-            plan_digest: completed.receipt.plan_digest(),
-            state_digest: completed.receipt.state_digest(),
-            summary: AddFilesPlanSummary {
-                file_count: summary.file_count(),
-                row_count: summary.row_count(),
-                total_bytes: summary.total_bytes(),
-            },
-            public_receipt_wire: wire.to_vec(),
-        },
-        Err(error) => return project_contract_error(error, true),
-    };
     AddFilesOutcome::KnownCommitted {
         effect: match completed.effect {
             ExternalMutationEffect::Applied => AddFilesEffect::Applied,
             ExternalMutationEffect::NoOp => AddFilesEffect::NoOp,
         },
-        receipt,
+        file_count: completed.receipt.summary().file_count(),
         finalization: match completed.finalization {
             ExternalMutationFinalization::Complete => AddFilesFinalization::Complete,
             ExternalMutationFinalization::Failed(failure) => {
@@ -601,7 +519,6 @@ fn contract_outcome(
 
 #[cfg(test)]
 mod tests {
-    use bytes::Bytes;
     use novarocks_connector_types::{
         CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
     };
@@ -618,11 +535,11 @@ mod tests {
     }
 
     #[test]
-    fn failed_plan_wire_is_pre_send_contract_failure() {
+    fn planning_contract_failure_precedes_send() {
         let error = project_plan_error(ResolvedDataMutation::ContractFailure {
             error: ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
-                "ADD FILES plan could not be encoded",
+                "ADD FILES plan identity mismatch",
             ),
             send_state: DataMutationSendState::ConfirmedNotSent,
         });
@@ -649,7 +566,6 @@ mod tests {
             [4; 32],
             [5; 32],
             ConnectorDataMutationPlanSummary::new(7, 11, 13),
-            Bytes::from_static(b"provider-receipt"),
         )
         .expect("receipt");
         let outcome = project_committed(CompletedDataMutation {
@@ -664,6 +580,7 @@ mod tests {
         assert!(matches!(
             outcome,
             AddFilesOutcome::KnownCommitted {
+                file_count: 7,
                 finalization: AddFilesFinalization::Failed(_),
                 ..
             }

@@ -16,251 +16,22 @@
 // under the License.
 
 use super::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::{
-    ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlanningRequest,
-    ConnectorDataMutationReconcileRequest, ConnectorMetadata, ConnectorRequestContext,
-    ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlanningRequest, ConnectorMetadata,
+    ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogName, ConnectorName, ConnectorTableHandle,
-    ConnectorTableIdentity, LocalConnectorBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorMutationOperationId, ConnectorName,
+    ConnectorTableHandle, ConnectorTableIdentity, LocalConnectorBindingEpoch,
 };
 
 use crate::access_binding::IcebergReadBinding;
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::iceberg::TableCreation;
-use crate::iceberg::spec::{
-    FormatVersion, NestedField, PartitionSpec, PrimitiveType, Schema, SortOrder,
-    TableMetadataBuilder, Type,
-};
+use crate::iceberg::spec::{FormatVersion, NestedField, PrimitiveType, Schema, Type};
 use crate::resources::IcebergMetadataResources;
-
-struct FakeBackend {
-    lookup: Mutex<MarkerLookup>,
-    execute_count: AtomicUsize,
-    context_calls: AtomicUsize,
-    namespace: String,
-    observed_marker: Mutex<Option<(uuid::Uuid, String)>>,
-}
-
-impl FakeBackend {
-    fn new() -> Self {
-        Self {
-            lookup: Mutex::new(MarkerLookup::Missing),
-            execute_count: AtomicUsize::new(0),
-            context_calls: AtomicUsize::new(0),
-            namespace: "db".to_string(),
-            observed_marker: Mutex::new(None),
-        }
-    }
-
-    fn matching(&self, snapshot_id: i64) -> MarkerLookup {
-        let (table_uuid, marker_value) = self.observed_marker.lock().unwrap().clone().unwrap();
-        MarkerLookup::Matching { observation: crate::commit::publication_descriptor::PositiveAttributionObservation::SnapshotMarker {
-            table_uuid, snapshot_id, marker_key: MARKER_PROPERTY.to_owned(), marker_value,
-        } }
-    }
-
-    fn with_namespace(namespace: impl Into<String>) -> Self {
-        Self {
-            namespace: namespace.into(),
-            ..Self::new()
-        }
-    }
-}
-
-impl IcebergDataMutationBackend for FakeBackend {
-    // This backend tests mutation protocol replay independently of catalog policy.
-    fn admit(&self, _request: &ConnectorDataMutationPlanningRequest) -> Result<(), ConnectorError> {
-        Ok(())
-    }
-
-    fn plan(
-        &self,
-        _request: &ConnectorDataMutationPlanningRequest,
-    ) -> Result<
-        (
-            PlannedIcebergMutation,
-            [u8; 32],
-            ConnectorDataMutationPlanSummary,
-        ),
-        ConnectorError,
-    > {
-        self.context_calls.fetch_add(1, Ordering::SeqCst);
-        let source = fake_source_metadata();
-        Ok((
-            PlannedIcebergMutation::Truncate {
-                mode: TruncateMode::WholeBranch,
-                payload: IcebergDataMutationPlanPayloadV2 {
-                    version: PLAN_PAYLOAD_VERSION,
-                    namespace: self.namespace.clone(),
-                    table: "orders".to_string(),
-                    table_uuid: source.uuid().to_string(),
-                    target_ref: "main".to_string(),
-                    base_snapshot_id: None,
-                    base_sequence_number: None,
-                    schema_id: source.current_schema_id(),
-                    default_spec_id: source.default_partition_spec_id(),
-                    metadata_version_digest_hex: "aa".repeat(32),
-                },
-                source_metadata: Arc::new(source),
-            },
-            [9; 32],
-            ConnectorDataMutationPlanSummary::default(),
-        ))
-    }
-
-    fn execute(
-        &self,
-        planned: &PlannedIcebergMutation,
-        _condition: Option<Arc<IcebergDeleteConditionFact>>,
-        marker: &IcebergDataMutationMarkerV1,
-        recovery: &MutationRecoveryTemplate,
-        context: &ConnectorRequestContext,
-    ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
-        self.execute_count.fetch_add(1, Ordering::SeqCst);
-        self.context_calls.fetch_add(1, Ordering::SeqCst);
-        use crate::commit::{
-            attempt::observation::{CatalogSendEvidence, ProtocolObservation, PublicationJournal},
-            model::OperationToken,
-            publication_descriptor::AttributionPlan,
-        };
-        let marker_value = String::from_utf8(canonical_json(marker, "marker")?.to_vec()).unwrap();
-        let (payload, source_metadata) = planned.truncate_parts().expect("fake truncate plan");
-        let table_uuid = source_metadata.uuid();
-        *self.observed_marker.lock().unwrap() = Some((table_uuid, marker_value.clone()));
-        let journal =
-            PublicationJournal::new(OperationToken::from_mutation(recovery.plan.operation_id()));
-        let entry = journal
-            .prepare_catalog(
-                recovery.evidence(RecoveryPublication::MarkerOnly {})?,
-                recovery.publication_receipt(42)?,
-                vec![format!("{}.{}", payload.namespace, payload.table)],
-                b"independent fake mutation send".to_vec(),
-                AttributionPlan::Snapshot {
-                    table_uuid,
-                    snapshot_id: 42,
-                    marker_key: MARKER_PROPERTY.to_owned(),
-                    marker_value,
-                },
-                context.clone(),
-            )
-            .map_err(|error| internal(error.to_string()))?;
-        // Exercise the real journal executor with one independent backend
-        // reply. This fixture has no catalog transport or second verdict.
-        struct UnresolvedSend;
-        #[async_trait::async_trait]
-        impl crate::catalog::publication_send::PreparedCatalogSend for UnresolvedSend {
-            async fn send_once(
-                self: Box<Self>,
-                _: crate::catalog::publication::EvidenceContext,
-                handoff: crate::catalog::publication_send::CatalogHandoff,
-            ) -> crate::catalog::publication_send::CatalogSendCompletion {
-                handoff.authorize().unwrap();
-                crate::catalog::publication_send::CatalogSendCompletion::evidence(
-                    CatalogSendEvidence::Unknown {
-                        failure: failure(
-                            ConnectorMutationFailureKind::Unavailable,
-                            "marker response unresolved",
-                        ),
-                        observation: ProtocolObservation::default(),
-                    },
-                )
-            }
-        }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        let issued = runtime
-            .block_on(journal.publish_once(
-                context.clone(),
-                crate::catalog::publication::CatalogEvidencePolicy::default(),
-                |_, _, _| async {
-                    Ok(
-                        crate::catalog::publication_send::PreparedPublication::Mutation {
-                            binding: None,
-                            send: Box::new(UnresolvedSend),
-                        },
-                    )
-                },
-            ))
-            .map_err(|error| internal(error.to_string()))?;
-        assert_eq!(issued, entry);
-        Ok(publication::project_external(
-            journal.catalog_entry_outcome(entry),
-        ))
-    }
-
-    fn execute_registration(
-        &self,
-        _planned: &PlannedIcebergMutation,
-        _request: &ConnectorDataMutationExecuteRequest,
-        _descriptor: &CatalogConnectorBinding,
-        _key: &LocalConnectorBindingKey,
-    ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
-        panic!("The fake backend only exercises TRUNCATE")
-    }
-
-    fn evidence_policy(&self) -> crate::catalog::publication::CatalogEvidencePolicy {
-        crate::catalog::publication::CatalogEvidencePolicy::default()
-    }
-    fn positive_attribution_finalization(&self) -> ExternalMutationFinalization {
-        ExternalMutationFinalization::Complete
-    }
-    fn finalize_reconciled(
-        &self,
-        _facts: &DataFinalizationFacts,
-        _context: &ConnectorRequestContext,
-    ) -> Result<(), ConnectorError> {
-        Ok(())
-    }
-
-    fn lookup_marker(
-        &self,
-        _namespace: &str,
-        _table: &str,
-        _target_ref: &str,
-        _operation_id_hex: &str,
-        _identity_digest_hex: &str,
-        _context: &ConnectorRequestContext,
-    ) -> Result<MarkerLookup, ConnectorError> {
-        self.context_calls.fetch_add(1, Ordering::SeqCst);
-        Ok(self.lookup.lock().expect("lookup").clone())
-    }
-}
-
-fn fake_source_metadata() -> TableMetadata {
-    TableMetadataBuilder::new(
-        Schema::builder()
-            .with_fields(vec![
-                NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)).into(),
-            ])
-            .build()
-            .unwrap(),
-        PartitionSpec::unpartition_spec(),
-        SortOrder::unsorted_order(),
-        "file:///mutation-fixture".into(),
-        FormatVersion::V3,
-        HashMap::new(),
-    )
-    .unwrap()
-    .build()
-    .unwrap()
-    .metadata
-}
-
-fn test_context() -> ConnectorRequestContext {
-    ConnectorRequestContext::try_new(
-        Instant::now() + Duration::from_secs(30),
-        novarocks_resource_api::stop::StopSource::new().view(),
-        novarocks_connector_types::testkit::statement_operation_identity(),
-    )
-    .expect("context")
-}
 
 pub(super) fn table_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
@@ -383,25 +154,6 @@ fn connector_with_table(
     (executor, connector)
 }
 
-fn test_adapter(
-    backend: Arc<FakeBackend>,
-) -> (
-    IcebergDataMutationAdapter,
-    LocalConnectorBindingKey,
-    CatalogName,
-) {
-    let catalog_name = CatalogName::parse("ice").expect("instance");
-    let key = LocalConnectorBindingKey {
-        catalog_name: catalog_name.clone(),
-        incarnation: LocalConnectorBindingEpoch::from_bytes([3; 16]),
-    };
-    (
-        IcebergDataMutationAdapter::new_with_backend(key.clone(), backend).expect("adapter"),
-        key,
-        catalog_name,
-    )
-}
-
 fn truncate_request(
     key: LocalConnectorBindingKey,
     catalog_name: CatalogName,
@@ -414,13 +166,132 @@ fn truncate_request(
         operation_id,
         key,
         ConnectorDataMutationOperation::truncate(handle, target_ref).expect("operation"),
-        test_context(),
+        table_context(),
     )
     .expect("request")
 }
 
 #[test]
-fn exact_runtime_truncate_commits_and_replays_without_a_catalog_registry() {
+fn a_slow_truncate_plan_does_not_hold_up_a_different_table_in_the_same_generation() {
+    use crate::catalog::{
+        CatalogNamespaceName, admission_test_support::publish_catalog_fixture,
+        catalog_request::CatalogPublicationRequest, error::CatalogOutcome,
+    };
+    use crate::testkit::rest_catalog::{RestTestCatalog, hold_request};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let gate = armed.clone();
+    let (intercept, mut held) = hold_request(move |req| {
+        gate.load(Ordering::SeqCst)
+            && req.method == "GET"
+            && req.path() == "/v1/namespaces/db/tables/t"
+    });
+    let warehouse = RestTestCatalog::with_interceptor(intercept);
+    let field = || NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long));
+    let (executor, connector) = connector_with_table(
+        FormatVersion::V2,
+        field(),
+        vec![],
+        None,
+        &warehouse.catalog_properties(),
+    );
+    let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&connector)).unwrap();
+    let result = executor.block_on(publish_catalog_fixture(
+        connector.runtime(),
+        connector.incarnation(),
+        CatalogPublicationRequest::CreateTable {
+            namespace: CatalogNamespaceName::new("db"),
+            creation: TableCreation::builder()
+                .name("other".into())
+                .schema(
+                    Schema::builder()
+                        .with_fields(vec![field().into()])
+                        .build()
+                        .unwrap(),
+                )
+                .format_version(FormatVersion::V2)
+                .build(),
+            no_op_if_exists: false,
+        },
+    ));
+    assert!(
+        matches!(result, CatalogOutcome::KnownCommitted { .. }),
+        "{result:?}"
+    );
+    let planning = |table: &str, context: ConnectorRequestContext| {
+        let target = connector.load_table(ConnectorTableRequest {
+            table: ConnectorTableIdentity {
+                catalog_name: connector.descriptor().catalog_name.clone(), namespace: "db".into(), table: table.into()
+            },
+            resolution: ConnectorTableResolution::StrictBaseTable, context: table_context(),
+        }, &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
+            novarocks_scalar_types::ValueTypeStorageLifetime::pure(), &mut |_| Ok(()), &mut |_| Ok(()),
+        )).unwrap();
+        ConnectorDataMutationPlanningRequest::try_new(
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            adapter.binding_key().clone(),
+            ConnectorDataMutationOperation::truncate_main(target.table),
+            context,
+        )
+        .unwrap()
+    };
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    let slow = planning(
+        "t",
+        ConnectorRequestContext::try_new(
+            Instant::now() + Duration::from_secs(30),
+            stop.view(),
+            novarocks_connector_types::testkit::statement_operation_identity(),
+        )
+        .unwrap(),
+    );
+    let fast = planning("other", table_context());
+    armed.store(true, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let pending = scope.spawn(|| adapter.plan_mutation(slow));
+        executor.block_on(held.reached());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let owner = &adapter;
+        let applied = scope.spawn(move || {
+            let context = fast.context.clone();
+            let result = owner.plan_mutation(fast).and_then(|plan| {
+                owner.execute(ConnectorDataMutationExecuteRequest::new(plan, context))
+            });
+            tx.send(result).unwrap();
+        });
+        let result = rx.recv_timeout(Duration::from_secs(15));
+        stop.request_stop();
+        held.release();
+        applied.join().unwrap();
+        let cancelled = pending.join().unwrap();
+        assert!(
+            matches!(
+                result,
+                Ok(Ok(ExternalMutationOutcome::KnownCommitted { .. }))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(cancelled.unwrap_err().kind(), ConnectorErrorKind::Cancelled);
+    });
+    assert!(
+        executor
+            .block_on(warehouse.load_table("db", "other"))
+            .1
+            .current_snapshot()
+            .is_some()
+    );
+    assert!(
+        executor
+            .block_on(warehouse.load_table("db", "t"))
+            .1
+            .current_snapshot()
+            .is_none()
+    );
+}
+
+#[test]
+fn exact_runtime_truncate_commits_and_releases_its_plan_while_the_generation_is_live() {
     let (_executor, _warehouse, connector) = exact_connector_with_empty_table();
     let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&connector)).expect("adapter");
     let metadata = connector
@@ -450,15 +321,24 @@ fn exact_runtime_truncate_commits_and_replays_without_a_catalog_registry() {
     )
     .expect("planning request");
     let plan = adapter.plan_mutation(planning).expect("plan truncate");
-    let request = ConnectorDataMutationExecuteRequest::try_new(plan, table_context())
-        .expect("execute request");
-    let first = adapter.execute(request.clone()).expect("execute truncate");
-    let replay = adapter.execute(request).expect("replay truncate");
+    let frozen = Arc::downgrade(plan.frozen::<PlannedIcebergMutation>().unwrap());
+    let request = ConnectorDataMutationExecuteRequest::new(plan, table_context());
+    let outcome = adapter.execute(request).expect("execute truncate");
     assert!(matches!(
-        first,
+        outcome,
         ExternalMutationOutcome::KnownCommitted { .. }
     ));
-    assert_eq!(first, replay);
+    assert!(frozen.upgrade().is_none());
+    assert!(
+        connector
+            .runtime()
+            .load_table_for_request("db", "t", &table_context())
+            .unwrap()
+            .table
+            .metadata()
+            .current_snapshot()
+            .is_some()
+    );
 }
 
 #[test]
@@ -522,10 +402,11 @@ fn missing_planned_truncate_target_preserves_operation_specific_failure() {
             "{dropped:?}"
         );
 
-        // A separate context makes the initial marker lookup observe the
-        // actual missing table instead of the cached planning observation.
         let outcome = adapter
-            .execute(ConnectorDataMutationExecuteRequest::try_new(plan, table_context()).unwrap())
+            .execute(ConnectorDataMutationExecuteRequest::new(
+                plan,
+                table_context(),
+            ))
             .unwrap();
         let ExternalMutationOutcome::KnownUncommitted {
             failure,
@@ -576,59 +457,6 @@ pub(super) fn write_external_parquet(
     writer.write(&batch).unwrap();
     writer.close().unwrap();
     path
-}
-
-#[test]
-fn mutation_recovery_rejects_changed_source_sequence_and_nested_unknown_fields() {
-    let backend = Arc::new(FakeBackend::new());
-    let (adapter, key, selected_catalog_name) = test_adapter(backend);
-    let plan = adapter
-        .plan_mutation(truncate_request(
-            key,
-            selected_catalog_name,
-            novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            "main",
-        ))
-        .unwrap();
-    let cached = adapter
-        .plans
-        .lock()
-        .unwrap()
-        .get(&plan.operation_id())
-        .unwrap()
-        .clone();
-    let evidence = adapter
-        .evidence(
-            &plan,
-            cached.private.truncate_parts().expect("truncate plan").0,
-        )
-        .unwrap();
-    let mut decoded: IcebergDataMutationEvidenceV4 =
-        decode_canonical_json(evidence.connector_payload(), "recovery").unwrap();
-    for (schema, version) in [(3, 4), (4, 3)] {
-        let mut incompatible = decoded.clone();
-        incompatible.version = version;
-        let wire = ExternalMutationEvidence::try_new(
-            schema,
-            evidence.descriptor().clone(),
-            evidence.incarnation(),
-            evidence.operation_id(),
-            evidence.operation_kind(),
-            canonical_json(&incompatible, "recovery").unwrap(),
-        )
-        .unwrap();
-        let request =
-            ConnectorDataMutationReconcileRequest::try_new(&plan, wire, test_context()).unwrap();
-        assert_eq!(
-            adapter.reconcile(request).unwrap_err().kind(),
-            ConnectorErrorKind::InvalidRequest
-        );
-    }
-    decoded.base_sequence_number = Some(5);
-    assert!(validate_recovery_facts(&decoded, plan.operation_id()).is_err());
-    let mut value = serde_json::to_value(&decoded).unwrap();
-    value["publication"]["cleanup_authority"] = serde_json::json!(true);
-    assert!(serde_json::from_value::<IcebergDataMutationEvidenceV4>(value).is_err());
 }
 
 #[tokio::test]
@@ -706,300 +534,6 @@ fn truncate_state_digest_binds_ref_and_base() {
     payload.target_ref = "main".to_string();
     payload.base_snapshot_id = Some(8);
     assert_ne!(first, truncate_state_digest(&payload));
-}
-
-#[test]
-fn truncate_evidence_wire_fits_exact_durable_hex_boundary_and_rejects_one_over() {
-    fn planned_evidence_wire_len(
-        adapter: &IcebergDataMutationAdapter,
-        plan: &ConnectorDataMutationPlan,
-    ) -> usize {
-        let plans = adapter.plans.lock().expect("plans");
-        let cached = plans.get(&plan.operation_id()).expect("cached plan");
-        adapter
-            .evidence(
-                plan,
-                cached.private.truncate_parts().expect("truncate plan").0,
-            )
-            .expect("evidence")
-            .try_to_wire_v1()
-            .expect("wire")
-            .len()
-    }
-
-    assert_eq!(
-        MAX_DURABLE_ICEBERG_TRUNCATE_EVIDENCE_WIRE_BYTES
-            .checked_mul(2)
-            .expect("hex size"),
-        MAX_DURABLE_TRUNCATE_EVIDENCE_HEX_BYTES
-    );
-
-    let empty_backend = Arc::new(FakeBackend::with_namespace("n"));
-    let (empty_adapter, key, catalog_name) = test_adapter(empty_backend);
-    let base_plan = empty_adapter
-        .plan_mutation(truncate_request(
-            key,
-            catalog_name,
-            ConnectorMutationOperationId::from_bytes([11; 16]),
-            "main",
-        ))
-        .expect("base plan");
-    let base_wire_len = planned_evidence_wire_len(&empty_adapter, &base_plan);
-    let boundary_namespace_len = MAX_DURABLE_ICEBERG_TRUNCATE_EVIDENCE_WIRE_BYTES
-        .checked_sub(base_wire_len)
-        .and_then(|length| length.checked_add(1))
-        .expect("evidence base must fit durable cap");
-
-    let boundary_backend = Arc::new(FakeBackend::with_namespace(
-        "n".repeat(boundary_namespace_len),
-    ));
-    let (boundary_adapter, key, catalog_name) = test_adapter(Arc::clone(&boundary_backend));
-    let boundary_plan = boundary_adapter
-        .plan_mutation(truncate_request(
-            key,
-            catalog_name,
-            ConnectorMutationOperationId::from_bytes([12; 16]),
-            "main",
-        ))
-        .expect("evidence exactly at durable cap must plan");
-    assert_eq!(
-        planned_evidence_wire_len(&boundary_adapter, &boundary_plan),
-        MAX_DURABLE_ICEBERG_TRUNCATE_EVIDENCE_WIRE_BYTES
-    );
-    assert_eq!(boundary_backend.execute_count.load(Ordering::SeqCst), 0);
-
-    let over_backend = Arc::new(FakeBackend::with_namespace(
-        "n".repeat(boundary_namespace_len + 1),
-    ));
-    let (over_adapter, key, catalog_name) = test_adapter(Arc::clone(&over_backend));
-    let error = over_adapter
-        .plan_mutation(truncate_request(
-            key,
-            catalog_name,
-            ConnectorMutationOperationId::from_bytes([13; 16]),
-            "main",
-        ))
-        .expect_err("over-budget evidence must fail during planning");
-    assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
-    assert!(over_adapter.plans.lock().expect("plans").is_empty());
-    assert_eq!(over_backend.execute_count.load(Ordering::SeqCst), 0);
-}
-
-#[test]
-fn truncate_receipt_connector_payload_has_a_fixed_small_durable_bound() {
-    for snapshot_id in [i64::MIN, -1, 0, 1, i64::MAX] {
-        let payload = durable_receipt_payload(snapshot_id).expect("receipt payload");
-        assert!(payload.len() <= MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_CONNECTOR_PAYLOAD_BYTES);
-    }
-}
-
-#[test]
-fn operation_replay_is_idempotent_and_conflicting_request_is_rejected() {
-    let backend = Arc::new(FakeBackend::new());
-    let (adapter, key, catalog_name) = test_adapter(backend);
-    let operation_id = ConnectorMutationOperationId::from_bytes([8; 16]);
-    let request = truncate_request(key.clone(), catalog_name.clone(), operation_id, "main");
-    let first = adapter.plan_mutation(request.clone()).expect("first plan");
-    let replay = adapter.plan_mutation(request).expect("replay plan");
-    assert_eq!(first.plan_digest(), replay.plan_digest());
-    let conflict = truncate_request(key, catalog_name, operation_id, "dev");
-    assert!(adapter.plan_mutation(conflict).is_err());
-}
-
-#[test]
-fn adapter_threads_the_current_context_to_plan_execute_and_reconcile() {
-    let backend = Arc::new(FakeBackend::new());
-    let (adapter, key, catalog_name) = test_adapter(Arc::clone(&backend));
-    let plan = adapter
-        .plan_mutation(truncate_request(
-            key,
-            catalog_name,
-            ConnectorMutationOperationId::from_bytes([14; 16]),
-            "main",
-        ))
-        .expect("plan");
-    let ExternalMutationOutcome::CommitUnknown { evidence, .. } = adapter
-        .execute(
-            ConnectorDataMutationExecuteRequest::try_new(plan.clone(), test_context())
-                .expect("execute request"),
-        )
-        .expect("unknown execution")
-    else {
-        panic!("expected commit unknown");
-    };
-    adapter
-        .reconcile(
-            ConnectorDataMutationReconcileRequest::try_new(&plan, evidence, test_context())
-                .expect("reconcile request"),
-        )
-        .expect("reconcile");
-    assert_eq!(backend.context_calls.load(Ordering::SeqCst), 4);
-}
-
-#[test]
-fn unknown_is_not_reexecuted_and_reconcile_survives_adapter_restart() {
-    let backend = Arc::new(FakeBackend::new());
-    let (adapter, key, catalog_name) = test_adapter(Arc::clone(&backend));
-    let operation_id = ConnectorMutationOperationId::from_bytes([9; 16]);
-    let plan = adapter
-        .plan_mutation(truncate_request(
-            key.clone(),
-            catalog_name,
-            operation_id,
-            "main",
-        ))
-        .expect("plan");
-    let execute = ConnectorDataMutationExecuteRequest::try_new(plan.clone(), test_context())
-        .expect("execute");
-    let first = adapter.execute(execute.clone()).expect("unknown");
-    let evidence = match first {
-        ExternalMutationOutcome::CommitUnknown { evidence, .. } => evidence,
-        other => panic!("expected unknown, got {other:?}"),
-    };
-    assert!(matches!(
-        adapter.execute(execute).expect("cached unknown"),
-        ExternalMutationOutcome::CommitUnknown { .. }
-    ));
-    assert_eq!(backend.execute_count.load(Ordering::SeqCst), 1);
-
-    *backend.lookup.lock().expect("lookup") = backend.matching(42);
-    let restarted =
-        IcebergDataMutationAdapter::new_with_backend(key, backend).expect("restart adapter");
-    let reconcile = ConnectorDataMutationReconcileRequest::try_new(&plan, evidence, test_context())
-        .expect("reconcile request");
-    assert!(matches!(
-        restarted.reconcile(reconcile).expect("reconciled"),
-        ExternalMutationOutcome::KnownCommitted { receipt, .. }
-            if receipt.summary() == ConnectorDataMutationPlanSummary::default()
-    ));
-}
-
-#[test]
-fn unknown_outcome_reconciliation_uses_a_fresh_owner_after_client_cancellation() {
-    let backend = Arc::new(FakeBackend::new());
-    let (adapter, key, catalog_name) = test_adapter(Arc::clone(&backend));
-    let plan = adapter
-        .plan_mutation(truncate_request(
-            key.clone(),
-            catalog_name,
-            ConnectorMutationOperationId::from_bytes([19; 16]),
-            "main",
-        ))
-        .expect("plan");
-    let original_cancellation = Arc::new(novarocks_resource_api::stop::StopSource::new());
-    let original_context = ConnectorRequestContext::try_new(
-        Instant::now() + Duration::from_secs(30),
-        original_cancellation.view(),
-        novarocks_connector_types::testkit::statement_operation_identity(),
-    )
-    .expect("original context");
-    let ExternalMutationOutcome::CommitUnknown { evidence, .. } = adapter
-        .execute(
-            ConnectorDataMutationExecuteRequest::try_new(plan.clone(), original_context)
-                .expect("execute request"),
-        )
-        .expect("unknown result")
-    else {
-        panic!("expected unknown result");
-    };
-    original_cancellation.request_stop();
-    *backend.lookup.lock().expect("lookup") = backend.matching(42);
-    let restarted = IcebergDataMutationAdapter::new_with_backend(key, backend.clone())
-        .expect("restart adapter");
-    let recovery = ConnectorDataMutationReconcileRequest::try_new(&plan, evidence, test_context())
-        .expect("independent reconciliation context");
-    assert!(matches!(
-        restarted.reconcile(recovery).expect("reconcile"),
-        ExternalMutationOutcome::KnownCommitted { .. }
-    ));
-    assert_eq!(backend.execute_count.load(Ordering::SeqCst), 1);
-}
-
-#[test]
-fn reconcile_marker_matrix_is_typed_and_never_reexecutes() {
-    let backend = Arc::new(FakeBackend::new());
-    let (adapter, key, catalog_name) = test_adapter(Arc::clone(&backend));
-    let plan = adapter
-        .plan_mutation(truncate_request(
-            key.clone(),
-            catalog_name,
-            ConnectorMutationOperationId::from_bytes([10; 16]),
-            "main",
-        ))
-        .expect("plan");
-    let execute = ConnectorDataMutationExecuteRequest::try_new(plan.clone(), test_context())
-        .expect("execute");
-    let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
-        adapter.execute(execute).expect("unknown")
-    else {
-        panic!("expected unknown");
-    };
-
-    let reconcile = || {
-        ConnectorDataMutationReconcileRequest::try_new(&plan, evidence.clone(), test_context())
-            .expect("reconcile request")
-    };
-    let restarted = IcebergDataMutationAdapter::new_with_backend(
-        key.clone(),
-        Arc::clone(&backend) as Arc<dyn IcebergDataMutationBackend>,
-    )
-    .expect("restart adapter");
-    assert!(matches!(
-        restarted.reconcile(reconcile()).expect("missing marker"),
-        ExternalMutationOutcome::CommitUnknown { .. }
-    ));
-
-    *backend.lookup.lock().expect("lookup") = MarkerLookup::Conflicting;
-    assert!(matches!(
-        restarted
-            .reconcile(reconcile())
-            .expect("conflicting marker"),
-        ExternalMutationOutcome::CommitUnknown { failure, .. }
-            if failure.kind() == ConnectorMutationFailureKind::Conflict
-    ));
-
-    *backend.lookup.lock().expect("lookup") = backend.matching(43);
-    assert!(matches!(
-        restarted
-            .reconcile(reconcile())
-            .expect("marker on another snapshot"),
-        ExternalMutationOutcome::CommitUnknown { .. }
-    ));
-    let wire_only =
-        ExternalMutationEvidence::try_from_wire_v1(&evidence.try_to_wire_v1().unwrap()).unwrap();
-    assert!(matches!(
-        restarted
-            .reconcile(
-                ConnectorDataMutationReconcileRequest::try_new(&plan, wire_only, test_context())
-                    .unwrap()
-            )
-            .unwrap(),
-        ExternalMutationOutcome::CommitUnknown { .. }
-    ));
-    let mut foreign = backend.matching(42);
-    if let MarkerLookup::Matching {
-        observation:
-            crate::commit::publication_descriptor::PositiveAttributionObservation::SnapshotMarker {
-                table_uuid,
-                ..
-            },
-    } = &mut foreign
-    {
-        *table_uuid = uuid::Uuid::new_v4();
-    }
-    *backend.lookup.lock().unwrap() = foreign;
-    assert!(matches!(
-        restarted.reconcile(reconcile()).unwrap(),
-        ExternalMutationOutcome::CommitUnknown { .. }
-    ));
-    *backend.lookup.lock().expect("lookup") = backend.matching(42);
-    assert!(matches!(
-        restarted
-            .reconcile(reconcile())
-            .expect("exact original request marker"),
-        ExternalMutationOutcome::KnownCommitted { .. }
-    ));
-    assert_eq!(backend.execute_count.load(Ordering::SeqCst), 1);
 }
 
 fn admission_runtime(
@@ -1136,7 +670,6 @@ fn planning_refuses_hms_before_backend_io() {
             .expect_err("catalog admission must refuse planning");
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
         assert!(error.to_string().contains("read-only compatibility entry"));
-        assert!(adapter.plans.lock().expect("plans").is_empty());
         assert_admission_left_no_io(&warehouse, &listener);
     }
 }
@@ -1220,8 +753,12 @@ fn registration_switch_and_required_arguments_are_admitted_in_order_without_io()
 }
 
 #[test]
-fn main_truncate_and_full_branch_delete_have_distinct_replay_keys() {
-    let (adapter, key, catalog_name) = test_adapter(Arc::new(FakeBackend::new()));
+fn main_truncate_and_full_branch_delete_have_distinct_operation_digests() {
+    let catalog_name = CatalogName::parse("ice").unwrap();
+    let key = LocalConnectorBindingKey {
+        catalog_name: catalog_name.clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([3; 16]),
+    };
     let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let legacy = truncate_request(key.clone(), catalog_name.clone(), operation_id, "main");
     let handle =
@@ -1230,11 +767,9 @@ fn main_truncate_and_full_branch_delete_have_distinct_replay_keys() {
         operation_id,
         key,
         ConnectorDataMutationOperation::truncate_main(handle),
-        test_context(),
+        table_context(),
     )
     .expect("request");
     assert_eq!(legacy.operation().kind(), truncate.operation().kind());
     assert_ne!(legacy.request_digest(), truncate.request_digest());
-    assert!(adapter.plan_mutation(legacy).is_ok());
-    assert!(adapter.plan_mutation(truncate).is_err());
 }

@@ -103,9 +103,10 @@ pub use credential_lease::{
     VendedS3InProcessAcquisitionIdentity,
 };
 pub use data_mutation::{
-    ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
-    ConnectorDataMutationPlanningRequest, ConnectorDataMutationReconcileRequest,
-    ConnectorDataMutationResolver, ConnectorDataMutationSession,
+    ConnectorDataMutation, ConnectorDataMutationExecuteError, ConnectorDataMutationExecuteRequest,
+    ConnectorDataMutationPlan, ConnectorDataMutationPlanningRequest,
+    ConnectorDataMutationReconcileRequest, ConnectorDataMutationResolver,
+    ConnectorDataMutationSession,
 };
 pub use dev_memory_catalog::{
     DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
