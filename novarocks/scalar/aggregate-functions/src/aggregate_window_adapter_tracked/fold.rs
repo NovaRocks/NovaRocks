@@ -42,6 +42,7 @@ pub(crate) fn prepare_fold<K: FrameFold>(
     kernel.prepare_tracked(contract, control)
 }
 impl<K: FrameFold> Strategy for Arc<K> {
+    type Saved = K::State;
     fn contract(&self) -> &Arc<AggregateCallContract> {
         self.as_ref().contract()
     }
@@ -61,6 +62,10 @@ impl<K: FrameFold> Strategy for Arc<K> {
             work,
         )?;
         let kernel = &p.prepared.owner;
+        // Callback results can depend on invocation state. The layout pass
+        // evaluates each frame once and emission reads that same state.
+        let save = kernel.contract().logical_argument_types().len()
+            != kernel.contract().call().logical_argument_count();
         let mut extents = scratch(p.prepared.offsets, &p.allocator)?;
         extents.resize(p.prepared.offsets, 0usize);
         for &frame in &p.frames {
@@ -69,6 +74,13 @@ impl<K: FrameFold> Strategy for Arc<K> {
                 rows.fill(frame, work)?;
                 let aggregate = kernel.frame(&p.logical, &rows.state.rows, &p.allocator, work)?;
                 let array = kernel.output(std::iter::once(&aggregate), work)?;
+                if save {
+                    p.saved
+                        .try_reserve(1)
+                        .map_err(|_| p.allocator.take_failure())?;
+                    p.saved_bytes += kernel.retained_bytes(&aggregate);
+                    p.saved.push(aggregate);
+                }
                 extents.fill(0);
                 work.flush()?;
                 visit_indexed_value_offsets(
@@ -87,6 +99,9 @@ impl<K: FrameFold> Strategy for Arc<K> {
                     control,
                 )?;
             }
+            if save {
+                p.checked.push(Some(p.saved.len() - 1));
+            }
             for &bytes in &extents {
                 work.step()?;
                 p.geometry.push(bytes);
@@ -100,6 +115,14 @@ impl<K: FrameFold> Strategy for Arc<K> {
         work: &mut EvaluationCheckpoints<'_>,
         _: &dyn KernelEvaluationControl,
     ) -> Result<ArrayRef, KernelFailure> {
+        if !p.saved.is_empty() {
+            return p.prepared.owner.output(
+                selection
+                    .iter()
+                    .map(|i| &p.saved[p.checked[i].expect("saved frame")]),
+                work,
+            );
+        }
         let mut rows = FrameRows::new(
             &p.prepared,
             &p.logical,

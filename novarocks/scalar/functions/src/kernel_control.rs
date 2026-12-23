@@ -264,6 +264,17 @@ pub const MAX_UNOBSERVED_KERNEL_WORK: u32 = 256;
 /// The host installs its formal memory scopes and authorizes known allocation
 /// steps before invocation; this interface does not mint a second budget.
 pub trait KernelEvaluationControl: Send + Sync {
+    /// Evaluate one bound aggregate body on the host's current expression
+    /// instance. The ordinal indexes callbacks only, in logical argument
+    /// order. Inputs are borrowed only for this invocation.
+    fn aggregate_callback(
+        &self,
+        _ordinal: usize,
+        _left: (&arrow_array::ArrayRef, usize),
+        _right: (&arrow_array::ArrayRef, usize),
+    ) -> Result<arrow_array::ArrayRef, KernelFailure> {
+        Err(invalid("missing aggregate callback host"))
+    }
     fn checkpoint(&self, work_units: u32) -> Result<(), KernelFailure>;
     fn wait(&self, duration: Duration) -> Result<(), KernelFailure>;
     /// Report a source boundary reached by an actual regexp search.
@@ -312,6 +323,14 @@ impl<'a> KernelControlObservation<'a> {
     }
 }
 impl KernelEvaluationControl for KernelControlObservation<'_> {
+    fn aggregate_callback(
+        &self,
+        ordinal: usize,
+        left: (&arrow_array::ArrayRef, usize),
+        right: (&arrow_array::ArrayRef, usize),
+    ) -> Result<arrow_array::ArrayRef, KernelFailure> {
+        self.original.aggregate_callback(ordinal, left, right)
+    }
     fn checkpoint(&self, work_units: u32) -> Result<(), KernelFailure> {
         self.observe(|| self.original.checkpoint(work_units))
     }

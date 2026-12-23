@@ -67,6 +67,7 @@ mod aggregate_n_largeint_emission;
 mod aggregate_n_largeint_operation;
 mod aggregate_n_largeint_resources;
 mod aggregate_n_owner;
+mod aggregate_reduce;
 pub(crate) mod aggregate_statistics;
 mod aggregate_sum;
 mod aggregate_sum_owner;

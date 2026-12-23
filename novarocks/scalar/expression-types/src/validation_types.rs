@@ -348,8 +348,7 @@ pub(crate) fn validate_expression_types<'a, H>(
             let invalid_parent = parents
                 .iter()
                 .find(|parent| parent.role != ExpressionParentRole::BoundLambdaArgument);
-            if operator_roots.contains(&expression.id)
-                || parents.is_empty()
+            if operator_roots.contains(&expression.id) != parents.is_empty()
                 || invalid_parent.is_some()
             {
                 errors.push(TypeIssue::new(

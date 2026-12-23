@@ -59,8 +59,8 @@ pub(crate) fn visit_node_roots(
     ) -> Result<(), CompileControlError> {
         for call in calls {
             work.step()?;
-            for root in &call.arguments {
-                add(*root, Value, Port(0), work)?;
+            for (index, root) in call.arguments.iter().enumerate() {
+                add(*root, Value, call.binding.argument_scope(index), work)?;
             }
             for key in &call.order_by {
                 add(key.expr, Value, Port(0), work)?;
@@ -178,8 +178,12 @@ pub(crate) fn visit_node_roots(
             }
             for call in &spec.calls {
                 work.step()?;
-                for root in &call.arguments {
-                    add(*root, Value, Port(0), work)?;
+                for (index, root) in call.arguments.iter().enumerate() {
+                    let scope = call
+                        .aggregate_binding
+                        .as_ref()
+                        .map_or(Port(0), |binding| binding.argument_scope(index));
+                    add(*root, Value, scope, work)?;
                 }
                 for key in &call.order_by {
                     add(key.expr, Value, Port(0), work)?;

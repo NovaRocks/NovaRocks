@@ -172,7 +172,11 @@ impl WindowCallContract {
         }
     }
     pub fn logical_argument_types(&self) -> impl ExactSizeIterator<Item = &FunctionValueType> {
-        self.call().selected().argument_types[..self.call().logical_argument_count()]
+        let values = self.aggregate().map_or_else(
+            || self.call().logical_argument_count(),
+            |call| call.logical_argument_types().len(),
+        );
+        self.call().selected().argument_types[..values]
             .iter()
             .map(value_type)
     }

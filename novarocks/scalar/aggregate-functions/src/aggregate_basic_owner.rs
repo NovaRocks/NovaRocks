@@ -51,6 +51,7 @@ pub(super) fn register(
     use super::registration::Aggregate;
     super::aggregate_statistics::register(builder)?;
     super::aggregate_maps::register(builder)?;
+    super::aggregate_reduce::register(builder)?;
     for (name, meaning) in [
         ("bitwise_and_agg", AggregateSemantics::BitwiseAnd),
         ("bitwise_or_agg", AggregateSemantics::BitwiseOr),
@@ -582,6 +583,11 @@ impl<O: Fold> BasicOwner<O> {
                 .iter()
                 .zip(&input.selected.argument_types)
             {
+                if matches!(selected, FunctionArgumentType::Lambda { .. }) {
+                    // Both request and selection were checked by the resolver above.
+                    work.step().map_err(compile_failure)?;
+                    continue;
+                }
                 let (
                     FunctionArgument::Value {
                         value_type: actual, ..

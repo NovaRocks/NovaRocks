@@ -1492,6 +1492,66 @@ fn compiled_aggregate_second_column_wait_keeps_initialized_prefix_and_exact_bala
 }
 
 #[test]
+fn reduce_agg_growth_resumes_once_or_cancels_before_update_or_combine() {
+    use crate::exec::operators::aggregate_callbacks::COUNTS;
+    use crate::exec::operators::family_fixture::constant_sources::i64;
+    for (park, cancel) in [
+        (false, None),
+        (true, None),
+        (true, Some(0)),
+        (true, Some(1)),
+    ] {
+        COUNTS.set([0, 0]);
+        let pressure = AggregatePressure::new();
+        let (factory, mut input) = grouped_factory(
+            "reduce_agg",
+            &[1, 2],
+            &[int64(false), int64(false), int64(false)],
+            &[vec![i64(7), i64(2), i64(0)], vec![i64(7), i64(3), i64(0)]],
+            false,
+        );
+        let (partial, merge) = factory.into_local_update_stages().unwrap();
+        for (stage, factory) in [partial, merge].into_iter().enumerate() {
+            let (mut operator, _, _) = prepared_operator(factory);
+            operator.bind_runtime_state(&pressure.state).unwrap();
+            let before = COUNTS.get();
+            let result = if park {
+                let result = pressure.park_first_state(&mut operator, input);
+                pressure.assert_parked(&result, pressure.posted());
+                assert_eq!(COUNTS.get(), before);
+                if cancel == Some(stage) {
+                    operator.cancel();
+                    assert!(operator.pending.is_none() && operator.states.is_none());
+                    assert_eq!(pressure.posted(), 0);
+                    assert_eq!(
+                        pressure.task.query().accounted_bytes(),
+                        pressure.held.remaining_bytes() as i64
+                    );
+                    assert_eq!(COUNTS.get(), before);
+                    break;
+                }
+                pressure.resume();
+                pressure.step(|ctx| operator.drive(ctx)).unwrap()
+            } else {
+                pressure
+                    .step(|ctx| operator.apply(ctx, PreparedInput::for_test(input)))
+                    .unwrap()
+            };
+            assert_eq!(result.committed_rows, 2);
+            assert_eq!(pressure.posted(), 0);
+            let output = pressure.single_page(&mut operator);
+            assert_eq!(group_counts(&output), [vec![Some(7)], vec![Some(3)]]);
+            assert_eq!(COUNTS.get(), [2, stage]);
+            // Two nonempty contributions for the same merge group.
+            let batch = output.record_batch();
+            let duplicate =
+                arrow::compute::concat_batches(&batch.schema(), [batch, batch]).unwrap();
+            input = Chunk::new_with_chunk_schema(duplicate, output.chunk_schema_ref());
+        }
+    }
+}
+
+#[test]
 fn map_aggregate_growth_resumes_once_or_cancels_at_either_stage() {
     use crate::exec::operators::family_fixture::constant_sources::{i64, null};
     use arrow::array::{ListArray, MapArray};
