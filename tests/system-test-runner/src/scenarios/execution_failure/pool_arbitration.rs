@@ -12,14 +12,17 @@ pub(super) fn declaration() -> ScenarioDeclaration {
 // purge threshold (121.5 MiB) below that plateau, even when a previous
 // sample reclaimed memory just before the directory replacement parked.
 pub(super) const LAYOUT: Layout = Layout(150, 75, 60);
+pub(super) const HOLD: &str =
+    novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
+
 pub(super) fn loads() -> Vec<Load> {
     vec![Load {
         name: "arbitration",
-        // Even at 225,280 groups the leading build can reach the end
-        // before its competitor parks. Cross the 229,376-entry directory
-        // boundary on both sides so each still needs a large reservation.
-        // The observed blocked reservations decide the victim.
-        queries: vec![Query::groups(245_760, 1, 0), Query::groups(241_664, 1, 8)],
+        // At 153,600 groups the smaller aggregation can finish while the
+        // larger one is still growing, before the pool fills. Give both
+        // builds comparable work, keeping distinct cardinalities. The
+        // observed blocked reservations still decide the victim.
+        queries: vec![Query::groups(196_608, 1, 0), Query::groups(192_512, 1, 8)],
     }]
 }
 
