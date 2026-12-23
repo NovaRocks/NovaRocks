@@ -49,6 +49,7 @@ mod query_stats_contract;
 mod reference_binding;
 mod results;
 mod results_record;
+mod run_inputs;
 mod run_variant;
 mod runner;
 mod session;
@@ -6786,6 +6787,7 @@ fn launch_profile_name(profile: novarocks_cluster_harness::LaunchProfile) -> &'s
 }
 
 struct CheckedRunInputs {
+    bindings: run_inputs::Bindings,
     variants: BTreeMap<String, BTreeMap<String, run_variant::RunVariant>>,
     storage_kind: config::FixtureStorageKind,
     shared: Option<FixtureEndpoints>,
@@ -6804,6 +6806,7 @@ fn check_selected_run_inputs(
     root: &Path,
     config: &RunnerConfig,
     selected: &fixture_context::SelectedSources,
+    issues: &mut run_inputs::Issues,
 ) -> Result<CheckedRunInputs> {
     use config::FixtureStorageKind;
     use preconfigured_catalogs::CatalogPurpose;
@@ -6839,6 +6842,7 @@ fn check_selected_run_inputs(
     let mut variants = BTreeMap::<String, BTreeMap<String, RunVariant>>::new();
     for (suite, case, file, req) in &members {
         let mut reject = |cause: String, fields: &[&str]| {
+            issues.add(suite, case, "selection", "preparation");
             let sources = fields
                 .iter()
                 .filter_map(|field| req.sources.get(field).map(|sources| (*field, sources)))
@@ -6953,16 +6957,6 @@ fn check_selected_run_inputs(
             if let Err(error) = FixtureEndpoints::check_source_storage(effective_storage, file) {
                 reject(format!("{error:#}"), &[]);
             }
-            if variant.fixture.exclusive() {
-                let missing =
-                    FixtureEndpoints::missing_exclusive_keys(config, variant.fixture.mv_hook);
-                if !missing.is_empty() {
-                    reject(
-                        format!("missing {}", missing.join(", ")),
-                        &["rest_isolation", "mv_hook"],
-                    );
-                }
-            }
             if external
                 && (variant.fixture.publication_proxy
                     || variant.fixture.mv_hook
@@ -6982,6 +6976,18 @@ fn check_selected_run_inputs(
                         "mv_hook",
                     ],
                 );
+            }
+            if variant.fixture.exclusive() {
+                let missing =
+                    FixtureEndpoints::missing_exclusive_keys(config, variant.fixture.mv_hook);
+                if !missing.is_empty() {
+                    issues.add(suite, case, "exclusive fixture", "missing_input");
+                    errors.push(format!(
+                        "sql-case:{suite}/{case} ({}): missing {}",
+                        file.display(),
+                        missing.join(", ")
+                    ));
+                }
             }
             variants
                 .entry(suite.to_string())
@@ -7032,9 +7038,23 @@ fn check_selected_run_inputs(
         .and_then(Path::parent)
         .unwrap_or(root);
     let mut environment_owners = BTreeMap::new();
+    let mut bindings = run_inputs::Bindings::new();
+    let mut spark = BTreeMap::new();
+    let mut reset_target = None;
+    let checking_reset = !cli.dry_run && std::env::var_os("NOVA_SQL_RESET_BINDINGS").is_some();
+    let category = |error: &anyhow::Error| {
+        error
+            .downcast_ref::<run_inputs::InputCategory>()
+            .map_or("missing_input", |c| c.0)
+    };
+    let borrowed_error = |error: &anyhow::Error| {
+        anyhow::anyhow!("{error:#}").context(run_inputs::InputCategory(category(error)))
+    };
+
     for &(suite, case, _, req) in &members {
         let mut record = |result: Result<()>, input: &str| {
             if let Err(error) = result {
+                issues.add(suite, case, input, category(&error));
                 errors.push(format!("sql-case:{suite}/{case} ({input}): {error:#}"));
             }
         };
@@ -7044,10 +7064,7 @@ fn check_selected_run_inputs(
         let variant = &variants[suite][case].fixture;
         if variant.exclusive() {
             if let Some(Err(error)) = &exclusive {
-                record(
-                    Err(anyhow::anyhow!("{error:#}")),
-                    "exclusive fixture configuration",
-                );
+                record(Err(anyhow::anyhow!("{error:#}")), "exclusive fixture");
             }
             if variant.mv_hook {
                 record(
@@ -7057,10 +7074,7 @@ fn check_selected_run_inputs(
             }
         } else {
             if let Some(Err(error)) = &shared {
-                record(
-                    Err(anyhow::anyhow!("{error:#}")),
-                    "shared fixture configuration",
-                );
+                record(Err(anyhow::anyhow!("{error:#}")), "shared fixture");
             }
             if !req.catalogs().is_empty()
                 && let Some(Err(error)) = &shared_catalogs
@@ -7068,20 +7082,71 @@ fn check_selected_run_inputs(
                 record(Err(anyhow::anyhow!("{error:#}")), "catalog credentials");
             }
         }
+        let bound = bindings.entry(format!("{suite}/{case}")).or_default();
+        let endpoints = if variant.exclusive() {
+            &exclusive
+        } else {
+            &shared
+        };
+        let projected = || {
+            endpoints
+                .as_ref()
+                .and_then(|v| v.as_ref().ok())
+                .map(|ep| run_inputs::environment(ep, &mut config.clone()))
+        };
+        if checking_reset
+            && variant.exclusive()
+            && let Some(env) = projected()
+        {
+            let target = reset_target
+                .get_or_insert_with(|| run_inputs::client(root, &["reset", "exclusive"], &env));
+            match target {
+                Err(error) => record(Err(borrowed_error(error)), "exclusive fixture"),
+                Ok(value) => {
+                    bound.insert("reset".into(), value.clone());
+                }
+            }
+        }
+        if !cli.dry_run
+            && req.conditions.spark == Some(true)
+            && let Some(env) = projected()
+        {
+            let kind = if variant.exclusive() {
+                "exclusive"
+            } else {
+                "shared"
+            };
+            let binding = spark
+                .entry(kind)
+                .or_insert_with(|| run_inputs::client(root, &["spark", kind], &env));
+            match binding {
+                Ok(value) => {
+                    bound.insert("spark".into(), value.clone());
+                }
+                Err(error) => record(Err(borrowed_error(error)), "Spark"),
+            }
+        }
         if req.conditions.case_input.is_some() {
             let prepared = hms_input.get_or_insert_with(|| {
-                config
-                    .hms_prepared_input_path()
-                    .and_then(|path| hms_case_input::PreparedInput::load(&path))
-                    .map_err(|error| format!("{error:#}"))
+                let input =
+                    hms_case_input::PreparedInput::load(&config.hms_prepared_input_path()?)?;
+                let binding = if cli.dry_run {
+                    None
+                } else {
+                    Some(
+                        input
+                            .check_target(root, &projected().context("missing shared fixture")?)?,
+                    )
+                };
+                Ok((input, binding))
             });
-            record(
-                prepared
-                    .as_ref()
-                    .map(drop)
-                    .map_err(|error| anyhow::anyhow!("{error}")),
-                "HMS prepared input",
-            );
+            match prepared {
+                Ok((_, Some(value))) => {
+                    bound.insert("hms".into(), value.clone());
+                }
+                Ok(_) => {}
+                Err(error) => record(Err(borrowed_error(error)), "HMS"),
+            }
         } else if req.catalogs().contains(&CatalogPurpose::Hms) {
             record(
                 preconfigured_catalogs::hms_fixture_uri(config).map(drop),
@@ -7117,10 +7182,30 @@ fn check_selected_run_inputs(
                     &config.reference_inputs,
                     reference_base,
                 )
-                .map_err(|error| format!("{error:#}"))
+                .and_then(|mut reference| {
+                    if !cli.dry_run
+                        && let Some(image) = &mut reference.trino_image
+                    {
+                        image.image_id = Some(run_inputs::client(
+                            root,
+                            &["trino", &image.alias],
+                            &BTreeMap::new(),
+                        )?);
+                    }
+                    Ok(reference)
+                })
             });
-            if let Err(error) = resolved {
-                record(Err(anyhow::anyhow!("{error}")), "reference_inputs");
+            match resolved {
+                Err(error) => record(Err(borrowed_error(error)), "Trino"),
+                Ok(reference) => {
+                    if let Some(id) = reference
+                        .trino_image
+                        .as_ref()
+                        .and_then(|image| image.image_id.as_ref())
+                    {
+                        bound.insert("trino".into(), id.clone());
+                    }
+                }
             }
         }
         if let Some(dataset) = &req.conditions.prepared_dataset {
@@ -7133,7 +7218,7 @@ fn check_selected_run_inputs(
                         .map_err(|error| format!("{error:#}"))
                 });
             if let Err(error) = path {
-                record(Err(anyhow::anyhow!("{error}")), "prepared_dataset");
+                record(Err(anyhow::anyhow!("{error}")), "READY");
             }
         }
     }
@@ -7164,6 +7249,7 @@ fn check_selected_run_inputs(
                     .map_err(|error| format!("{error:#}"))
             });
             if let Err(error) = binding {
+                issues.add(suite, case, "READY", "preparation");
                 errors.push(format!(
                     "sql-case:{suite}/{case} (prepared_dataset): {error}"
                 ));
@@ -7185,13 +7271,25 @@ fn check_selected_run_inputs(
         );
     }
 
+    if checking_reset {
+        run_inputs::confirm_reset(
+            cli.check_run_inputs,
+            &bindings,
+            &reset_target.context("missing selected exclusive target")??,
+            issues,
+        )?;
+    }
+    for bound in bindings.values_mut() {
+        bound.remove("reset");
+    }
     Ok(CheckedRunInputs {
+        bindings,
         variants,
         storage_kind,
         shared,
         exclusive,
         ready_bindings,
-        hms_input: hms_input.map(|input| input.expect("validated HMS prepared input")),
+        hms_input: hms_input.map(|input| input.expect("validated HMS prepared input").0),
         references: references
             .into_iter()
             .map(|(input, result)| (input, result.expect("validated reference input")))
@@ -7345,8 +7443,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     );
 
     let config_path = resolve_config_path(cli.config.as_deref(), &base_dir);
-    let mut runner_config = load_runner_config(config_path.as_deref())?;
+    let mut issues = run_inputs::Issues::default();
+    let mut runner_config = load_runner_config(config_path.as_deref()).inspect_err(|_| {
+        for (suite, cases) in &selected_sources.requirements {
+            for case in cases.keys() {
+                issues.add(suite, case, "configuration", "missing_input");
+            }
+        }
+        issues.publish(cli.check_run_inputs);
+    })?;
     let CheckedRunInputs {
+        bindings: input_bindings,
         variants: selected_variants,
         storage_kind,
         shared,
@@ -7354,7 +7461,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         ready_bindings,
         hms_input,
         references,
-    } = check_selected_run_inputs(&cli, &base_dir, &runner_config, &selected_sources)?;
+    } = check_selected_run_inputs(
+        &cli,
+        &base_dir,
+        &runner_config,
+        &selected_sources,
+        &mut issues,
+    )
+    .inspect_err(|_| issues.publish(cli.check_run_inputs))?;
     if cli.check_run_inputs {
         return Ok(0);
     }
@@ -7532,29 +7646,8 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 })
                 .as_ref()
                 .context("selected batch omitted its checked fixture endpoints")?;
-                let mut subprocess_environment = fixture_endpoints.project(&mut runner_config);
-                for (target, projected) in [
-                    ("NOVA_ENV_REST_ENV_FILE", "NOVA_FIXTURE_SPARK_ENV_FILE"),
-                    (
-                        "NOVA_ENV_COMPOSE_PROJECT",
-                        "NOVA_FIXTURE_SPARK_COMPOSE_PROJECT",
-                    ),
-                    ("NOVA_ENV_COMPOSE_FILE", "NOVA_FIXTURE_SPARK_COMPOSE_FILE"),
-                    ("NOVA_ENV_COMPOSE_ENV", "NOVA_FIXTURE_SPARK_COMPOSE_ENV"),
-                    (
-                        "NOVA_ENV_COMPOSE_NETWORK",
-                        "NOVA_FIXTURE_SPARK_COMPOSE_NETWORK",
-                    ),
-                    (
-                        "NOVAROCKS_PAIMON_DOCKER_NETWORK",
-                        "NOVA_FIXTURE_SPARK_COMPOSE_NETWORK",
-                    ),
-                    ("NOVAROCKS_SPARK_DEFAULTS", "NOVA_FIXTURE_SPARK_DEFAULTS"),
-                ] {
-                    if let Some(value) = subprocess_environment.get(projected).cloned() {
-                        subprocess_environment.insert(target.into(), value);
-                    }
-                }
+                let mut subprocess_environment =
+                    run_inputs::environment(fixture_endpoints, &mut runner_config);
                 subprocess_environment.insert("NOVA_SQL_RUN_ID".into(), run_id.clone());
                 let batch_hms = hms_input.as_ref().filter(|_| {
                     batch
@@ -7993,6 +8086,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     for case in fact["cases"].as_array_mut().expect("suite case array") {
                         let id = case["case"].as_str().unwrap().to_owned();
                         let failure = input.load_failures.iter().find(|f| f.case_id == id);
+                        case["bindings"] = serde_json::json!(
+                            input_bindings[&format!("{}/{id}", input.suite_name)]
+                        );
                         case["loadable"] = serde_json::json!(failure.is_none());
                         case["load_error"] = serde_json::json!(failure.map(|f| f.error.clone()));
                         case["conditions"] = serde_json::to_value(

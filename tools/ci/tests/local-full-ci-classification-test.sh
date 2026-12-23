@@ -108,9 +108,10 @@ def sql(name):
 regular_sql, all_sql = sql('sql-default.json'), sql('sql-all.json')
 regular_system = {'system-scenario:' + name for name in (attempt / 'system-default.txt').read_text().splitlines() if name}
 all_system = {item['id'] for item in read(attempt / 'system-all.json')['scenarios'] if not item['paused']}
-assert 'sql-case:analytic/analytic_test_basic_multi_window_function' in regular_sql
-for suffix in ('', '_2'):
-    assert 'sql-case:analytic/analytic_test_basic_window_function' + suffix in all_sql - regular_sql
+unfiltered = [case for suite in read(attempt / 'sql-unfiltered.json')['suites']
+              for case in suite['cases'] if not case['disabled_reason']]
+assert regular_sql == {case['id'] for case in unfiltered if not case['explicit_only']}
+assert all_sql == {case['id'] for case in unfiltered}
 declarations = read(manual / 'declarations.json')
 embedded = {row['unit'] + '#loom' for row in declarations['coverage'] if row['mode'] == 'loom'}
 dedicated = {'stage:' + stage['name'] + '#' + stage['mode'] for stage in declarations['stages']
@@ -814,8 +815,25 @@ done
 )
 [ "$(cat "$test_root/cargo-only")" = cargo ]
 
+# A caller-selected file belongs exclusively to the full SQL lane.
+for options in '--sql-config file' '--scope default --sql-config file' '--scope full --sql-config' \
+  '--scope full --sql-config a --sql-config b' '--from old --sql-config f' \
+  '--suite analytic --sql-config f' '--scope full --skip-system-scenarios --sql-config f'; do
+  code=0; (parse_args $options) >/dev/null 2>&1 || code=$?
+  test "$code" = 2
+done
+(
+  source "$REPO_ROOT/tools/ci/local-full-ci.sh" --source-only
+  code=0; (parse_args --scope full --sql-config "") || code=$?
+  test "$code" = 2
+  cd "$test_root"
+  parse_args --scope full --sql-config "folder/input file.toml"
+  test "$SQL_CONFIG_PATH" = "$PWD/folder/input file.toml"
+)
+
 # Capture both SQL lanes through the actual shell entry points.
 (
+  CI_SCOPE=partial
   CI_RUN_DIR="$test_root/sql-commands"
   mkdir -p "$CI_RUN_DIR/sql"
   CI_COLLECT_ALL=false

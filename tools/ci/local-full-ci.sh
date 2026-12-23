@@ -40,6 +40,8 @@ CI_COLLECTION_RESULT=0
 CARGO_ONLY_CONFLICT="false"
 ALL_DISCOVERED_REQUESTED="false"
 RESET_EXCLUSIVE_FIXTURE="false"
+SQL_CONFIG_EXPLICIT=false
+SQL_CONFIG_PATH=""
 SKIP_CARGO_TEST="false"
 SKIP_SYSTEM_SCENARIOS="false"
 SYSTEM_SCENARIO_ROLE_TEMPLATE_DIR="$SCRIPT_DIR/fixtures/system-scenarios-base"
@@ -118,7 +120,9 @@ Clippy denies warnings. Regression topology is 1FE+3BE, cross-process.
 Partial diagnostics cannot be combined with --scope or --collect-all.
 
 Options:
-  --scope default|full  Run regular regression (default) or include Loom and Miri.
+  --scope default|full  Run regular regression (default) or include explicit SQL, Loom and Miri.
+  --sql-config PATH     With --scope full, consume prepared inputs and authorize
+                        this run's selected HMS receipt. No provisioning.
                         Full exits nonzero until explicit SQL and System coverage is connected.
   --cargo-only          Run engineering checks, regular Workspace and declarations only.
   --collect-all         Continue after ordinary blocking failures with confirmed cleanup.
@@ -184,6 +188,18 @@ validate_tier_arg() {
 parse_args() {
   while [ "$#" -gt 0 ]; do
     case "$1" in
+      --sql-config)
+        if [ "$SQL_CONFIG_EXPLICIT" = true ] || [ -z "${2:-}" ] || [[ "$2" = --* ]]; then
+          echo "error: provide --sql-config PATH exactly once" >&2
+          exit 2
+        fi
+        SQL_CONFIG_EXPLICIT=true
+        case "$2" in
+          /*) SQL_CONFIG_PATH="$2" ;;
+          *) SQL_CONFIG_PATH="$PWD/$2" ;;
+        esac
+        shift 2
+        ;;
       --scope)
         if [ "$CI_SCOPE_EXPLICIT" = true ] || { [ "${2:-}" != default ] && [ "${2:-}" != full ]; }; then
           echo "error: specify --scope default or --scope full once" >&2
@@ -329,6 +345,10 @@ parse_args() {
     CI_SCOPE=partial
   fi
 
+  if [ "$SQL_CONFIG_EXPLICIT" = true ] && [ "$CI_SCOPE" != full ]; then
+    echo "error: --sql-config requires --scope full" >&2
+    exit 2
+  fi
   if [ "$ALL_DISCOVERED_REQUESTED" = "true" ]; then
     RUN_MODE="all-discovered"
   elif [ "${#REQUESTED_SUITES[@]}" -gt 0 ]; then
@@ -483,6 +503,28 @@ require_runtime_var() {
   return 0
 }
 
+prepare_local_fixture() {
+    local fixture_dir="$REPO_ROOT/docker/iceberg-rest"
+    local local_fixture="$fixture_dir/runtime/local"
+    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest --compose-env "$local_fixture/compose.env" &&
+    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest-exclusive --compose-env "$local_fixture/compose-exclusive.env" &&
+    docker compose --env-file "$local_fixture/compose.env" -p nr-fixture-shared -f "$fixture_dir/compose.yml" up -d --wait --no-recreate &&
+    python3 "$fixture_dir/generate-config.py" --with-exclusive &&
+    . "$local_fixture/env.sh"
+}
+
+validate_runtime_inputs() {
+    require_runtime_var NOVAROCKS_COORDINATOR_ETC_DIR &&
+    require_runtime_var NOVAROCKS_WORKER_ETC_DIR &&
+    require_runtime_var NOVA_ENV_TRINO_PORT &&
+    require_runtime_var NOVA_ENV_FE_HTTP_PORT &&
+    [ "$NOVA_ENV_TRINO_PORT" = "$NOVA_ENV_FE_HTTP_PORT" ] &&
+    require_runtime_var NOVAROCKS_ICEBERG_REST_URI &&
+    require_runtime_var NOVAROCKS_ICEBERG_REST_MV_URI &&
+    require_runtime_var NOVA_ENV_REST_ENV_FILE &&
+    require_runtime_var AWS_S3_ENDPOINT
+}
+
 prepare_runtime() {
   local log_path="$CI_RUN_DIR/env.log"
   local start
@@ -491,29 +533,21 @@ prepare_runtime() {
 
   start="$(ci_epoch)"
   {
-    local fixture_dir="$REPO_ROOT/docker/iceberg-rest"
-    local local_fixture="$fixture_dir/runtime/local"
-    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest --compose-env "$local_fixture/compose.env" &&
-    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest-exclusive --compose-env "$local_fixture/compose-exclusive.env" &&
-    docker compose --env-file "$local_fixture/compose.env" -p nr-fixture-shared -f "$fixture_dir/compose.yml" up -d --wait --no-recreate &&
-    python3 "$fixture_dir/generate-config.py" --with-exclusive &&
-    . "$local_fixture/env.sh" &&
-    require_runtime_var NOVAROCKS_COORDINATOR_ETC_DIR &&
-    require_runtime_var NOVAROCKS_WORKER_ETC_DIR &&
-    require_runtime_var NOVAROCKS_SQL_TEST_CONFIG &&
-    require_runtime_var NOVA_ENV_TRINO_PORT &&
-    require_runtime_var NOVA_ENV_FE_HTTP_PORT &&
-    [ "$NOVA_ENV_TRINO_PORT" = "$NOVA_ENV_FE_HTTP_PORT" ] &&
-    require_runtime_var NOVAROCKS_ICEBERG_REST_URI &&
-    require_runtime_var NOVAROCKS_ICEBERG_REST_MV_URI &&
-    require_runtime_var NOVA_ENV_REST_ENV_FILE &&
-    require_runtime_var AWS_S3_ENDPOINT
+    if [ "$SQL_CONFIG_EXPLICIT" = true ]; then
+      [ -f "$SQL_CONFIG_PATH" ] && [ -r "$SQL_CONFIG_PATH" ] || {
+        echo "Cannot read explicit SQL configuration"
+        false
+      }
+    else
+      prepare_local_fixture && require_runtime_var NOVAROCKS_SQL_TEST_CONFIG &&
+        SQL_CONFIG_PATH="$NOVAROCKS_SQL_TEST_CONFIG"
+    fi && validate_runtime_inputs
     code=$?
     if [ "$code" -eq 0 ]; then
       echo "PAIMON_TESTS=DISABLED (pending detailed connector design; fixtures are not prepared)"
       echo "NOVAROCKS_COORDINATOR_ETC_DIR=$NOVAROCKS_COORDINATOR_ETC_DIR"
       echo "NOVAROCKS_WORKER_ETC_DIR=$NOVAROCKS_WORKER_ETC_DIR"
-      echo "NOVAROCKS_SQL_TEST_CONFIG=$NOVAROCKS_SQL_TEST_CONFIG"
+      echo "NOVAROCKS_SQL_TEST_CONFIG=$SQL_CONFIG_PATH"
       echo "NOVA_ENV_RUNTIME_DIR=$NOVA_ENV_RUNTIME_DIR"
       echo "NOVA_ENV_FE_HTTP_PORT=$NOVA_ENV_FE_HTTP_PORT"
       echo "NOVA_ENV_TRINO_PORT=$NOVA_ENV_TRINO_PORT"
@@ -535,7 +569,7 @@ prepare_runtime() {
     exit "$code"
   fi
 
-  ci_set_runtime_context "$NOVAROCKS_COORDINATOR_ETC_DIR" "$NOVAROCKS_SQL_TEST_CONFIG" "$NOVA_ENV_TRINO_PORT"
+  ci_set_runtime_context "$NOVAROCKS_COORDINATOR_ETC_DIR" "$SQL_CONFIG_PATH" "$NOVA_ENV_TRINO_PORT"
   ci_record_stage "prepare runtime" "PASS" "$duration" "$log_path"
   ci_render_summary "RUNNING"
 }
@@ -808,7 +842,9 @@ resolve_suites() {
     return 0
   fi
 
-  if ! suites_output="$(ci_discover_sql_suites "$REPO_ROOT" default "$selection_group")"; then
+  local discovery=default
+  if [ "$CI_SCOPE" = full ]; then discovery=all; fi
+  if ! suites_output="$(ci_discover_sql_suites "$REPO_ROOT" "$discovery" "$selection_group")"; then
     echo "error: failed to discover SQL suites for tier '$CI_TIER'" >&2
     exit 2
   fi
@@ -944,7 +980,12 @@ run_sql_suites() {
   if [ "$RUN_MODE" = stable ] && [ "$CI_TIER" != full ]; then
     selection_group="$CI_TIER"
   fi
+  local dispatch="$SCRIPT_DIR/lib/sql_dispatch.py" serial fixture reset sql_config
+  sql_config="${SQL_CONFIG_PATH:-${NOVAROCKS_SQL_TEST_CONFIG:-}}"
   resolve_suites "$selection_group" || return $?
+  if [ "$CI_SCOPE" != partial ]; then
+    python3 -B "$dispatch" discover "$CI_RUN_DIR" "$CI_SCOPE" "${SUITES[@]}" || return $?
+  fi
   if [ "${#SUITES[@]}" -eq 0 ]; then
     echo "error: no SQL suites selected" >&2
     exit 2
@@ -970,16 +1011,30 @@ run_sql_suites() {
     novarocks_bin="$(ci_bound_binary novarocks)" || return $?
     sql_runner="$(ci_bound_binary novarocks-sql-test)" || return $?
     local results_file="${log_path%.log}.results.jsonl" sql_materials external_dir=""
-    suite_args=(--config "$NOVAROCKS_SQL_TEST_CONFIG" --suite "$suite" --mode verify
+    suite_args=(--config "$sql_config" --suite "$suite" --mode verify
       "${suite_query_timeout_args[@]}" "${suite_launch_profile_args[@]}")
-    if [ "$RUN_MODE" = explicit ] || [ "$RUN_MODE" = all-discovered ]; then
+    if [ "$CI_SCOPE" = full ] || [ "$RUN_MODE" = explicit ] || [ "$RUN_MODE" = all-discovered ]; then
       suite_args+=(--include-explicit)
     fi
     if [ -n "$selection_group" ]; then
       suite_args+=(--selection-group "$selection_group")
     fi
-    ci_maybe_reset_exclusive_fixture "$RESET_EXCLUSIVE_FIXTURE" "$sql_runner" "$REPO_ROOT" \
-      "${log_path%.log}.declarations.json" "${suite_args[@]}" || return $?
+    reset=false
+    local CI_INVOCATION_SPEC=""
+    if [ "$CI_SCOPE" = partial ]; then
+      ci_maybe_reset_exclusive_fixture "$RESET_EXCLUSIVE_FIXTURE" "$sql_runner" "$REPO_ROOT" \
+        "${log_path%.log}.declarations.json" "${suite_args[@]}" || return $?
+    else
+      read -r serial fixture <"$CI_RUN_DIR/sql/$suite.flags" || return $?
+      if [ "$serial" = serial ]; then suite_args+=(-j 1); fi
+      runner_command+=(-u NOVA_SQL_RESET_BINDINGS
+        NOVA_SQL_INPUT_ISSUES="$CI_RUN_DIR/sql/input-issues/$suite.json"
+        NOVA_SQL_INPUT_SUITE="$suite")
+      if [ "$RESET_EXCLUSIVE_FIXTURE" = true ] && [ "$fixture" = mv ]; then
+        reset=true
+        runner_command+=(NOVA_SQL_RESET_BINDINGS="$CI_RUN_DIR/sql/$suite.reset.json")
+      fi
+    fi
     if [ "$suite_cluster_mode" = "all-in-one" ]; then
       external_dir="${log_path%.log}.external"
       code=0
@@ -1009,11 +1064,24 @@ if sys.argv[2]:
 print(json.dumps(materials))
 MATERIALS
 )"
-    runner_command+=(NO_PROXY=127.0.0.1,localhost \
+    runner_command+=(NO_PROXY=127.0.0.1,localhost NOVAROCKS_SQL_TEST_CONFIG="$sql_config" \
       NOVAROCKS_BIN="$novarocks_bin" \
       NOVA_ENV_REST_ENV_FILE="$NOVA_ENV_REST_ENV_FILE" \
       NOVAROCKS_WORKSPACE_ROOT="$REPO_ROOT" \
       "$sql_runner" "${suite_args[@]}")
+    if [ "$CI_SCOPE" != partial ]; then
+      local preparation="$CI_RUN_DIR/sql/$suite.preparation.log"
+      code=0
+      {
+        python3 -B "$dispatch" bind "$CI_RUN_DIR" "$suite" "$SQL_CONFIG_EXPLICIT" "${runner_command[@]}" &&
+          ci_preflight_exclusive_reset "$reset" "$REPO_ROOT" "${runner_command[@]}"
+      } >"$preparation" 2>&1 || code=$?
+      if [ "$code" -ne 0 ]; then
+        ci_mark_failure sql-preparation "$preparation"
+        return "$code"
+      fi
+      CI_INVOCATION_SPEC="$CI_RUN_DIR/sql/$suite.bound.json"
+    fi
     code=0
     CI_REPORT_STEP=sql
     if [ "$suite_cluster_mode" = "all-in-one" ]; then
@@ -1029,6 +1097,9 @@ MATERIALS
     fi
     duration=$(($(ci_epoch) - start))
 
+    if [ "$CI_SCOPE" != partial ]; then
+      python3 -B "$dispatch" dispatched "$CI_RUN_DIR" "${CI_LAST_INVOCATION_RECORD:-}" || return 1
+    fi
     mkdir -p "$CI_RUN_DIR/collection/sql" || return 1
     local safe=true
     if ! (cd "$SCRIPT_DIR" && python3 -B -m verification.collection sql "$results_file" "$code" --scope "$CI_SCOPE" --invocation "${CI_LAST_INVOCATION_RECORD:-}" --run-id "${CI_RUN_DIR##*/}") >"$CI_RUN_DIR/collection/sql/$suite.json"; then
@@ -1058,6 +1129,9 @@ MATERIALS
     fi
     ci_render_summary "RUNNING" || return 1
   done
+  if [ "$CI_SCOPE" != partial ]; then
+    python3 -B "$dispatch" dispatched "$CI_RUN_DIR" || return $?
+  fi
   CI_REPORT_MEMBER=""
 }
 
@@ -1193,7 +1267,6 @@ main() {
   CI_REPORT_STEP=sql-selection
   run_sql_suites || return $?
   if [ "$CI_SCOPE" = full ]; then
-    ci_record_stage "explicit SQL coverage" "INCOMPLETE" 0 ""
     ci_record_stage "explicit System coverage" "INCOMPLETE" 0 ""
     CI_RUN_REACHED_END=true
     return 1
