@@ -1,0 +1,153 @@
+-- query 7
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+
+-- query 8
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+2	20	NULL	NULL
+NULL	30	NULL	NULL
+
+-- query 9
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+NULL	NULL	3	300
+NULL	NULL	NULL	400
+
+-- query 10
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+2	20	NULL	NULL
+NULL	30	NULL	NULL
+NULL	NULL	3	300
+NULL	NULL	NULL	400
+
+-- query 11
+-- types	bigint	bigint
+k	v
+1	10
+
+-- query 12
+-- types	bigint	bigint
+k	v
+2	20
+NULL	30
+
+-- query 13
+-- types	bigint	bigint
+k	v
+1	10
+2	20
+
+-- query 14
+-- types	bigint	bigint
+k	v
+2	20
+
+-- query 16
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+
+-- query 17
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+2	20	NULL	NULL
+NULL	30	NULL	NULL
+
+-- query 18
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+NULL	NULL	3	300
+NULL	NULL	NULL	400
+
+-- query 19
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+2	20	NULL	NULL
+NULL	30	NULL	NULL
+NULL	NULL	3	300
+NULL	NULL	NULL	400
+
+-- query 20
+-- types	bigint	bigint
+k	v
+1	10
+
+-- query 21
+-- types	bigint	bigint
+k	v
+2	20
+NULL	30
+
+-- query 22
+-- types	bigint	bigint
+k	v
+1	10
+2	20
+
+-- query 23
+-- types	bigint	bigint
+k	v
+2	20
+
+-- query 24
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+
+-- query 25
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+
+-- query 26
+
+-- query 27
+
+-- query 28
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+
+-- query 31
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+
+-- query 33
+-- types	bigint	bigint	bigint	bigint
+ak	v	bk	w
+1	10	1	100
+1	10	1	101
+
+-- query 36
+-- types	bigint	bigint
+k	v
+1	10
+2	20
+
+-- query 38
+-- types	bigint	bigint
+k	v
+1	10
+2	20

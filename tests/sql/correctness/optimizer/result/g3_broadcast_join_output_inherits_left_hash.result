@@ -30,9 +30,9 @@ PLAN FRAGMENT 1
     3:SORT BY [a.k ASC NULLS FIRST, a.v ASC NULLS FIRST] stats={rows=1}
       4:HASH JOIN (PARTITIONED, INNER, eq: [a.k = s.s]) stats={rows=1}
         5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=2}
-          6:HASH EXCHANGE
-          7:HASH EXCHANGE
-        8:HASH EXCHANGE
+          6:HASH EXCHANGE stats={rows=2}
+          7:HASH EXCHANGE stats={rows=2}
+        8:HASH EXCHANGE stats={rows=1}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work

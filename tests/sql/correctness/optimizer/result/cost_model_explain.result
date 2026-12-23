@@ -7,7 +7,7 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=990}
+0:GATHER stats={rows=990 cpu=16777216 memory=495 network=9900}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -16,8 +16,8 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [k, v] stats={rows=990}
-  2:SCAN ${case_db}.cost_model_explain_t stats={rows=990}
+1:PROJECT [k, v] stats={rows=990 cpu=9.9 memory=0 network=0}
+  2:SCAN ${case_db}.cost_model_explain_t stats={rows=990 cpu=10064 memory=0 network=0}
        TABLE: ${case_db}.cost_model_explain_t
        connector-filter scan=cr0 disposition=pruning-only
          connector-constraint occurrence=0 column=v ordinal=1 values=(10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
@@ -33,7 +33,7 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=100}
+0:GATHER stats={rows=100 cpu=16777216 memory=95 network=1900}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -42,15 +42,15 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [k, v, generate_series] stats={rows=100}
-  2:HASH JOIN (BROADCAST, INNER, eq: [CAST(k AS Int64) = generate_series]) bcast_verdict=feasible bcast[verdict=feasible, forced=false, build_bytes=800, hash_table_bytes=2666.666666666667, backends=3, fanout_bytes=2400, per_node_budget_bytes=1073741824, risk_multiplier=1] stats={rows=100}
-    3:SCAN ${case_db}.cost_model_explain_t stats={rows=900}
+1:PROJECT [k, v, generate_series] stats={rows=100 cpu=1 memory=0 network=0}
+  2:HASH JOIN (BROADCAST, INNER, eq: [CAST(k AS Int64) = generate_series]) bcast_verdict=feasible bcast[verdict=feasible, policy=AUTOMATIC, build_side=right, build_bytes=900, grounded_bytes=900, limit_bytes=104857600, costing_workers=3] stats={rows=100 cpu=3100 memory=8400 network=0}
+    3:SCAN ${case_db}.cost_model_explain_t stats={rows=900 cpu=10020 memory=0 network=0}
          TABLE: ${case_db}.cost_model_explain_t
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k, v
          predicates: k IS NOT NULL
-    4:BROADCAST EXCHANGE stats={rows=100}
+    4:BROADCAST EXCHANGE stats={rows=100 cpu=16777216 memory=45 network=2700}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -59,7 +59,7 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: BROADCAST
-5:GENERATE_SERIES(1, 100, 1) stats={rows=100}
+5:GENERATE_SERIES(1, 100, 1) stats={rows=100 cpu=2 memory=0 network=0}
 
 -- query 8
 -- types	varchar
@@ -70,19 +70,19 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:TOP-N (limit=10, offset=0) [v DESC NULLS LAST] stats={rows=10}
-  1:GATHER
+0:PROJECT [k, v] stats={rows=10 cpu=0.1 memory=0 network=0}
+  1:TOP-N (limit=10, offset=0) [v DESC NULLS LAST] stats={rows=10 cpu=33.219280948873624 memory=100 network=0}
+    2:GATHER
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 1
+    EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-2:LOCAL TOP-N (limit=10, offset=0) [v DESC NULLS LAST] stats={rows=10}
-  3:PROJECT [k, v] stats={rows=1000}
-    4:SCAN ${case_db}.cost_model_explain_t stats={rows=1000}
-         TABLE: ${case_db}.cost_model_explain_t
-         connector-filter scan=cr0 disposition=not-offered
-         columns: k, v
+3:LOCAL TOP-N (limit=10, offset=0) [v DESC NULLS LAST] stats={rows=10 cpu=3321.928094887362 memory=100 network=0}
+  4:SCAN ${case_db}.cost_model_explain_t stats={rows=1000 cpu=10000 memory=0 network=0}
+       TABLE: ${case_db}.cost_model_explain_t
+       connector-filter scan=cr0 disposition=not-offered
+       columns: k, v

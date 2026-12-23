@@ -24,7 +24,10 @@ DROP TABLE IF EXISTS ${case_db}.g3_pt_b;
 CREATE TABLE ${case_db}.g3_pt_a (k INT, v INT);
 CREATE TABLE ${case_db}.g3_pt_b (k INT, w INT);
 INSERT INTO ${case_db}.g3_pt_a VALUES ROW(1, 10), ROW(2, 20);
-INSERT INTO ${case_db}.g3_pt_b VALUES ROW(1, 100), ROW(2, 200);
+-- Repeat a group to exercise partial aggregation with the full state width.
+INSERT INTO ${case_db}.g3_pt_b VALUES ROW(1, 100), ROW(2, 200)
+UNION ALL
+SELECT 1, 100 FROM TABLE(sequence(1, 10000)) AS copies(i);
 ANALYZE ${case_db}.g3_pt_a;
 ANALYZE ${case_db}.g3_pt_b;
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'

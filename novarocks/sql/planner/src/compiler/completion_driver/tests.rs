@@ -135,6 +135,7 @@ fn connector_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode 
         children: vec![],
         output_columns: columns,
         stats: PhysicalPlanStats {
+            row_layout: Vec::new(),
             output_row_count: 0.0,
             row_count_confidence: PlannerConfidence::Fallback,
             column_statistics: Default::default(),
@@ -2496,10 +2497,6 @@ fn final_broadcast_annotation_uses_the_same_frozen_cardinality_and_byte_formula(
         .session
         .optimizer_settings
         .effective_backend_count = Some(3.0);
-    compile_request
-        .session
-        .optimizer_settings
-        .cbo_broadcast_node_mem_budget_bytes = Some(268435456.0);
     let catalog = incomplete(
         SqlCompiler::start(
             compile_request.try_into_completion().expect("seed"),
@@ -2532,24 +2529,17 @@ fn final_broadcast_annotation_uses_the_same_frozen_cardinality_and_byte_formula(
         .collect::<std::collections::BTreeMap<_, _>>();
     let number = |name: &str| fields[name].parse::<f64>().expect("numeric decision fact");
     assert_eq!(fields["verdict"], "feasible");
-    assert_eq!(number("backends"), 3.0);
-    assert_eq!(number("per_node_budget_bytes"), 268435456.0);
-    // This fixture leaves AverageSize missing: the existing unknown-column
-    // statistics policy supplies eight bytes per row, not a measurement
-    // inferred from Int64. The supplied-width test below replaces it.
-    assert_eq!(number("build_bytes"), 10.0 * 8.0);
-    assert_eq!(number("hash_table_bytes"), 80.0 / 0.75 + 10.0 * 16.0);
-    assert_eq!(
-        number("fanout_bytes"),
-        80.0 * 3.0 * number("risk_multiplier")
-    );
-    assert!(
-        number("hash_table_bytes") * number("risk_multiplier") <= number("per_node_budget_bytes")
-    );
+    assert_eq!(fields["policy"], "AUTOMATIC");
+    assert_eq!(fields["build_side"], "right");
+    assert_eq!(number("costing_workers"), 3.);
+    assert_eq!(number("limit_bytes"), 104857600.);
+    assert_eq!(number("grounded_bytes"), 90.);
+    // Each BIGINT contributes eight payload bytes and one null flag.
+    assert_eq!(number("build_bytes"), 10.0 * 9.0);
 }
 
 #[test]
-fn final_broadcast_consumes_supplied_approximate_width_and_keeps_exact_row_provenance() {
+fn final_broadcast_uses_fixed_carrier_size_and_keeps_exact_row_provenance() {
     for supplied_width in [None, Some(20.25), Some(42.5)] {
         let mut compile_request = request(
             installed![Value],
@@ -2563,10 +2553,6 @@ fn final_broadcast_consumes_supplied_approximate_width_and_keeps_exact_row_prove
             .session
             .optimizer_settings
             .effective_backend_count = Some(3.0);
-        compile_request
-            .session
-            .optimizer_settings
-            .cbo_broadcast_node_mem_budget_bytes = Some(268435456.0);
         let catalog = incomplete(
             SqlCompiler::start(
                 compile_request.try_into_completion().expect("seed"),
@@ -2603,23 +2589,15 @@ fn final_broadcast_consumes_supplied_approximate_width_and_keeps_exact_row_prove
             .map(|part| part.split_once('=').expect("decision field"))
             .collect::<std::collections::BTreeMap<_, _>>();
         let number = |name: &str| fields[name].parse::<f64>().expect("finite decision number");
-        // Missing width keeps the existing ColumnStatistic::unknown(8)
-        // policy. Actual approximate width replaces that policy per metric;
-        // its inexact nature does not turn an exact RowCount into missing.
-        let width = supplied_width.unwrap_or(8.0);
-        let payload = 10.0 * width;
+        // Compressed file widths cannot change the fixed-size payload.
+        let payload = 10.0 * (8.0 + 1.0);
         assert_eq!(fields["verdict"], "feasible");
-        assert_eq!(fields["forced"], "false");
+        assert_eq!(fields["policy"], "AUTOMATIC");
+        assert_eq!(fields["build_side"], "right");
+        assert_eq!(number("costing_workers"), 3.);
+        assert_eq!(number("limit_bytes"), 104857600.);
+        assert_eq!(number("grounded_bytes"), 90.);
         assert_eq!(number("build_bytes"), payload);
-        assert_eq!(number("hash_table_bytes"), payload / 0.75 + 10.0 * 16.0);
-        assert_eq!(
-            number("fanout_bytes"),
-            payload * 3.0 * number("risk_multiplier")
-        );
-        assert_eq!(number("backends"), 3.0);
-        assert_eq!(number("per_node_budget_bytes"), 268435456.0);
-        assert!(number("hash_table_bytes") * number("risk_multiplier") <= 268435456.0);
-        assert!(number("fanout_bytes") <= 268435456.0);
         let text = crate::explain::completed_tree::render_completed_plan_tree(
             completed.plan(),
             crate::explain::ExplainLevel::Costs,
@@ -2662,10 +2640,6 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
             .session
             .optimizer_settings
             .effective_backend_count = Some(3.0);
-        compile_request
-            .session
-            .optimizer_settings
-            .cbo_broadcast_node_mem_budget_bytes = Some(268435456.0);
         let completed = SqlCompiler::start(
             compile_request.try_into_completion().expect("seed"),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -2694,10 +2668,12 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
                 .collect::<std::collections::BTreeMap<_, _>>();
             let number = |name: &str| fields[name].parse::<f64>().expect("number");
             assert_eq!(fields["verdict"], "feasible");
-            assert_eq!(number("risk_multiplier"), 2.0);
-            assert_eq!(number("build_bytes"), 80.0);
-            assert_eq!(number("hash_table_bytes"), 80.0 / 0.75 + 10.0 * 16.0);
-            assert_eq!(number("fanout_bytes"), 480.0);
+            assert_eq!(fields["policy"], "AUTOMATIC");
+            assert_eq!(fields["build_side"], "right");
+            assert_eq!(number("costing_workers"), 3.);
+            assert_eq!(number("limit_bytes"), 104857600.);
+            assert_eq!(number("grounded_bytes"), 90.);
+            assert_eq!(number("build_bytes"), 90.0);
             assert!(
                 text.iter()
                     .any(|line| line.contains("HASH JOIN (BROADCAST, INNER"))

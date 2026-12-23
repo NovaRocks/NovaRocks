@@ -833,8 +833,12 @@ pub(super) fn settings(partitioned: bool, seconds: u64) -> Vec<String> {
     vec![
         format!("SET SESSION query_max_run_time = '{seconds}s'"),
         format!(
-            "SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = {}",
-            if partitioned { 0 } else { 10_737_418_240_u64 }
+            "SET SESSION join_distribution_type = '{}'",
+            if partitioned {
+                "PARTITIONED"
+            } else {
+                "BROADCAST"
+            }
         ),
         // Exercise actual ordered join inputs, independently of optional RF
         // admission. The affected V3 RF suites cover that separate contract.

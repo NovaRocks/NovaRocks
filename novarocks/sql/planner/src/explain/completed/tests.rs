@@ -194,27 +194,78 @@ fn completed_external_sql(
     guarantee: PredicateGuaranteeKind,
 ) -> SqlCompletedPlan {
     completed_external_sql_with_tables(
-        sql,
-        version_byte,
+        request(
+            sql,
+            SqlCompileIntent::Explain {
+                level: ExplainLevel::Verbose,
+                analyze: false,
+            },
+            version_byte,
+        ),
         guarantee,
-        SqlCompileIntent::Explain {
-            level: ExplainLevel::Verbose,
-            analyze: false,
-        },
         resolved_table,
+        None,
     )
 }
 
+fn table_rows(
+    need: &crate::compiler::StatisticsNeed,
+    table: &TableDef,
+    rows: u64,
+) -> DmlStatisticsEvidence {
+    use novarocks_connector_types::{
+        StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
+        StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
+        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsMissing,
+        StatisticsMissingKind, StatisticsNumericNature, StatisticsRowCoverage,
+    };
+    let basis = StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"cte-version")).unwrap();
+    let metrics = need
+        .metrics()
+        .iter()
+        .map(|metric| {
+            (
+                metric.clone(),
+                match metric {
+                    StatisticsMetric::RowCount => {
+                        StatisticsMetricState::Available(StatisticsMetricObservation::new(
+                            StatisticsMetricValue::U64(rows),
+                            basis.clone(),
+                            StatisticsMetricSource::CurrentManifest,
+                            StatisticsNumericNature::Exact,
+                            StatisticsBasisRelation::Identical,
+                        ))
+                    }
+                    _ => StatisticsMetricState::Missing(StatisticsMissing {
+                        kind: StatisticsMissingKind::NotCollected,
+                        message: "no column metrics".into(),
+                    }),
+                },
+            )
+        })
+        .collect();
+    DmlStatisticsEvidence::Available {
+        binding: need.binding(),
+        label: table.name.clone(),
+        columns: table.columns.clone(),
+        evidence: StatisticsEvidence::try_new(
+            basis,
+            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"cte-revision"))
+                .unwrap(),
+            StatisticsRowCoverage::AllVisibleRows,
+            metrics,
+        )
+        .unwrap(),
+    }
+}
+
 fn completed_external_sql_with_tables(
-    sql: &str,
-    version_byte: u8,
+    request: SqlFinalPlanCompileRequest,
     guarantee: PredicateGuaranteeKind,
-    intent: SqlCompileIntent,
     table: fn(&CatalogRelationNeed) -> ResolvedAnalyzerTable,
+    row_count: Option<u64>,
 ) -> SqlCompletedPlan {
-    let seed = request(sql, intent, version_byte)
-        .try_into_completion()
-        .expect("completion request");
+    let seed = request.try_into_completion().expect("completion request");
     let catalog = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
@@ -223,10 +274,14 @@ fn completed_external_sql_with_tables(
         crate::compiler::SqlNeedBatch::CatalogRelations(needs) => needs,
         other => panic!("expected catalog needs, got {other:?}"),
     };
+    let mut tables = std::collections::HashMap::new();
     let catalog_facts = catalog_needs
         .iter()
         .map(|need| {
-            CatalogRelationFact::resolved(need, table(need)).expect("catalog relation fact")
+            let table = table(need);
+            let ScanSource::Sql(source) = &table.planner.source;
+            tables.insert(source.binding, table.planner.clone());
+            CatalogRelationFact::resolved(need, table).expect("catalog relation fact")
         })
         .collect::<Vec<_>>()
         .into_boxed_slice();
@@ -248,10 +303,15 @@ fn completed_external_sql_with_tables(
             StatisticsFact::try_new(
                 need,
                 need.metrics().to_vec(),
-                DmlStatisticsEvidence::Missing {
-                    binding: need.binding(),
-                    label: "iceberg.db.orders".to_string(),
-                    reason: "test fixture has no statistics".to_string(),
+                if let Some(count) = row_count {
+                    let table = &tables[&need.binding()];
+                    table_rows(need, table, count)
+                } else {
+                    DmlStatisticsEvidence::Missing {
+                        binding: need.binding(),
+                        label: "iceberg.db.orders".to_string(),
+                        reason: "test fixture has no statistics".to_string(),
+                    }
                 },
             )
             .expect("statistics fact")
@@ -345,53 +405,67 @@ fn original_cte_join_on_in_subquery_resolves_optional_runtime_filter_waits() {
             },
         )
     }
-    let completed = completed_external_sql_with_tables(
-        sql,
-        85,
-        PredicateGuaranteeKind::Exact,
-        SqlCompileIntent::Query,
-        table,
-    );
-    let plan = completed.plan();
-    let shared = plan
-        .fragments()
-        .values()
-        .filter_map(|fragment| match fragment.sink() {
-            FragmentSink::Multicast { edges } => Some(edges),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(shared.len(), 1, "the original CTE remains shared");
-    assert_eq!(
-        shared[0].len(),
-        3,
-        "IN null semantics use three CTE branches"
-    );
-    for edge in shared[0].iter() {
-        let branch = &plan.fragments()[&plan.edges()[edge].destination.fragment];
-        assert!(
-            branch
-                .nodes()
-                .values()
-                .any(|node| matches!(node.kind, NodeKind::Aggregate { .. })),
-            "each shared branch drains its CTE input before publishing output"
+    use crate::compiler::JoinDistributionType::Broadcast;
+    use novarocks_physical_plan::RuntimeFilterApplyPoint::{NodeInput, ScanSource as ScanPoint};
+    // Missing base counts preserve the original join direction. Known
+    // counts allow commutation and exercise the original scan wait.
+    for (rows, apply_point) in [
+        (None, NodeInput { input_ordinal: 0 }),
+        (Some(100_000), ScanPoint),
+    ] {
+        let request = crate::testkit::completion::plan_request(
+            installation![Numeric, Value, Aggregate].clone(),
+            sql,
+            SqlCompileIntent::Query,
+            85,
+            crate::compiler::SessionOptimizerSettings {
+                enable_materialized_view_rewrite: Some(false),
+                join_distribution_type: Some(Broadcast),
+                ..Default::default()
+            },
+            SqlCompileControl::unbounded(),
+            crate::compiler::DEFAULT_COMPLETION_LIMITS,
         );
-    }
-    assert!(
-        !plan.runtime_filters().is_empty(),
-        "the original equijoins must retain their optional runtime filters"
-    );
-    for filter in plan.runtime_filters().values() {
-        for consumer in &filter.consumers {
-            assert_eq!(
-                consumer.activation,
-                novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
-                "absorbing all shared branches lets the filter build finish independently"
+        let completed =
+            completed_external_sql_with_tables(request, PredicateGuaranteeKind::Exact, table, rows);
+        let plan = completed.plan();
+        let shared = plan
+            .fragments()
+            .values()
+            .filter_map(|fragment| match fragment.sink() {
+                FragmentSink::Multicast { edges } => Some(edges),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shared.len(), 1, "the original CTE remains shared");
+        assert_eq!(
+            shared[0].len(),
+            3,
+            "IN null semantics use three CTE branches"
+        );
+        for edge in shared[0].iter() {
+            let branch = &plan.fragments()[&plan.edges()[edge].destination.fragment];
+            assert!(
+                branch
+                    .nodes()
+                    .values()
+                    .any(|node| matches!(node.kind, NodeKind::Aggregate { .. })),
+                "each shared branch drains its CTE input before publishing output"
             );
-            assert_eq!(
-                consumer.apply_point,
-                novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource
-            );
+        }
+        assert!(
+            !plan.runtime_filters().is_empty(),
+            "the original equijoins must retain their optional runtime filters"
+        );
+        for filter in plan.runtime_filters().values() {
+            for consumer in &filter.consumers {
+                assert_eq!(
+                    consumer.activation,
+                    novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
+                    "absorbing all shared branches lets the filter build finish independently"
+                );
+                assert_eq!(consumer.apply_point, apply_point);
+            }
         }
     }
 }
@@ -418,14 +492,17 @@ fn verbose_scan_reports_min_max_eligibility_for_canonical_byte_views() {
     }
 
     let completed = completed_external_sql_with_tables(
-        "select order_key, pad, raw from orders",
-        86,
+        request(
+            "select order_key, pad, raw from orders",
+            SqlCompileIntent::Explain {
+                level: ExplainLevel::Verbose,
+                analyze: false,
+            },
+            86,
+        ),
         PredicateGuaranteeKind::Exact,
-        SqlCompileIntent::Explain {
-            level: ExplainLevel::Verbose,
-            analyze: false,
-        },
         table_with_views,
+        None,
     );
     let contract = completed.render_explain_lines().unwrap();
     // Use the scan's actual value IDs, independent of the EXPLAIN formatter.

@@ -60,7 +60,7 @@ INSERT INTO ${case_db}.patterns VALUES (1, 'Ro', ','), (2, 'çŒ«b', ','), (3, 'æ–
 
 -- query 8
 -- @skip_result_check=true
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 
 -- query 9
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
@@ -77,7 +77,7 @@ ORDER BY s.id;
 
 -- query 10
 -- @skip_result_check=true
-RESET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes;
+RESET SESSION join_distribution_type;
 
 -- query 11
 -- @skip_result_check=true

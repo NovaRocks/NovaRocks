@@ -108,7 +108,7 @@ fn scan_with_stats(
             min_value: f64::NEG_INFINITY,
             max_value: f64::INFINITY,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, confidence)
         },
     );
@@ -184,7 +184,7 @@ fn base_stats_from_table_statistics(stats: &TableStatistics) -> BaseTableStatist
                             StatsSource::TestFixture,
                         ),
                         average_row_size: StatValue::known(
-                            stat.average_row_size,
+                            stat.row_size(),
                             stat.confidence,
                             StatsSource::TestFixture,
                         ),

@@ -97,6 +97,8 @@
 | [`http.authentication.jwt.required-issuer`](http-keys.md#httpauthenticationjwtrequired-issuer) | coordinator, worker | supported |
 | [`internal-communication.https.required`](node-keys.md#internal-communicationhttpsrequired) | coordinator, worker | supported |
 | [`internal-communication.shared-secret`](node-keys.md#internal-communicationshared-secret) | coordinator, worker | required |
+| [`join-distribution-type`](session-usage.md#join-distribution-type) | coordinator | supported |
+| [`join-max-broadcast-table-size`](session-usage.md#join-max-broadcast-table-size) | coordinator | supported |
 | [`log.enable-console`](http-keys.md#logenable-console) | coordinator, worker | supported |
 | [`log.levels-file`](http-keys.md#loglevels-file) | coordinator, worker | supported |
 | [`log.max-size`](http-keys.md#logmax-size) | coordinator, worker | supported |

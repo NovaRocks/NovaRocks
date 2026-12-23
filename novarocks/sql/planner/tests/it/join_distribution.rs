@@ -91,7 +91,7 @@ pub(super) fn partitioned_query(sql: &str, columns: &[&str]) -> SqlAuthoredPhysi
         disabled_rules: ["MultiJoinReorder", "JoinCommutativity", "JoinAssociativity"]
             .map(String::from)
             .to_vec(),
-        cbo_broadcast_node_mem_budget_bytes: Some(0.),
+        join_distribution_type: Some(novarocks_sql::compiler::JoinDistributionType::Partitioned),
         enable_materialized_view_rewrite: Some(false),
         enable_common_subexpr_reuse: Some(false),
         ..Default::default()

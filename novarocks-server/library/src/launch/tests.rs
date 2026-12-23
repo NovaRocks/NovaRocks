@@ -110,6 +110,46 @@ fn launch_error<T>(result: Result<T>) -> String {
 }
 
 #[test]
+fn deployment_config_join_defaults_reach_the_session_registry() {
+    use novarocks_query::sql::session::registry::{
+        SessionPropertyOrigin, SessionPropertyRegistry, SessionPropertyValue,
+    };
+    let fixture = tempfile::tempdir().unwrap();
+    for (public, distribution, size) in [
+        ("", "AUTOMATIC", "100MB"),
+        (
+            "join-distribution-type=partITioned\njoin-max-broadcast-table-size=0B\n",
+            "PARTITIONED",
+            "0B",
+        ),
+    ] {
+        write_config(
+            fixture.path(),
+            true,
+            "127.0.0.1",
+            (19081, 18041, 19082),
+            public,
+            "",
+        );
+        let role = single(ClusterRole::Coordinator, fixture.path()).unwrap();
+        let baseline = role.config.prepared_session_defaults.unwrap();
+        let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+        for (name, expected) in [
+            ("join_distribution_type", distribution),
+            ("join_max_broadcast_table_size", size),
+        ] {
+            let property = registry
+                .lookup_system(name, SessionPropertyOrigin::Header)
+                .unwrap();
+            assert_eq!(
+                property.default_value(),
+                Some(&SessionPropertyValue::Varchar(expected.into()))
+            );
+        }
+    }
+}
+
+#[test]
 fn coordinator_statement_limits_use_positive_trino_integers() {
     let fixture = tempfile::tempdir().unwrap();
     let prepare = |public: &str| {

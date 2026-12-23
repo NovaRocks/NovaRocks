@@ -344,7 +344,7 @@ fn add_filter_group_propagates_column_statistics() {
             min_value: 0.0,
             max_value: 99.0,
             nulls_fraction: 0.0,
-            average_row_size: 4.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(4.0),
             ..ColumnStatistic::for_test_with_ndv(50.0, Confidence::Exact)
         },
     );

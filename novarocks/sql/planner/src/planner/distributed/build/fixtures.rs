@@ -61,6 +61,7 @@ pub(super) fn literal_int(value: i64) -> TypedExpr {
 
 pub(super) fn stats() -> PhysicalPlanStats {
     PhysicalPlanStats {
+        row_layout: Vec::new(),
         output_row_count: 1.0,
         row_count_confidence: PlannerConfidence::Exact,
         column_statistics: HashMap::new(),

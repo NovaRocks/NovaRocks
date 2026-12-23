@@ -22,6 +22,9 @@ default_catalog = "default_catalog"
 [case_conditions.iceberg_read_block_session_properties]
 catalogs = ["ice_rest_parquet_session"]
 
+[case_conditions.join_distribution_session_properties]
+catalogs = ["ice_rest"]
+
 [case_conditions.query_memory_per_node]
 catalogs = ["ice_rest"]
 
@@ -31,6 +34,10 @@ catalogs = ["ice_rest"]
 [functional]
 primary = "sql.session"
 
+[case_functions.join_distribution_session_properties]
+primary = "sql.session"
+secondary = ["optimizer.distribution"]
+
 [case_functions.query_memory_per_node]
 primary = "query.memory"
 secondary = ["sql.session"]
@@ -38,3 +45,6 @@ secondary = ["sql.session"]
 [case_functions.session_prepared_identity]
 primary = "sql.session"
 secondary = ["sql.prepared"]
+
+[case_selection_groups]
+join_distribution_session_properties = ["targeted"]

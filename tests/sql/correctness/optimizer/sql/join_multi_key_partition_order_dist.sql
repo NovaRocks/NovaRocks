@@ -17,7 +17,7 @@
 
 -- Request the second key first, once through the probe and once through the build.
 SET SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder,JoinAssociativity,JoinCommutativity';
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 CREATE TABLE ${case_db}.a (k1 BIGINT, k2 BIGINT);
 CREATE TABLE ${case_db}.b (k1 BIGINT, k2 BIGINT);
 CREATE TABLE ${case_db}.c (k1 BIGINT, k2 BIGINT);

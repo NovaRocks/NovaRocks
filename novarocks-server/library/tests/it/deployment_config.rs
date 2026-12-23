@@ -137,7 +137,7 @@ fn active_role_bindings_distinguish_unknown_unbound_defunct_and_unsupported() {
             DiagnosticKind::Unsupported(Impact::Persistence),
         ),
         (
-            "join-distribution-type",
+            "optimizer.join-reordering-strategy",
             "automatic",
             DiagnosticKind::Unsupported(Impact::Unclassified),
         ),
@@ -605,6 +605,51 @@ fn role_secrets_replace_the_builtin_namespace() {
     );
     let invalid = fixture.refuses("fe", DiagnosticKind::UnsupportedSecretProvider, None);
     assert!(!format!("{invalid:#}").contains("private-unsupported-provider"));
+}
+
+#[test]
+fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
+    let fe = Directory::role("fe");
+    let be = Directory::role("be");
+    for values in [
+        "",
+        "join-distribution-type=bRoAdCaSt\njoin-max-broadcast-table-size=0B\n",
+        "join-distribution-type=PARTITIONED\njoin-max-broadcast-table-size=1.5MB\n",
+        "join-distribution-type=AUTOMATIC\njoin-max-broadcast-table-size=100MB\n",
+    ] {
+        fe.config("fe", values);
+        for preview in [false, true] {
+            assert!(matches!(
+                fe.prepare_launch(preview).unwrap(),
+                ResolvedServerLaunch::Fe(_)
+            ));
+        }
+    }
+    for (key, valid, invalid) in [
+        ("join-distribution-type", "AUTOMATIC", &["random", ""][..]),
+        (
+            "join-max-broadcast-table-size",
+            "0B",
+            &["-1B", "5XB", "8EB"][..],
+        ),
+    ] {
+        be.config("be", &format!("{key}={valid}\n"));
+        assert_eq!(
+            be.refuses("be", DiagnosticKind::WrongBinding, Some(key))
+                .source
+                .line,
+            Some(5)
+        );
+        for value in invalid {
+            fe.config("fe", &format!("{key}={value}\n"));
+            assert_eq!(
+                fe.refuses("fe", DiagnosticKind::InvalidValue, Some(key))
+                    .source
+                    .line,
+                Some(4)
+            );
+        }
+    }
 }
 
 #[test]

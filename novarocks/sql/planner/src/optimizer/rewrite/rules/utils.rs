@@ -294,12 +294,14 @@ fn null_rejecting_columns(arena: &ScalarArena, predicate: ScalarId) -> Option<[S
     ])
 }
 
-fn nullable_source_column(arena: &ScalarArena, operand: ScalarId) -> Option<ScalarId> {
+pub(crate) fn nullable_source_column(arena: &ScalarArena, operand: ScalarId) -> Option<ScalarId> {
     match arena.node(operand) {
         ScalarNode::ColumnRef(_) => Some(operand),
         ScalarNode::Nested(inner) => nullable_source_column(arena, *inner),
-        ScalarNode::Cast { child, .. }
-            if crate::optimizer::scalar_expr::lossless_signed_widening(
+        ScalarNode::Cast {
+            child, cast_mode, ..
+        } if *cast_mode != Some(novarocks_scalar_types::TrinoCastMode::Try)
+            && crate::optimizer::scalar_expr::lossless_signed_widening(
                 arena.value_type(*child),
                 arena.value_type(operand),
             ) =>

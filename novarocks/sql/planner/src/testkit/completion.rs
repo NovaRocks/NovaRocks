@@ -94,7 +94,7 @@ pub fn display_request(
     )
 }
 
-fn plan_request(
+pub(crate) fn plan_request(
     authors: Arc<PureEngineFunctionCatalog>,
     sql: &str,
     intent: SqlCompileIntent,

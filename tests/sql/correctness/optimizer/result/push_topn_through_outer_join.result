@@ -61,8 +61,8 @@ PLAN FRAGMENT 1
 2:LOCAL TOP-N (limit=5, offset=0) [r.payload DESC NULLS LAST] stats={rows=5}
   3:PROJECT [id, score, r.payload] stats={rows=1004}
     4:HASH JOIN (PARTITIONED, RIGHT OUTER, eq: [l.id = r.id]) stats={rows=1004}
-      5:HASH EXCHANGE
-      6:HASH EXCHANGE
+      5:HASH EXCHANGE stats={rows=100000}
+      6:HASH EXCHANGE stats={rows=1000}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -98,25 +98,25 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST] stats={rows=5}
-  1:GATHER
+0:PROJECT [l.id, l.score, payload] stats={rows=5}
+  1:TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST] stats={rows=5}
+    2:GATHER
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 1
+    EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-2:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST] stats={rows=5}
-  3:PROJECT [l.id, l.score, payload] stats={rows=100000}
-    4:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id]) bcast_verdict=feasible stats={rows=100000}
-      5:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=100000}
-           TABLE: ${case_db}.topn_outer_left
-           connector-filter scan=cr0 disposition=not-offered
-           columns: id, score
-           min-max stats
-      6:BROADCAST EXCHANGE stats={rows=1000}
+3:LOCAL TOP-N (limit=5, offset=0) [l.score ASC NULLS FIRST] stats={rows=5}
+  4:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id]) bcast_verdict=feasible stats={rows=100000}
+    5:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=100000}
+         TABLE: ${case_db}.topn_outer_left
+         connector-filter scan=cr0 disposition=not-offered
+         columns: id, score
+         min-max stats
+    6:BROADCAST EXCHANGE stats={rows=1000}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -139,25 +139,25 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:TOP-N (limit=5, offset=0) [payload DESC NULLS LAST] stats={rows=5}
-  1:GATHER
+0:PROJECT [l.id, l.score, payload] stats={rows=5}
+  1:TOP-N (limit=5, offset=0) [payload DESC NULLS LAST] stats={rows=5}
+    2:GATHER
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 1
+    EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-2:LOCAL TOP-N (limit=5, offset=0) [payload DESC NULLS LAST] stats={rows=5}
-  3:PROJECT [l.id, l.score, payload] stats={rows=100000}
-    4:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id]) bcast_verdict=feasible stats={rows=100000}
-      5:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=100000}
-           TABLE: ${case_db}.topn_outer_left
-           connector-filter scan=cr0 disposition=not-offered
-           columns: id, score
-           min-max stats
-      6:BROADCAST EXCHANGE stats={rows=1000}
+3:LOCAL TOP-N (limit=5, offset=0) [payload DESC NULLS LAST] stats={rows=5}
+  4:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id]) bcast_verdict=feasible stats={rows=100000}
+    5:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=100000}
+         TABLE: ${case_db}.topn_outer_left
+         connector-filter scan=cr0 disposition=not-offered
+         columns: id, score
+         min-max stats
+    6:BROADCAST EXCHANGE stats={rows=1000}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work

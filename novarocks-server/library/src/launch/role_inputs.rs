@@ -125,10 +125,7 @@ pub(super) fn apply_endpoints(
     let address = select_address(input, policy.internal_https)?;
     let worker_rpc = worker_rpc_endpoints(input, &address)?;
     coordinator_scheduling(input)?;
-    if role == ClusterRole::Coordinator {
-        config.prepared_session_defaults =
-            Some(apply_query_settings(input, &mut config.query_settings)?);
-    }
+    config.prepared_session_defaults = apply_query_settings(input, &mut config.query_settings)?;
     let shared_secret = required_public(input, "internal-communication.shared-secret")?;
     if shared_secret.as_str().len() < 32 {
         return Err(invalid(

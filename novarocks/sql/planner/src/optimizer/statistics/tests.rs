@@ -45,8 +45,11 @@ fn base_stats_adapter_does_not_promote_missing_column_confidence() {
         source: StatsSource::IcebergManifest,
     };
 
-    let (converted, _) =
-        TableStatistics::try_from_base_stats_with_confidence(&base).expect("converted stats");
+    let (converted, _) = TableStatistics::try_from_base_stats_with_confidence(
+        &base,
+        &[test_column("k"), test_column("OrderKey")],
+    )
+    .expect("converted stats");
 
     assert_eq!(converted.row_count, 10);
     assert_eq!(converted.column_stats["k"].confidence, Confidence::Fallback);
@@ -137,14 +140,14 @@ fn statistics_compute_size_for_requested_columns() {
     stats.column_statistics.insert(
         ColumnId::new_for_test(1),
         ColumnStatistic {
-            average_row_size: 4.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(4.0),
             ..Default::default()
         },
     );
     stats.column_statistics.insert(
         ColumnId::new_for_test(2),
         ColumnStatistic {
-            average_row_size: 16.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(16.0),
             ..Default::default()
         },
     );
@@ -176,7 +179,13 @@ fn statistics_compute_size_for_missing_columns_uses_default_width() {
 fn base_table_stats_adapter_requires_known_row_count() {
     let base = BaseTableStatistics::missing(StatsMissingReason::NoDataFiles);
 
-    assert!(TableStatistics::try_from_base_stats_with_confidence(&base).is_none());
+    assert!(
+        TableStatistics::try_from_base_stats_with_confidence(
+            &base,
+            &[test_column("k"), test_column("OrderKey")]
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -202,12 +211,16 @@ fn base_table_stats_adapter_lowercases_columns_and_preserves_known_values() {
         source: StatsSource::Derived,
     };
 
-    let (table_stats, _) = TableStatistics::try_from_base_stats_with_confidence(&base).unwrap();
+    let (table_stats, _) = TableStatistics::try_from_base_stats_with_confidence(
+        &base,
+        &[test_column("k"), test_column("OrderKey")],
+    )
+    .unwrap();
     let column = table_stats.column_stats.get("orderkey").unwrap();
 
     assert_eq!(table_stats.row_count, 1000);
     assert_eq!(column.nulls_fraction, 0.25);
-    assert_eq!(column.average_row_size, 16.0);
+    assert_eq!(column.row_size(), 9.0);
     assert_eq!(column.min_value, 1.0);
     assert_eq!(column.max_value, f64::INFINITY);
     assert_eq!(column.ndv_or_legacy_unknown_sentinel_for_test(), 100.0);
@@ -217,13 +230,14 @@ fn base_table_stats_adapter_lowercases_columns_and_preserves_known_values() {
 #[test]
 fn statistics_compute_size_for_columns_saturates_invalid_sizes() {
     let mut invalid_stats = Statistics {
+        row_layout: vec![ColumnId::new_for_test(1)],
         output_row_count: f64::NAN,
         ..Default::default()
     };
     invalid_stats.column_statistics.insert(
         ColumnId::new_for_test(1),
         ColumnStatistic {
-            average_row_size: f64::NAN,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(f64::NAN),
             ..Default::default()
         },
     );
@@ -235,13 +249,14 @@ fn statistics_compute_size_for_columns_saturates_invalid_sizes() {
     assert_eq!(invalid_stats.compute_size_for_columns(&[]), 8.0);
 
     let mut infinite_row_stats = Statistics {
+        row_layout: vec![ColumnId::new_for_test(1)],
         output_row_count: f64::INFINITY,
         ..Default::default()
     };
     infinite_row_stats.column_statistics.insert(
         ColumnId::new_for_test(1),
         ColumnStatistic {
-            average_row_size: 4.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(4.0),
             ..Default::default()
         },
     );
@@ -256,13 +271,14 @@ fn statistics_compute_size_for_columns_saturates_invalid_sizes() {
     );
 
     let mut infinite_width_stats = Statistics {
+        row_layout: vec![ColumnId::new_for_test(1)],
         output_row_count: 10.0,
         ..Default::default()
     };
     infinite_width_stats.column_statistics.insert(
         ColumnId::new_for_test(1),
         ColumnStatistic {
-            average_row_size: f64::INFINITY,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(f64::INFINITY),
             ..Default::default()
         },
     );
@@ -277,13 +293,14 @@ fn statistics_compute_size_for_columns_saturates_invalid_sizes() {
     );
 
     let mut overflow_stats = Statistics {
+        row_layout: vec![ColumnId::new_for_test(1)],
         output_row_count: 1.0e299,
         ..Default::default()
     };
     overflow_stats.column_statistics.insert(
         ColumnId::new_for_test(1),
         ColumnStatistic {
-            average_row_size: 1.0e10,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(1.0e10),
             ..Default::default()
         },
     );
@@ -325,7 +342,7 @@ fn statistics_compute_size() {
             min_value: 0.0,
             max_value: 100.0,
             nulls_fraction: 0.0,
-            average_row_size: 4.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(4.0),
             ..ColumnStatistic::for_test_with_ndv(50.0, Confidence::Exact)
         },
     );
@@ -335,12 +352,13 @@ fn statistics_compute_size() {
             min_value: 0.0,
             max_value: 1000.0,
             nulls_fraction: 0.1,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(200.0, Confidence::Exact)
         },
     );
     let stats = Statistics {
         output_row_count: 1000.0,
+        row_layout: col_stats.keys().copied().collect(),
         column_statistics: col_stats,
         ..Default::default()
     };
@@ -1096,4 +1114,56 @@ fn build_base_table_statistics_preserves_zero_puffin_ndv() {
         col.ndv,
         StatValue::known(0.0, Confidence::Exact, StatsSource::IcebergPuffin)
     );
+}
+
+fn test_column(name: &str) -> crate::common::OutputColumn {
+    crate::common::OutputColumn {
+        column_id: ColumnId::new_for_test(1),
+        name: name.to_string(),
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
+        is_internal: false,
+    }
+}
+
+#[test]
+fn symbol_width_normalizes_non_null_content_once() {
+    let known = |v| StatValue::known(v, Confidence::Exact, StatsSource::IcebergManifest);
+    let absent = || StatValue::missing(StatsMissingReason::StatsFileMissing);
+    let mut text = test_column("txt");
+    text.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, true);
+    let estimate = |rows, size, nulls, ndv| {
+        let base = BaseTableStatistics {
+            row_count: StatValue::known(rows, Confidence::Exact, StatsSource::IcebergManifest),
+            columns: HashMap::from([(
+                "txt".to_string(),
+                BaseColumnStatistics {
+                    min_value: absent(),
+                    max_value: absent(),
+                    average_row_size: size,
+                    nulls_fraction: nulls,
+                    ndv,
+                },
+            )]),
+            source: StatsSource::IcebergManifest,
+        };
+        TableStatistics::try_from_base_stats_with_confidence(&base, std::slice::from_ref(&text))
+            .unwrap()
+            .0
+            .column_stats
+            .remove("txt")
+            .unwrap()
+    };
+    let key = ColumnStatistic::for_type(&DataType::Int64).row_size();
+    let brand = estimate(200_000, known(4.), known(0.), absent());
+    assert_eq!(brand.row_size() + key, 24.8);
+    let mut txt = estimate(10_000_000, known(8.), known(0.99), known(100_000.));
+    assert!((txt.row_size() + key - 35.6).abs() < 1e-10);
+    txt.nulls_fraction = 0.;
+    assert_eq!(txt.row_size() + key, 2174.);
+    assert_eq!(estimate(10, absent(), absent(), absent()).row_size(), 55.);
+    assert_eq!(estimate(10, known(8.), absent(), absent()).row_size(), 55.);
+    assert_eq!(estimate(10, known(8.), known(1.), absent()).row_size(), 5.);
+    let inferred = estimate(10, known(8.), absent(), known(4.));
+    assert_eq!(inferred.nulls_fraction, 0.1);
+    assert!(inferred.grounded.nulls.is_none());
 }

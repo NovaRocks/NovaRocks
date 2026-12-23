@@ -1,0 +1,44 @@
+-- query 9
+-- types	bigint
+cnt
+1000
+
+-- query 11
+-- types	bigint
+cnt
+1000
+
+-- query 13
+-- types	bigint
+cnt
+1000
+
+-- query 15
+-- types	bigint
+cnt
+250
+
+-- query 17
+-- types	bigint
+cnt
+250
+
+-- query 19
+-- types	bigint
+cnt
+250
+
+-- query 20
+-- types	bigint
+cnt
+250
+
+-- query 29
+-- types	bigint
+cnt
+100000
+
+-- query 32
+-- types	bigint
+cnt
+100000

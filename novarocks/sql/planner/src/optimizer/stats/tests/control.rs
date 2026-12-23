@@ -417,9 +417,12 @@ fn values_all_null_nonnumeric_and_missing_cells_keep_existing_oracle() {
         .unwrap();
         assert_eq!(stats.output_row_count, 2.0);
         assert_eq!(stats.row_count_confidence, Confidence::Exact);
+        assert!(!stats.row_layout.is_empty());
         assert!(
-            stats.column_statistics.is_empty(),
-            "unknown/missing columns stay absent"
+            stats
+                .column_statistics
+                .values()
+                .all(|stat| stat.ndv_value().is_none() && stat.grounded.nulls.is_none())
         );
         let expr = literal_values(&mut memo, vec![], &[DataType::Float64], physical);
         let stats = derive_statistics(
@@ -430,7 +433,13 @@ fn values_all_null_nonnumeric_and_missing_cells_keep_existing_oracle() {
         )
         .unwrap();
         assert_eq!(stats.output_row_count, 0.0);
-        assert!(stats.column_statistics.is_empty());
+        assert_eq!(stats.avg_row_size(), 9.);
+        assert!(
+            stats
+                .column_statistics
+                .values()
+                .all(|stat| stat.ndv_value().is_none())
+        );
     }
 }
 #[test]
@@ -565,9 +574,12 @@ fn values_actual_scalar_nesting_keeps_literal_and_nested_null_behavior() {
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
+        assert!(!stats.row_layout.is_empty());
         assert!(
-            stats.column_statistics.is_empty(),
-            "only a direct NULL literal contributes the old NULL statistic"
+            stats
+                .column_statistics
+                .values()
+                .all(|stat| stat.ndv_value().is_none() && stat.grounded.nulls.is_none())
         );
         assert_eq!(stats.output_row_count, 1.0);
     }

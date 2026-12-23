@@ -17,7 +17,7 @@
 
 -- Fix the tree so only the one-row dimension can be broadcast.
 SET SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder,JoinAssociativity,JoinCommutativity';
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 16384;
+SET SESSION join_max_broadcast_table_size = '1kB';
 CREATE TABLE ${case_db}.a (k BIGINT, d_id BIGINT);
 CREATE TABLE ${case_db}.b (k BIGINT, v BIGINT);
 CREATE TABLE ${case_db}.c (k BIGINT, v BIGINT);
@@ -113,7 +113,7 @@ ORDER BY w.k, w.rn;
 
 -- Use only the intended keys and NULLs for the outer and semi joins.
 -- With no exchange between joins there are five fragments (three scans, joins, gather).
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 CREATE TABLE ${case_db}.small_a (k BIGINT, d_id BIGINT);
 CREATE TABLE ${case_db}.small_b (k BIGINT, v BIGINT);
 CREATE TABLE ${case_db}.small_c (k BIGINT, v BIGINT);
