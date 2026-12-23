@@ -73,7 +73,6 @@ impl Core {
                 ExecutorFact::Operation(_)
                     | ExecutorFact::Observations(_)
                     | ExecutorFact::SubscriptionProgress(_)
-                    | ExecutorFact::ReadProgress(_)
             ) | AttemptInput::Membership(_)
         ) {
             self.execution.signal_dynamic_feedback_progress();
@@ -294,10 +293,7 @@ impl Core {
                 }
             }
             F::Observations(batch) => self.observe(batch)?,
-            F::SubscriptionProgress(_)
-            | F::ReadProgress(_)
-            | F::ReadState(_)
-            | F::SubscriptionExited { .. } => {
+            F::SubscriptionProgress(_) | F::SubscriptionExited { .. } => {
                 if let Some(ex) = self.subscriptions.apply_independent(self.now, &fact)? {
                     self.exhaustion(ex)?;
                 }
@@ -567,9 +563,19 @@ impl Core {
                 .result_terminal_control_recovery_deadline()
                 .is_some_and(|end| end <= self.now)
             {
-                self.fail(protocol(schedule(
-                    "required root terminal control did not arrive before its original deadline",
-                )));
+                let backend = self.execution.graph().root_identity().worker_process_id();
+                let loss = self
+                    .execution
+                    .graph()
+                    .node_execution_on_backend(backend)
+                    .and_then(|node| self.subscriptions.take_failure(node));
+                let cause = match loss {
+                    Some(state) => Error::NodeExecutionUnobservable { backend, state },
+                    None => schedule(
+                        "required root terminal control did not arrive before its original deadline",
+                    ),
+                };
+                self.fail(protocol(cause));
             }
         }
         self.evaluate_root()?;

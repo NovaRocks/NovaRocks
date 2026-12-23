@@ -64,9 +64,7 @@ pub(super) struct Script {
 
 impl Script {
     pub fn single() -> Self {
-        let mut start = start();
-        start.plan.coordination.status_subscription_error_budget = 1;
-        Self::new(start)
+        Self::new(start())
     }
 
     pub fn chain(strict: bool) -> Self {

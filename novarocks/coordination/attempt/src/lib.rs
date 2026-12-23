@@ -28,8 +28,7 @@
 //!
 //! All times use the original process monotonic timeline. Root controls share
 //! the observation FIFO. A pending seal is reconsidered after each
-//! observation, before applying the next. Read-state confirmation describes
-//! one consistent snapshot independently of that ingress.
+//! observation, before applying the next.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::disallowed_methods, clippy::disallowed_types)]

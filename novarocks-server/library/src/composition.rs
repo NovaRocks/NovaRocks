@@ -24,7 +24,7 @@ use std::time::Duration;
 use crate::app_config::NovaRocksConfig;
 use crate::roles::coordinator::CoordinatorRoleConfig;
 use crate::rpc_trust::{RpcTrustSnapshot, RpcTrustTransport};
-use novarocks_attempt::config::{CoordinationBudgets, TaskUpdateRetryPolicy};
+use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorPreparedCreateDocumentTarget, ConnectorRequestContext,
     ConnectorTableMetadata, MvCreatedTargetObservation, MvMaintenanceMetadataObservation,
@@ -674,16 +674,13 @@ pub(crate) fn compose_coordinator_role_config(
             novarocks_catalog::CatalogDesiredStateSourceInput::DevMemory
         }
     };
-    let task_execution_budgets = compose_task_execution_budgets(config)?;
+    let transport_budget = compose_task_transport_budget(config)?;
     let (logical_supervisor, workload, capacity_inputs) =
         compose_coordinator_workload_runtime(runtime_config)?;
     // Runtime settings come from the same original ingress and owners.
-    let capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
-        capacity_inputs,
-        &workload,
-        task_execution_budgets.transport,
-    )
-    .context("compose coordinator original-source workload capacity profile")?;
+    let capacity_profile =
+        CoordinatorWorkloadCapacityProfile::try_for(capacity_inputs, &workload, transport_budget)
+            .context("compose coordinator original-source workload capacity profile")?;
     // The fifth input and the actual pool consume one frozen configuration.
     let logical_runtime = CoordinatorLogicalExecutionRuntimeConfig::new(
         logical_supervisor,
@@ -742,7 +739,6 @@ pub(crate) fn compose_coordinator_role_config(
     .with_task_update_retry_policy(
         TaskUpdateRetryPolicy::try_new(
             Duration::from_millis(runtime_config.query_control_task_update_rpc_timeout_ms),
-            Duration::from_millis(runtime_config.query_control_task_update_retry_error_duration_ms),
             Duration::from_millis(
                 runtime_config.query_control_task_update_retry_initial_backoff_ms,
             ),
@@ -752,10 +748,7 @@ pub(crate) fn compose_coordinator_role_config(
     )
     // Composed and validated here, then frozen: the coordinator never reads a
     // process-global configuration per attempt.
-    .with_task_execution_budgets(
-        task_execution_budgets.coordination,
-        task_execution_budgets.transport,
-    );
+    .with_task_transport_budget(transport_budget);
     let backend_open = ClusterWorkerOpenConfig::new(
         config.cluster.role,
         node_version.clone(),
@@ -848,13 +841,6 @@ pub(crate) fn compose_coordinator_role_config(
     })
 }
 
-/// Frozen FE coordination and wire settings for this role.
-#[derive(Clone, Copy, Debug)]
-struct ComposedTaskExecutionBudgets {
-    coordination: CoordinationBudgets,
-    transport: CoordinatorTaskTransportBudget,
-}
-
 fn compose_coordinator_workload_policy(
     runtime: &crate::app_config::RuntimeConfig,
 ) -> anyhow::Result<WorkloadConfig> {
@@ -918,19 +904,11 @@ fn operation_wait_caps(
     )
     .ok_or_else(|| anyhow::anyhow!("Invalid operation wait caps"))
 }
-fn compose_task_execution_budgets(
+fn compose_task_transport_budget(
     config: &NovaRocksConfig,
-) -> anyhow::Result<ComposedTaskExecutionBudgets> {
-    let runtime = &config.runtime;
-    let transport =
-        CoordinatorTaskTransportBudget::try_new(runtime.native_ingress.message_limits())
-            .ok_or_else(|| anyhow::anyhow!("Invalid RPC message limits"))?;
-    Ok(ComposedTaskExecutionBudgets {
-        coordination: CoordinationBudgets {
-            status_subscription_error_budget: runtime.task_status_subscription_error_budget,
-        },
-        transport,
-    })
+) -> anyhow::Result<CoordinatorTaskTransportBudget> {
+    CoordinatorTaskTransportBudget::try_new(config.runtime.native_ingress.message_limits())
+        .ok_or_else(|| anyhow::anyhow!("Invalid RPC message limits"))
 }
 
 fn backend_rpc_transport(
@@ -1062,10 +1040,9 @@ fn compose_connector_file_resources(
 mod tests {
     use super::{
         CoordinatorWorkloadCapacityProfile, compose_coordinator_workload_runtime,
-        compose_task_execution_budgets,
+        compose_task_transport_budget,
     };
 
-    use novarocks_attempt::config::CoordinationBudgets;
     use novarocks_execution_types::OperationKind;
     use std::time::Duration;
 
@@ -1097,12 +1074,11 @@ mod tests {
     }
 
     #[test]
-    fn task_execution_budgets_use_wire_limits_and_control_storage() {
+    fn task_transport_budget_uses_wire_limits() {
         let config = crate::app_config::NovaRocksConfig::default();
-        let budgets = compose_task_execution_budgets(&config).unwrap();
-        assert_eq!(budgets.coordination, CoordinationBudgets::DEFAULT);
+        let transport = compose_task_transport_budget(&config).unwrap();
         assert_eq!(
-            budgets.transport.message_limits(),
+            transport.message_limits(),
             config.runtime.native_ingress.message_limits()
         );
     }
@@ -1112,7 +1088,7 @@ mod tests {
         let mut config = crate::app_config::NovaRocksConfig::default();
         config.runtime.pipeline_exec_thread_pool_thread_num = 1;
         let (_, workload, inputs) = compose_coordinator_workload_runtime(&config.runtime).unwrap();
-        let transport = compose_task_execution_budgets(&config).unwrap().transport;
+        let transport = compose_task_transport_budget(&config).unwrap();
         let profile =
             CoordinatorWorkloadCapacityProfile::try_for(inputs, &workload, transport).unwrap();
         assert_eq!(profile.inputs().cpu_capacity().worker_threads().get(), 1);

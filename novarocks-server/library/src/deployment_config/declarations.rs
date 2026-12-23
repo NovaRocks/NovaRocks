@@ -589,7 +589,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "query.client.timeout", Fe, Supported(Duration), Trino("5m"),
         "Idle Trino statement client timeout";
     Server, "query.remote-task.max-error-duration", Fe, Supported(Duration), Trino("1m"),
-        "Maximum time without remote operation progress and separate cleanup budget";
+        "Error window for remote task operations, status subscriptions and separate remote cleanup";
     Server, "task.client.timeout", Be, Supported(Duration), Trino("2m"),
         "Time without a live subscription or valid access before local abandonment";
     Server, "task.info.max-age", Be, Supported(Duration), Trino("5m"),
@@ -780,8 +780,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.runtime.query-control-pre-start-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.query-control-task-update-retry-error-duration-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Milliseconds";
     Sidecar, "novarocks.runtime.query-control-task-update-retry-initial-backoff-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.query-control-task-update-retry-max-backoff-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
@@ -813,8 +811,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Sidecar, "novarocks.runtime.task-operation-update-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.task-preparation-max-workers", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.task-status-subscription-error-budget", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
     Sidecar, "novarocks.server.coordinator-cleanup-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";

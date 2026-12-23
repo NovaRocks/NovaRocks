@@ -18,7 +18,7 @@
 //! Frozen protocol projection; executable packages and rich payloads stay with
 //! their original host records. This module cannot encode or decode a package.
 
-use crate::config::{CoordinationBudgets, FrozenTransportLimits, TaskUpdateRetryPolicy};
+use crate::config::{FrozenTransportLimits, TaskUpdateRetryPolicy};
 use crate::ids::IdSeed;
 use novarocks_coordination_types::{AttemptActivation, MonotonicInstant};
 use novarocks_execution_types::descriptor::FragmentNodeId;
@@ -87,7 +87,6 @@ pub struct FrozenAttemptPlan {
     pub wait_caps: novarocks_execution_types::OperationWaitCaps,
     pub max_error_duration: std::time::Duration,
     pub statement_deadline: Option<MonotonicInstant>,
-    pub coordination: CoordinationBudgets,
     pub transport: FrozenTransportLimits,
     pub retry: TaskUpdateRetryPolicy,
     pub pumps: Box<[(PayloadRef, crate::effect::PumpKind)]>,

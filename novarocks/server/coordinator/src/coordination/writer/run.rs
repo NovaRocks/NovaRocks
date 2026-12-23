@@ -109,7 +109,6 @@ pub(in crate::coordination) async fn run(task: &mut Execution) -> Result {
             tokio::time::Instant::now() + time.saturating_duration_since(task.writer.clock.now())
         });
         let writer = &mut task.writer;
-        let wait_snapshot = writer.waiting_for_snapshot();
         tokio::select! {
             () = writer.inbox.ready() => {}
             exit = task.scopes.next() => writer.jobs.exits.push_back(exit),
@@ -136,7 +135,6 @@ pub(in crate::coordination) async fn run(task: &mut Execution) -> Result {
                     writer.slot.probe.stop_at(Fault::RootAckClaimed);
                 }
             }
-            () = writer.reception.changed(), if wait_snapshot => {}
             _ = async {cancel.as_mut().unwrap().await}, if cancel.is_some() => cancel=None,
             _ = async {client.as_mut().unwrap().await}, if client.is_some() => client=None,
         }

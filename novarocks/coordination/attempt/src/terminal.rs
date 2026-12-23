@@ -211,7 +211,8 @@ impl TerminalController {
                         error.as_ref(),
                         TaskExecutionError::NodeExecutionUnobservable {
                             state: NodeExecutionObservationFailure::ConnectionLost
-                                | NodeExecutionObservationFailure::Transport(_),
+                                | NodeExecutionObservationFailure::Transport(_)
+                                | NodeExecutionObservationFailure::Subscription(..),
                             ..
                         }
                     ),

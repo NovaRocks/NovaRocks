@@ -283,17 +283,10 @@ BE 的 Control 监听和四类执行器分别使用此线程数。四类执行�
 
 `novarocks.properties` · FE、BE · 正整数，线程数 · 运行时默认值为 `8`。示例为 `novarocks.runtime.internal-communication-ingress.worker-threads=8`。
 
-### `novarocks.runtime.task-status-subscription-error-budget`
-
-<!-- doc:config novarocks.properties -->
-
-任务状态订阅可容忍的错误预算。排障时看断连和续接，不能解释为 SQL 自动重试次数。
-
-`novarocks.properties` · FE · 正整数 · 运行时默认值为 `8`。示例为 `novarocks.runtime.task-status-subscription-error-budget=8`。
-
 ## 任务请求和停机期限
 
-重试初始值不超过最大退避，单次 RPC 超时与最大退避都不能超过累计错误窗口。任务操作的等待不得超出协议能表示的范围。时长还需能在本机单调时钟上表示。启动和关闭用同一套角色目录核查。
+重试的初始退避必须小于或等于最大退避。任务更新和状态订阅的错误窗口由 FE 的 `query.remote-task.max-error-duration` 设置。
+升级前请从角色目录移除[已删除的键](../administration/queries.md)。任务操作的等待不得超出协议能表示的范围。时长还需能在本机单调时钟上表示。启动和关闭用同一套角色目录核查。
 
 ### `novarocks.runtime.query-control-pre-start-timeout-ms`
 
@@ -302,14 +295,6 @@ BE 的 Control 监听和四类执行器分别使用此线程数。四类执行�
 FE 在查询控制尚未启动时的等待限制。超时先核对准备及控制链路。
 
 `novarocks.properties` · FE · 正整数毫秒 · 运行时默认值为 `30000`。示例为 `novarocks.runtime.query-control-pre-start-timeout-ms=30000`。
-
-### `novarocks.runtime.query-control-task-update-retry-error-duration-ms`
-
-<!-- doc:config novarocks.properties -->
-
-更新任务时允许累计重试的错误窗口。调大不能延长原语句已有的更早期限。
-
-`novarocks.properties` · FE · 正整数毫秒 · 运行时默认值为 `30000`。示例为 `novarocks.runtime.query-control-task-update-retry-error-duration-ms=30000`。
 
 ### `novarocks.runtime.query-control-task-update-retry-initial-backoff-ms`
 
@@ -323,7 +308,7 @@ FE 在查询控制尚未启动时的等待限制。超时先核对准备及控�
 
 <!-- doc:config novarocks.properties -->
 
-单次任务更新重试的最大退避。与初始退避、累计错误窗口一起检查。
+单次任务更新重试的最大退避。应当至少与初始退避一样长。
 
 `novarocks.properties` · FE · 正整数毫秒 · 运行时默认值为 `1000`。示例为 `novarocks.runtime.query-control-task-update-retry-max-backoff-ms=1000`。
 
@@ -347,7 +332,7 @@ FE 在查询控制尚未启动时的等待限制。超时先核对准备及控�
 
 <!-- doc:config novarocks.properties -->
 
-任务更新操作等待上限，不等于累计重试窗口。对照原任务和请求的响应。
+任务更新操作的单次等待上限。排查重试时还要核对原操作的剩余时间。
 
 `novarocks.properties` · FE · 正整数毫秒 · 运行时默认值为 `5000`。示例为 `novarocks.runtime.task-operation-update-wait-cap-ms=5000`。
 

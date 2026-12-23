@@ -28,7 +28,6 @@ use novarocks_execution_types::{
     TaskIdentity, TaskOperationId, TaskStatus, UpdateTaskReceipt,
 };
 use std::num::NonZeroU64;
-use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AckPayload {
@@ -71,8 +70,12 @@ pub enum ObservationFailureKind {
     RpcRejected,
     ProtocolViolation,
     ProcessMismatch,
+    /// The RPC refusal identifies a different process at the original address.
+    ForeignProcess,
     QueryMismatch,
-    RecoverableTransport { observed_connection_loss: bool },
+    RecoverableTransport {
+        observed_connection_loss: bool,
+    },
 }
 
 /// Classification comes from the original typed adapter error, never text.
@@ -119,7 +122,7 @@ pub enum ObservationEvent {
 /// Immutable actual opening facts from this same original generation. Each
 /// frame carries them because independent coalescing phase delivery may be
 /// late. The core checks the opening budget before accepting entity, cursor,
-/// coverage or liveness contributions; a later confirmation cannot undo a seal.
+/// coverage or liveness contributions.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObservationOpening {
     pub started_at: MonotonicInstant,
@@ -161,47 +164,6 @@ impl ObservationBatch {
     }
 }
 
-/// Exact normalized union of read pauses, clipped to these snapshot bounds.
-/// This passive measure avoids retaining an unbounded history of pause edges.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ReadPauseCoverage {
-    pub from: MonotonicInstant,
-    pub through: MonotonicInstant,
-    pub paused: Duration,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReceptionCoverage {
-    Complete,
-    Incomplete,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ReadStateSnapshot {
-    pub request: AttemptRequestToken,
-    pub node_execution: NodeExecutionRef,
-    pub generation: NonZeroU64,
-    pub snapshot_at: MonotonicInstant,
-    /// Actual first open-future poll and successful open, from the same
-    /// original Source lock as this read snapshot. Independent phase delivery
-    /// may be late and cannot prove that the RPC is still opening.
-    pub opening_started_at: Option<MonotonicInstant>,
-    pub opened_at: Option<MonotonicInstant>,
-    /// A current-generation first catch-up/new bookmark was actually received.
-    /// Equal clock ticks cannot recover this fact from timestamps alone.
-    pub had_liveness: bool,
-    pub last_liveness_at: MonotonicInstant,
-    pub pauses: ReadPauseCoverage,
-    /// Actual Source read-credit suspension at this same snapshot. Accumulated
-    /// pause duration alone cannot determine whether the stream is still paused.
-    pub reading_paused: bool,
-    /// Per-stream resume version from the same Source lock. It only rejects
-    /// stale pause observations; it never orders frames or root controls.
-    pub resume_revision: u64,
-    pub closed: bool,
-    pub received_through_snapshot: ReceptionCoverage,
-}
-
 /// Opening times reported by the original subscription reader. Updates
 /// within one generation keep the first start and successful open.
 /// Late phase delivery cannot reopen a generation whose stream already closed.
@@ -211,17 +173,6 @@ pub struct SubscriptionPhaseSnapshot {
     pub generation: NonZeroU64,
     pub opening_started_at: MonotonicInstant,
     pub opened_at: Option<MonotonicInstant>,
-}
-
-/// A hint from the same Source after actual read-credit suspension ends.
-/// It changes no liveness or coverage fact and grants no capacity. A controller
-/// waiting on a paused snapshot may restore its original measurement deadline.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ReadProgressSnapshot {
-    pub node_execution: NodeExecutionRef,
-    pub generation: NonZeroU64,
-    pub resumed_at: MonotonicInstant,
-    pub resume_revision: NonZeroU64,
 }
 
 /// The original physical send record supplies this correlation around the
@@ -295,8 +246,6 @@ pub enum ExecutorFact {
         generation: NonZeroU64,
     },
     Observations(ObservationBatch),
-    ReadState(ReadStateSnapshot),
-    ReadProgress(ReadProgressSnapshot),
     /// An exact read requested AFTER the same original QA permission (when
     /// required), resolved against the host's frozen endpoint. Membership
     /// change notifications alone cannot stand in for this correlated sample.

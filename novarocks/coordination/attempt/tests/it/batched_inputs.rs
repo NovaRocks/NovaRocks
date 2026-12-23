@@ -19,8 +19,8 @@
 
 use super::fixtures::*;
 use novarocks_attempt::{
-    effect::EffectBody,
-    error::TaskExecutionError,
+    effect::{AttemptEffect, EffectBody},
+    error::{NodeExecutionObservationFailure as Loss, TaskExecutionError},
     failure::{
         AttemptFailure, AttemptFailureSite, HostFailureKind, HostFailureRef, HostProjectedFailure,
     },
@@ -37,9 +37,7 @@ use novarocks_execution_types::{
 };
 
 fn streams() -> (Run, [SubscriptionRequest; 3]) {
-    let mut input = start();
-    input.plan.coordination.status_subscription_error_budget = 1;
-    let mut run = Run::from_start(input);
+    let mut run = Run::start();
     let streams = std::array::from_fn(|index| {
         let effects = run.confirm(index);
         effects
@@ -106,7 +104,7 @@ fn task_beats_both_orders_of_loss_but_not_a_subsequent_identity_error() {
             let (mut run, streams) = streams();
             let mut pair = [
                 status(&run, &streams, 1, TaskState::Failed),
-                frame(&run, &streams[0], ObservationEvent::Closed),
+                foreign(&run, &streams[0]),
             ];
             if loss_first {
                 pair.swap(0, 1);
@@ -194,5 +192,154 @@ fn seal_consumes_the_first_complete_ordered_prefix() {
             })
             .collect();
         assert_eq!(results, [order.ends_with('F')], "{order}");
+    }
+}
+
+use std::time::Duration;
+
+fn foreign(run: &Run, stream: &SubscriptionRequest) -> AttemptInput {
+    frame(
+        run,
+        stream,
+        ObservationEvent::Failed(ObservationFailure {
+            kind: ObservationFailureKind::ForeignProcess,
+            cause: HostProjectedFailure {
+                original: HostFailureRef(id(77)),
+                kind: HostFailureKind::RpcTransport,
+                class: AttemptFailureClass::ExecutionFailure,
+                site: AttemptFailureSite::NodeExecution(stream.node_execution),
+            },
+        }),
+    )
+}
+
+fn failure(effects: &[AttemptEffect]) -> Option<&TaskExecutionError> {
+    effects.iter().find_map(|e| {
+        if let EffectBody::Port(port) = &e.body
+            && let Output::AttemptTerminal(AttemptTerminal::Failed(AttemptFailure::TaskProtocol(
+                reason,
+            ))) = &port.body
+        {
+            Some(reason.as_ref())
+        } else {
+            None
+        }
+    })
+}
+
+#[test]
+fn a_foreign_process_ends_observation_at_once() {
+    for still_needed in [true, false] {
+        let (mut run, streams) = streams();
+        if !still_needed {
+            let finished = status(&run, &streams, 0, TaskState::Finished);
+            run.core.apply(run.now, finished).unwrap();
+        }
+        let step = run.turn(foreign(&run, &streams[0]));
+        let effects = run.apply(step);
+        if still_needed {
+            assert!(
+                matches!(failure(&effects),Some(TaskExecutionError::NodeExecutionUnobservable{backend,state:Loss::Subscription(original,ObservationFailureKind::ForeignProcess)}) if *backend==run.task(0).worker_process_id() && original.0==id(77)),
+                "{effects:?}"
+            );
+        } else {
+            assert!(!effects.iter().any(|e|matches!(&e.body,EffectBody::Port(port) if matches!(&port.body,Output::AttemptTerminal(AttemptTerminal::Failed(_))))),"{effects:?}");
+        }
+    }
+}
+
+fn opening(
+    effects: &[AttemptEffect],
+) -> (
+    novarocks_coordination_types::AttemptActionId,
+    SubscriptionRequest,
+) {
+    effects
+        .iter()
+        .find_map(|effect| match &effect.body {
+            EffectBody::OpenSubscription(request) => Some((effect.id, **request)),
+            _ => None,
+        })
+        .expect("observation must be active")
+}
+
+fn running() -> (
+    Run,
+    (
+        novarocks_coordination_types::AttemptActionId,
+        SubscriptionRequest,
+    ),
+) {
+    let mut run = Run::start();
+    let initial = opening(&run.confirm(0));
+    for n in 1..3 {
+        run.confirm(n);
+    }
+    for n in 0..3 {
+        run.create(n, TaskStatus::created(run.task(n)));
+    }
+    (run, initial)
+}
+
+#[test]
+fn repeated_breaks_only_end_observation_after_the_error_window() {
+    let (mut run, (mut action, mut stream)) = running();
+    for _ in 0..2 {
+        let step = run.turn(frame(&run, &stream, ObservationEvent::Closed));
+        let effects = run.apply(step);
+        assert!(failure(&effects).is_none());
+        let step = run.turn(AttemptInput::Executor(ExecutorFact::SubscriptionExited {
+            effect: action,
+            node_execution: stream.node_execution,
+            generation: stream.generation,
+        }));
+        run.apply(step);
+        run.now = run.now.saturating_add(Duration::from_secs(10));
+        let step = run.turn(AttemptInput::Timer);
+        (action, stream) = opening(&run.apply(step));
+    }
+    let step = run.turn(frame(&run, &stream, ObservationEvent::Closed));
+    let effects = run.apply(step);
+    assert!(
+        matches!(
+            failure(&effects),
+            Some(TaskExecutionError::NodeExecutionUnobservable {
+                state: Loss::Transport("eof"),
+                ..
+            })
+        ),
+        "{effects:?}"
+    );
+}
+
+#[test]
+fn an_expired_root_wait_names_the_lost_stream_or_the_protocol_error() {
+    for lost in [false, true] {
+        let (mut run, (_, root)) = running();
+        let demand = AttemptInput::Port(LogicalToAttempt {
+            activation: run.activation,
+            body: LogicalToAttemptBody::TerminalControlDemand { root: run.task(0) },
+        });
+        let step = run.turn(demand);
+        run.apply(step);
+        if lost {
+            let step = run.turn(frame(&run, &root, ObservationEvent::Closed));
+            let effects = run.apply(step);
+            assert!(failure(&effects).is_none());
+        }
+        run.now = run.now.saturating_add(Duration::from_secs(30));
+        let step = run.turn(AttemptInput::Timer);
+        let effects = run.apply(step);
+        if lost {
+            assert!(
+                matches!(failure(&effects),Some(TaskExecutionError::NodeExecutionUnobservable{state:Loss::Transport("eof"),backend}) if *backend==run.task(0).worker_process_id()),
+                "{effects:?}"
+            );
+        } else {
+            assert!(
+                matches!(failure(&effects),Some(TaskExecutionError::Schedule(detail)) if detail.contains("required root terminal control")),
+                "{effects:?}"
+            );
+        }
     }
 }

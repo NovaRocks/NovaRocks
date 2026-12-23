@@ -144,7 +144,6 @@ def render_roles(role_paths: dict[str, Path], data_paths: dict[str, Path], env_i
             sidecar.update({
                 "novarocks.runtime.connector-split-initial-dynamic-filter-wait-cap-ms": 1000,
                 "novarocks.runtime.query-control-task-update-rpc-timeout-ms": 5000,
-                "novarocks.runtime.query-control-task-update-retry-error-duration-ms": 30000,
                 "novarocks.runtime.query-control-task-update-retry-initial-backoff-ms": 100,
                 "novarocks.runtime.query-control-task-update-retry-max-backoff-ms": 1000,
             })

@@ -21,16 +21,5 @@ pub enum DispatchLane {
     Control,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CoordinationBudgets {
-    pub status_subscription_error_budget: u32,
-}
-impl CoordinationBudgets {
-    pub const DEFAULT: Self = Self {
-        status_subscription_error_budget: DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET,
-    };
-}
-pub const DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET: u32 = 8;
-
 #[cfg(test)]
 mod tests;

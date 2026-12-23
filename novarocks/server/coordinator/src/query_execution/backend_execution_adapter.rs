@@ -27,7 +27,6 @@ pub(crate) mod child_tests;
 #[cfg(all(test, novarocks_dev_controls))]
 pub(crate) mod original_install_fixture;
 
-use novarocks_attempt::config::CoordinationBudgets;
 #[cfg(test)]
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::NodeExecutionRef;
@@ -132,7 +131,6 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     runtime_filter_worker_count: NonZeroUsize,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
-    coordination_budgets: CoordinationBudgets,
     lifecycle_diagnostics:
         Arc<crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics>,
 }
@@ -145,7 +143,6 @@ impl std::fmt::Debug for CoordinatorBackendLogicalExecutionRuntime {
                 "runtime_filter_worker_count",
                 &self.runtime_filter_worker_count,
             )
-            .field("coordination_budgets", &self.coordination_budgets)
             .field("transport_budget", &self.transport_budget())
             .finish_non_exhaustive()
     }
@@ -233,7 +230,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         runtime_filter_worker_count: NonZeroUsize,
         task_update_retry_policy: TaskUpdateRetryPolicy,
         split_initial_wait_cap: Duration,
-        coordination_budgets: CoordinationBudgets,
         lifecycle_diagnostics: Arc<
             crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics,
         >,
@@ -260,7 +256,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             runtime_filter_worker_count,
             task_update_retry_policy,
             split_initial_wait_cap,
-            coordination_budgets,
             lifecycle_diagnostics,
         }
     }
@@ -884,7 +879,6 @@ impl ProjectedManifestAttempt {
                 .split_plan_mut(),
             header: &mut host.creation_header_preparation,
             policy: AttemptPlanPolicy {
-                coordination: host.runtime.coordination_budgets,
                 retry: host.runtime.task_update_retry_policy,
                 wait_caps: request.wait_caps,
                 max_error_duration: request.max_error_duration,

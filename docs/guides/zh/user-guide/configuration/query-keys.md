@@ -229,7 +229,9 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 <!-- doc:config config.properties -->
 
-FE 对远端任务连续错误的处理窗口。排查网络与重试日志，区别于单次请求超时和本地停止等待。
+FE 对远端任务操作、状态订阅和远端清理分别计时。操作从首次可发起算，等待连接和退避也占用窗口。清理从首次清理决定起另计同长窗口。
+
+状态订阅从本轮第一次失败起算。再次失败时，若已连续失败至少 3 次且窗口已满，FE 就放弃观察。首次追平或收到更新的书签后重新计数。只打开连接或收到普通状态帧不会清零。
 
 `config.properties` · FE · 至少 1 毫秒的时长 · 默认值为 `1m`。示例为 `query.remote-task.max-error-duration=1m`。
 
@@ -237,7 +239,7 @@ FE 对远端任务连续错误的处理窗口。排查网络与重试日志，�
 
 <!-- doc:config config.properties -->
 
-任务客户端失联时的时间约束。必须小于 task.info.max-age。核对最后活动和清退记录。
+BE 等待任务客户端恢复联系的时长，必须小于 `task.info.max-age`。建议让它明显大于 FE 的 `query.remote-task.max-error-duration`，默认是后者的两倍。两端独立计时，任一端都可能先放弃。
 
 `config.properties` · BE · 至少 1 毫秒的时长 · 默认值为 `2m`。示例为 `task.client.timeout=2m`。
 
