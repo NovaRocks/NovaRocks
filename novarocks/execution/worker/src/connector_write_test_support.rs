@@ -240,7 +240,7 @@ impl ConnectorWriteExecution for RecordingWriteExecution {
 }
 
 pub fn test_write_binding(
-    execution: Arc<RecordingWriteExecution>,
+    execution: Arc<impl ConnectorWriteExecution + 'static>,
 ) -> ConnectorExecutionWriteBinding {
     ConnectorExecutionWriteBinding::new(
         execution,
@@ -283,7 +283,7 @@ pub fn test_request_context() -> novarocks_connector_api::connector::ConnectorRe
 pub fn test_write_scan_runtime(
     execution_id: QueryExecutionId,
     task_key: UniqueId,
-    execution: Arc<RecordingWriteExecution>,
+    execution: Arc<impl ConnectorWriteExecution + 'static>,
 ) -> novarocks_worker::ConnectorScanRuntime {
     let binding = test_write_binding(execution);
     let expected = test_write_catalog_handle();

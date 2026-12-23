@@ -100,7 +100,7 @@ pub use write_input::{
     write_field_matches_execution_type_observed, write_input_projection_identity_observed,
 };
 pub use write_layout::ConnectorWriteLayoutRecipeDraft;
-pub use write_recipe::{ConnectorWriteRecipeDraft, MAX_CONNECTOR_WRITER_HANDLE_BYTES};
+pub use write_recipe::ConnectorWriteRecipeDraft;
 pub use write_schema::*;
 
 pub use scan::{

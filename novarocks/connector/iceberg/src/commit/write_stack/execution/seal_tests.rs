@@ -214,7 +214,14 @@ impl Fixture {
                 resources: options
                     .resources
                     .or_else(|| (branch == IcebergWriteBranch::Data).then(writer_resources)),
-                handle: self.adapter.wrap_writer_handle(handle),
+                prepared: self
+                    .execution
+                    .prepare_writer(
+                        self.adapter.wrap_writer_handle(handle),
+                        WriteTargetOrdinal::try_new(0).unwrap(),
+                        &batch.schema(),
+                    )
+                    .unwrap(),
                 target: WriteTargetOrdinal::try_new(0).unwrap(),
                 expected_schema: batch.schema(),
                 physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),

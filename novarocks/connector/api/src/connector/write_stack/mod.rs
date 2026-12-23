@@ -98,6 +98,6 @@ pub use session::{
 pub use target::{validate_dense_target_ordinals, validate_query_target_ordinals};
 pub use writer::{
     ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorPositionShardSource,
-    ConnectorPreparedWriterFinish, ConnectorWriteExecution, ConnectorWriteExecutionFactory,
-    ConnectorWriterPhysicalContext,
+    ConnectorPreparedWriter, ConnectorPreparedWriterFinish, ConnectorWriteExecution,
+    ConnectorWriteExecutionFactory, ConnectorWriterPhysicalContext,
 };

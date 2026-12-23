@@ -28,7 +28,7 @@ use novarocks_connector_types::{
 };
 use novarocks_connector_types::{
     ConnectorWriteInputShape, ConnectorWriteLayoutRecipeDraft, ConnectorWriteRecipeDraft,
-    MAX_CONNECTOR_WRITER_HANDLE_BYTES, PureConnectorCompileError,
+    PureConnectorCompileError,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
@@ -119,8 +119,8 @@ fn compile(
         .map_err(lift)?;
     work.step()?;
     work.flush()?;
-    let mut ledger = ConnectorDecodeLedger::new(IcebergWriteValueCodec::decode_limits(
-        MAX_CONNECTOR_WRITER_HANDLE_BYTES,
+    let mut ledger = ConnectorDecodeLedger::new(crate::wire::write::writer_decode_limits(
+        draft.payload().payload().len(),
     ));
     let mut context =
         ConnectorDecodeContext::try_new_for_compile(draft.payload().header(), &mut ledger, control)

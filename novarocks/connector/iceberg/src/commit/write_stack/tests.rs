@@ -3322,7 +3322,9 @@ impl FrozenRewriteLake {
                 .open_writer(ConnectorOpenWriterRequest {
                     physical_written_bytes: None,
                     resources: Some(super::test_support::writer_resources()),
-                    handle: target.handle().clone(),
+                    prepared: execution
+                        .prepare_writer(target.handle().clone(), target.ordinal(), &batch.schema())
+                        .unwrap(),
                     target: target.ordinal(),
                     expected_schema: batch.schema(),
                     physical,
@@ -3577,6 +3579,7 @@ impl FrozenRewriteLake {
 }
 
 mod baseline_contract_tests;
+mod prepared_writer;
 mod rewrite_begin;
 mod row_mutation_begin;
 
@@ -4514,15 +4517,19 @@ fn seal_test_data_output(
         )
         .unwrap();
     let mut writer = executor
-        .block_on(execution.open_writer(ConnectorOpenWriterRequest {
-            physical_written_bytes: None,
-            resources: Some(super::test_support::writer_resources()),
-            handle: target.handle().clone(),
-            target: target.ordinal(),
-            expected_schema: schema.clone(),
-            physical,
-            context: request_context(),
-        }))
+        .block_on(
+            execution.open_writer(ConnectorOpenWriterRequest {
+                physical_written_bytes: None,
+                resources: Some(super::test_support::writer_resources()),
+                prepared: execution
+                    .prepare_writer(target.handle().clone(), target.ordinal(), &schema)
+                    .unwrap(),
+                target: target.ordinal(),
+                expected_schema: schema.clone(),
+                physical,
+                context: request_context(),
+            }),
+        )
         .unwrap();
     let batch = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![7, 9]))]).unwrap();
     executor.block_on(writer.append(batch)).unwrap();
@@ -5518,15 +5525,19 @@ fn open_streaming_data_writer(
     );
     let writer = lake
         .executor
-        .block_on(execution.open_writer(ConnectorOpenWriterRequest {
-            physical_written_bytes: None,
-            resources: Some(super::test_support::writer_resources()),
-            handle: target.handle().clone(),
-            target: target.ordinal(),
-            expected_schema: schema.clone(),
-            physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),
-            context,
-        }))
+        .block_on(
+            execution.open_writer(ConnectorOpenWriterRequest {
+                physical_written_bytes: None,
+                resources: Some(super::test_support::writer_resources()),
+                prepared: execution
+                    .prepare_writer(target.handle().clone(), target.ordinal(), &schema)
+                    .unwrap(),
+                target: target.ordinal(),
+                expected_schema: schema.clone(),
+                physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),
+                context,
+            }),
+        )
         .unwrap();
     (writer, schema)
 }

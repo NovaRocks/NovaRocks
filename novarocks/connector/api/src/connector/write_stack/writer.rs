@@ -125,9 +125,30 @@ impl ConnectorPositionShardSource {
     }
 }
 
+/// Immutable connector state for one bound input. Clones share both the
+/// decoded recipe and its preparation. Neither may carry physical writer I/O.
+#[derive(Clone)]
+pub struct ConnectorPreparedWriter {
+    handle: ConnectorWriterHandle,
+    pub(super) state: super::runtime::OpaqueWritePayload,
+}
+
+impl ConnectorPreparedWriter {
+    pub fn new<T: Send + Sync + 'static>(handle: ConnectorWriterHandle, state: T) -> Self {
+        Self {
+            handle,
+            state: super::runtime::OpaqueWritePayload::new(state),
+        }
+    }
+
+    pub const fn handle(&self) -> &ConnectorWriterHandle {
+        &self.handle
+    }
+}
+
 /// Everything one driver needs to open its own writer.
 pub struct ConnectorOpenWriterRequest {
-    pub handle: ConnectorWriterHandle,
+    pub prepared: ConnectorPreparedWriter,
     pub target: WriteTargetOrdinal,
     pub expected_schema: SchemaRef,
     pub physical: ConnectorWriterPhysicalContext,
@@ -209,12 +230,24 @@ pub trait ConnectorBatchWriter: Send {
 
 /// The backend-local write capability of one exact catalog generation.
 ///
-/// It can open writers and nothing else. There is deliberately no begin,
+/// It can prepare and open writers. There is deliberately no begin,
 /// finish, abort, or reconcile here: a backend never holds a commit session and
 /// never mutates catalog metadata.
 #[async_trait::async_trait]
 pub trait ConnectorWriteExecution: Send + Sync {
     fn catalog_handle(&self) -> &CatalogHandle;
+
+    /// Prepare the immutable input once during Task binding. This operation
+    /// cannot access credentials or perform I/O. Stateless writers only need
+    /// the original decoded handle.
+    fn prepare_writer(
+        &self,
+        handle: ConnectorWriterHandle,
+        _target: WriteTargetOrdinal,
+        _expected_schema: &SchemaRef,
+    ) -> Result<ConnectorPreparedWriter, ConnectorError> {
+        Ok(ConnectorPreparedWriter::new(handle, ()))
+    }
 
     /// Construct one driver-local writer without publishing or staging any
     /// external effect before returning it. The future must be cancellation

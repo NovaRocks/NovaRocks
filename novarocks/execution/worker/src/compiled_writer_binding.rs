@@ -38,6 +38,8 @@ use std::sync::Arc;
 
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::ConnectorWriteRecipe;
+use novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter;
+use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_execution::exec::node::table_finish::TableFinishRuntimeBinding;
 use novarocks_execution::exec::node::table_writer::{
     TableWriterPhysicalContextTemplate, TableWriterRuntimeBinding,
@@ -210,6 +212,7 @@ pub(crate) fn bind_compiled_writers(
         }
     }
     let mut bindings = CompiledWriterBindings::default();
+    let mut cache = TaskWriterPreparations::default();
     for (index, node) in program.graph().nodes().iter().enumerate() {
         let id = ProgramNodeId::new(index);
         match node.kind() {
@@ -254,14 +257,14 @@ pub(crate) fn bind_compiled_writers(
                     .bind_write_layout(id, evaluator)
                     .map_err(|source| CompiledWriterBindingError::at_failure(id, source))?;
             }
-            ProgramNodeKind::TableWriter { input, .. } => {
+            ProgramNodeKind::TableWriter { input, target, .. } => {
                 let recipe = program.write_recipes().get(&id).ok_or_else(|| {
                     CompiledWriterBindingError::at_domain(
                         id,
                         WriterBindingContractFailure::MissingRecipe,
                     )
                 })?;
-                let mut writer = bind_compiled_writer(id, recipe, task)?;
+                let mut writer = bind_compiled_writer(id, *target, recipe, task, &mut cache)?;
                 if let Some(receiver) = program.exchange_inputs().get(input)
                     && let novarocks_local_program::ProgramOutputRole::PositionShards {
                         group, ..
@@ -382,11 +385,47 @@ fn display_id(id: ProgramNodeId) -> Result<i32, CompiledWriterBindingError> {
     })
 }
 
+/// Only borrowed during binding. The program keeps every payload definition
+/// alive, so equal bytes from independent definitions never alias. Input
+/// equality includes branch, ordered tokens, exact Fields and both type views.
+#[derive(Default)]
+struct TaskWriterPreparations<'a> {
+    by_target: std::collections::HashMap<
+        WriteTargetOrdinal,
+        Vec<(&'a ConnectorWriteRecipe, ConnectorPreparedWriter)>,
+    >,
+}
+impl<'a> TaskWriterPreparations<'a> {
+    fn prepare(
+        &mut self,
+        target: WriteTargetOrdinal,
+        recipe: &'a ConnectorWriteRecipe,
+        build: impl FnOnce() -> Result<ConnectorPreparedWriter, CompiledWriterBindingError>,
+    ) -> Result<ConnectorPreparedWriter, CompiledWriterBindingError> {
+        let entries = self.by_target.entry(target).or_default();
+        let draft = recipe.draft();
+        for (source, prepared) in entries.iter() {
+            let other = source.draft();
+            if Arc::ptr_eq(other.payload(), draft.payload())
+                && other.binding() == draft.binding()
+                && other.input() == draft.input()
+            {
+                return Ok(prepared.clone());
+            }
+        }
+        let prepared = build()?;
+        entries.push((recipe, prepared.clone()));
+        Ok(prepared)
+    }
+}
+
 /// Bind one compiled writer's recipe as the Task's write capability.
-pub(crate) fn bind_compiled_writer(
+fn bind_compiled_writer<'a>(
     id: ProgramNodeId,
-    recipe: &ConnectorWriteRecipe,
+    target: WriteTargetOrdinal,
+    recipe: &'a ConnectorWriteRecipe,
     task: &CompiledWriteTaskFacts<'_>,
+    cache: &mut TaskWriterPreparations<'a>,
 ) -> Result<TableWriterRuntimeBinding, CompiledWriterBindingError> {
     let draft = recipe.draft();
     let node_id = display_id(id)?;
@@ -395,16 +434,29 @@ pub(crate) fn bind_compiled_writer(
         .runtime
         .catalog_write_execution(draft.binding().catalog_handle())
         .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
-    let handle = binding
-        .handle_decoder()
-        .decode_writer_handle_payload(draft.payload())
-        .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
-    if handle.binding() != draft.binding() {
-        return Err(CompiledWriterBindingError::at_domain(
-            id,
-            WriterBindingContractFailure::WrongBinding,
-        ));
-    }
+    let prepared = cache.prepare(target, recipe, || {
+        let handle = binding
+            .handle_decoder()
+            .decode_writer_handle_payload(draft.payload())
+            .map_err(|source| CompiledWriterBindingError::at_domain(id, source))?;
+        if handle.binding() != draft.binding() {
+            return Err(CompiledWriterBindingError::at_domain(
+                id,
+                WriterBindingContractFailure::WrongBinding,
+            ));
+        }
+
+        let fields = draft
+            .input()
+            .fields_iter()
+            .map(|field| field.field().clone())
+            .collect::<Vec<_>>();
+        let schema = Arc::new(arrow::datatypes::Schema::new(fields));
+        binding
+            .execution()
+            .prepare_writer(handle, target, &schema)
+            .map_err(|source| CompiledWriterBindingError::at_domain(id, source))
+    })?;
 
     // The query and attempt are the identity this Task was admitted under,
     // never a plan fact: a replacement attempt never inherits a predecessor's
@@ -482,7 +534,7 @@ pub(crate) fn bind_compiled_writer(
     };
     let fragment_encoder = Arc::new(fragment_encoder);
     let writer = TableWriterRuntimeBinding::try_new(
-        handle,
+        prepared,
         Arc::new(execution),
         physical_template,
         request_context,

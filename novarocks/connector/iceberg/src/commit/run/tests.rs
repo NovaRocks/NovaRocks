@@ -1617,7 +1617,9 @@ async fn receive_writer_row(
         .open_writer(ConnectorOpenWriterRequest {
             physical_written_bytes: None,
             resources: Some(crate::commit::write_stack::test_support::writer_resources()),
-            handle: target.handle().clone(),
+            prepared: execution
+                .prepare_writer(target.handle().clone(), target.ordinal(), &schema)
+                .unwrap(),
             target: target.ordinal(),
             expected_schema: schema,
             physical,

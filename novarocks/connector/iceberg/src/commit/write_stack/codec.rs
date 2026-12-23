@@ -53,11 +53,10 @@ use novarocks_connector_api::connector::{
     ConnectorPrivateEncoder, ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
     ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder,
 };
-use novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
 use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
-    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,
-    ConnectorErrorKind, ConnectorFieldPath,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind,
+    ConnectorFieldPath,
 };
 use novarocks_rpc_codec::connector_write::ConnectorWriteCodecError;
 use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
@@ -209,17 +208,6 @@ pub(crate) struct IcebergWriteValueCodec {
 }
 
 impl IcebergWriteValueCodec {
-    pub(crate) fn decode_limits(max_bytes: usize) -> ConnectorDecodeLimits {
-        ConnectorDecodeLimits::try_new(
-            max_bytes,
-            max_bytes,
-            max_bytes,
-            1_000_000,
-            novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
-        )
-        .expect("Iceberg write decode limits are finite and non-zero")
-    }
-
     pub(crate) fn new(owner: impl Into<Arc<str>>) -> Self {
         Self {
             owner: owner.into(),
@@ -1567,20 +1555,11 @@ impl ConnectorWriteHandleWireEncoder for IcebergWriteHandleEncoder {
 
 impl ConnectorPrivateEncoder<IcebergWriterHandle> for IcebergWriteHandleEncoder {
     fn encode_private(&self, handle: &IcebergWriterHandle) -> Result<Bytes, ConnectorCodecError> {
-        let bytes = self
-            .0
+        self.0
             .values
             .encode_writer_handle_value(handle)
             .map(|value| Bytes::from(value.encode_to_vec()))
-            .map_err(spi_codec_error)?;
-        if bytes.len() > MAX_CONNECTOR_WRITER_HANDLE_BYTES {
-            return Err(ConnectorCodecError::new(
-                ConnectorFieldPath::root("writer_handle").field("iceberg"),
-                ConnectorCodecErrorKind::Capacity,
-                "Iceberg writer handle exceeds its hard byte limit",
-            ));
-        }
-        Ok(bytes)
+            .map_err(spi_codec_error)
     }
 }
 
@@ -1602,8 +1581,8 @@ impl ConnectorWriteHandleWireDecoder for IcebergWriteHandleDecoder {
         &self,
         envelope: &ConnectorEncodedPayload,
     ) -> Result<ConnectorWriterHandle, ConnectorCodecError> {
-        let mut ledger = ConnectorDecodeLedger::new(IcebergWriteValueCodec::decode_limits(
-            MAX_CONNECTOR_WRITER_HANDLE_BYTES,
+        let mut ledger = ConnectorDecodeLedger::new(crate::wire::write::writer_decode_limits(
+            envelope.payload().len(),
         ));
         let mut context = ConnectorDecodeContext::new(envelope.header(), &mut ledger);
         let value = self.decode_private(envelope.payload(), &mut context)?;
@@ -2167,10 +2146,10 @@ mod tests {
 
     fn private_limits() -> ConnectorDecodeLimits {
         ConnectorDecodeLimits::try_new(
-            MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-            MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-            MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-            1_000_000,
+            usize::MAX,
+            usize::MAX,
+            usize::MAX,
+            usize::MAX,
             novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         )
         .expect("private codec limits")
@@ -3553,11 +3532,8 @@ mod tests {
     }
 
     #[test]
-    fn an_oversized_writer_handle_is_refused_by_the_codec_layer() {
+    fn long_metadata_location_round_trips_in_a_mutation_writer() {
         let facets = generation();
-
-        // One path past the 16 MiB writer-handle bound. A bare path keeps the
-        // fixture cheap: it is a location the domain accepts and nothing else.
         let huge = format!("/wh/db/t/data/{}.parquet", "x".repeat(17 * 1024 * 1024));
         let table = table_facts();
         let recipe = IcebergMutationReadRecipe::try_new(
@@ -3578,13 +3554,8 @@ mod tests {
         .unwrap()
         .try_with_mutation_read(recipe, None)
         .unwrap();
-        let neutral = facets.adapter.wrap_writer_handle(handle);
-        let error = facets
-            .handle_encoder
-            .encode_writer_handle_payload(&neutral)
-            .expect_err("an oversized writer handle");
-        assert_eq!(error.kind(), &ConnectorCodecErrorKind::Capacity);
-        assert_eq!(error.path().to_string(), "writer_handle.iceberg");
+        let recovered = round_trip_handle(&facets, &handle);
+        assert_eq!(recovered.mutation_read(), handle.mutation_read());
     }
 
     #[test]

@@ -27,8 +27,6 @@ use crate::{
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::sync::Arc;
 
-pub const MAX_CONNECTOR_WRITER_HANDLE_BYTES: usize = 16 * 1024 * 1024;
-
 #[derive(Clone)]
 pub struct ConnectorWriteRecipeDraft {
     binding: ConnectorWriteBinding,
@@ -217,9 +215,6 @@ impl ConnectorWriteRecipeDraft {
             )
             .map_err(|error| invalid(error.to_string()))?;
         observer.step()?;
-        if payload.payload().len() > MAX_CONNECTOR_WRITER_HANDLE_BYTES {
-            return Err(resource("writer recipe handle exceeds the byte limit").into());
-        }
         input.validate_with(observer)?;
         let mut schema_bytes = 0;
         for field in input.field_refs() {

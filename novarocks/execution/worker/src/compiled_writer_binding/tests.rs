@@ -114,9 +114,18 @@ fn bind(
     runtime: &novarocks_worker::ConnectorScanRuntime,
     recipe: &ConnectorWriteRecipe,
 ) -> Result<TableWriterRuntimeBinding, CompiledWriterBindingError> {
+    bind_target(runtime, recipe, 0, &mut TaskWriterPreparations::default())
+}
+fn bind_target<'a>(
+    runtime: &novarocks_worker::ConnectorScanRuntime,
+    recipe: &'a ConnectorWriteRecipe,
+    ordinal: u32,
+    cache: &mut TaskWriterPreparations<'a>,
+) -> Result<TableWriterRuntimeBinding, CompiledWriterBindingError> {
     let options = QueryOptions::default();
     bind_compiled_writer(
         ProgramNodeId::new(1),
+        WriteTargetOrdinal::try_new(ordinal).unwrap(),
         recipe,
         &CompiledWriteTaskFacts {
             identity: &crate::connector_scan_test_support::test_support::operation_identity(),
@@ -131,6 +140,7 @@ fn bind(
             stop: StopSource::new().view(),
             physical_written_bytes: Default::default(),
         },
+        cache,
     )
 }
 
@@ -757,4 +767,121 @@ fn admitted_writers_bind_independent_views_and_leave_scans_on_the_task() {
     }
     assert_eq!(query.accounted_bytes(), 0);
     assert_eq!(query.pool().accounted_bytes(), 0);
+}
+
+#[derive(Default)]
+struct PreparingExecution {
+    inner: RecordingWriteExecution,
+    calls: std::sync::atomic::AtomicUsize,
+    budget: std::sync::OnceLock<
+        Arc<dyn novarocks_execution::exec::node::table_writer::WriterResourceView>,
+    >,
+    live: Arc<()>,
+}
+
+#[async_trait::async_trait]
+impl novarocks_connector_api::connector::write_stack::ConnectorWriteExecution
+    for PreparingExecution
+{
+    fn catalog_handle(&self) -> &CatalogHandle {
+        self.inner.catalog_handle()
+    }
+    fn prepare_writer(
+        &self,
+        handle: novarocks_connector_api::connector::write_stack::ConnectorWriterHandle,
+        _target: WriteTargetOrdinal,
+        _schema: &arrow::datatypes::SchemaRef,
+    ) -> Result<ConnectorPreparedWriter, ConnectorError> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let value = ConnectorPreparedWriter::new(handle, self.live.clone());
+        if let Some(view) = self.budget.get() {
+            view.allocate_required(std::alloc::Layout::new::<[u8; 16384]>(), &mut || {
+                panic!("growth must fail before allocation")
+            })?;
+        }
+        Ok(value)
+    }
+    async fn open_writer(
+        &self,
+        _request: novarocks_connector_api::connector::write_stack::ConnectorOpenWriterRequest,
+    ) -> Result<
+        Box<dyn novarocks_connector_api::connector::write_stack::ConnectorBatchWriter>,
+        ConnectorError,
+    > {
+        panic!("binding cannot open a physical writer")
+    }
+}
+
+#[test]
+fn preparation_reuses_only_the_same_target_definition_and_complete_input() {
+    let provider = Arc::new(PreparingExecution::default());
+    let runtime = test_write_scan_runtime(execution_id(), FINST, provider.clone());
+    let a = recipe(binding(TEST_WRITE_CATALOG), b"same");
+    let b = recipe(binding(TEST_WRITE_CATALOG), b"same");
+    let mut input = a.draft().input().clone();
+    let ConnectorWriteInputShape::Data { fields } = &mut input else {
+        unreachable!()
+    };
+    fields[0] = ConnectorWriteFieldBinding::try_new_typed(
+        ConnectorWriteFieldToken::from_bytes([2; 32]),
+        fields[0].field().clone(),
+        novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+    )
+    .unwrap();
+    let different = ConnectorWriteRecipeDraft::try_new(
+        a.draft().binding().clone(),
+        a.draft().payload().clone(),
+        input,
+    )
+    .unwrap();
+    let c = ConnectorWriteRecipe::try_compile_with_connector(&different, &KeepDraft, &Unbounded)
+        .unwrap();
+    assert!(Arc::ptr_eq(c.draft().payload(), a.draft().payload()));
+    let mut cache = TaskWriterPreparations::default();
+    let first = bind_target(&runtime, &a, 0, &mut cache).unwrap();
+    let second = bind_target(&runtime, &a, 0, &mut cache).unwrap();
+    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+    bind_target(&runtime, &a, 1, &mut cache).unwrap();
+    bind_target(&runtime, &b, 0, &mut cache).unwrap();
+    bind_target(&runtime, &c, 0, &mut cache).unwrap();
+    assert_eq!(provider.calls.load(std::sync::atomic::Ordering::Relaxed), 4);
+    drop((cache, first));
+    assert_eq!(Arc::strong_count(&provider.live), 2);
+    drop(second);
+    assert_eq!(Arc::strong_count(&provider.live), 1);
+}
+
+#[test]
+fn preparation_preserves_the_original_task_growth_failure_and_releases_partial_state() {
+    use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+    let provider = Arc::new(PreparingExecution::default());
+    let execution = execution_id();
+    let runtime = test_write_scan_runtime(execution, FINST, provider.clone());
+    let manager = LocalMemoryManager::for_worker(8192, 0, 4096).unwrap();
+    let query = manager.open_query(ExternalRef::new(5, 6), None).unwrap();
+    let task = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let memory = QueryMemoryBinding::for_worker_context(execution, &manager, task.clone()).unwrap();
+    runtime.install_connector_resource_binding(&memory).unwrap();
+    let view = runtime.admitted_writer_resource_factory(execution).unwrap()();
+    view.bind_memory(&task).unwrap();
+    assert!(provider.budget.set(view).is_ok());
+    let error = bind(&runtime, &recipe(binding(TEST_WRITE_CATALOG), b"target-0"))
+        .err()
+        .unwrap();
+    let cause = crate::execution_test_support::find_source::<ConnectorError>(&error).unwrap();
+    assert_eq!(
+        cause.kind(),
+        novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
+    );
+    assert!(crate::execution_test_support::find_source::<ExecutionFailure>(cause).is_some());
+    assert_eq!(Arc::strong_count(&provider.live), 1);
+    assert_eq!(query.outstanding_growth_bytes(), 0);
+    assert_eq!(task.accounted_bytes(), 0);
 }

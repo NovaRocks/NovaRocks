@@ -223,7 +223,13 @@ async fn real_writer_fragment(
         .open_writer(ConnectorOpenWriterRequest {
             physical_written_bytes: None,
             resources: Some(crate::commit::write_stack::test_support::writer_resources()),
-            handle: adapter.wrap_writer_handle(handle),
+            prepared: execution
+                .prepare_writer(
+                    adapter.wrap_writer_handle(handle),
+                    WriteTargetOrdinal::try_new(0).unwrap(),
+                    &schema,
+                )
+                .unwrap(),
             target: WriteTargetOrdinal::try_new(0).unwrap(),
             expected_schema: schema,
             physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),

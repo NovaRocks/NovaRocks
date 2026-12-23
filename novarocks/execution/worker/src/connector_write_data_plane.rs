@@ -713,7 +713,7 @@ mod tests {
                 .open_writer(ConnectorOpenWriterRequest {
                     physical_written_bytes: None,
                     resources: None,
-                    handle: adapter().wrap_writer_handle("held".to_owned()),
+                    prepared: novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter::new(adapter().wrap_writer_handle("held".to_owned()),()),
                     target: WriteTargetOrdinal::try_new(0).unwrap(),
                     expected_schema: schema.clone(),
                     physical: ConnectorWriterPhysicalContext::new([1; 16], 2, [3; 16], 4, 5),

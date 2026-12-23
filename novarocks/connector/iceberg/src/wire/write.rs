@@ -27,7 +27,6 @@ use std::collections::BTreeSet;
 use std::mem::size_of;
 
 use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPayloadRetentionGuard};
-use novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
 use novarocks_connector_types::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLimits, ConnectorFieldPath,
 };
@@ -35,13 +34,25 @@ use prost::Message;
 
 use super::dto;
 
-const MAX_PATH_BYTES: usize = 16 * 1024;
-const MAX_NAME_BYTES: usize = 1024;
-const MAX_SCHEMA_JSON_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PARTITION_COLUMNS: usize = 4096;
-const MAX_TRANSFORM_EXPRS: usize = 4096;
-const MAX_TRANSFORM_EXPR_BYTES: usize = 64 * 1024;
-const MAX_EQUALITY_DELETE_COLUMNS: usize = 4096;
+/// Each tag or packed value consumes at least one byte. Scalar ranges are
+/// disjoint. Include the decoded container estimate for every possible item.
+pub(crate) fn writer_decode_limits(payload_bytes: usize) -> ConnectorDecodeLimits {
+    let input = payload_bytes.max(1);
+    ConnectorDecodeLimits::try_new(
+        input,
+        writer_retained_bytes(input, input),
+        input,
+        input,
+        novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+    )
+    .expect("writer decode limits are non-zero")
+}
+
+fn writer_retained_bytes(encoded_len: usize, items: usize) -> usize {
+    encoded_len
+        .saturating_add(size_of::<dto::IcebergWriterHandle>())
+        .saturating_add(items.saturating_mul(size_of::<usize>() * 2))
+}
 
 pub(crate) fn decode_writer_handle(
     payload: &[u8],
@@ -49,27 +60,16 @@ pub(crate) fn decode_writer_handle(
 ) -> Result<dto::IcebergWriterHandle, ConnectorCodecError> {
     let result = (|| {
         let path = ConnectorFieldPath::root("writer_handle").field("iceberg");
-        if payload.len() > MAX_CONNECTOR_WRITER_HANDLE_BYTES {
-            return Err(capacity(
-                path,
-                "Iceberg writer handle exceeds its hard byte limit",
-            ));
-        }
         context.ledger().charge_raw(payload.len())?;
         scan_message(payload, MessageKind::WriterHandle, &path, 1, context, None)?;
         let value = observe_opaque(context, || dto::IcebergWriterHandle::decode(payload))?
             .map_err(|error| invalid(path.clone(), format!("malformed protobuf: {error}")))?;
         validate_writer_handle(&value, &path, context)?;
-        let container_bytes = context
-            .ledger()
-            .items()
-            .saturating_mul(size_of::<usize>().saturating_mul(2));
+        let items = context.ledger().items();
         let encoded_len = observe_opaque(context, || value.encoded_len())?;
-        context.ledger().charge_retained(
-            encoded_len
-                .saturating_add(size_of::<dto::IcebergWriterHandle>())
-                .saturating_add(container_bytes),
-        )?;
+        context
+            .ledger()
+            .charge_retained(writer_retained_bytes(encoded_len, items))?;
         Ok(value)
     })();
     context.observe_compile_step()?;
@@ -837,24 +837,17 @@ fn validate_writer_handle(
                     "fixed mutation input conflicts with the writer branch",
                 ));
             }
-            bounded_text(
-                &recipe.metadata_location,
-                MAX_PATH_BYTES,
-                field.field("metadata_location"),
-                false,
-            )?;
-            bounded_text(
-                &recipe.metadata_identity,
-                71,
-                field.field("metadata_identity"),
-                false,
-            )?;
+            required_text(&recipe.metadata_location, field.field("metadata_location"))?;
+            if recipe.metadata_identity.len() != 71 {
+                return Err(invalid(
+                    field.field("metadata_identity"),
+                    "invalid metadata digest length",
+                ));
+            }
             if let Some(snapshot) = &recipe.snapshot {
-                bounded_text(
+                required_text(
                     &snapshot.manifest_list,
-                    MAX_PATH_BYTES,
                     field.field("snapshot").field("manifest_list"),
-                    false,
                 )?;
                 nonnegative(
                     i64::from(snapshot.schema_id),
@@ -921,23 +914,15 @@ fn validate_table(
     let result = (|| {
         let table =
             table.ok_or_else(|| missing(path.clone(), "writer handle requires table facts"))?;
-        for (field, value, max) in [
-            ("table_uuid", table.table_uuid.as_str(), MAX_NAME_BYTES),
-            ("namespace", table.namespace.as_str(), MAX_NAME_BYTES),
-            ("table_name", table.table_name.as_str(), MAX_NAME_BYTES),
-            (
-                "table_location",
-                table.table_location.as_str(),
-                MAX_PATH_BYTES,
-            ),
-            (
-                "data_location",
-                table.data_location.as_str(),
-                MAX_PATH_BYTES,
-            ),
-            ("target_ref", table.target_ref.as_str(), MAX_NAME_BYTES),
+        for (field, value) in [
+            ("table_uuid", table.table_uuid.as_str()),
+            ("namespace", table.namespace.as_str()),
+            ("table_name", table.table_name.as_str()),
+            ("table_location", table.table_location.as_str()),
+            ("data_location", table.data_location.as_str()),
+            ("target_ref", table.target_ref.as_str()),
         ] {
-            bounded_text(value, max, path.field(field), false)?;
+            required_text(value, path.field(field))?;
 
             context.observe_compile_step()?;
         }
@@ -1016,28 +1001,8 @@ fn validate_data_recipe(
         )?;
         context.observe_compile_step()?;
         if let Some(schema) = &recipe.target_schema_json {
-            bounded_text(
-                schema,
-                MAX_SCHEMA_JSON_BYTES,
-                path.field("target_schema_json"),
-                false,
-            )?;
+            required_text(schema, path.field("target_schema_json"))?;
         }
-        bounded_count(
-            recipe.partition_source_column_names.len(),
-            MAX_PARTITION_COLUMNS,
-            path.field("partition_source_column_names"),
-        )?;
-        bounded_count(
-            recipe.partition_column_names.len(),
-            MAX_PARTITION_COLUMNS,
-            path.field("partition_column_names"),
-        )?;
-        bounded_count(
-            recipe.transform_exprs.len(),
-            MAX_TRANSFORM_EXPRS,
-            path.field("transform_exprs"),
-        )?;
         for (ordinal, field) in recipe.aggregate_state_sort_fields.iter().enumerate() {
             context.observe_compile_step()?;
             if *field <= 0 {
@@ -1061,22 +1026,12 @@ fn validate_data_recipe(
             .chain(&recipe.partition_column_names)
             .enumerate()
         {
-            bounded_text(
-                value,
-                MAX_NAME_BYTES,
-                path.field("partition_columns").index(index),
-                false,
-            )?;
+            required_text(value, path.field("partition_columns").index(index))?;
 
             context.observe_compile_step()?;
         }
         for (index, value) in recipe.transform_exprs.iter().enumerate() {
-            bounded_text(
-                value,
-                MAX_TRANSFORM_EXPR_BYTES,
-                path.field("transform_exprs").index(index),
-                false,
-            )?;
+            required_text(value, path.field("transform_exprs").index(index))?;
 
             context.observe_compile_step()?;
         }
@@ -1092,17 +1047,7 @@ fn validate_equality_recipe(
     context: &mut ConnectorDecodeContext<'_>,
 ) -> Result<(), ConnectorCodecError> {
     let result = (|| {
-        bounded_text(
-            &recipe.field_schema_json,
-            MAX_SCHEMA_JSON_BYTES,
-            path.field("field_schema_json"),
-            false,
-        )?;
-        bounded_count(
-            recipe.columns.len(),
-            MAX_EQUALITY_DELETE_COLUMNS,
-            path.field("columns"),
-        )?;
+        required_text(&recipe.field_schema_json, path.field("field_schema_json"))?;
         if recipe.columns.is_empty() {
             return Err(inconsistent(
                 path.field("columns"),
@@ -1112,12 +1057,7 @@ fn validate_equality_recipe(
         let mut ids = BTreeSet::new();
         for (index, column) in recipe.columns.iter().enumerate() {
             let column_path = path.field("columns").index(index);
-            bounded_text(
-                &column.name,
-                MAX_NAME_BYTES,
-                column_path.field("name"),
-                false,
-            )?;
+            required_text(&column.name, column_path.field("name"))?;
             nonnegative(i64::from(column.field_id), column_path.field("field_id"))?;
             if !ids.insert(column.field_id) {
                 return Err(inconsistent(
@@ -1599,32 +1539,6 @@ fn required_text(value: &str, path: ConnectorFieldPath) -> Result<(), ConnectorC
     Ok(())
 }
 
-fn bounded_text(
-    value: &str,
-    maximum: usize,
-    path: ConnectorFieldPath,
-    allow_empty: bool,
-) -> Result<(), ConnectorCodecError> {
-    if !allow_empty && value.is_empty() {
-        return Err(invalid(path, "text value must not be empty"));
-    }
-    if value.len() > maximum {
-        return Err(capacity(path, "text value exceeds its byte limit"));
-    }
-    Ok(())
-}
-
-fn bounded_count(
-    actual: usize,
-    maximum: usize,
-    path: ConnectorFieldPath,
-) -> Result<(), ConnectorCodecError> {
-    if actual > maximum {
-        return Err(capacity(path, "item count exceeds its hard limit"));
-    }
-    Ok(())
-}
-
 fn nonnegative(value: i64, path: ConnectorFieldPath) -> Result<(), ConnectorCodecError> {
     if value < 0 {
         return Err(invalid(path, "value must be nonnegative"));
@@ -1774,28 +1688,25 @@ mod compile_control_tests {
     }
     fn ledger() -> ConnectorDecodeLedger {
         ConnectorDecodeLedger::new(
-            ConnectorDecodeLimits::try_new(
-                MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-                MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-                MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-                1_000_000,
-                64,
-            )
-            .unwrap(),
+            ConnectorDecodeLimits::try_new(usize::MAX, usize::MAX, usize::MAX, usize::MAX, 64)
+                .unwrap(),
         )
     }
     fn output(format: IcebergFileFormat) -> IcebergWriterOutput {
         IcebergWriterOutput::for_test(format, Compression::SNAPPY)
     }
     fn handles() -> Vec<dto::IcebergWriterHandle> {
+        handles_with_columns(321)
+    }
+    fn handles_with_columns(count: i32) -> Vec<dto::IcebergWriterHandle> {
         let data = IcebergWriterHandle::try_new_data(
             table_facts(),
             output(IcebergFileFormat::Parquet),
             IcebergDataBranchRecipe::try_new(
                 None,
-                (0..321).map(|i| format!("source_{i}")).collect(),
-                (0..321).map(|i| format!("partition_{i}")).collect(),
-                vec!["identity(k1)".into(); 321],
+                (0..count).map(|i| format!("source_{i}")).collect(),
+                (0..count).map(|i| format!("partition_{i}")).collect(),
+                vec!["identity(k1)".into(); count as usize],
                 false,
             )
             .unwrap()
@@ -1811,7 +1722,7 @@ mod compile_control_tests {
             table_facts(),
             output(IcebergFileFormat::Parquet),
             IcebergEqualityDeleteRecipe::try_new(
-                (1..=321)
+                (1..=count)
                     .map(|i| {
                         IcebergEqualityDeleteColumnFacts::try_new(
                             format!("k{i}"),
@@ -1820,7 +1731,7 @@ mod compile_control_tests {
                         .unwrap()
                     })
                     .collect(),
-                serde_json::json!({"type":"struct","schema-id":1,"fields":(1..=321).map(|i| serde_json::json!({"id":i,"name":format!("k{i}"),"required":false,"type":"long"})).collect::<Vec<_>>()}).to_string(),
+                serde_json::json!({"type":"struct","schema-id":1,"fields":(1..=count).map(|i| serde_json::json!({"id":i,"name":format!("k{i}"),"required":false,"type":"long"})).collect::<Vec<_>>()}).to_string(),
             )
             .unwrap(),
         )
@@ -1958,7 +1869,7 @@ mod compile_control_tests {
         control: &Control,
     ) -> Result<dto::IcebergWriterHandle, ConnectorCodecError> {
         let expected = header(ConnectorCodecCategory::WriteHandle);
-        let mut budget = ledger();
+        let mut budget = ConnectorDecodeLedger::new(writer_decode_limits(bytes.len()));
         let mut context =
             ConnectorDecodeContext::try_new_for_compile(&expected, &mut budget, control)?;
         decode_writer_handle(bytes, &mut context)
@@ -2400,20 +2311,42 @@ mod compile_control_tests {
     }
 
     #[test]
-    fn legacy_unknown_duplicate_and_capacity_refusals_keep_their_original_categories() {
+    fn wide_writer_recipes_preserve_column_relationships() {
+        let mut handles = handles_with_columns(4097);
+        for handle in &mut handles[..2] {
+            if let Some(data) = &mut handle.data {
+                data.transform_exprs[0] = format!("identity({})", "x".repeat(65536));
+                data.partition_column_names[0] = "p".repeat(2048);
+            }
+            assert_eq!(
+                &run_writer(&handle.encode_to_vec(), &Control::default()).unwrap(),
+                handle
+            );
+        }
+        handles[0]
+            .data
+            .as_mut()
+            .unwrap()
+            .partition_source_column_names
+            .pop();
+        let keys = &mut handles[1].equality.as_mut().unwrap().columns;
+        keys[4096].field_id = keys[0].field_id;
+        for handle in &handles[..2] {
+            run_writer(&handle.encode_to_vec(), &Control::default()).unwrap_err();
+        }
+    }
+
+    #[test]
+    fn unknown_and_duplicate_refusals_keep_their_original_categories() {
         let mut unknown = handles().remove(0).encode_to_vec();
         unknown.extend_from_slice(&[0xf8, 7, 1]);
         let raw = handles().remove(0).encode_to_vec();
         let mut duplicate = raw.clone();
         duplicate.extend_from_slice(&raw);
-        let mut excessive = handles().remove(0);
-        excessive.data.as_mut().unwrap().transform_exprs[0] =
-            "x".repeat(MAX_TRANSFORM_EXPR_BYTES + 1);
         let expected = header(ConnectorCodecCategory::WriteHandle);
         for (bytes, kind) in [
             (unknown, ConnectorCodecErrorKind::UnknownField),
             (duplicate, ConnectorCodecErrorKind::DuplicateField),
-            (excessive.encode_to_vec(), ConnectorCodecErrorKind::Capacity),
         ] {
             let control = Control::default();
             let error = run_writer(&bytes, &control).unwrap_err();

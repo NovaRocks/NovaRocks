@@ -81,10 +81,13 @@ impl From<CompileControlError> for FrozenWriteSchemaError {
 /// Pure schema preparation only: this carries no FileIO, access binding or
 /// runtime capability, and does not grant allocation or execution permission.
 pub(crate) struct PreparedFrozenWriteSchema {
-    pub(crate) metadata: TableMetadata,
+    pub(crate) metadata: Arc<TableMetadata>,
+    target_partition_spec_id: i32,
+    target_file_size_bytes: u64,
+    max_partitions_per_writer: u32,
     pub(crate) writer_schema: Arc<crate::iceberg::spec::Schema>,
     pub(crate) arrow_schema: ArrowSchemaRef,
-    pub(crate) temporals: Box<[crate::temporal::TemporalReadProjection]>,
+    pub(crate) temporals: Arc<[crate::temporal::TemporalReadProjection]>,
 }
 
 struct SchemaWork<'a>(Option<CompileCheckpoints<'a>>);
@@ -119,8 +122,7 @@ impl SchemaWork<'_> {
 }
 
 /// The complete-input pure connector path always uses the original control.
-/// Existing writer bounds make opaque vendor/JSON calls finite;
-/// their internals and all temporary allocations remain host obligations.
+/// Opaque vendor and JSON calls and their temporary allocations remain host obligations.
 pub(crate) fn prepare_frozen_write_schema(
     input_schema: &ArrowSchemaRef,
     facts: &FrozenDataWriteFacts,
@@ -131,7 +133,7 @@ pub(crate) fn prepare_frozen_write_schema(
         CompilePhase::ConnectorValidation,
     )?));
     let result = (|| {
-        preflight_schema_inputs(input_schema, facts, &mut work)?;
+        preflight_schema_inputs(input_schema, &mut work)?;
         prepare_schema_core(input_schema, facts, &mut work)
     })();
     if matches!(&result, Err(FrozenWriteSchemaError::Control(_))) {
@@ -151,6 +153,14 @@ fn prepare_schema_core(
         crate::metadata_json::from_str(&facts.target_schema_json)
             .map_err(|error| format!("decode frozen Iceberg target schema: {error}"))
     })?;
+    let mut by_name = std::collections::HashMap::new();
+    for field in target_schema.as_struct().fields() {
+        work.step()?;
+        by_name
+            .entry(field.name.to_ascii_lowercase())
+            .and_modify(|slot| *slot = None)
+            .or_insert(Some(field));
+    }
     let mut fields = Vec::with_capacity(input_schema.fields().len());
     let mut seen = std::collections::BTreeSet::new();
     for input in input_schema.fields() {
@@ -179,23 +189,20 @@ fn prepare_schema_core(
                 Type::Primitive(PrimitiveType::Long),
             ))
         } else {
-            let mut candidates = target_schema
-                .as_struct()
-                .fields()
-                .iter()
-                .filter(|field| field.name.eq_ignore_ascii_case(input.name()));
-            let field = candidates.next().ok_or_else(|| {
+            let candidate = by_name
+                .get(&input.name().to_ascii_lowercase())
+                .ok_or_else(|| {
+                    FrozenWriteSchemaError::Source(format!(
+                        "Iceberg writer input column `{}` is absent from frozen target schema",
+                        input.name()
+                    ))
+                })?;
+            let field = candidate.ok_or_else(|| {
                 FrozenWriteSchemaError::Source(format!(
-                    "Iceberg writer input column `{}` is absent from frozen target schema",
+                    "Iceberg writer input column `{}` is ambiguous in frozen target schema",
                     input.name()
                 ))
             })?;
-            if candidates.next().is_some() {
-                return Err(FrozenWriteSchemaError::Source(format!(
-                    "Iceberg writer input column `{}` is ambiguous in frozen target schema",
-                    input.name()
-                )));
-            }
             // Cloning this Arc performs one bounded reference-count operation;
             // no field/default graph or library allocation is cloned here.
             Arc::clone(field)
@@ -220,7 +227,7 @@ fn prepare_schema_core(
         schema_to_arrow_schema(&writer_schema)
             .map_err(|error| format!("convert frozen Iceberg writer schema to Arrow: {error}"))
     })?);
-    let temporals: Box<[_]> = writer_schema
+    let temporals: Arc<[_]> = writer_schema
         .as_struct()
         .fields()
         .iter()
@@ -235,7 +242,10 @@ fn prepare_schema_core(
     })?;
     let metadata = build_target_table_metadata(facts, writer_schema.as_ref(), work)?;
     Ok(PreparedFrozenWriteSchema {
-        metadata,
+        metadata: Arc::new(metadata),
+        target_partition_spec_id: facts.target_partition_spec_id,
+        target_file_size_bytes: facts.target_file_size_bytes,
+        max_partitions_per_writer: facts.max_partitions_per_writer,
         writer_schema,
         arrow_schema,
         temporals,
@@ -251,35 +261,32 @@ pub fn staged_write_context_from_frozen_facts(
     facts: FrozenDataWriteFacts,
 ) -> Result<StagedWriteContext, String> {
     let file_io = build_staged_file_io(binding, &facts.data_location)?;
-    staged_write_context_with_file_io(input_schema, facts, file_io)
+    prepare_runtime_write_schema(input_schema, &facts)?.open(file_io)
 }
 
-pub(crate) fn staged_write_context_with_file_io(
+pub(crate) fn prepare_runtime_write_schema(
     input_schema: &ArrowSchemaRef,
-    facts: FrozenDataWriteFacts,
-    file_io: crate::iceberg::io::FileIO,
-) -> Result<StagedWriteContext, String> {
-    let prepared =
-        prepare_schema_core(input_schema, &facts, &mut SchemaWork(None)).map_err(|error| {
-            match error {
-                FrozenWriteSchemaError::Source(message) => message,
-                FrozenWriteSchemaError::Control(_) => {
-                    unreachable!("runtime schema preparation has no compile control port")
-                }
-            }
-        })?;
-    StagedWriteContext::from_parts_with_partition_spec_id(
-        prepared.metadata,
-        file_io,
-        prepared.writer_schema,
-        prepared.arrow_schema,
-        facts.target_partition_spec_id,
-    )?
-    .with_temporal_storage(prepared.temporals)
-    .with_frozen_file_shaping(
-        facts.target_file_size_bytes,
-        facts.max_partitions_per_writer,
-    )
+    facts: &FrozenDataWriteFacts,
+) -> Result<PreparedFrozenWriteSchema, String> {
+    prepare_schema_core(input_schema, facts, &mut SchemaWork(None))
+        .map_err(|error| error.to_string())
+}
+
+impl PreparedFrozenWriteSchema {
+    pub(crate) fn open(
+        &self,
+        file_io: crate::iceberg::io::FileIO,
+    ) -> Result<StagedWriteContext, String> {
+        StagedWriteContext::from_parts_with_partition_spec_id(
+            self.metadata.clone(),
+            file_io,
+            self.writer_schema.clone(),
+            self.arrow_schema.clone(),
+            self.target_partition_spec_id,
+        )?
+        .with_temporal_storage(self.temporals.clone())
+        .with_frozen_file_shaping(self.target_file_size_bytes, self.max_partitions_per_writer)
+    }
 }
 
 /// Defensive file-boundary refusal, including nested writer targets.
@@ -306,36 +313,11 @@ pub(crate) fn validate_writer_type(value: &Type) -> Result<(), String> {
     }
 }
 
-/// Check the admitted input and complete private schema byte envelopes before
-/// opaque connector-library calls, retaining the original pure compile control.
 fn preflight_schema_inputs(
     schema: &ArrowSchemaRef,
-    facts: &FrozenDataWriteFacts,
     work: &mut SchemaWork<'_>,
 ) -> Result<(), FrozenWriteSchemaError> {
-    use novarocks_connector_types::{
-        MAX_CONNECTOR_WRITER_HANDLE_BYTES, charge_write_schema, validate_write_field_schema,
-    };
-    fn add(bytes: &mut usize, amount: usize) -> Result<(), FrozenWriteSchemaError> {
-        *bytes = bytes
-            .checked_add(amount)
-            .filter(|n| *n <= MAX_CONNECTOR_WRITER_HANDLE_BYTES)
-            .ok_or_else(|| {
-                FrozenWriteSchemaError::Source(
-                    "frozen Iceberg writer facts exceed the writer-handle byte envelope"
-                        .to_string(),
-                )
-            })?;
-        Ok(())
-    }
-    fn text(
-        value: &str,
-        bytes: &mut usize,
-        work: &mut SchemaWork<'_>,
-    ) -> Result<(), FrozenWriteSchemaError> {
-        add(bytes, value.len())?;
-        work.step()
-    }
+    use novarocks_connector_types::{charge_write_schema, validate_write_field_schema};
     let mut schema_bytes = 0;
     for field in schema.fields() {
         work.opaque_source(|| {
@@ -348,20 +330,6 @@ fn preflight_schema_inputs(
             .and_then(|()| charge_write_schema(&mut schema_bytes, value.len()))
             .map_err(|error| FrozenWriteSchemaError::Source(error.to_string()))?;
         work.step()?;
-    }
-    let mut bytes = 0;
-    text(&facts.table_location, &mut bytes, work)?;
-    text(&facts.data_location, &mut bytes, work)?;
-    text(&facts.target_schema_json, &mut bytes, work)?;
-    for values in [
-        &facts.partition_source_column_names,
-        &facts.partition_column_names,
-        &facts.transform_exprs,
-    ] {
-        for value in values {
-            text(value, &mut bytes, work)?;
-            work.step()?;
-        }
     }
     Ok(())
 }
