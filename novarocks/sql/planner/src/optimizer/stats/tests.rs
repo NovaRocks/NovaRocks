@@ -3239,6 +3239,75 @@ fn generate_series_synthesizes_exact_column_statistics() {
 }
 
 #[test]
+fn values_statistics_order_nan_without_losing_finite_extrema() {
+    use crate::optimizer::memo::MExpr;
+    use crate::optimizer::operator::{Operator, ValuesOp};
+
+    let mut memo = Memo::new();
+    let mut column = stats_output_column(7, "v");
+    column.value_type = novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false);
+    // This order triggered the sort's total-order assertion when unordered
+    // comparisons were treated as equality.
+    let rows = [
+        3.,
+        7.,
+        2.,
+        3.,
+        2.,
+        1.,
+        1.,
+        2.,
+        f64::NAN,
+        4.,
+        6.,
+        0.,
+        f64::NAN,
+        9.,
+        8.,
+        2.,
+        7.,
+        4.,
+        9.,
+        0.,
+        7.,
+    ]
+    .into_iter()
+    .map(|x| {
+        let expr = TypedExpr {
+            kind: ExprKind::Literal(crate::analysis::LiteralValue::Float(x)),
+            value_type: column.value_type.clone(),
+        };
+        intern_exprs(
+            &mut memo.scalars,
+            &[expr],
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap()
+    })
+    .collect();
+    let values = ValuesOp {
+        rows,
+        columns: vec![column],
+    };
+    for op in [
+        Operator::LogicalValues(values.clone()),
+        Operator::PhysicalValues(values),
+    ] {
+        let expr = MExpr {
+            id: memo.next_expr_id(),
+            op,
+            children: vec![],
+        };
+        let stats = derive_statistics(&expr, &memo, &empty_stats_input());
+        let cs = &stats.column_statistics[&ColumnId::new_for_test(7)];
+        assert_eq!(stats.output_row_count, 21.0);
+        assert_eq!((cs.min_value, cs.max_value), (0.0, 9.0));
+        // Nine finite values and two NaNs under the existing EPSILON rule.
+        assert_eq!(cs.ndv_or_legacy_unknown_sentinel_for_test(), 11.0);
+    }
+}
+
+#[test]
 fn values_synthesizes_exact_column_statistics_from_literals() {
     use crate::optimizer::memo::MExpr;
     use crate::optimizer::operator::{Operator, ValuesOp};
