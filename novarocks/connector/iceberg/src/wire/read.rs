@@ -55,6 +55,7 @@ use crate::typed_read::{
 };
 
 use super::dto;
+use crate::typed_read::column_handle::encode_range;
 use crate::typed_read::runtime::IcebergReadExecution;
 use crate::typed_read::split::{decode_read_domain_checked, encode_read_domain};
 
@@ -285,6 +286,7 @@ enum Schema {
     Value,
     Bound,
     Range,
+    RangeInterval,
     ValueSet,
     Domain,
     ColumnDomain,
@@ -389,6 +391,11 @@ fn field_rule(schema: Schema, field: u32) -> Option<FieldRule> {
             _ => return None,
         },
         Range => match field {
+            3 => oneof(Message(Value)),
+            4 => oneof(Message(RangeInterval)),
+            _ => return None,
+        },
+        RangeInterval => match field {
             1 | 2 => singular(Message(Bound)),
             _ => return None,
         },
@@ -1072,42 +1079,6 @@ fn decode_value_type(
     finish_decode(result, context)
 }
 
-fn encode_value(value: &ConnectorValue) -> dto::Value {
-    let value = match value {
-        ConnectorValue::Boolean(value) => dto::value::Value::Boolean(*value),
-        ConnectorValue::TinyInt(value) => dto::value::Value::TinyInt(i32::from(*value)),
-        ConnectorValue::SmallInt(value) => dto::value::Value::SmallInt(i32::from(*value)),
-        ConnectorValue::Integer(value) => dto::value::Value::Integer(*value),
-        ConnectorValue::BigInt(value) => dto::value::Value::BigInt(*value),
-        ConnectorValue::Real(value) => dto::value::Value::Real(*value),
-        ConnectorValue::Double(value) => dto::value::Value::DoubleValue(*value),
-        ConnectorValue::Decimal {
-            unscaled,
-            precision,
-            scale,
-        } => dto::value::Value::Decimal(dto::DecimalValue {
-            unscaled: unscaled.to_be_bytes().to_vec(),
-            precision: u32::from(*precision),
-            scale: i32::from(*scale),
-        }),
-        ConnectorValue::Date(value) => dto::value::Value::Date(*value),
-        ConnectorValue::TimeMicros(value) => dto::value::Value::TimeMicros(*value),
-        ConnectorValue::TimestampMicros(value) => dto::value::Value::TimestampMicros(*value),
-        ConnectorValue::TimestampMillis(value) => dto::value::Value::TimestampMillis(*value),
-        ConnectorValue::TimestampTzMicros(value) => dto::value::Value::TimestampTzMicros(*value),
-        ConnectorValue::TimestampNanos(value) => dto::value::Value::TimestampNanos(*value),
-        ConnectorValue::TimestampTzNanos(value) => dto::value::Value::TimestampTzNanos(*value),
-        ConnectorValue::Temporal { data_type, value } => dto::value::Value::Temporal(
-            novarocks_rpc_codec::connector_read::encode_temporal_value(*data_type, *value),
-        ),
-        ConnectorValue::Varchar(value) => dto::value::Value::Varchar(value.to_string()),
-        ConnectorValue::Varbinary(value) => dto::value::Value::Varbinary(value.to_vec()),
-        ConnectorValue::Uuid(value) => dto::value::Value::Uuid(value.to_vec()),
-        ConnectorValue::Fixed(value) => dto::value::Value::Fixed(value.to_vec()),
-    };
-    dto::Value { value: Some(value) }
-}
-
 fn decode_value(
     raw: &dto::Value,
     expected: ConnectorValueType,
@@ -1476,13 +1447,6 @@ fn decode_domain(
     finish_decode(result, context)
 }
 
-fn encode_range(value: &Range) -> dto::Range {
-    dto::Range {
-        low: Some(encode_bound(value.low())),
-        high: Some(encode_bound(value.high())),
-    }
-}
-
 fn decode_range(
     raw: &dto::Range,
     value_type: ConnectorValueType,
@@ -1491,57 +1455,47 @@ fn decode_range(
     // Existing serde/domain/library operations remain opaque inside this boundary.
     context.flush_compile_control()?;
     let result = (|| {
-        {
-            let opaque_arguments = (
-                value_type,
-                decode_bound(
-                    raw.low.as_ref().ok_or_else(|| {
-                        codec_error(
-                            "range.low",
-                            ConnectorCodecErrorKind::MissingField,
-                            "range requires its low bound",
-                        )
-                    })?,
-                    value_type,
-                    context,
-                )?,
-                decode_bound(
-                    raw.high.as_ref().ok_or_else(|| {
-                        codec_error(
-                            "range.high",
-                            ConnectorCodecErrorKind::MissingField,
-                            "range requires its high bound",
-                        )
-                    })?,
-                    value_type,
-                    context,
-                )?,
-            );
-            observe_opaque(context, || {
-                Range::try_new(opaque_arguments.0, opaque_arguments.1, opaque_arguments.2)
-            })?
-        }
-        .map_err(|error| domain_error("range", error))
+        use dto::range::Kind;
+        let interval = match raw.kind.as_ref().ok_or_else(|| {
+            codec_error(
+                "range.kind",
+                ConnectorCodecErrorKind::MissingField,
+                "range requires a kind",
+            )
+        })? {
+            Kind::Point(value) => {
+                let point = decode_value(value, value_type, context)?;
+                return observe_opaque(context, || Range::equal(point));
+            }
+            Kind::Interval(interval) => interval,
+        };
+        let low = decode_bound(
+            interval.low.as_ref().ok_or_else(|| {
+                codec_error(
+                    "range.low",
+                    ConnectorCodecErrorKind::MissingField,
+                    "range requires its low bound",
+                )
+            })?,
+            value_type,
+            context,
+        )?;
+        let high = decode_bound(
+            interval.high.as_ref().ok_or_else(|| {
+                codec_error(
+                    "range.high",
+                    ConnectorCodecErrorKind::MissingField,
+                    "range requires its high bound",
+                )
+            })?,
+            value_type,
+            context,
+        )?;
+        observe_opaque(context, || Range::try_new(value_type, low, high))?
+            .map_err(|error| domain_error("range", error))
     })();
     context.observe_compile_step()?;
     finish_decode(result, context)
-}
-
-fn encode_bound(value: &Bound) -> dto::Bound {
-    match value {
-        Bound::Unbounded => dto::Bound {
-            kind: dto::BoundKind::Unbounded as i32,
-            value: None,
-        },
-        Bound::Inclusive(value) => dto::Bound {
-            kind: dto::BoundKind::Inclusive as i32,
-            value: Some(encode_value(value)),
-        },
-        Bound::Exclusive(value) => dto::Bound {
-            kind: dto::BoundKind::Exclusive as i32,
-            value: Some(encode_value(value)),
-        },
-    }
 }
 
 fn decode_bound(
