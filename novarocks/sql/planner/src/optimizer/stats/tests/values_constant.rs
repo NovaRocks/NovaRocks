@@ -298,8 +298,8 @@ fn timestamp_values_count_distinct_ticks_even_when_coordinates_collide() {
             ValueLayout::try_new(&declared.carrier(), ValueTypeStorageLifetime::pure()).unwrap(),
         )
         .unwrap();
-        let timestamp = |(n, zone)| {
-            let instant = TemporalMicros::from_picos(i128::from(n) * 1000).unwrap();
+        let timestamp = |(n, zone): (i128, _)| {
+            let instant = TemporalMicros::from_picos(n * 1000).unwrap();
             let value = if matches!(declared, TemporalType::Timestamp(_)) {
                 TemporalValue::Timestamp(instant)
             } else {
@@ -359,6 +359,42 @@ fn timestamp_values_count_distinct_ticks_even_when_coordinates_collide() {
             assert_eq!(cost.ratio, expected);
             assert_eq!(grounded.ratio, expected);
         }
+        // A ten-day interval with no NDV retains the middle five days in both lanes.
+        let day = 86_400_000_000_000_i128;
+        let [low, high] = [2, 7].map(|offset| {
+            let value = timestamp(((19_723 + offset) * day, 0));
+            arena
+                .intern_observed(ScalarNode::Constant(value), ty.clone(), &control)
+                .unwrap()
+        });
+        let start = arena.test_intern_operator(BinOp::Ge, probe, low, policy);
+        let end = arena.test_intern_operator(BinOp::Lt, probe, high, policy);
+        let unit = if matches!(declared, TemporalType::Timestamp(_)) {
+            86_400_000_000.
+        } else {
+            86_400_000.
+        };
+        let bounds = (19_723. * unit, 19_733. * unit);
+        let stat = ColumnStatistic {
+            min_value: bounds.0,
+            max_value: bounds.1,
+            grounded: GroundedColumn {
+                ndv: None,
+                nulls: Some(0.),
+                bounds: Some(bounds),
+            },
+            ..ColumnStatistic::unknown()
+        };
+        let input = Statistics {
+            output_row_count: 10.,
+            grounded_rows: GroundedRows::known(10.),
+            column_statistics: HashMap::from([(id, stat)]),
+            ..Default::default()
+        };
+        let stats = filter_statistics(&arena, input, &[start, end], &mut work).unwrap();
+        assert_eq!(stats.output_row_count, 5.);
+        assert_eq!(stats.grounded_rows.value(), Some(5.));
+        assert_eq!(stats.column_statistics[&id].grounded.ndv, None);
         work.finish().unwrap();
         for physical in [false, true] {
             let mut memo = Memo::new();

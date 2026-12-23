@@ -706,3 +706,73 @@ fn timestamp_bounds_do_not_cross_a_date_cast_or_a_project_boundary() {
         }
     }
 }
+
+#[test]
+fn date_ranges_use_day_lengths_for_selected_constants_and_literal_endpoints() {
+    use chrono::NaiveDate;
+    let day = |year, month, day| {
+        let date = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        (date - NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).num_days() as i32
+    };
+    let first = day(1992, 1, 2);
+    let last = day(1998, 12, 1);
+    let mut memo = Memo::new();
+    let date = column(701, FunctionValueType::new(DataType::Date32, true));
+    let id = column_scalar(&mut memo, &date);
+    for (low, high, days) in [
+        (day(1995, 1, 1), day(1996, 1, 1), 365.),
+        (day(1997, 2, 1), day(1997, 3, 1), 28.),
+    ] {
+        let dates = pool(
+            Arc::new(arrow::array::Date32Array::from(vec![first, high, low])),
+            ValueLogicalType::Physical,
+        );
+        for folded in [false, true] {
+            let [lo, hi] = [(low, 2), (high, 1)].map(|(value, ordinal)| {
+                if folded {
+                    constant(&mut memo, dates.value(ordinal).unwrap())
+                } else {
+                    memo.scalars.intern(
+                        ScalarNode::Literal(crate::optimizer::scalar::HashableLiteral(
+                            LiteralValue::Int(i64::from(value)),
+                        )),
+                        date.value_type.clone(),
+                    )
+                }
+            });
+            let ge = binary(&mut memo, BinOp::Ge, id, lo);
+            let lt = binary(&mut memo, BinOp::Lt, id, hi);
+            for (bounded, ndv) in [(true, Some(2526.)), (true, None), (false, Some(2526.))] {
+                let mut stat = range_stat(ndv);
+                stat.grounded.nulls = Some(0.);
+                stat.nulls_fraction = 0.;
+                stat.min_value = if bounded {
+                    f64::from(first)
+                } else {
+                    f64::NEG_INFINITY
+                };
+                stat.max_value = if bounded {
+                    f64::from(last)
+                } else {
+                    f64::INFINITY
+                };
+                stat.grounded.bounds = bounded.then_some((stat.min_value, stat.max_value));
+                let mut stats = Statistics {
+                    output_row_count: 2525.,
+                    grounded_rows: GroundedRows::known(2525.),
+                    column_statistics: HashMap::from([(date.column_id, stat)]),
+                    ..Default::default()
+                };
+                let control = Control::default();
+                let mut work =
+                    CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+                stats = filter_statistics(&memo.scalars, stats, &[ge, lt], &mut work).unwrap();
+                work.finish().unwrap();
+                let expected = if bounded { days } else { 2525. * 0.25 };
+                assert!((stats.output_row_count - expected).abs() < 1e-8);
+                let grounded = if bounded { days } else { 2525. };
+                assert!((stats.grounded_rows.value().unwrap() - grounded).abs() < 1e-8);
+            }
+        }
+    }
+}
