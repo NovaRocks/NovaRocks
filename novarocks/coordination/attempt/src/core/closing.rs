@@ -56,6 +56,7 @@ impl Core {
         }
     }
 
+    // Design: ADR-0378 (docs/adr/ADR-0378-own-remote-operations-and-node-closure-in-the-attempt.md)
     fn select_close(&mut self, p: Part, early: bool) -> Result<(), Error> {
         let node = self.execution.remote_node_execution(p).unwrap();
         if node.close.is_some() || self.convergence.resolved(p) {

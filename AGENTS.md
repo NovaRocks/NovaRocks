@@ -246,7 +246,7 @@ SQL client
   `novarocks/coordination/attempt/src/` 推进 Task 与 NodeExecution 协议。`RemoteTask` 保管创建、更新、撤回与取消，
   `RemoteNodeExecution` 保管创建头与关闭操作。`remote_operation.rs` 分开记录在途发送和重试条件。
   `core/turn.rs` 先传播本轮需求变化，再处理发送计时器。每次发送逐项回报一次，停发后仍收取在途回报。
-  `execution/split.rs` 每批只向 Split 调度报告一个最终结果。见 [ADR-0377](docs/adr/ADR-0377-own-remote-operations-and-node-closure-in-the-attempt.md)。
+  `execution/split.rs` 每批只向 Split 调度报告一个最终结果。见 [ADR-0378](docs/adr/ADR-0378-own-remote-operations-and-node-closure-in-the-attempt.md)。
   写入与统计的完整性、发布和最终确认仍由各自的领域负责。
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
   [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md) 的纯核心分工。

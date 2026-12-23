@@ -1,5 +1,5 @@
 ---
-id: ADR-0377
+id: ADR-0378
 title: "Own remote operations and node closure in the attempt"
 domain: [distributed-query-lifecycle]
 status: active
