@@ -31,7 +31,6 @@ pub struct AcceptedPlanNode {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SplitDeliverySettlement {
     Accepted(AcceptedPlanNode),
-    Unknown(String),
     DestinationFinished(String),
     Rejected { reason: String, detail: String },
     Local(String),
@@ -59,14 +58,19 @@ pub fn admission(
 }
 
 /// Called only after the core matched the original UpdateTask operation.
-pub fn settle(ack: &OperationReply) -> SplitDeliverySettlement {
+/// A retry or a request to wait for terminal status has no delivery verdict.
+pub fn settle(ack: &OperationReply) -> Option<SplitDeliverySettlement> {
     use SplitDeliverySettlement as S;
-    if ack.is_applied() {
+    Some(if ack.is_applied() {
         let AckPayload::Update(receipt) = ack.payload() else {
-            return S::Local("an applied task update carried no update receipt".into());
+            return Some(S::Local(
+                "an applied task update carried no update receipt".into(),
+            ));
         };
         let TaskDomainReceipt::SplitAssignment(node) = receipt.receipt() else {
-            return S::Local("an applied split update carried no split receipt".into());
+            return Some(S::Local(
+                "an applied split update carried no split receipt".into(),
+            ));
         };
         S::Accepted(AcceptedPlanNode {
             plan_node_id: node.node().get(),
@@ -77,24 +81,20 @@ pub fn settle(ack: &OperationReply) -> SplitDeliverySettlement {
             no_more_splits: node.watermark().no_more_splits(),
             no_demand: node.no_demand(),
         })
-    } else if ack.dispatch_result() == crate::operation::OperationDispatchResult::TransportUnknown {
-        S::Unknown("task update transport outcome is unknown".to_owned())
     } else if matches!(
         coordinator_action(ack.kind(), ack.dispatch_result()),
-        CoordinatorAction::StopSendingAndReconcile | CoordinatorAction::Settled
+        CoordinatorAction::RetryExactRequest | CoordinatorAction::StopSendingAndReconcile
     ) {
-        S::DestinationFinished(format!(
-            "the task update was answered with {:?}",
-            ack.worker_outcome()
-        ))
-    } else {
-        let rejection = ack.worker_outcome().map_or_else(
-            || format!("{:?}", ack.dispatch_result()),
-            |outcome| format!("{outcome:?}"),
-        );
+        return None;
+    } else if let Some(outcome) = ack.worker_outcome() {
         S::Rejected {
-            reason: rejection.clone(),
-            detail: format!("the task update was answered with {rejection}"),
+            reason: format!("{outcome:?}"),
+            detail: format!("the task update was answered with {outcome:?}"),
         }
-    }
+    } else {
+        S::Local(format!(
+            "the task update failed locally: {:?}",
+            ack.dispatch_result()
+        ))
+    })
 }

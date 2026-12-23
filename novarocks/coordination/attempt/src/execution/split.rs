@@ -44,7 +44,6 @@ struct Active {
     released: bool,
     node: novarocks_execution_types::PlanNodeId,
     offer: novarocks_execution_types::SplitOffer,
-    reported_unknown: bool,
 }
 
 #[derive(Debug, Default)]
@@ -56,7 +55,6 @@ pub(super) struct SplitDeliveries {
     active: BTreeMap<TaskOperationId, Active>,
     notices: VecDeque<EffectBody>,
     progress: BTreeMap<TaskIdentity, EffectBody>,
-    unsettled: usize,
     local_close: bool,
 }
 
@@ -220,7 +218,7 @@ impl QueryTaskExecution {
             // The first normal stand-down is final for the producer even if
             // cleanup has since closed the pump or another Task has failed.
             let settlement = if !self.normal_drain_started {
-                SplitDeliverySettlement::Unknown(
+                SplitDeliverySettlement::Local(
                     "split assignment stopped before Admission".to_owned(),
                 )
             } else {
@@ -252,12 +250,10 @@ impl QueryTaskExecution {
                 node,
                 offer,
                 released: false,
-                reported_unknown: false,
             },
         );
         assert!(previous.is_none());
         self.split.by_task.insert(task, operation);
-        self.split.unsettled += 1;
         self.split.admission(delivery, None);
         Ok(())
     }
@@ -265,28 +261,6 @@ impl QueryTaskExecution {
     pub(super) fn split_operation_for(&self, task: TaskIdentity) -> Option<TaskOperationId> {
         self.split.by_task.get(&task).copied()
     }
-    pub(super) fn discard_unsent_split(
-        &mut self,
-        operation: TaskOperationId,
-        settlement: SplitDeliverySettlement,
-    ) {
-        if self
-            .split
-            .active
-            .get(&operation)
-            .is_some_and(|row| !row.released)
-        {
-            let row = self
-                .split
-                .active
-                .remove(&operation)
-                .expect("unreleased split");
-            self.split.unsettled -= 1;
-            self.split.by_task.remove(&row.task);
-            self.split.discard(row.task, row.delivery, settlement);
-        }
-    }
-
     pub(crate) fn note_split_released(&mut self, operation: TaskOperationId) {
         let Some(row) = self.split.active.get_mut(&operation) else {
             return;
@@ -306,18 +280,28 @@ impl QueryTaskExecution {
         }
     }
 
-    pub(crate) fn finish_split_no_more_input(&mut self, operation: TaskOperationId) {
+    /// A terminal, a demand withdrawal or a business stop retires the
+    /// delivery unless its current call can still supply an exact receipt.
+    pub(crate) fn finish_stopped_split(&mut self, operation: TaskOperationId) {
         let Some(row) = self.split.active.get(&operation) else {
             return;
         };
-        let settlement =
-            split_delivery::admission(row.task, Ok(UpdateAdmission::DiscardedNoLongerNeeded))
-                .expect("normal input closure");
-        if row.released {
-            self.settle_split(operation, settlement);
-        } else {
-            self.discard_unsent_split(operation, settlement);
+        let task = self
+            .task_by_identity_ref(row.task)
+            .expect("original split target");
+        if task.update_in_flight(operation) {
+            return;
         }
+        let settlement = if task.input_finished_normally() {
+            split_delivery::admission(row.task, Ok(UpdateAdmission::DiscardedNoLongerNeeded))
+                .expect("normal input closure")
+        } else {
+            SplitDeliverySettlement::Local(format!(
+                "split delivery stopped for task {}",
+                row.task.task_id()
+            ))
+        };
+        self.settle_split(operation, settlement);
     }
 
     pub(super) fn note_split_reply(
@@ -326,98 +310,59 @@ impl QueryTaskExecution {
         error: Option<&TaskExecutionError>,
     ) {
         let operation = reply.operation_id();
-        let Some(row) = self.split.active.get(&operation).filter(|row| row.released) else {
+        if !self
+            .split
+            .active
+            .get(&operation)
+            .is_some_and(|row| row.released)
+        {
             return;
-        };
-        use crate::operation::{CoordinatorAction, OperationDispatchResult, coordinator_action};
+        }
         if let Some(error) = error
             && reply.is_applied()
         {
-            // An applied verdict without a valid domain receipt proves no coverage.
             self.settle_split(operation, SplitDeliverySettlement::Local(error.to_string()));
-        } else if coordinator_action(reply.kind, reply.dispatch_result())
-            == CoordinatorAction::RetryExactRequest
-            && self.task_by_identity_ref(row.task).is_some_and(|task| {
-                !task.update_in_flight(operation)
-                    && task.normally_stood_down()
-                    && task
-                        .status()
-                        .and_then(novarocks_execution_types::TaskStatus::termination)
-                        .is_none_or(
-                            novarocks_execution_types::TerminationDetail::is_success_compatible,
-                        )
-            })
-        {
-            self.finish_split_no_more_input(operation);
-        } else if !matches!(
-            reply.dispatch_result(),
-            OperationDispatchResult::IngressRejected(reason) if reason.is_busy()
-        ) {
-            // A busy ingress leaves the original split delivery pending. It
-            // cannot publish an unknown outcome or advance the source.
-            self.settle_split(operation, split_delivery::settle(reply));
+        } else if let Some(settlement) = split_delivery::settle(reply) {
+            self.settle_split(operation, settlement);
         }
+        // Otherwise the original delivery stays active. The task's drain
+        // decision may already be known or may arrive after this reply.
     }
 
     fn settle_split(&mut self, operation: TaskOperationId, settlement: SplitDeliverySettlement) {
         let row = self
             .split
             .active
-            .get_mut(&operation)
+            .remove(&operation)
             .expect("original split");
-        let delivery = row.delivery;
-        if !row.reported_unknown {
-            self.split.unsettled -= 1;
-        }
-        let retained = matches!(settlement, SplitDeliverySettlement::Unknown(_));
-        row.reported_unknown = retained;
-        self.split.notice(EffectBody::PumpOperationSettled {
-            pump: self.split.source.expect("registered split pump"),
-            delivery,
-            operation,
-            settlement,
-        });
-        if !retained {
-            let row = self
-                .split
-                .active
-                .remove(&operation)
-                .expect("settled original split");
+        self.split.by_task.remove(&row.task);
+        if row.released {
             self.split.tasks.remove(&row.task);
-            self.split.by_task.remove(&row.task);
+            self.split.notice(EffectBody::PumpOperationSettled {
+                pump: self.split.source.expect("registered split pump"),
+                delivery: row.delivery,
+                operation,
+                settlement,
+            });
+        } else {
+            self.split.discard(row.task, row.delivery, settlement);
         }
     }
 
-    pub(crate) fn stop_split_deliveries(&mut self, normal: bool) {
-        let unsent = self
-            .split
-            .active
-            .iter()
-            .filter_map(|(&op, row)| (!row.released).then_some(op))
-            .collect::<Vec<_>>();
-        for op in unsent {
-            if normal {
-                self.finish_split_no_more_input(op);
-            } else {
-                self.discard_unsent_split(
-                    op,
-                    SplitDeliverySettlement::Unknown(
-                        "split assignment stopped before dispatch".into(),
-                    ),
-                );
-            }
+    pub(crate) fn stop_split_deliveries(&mut self) {
+        for op in self.split.active.keys().copied().collect::<Vec<_>>() {
+            self.finish_stopped_split(op);
         }
     }
+
     pub(crate) fn split_local_close_ready(&self) -> bool {
         matches!(self.split.state, PumpState::Dormant | PumpState::Finished)
-            && self.split.unsettled == 0
+            && self.split.active.is_empty()
             && self.split.notices.is_empty()
     }
 
     pub(crate) fn close_local_split_notices(&mut self) {
         assert!(self.split_local_close_ready());
-        // An observed Unknown may still reconcile on the Backend path. Its
-        // original split delivery now belongs to the draining local host.
         self.split.local_close = true;
         self.split.progress.clear();
     }

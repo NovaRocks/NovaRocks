@@ -87,7 +87,7 @@ fn a_terminal_marker_after_the_original_task_took_its_splits_is_admitted() {
         assert!(execution.next_intents(task).unwrap().is_empty());
         assert_eq!(execution.task(task.task_id()).unwrap().pending_updates(), 0);
         let crate::split_delivery::SplitDeliverySettlement::Accepted(nodes) =
-            crate::split_delivery::settle(&reply)
+            crate::split_delivery::settle(&reply).unwrap()
         else {
             panic!("the exact original accepted split receipt")
         };
@@ -257,7 +257,7 @@ fn late_split_after_pump_close_preserves_the_first_cut() {
         assert!(matches!(
             (normal, outcome),
             (true, SplitDeliverySettlement::DestinationFinished(_))
-                | (false, SplitDeliverySettlement::Unknown(_))
+                | (false, SplitDeliverySettlement::Local(_))
         ));
         assert!(execution.take_split_notice().is_none());
         assert_eq!(execution.task(task.task_id()).unwrap().pending_updates(), 0);
@@ -355,15 +355,6 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
                 execution
                     .acknowledge_task_reply(task.stage_id(), task.task_id(), &failure)
                     .unwrap();
-                if result == D::TransportUnknown {
-                    assert!(matches!(
-                        execution.take_split_notice(),
-                        Some(EffectBody::PumpOperationSettled {
-                            settlement: SplitDeliverySettlement::Unknown(_),
-                            ..
-                        })
-                    ));
-                }
                 assert!(execution.take_split_notice().is_none());
                 let replay = [execution
                     .task_by_identity(task)

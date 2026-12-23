@@ -536,10 +536,7 @@ fn nonempty_split_reuses_both_frozen_targets_and_their_payloads_after_unknown() 
         let observation = unknown
             .attempt_observation(operation, action(5), false, None)
             .unwrap();
-        assert!(matches!(
-            novarocks_attempt::split_delivery::settle(&observation.reply),
-            novarocks_attempt::split_delivery::SplitDeliverySettlement::Unknown(_)
-        ));
+        assert!(novarocks_attempt::split_delivery::settle(&observation.reply).is_none());
         let OperationIntent::UpdateTask(same) = requests.resolve(&passive).unwrap() else {
             panic!("same original operation")
         };

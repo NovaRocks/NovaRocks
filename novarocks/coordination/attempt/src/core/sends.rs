@@ -386,7 +386,7 @@ impl Core {
             return Ok(());
         }
         self.closed_business = true;
-        self.execution.stop_split_deliveries(success);
+        self.execution.stop_split_deliveries();
         if !success {
             self.execution.begin_terminal_cleanup();
             // The failed page is final immediately. A retained statement
@@ -770,8 +770,16 @@ impl Core {
         if slot == TaskSlot::Create {
             self.reconcile_contributor(task, p)?;
         }
-        if slot == TaskSlot::Update && reply.is_none() && self.closed_business {
-            self.execution.finish_split_no_more_input(id);
+        if slot == TaskSlot::Update
+            && (self.closed_business
+                || self.closure_started.contains_key(&p)
+                || (reply.is_none()
+                    && self
+                        .execution
+                        .task(task.task_id())
+                        .is_some_and(|task| task.is_terminal() || task.normally_stood_down())))
+        {
+            self.execution.finish_stopped_split(id);
         }
         result
     }

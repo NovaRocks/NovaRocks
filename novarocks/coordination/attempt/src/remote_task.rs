@@ -515,23 +515,26 @@ impl RemoteTask {
             // Only this original Task owner can distinguish withdrawn demand
             // from an observed failure or a terminal outcome still awaiting its
             // status. Normal input withdrawal never replaces a contrary cause.
-            let normal_withdrawal = self.normal_stand_down
-                && self
-                    .status
-                    .as_ref()
-                    .and_then(TaskStatus::termination)
-                    .is_none_or(TerminationDetail::is_success_compatible);
-            let normal_terminal = self
-                .status
-                .as_ref()
-                .is_some_and(TaskStatus::is_success_compatible_terminal);
-            return Some(if normal_withdrawal || normal_terminal {
+            return Some(if self.input_finished_normally() {
                 UpdateAdmission::DiscardedNoLongerNeeded
             } else {
                 UpdateAdmission::DiscardedTerminal
             });
         }
         None
+    }
+
+    pub(crate) fn input_finished_normally(&self) -> bool {
+        (self.normal_stand_down
+            && self
+                .status
+                .as_ref()
+                .and_then(TaskStatus::termination)
+                .is_none_or(TerminationDetail::is_success_compatible))
+            || self
+                .status
+                .as_ref()
+                .is_some_and(TaskStatus::is_success_compatible_terminal)
     }
 
     fn admit_domain(&mut self, update: &TaskDomainUpdate) -> Result<(), TaskExecutionError> {

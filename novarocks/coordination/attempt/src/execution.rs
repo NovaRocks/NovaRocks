@@ -1127,9 +1127,8 @@ impl QueryTaskExecution {
         }
         if (task.is_terminal() || task.normally_stood_down())
             && let Some(operation) = self.split_operation_for(identity)
-            && !task.update_in_flight(operation)
         {
-            self.finish_split_no_more_input(operation);
+            self.finish_stopped_split(operation);
         }
     }
     pub(crate) fn require_result_terminal_control(
