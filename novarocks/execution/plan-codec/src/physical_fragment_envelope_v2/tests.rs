@@ -417,7 +417,7 @@ fn envelope_presence_unknown_effect_tokens_and_original_ordinal_author_reject() 
             10 => raw_router(&mut bad).routes[0].input_mapping[0]
                 .field_token
                 .push(0),
-            11 => raw_router(&mut bad).routes[0].write_target_ordinal = 4096,
+            11 => raw_router(&mut bad).routes[0].write_target_ordinal = i32::MAX as u32 + 1,
             12 => bad.summaries[0].author = None,
             13 => bad.summaries[0].edge_id = None,
             14 => bad.summaries[0].columns = None,

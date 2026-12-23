@@ -1301,7 +1301,7 @@ fn table_write_prepare_refuses_missing_fields_unknown_roles_types_tokens_ordinal
                                 10 => t.target_fields[0].value_type_id = Some(17),
                                 11 => t.partial_aggregates[0].aggregate_binding_id = Some(17),
                                 12 => t.partial_aggregates[0].input_value_id = None,
-                                13 => t.write_target_ordinal = 4096,
+                                13 => t.write_target_ordinal = i32::MAX as u32 + 1,
                                 _ => unreachable!(),
                             }
                         } else {
