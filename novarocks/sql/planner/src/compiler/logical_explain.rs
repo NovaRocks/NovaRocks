@@ -97,7 +97,7 @@ impl SqlLogicalExplainCatalog {
             0,
             qualifications,
         )?
-        .with_exchange_budget(super::DEFAULT_COMPLETION_LIMITS)?;
+        .with_completion_limits(super::DEFAULT_COMPLETION_LIMITS)?;
         if allow_fresh_mv_storage {
             catalog.allow_fresh_mv_storage();
         }

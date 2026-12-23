@@ -16,7 +16,7 @@
 // under the License.
 
 //! Verify the SQL completion protocol with private compiler inputs.
-//! Check the private physical inputs, retained need bytes and original snapshot identities.
+//! Check the private physical inputs and original snapshot identities.
 
 mod catalogue_retention;
 mod owned_plan_movement;
@@ -403,17 +403,7 @@ impl SqlCancellationObservation for DelayOnSecondObservation {
 
 pub(super) fn incomplete(progress: SqlCompileProgress) -> SqlCompilation {
     match progress {
-        SqlCompileProgress::Incomplete(compilation) => {
-            assert_eq!(
-                compilation.usage().exchange_bytes,
-                compilation
-                    .needs()
-                    .accounted_bytes()
-                    .expect("need exchange accounting"),
-                "completion must retain only the currently published need batch",
-            );
-            compilation
-        }
+        SqlCompileProgress::Incomplete(compilation) => compilation,
         SqlCompileProgress::Complete(_) => panic!("expected an observation need"),
     }
 }
@@ -644,6 +634,101 @@ fn ordinary_connector_read_offers_folded_bigint_bound_and_keeps_pruning_residual
             )
         })
     }));
+}
+
+#[test]
+fn connector_answer_keeps_the_entire_set_and_independent_pruning_filters() {
+    use novarocks_connector_types::ConnectorValue;
+
+    let control = SqlCompileControl::unbounded();
+    let mut request = request(
+        installed![Aggregate, Value],
+        "SELECT count(*) FROM orders WHERE order_key IN (1, 3, 7) AND qty = 11",
+        SqlCompileIntent::Query,
+    );
+    request.session.optimizer_settings.disabled_rules.clear();
+    let seed = request.try_into_completion().unwrap();
+    let catalog = incomplete(SqlCompiler::start(seed, &control).unwrap());
+    let facts = catalog_facts_with(&catalog, |need| {
+        let mut table = resolved_table(need).planner;
+        let mut qty = table.columns[0].clone();
+        qty.name = "qty".into();
+        table.columns.push(qty);
+        let relation = need.relation();
+        ResolvedAnalyzerTable::from_planner(Some(&relation.catalog), &relation.namespace, table)
+    });
+    let stats = incomplete(SqlCompiler::finish(catalog, facts, &control).unwrap());
+    let connector = incomplete(answer_statistics(stats));
+    let SqlNeedBatch::ConnectorReads(needs) = connector.needs() else {
+        panic!("expected connector reads");
+    };
+    let [read] = needs.as_ref() else {
+        panic!("one table read")
+    };
+    let occurrences = read
+        .predicates()
+        .iter()
+        .map(|p| p.occurrence().get())
+        .collect::<Vec<_>>();
+    assert_eq!(occurrences, [0, 1]);
+    for (ordinal, expected) in [(0, &[1, 3, 7][..]), (1, &[11][..])] {
+        let domain = read.filter().summary().domain_for(&ordinal).unwrap();
+        assert!(!domain.null_allowed());
+        let points = domain
+            .values()
+            .ranges()
+            .iter()
+            .map(|range| range.single_value().unwrap().clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            points,
+            expected
+                .iter()
+                .copied()
+                .map(ConnectorValue::BigInt)
+                .collect::<Vec<_>>()
+        );
+    }
+    let contract = crate::fixtures::projected_read_contract(
+        read,
+        PredicateGuaranteeKind::PruningOnly,
+        Box::default(),
+    );
+    let fact = ConnectorReadFact::negotiated(read, contract).unwrap();
+    assert_eq!(fact.id(), read.id());
+    let plan = SqlCompiler::finish(
+        connector,
+        SqlFactBatch::ConnectorReads(Box::from([fact])),
+        &control,
+    )
+    .unwrap()
+    .into_complete()
+    .unwrap();
+    let (relation, residuals) = plan
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+        .find_map(|node| match &node.kind {
+            NodeKind::Scan {
+                relation,
+                residuals,
+                ..
+            } => Some((relation, residuals)),
+            _ => None,
+        })
+        .expect("completed scan");
+    let guarantees = relation.predicate_guarantees();
+    assert_eq!(guarantees.len(), 2);
+    assert!(
+        guarantees
+            .iter()
+            .all(|g| g.kind == PredicateGuaranteeKind::PruningOnly)
+    );
+    assert_eq!(
+        residuals.as_ref(),
+        [guarantees[0].predicate, guarantees[1].predicate]
+    );
 }
 
 #[test]
@@ -1251,8 +1336,6 @@ fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
         SqlNeedBatch::MaterializedViews(needs) if needs.len() == 1 => needs[0].clone(),
         other => panic!("expected one MV need, got {other:?}"),
     };
-    assert!(mv_need.definition_budget() > 0);
-    assert!(mv_need.definition_budget() < DEFAULT_COMPLETION_LIMITS.max_exchange_bytes);
     let statistics = incomplete(
         SqlCompiler::finish(
             mv,

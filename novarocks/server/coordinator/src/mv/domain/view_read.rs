@@ -87,7 +87,6 @@ pub(crate) struct QualifiedMvStorageRead {
     pub(crate) revision: ConnectorExactSemanticRevision,
     pub(crate) sources: BTreeMap<u32, MvReadSource>,
     pub(crate) freshness: MvReadFreshness,
-    pub(crate) definition_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
     original: ConnectorTableMetadata,
     view: ConnectorQueryViewMaterialization,
 }
@@ -603,7 +602,6 @@ impl MvStorageReadCandidate {
         bindings: &QueryTableBindingStore,
         captured: Option<SqlTableBindingId>,
         sources: BTreeMap<u32, MvReadSource>,
-        definition_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
         context: ConnectorRequestContext,
     ) -> Result<QualifiedMvStorageRead, SqlCompileError> {
         let planning = self.planning_pin();
@@ -823,7 +821,6 @@ impl MvStorageReadCandidate {
             revision,
             sources,
             freshness,
-            definition_relations,
             original: self.original,
             view: self.view,
         })

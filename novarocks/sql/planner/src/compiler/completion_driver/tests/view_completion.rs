@@ -76,7 +76,7 @@ fn query(sql: &str) -> novarocks_sql_parser::ast::Query {
 }
 
 #[test]
-fn schema_only_closure_uses_current_exchange_bytes_instead_of_accumulating_old_rounds() {
+fn schema_only_closure_discovers_dependencies_beyond_the_fixed_round_limit() {
     use crate::compiler::completion_catalog::CatalogCompletionState;
     let control = SqlCompileControl::unbounded();
     let mut state = CatalogCompletionState::try_new(
@@ -87,7 +87,7 @@ fn schema_only_closure_uses_current_exchange_bytes_instead_of_accumulating_old_r
         0,
     )
     .unwrap()
-    .with_exchange_budget(CompletionLimits::try_new(1, 20, 8192).unwrap())
+    .with_completion_limits(CompletionLimits::try_new(1, 8).unwrap())
     .unwrap();
     for ordinal in 0..8 {
         let [need] = state.needs() else {
@@ -98,7 +98,6 @@ fn schema_only_closure_uses_current_exchange_bytes_instead_of_accumulating_old_r
         } else {
             format!("SELECT x FROM v{}", ordinal + 1)
         };
-        let body = format!("{body} /* {} */", "retained declaration".repeat(150));
         let fact = CatalogRelationFact::view(need, definition(need, &body)).unwrap();
         state.accept_facts(vec![fact].into(), &control).unwrap();
     }

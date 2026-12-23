@@ -105,8 +105,8 @@ fn real_completion_closes_eight_view_rounds_under_the_original_four_phase_limit(
 }
 
 #[test]
-fn discovery_credit_never_bypasses_distinct_needs_or_current_exchange_bytes() {
-    let compilation = start(CompletionLimits::try_new(1, 2, 32 * 1024 * 1024).unwrap());
+fn discovery_credit_never_bypasses_distinct_needs() {
+    let compilation = start(CompletionLimits::try_new(1, 2).unwrap());
     let SqlCompileProgress::Incomplete(compilation) =
         answer(compilation, "SELECT x FROM v1").unwrap()
     else {
@@ -117,17 +117,6 @@ fn discovery_credit_never_bypasses_distinct_needs_or_current_exchange_bytes() {
         Err(SqlCompileProgressError::Protocol(
             CompletionProtocolError::BudgetExceeded {
                 resource: CompletionResource::DistinctNeeds,
-                ..
-            }
-        ))
-    ));
-    let compilation = start(CompletionLimits::try_new(1, 10, 2048).unwrap());
-    let body = format!("SELECT 1 AS x /* {} */", "retained definition".repeat(512));
-    assert!(matches!(
-        answer(compilation, &body),
-        Err(SqlCompileProgressError::Protocol(
-            CompletionProtocolError::BudgetExceeded {
-                resource: CompletionResource::ExchangeBytes,
                 ..
             }
         ))
@@ -296,23 +285,6 @@ fn stored_collector_semantic_refusals_reach_the_actual_view_analysis_boundary() 
             _
         )))
     ));
-}
-
-#[test]
-fn legacy_schema_only_terminal_cannot_bypass_incoming_fact_bytes() {
-    let source = novarocks_sql::compiler::SqlCapturedCatalogPreparation::try_new(
-        query("SELECT x FROM missing"),
-        Some("iceberg"),
-        "db",
-        SqlCompileControl::unbounded(),
-    )
-    .unwrap();
-    let fact =
-        CatalogRelationFact::missing(&source.needs()[0], "x".repeat(33 * 1024 * 1024)).unwrap();
-    assert!(
-        matches!(source.capture(&[fact]), Err(SqlCompileError::Compilation(message))
-        if message.contains("ExchangeBytes"))
-    );
 }
 
 #[test]

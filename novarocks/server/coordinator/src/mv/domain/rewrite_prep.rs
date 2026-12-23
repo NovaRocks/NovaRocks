@@ -58,6 +58,7 @@ pub(crate) fn admitted_runtime(
     }
 }
 
+// Design: ADR-0370 (docs/adr/ADR-0370-keep-sql-completion-independent-of-estimated-batch-bytes.md)
 // Match the StarRocks default candidate limit. Count names before any lake
 // reads, including ineligible names and aliases for the same public UUID.
 const MAX_REWRITE_NAMES: usize = 16;
@@ -87,36 +88,6 @@ fn visible_names(
         .filter(|hit| hit.is_visible(current[&hit.candidate.public_name.catalog_name]))
         .take(MAX_REWRITE_NAMES)
         .collect()
-}
-
-struct AnswerSpace {
-    remaining: u64,
-    delivered: HashSet<MvIdentity>,
-}
-
-impl AnswerSpace {
-    fn admit(
-        &mut self,
-        id: &MvIdentity,
-        size: impl FnOnce() -> Result<u64, SqlCompileError>,
-    ) -> Result<bool, SqlCompileError> {
-        if self.delivered.contains(id) {
-            return Ok(false);
-        }
-        let bytes = size()?;
-        let Some(remaining) = self.remaining.checked_sub(bytes) else {
-            tracing::debug!(
-                ?id,
-                bytes,
-                remaining = self.remaining,
-                "skip MV rewrite candidate exceeding completion answer space"
-            );
-            return Ok(false);
-        };
-        self.remaining = remaining;
-        self.delivered.insert(id.clone());
-        Ok(true)
-    }
 }
 
 /// Snapshot local hints only after SQL has resolved the original query.
@@ -150,15 +121,13 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
     });
     let visible = visible_names(hits, |catalog| admitted_runtime(application, catalog));
     let visible_count = visible.len();
-    let mut space = AnswerSpace {
-        remaining: need.definition_budget(),
-        delivered: HashSet::new(),
-    };
+    let mut delivered = HashSet::new();
     let mut accepted = Vec::new();
     for hit in visible {
         check_rewrite_request(context)?;
         let identity = format!("{:?}", hit.candidate.public_name);
         if let Some(facts) = accept_mv_rewrite_candidate(
+            &mut delivered,
             &identity,
             freeze_mv_rewrite_definition_async(
                 catalog_facts,
@@ -167,8 +136,7 @@ pub(crate) async fn freeze_materialized_view_fact_with_ports_async(
                 &requested_physical,
             )
             .await,
-        )? && space.admit(facts.identity(), || facts.completion_retained_bytes())?
-        {
+        )? {
             accepted.push(facts);
         }
     }
@@ -270,11 +238,12 @@ impl From<&str> for MvRewriteDefinitionError {
 }
 
 fn accept_mv_rewrite_candidate(
+    delivered: &mut HashSet<MvIdentity>,
     identity: &str,
     result: Result<SqlMvRewriteDefinitionFacts, MvRewriteDefinitionError>,
 ) -> Result<Option<SqlMvRewriteDefinitionFacts>, SqlCompileError> {
     match result {
-        Ok(facts) => Ok(Some(facts)),
+        Ok(facts) => Ok(delivered.insert(facts.identity().clone()).then_some(facts)),
         Err(MvRewriteDefinitionError::Statement(error)) => Err(error),
         Err(MvRewriteDefinitionError::StoredDefinition(error)) => {
             let public = error.to_user_error(None);
@@ -423,7 +392,6 @@ async fn freeze_mv_rewrite_definition_async(
     .with_publication_output_mapping(
         identity.table,
         &read.storage_names,
-        read.definition_relations.clone(),
         requested_relations,
     )?;
     Ok(definition_facts)
@@ -645,7 +613,7 @@ mod tests {
         let capture = Capture::default();
         tracing::subscriber::with_default(capture.clone(), || {
             assert!(
-                accept_mv_rewrite_candidate("bad", Err(error.into()))
+                accept_mv_rewrite_candidate(&mut HashSet::new(), "bad", Err(error.into()))
                     .unwrap()
                     .is_none()
             );
@@ -832,61 +800,77 @@ mod tests {
                     .unwrap();
             }
         }
-        for failures in [4, 16, 16] {
-            let mut admissions = HashSet::new();
-            let hits =
-                super::visible_names(index.snapshot_hits(&HashSet::from([base.clone()])), |id| {
-                    assert!(admissions.insert(id.clone()));
-                    match id.as_str() {
-                        "cold" => Some(ConnectorControlRuntimeId::from_bytes([2; 16])),
-                        "absent" => None,
-                        _ => Some(runtime),
-                    }
-                });
-            assert_eq!(admissions.len(), 4);
-            let mut space = super::AnswerSpace {
-                remaining: 100,
-                delivered: HashSet::new(),
-            };
-            let mut reads = Vec::new();
-            for (position, hit) in hits.iter().enumerate() {
-                let id = hit.candidate.identity();
-                reads.push((id.catalog.as_str().to_owned(), id.view_uuid[0]));
-                if position >= failures {
-                    assert!(space.admit(&id, || Ok(1)).unwrap());
+        let mut admissions = HashSet::new();
+        let hits =
+            super::visible_names(index.snapshot_hits(&HashSet::from([base.clone()])), |id| {
+                assert!(admissions.insert(id.clone()));
+                match id.as_str() {
+                    "cold" => Some(ConnectorControlRuntimeId::from_bytes([2; 16])),
+                    "absent" => None,
+                    _ => Some(runtime),
                 }
-            }
-            let expected = (0..10)
-                .map(|i| ("mart".to_string(), i))
-                .chain((0..6).map(|i| ("reporting".to_string(), i)))
-                .collect::<Vec<_>>();
-            assert_eq!(reads, expected);
-            assert_eq!(space.delivered.len(), 16 - failures);
-        }
+            });
+        assert_eq!(admissions.len(), 4);
+        let reads = hits
+            .iter()
+            .map(|hit| {
+                let id = hit.candidate.identity();
+                (id.catalog.as_str().to_owned(), id.view_uuid[0])
+            })
+            .collect::<Vec<_>>();
+        let expected = (0..10)
+            .map(|i| ("mart".to_string(), i))
+            .chain((0..6).map(|i| ("reporting".to_string(), i)))
+            .collect::<Vec<_>>();
+        assert_eq!(reads, expected);
     }
 
     #[test]
-    fn only_delivered_definitions_reserve_identity_and_answer_space() {
-        use novarocks_connector_types::CatalogName;
-        use novarocks_sql::compiler::{MvIdentity, SqlCompileError};
-        let identity =
-            |catalog: &str| MvIdentity::new(CatalogName::parse(catalog).unwrap(), [7; 16]);
-        let mut space = super::AnswerSpace {
-            remaining: 9,
-            delivered: HashSet::new(),
+    fn only_the_first_qualified_alias_of_each_identity_is_delivered() {
+        use super::{
+            CatalogName, MvIdentity, SqlMvDefinitionResolutionContext, SqlMvRelationOccurrenceId,
+            SqlMvRewriteBaseTableFacts, SqlMvRewriteDefinitionFacts,
+            SqlMvRewriteSourceOccurrenceFacts, TableIdentity,
         };
-        let id = identity("mart");
-        assert!(!space.admit(&id, || Ok(10)).unwrap());
-        assert!(space.admit(&id, || Ok(4)).unwrap());
-        assert!(!space.admit(&id, || panic!("already delivered")).unwrap());
-        let other = identity("reporting");
-        assert!(matches!(
-            space.admit(&other, || Err(SqlCompileError::ResourceExhausted)),
-            Err(SqlCompileError::ResourceExhausted)
-        ));
-        assert!(space.admit(&other, || Ok(5)).unwrap());
-        assert_eq!(space.remaining, 0);
-        assert_eq!(space.delivered.len(), 2);
+        let definition = |catalog: &str| {
+            SqlMvRewriteDefinitionFacts::try_new(
+                MvIdentity::new(CatalogName::parse(catalog).unwrap(), [7; 16]),
+                [11; 32],
+                novarocks_sql_parser::parser::parse_query("SELECT * FROM orders").unwrap(),
+                SqlMvDefinitionResolutionContext::try_new(catalog.into(), "db".into()).unwrap(),
+                "iceberg".into(),
+                None,
+                vec![
+                    SqlMvRewriteSourceOccurrenceFacts::try_new(
+                        SqlMvRelationOccurrenceId::new(0),
+                        TableIdentity::new(catalog, "db", "orders"),
+                        "orders".into(),
+                        None,
+                        SqlMvRewriteBaseTableFacts::unavailable("not published".into()),
+                    )
+                    .unwrap(),
+                ],
+            )
+            .unwrap()
+        };
+        let mut delivered = HashSet::new();
+        let mut accept = |name, result| accept_mv_rewrite_candidate(&mut delivered, name, result);
+        assert!(
+            accept(
+                "stale",
+                Err(MvRewriteDefinitionError::Unavailable("stale".into()))
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert!(accept("current", Ok(definition("mart"))).unwrap().is_some());
+        assert!(accept("alias", Ok(definition("mart"))).unwrap().is_none());
+        assert!(
+            accept("other", Ok(definition("reporting")))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(delivered.len(), 2);
     }
 
     #[test]
@@ -909,6 +893,7 @@ mod tests {
         tracing::subscriber::with_default(capture.clone(), || {
             assert!(
                 accept_mv_rewrite_candidate(
+                    &mut HashSet::new(),
                     "candidate-17",
                     Err(SqlCompileError::Analyze(error).into()),
                 )
@@ -936,6 +921,7 @@ mod tests {
         tracing::subscriber::with_default(capture.clone(), || {
             assert!(
                 accept_mv_rewrite_candidate(
+                    &mut HashSet::new(),
                     "candidate-18",
                     Err(MvRewriteDefinitionError::Unavailable(
                         "catalog binding temporarily unavailable".into(),
@@ -984,6 +970,7 @@ mod tests {
         ] {
             let error = ConnectorError::new(kind, "original rewrite observation failed");
             let result = accept_mv_rewrite_candidate(
+                &mut HashSet::new(),
                 "candidate-19",
                 Err(MvDocumentError::KeyedStorage(KeyedDocumentReadError::Invalid(error)).into()),
             );

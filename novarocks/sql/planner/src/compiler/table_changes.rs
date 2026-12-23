@@ -303,13 +303,6 @@ impl TableChangesFact {
         Arc::ptr_eq(&self.need.call, &need.call)
     }
 
-    pub(super) fn retained_bytes(&self) -> u64 {
-        self.table
-            .planner
-            .completion_retained_bytes()
-            .unwrap_or(u64::MAX)
-    }
-
     pub(crate) fn resolve(
         &self,
         invocation: &ast::TableFunctionInvocation,

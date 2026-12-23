@@ -452,15 +452,10 @@ impl CoordinatorCatalogFacts {
                 .observe_catalog_qualifications(names, self.owners.catalog_application.as_deref())
         })?;
         let in_definition = |error| definition_failure(definition, error);
-        let mut definition_relations = Vec::new();
-        let mut seen = HashSet::new();
         while !preparation.needs().is_empty() {
             let mut facts = Vec::with_capacity(preparation.needs().len());
             let mut bound_source_missing = false;
             for need in preparation.needs() {
-                if seen.insert(need.relation().clone()) {
-                    definition_relations.push(need.relation().clone());
-                }
                 let complete = preparation.needs().iter().any(|request| {
                     request.version().is_some() && request.relation() == need.relation()
                 });
@@ -595,14 +590,7 @@ impl CoordinatorCatalogFacts {
             return Ok(None);
         }
         candidate
-            .bind(
-                storage,
-                bindings,
-                None,
-                revisions,
-                definition_relations,
-                context.clone(),
-            )
+            .bind(storage, bindings, None, revisions, context.clone())
             .map(Some)
     }
 

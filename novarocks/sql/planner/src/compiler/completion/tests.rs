@@ -15,10 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise private need constructors, continuations, fact validation and
-//! retained byte accounting before a compiler step can resume.
-
-mod time_travel_exchange;
+//! Exercise typed request construction and fact validation before resuming.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -41,10 +38,7 @@ use novarocks_physical_plan::{
 };
 
 use super::*;
-use crate::planner::table::{
-    ScanSource, SqlMvTargetStatePartitionConstraint, SqlMvTargetStateRowFilter,
-    SqlMvTargetStateScan, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef,
-};
+use crate::planner::table::{ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef};
 
 fn minimal_plan(version: PlanVersionId) -> PlanBuilder {
     let mut fragment = FragmentBuilder::new(FragmentId::new(1));
@@ -183,38 +177,6 @@ fn resolved_catalog_table(kind: SqlScanKind) -> ResolvedAnalyzerTable {
     )
 }
 
-#[test]
-fn iceberg_metadata_derived_view_retention_is_charged_to_its_resolved_fact() {
-    let kind = MetadataTableKind::Files;
-    let need = catalog_need(1, CatalogLookupTarget::IcebergMetadata { kind });
-    let table = resolved_catalog_table(SqlScanKind::Metadata {
-        kind,
-        version: SqlTableVersionSelector::Current,
-    });
-    let bare = CatalogRelationFact::resolved(&need, table.clone()).unwrap();
-    let raw: Arc<str> =
-        r#"SELECT count(*) AS file_count FROM "iceberg"."db"."orders$files""#.into();
-    let projected = crate::planning::catalog::bind_derived_metadata_view(
-        table,
-        SqlTableBindingId::new_for_test(1),
-        "orders$partitions",
-        raw.clone(),
-        Arc::from([crate::catalog::SqlViewColumn {
-            name: "file_count".into(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(
-                arrow::datatypes::DataType::Int64,
-                false,
-            ),
-        }]),
-    )
-    .unwrap();
-    let projected = CatalogRelationFact::resolved(&need, projected).unwrap();
-    assert!(
-        catalog_fact_bytes(&projected).unwrap()
-            >= catalog_fact_bytes(&bare).unwrap() + raw.len() as u64
-    );
-}
-
 fn incomplete(progress: SqlCompileProgress) -> SqlCompilation {
     match progress {
         SqlCompileProgress::Incomplete(compilation) => compilation,
@@ -350,51 +312,6 @@ fn hash_scheme(seed: u8) -> ConnectorHashPartitionScheme {
         },
         algorithm: PartitionHashAlgorithm::ExchangeV1,
     }
-}
-
-#[test]
-fn exchange_field_metadata_keeps_text_length_not_spare_capacity() {
-    use arrow::datatypes::{DataType, Field};
-    let field = |key_capacity, value_capacity| {
-        let mut key = String::with_capacity(key_capacity);
-        key.push('k');
-        let mut value = String::with_capacity(value_capacity);
-        value.push('v');
-        std::sync::Arc::new(
-            Field::new("x", DataType::Int32, false)
-                .with_metadata(std::collections::HashMap::from([(key, value)])),
-        )
-    };
-    assert_eq!(
-        field_ref_bytes(&field(1, 1)).unwrap(),
-        field_ref_bytes(&field(64, 96)).unwrap()
-    );
-    assert_eq!(
-        field_ref_bytes(&std::sync::Arc::new(Field::new(
-            "x",
-            DataType::Int32,
-            false
-        )))
-        .unwrap(),
-        (std::mem::size_of::<Field>() + "x".len()) as u64
-    );
-}
-
-#[test]
-fn exchange_union_counts_padded_pairs_and_field_payloads() {
-    use arrow::datatypes::{DataType, Field, FieldRef, UnionFields, UnionMode};
-    let empty = DataType::Union(UnionFields::empty(), UnionMode::Sparse);
-    assert_eq!(data_type_dynamic_bytes(&empty).unwrap(), 0);
-    let fields: UnionFields = [(
-        3,
-        std::sync::Arc::new(Field::new("x", DataType::Int32, false)),
-    )]
-    .into_iter()
-    .collect();
-    assert_eq!(
-        data_type_dynamic_bytes(&DataType::Union(fields, UnionMode::Sparse)).unwrap(),
-        (std::mem::size_of::<(i8, FieldRef)>() + std::mem::size_of::<Field>() + "x".len()) as u64
-    );
 }
 
 #[test]
@@ -757,113 +674,6 @@ fn statistics_fact_rejects_available_evidence_metric_drift() {
 }
 
 #[test]
-fn nested_fact_bytes_are_rejected_before_the_resume_state_can_retain_them() {
-    let need = catalog_need(
-        1,
-        CatalogLookupTarget::Table {
-            mode: TableLookupMode::SchemaOnly,
-        },
-    );
-    let limits = CompletionLimits::try_new(1, 1, 256).unwrap();
-    let compilation = incomplete(
-        SqlCompiler::start(
-            catalog_request(need.clone(), limits),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap(),
-    );
-    let fact = CatalogRelationFact::missing(&need, "x".repeat(1024)).unwrap();
-    assert!(matches!(
-        SqlCompiler::finish(
-            compilation,
-            SqlFactBatch::CatalogRelations(Box::from([fact])),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        ),
-        Err(SqlCompileProgressError::Protocol(
-            CompletionProtocolError::BudgetExceeded {
-                resource: CompletionResource::ExchangeBytes,
-                ..
-            }
-        ))
-    ));
-}
-
-#[test]
-fn oversized_catalog_target_state_is_rejected_before_resume() {
-    let need = catalog_need(
-        1,
-        CatalogLookupTarget::Table {
-            mode: TableLookupMode::SchemaOnly,
-        },
-    );
-    let limits = CompletionLimits::try_new(1, 1, 64 * 1024).unwrap();
-    let compilation = incomplete(
-        SqlCompiler::start(
-            catalog_request(need.clone(), limits),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap(),
-    );
-    let planner = TableDef {
-        name: "orders".to_string(),
-        columns: Vec::new(),
-        iceberg_row_lineage_metadata_columns: Vec::new(),
-        source: ScanSource::Sql(SqlScanSource::new(
-            SqlTableBindingId::new_for_test(1),
-            SqlTableIdentity::try_new(
-                "iceberg".to_string(),
-                "db".to_string(),
-                "orders".to_string(),
-            )
-            .unwrap(),
-            SqlScanKind::MvTargetState {
-                facts: SqlMvTargetStateScan {
-                    target_table_uuid: "x".repeat(1024 * 1024),
-                    target_snapshot_id: Some(7),
-                    aggregate_state_layout_version: 1,
-                    columns: Vec::new(),
-                    group_key_names: Vec::new(),
-                    aggregate_state_names: Vec::new(),
-                    physical_column_names: Vec::new(),
-                    row_id_column_name: "_row_id".to_string(),
-                    row_filter: SqlMvTargetStateRowFilter::DeltaInputRowIds {
-                        row_id_column_name: "_row_id".to_string(),
-                        branch_scope: None,
-                    },
-                    partition_constraint: SqlMvTargetStatePartitionConstraint::Unpartitioned,
-                },
-            },
-        )),
-    };
-    let resolved = ResolvedAnalyzerTable::from_planner(Some("iceberg"), "db", planner);
-    let fact = CatalogRelationFact::resolved(&need, resolved).unwrap();
-
-    assert!(matches!(
-        SqlCompiler::finish(
-            compilation,
-            SqlFactBatch::CatalogRelations(Box::from([fact])),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        ),
-        Err(SqlCompileProgressError::Protocol(
-            CompletionProtocolError::BudgetExceeded {
-                resource: CompletionResource::ExchangeBytes,
-                ..
-            }
-        ))
-    ));
-}
-
-#[test]
-fn structural_accounting_detects_overflow() {
-    assert!(matches!(
-        checked_add(u64::MAX, 1),
-        Err(CompletionProtocolError::ResourceCountOverflow(
-            CompletionResource::ExchangeBytes
-        ))
-    ));
-}
-
-#[test]
 fn metadata_kind_is_an_exact_connector_fact_and_only_metadata_reads_carry_it() {
     use novarocks_connector_types::ConnectorReadMetadataKind;
     let data = connector_need(1, DataType::Int64, &[], None);
@@ -886,16 +696,11 @@ fn metadata_kind_is_an_exact_connector_fact_and_only_metadata_reads_carry_it() {
         fact.contract().metadata_kind.as_ref().unwrap().as_str(),
         "$snapshots"
     );
-    let full_bytes = connector_fact_bytes(&fact).unwrap();
     exact.metadata_kind = None;
     assert!(matches!(
         ConnectorReadFact::negotiated(&metadata, exact),
         Err(CompletionProtocolError::ConnectorRelationKindMismatch { .. })
     ));
-    let mut longer = fact.clone();
-    longer.contract.metadata_kind =
-        Some(ConnectorReadMetadataKind::try_new("$snapshots-extra").unwrap());
-    assert_eq!(connector_fact_bytes(&longer).unwrap() - full_bytes, 6);
 }
 
 #[test]
@@ -1075,73 +880,6 @@ fn connector_relation_and_type_requests_fail_closed() {
         ),
         Err(CompletionProtocolError::ConnectorReadColumnTypeMismatch { ordinal: 0 })
     ));
-}
-
-#[test]
-fn connector_accounting_charges_predicate_argument_capacity() {
-    fn need_with_argument_capacity(capacity: usize) -> ConnectorReadNeed {
-        let mut arguments = Vec::with_capacity(capacity);
-        arguments.push(ConnectorExpression::constant_true());
-        let expression = ConnectorExpression::Call {
-            function: ConnectorFunctionName::try_new("identity").unwrap(),
-            value_type: ConnectorValueType::Boolean,
-            arguments,
-        };
-        let predicate = ConnectorReadPredicateNeed::new(
-            ConnectorPredicateOccurrenceId::new(1),
-            Constraint::try_new(TupleDomain::all(), expression, BTreeMap::new()).unwrap(),
-        );
-        ConnectorReadNeed::try_new(
-            CompileNeedId::new(1),
-            ConnectorReadOccurrenceId::new(1),
-            SqlTableBindingId::new_for_test(41),
-            ConnectorReadRelationNeed::Data {
-                relation: TableIdentity::new("iceberg", "db", "orders"),
-                version: ConnectorReadVersionNeed::Current,
-            },
-            [ConnectorReadColumnNeed::try_new(
-                0,
-                "order_key",
-                ValueType::new(DataType::Int64, false),
-                ConnectorValueType::BigInt,
-            )
-            .unwrap()],
-            [predicate],
-            None,
-        )
-        .unwrap()
-    }
-
-    let compact = need_with_argument_capacity(1);
-    let reserved = need_with_argument_capacity(256);
-    let difference =
-        connector_need_bytes(&reserved).unwrap() - connector_need_bytes(&compact).unwrap();
-    assert_eq!(
-        difference,
-        ((256 - 1) * std::mem::size_of::<ConnectorExpression>()) as u64
-    );
-}
-
-#[test]
-fn connector_accounting_charges_relation_string_capacity() {
-    let compact = connector_need(1, DataType::Int64, &[], None);
-    let mut reserved = connector_need(1, DataType::Int64, &[], None);
-    let mut table = String::with_capacity(512);
-    table.push_str("orders");
-    let extra_capacity = table.capacity() - table.len();
-    reserved.relation = ConnectorReadRelationNeed::Data {
-        relation: TableIdentity {
-            catalog: "iceberg".to_string(),
-            namespace: "db".to_string(),
-            table,
-        },
-        version: ConnectorReadVersionNeed::Current,
-    };
-
-    assert_eq!(
-        connector_need_bytes(&reserved).unwrap() - connector_need_bytes(&compact).unwrap(),
-        extra_capacity as u64
-    );
 }
 
 #[test]
