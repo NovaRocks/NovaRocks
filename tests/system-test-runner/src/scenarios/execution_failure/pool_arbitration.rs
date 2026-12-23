@@ -7,11 +7,11 @@ use super::{probe::*, *};
 pub(super) fn declaration() -> ScenarioDeclaration {
     ScenarioDeclaration::member(file!())
 }
-// The two blocked aggregations held 129-139 MB resident on the test Worker.
-// Keep the 60 MiB pool and node limit. A 135 MiB process bound puts the
-// purge threshold (121.5 MiB) below that plateau, even when a previous
-// sample reclaimed memory just before the directory replacement parked.
-pub(super) const LAYOUT: Layout = Layout(150, 75, 60);
+// At 60 MiB the leading gather could exhaust its input before the
+// second parked for an 8 MiB directory replacement. Reserve that step
+// as headroom, leaving a 52 MiB pool. Keep the 60 MiB node limit and
+// the 135 MiB process bound so FE arbitration still follows a purge.
+pub(super) const LAYOUT: Layout = Layout(150, 83, 60);
 pub(super) fn loads() -> Vec<Load> {
     vec![Load {
         name: "arbitration",
