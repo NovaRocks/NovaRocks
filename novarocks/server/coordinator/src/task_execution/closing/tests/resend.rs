@@ -39,7 +39,7 @@ async fn an_unlaunched_release_reuses_the_request_across_transient_failures_and_
     let mut roster = freeze([a], 12000);
     let request = release(a);
     let record = roster.bind_close(request, ms(12000), action(11));
-    record.settle(action(11), None, Disposition::Unlaunched, None);
+    record.settle(action(11), None, Disposition::Unlaunched);
     let cleanup = roster.transfer().pop().unwrap();
     let mut attempts = Vec::new();
     let result = run_node(cleanup, |key, end| {
@@ -213,7 +213,7 @@ async fn a_pending_release_does_not_delay_a_sibling_abort_or_extend_the_selected
         .await;
         assert!(matches!(sibling,NodeResult::Unconfirmed(r) if r.node_execution()==b));
         if unused {
-            assert!(record.settle(action(2), None, Disposition::Unlaunched, None));
+            assert!(record.settle(action(2), None, Disposition::Unlaunched));
             assert!(matches!(
                 waiting.await,
                 NodeResult::Confirmed(WorkerClosure::Releasing)
@@ -223,7 +223,7 @@ async fn a_pending_release_does_not_delay_a_sibling_abort_or_extend_the_selected
                 matches!(waiting.await,NodeResult::Unconfirmed(r) if r.envelope()==request.envelope())
             );
             assert_eq!(record.clock.now(), ms(100));
-            assert!(!record.settle(action(2), None, Disposition::Unlaunched, None));
+            assert!(!record.settle(action(2), None, Disposition::Unlaunched));
         }
     }
 }

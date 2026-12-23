@@ -115,3 +115,64 @@ async fn takeover_settles_an_original_receipt_at_its_arrival_even_after_the_cut_
     assert_eq!(peer.control_requests(), 0);
     shutdown(&mut peer, &mut runtime).await;
 }
+
+#[tokio::test]
+async fn takeover_never_restarts_a_refused_or_locally_expired_early_abort() {
+    use crate::task_execution::{
+        clock::ManualClock,
+        closing::resend::{NodeResult, run},
+        intent::{AckPayload, OperationAcknowledgement},
+        send::{
+            report::{SendFailures, SendOutcome},
+            tests::{action, closing_ack, env, roster, shutdown},
+        },
+    };
+    use novarocks_coordination_types::MonotonicInstant;
+    use novarocks_execution_types::{OperationKind, OperationOutcome, testkit::task_operation_id};
+    let mut runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let mut peer = Loopback::start().await;
+    let ms = |n| MonotonicInstant::from_origin(Duration::from_millis(n));
+    let node = *crate::task_execution::tests::start()
+        .plan
+        .headers
+        .keys()
+        .next()
+        .unwrap();
+    for refused in [true, false] {
+        let clock = Arc::new(ManualClock::new());
+        let mut roster = roster(node, clock.clone());
+        let id = task_operation_id();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut state, publish) =
+            closing_ack(node, id, action(1), ms(100), &mut roster, move |r| {
+                tx.send(r).unwrap()
+            });
+        if refused {
+            publish();
+            let mut report = rx.try_recv().unwrap();
+            report.outcome = SendOutcome::Operation {
+                acknowledgement: OperationAcknowledgement::worker_receipt(
+                    id,
+                    OperationKind::AbortNodeExecution,
+                    OperationOutcome::InvalidStateOrRequest,
+                    AckPayload::None,
+                ),
+                violation: false,
+            };
+            let _ = state.settle(report, &mut SendFailures::default());
+        } else {
+            clock.advance(Duration::from_millis(101));
+        }
+        roster.tighten(ms(2000));
+        roster.tighten(ms(1000));
+        let selected = roster.transfer().pop().unwrap();
+        let result = tokio::time::timeout(WAIT, run(selected, env(&peer, node, &runtime)))
+            .await
+            .unwrap();
+        assert!(
+            matches!(result,NodeResult::Unconfirmed(request) if request.envelope().operation_id()==id)
+        );
+    }
+    assert_eq!(peer.control_requests(), 0);
+    shutdown(&mut peer, &mut runtime).await;
+}

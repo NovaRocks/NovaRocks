@@ -23,7 +23,7 @@ use crate::{
     remote_operation::{RemoteOperation, Replay},
 };
 use novarocks_coordination_types::logical_port::WorkerClosure;
-use novarocks_coordination_types::{AttemptActionId, AttemptIssueSettlement as S};
+use novarocks_coordination_types::{AttemptActionId, MonotonicInstant as Time};
 use novarocks_execution_types::{
     NodeExecutionRef, NodeExecutionState, OperationKind, TaskIdentity, TaskOperationId,
 };
@@ -34,13 +34,31 @@ pub(crate) struct HeaderRequest {
     pub members: Vec<TaskIdentity>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CloseChoice {
+    EarlyAbort,
+    Abort,
+    Release,
+}
+
+/// Keep the decision and effective cutoff after retries stop. Only a
+/// pending send or an active retry needs the original operation.
+#[derive(Debug)]
+pub(crate) struct SelectedClose {
+    pub choice: CloseChoice,
+    pub deadline: Time,
+    pub operation: Option<Box<RemoteOperation<crate::effect::OperationIntent>>>,
+}
+
 #[derive(Debug)]
 pub struct RemoteNodeExecution {
     identity: NodeExecutionRef,
     pub(crate) header: Option<RemoteOperation<HeaderRequest>>,
     uncertain: bool,
     confirmed: bool,
-    closure: Option<WorkerClosure>,
+    pub(crate) header_ready: bool,
+    pub(crate) close: Option<SelectedClose>,
+    pub(crate) closure: Option<WorkerClosure>,
     pub(crate) counts: BTreeSet<TaskIdentity>,
     pub(crate) observation_lost: bool,
 }
@@ -51,6 +69,8 @@ impl RemoteNodeExecution {
             header: None,
             uncertain: false,
             confirmed: false,
+            header_ready: false,
+            close: None,
             closure: None,
             counts: BTreeSet::new(),
             observation_lost: false,
@@ -85,46 +105,41 @@ impl RemoteNodeExecution {
     pub fn closure(&self) -> Option<WorkerClosure> {
         self.closure
     }
-    pub(crate) fn confirm_closure(
-        &mut self,
-        fact: WorkerClosure,
-    ) -> Result<(), TaskExecutionError> {
-        if let Some(previous) = self.closure {
-            if previous.abort_cause() != fact.abort_cause() {
-                return Err(TaskExecutionError::DomainReceipt(
-                    "Worker changed the original node close decision".into(),
-                ));
-            }
-            if matches!(previous, WorkerClosure::Gone(_))
-                || matches!(previous, WorkerClosure::TerminalRetained(_))
-                    && !matches!(fact, WorkerClosure::Gone(_))
-            {
-                return Ok(());
-            }
+    pub(crate) fn early_abort(&self) -> bool {
+        self.close
+            .as_ref()
+            .is_some_and(|c| c.choice == CloseChoice::EarlyAbort)
+    }
+    pub(crate) fn stop_close(&mut self) -> Option<(TaskOperationId, Replay)> {
+        let close = self.close.as_mut()?;
+        let operation = close.operation.as_mut()?;
+        let id = operation.request.operation_id();
+        let timer = operation.state.replay.take();
+        if operation.state.in_flight.is_none() {
+            close.operation = None;
         }
-        self.closure = Some(fact);
-        Ok(())
+        timer.map(|timer| (id, timer))
     }
     pub(crate) fn settle(
         &mut self,
         send: AttemptActionId,
         reply: Option<&OperationReply>,
-    ) -> Result<S, TaskExecutionError> {
+    ) -> Result<(), TaskExecutionError> {
         let header = self
             .header
             .as_mut()
             .ok_or(TaskExecutionError::UnknownOperation)?;
         header.state.receive(send)?;
         let Some(r) = reply else {
-            return Ok(S::DefinitelyUnsent);
+            return Ok(());
         };
         if r.operation_id != header.request.id || r.kind != OperationKind::CreationHeader {
             self.uncertain = true;
             return Err(TaskExecutionError::UnknownOperation);
         }
-        Ok(match r.dispatch_result() {
-            D::IngressRejected(reason) if reason.proves_non_admission() => S::PreWorkerRejected,
-            D::DefinitelyUnsent | D::NonWorkerRejected => S::DefinitelyUnsent,
+        match r.dispatch_result() {
+            D::IngressRejected(reason) if reason.proves_non_admission() => {}
+            D::DefinitelyUnsent | D::NonWorkerRejected => {}
             D::WorkerReceipt(receipt) => {
                 if receipt.outcome() == novarocks_execution_types::OperationOutcome::OwnerFailed {
                     self.uncertain = true;
@@ -146,13 +161,12 @@ impl RemoteNodeExecution {
                     }
                     self.confirmed = true;
                 }
-                S::Worker(receipt.outcome())
             }
             _ => {
                 self.uncertain = true;
-                S::TransportUnknown
             }
-        })
+        }
+        Ok(())
     }
 }
 #[cfg(test)]

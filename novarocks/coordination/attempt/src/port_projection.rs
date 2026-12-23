@@ -363,29 +363,12 @@ pub fn local_protocol_refusal(
     )
 }
 
-/// A projection of one canonical Worker acknowledgement, with its original
-/// physical send generation. This value conveys no transport or issue authority.
-#[derive(Clone, Debug)]
-pub struct AbortReceiptFact {
-    pub generation: novarocks_coordination_types::AttemptActionId,
-    pub operation_id: TaskOperationId,
-    pub kind: OperationKind,
-    pub outcome: OperationOutcome,
-    pub receipt: Option<novarocks_execution_types::NodeExecutionReceipt>,
-}
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AbortProjectionError {
-    NotAbortSettlement,
-    MissingOriginalReceipt,
-    WrongReceiptGeneration,
-    WrongOperation,
+pub enum ClosureError {
     WrongKind,
-    WrongOutcome,
-    MissingNodeExecutionReceipt,
     WrongNodeExecution,
     NonClosingReceipt,
     NonClosingOutcome,
-    UnexpectedReceiptGeneration,
 }
 /// Only the original closing Worker receipt supplies isolation evidence.
 /// The caller binds operation and generation to the original request before
@@ -395,7 +378,7 @@ pub fn worker_closure(
     node: NodeExecutionRef,
     outcome: OperationOutcome,
     receipt: &novarocks_execution_types::NodeExecutionReceipt,
-) -> Result<novarocks_coordination_types::logical_port::WorkerClosure, AbortProjectionError> {
+) -> Result<novarocks_coordination_types::logical_port::WorkerClosure, ClosureError> {
     use novarocks_coordination_types::logical_port::WorkerClosure as Closure;
     use novarocks_execution_types::{
         NodeExecutionState as State,
@@ -403,13 +386,13 @@ pub fn worker_closure(
         OperationOutcome::{Accepted, Gone, NodeExecutionTerminalReceipt as Replay},
     };
     if !matches!(kind, Abort | Release) {
-        return Err(AbortProjectionError::WrongKind);
+        return Err(ClosureError::WrongKind);
     }
     if receipt.node_execution() != node {
-        return Err(AbortProjectionError::WrongNodeExecution);
+        return Err(ClosureError::WrongNodeExecution);
     }
     if !receipt.domains().is_empty() {
-        return Err(AbortProjectionError::NonClosingReceipt);
+        return Err(ClosureError::NonClosingReceipt);
     }
     match (kind, outcome, receipt.state(), receipt.termination_cause()) {
         (Release, Accepted, State::Releasing, None) | (_, Replay, State::Releasing, None) => {
@@ -422,85 +405,14 @@ pub fn worker_closure(
         }
         (_, Replay, State::TerminalRetained, reason) => Ok(Closure::TerminalRetained(reason)),
         (_, Gone, State::Gone, reason) => Ok(Closure::Gone(reason)),
-        (_, Accepted | Replay | Gone, _, _) => Err(AbortProjectionError::NonClosingReceipt),
-        _ => Err(AbortProjectionError::NonClosingOutcome),
+        (_, Accepted | Replay | Gone, _, _) => Err(ClosureError::NonClosingReceipt),
+        _ => Err(ClosureError::NonClosingOutcome),
     }
 }
 
-pub fn project_abort_settlement(
-    message: &crate::port_output::AttemptToLogical<AttemptFailure>,
-    resolve: &mut impl FnMut(
-        NodeExecutionRef,
-        TaskOperationId,
-        novarocks_coordination_types::AttemptActionId,
-    ) -> Option<AbortReceiptFact>,
-) -> Result<novarocks_coordination_types::logical_port::AttemptToLogicalBody, AbortProjectionError>
-{
-    use crate::port_output::{AbortIssueSettlement as In, AttemptToLogicalBody as Body};
-    use novarocks_coordination_types::logical_port::{
-        AbortIssueSettlement as Out, AttemptToLogicalBody as Projected,
-    };
-    let Body::AbortSettlement {
-        abort_action,
-        receipt_generation,
-        node_execution,
-        operation_id,
-        settlement,
-        ..
-    } = &message.body
-    else {
-        return Err(AbortProjectionError::NotAbortSettlement);
-    };
-    let settlement = match settlement {
-        In::Worker(outcome) => {
-            let generation =
-                receipt_generation.ok_or(AbortProjectionError::MissingOriginalReceipt)?;
-            let original = resolve(*node_execution, *operation_id, generation)
-                .ok_or(AbortProjectionError::MissingOriginalReceipt)?;
-            if original.generation != generation {
-                return Err(AbortProjectionError::WrongReceiptGeneration);
-            }
-            if original.operation_id != *operation_id {
-                return Err(AbortProjectionError::WrongOperation);
-            }
-            if original.kind != OperationKind::AbortNodeExecution {
-                return Err(AbortProjectionError::WrongKind);
-            }
-            if original.outcome != *outcome {
-                return Err(AbortProjectionError::WrongOutcome);
-            }
-            let receipt = original
-                .receipt
-                .as_ref()
-                .ok_or(AbortProjectionError::MissingNodeExecutionReceipt)?;
-            Out::Worker {
-                outcome: *outcome,
-                closure: worker_closure(original.kind, *node_execution, *outcome, receipt)?,
-            }
-        }
-        original => {
-            if receipt_generation.is_some() {
-                return Err(AbortProjectionError::UnexpectedReceiptGeneration);
-            }
-            match original {
-                In::DefinitelyUnsent => Out::DefinitelyUnsent,
-                In::TransportUnknown => Out::TransportUnknown,
-                In::FailedClosed => Out::FailedClosed,
-                In::Worker(_) => unreachable!(),
-            }
-        }
-    };
-    Ok(Projected::AbortSettlement {
-        abort_action: *abort_action,
-        node_execution: *node_execution,
-        operation_id: *operation_id,
-        settlement,
-    })
-}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PortProjectionError {
     Failure(FailureProjectionError),
-    Abort(AbortProjectionError),
 }
 impl std::fmt::Display for PortProjectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -512,11 +424,6 @@ impl std::error::Error for PortProjectionError {}
 pub fn project_attempt_message(
     message: &crate::port_output::AttemptToLogical<AttemptFailure>,
     resolve_host: &mut impl FnMut(HostFailureRef) -> Option<ExecutionFailureInput>,
-    resolve_abort: &mut impl FnMut(
-        NodeExecutionRef,
-        TaskOperationId,
-        novarocks_coordination_types::AttemptActionId,
-    ) -> Option<AbortReceiptFact>,
 ) -> Result<novarocks_coordination_types::logical_port::AttemptToLogical, PortProjectionError> {
     use crate::port_output::{AttemptTerminal as Terminal, AttemptToLogicalBody as In};
     use novarocks_coordination_types::logical_port as lp;
@@ -524,25 +431,12 @@ pub fn project_attempt_message(
         project_failure(original, resolve_host).map_err(PortProjectionError::Failure)
     };
     let body = match &message.body {
-        In::HeaderDispatch {
-            send,
-            node_execution,
-            operation_id,
-            settlement,
-        } => lp::AttemptToLogicalBody::HeaderDispatch {
-            send: *send,
-            node_execution: *node_execution,
-            operation_id: *operation_id,
-            settlement: *settlement,
-        },
-        In::AbortSettlement { .. } => {
-            project_abort_settlement(message, resolve_abort).map_err(PortProjectionError::Abort)?
-        }
+        In::HeadersReady => lp::AttemptToLogicalBody::HeadersReady,
         In::DiagnosticsPublished => lp::AttemptToLogicalBody::DiagnosticsPublished,
         In::RootStatus(original) => lp::AttemptToLogicalBody::RootStatus(original.clone()),
         In::SealResult { result } => lp::AttemptToLogicalBody::SealResult {
             result: match result {
-                Ok(original) => Ok(original.clone()),
+                Ok(()) => Ok(()),
                 Err(original) => Err(failure(original)?),
             },
         },
@@ -571,7 +465,14 @@ pub fn project_attempt_message(
             lifecycle_runtime_filters,
         } => lp::AttemptToLogicalBody::ConvergenceProgress {
             local_exited: *local_exited,
-            closure: closure.clone(),
+            closure: closure.as_deref().map(|v| match v {
+                novarocks_coordination_types::AttemptConvergenceClosure::Evidence(_) => {
+                    lp::RemoteClosure::AllClosed
+                }
+                novarocks_coordination_types::AttemptConvergenceClosure::RemoteTrackingEnded {
+                    ..
+                } => lp::RemoteClosure::TrackingEnded,
+            }),
             lifecycle_runtime_filters: lifecycle_runtime_filters.clone(),
         },
     };

@@ -478,6 +478,19 @@ impl QueryTaskExecution {
     pub(crate) fn take_counter_changes(&mut self) -> Vec<TaskFinalCounters> {
         std::mem::take(&mut self.counter_changes)
     }
+    pub(crate) fn withdrawn_nodes(&self) -> BTreeSet<NodeExecutionRef> {
+        self.dirty
+            .iter()
+            .filter_map(|&identity| {
+                let task = self.task_by_identity_ref(identity)?;
+                let p = task.node_execution();
+                (task.normally_stood_down()
+                    && !self.requires_task_observation(p)
+                    && !self.remote_node_executions[&p].acknowledged())
+                .then_some(p)
+            })
+            .collect()
+    }
     pub(crate) fn take_dirty(&mut self) -> BTreeSet<TaskIdentity> {
         std::mem::take(&mut self.dirty)
     }
@@ -646,13 +659,25 @@ impl QueryTaskExecution {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn acknowledge_task_reply(
         &mut self,
         stage_id: StageId,
         task_id: TaskId,
         ack: &OperationAcknowledgement,
     ) -> Result<(), TaskExecutionError> {
-        let result = self.acknowledge_task_inner(stage_id, task_id, ack);
+        self.acknowledge_send_member(stage_id, task_id, ack, false)
+    }
+
+    pub(crate) fn acknowledge_send_member(
+        &mut self,
+        stage_id: StageId,
+        task_id: TaskId,
+        ack: &OperationAcknowledgement,
+        early_abort_header_rejected: bool,
+    ) -> Result<(), TaskExecutionError> {
+        let result =
+            self.acknowledge_task_inner(stage_id, task_id, ack, early_abort_header_rejected);
         if ack.kind() == OperationKind::UpdateTask {
             // A terminal can overtake its final split reply. The checked
             // reply consumes the released update, so settle its delivery
@@ -671,6 +696,7 @@ impl QueryTaskExecution {
         stage_id: StageId,
         task_id: TaskId,
         ack: &OperationAcknowledgement,
+        early_abort_header_rejected: bool,
     ) -> Result<(), TaskExecutionError> {
         let stage = self
             .stages
@@ -699,6 +725,11 @@ impl QueryTaskExecution {
                         self.note_accepted_protocol_observation(identity)?;
                     }
                     let settlement = result?;
+                    // Only the rejection caused by this send's own rejected
+                    // header is expected. The Task already applied its verdict.
+                    if early_abort_header_rejected && matches!(settlement,CreateSettlement::FailedClosed(novarocks_execution_types::OperationOutcome::NodeExecutionNotEstablished)){
+                        return Ok(());
+                    }
                     if let CreateSettlement::FailedClosed(_) = settlement {
                         return Err(TaskExecutionError::OperationFailed {
                             task: Some(identity),

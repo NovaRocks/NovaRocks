@@ -18,12 +18,12 @@
 //! Frozen logical execution facts. No field grants access to a host resource.
 
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, ExecutionEffect, IdSeed, LogicalExecutionActorId, MonotonicInstant,
+    AttemptActivationIdentity, ExecutionEffect, LogicalExecutionActorId, MonotonicInstant,
 };
-use novarocks_execution_types::NodeExecutionRef;
+
 use novarocks_execution_types::QueryId;
 use novarocks_result_types::{ClientRowProfile, RootOutputKind};
-use std::{collections::BTreeSet, time::Duration};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalConclusion {
@@ -85,14 +85,12 @@ pub struct ObservationBudgets {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalBudgets {
     pub remote_cleanup_timeout: Duration,
-    pub operation_wait_caps: novarocks_execution_types::OperationWaitCaps,
     pub observation: ObservationBudgets,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InitialAttempt {
     pub activation: AttemptActivationIdentity,
-    pub node_executions: Box<[NodeExecutionRef]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -103,15 +101,12 @@ pub struct LogicalStart {
     pub budgets: LogicalBudgets,
     pub first_attempt: InitialAttempt,
     pub statement_deadline: Option<MonotonicInstant>,
-    pub id_seed: IdSeed,
     pub started_at: MonotonicInstant,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartRefusal {
     ForeignActivation,
-    ForeignNodeExecution,
-    DuplicateNodeExecution,
     InvalidLifecyclePolicy,
     InvalidCarrier,
     MissingCarrier,
@@ -126,15 +121,6 @@ impl LogicalStart {
             || activation.execution().query_id() != self.identity
         {
             return Err(StartRefusal::ForeignActivation);
-        }
-        let mut seen = BTreeSet::new();
-        for node_execution in &self.first_attempt.node_executions {
-            if node_execution.query_execution_id() != activation.execution() {
-                return Err(StartRefusal::ForeignNodeExecution);
-            }
-            if !seen.insert(*node_execution) {
-                return Err(StartRefusal::DuplicateNodeExecution);
-            }
         }
         if let Some(carrier) = self.policy.root_carrier {
             carrier.validate()?;

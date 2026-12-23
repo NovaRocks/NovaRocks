@@ -23,8 +23,8 @@ use novarocks_attempt::{
     port_projection::failure_input,
 };
 use novarocks_coordination_types::{
-    AttemptIssueSettlement, AttemptStopReason, ExecutionFailure, ExecutionFailureSite,
-    LogicalToAttempt, LogicalToAttemptBody, QueryFailureReason,
+    AttemptStopReason, ExecutionFailure, ExecutionFailureSite, LogicalToAttempt,
+    LogicalToAttemptBody, QueryFailureReason,
 };
 use std::collections::BTreeSet;
 #[test]
@@ -72,7 +72,11 @@ fn only_same_send_withdrawal_releases_the_current_establish_generation() {
     let mut run = Run::start();
     let (first, batch) = run.first[0].clone();
     let effects = run.send(first, lost(batch.header().unwrap()));
-    assert!(effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::HeaderDispatch{send,settlement:AttemptIssueSettlement::TransportUnknown,..} if send==first))));
+    assert!(
+        !effects.iter().any(
+            |e| matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::HeadersReady))
+        )
+    );
     run.send(first, lost(&batch.items()[0]));
     run.now = run.core.next_deadline().unwrap();
     let step = run.turn(AttemptInput::Timer);
@@ -87,5 +91,8 @@ fn only_same_send_withdrawal_releases_the_current_establish_generation() {
         effect: next.id,
         outcome: WithdrawalOutcome::DefinitelyUnsent,
     }));
-    assert!(current.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::HeaderDispatch{send,settlement:AttemptIssueSettlement::DefinitelyUnsent,..} if send==next.id))));
+    assert!(matches!(current.round_result, Some(Ok(()))));
+    run.now = run.core.next_deadline().unwrap();
+    let retry = run.turn(AttemptInput::Timer);
+    assert!(retry.effects.iter().any(|e|matches!(&e.body,EffectBody::SendBatch{batch:other} if e.id!=next.id && other.header().unwrap().operation_id()==batch.header().unwrap().operation_id())));
 }

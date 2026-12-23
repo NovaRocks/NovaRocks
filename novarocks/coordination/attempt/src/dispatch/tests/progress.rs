@@ -51,7 +51,7 @@ fn independent_progress_does_not_move_another_operations_deadline() {
 use novarocks_execution_types::{OperationEnvelope, StageId, TaskId, TaskIdentity};
 use std::num::NonZeroU64;
 fn pending(d: &Dispatch) -> usize {
-    d.sends.values().map(BTreeMap::len).sum()
+    d.sends.values().map(|s| s.pending.len()).sum()
 }
 fn burst(count: u32, fanout: bool, bytes: usize) -> (Dispatch, Vec<DispatchBatch>) {
     let mut d = Dispatch::new(
@@ -159,7 +159,7 @@ fn original_sixty_six_large_quotes_wait_at_the_target_bound_and_drain_without_du
         assert_eq!(batch.items().len(), 1);
         let op = batch.items()[0].operation_id();
         let send = AttemptActionId::new(NonZeroU64::new(index as u64 + 1).unwrap());
-        let key = dispatch.take(send, op).unwrap();
+        let (key, _) = dispatch.take(send, op).unwrap();
         assert!(dispatch.take(send, op).is_none());
         dispatch.retire(
             op,
@@ -179,11 +179,11 @@ fn original_ten_hundred_thousand_leaf_fanout_keeps_four_backend_bounds_and_paral
             for op in batch.items() {
                 let id = op.operation_id();
                 let generation = AttemptActionId::new(NonZeroU64::new(index as u64 + 1).unwrap());
-                let key = d.take(generation, id).unwrap();
+                let (key, _) = d.take(generation, id).unwrap();
                 d.retire(id, key, Replay::new(Time::ORIGIN, batch.deadline, d.retry));
             }
         }
-        assert!(d.sends.values().flat_map(|items| items.values()).all(
+        assert!(d.sends.values().flat_map(|items| items.pending.values()).all(
             |key| matches!(key,OperationKey::Task(task,_) if task.worker_process_id()==stalled)
         ));
         assert_eq!(pending(&d), batches[0].items().len());
@@ -208,7 +208,7 @@ fn original_sixty_six_create_burst_preserves_lifecycle_in_the_same_rotation() {
             AttemptActionId::new(NonZeroU64::new(100).unwrap()),
             vec![control],
             Some(Time::from_origin(Duration::from_secs(5))),
-            |_, _| unreachable!(),
+            |_, first| Ok(first.deadline),
         )
         .unwrap();
     assert!(batch.control_progress);

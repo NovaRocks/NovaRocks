@@ -196,14 +196,14 @@ impl Core {
         }
     }
 
-    fn command(&mut self, msg: LogicalToAttempt) -> Result<(), Error> {
+    pub(super) fn command(&mut self, msg: LogicalToAttempt) -> Result<(), Error> {
         match msg.body {
             Command::Stop { reason, failure } => {
                 self.terminal
                     .observe_stop(reason, AttemptFailure::Logical(failure));
                 self.stop_business(false)?;
             }
-            Command::Abort { action, request } => self.actor_abort(action, request)?,
+
             Command::SealRequest => self.root.request()?,
             Command::TerminalControlDemand { root } => {
                 let result = self
@@ -246,14 +246,16 @@ impl Core {
                 } else {
                     self.execution.with_diagnostics(|c, _| c.stop_starting());
                 }
+                self.closing = Some(mode);
                 self.begin_convergence(remote_deadline)?;
                 match mode {
                     Mode::Normal => {
                         self.execution.begin_normal_drain();
-                        self.allow_normal_release();
                     }
-                    Mode::Cleanup => self.stop_business(false)?,
+                    Mode::Cleanup if !self.closed_business => return self.stop_business(false),
+                    Mode::Cleanup => {}
                 }
+                self.select_closes();
             }
         }
         Ok(())
@@ -481,10 +483,16 @@ impl Core {
             self.port(Output::RootStatus(Box::new(projection)))?;
         }
         if let Some(seal) = seal {
-            if seal.result.is_ok() {
-                self.execution.begin_normal_drain();
-            }
-            let result = seal.result.map_err(|err| protocol(schedule(err.message())));
+            let result = match seal.result {
+                Ok(withdrawals) => {
+                    self.execution.begin_normal_drain();
+                    for &p in withdrawals.iter() {
+                        self.header_ready(p)?;
+                    }
+                    Ok(())
+                }
+                Err(err) => Err(protocol(schedule(err.message()))),
+            };
             self.port(Output::SealResult { result })?;
         }
         Ok(())
@@ -516,7 +524,9 @@ impl Core {
         }
         let (_, token) = self.issue()?;
         let facts = TerminalFacts {
-            success_ready: self.root.sealed() && self.execution.normal_drain_started(),
+            success_ready: self.root.sealed()
+                && self.execution.normal_drain_started()
+                && self.remaining_headers == 0,
 
             wake,
             selected_task: self.execution.selected_task_failure(),
@@ -549,6 +559,7 @@ impl Core {
     fn advance(&mut self, wake: TerminalWake) -> Result<(), Error> {
         if !self.closed_business {
             self.execution.propagate_demand()?;
+            self.close_withdrawn_nodes()?;
         }
         self.retire_timers();
         self.tick_sends()?;

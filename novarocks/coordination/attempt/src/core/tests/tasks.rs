@@ -21,33 +21,34 @@ use super::*;
 #[test]
 fn dispatch_continuation_preserves_original_effects_and_settlement_order() {
     let (core, step) = boot(start());
-    let mut headers = BTreeSet::new();
+
     let mut sent = BTreeSet::new();
     assert!(step.effects.windows(2).all(|pair| pair[0].id < pair[1].id));
     for effect in step.effects {
-        match effect.body {
-            EffectBody::Port(message) => {
-                if let Output::HeaderDispatch {
-                    send,
-                    settlement: Settlement::TransportOwned,
-                    ..
-                } = message.body
-                {
-                    assert!(headers.insert(send));
-                }
-            }
-            EffectBody::SendBatch { batch } => {
-                assert!(headers.remove(&effect.id));
-                assert_eq!(batch.items().len(), 1);
-                assert_eq!(batch.header().unwrap().kind(), Kind::CreationHeader);
-                assert!(sent.insert(batch.backend));
-                assert_eq!(batch.deadline, core.now.saturating_add(core.budget));
-            }
-            _ => {}
+        if let EffectBody::SendBatch { batch } = effect.body {
+            let p = core
+                .execution
+                .graph()
+                .node_execution_on_backend(batch.backend)
+                .unwrap();
+            assert_eq!(
+                core.execution
+                    .remote_node_execution(p)
+                    .unwrap()
+                    .header
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .in_flight,
+                Some(effect.id)
+            );
+            assert_eq!(batch.items().len(), 1);
+            assert_eq!(batch.header().unwrap().kind(), Kind::CreationHeader);
+            assert!(sent.insert(batch.backend));
+            assert_eq!(batch.deadline, core.now.saturating_add(core.budget));
         }
     }
     assert_eq!(sent.len(), 3);
-    assert!(headers.is_empty());
 }
 #[test]
 fn first_batch_may_be_header_only_but_every_individual_operation_must_fit() {
@@ -245,7 +246,7 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
             .any(|e| matches!(&e.body,EffectBody::SendBatch{batch}
         if batch.items().iter().any(|op|op.kind()==Kind::ReleaseNodeExecution)))
     );
-    core.allow_normal_release();
+    converge(&mut core, Mode::Normal);
     let (release, op) = core
         .effects
         .iter()
@@ -334,8 +335,14 @@ fn busy_first_batch_preserves_the_original_deadline_and_prior_uncertainty() {
             send = batches(&step).next().unwrap().0;
         }
         let step = submit(&mut core, send, ingress_busy(header));
-        assert!(step.effects.iter().any(|effect| matches!(&effect.body,
-            EffectBody::Port(m) if matches!(m.body, Output::HeaderDispatch { settlement: Settlement::PreWorkerRejected, .. }))));
+        assert!(!step.stop_producing);
+        assert_eq!(
+            core.execution
+                .remote_node_execution(p)
+                .unwrap()
+                .may_have_started(),
+            prior_unknown
+        );
         let step = submit(&mut core, send, ingress_busy(item));
         assert!(!step.stop_producing && batches(&step).next().is_none());
         assert_eq!(

@@ -95,7 +95,7 @@ impl Geometry {
         Ok(())
     }
 }
-use crate::remote_operation::{RemoteOperation, Replay};
+use crate::remote_operation::Replay;
 use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -146,6 +146,12 @@ impl OperationKey {
     }
 }
 
+#[derive(Debug)]
+struct SendMembers {
+    pending: BTreeMap<TaskOperationId, OperationKey>,
+    early_abort_header_rejected: bool,
+}
+
 type Alarm = (Time, TaskOperationId, OperationKey);
 
 #[derive(Debug)]
@@ -156,8 +162,7 @@ pub(crate) struct Dispatch {
     statement: Option<Time>,
     deadlines: BTreeSet<Alarm>,
     retries: BTreeSet<Alarm>,
-    sends: BTreeMap<AttemptActionId, BTreeMap<TaskOperationId, OperationKey>>,
-    pub(crate) nodes: BTreeMap<TaskOperationId, RemoteOperation<OperationIntent>>,
+    sends: BTreeMap<AttemptActionId, SendMembers>,
 }
 
 impl Dispatch {
@@ -175,7 +180,6 @@ impl Dispatch {
             deadlines: BTreeSet::new(),
             retries: BTreeSet::new(),
             sends: BTreeMap::new(),
-            nodes: BTreeMap::new(),
         }
     }
 
@@ -232,15 +236,7 @@ impl Dispatch {
             let id = op.operation_id();
             let key = items[&id];
             let replay = Replay::new(now, end, self.retry);
-            let until = match key {
-                OperationKey::Header(_) | OperationKey::Task(..) => dispatch(key, replay)?,
-                _ => self
-                    .nodes
-                    .entry(id)
-                    .or_insert_with(|| RemoteOperation::new(op.clone()))
-                    .state
-                    .dispatch(generation, replay)?,
-            };
+            let until = dispatch(key, replay)?;
             self.deadlines.insert((until, id, key));
             deadline = deadline.min(until);
         }
@@ -263,7 +259,13 @@ impl Dispatch {
                 op.with_max_wait(wait)
             })
             .collect();
-        self.sends.insert(generation, items);
+        self.sends.insert(
+            generation,
+            SendMembers {
+                pending: items,
+                early_abort_header_rejected: false,
+            },
+        );
         Ok(DispatchBatch {
             backend,
             lane,
@@ -278,7 +280,7 @@ impl Dispatch {
         self.sends
             .get(&send)
             .into_iter()
-            .flat_map(|items| items.keys().copied())
+            .flat_map(|items| items.pending.keys().copied())
             .collect()
     }
     pub(crate) fn withdrawable(&self) -> impl Iterator<Item = AttemptActionId> + '_ {
@@ -286,6 +288,7 @@ impl Dispatch {
             .iter()
             .filter(|(_, items)| {
                 items
+                    .pending
                     .values()
                     .any(|key| !matches!(key, OperationKey::Close(_)))
             })
@@ -295,13 +298,20 @@ impl Dispatch {
         &mut self,
         send: AttemptActionId,
         id: TaskOperationId,
-    ) -> Option<OperationKey> {
+    ) -> Option<(OperationKey, bool)> {
         let items = self.sends.get_mut(&send)?;
-        let key = items.remove(&id)?;
-        if items.is_empty() {
+        let key = items.pending.remove(&id)?;
+        let expected = items.early_abort_header_rejected;
+        if items.pending.is_empty() {
             self.sends.remove(&send);
         }
-        Some(key)
+        Some((key, expected))
+    }
+
+    pub(crate) fn reject_header_after_abort(&mut self, send: AttemptActionId) {
+        if let Some(items) = self.sends.get_mut(&send) {
+            items.early_abort_header_rejected = true;
+        }
     }
 
     // Header membership cannot be decided until every item in this send
@@ -359,16 +369,24 @@ impl Dispatch {
         }
     }
 
-    pub(crate) fn finish_node(&mut self, id: TaskOperationId) {
-        if let Some(op) = self.nodes.get_mut(&id) {
-            let key = OperationKey::of(&op.request).expect("indexed node operation");
-            let stopped = op.state.replay.take();
-            if op.state.in_flight.is_none() {
-                self.nodes.remove(&id);
-            }
-            if let Some(replay) = stopped {
-                self.retire(id, key, replay);
-            }
+    pub(crate) fn shorten(
+        &mut self,
+        id: TaskOperationId,
+        key: OperationKey,
+        timer: &mut Replay,
+        end: Time,
+    ) {
+        if end >= timer.deadline {
+            return;
+        }
+        self.deadlines.remove(&(timer.deadline, id, key));
+        timer.deadline = end;
+        self.deadlines.insert((end, id, key));
+        if let Some(at) = timer.retry_at
+            && at >= end
+        {
+            self.retries.remove(&(at, id, key));
+            timer.retry_at = None;
         }
     }
 }

@@ -422,7 +422,7 @@ impl LogicalExecutionCore {
         if !finished || !sealed || self.visibility.end(activation).is_none() {
             return Ok(());
         }
-        let headers_ready = attempt.stand_down.headers_ready();
+        let headers_ready = attempt.headers_ready;
         if self.start.policy.output == LogicalOutputMode::ResultStream
             && self.end_waiter.is_some()
             && self

@@ -35,7 +35,7 @@ pub(super) fn observe(
 ) -> AttemptInput {
     let status = TaskStatus::try_new_with_installed(
         run.task(index),
-        TaskStatusVersion::new(4).unwrap(),
+        TaskStatusVersion::new(if state == TaskState::Finished { 5 } else { 4 }).unwrap(),
         state,
         None,
         TaskOutputFacts::new(state == TaskState::Finished),
@@ -157,7 +157,7 @@ fn install_graph(
     (run, streams, send, op)
 }
 
-fn success(run: &mut Run, step: AttemptStep) -> Vec<AttemptEffect> {
+pub(super) fn success(run: &mut Run, step: AttemptStep) -> Vec<AttemptEffect> {
     assert!(
         matches!(step.round_result, Some(Ok(()))),
         "{:?}",
@@ -234,14 +234,14 @@ fn a_withdrawn_task_settles_its_waiting_update_without_a_terminal() {
     }
 }
 
-fn report(send: Action, reply: OperationReply) -> AttemptInput {
+pub(super) fn report(send: Action, reply: OperationReply) -> AttemptInput {
     AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
         generation: send,
         reply,
         reply_contract_violation: false,
     }))
 }
-fn creating() -> (Run, SubscriptionRequest, Action, OperationIntent) {
+pub(super) fn creating() -> (Run, SubscriptionRequest, Action, OperationIntent) {
     let (mut run, header_send, _) = pending_header();
     let effects = run.confirm(2);
     let stream = effects
@@ -350,7 +350,7 @@ fn retry(run: &mut Run, original: &OperationIntent, end: Time) -> Action {
     send
 }
 
-fn create_ack(item: &OperationIntent, status: TaskStatus) -> OperationReply {
+pub(super) fn create_ack(item: &OperationIntent, status: TaskStatus) -> OperationReply {
     worker(
         item,
         OperationOutcome::Accepted,
@@ -527,7 +527,7 @@ fn a_reply_after_the_terminal_status_keeps_its_own_verdict() {
     }
 }
 
-fn local(op: &OperationIntent, result: LocalDispatchResult) -> OperationReply {
+pub(super) fn local(op: &OperationIntent, result: LocalDispatchResult) -> OperationReply {
     let mut reply = lost(op);
     let OperationReplyResult::Local { result: actual, .. } = &mut reply.result else {
         unreachable!()
@@ -707,7 +707,7 @@ fn an_unsent_retry_preserves_the_prior_unknown() {
     }
 }
 
-fn pending_header() -> (Run, Action, OperationIntent) {
+pub(super) fn pending_header() -> (Run, Action, OperationIntent) {
     let mut input = start();
     // The last Task fits alone, but not beside its header.
     input
@@ -729,7 +729,7 @@ fn pending_header() -> (Run, Action, OperationIntent) {
     (run, send, batch.header().unwrap().clone())
 }
 
-fn replay_header(run: &mut Run, original: &OperationIntent) -> (Action, DispatchBatch) {
+pub(super) fn replay_header(run: &mut Run, original: &OperationIntent) -> (Action, DispatchBatch) {
     run.now = run.core.next_deadline().unwrap();
     let step = run.turn(AttemptInput::Timer);
     let effects = success(run, step);
@@ -774,6 +774,7 @@ fn require_cleanup(run: &mut Run, header: &OperationIntent) {
         },
     }));
     let mut effects = run.apply(step);
+    assert!(sends(&effects).any(|(_,op)|matches!(op,OperationIntent::AbortNodeExecution(a) if a.node_execution()==*node_execution)));
     run.now = deadline;
     let step = run.turn(AttemptInput::Timer);
     effects.extend(run.apply(step));
@@ -860,6 +861,12 @@ fn a_first_reply_that_proves_nothing_still_aborts_the_node() {
 }
 
 pub(super) fn withdrawable_source(sibling: bool) -> (Run, SubscriptionRequest) {
+    source_with_peer(sibling.then_some(ExchangeDeliveryRequirement::MustDrain))
+}
+
+pub(super) fn source_with_peer(
+    peer: Option<ExchangeDeliveryRequirement>,
+) -> (Run, SubscriptionRequest) {
     let mut input = start();
     let graph = &mut input.plan.graph;
     graph
@@ -867,7 +874,7 @@ pub(super) fn withdrawable_source(sibling: bool) -> (Run, SubscriptionRequest) {
         .get_mut(&ExchangeEdgeId::new(2).unwrap())
         .unwrap()
         .delivery = ExchangeDeliveryRequirement::DemandDriven;
-    if sibling {
+    if let Some(delivery) = peer {
         let mut extra = graph.tasks[&TaskId::new(3).unwrap()].clone();
         let task = TaskIdentity::new(
             graph.root.query_execution_id(),
@@ -880,12 +887,17 @@ pub(super) fn withdrawable_source(sibling: bool) -> (Run, SubscriptionRequest) {
         extra.creation.resource = novarocks_attempt::start::PayloadRef(id(45));
         graph.tasks.insert(task.task_id(), extra);
         graph.stages.insert(task.stage_id(), Box::new([task]));
-        let mut edge = graph.edges[&ExchangeEdgeId::new(1).unwrap()].clone();
+        let destination = if delivery == ExchangeDeliveryRequirement::MustDrain {
+            1
+        } else {
+            2
+        };
+        let mut edge = graph.edges[&ExchangeEdgeId::new(destination).unwrap()].clone();
         edge.edge = ExchangeEdgeId::new(3).unwrap();
         edge.producer_stage = task.stage_id();
         edge.producers = Box::new([task]);
         edge.destination_node = novarocks_execution_types::descriptor::FragmentNodeId::new(3);
-        edge.delivery = ExchangeDeliveryRequirement::MustDrain;
+        edge.delivery = delivery;
         graph.edges.insert(edge.edge, edge);
     }
     let mut run = Run::from_start(input);
@@ -907,7 +919,7 @@ pub(super) fn withdrawable_source(sibling: bool) -> (Run, SubscriptionRequest) {
     (run, stream)
 }
 
-fn stand_down(run: &mut Run, stream: &SubscriptionRequest) -> Vec<AttemptEffect> {
+pub(super) fn stand_down(run: &mut Run, stream: &SubscriptionRequest) -> Vec<AttemptEffect> {
     let step = run.turn(observe(run, stream, 1, TaskState::Flushing));
     success(run, step)
 }

@@ -16,19 +16,13 @@
 // under the License.
 
 //! Passive messages exchanged by the logical execution and attempt cores.
-//!
-//! The writer delivers replies in order. Send and abort identities
-//! correlate asynchronous operations with their original decisions.
 
 use crate::{
-    AttemptActionId, AttemptActivationIdentity, AttemptComputationCut, AttemptConvergenceClosure,
-    AttemptConvergenceMode, AttemptIssueSettlement, AttemptRootProjection, AttemptStopReason,
-    ExecutionFailure, MonotonicInstant, ResultNodeExecutionWithdrawal, RuntimeFilterDiagnostic,
+    AttemptActivationIdentity, AttemptComputationCut, AttemptConvergenceMode,
+    AttemptRootProjection, AttemptStopReason, ExecutionFailure, MonotonicInstant,
+    RuntimeFilterDiagnostic,
 };
-use novarocks_execution_types::{
-    AbortCause, AbortNodeExecution, NodeExecutionRef, NodeExecutionState, OperationOutcome,
-    TaskIdentity, TaskOperationId,
-};
+use novarocks_execution_types::{AbortCause, NodeExecutionState, TaskIdentity};
 
 /// The original decision survives both intermediate states and expiry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -56,17 +50,11 @@ impl WorkerClosure {
     }
 }
 
-/// The Worker closure is the passive fact selected from the original receipt.
-/// Physical send generations remain private to the attempt's host.
+/// Remote tracking ends independently of local exit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AbortIssueSettlement {
-    DefinitelyUnsent,
-    TransportUnknown,
-    Worker {
-        outcome: OperationOutcome,
-        closure: WorkerClosure,
-    },
-    FailedClosed,
+pub enum RemoteClosure {
+    AllClosed,
+    TrackingEnded,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -90,10 +78,6 @@ pub struct LogicalToAttempt {
 
 #[derive(Clone, Debug)]
 pub enum LogicalToAttemptBody {
-    Abort {
-        action: AttemptActionId,
-        request: AbortNodeExecution,
-    },
     Stop {
         reason: AttemptStopReason,
         failure: ExecutionFailure,
@@ -119,24 +103,10 @@ pub struct AttemptToLogical {
 
 #[derive(Clone, Debug)]
 pub enum AttemptToLogicalBody {
-    /// Report dispatch before the first possible write, then settle that same send.
-    /// A later refusal cannot erase an earlier uncertain delivery.
-    HeaderDispatch {
-        send: AttemptActionId,
-        node_execution: NodeExecutionRef,
-        operation_id: TaskOperationId,
-        settlement: AttemptIssueSettlement,
-    },
-    AbortSettlement {
-        /// The logical core's exact outstanding Abort action.
-        abort_action: AttemptActionId,
-        node_execution: NodeExecutionRef,
-        operation_id: TaskOperationId,
-        settlement: AbortIssueSettlement,
-    },
+    HeadersReady,
     RootStatus(Box<AttemptRootProjection>),
     SealResult {
-        result: Result<std::sync::Arc<[ResultNodeExecutionWithdrawal]>, ExecutionFailure>,
+        result: Result<(), ExecutionFailure>,
     },
     TerminalControlResult {
         result: Result<(), ExecutionFailure>,
@@ -147,7 +117,7 @@ pub enum AttemptToLogicalBody {
     DiagnosticsPublished,
     ConvergenceProgress {
         local_exited: bool,
-        closure: Option<std::sync::Arc<AttemptConvergenceClosure>>,
+        closure: Option<RemoteClosure>,
         lifecycle_runtime_filters: Option<std::sync::Arc<RuntimeFilterDiagnostic>>,
     },
 }

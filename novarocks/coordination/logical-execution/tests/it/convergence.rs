@@ -39,6 +39,7 @@ fn completed() -> Fixture {
         )
     });
     f.ack(cut.action, ActionResult::Backend(BackendFact::Applied));
+    f.all_closed();
     f
 }
 fn resolve(f: &mut Fixture) -> LogicalActionId {
@@ -65,7 +66,7 @@ fn normal_completion_uses_the_task_boundary_and_emits_no_abort_or_stop() {
         f.core.facts().conclusion(),
         Some(LogicalConclusion::Succeeded)
     );
-    assert!(!f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::Stop{..}|LogicalToAttemptBody::Abort{..}))));
+    assert!(!f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::Stop{..}))));
     assert!(f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::BeginConvergence{mode:novarocks_coordination_types::AttemptConvergenceMode::Normal,..}))));
     f.send(LogicalInput::Timer);
     assert_eq!(
@@ -184,6 +185,9 @@ fn original_early_retirement(terminal: OriginalTerminal) {
     ) {
         assert_eq!(f.core.facts().failure(), Some(&error), "{terminal:?}");
     }
+    if !activation_refused && !matches!(terminal, OriginalTerminal::Success) {
+        f.all_closed();
+    }
     let preparation = f.take(|b| {
         matches!(
             b,
@@ -267,9 +271,7 @@ fn resources_and_attempt_local_exit_remain_independent_until_retirement() {
     );
     f.port(AttemptToLogicalBody::ConvergenceProgress {
         local_exited: true,
-        closure: Some(std::sync::Arc::new(AttemptConvergenceClosure::Evidence(
-            Vec::new(),
-        ))),
+        closure: None,
         lifecycle_runtime_filters: None,
     });
     assert!(!f.core.facts().attempt().cleanup_complete);
@@ -464,6 +466,7 @@ fn cancellation_stops_an_issued_relay_before_local_exit() {
         LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
     )));
     f.acknowledge_original_read_close(activation(1));
+    f.all_closed();
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })

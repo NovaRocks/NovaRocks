@@ -36,7 +36,7 @@ use novarocks_execution_types::{
     TerminationDetail, failure::FailureProjection,
 };
 
-fn streams() -> (Run, [SubscriptionRequest; 3]) {
+pub(super) fn streams() -> (Run, [SubscriptionRequest; 3]) {
     let mut run = Run::start();
     let streams = std::array::from_fn(|index| {
         let effects = run.confirm(index);
@@ -67,7 +67,7 @@ fn frame(run: &Run, stream: &SubscriptionRequest, event: ObservationEvent) -> At
     ))
 }
 
-fn status(
+pub(super) fn status(
     run: &Run,
     streams: &[SubscriptionRequest; 3],
     index: usize,

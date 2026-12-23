@@ -586,7 +586,7 @@ fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
                 MaxWait::new(end.saturating_duration_since(now).min(retry.rpc_timeout())).unwrap()
             );
             assert_eq!(state.in_flight, Some(generation));
-            assert_eq!(dispatch.take(generation, id), Some(key));
+            assert_eq!(dispatch.take(generation, id), Some((key, false)));
             state.receive(generation).unwrap();
             if matches!(outcome, Outcome::Success) && now > past_rpc_timeout {
                 dispatch.retire(id, key, state.replay.take().unwrap());

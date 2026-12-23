@@ -17,6 +17,7 @@
 
 //! An ordered prefix updates the affected protocol owners. Only real external
 //! dependencies (including publication) may delay the next protocol action.
+mod closing;
 mod observations;
 mod sends;
 mod subscriptions;
@@ -33,9 +34,7 @@ use crate::{
     graph::TaskGraph,
     ids::OperationIds,
     input::*,
-    port_output::{
-        AbortIssueSettlement, AttemptTerminal, AttemptToLogical, AttemptToLogicalBody as Output,
-    },
+    port_output::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody as Output},
     publication::{
         ProtocolMembership,
         protocol_cursor::{ProtocolPublicationCursor, PublicationApplyDisposition},
@@ -46,9 +45,9 @@ use crate::{
 };
 use novarocks_coordination_types::{
     AttemptActionId as Action, AttemptActivationIdentity, AttemptConvergenceMode as Mode,
-    AttemptIssueSettlement as Settlement, AttemptNodeExecutionConvergence as Evidence,
-    AttemptRequestToken as Token, AttemptRootFailure, AttemptRootProjection, CounterObservation,
-    LogicalToAttemptBody as Command, MonotonicInstant as Time,
+    AttemptNodeExecutionConvergence as Evidence, AttemptRequestToken as Token, AttemptRootFailure,
+    AttemptRootProjection, CounterObservation, LogicalToAttemptBody as Command,
+    MonotonicInstant as Time,
 };
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, NodeExecutionRef as Part, OperationEnvelope,
@@ -72,7 +71,7 @@ fn protocol(err: Error) -> AttemptFailure {
 #[derive(Debug)]
 pub struct AttemptStep {
     pub stop_producing: bool,
-    /// Transfer in order. Record HeaderDispatch before the matching SendBatch.
+    /// Transfer effects in order.
     pub effects: Vec<AttemptEffect>,
     pub diagnostic_failure: Option<AttemptFailure>,
     pub round_result: Option<Result<(), AttemptFailure>>,
@@ -103,10 +102,10 @@ pub struct Core {
     headers: BTreeMap<Part, Header>,
     confirmed_headers: BTreeSet<Part>,
     dispatch: Dispatch,
-    aborts: BTreeMap<Op, Action>,
-    closure_started: BTreeMap<Part, Time>,
+    remaining_headers: usize,
     closed_business: bool,
-    normal_release_permitted: bool,
+    business_succeeded: bool,
+    closing: Option<Mode>,
     expected_sent: bool,
     counters_closed: bool,
     failure_counters: bool,
@@ -264,13 +263,13 @@ impl Core {
             publication,
             last_root: None,
             observe_dev_root,
+            remaining_headers: projected.len(),
             headers: projected,
             confirmed_headers: BTreeSet::new(),
             dispatch: Dispatch::new(wait_caps, max_error_duration, retry, statement_deadline),
-            aborts: BTreeMap::new(),
-            closure_started: BTreeMap::new(),
             closed_business: false,
-            normal_release_permitted: false,
+            business_succeeded: false,
+            closing: None,
             expected_sent: false,
             counters_closed: false,
             failure_counters: false,

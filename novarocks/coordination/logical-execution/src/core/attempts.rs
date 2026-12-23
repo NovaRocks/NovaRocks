@@ -41,36 +41,7 @@ impl LogicalExecutionCore {
         let activation = message.activation;
         self.attempt_mut(activation)?;
         match message.body {
-            AttemptToLogicalBody::HeaderDispatch {
-                send,
-                node_execution,
-                operation_id,
-                settlement,
-            } => {
-                self.attempt_mut(activation)?
-                    .stand_down
-                    .observe_dispatch(node_execution, send, operation_id, settlement)
-                    .map_err(|_| CoreFault::UnexpectedInput)?;
-            }
-            AttemptToLogicalBody::AbortSettlement {
-                abort_action,
-                node_execution,
-                operation_id,
-                settlement,
-            } => {
-                let now = self.now;
-                let result = self.attempt_mut(activation)?.stand_down.settle(
-                    now,
-                    activation,
-                    abort_action,
-                    node_execution,
-                    operation_id,
-                    settlement,
-                );
-                if let Err(error) = result {
-                    self.conclude_failure(Self::local_error(&error));
-                }
-            }
+            AttemptToLogicalBody::HeadersReady => self.attempt.headers_ready = true,
             AttemptToLogicalBody::RootStatus(projection) => {
                 let root = projection.status.identity();
                 if root.query_execution_id() != activation.execution() {
@@ -102,33 +73,10 @@ impl LogicalExecutionCore {
                 let succeeded = result.is_ok();
                 let attempt = self.attempt_mut(activation)?;
                 let root = attempt.root.as_mut().ok_or(CoreFault::UnexpectedInput)?;
-                // A malformed withdrawal must not seal the root or clear an earlier row.
-                if let Ok(withdrawals) = &result
-                    && withdrawals.iter().any(|w| {
-                        w.activation() != activation
-                            || w.root() != root.root()
-                            || w.node_execution().worker_process_id()
-                                == root.root().worker_process_id()
-                            || !attempt.stand_down.contains(w.node_execution())
-                    })
-                {
-                    return Err(CoreFault::UnexpectedInput);
-                }
                 root.settle(RootControlKind::Seal, succeeded)
                     .map_err(|_| CoreFault::UnexpectedInput)?;
-                match result {
-                    Ok(withdrawals) => {
-                        for withdrawal in withdrawals.iter() {
-                            attempt
-                                .stand_down
-                                .withdraw(withdrawal.node_execution())
-                                .map_err(|_| CoreFault::UnexpectedInput)?;
-                        }
-                    }
-                    Err(failure) => self.accept_attempt_failure(
-                        activation,
-                        FailureReport::from_attempt(&failure),
-                    )?,
+                if let Err(failure) = result {
+                    self.accept_attempt_failure(activation, FailureReport::from_attempt(&failure))?;
                 }
             }
             AttemptToLogicalBody::TerminalControlResult { result } => {
@@ -149,7 +97,7 @@ impl LogicalExecutionCore {
                         && !self.business_closed()
                         && !self.scope_cancellation_requested
                     {
-                        if self.attempt.stand_down.headers_ready() {
+                        if self.attempt.headers_ready {
                             self.state
                                 .conclude(activation, LogicalConclusion::Succeeded)
                                 .expect(
@@ -190,10 +138,13 @@ impl LogicalExecutionCore {
                 closure,
                 lifecycle_runtime_filters,
             } => {
-                let now = self.now;
                 let attempt = self.attempt_mut(activation)?;
                 if let Some(closure) = closure {
-                    Self::observe_closure(attempt, now, &closure)?;
+                    attempt.remote = RemoteProgress {
+                        closure_confirmed: closure
+                            == novarocks_coordination_types::logical_port::RemoteClosure::AllClosed,
+                        tracking_complete: true,
+                    };
                 }
                 if local_exited {
                     attempt.convergence.observe_attempt_local_exit();

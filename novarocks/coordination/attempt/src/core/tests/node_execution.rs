@@ -292,13 +292,21 @@ fn delayed_original_start_after_stop_never_reopens_business_or_replaces_its_fail
 }
 
 #[test]
-fn actor_abort_uses_measured_control_input_and_owner_failed_never_closes_node_execution() {
+fn abort_uses_measured_control_input_and_owner_failed_never_closes_node_execution() {
     let (mut core, _) = boot(start());
     let p = *core.headers.keys().next().unwrap();
-    let op = core.execution.issue_operation_id();
-    let request = AbortNodeExecution::new(op, p, AbortCause::QueryFailed);
-    core.actor_abort(Action::new(id(902)), request).unwrap();
-    let flight = &core.dispatch.nodes[&op];
+    converge(&mut core, Mode::Cleanup);
+    let flight = core
+        .execution
+        .remote_node_execution(p)
+        .unwrap()
+        .close
+        .as_ref()
+        .unwrap()
+        .operation
+        .as_ref()
+        .unwrap();
+    let op = flight.request.operation_id();
     assert!(flight.request.requires_control_progress());
     let failure = worker(
         &flight.request,
@@ -309,7 +317,16 @@ fn actor_abort_uses_measured_control_input_and_owner_failed_never_closes_node_ex
         .unwrap();
     assert!(!core.execution.remote_node_execution(p).unwrap().closed());
     assert!(!core.convergence.resolved(p));
-    assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::AbortSettlement{settlement:AbortIssueSettlement::FailedClosed,..}))));
+    assert!(
+        core.execution
+            .remote_node_execution(p)
+            .unwrap()
+            .close
+            .as_ref()
+            .unwrap()
+            .operation
+            .is_none()
+    );
 }
 #[test]
 fn original_authorized_close_and_create_reply_permutations() {
@@ -327,7 +344,7 @@ fn original_authorized_close_and_create_reply_permutations() {
         } else {
             submit(&mut core, send, confirmed(header));
         }
-        core.allow_normal_release();
+        converge(&mut core, Mode::Normal);
         core.stop_business(true).unwrap();
         let close = core
             .effects
@@ -354,11 +371,17 @@ fn original_authorized_close_and_create_reply_permutations() {
                 .any(|e| matches!(e.body,EffectBody::Withdraw{effect} if effect==send))
         );
         assert!(
-            core.dispatch.nodes.values().all(|r| r
-                .state
-                .replay
-                .as_ref()
-                .is_none_or(|p| p.retry_at.is_none()))
+            core.headers
+                .keys()
+                .filter_map(|&p| core
+                    .execution
+                    .remote_node_execution(p)
+                    .unwrap()
+                    .close
+                    .as_ref()?
+                    .operation
+                    .as_ref())
+                .all(|r| r.state.replay.as_ref().is_none_or(|p| p.retry_at.is_none()))
         );
     }
 }
@@ -379,7 +402,7 @@ fn wrong_old_or_cached_process_reply_cannot_advance_another_original_row() {
     assert!(!core.convergence.local_exited);
 }
 #[test]
-fn cleanup_keeps_the_original_stop_and_leaves_abort_to_logical_execution() {
+fn cleanup_keeps_the_original_stop_and_aborts_dispatched_nodes() {
     use novarocks_coordination_types::{AttemptStopReason, LogicalToAttempt};
     let (mut core, initial) = boot(start());
     let (first, batch) = batches(&initial).next().unwrap();
@@ -407,7 +430,12 @@ fn cleanup_keeps_the_original_stop_and_leaves_abort_to_logical_execution() {
         },
     };
     let step = core.turn(core.now, AttemptInput::Port(msg)).unwrap();
-    assert!(batches(&step).next().is_none());
+    assert_eq!(
+        batches(&step)
+            .filter(|(_, b)| b.items()[0].kind() == Kind::AbortNodeExecution)
+            .count(),
+        core.headers.len()
+    );
     assert_eq!(core.terminal.stop_reason(), Some(original));
 }
 
@@ -469,10 +497,18 @@ fn a_permanent_abort_failure_is_neither_a_close_nor_permission_to_resend() {
     ] {
         let (mut core, _) = boot(start());
         let p = *core.headers.keys().next().unwrap();
-        let op = core.execution.issue_operation_id();
-        let request = AbortNodeExecution::new(op, p, AbortCause::QueryFailed);
-        core.actor_abort(Action::new(id(902)), request).unwrap();
-        let flight = &core.dispatch.nodes[&op];
+        converge(&mut core, Mode::Cleanup);
+        let flight = core
+            .execution
+            .remote_node_execution(p)
+            .unwrap()
+            .close
+            .as_ref()
+            .unwrap()
+            .operation
+            .as_ref()
+            .unwrap();
+        let op = flight.request.operation_id();
         let mut failure = lost(&flight.request);
         let OperationReplyResult::Local {
             result: dispatch, ..
@@ -485,6 +521,15 @@ fn a_permanent_abort_failure_is_neither_a_close_nor_permission_to_resend() {
             .unwrap();
         assert!(!core.execution.remote_node_execution(p).unwrap().closed());
         assert!(!core.convergence.resolved(p));
-        assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::AbortSettlement{settlement:AbortIssueSettlement::FailedClosed,..}))), "{result:?}");
+        assert!(
+            core.execution
+                .remote_node_execution(p)
+                .unwrap()
+                .close
+                .as_ref()
+                .unwrap()
+                .operation
+                .is_none()
+        );
     }
 }

@@ -19,12 +19,11 @@
 //! Stateful cases exercise the public Core; no old reducer or permit is built.
 use crate::fixtures::attempt::{AttemptFixture, backend_failure};
 use crate::support::*;
-use novarocks_coordination_types::AttemptIssueSettlement;
-use novarocks_execution_types::OperationOutcome;
+
 use std::num::NonZeroU64;
 fn internal_decoded_nonempty() -> (AttemptFixture, InternalEndReceiptId) {
     let mut r = AttemptFixture::new(LogicalOutputMode::InternalResultStream);
-    r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+    r.f.port(AttemptToLogicalBody::HeadersReady);
     let status = TaskStatus::try_new(
         root(1),
         TaskStatusVersion::new(3).unwrap(),
