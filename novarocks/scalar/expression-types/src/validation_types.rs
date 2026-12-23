@@ -111,7 +111,7 @@ impl std::fmt::Display for TypeIssueMessage<'_> {
     }
 }
 impl<'a> TypeIssue<'a> {
-    fn new(definition: ExprId, message: impl Into<TypeIssueMessage<'a>>) -> Self {
+    pub(crate) fn new(definition: ExprId, message: impl Into<TypeIssueMessage<'a>>) -> Self {
         Self {
             definition,
             message: message.into(),

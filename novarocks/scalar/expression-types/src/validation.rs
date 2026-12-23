@@ -296,15 +296,24 @@ pub(crate) fn validate_core<'a, H>(
                 "local value is outside its Let body",
             ));
         }
-        if matches!(root.scope, RootScope::AggregateCallback(_))
-            != matches!(expression.kind, ExprKind::Lambda { .. })
-            || (matches!(root.scope, RootScope::AggregateCallback(_))
-                && root.demand != EvaluationDemand::Value)
-        {
+        if matches!(root.scope, RootScope::AggregateCallback(_)) {
+            if !matches!(expression.kind, ExprKind::Lambda { .. })
+                || root.demand != EvaluationDemand::Value
+            {
+                return Err(ValidationFailure::invalid(
+                    Some(root.definition),
+                    Some(root_id),
+                    "callback root requires a lambda with value demand",
+                ));
+            }
+        } else if matches!(expression.kind, ExprKind::Lambda { .. }) {
             return Err(ValidationFailure::invalid(
                 Some(root.definition),
-                Some(root_id),
-                "callback root requires a lambda with value demand",
+                None,
+                UnitMessage::Type(validation_types::TypeIssue::new(
+                    root.definition,
+                    validation_types::TypeIssueMessage::LambdaPlacement(None),
+                )),
             ));
         }
         if expression.lambda_scope.is_some() {
