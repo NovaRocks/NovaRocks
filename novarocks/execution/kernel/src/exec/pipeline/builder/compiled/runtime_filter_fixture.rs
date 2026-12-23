@@ -191,7 +191,7 @@ pub(super) fn with_kind(
 
 pub(super) fn requirement(binding_id: u32) -> BindingRequirement {
     BindingRequirement::RuntimeFilter {
-        binding_id: i32::try_from(binding_id).unwrap(),
+        binding_id: std::num::NonZeroU32::new(binding_id).unwrap(),
     }
 }
 
@@ -285,7 +285,6 @@ impl ControlledSubscription {
         self.published.notify_observers();
     }
 
-    #[cfg(test)]
     pub(super) fn records(&self) -> Vec<&'static str> {
         self.records.lock().expect("records lock").clone()
     }
@@ -589,4 +588,246 @@ pub fn run_scan_membership_for_test(
         runtime.shutdown_sink_io().unwrap();
         (chunk, claims)
     })
+}
+
+/// The join's producer: the decoded membership it submitted, and whether
+/// its one partition closed.
+#[derive(Default)]
+pub(super) struct Producer {
+    pub(super) values: Mutex<BTreeSet<i64>>,
+    pub(super) submits: Mutex<u64>,
+    pub(super) closed: Mutex<Option<(u32, u64)>>,
+    pub(super) failed: Mutex<Vec<execution::RuntimeFilterProducerFailure>>,
+}
+
+impl execution::RuntimeFilterProducer for Producer {
+    fn max_contribution_bytes(&self) -> usize {
+        1 << 20
+    }
+
+    fn submit(
+        &self,
+        _: execution::PartitionId,
+        _: execution::ProducerSequence,
+        contribution: execution::RuntimeFilterContribution,
+    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
+    {
+        let digest = contribution.contract_digest();
+        let decoded = execution::contribution::decode_contribution(
+            contribution.canonical_bytes(),
+            &digest,
+            execution::contribution::ContributionCodecExpectation::membership(
+                &DataType::Int64,
+                digest,
+            ),
+            usize::MAX,
+        )
+        .expect("a canonical membership contribution");
+        let execution::contribution::RuntimeFilterContribution::Membership(domain) = decoded else {
+            panic!("a membership producer submits membership: {decoded:?}");
+        };
+        let execution::contribution::MembershipValues::Int64(submitted) = domain.values() else {
+            panic!("an Int64 build key submits Int64 values");
+        };
+        self.values
+            .lock()
+            .expect("values")
+            .extend(submitted.iter().copied());
+        *self.submits.lock().expect("submits") += 1;
+        Ok(execution::RuntimeFilterSubmitOutcome::Applied)
+    }
+
+    fn close_partition(
+        &self,
+        partition: execution::PartitionId,
+        sequence: execution::ProducerSequence,
+    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
+    {
+        *self.closed.lock().expect("closed") = Some((partition.get(), sequence.get()));
+        Ok(execution::RuntimeFilterSubmitOutcome::Completed)
+    }
+
+    fn fail(
+        &self,
+        reason: execution::RuntimeFilterProducerFailure,
+    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
+    {
+        self.failed.lock().expect("failed").push(reason);
+        Ok(execution::RuntimeFilterSubmitOutcome::TerminalNoop)
+    }
+}
+
+/// Connect three independently compiled fragments through the real exchange.
+/// The loopback passes only the membership decoded from the build driver.
+#[cfg(novarocks_dev_controls)]
+pub fn run_partitioned_membership_for_test(
+    build: Arc<LocalProgram>,
+    probe: Arc<LocalProgram>,
+    join: Arc<LocalProgram>,
+    batch: RecordBatch,
+    producer_id: u32,
+    consumer_id: u32,
+    functions: Arc<SealedExecutionFunctionSet>,
+) -> (BTreeSet<i64>, Vec<Chunk>, Vec<&'static str>) {
+    use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
+    use crate::exec::pipeline::{
+        binding::{ExchangeBindings, ScanBindings},
+        executor::prepare_compiled_program_with_sink_materializer,
+    };
+    use crate::runtime::task::{
+        exchange::materialize_compiled_exchange_receivers,
+        instance::{ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment},
+        io::{NoopTaskEventSink, exchange::test_support::Fixture},
+        sink::MaterializedCompiledSink,
+    };
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::FragmentNodeId;
+    use std::num::NonZeroUsize;
+
+    let (runtime, _memory, _pump) =
+        crate::runtime::execution_runtime::component_worker_runtime(functions);
+    let fixture = Fixture::with_runtime(runtime.clone());
+    let join_id = UniqueId::new(1, 1);
+    let build_id = UniqueId::new(1, 2);
+    let probe_id = UniqueId::new(1, 3);
+    let receiver = |p: &LocalProgram| p.graph().stream_branches().next().unwrap().dest_node_id();
+    let sources = BTreeMap::from([(receiver(&build), build_id), (receiver(&probe), probe_id)]);
+    let assignments = ExchangeInputAssignments::new(
+        sources
+            .keys()
+            .map(|&id| {
+                (
+                    FragmentNodeId::new(id),
+                    ExchangeInputAssignment::new(NonZeroUsize::MIN),
+                )
+            })
+            .collect(),
+    );
+    let receivers = materialize_compiled_exchange_receivers(
+        &join,
+        Some(fixture.task(join_id)),
+        &assignments,
+        fixture.port.clone(),
+        Some(&fixture.creation(join_id)),
+    )
+    .unwrap();
+    for registration in receivers.registrations {
+        let key = registration.key;
+        fixture.port.register(registration).unwrap();
+        fixture.bind(key, &[sources[&key.node_id]]);
+    }
+    let prepare = |program: Arc<LocalProgram>,
+                   id: UniqueId,
+                   sink,
+                   exchanges,
+                   scans,
+                   session: Option<execution::RuntimeFilterSessionRef>| {
+        let state = fixture
+            .state(id)
+            .as_ref()
+            .clone()
+            .with_runtime_filter_session(session);
+        prepare_compiled_program_with_sink_materializer(
+            program,
+            |_, authors| {
+                authors.seal().unwrap();
+                Ok(MaterializedCompiledSink::single(sink))
+            },
+            exchanges,
+            scans,
+            Default::default(),
+            Some((id.high(), id.low())),
+            None,
+            1,
+            novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY,
+            Arc::new(state),
+            Arc::new(NoopTaskEventSink),
+            None,
+        )
+        .unwrap()
+    };
+    let send = |program: &Arc<LocalProgram>, id| {
+        fixture
+            .sink(
+                program,
+                &TaskSinkAssignment::StreamDestinations {
+                    destinations: vec![fixture.destination(join_id, 0, 1)],
+                },
+                id,
+                fixture.transport.clone(),
+                None,
+                None,
+            )
+            .unwrap()
+    };
+    let producer = Arc::<Producer>::default();
+    let publisher = Arc::new(FakeSession {
+        producers: BTreeMap::from([(
+            producer_id,
+            producer.clone() as execution::SharedRuntimeFilterProducer,
+        )]),
+        ..FakeSession::default()
+    });
+    let output = ResultSinkBuffer::new();
+    let result = prepare(
+        join,
+        join_id,
+        Box::new(ResultSinkFactory::new(output.clone())),
+        receivers.bindings,
+        ScanBindings::default(),
+        Some(publisher),
+    )
+    .start();
+    let build_sink = send(&build, build_id);
+    prepare(
+        build,
+        build_id,
+        build_sink,
+        ExchangeBindings::default(),
+        ScanBindings::default(),
+        None,
+    )
+    .start()
+    .join()
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while producer.closed.lock().unwrap().is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "producer has not closed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let values = producer.values.lock().unwrap().clone();
+    let subscription = ControlledSubscription::new();
+    subscription.publish(accepting(
+        consumer_id,
+        &values.iter().copied().collect::<Vec<_>>(),
+    ));
+    let scan = *probe.scan_inputs().keys().next().unwrap();
+    let layout = probe.graph().nodes()[scan.index()].output_layout();
+    let input = Chunk::try_new_with_chunk_schema(
+        batch,
+        crate::exec::chunk::ChunkSchema::from_compiled_layout(layout).unwrap(),
+    )
+    .unwrap();
+    let mut scans = ScanBindings::default();
+    scans.insert(SCAN_NODE, FixtureScanOp::new(vec![input], false));
+    let probe_sink = send(&probe, probe_id);
+    let subscriber = FakeSession::consumers(&[(consumer_id, &subscription)]);
+    prepare(
+        probe,
+        probe_id,
+        probe_sink,
+        ExchangeBindings::default(),
+        scans,
+        Some(subscriber),
+    )
+    .start()
+    .join()
+    .unwrap();
+    result.join().unwrap();
+    runtime.shutdown_driver_execution().unwrap();
+    runtime.shutdown_sink_io().unwrap();
+    (values, output.take_chunks(), subscription.records())
 }

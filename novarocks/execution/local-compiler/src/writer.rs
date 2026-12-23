@@ -34,7 +34,7 @@
 //!
 //! Writer statistics are compiled by `writer_statistics`: a writer's partial
 //! calls write its multiplex relation's auxiliary channels, and a finish's
-//! final calls and grouped Unpivot expand them into Root artifact rows.
+//! final calls select statistics in manifest order.
 //! The finish's frozen writer-input purpose survives local multi-writer merging.
 //! A partitioned receiver
 //! retains its exact edge keys for the original per-driver local shuffle.
@@ -644,19 +644,14 @@ pub(crate) struct FinishLoweringInput<'a> {
     pub summaries: novarocks_local_program::PerKind<(ProgramNodeId, &'a StaticLayout)>,
     /// Fresh slots of the Root relation, in field order.
     pub slots: &'a [SlotId],
-    /// Fresh internal slots of the statistics: the grouped Unpivot's
-    /// grouping output followed by one final output per call; empty without
-    /// statistics.
+    /// Grouping output followed by one fresh internal output per final call.
     pub statistics_slots: &'a [SlotId],
-    /// The owning node's unit roots, read by the grouped Unpivot's scalar constants.
-    pub expressions: &'a crate::expressions::RootMap,
 }
 
 /// Lower one admitted finish over its writer multiplex and optional summary. The finish
 /// reads the receiver's layout unchanged as its multiplex relation and
 /// publishes its root relation with the frozen relation names.
 pub(crate) fn lower_finish_with_creation<H>(
-    package: &FragmentPackage,
     node: &PhysicalNode,
     id: ProgramNodeId,
     input: FinishLoweringInput<'_>,
@@ -683,15 +678,11 @@ pub(crate) fn lower_finish_with_creation<H>(
             creation,
         )?;
         let statistics = crate::writer_statistics::lower_finish_statistics(
-            package,
             spec,
             crate::writer_statistics::FinishStatisticsChannels {
                 node: id,
-                physical: node.id,
                 input_slots: child_layout.slots(),
-                root_slots: slots,
                 statistics_slots: input.statistics_slots,
-                expressions: input.expressions,
             },
             &mut work,
             creation,

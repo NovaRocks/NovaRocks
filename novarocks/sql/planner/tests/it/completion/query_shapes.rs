@@ -241,7 +241,7 @@ fn check_wide_boolean_chains_compile() {
     clippy::disallowed_methods,
     reason = "The corpus runs on a bounded planning stack and the test joins the thread."
 )]
-fn generated_sql_shapes_are_not_refused_by_a_structural_bound() {
+fn generated_sql_shapes_produce_valid_plans_on_the_planning_stack() {
     // Match a bounded production planning stack instead of masking deep
     // recursive walks with the former 64 MiB test-only stack.
     std::thread::Builder::new()
@@ -256,48 +256,7 @@ fn check_generated_sql_shapes() {
     for (name, sql) in generated_sql_corpus() {
         let plan = completed_sql(&sql, SqlCompileIntent::Query, 7);
         let physical = plan.plan();
-        // Record the headroom, so a future bound change shows which shape
-        // is closest to it rather than only that something broke.
-        let nodes = physical
-            .fragments()
-            .values()
-            .map(|fragment| fragment.nodes().len())
-            .max()
-            .unwrap_or(0);
-        let expressions = physical
-            .fragments()
-            .values()
-            .map(|fragment| {
-                fragment
-                    .nodes()
-                    .values()
-                    .filter_map(|node| node.expressions.as_ref())
-                    .map(|unit| unit.definitions().len())
-                    .sum::<usize>()
-            })
-            .max()
-            .unwrap_or(0);
-        let values = physical
-            .fragments()
-            .values()
-            .map(|fragment| fragment.values().len())
-            .max()
-            .unwrap_or(0);
-        println!(
-            "{name}: fragments={}, max_nodes={nodes}, max_values={values}, max_expressions={expressions}",
-            physical.fragments().len(),
-        );
-        assert!(
-            nodes <= novarocks_physical_plan::PlanLimits::FROZEN.fragment_nodes,
-            "{name}: {nodes} nodes"
-        );
-        assert!(
-            values <= novarocks_physical_plan::PlanLimits::FROZEN.fragment_values,
-            "{name}: {values} values"
-        );
-        assert!(
-            expressions <= novarocks_physical_plan::PlanLimits::FROZEN.fragment_expressions,
-            "{name}: {expressions} expressions"
-        );
+        novarocks_physical_plan::validate_plan(physical)
+            .unwrap_or_else(|error| panic!("invalid completed plan for {name}: {error}"));
     }
 }

@@ -152,10 +152,8 @@ fn actual_plan_and_package_publication_refuse_missing_ordinal_and_full_type_mism
 }
 
 #[test]
-fn actual_peer_fragments_project_their_own_constants_without_global_local_charge() {
-    // Compact Null stores no per-row buffers. Each real backing is locally
-    // admissible, while the two backing row facts exceed the fragment profile.
-    let rows = novarocks_physical_plan::MAX_FRAGMENT_DYNAMIC_ITEMS / 2 + 100;
+fn actual_peer_fragments_project_their_own_constant_backings() {
+    let rows = 4;
     let ty = FunctionValueType::new(DataType::Null, true);
     let mut explicit_policy = policy();
     explicit_policy.max_rows = rows as u64;
@@ -189,8 +187,7 @@ fn actual_peer_fragments_project_their_own_constants_without_global_local_charge
     let plan = plan_builder(&fragments, table.clone())
         .finish_observed(&Control::good())
         .unwrap();
-    // Giving a local package the global table is a real resource/closure error;
-    // extraction must project before the package's local envelope is applied.
+    // Each package owns only its referenced pools. A peer's pool is unused here.
     assert!(matches!(
         novarocks_physical_plan::FragmentPackage::try_new(
             package_input(fragments[0].clone(), table),
@@ -198,31 +195,14 @@ fn actual_peer_fragments_project_their_own_constants_without_global_local_charge
             &Control::good()
         ),
         Err(novarocks_physical_plan::FragmentPackageError::Constant(
-            ConstantReferenceError::Structure(_)
+            ConstantReferenceError::UnusedPools
         ))
     ));
-    let mut pruning = BTreeMap::new();
-    for fragment in &fragments {
-        let mut projected = ConstantPools::empty();
-        let id = if fragment.id().get() == 93 {
-            0
-        } else {
-            u32::MAX
-        };
-        projected
-            .insert(
-                ConstantPoolId::new(id),
-                plan.constants().entries()[&ConstantPoolId::new(id)].clone(),
-            )
-            .unwrap();
-        let input = package_input(fragment.clone(), projected);
-        pruning.insert(fragment.id(), input.pruning);
-    }
+
     let packages = novarocks_physical_plan::extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &package_admissions(&plan),
         &Control::good(),
     )

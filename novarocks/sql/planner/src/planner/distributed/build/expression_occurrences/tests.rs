@@ -35,6 +35,7 @@ use novarocks_physical_plan::{
     ValueOrigin, WindowBound, WindowCallSpec, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
     WindowSpec,
 };
+use novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES;
 use novarocks_scalar_types::{
     ControlShape, EvaluationDemand, ExpressionControlFlowError, ExpressionInvocation,
     ExpressionUseId, FunctionArgumentEvaluation, GuardKind, RegionGuard,

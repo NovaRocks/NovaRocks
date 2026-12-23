@@ -34,7 +34,7 @@
 //! Writer statistics run the program's prepared writer calls: the writer's
 //! partial operator feeds the existing sparse `AGGREGATE_PARTIAL` packer, and
 //! the finish's compiled statistics owner replaces the plan-tree final
-//! aggregate and grouped Unpivot behind the finish's own coverage checks.
+//! aggregate and target selection behind the finish's own coverage checks.
 
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
@@ -93,8 +93,7 @@ pub(crate) fn compiled_table_writer_factory(
         )));
     };
     let partial_aggregate_factory =
-        WriterPartialOperatorFactory::try_new(program, id, Arc::clone(error))?
-            .map(|factory| Arc::new(factory) as Arc<dyn OperatorFactory>);
+        WriterPartialOperatorFactory::try_new(program, id, Arc::clone(error))?;
     let projection = CompiledWriterProjection::try_new(Arc::clone(program), id, Arc::clone(error))?;
     let relation = WriterMultiplexRelationTemplate::try_new(writer_multiplex_layout)?;
     if relation.slots() != node.output_layout().slots() {

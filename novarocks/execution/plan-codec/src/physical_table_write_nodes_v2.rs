@@ -34,9 +34,6 @@ use crate::{
     physical_node_v2::*,
     physical_properties_v2 as properties,
     physical_value_v2::EncodedValues,
-    physical_writer_grouped_unpivot_v2::{
-        self as grouped, GroupedNodeAdmission, GroupedProjection,
-    },
     physical_writer_schema_v2::{
         self as schema, WriterSchemaNodeAdmission, WriterSchemaProjection,
         WriterSchemaProjectionLimits,
@@ -359,7 +356,11 @@ fn encode_finish_summaries(
     }
     Ok(out)
 }
-fn encode_model(n: &p::PhysicalNode, b: &Body<'_>) -> Result<(Model, usize), Error> {
+fn encode_model(
+    n: &p::PhysicalNode,
+    b: &Body<'_>,
+    w: &mut CompileCheckpoints<'_>,
+) -> Result<(Model, usize), Error> {
     let c = calls(b).len();
     let (list, refs, backing) = match b {
         Body::Writer(t) => (
@@ -406,16 +407,29 @@ fn encode_model(n: &p::PhysicalNode, b: &Body<'_>) -> Result<(Model, usize), Err
             )?,
         ),
     };
-    Ok((
-        base(
-            n.inputs.len(),
-            n.required_inputs.len(),
-            n.output.columns.len(),
-            list,
-            refs,
-        )?,
-        add(physical_header_floor(n)?, backing)?,
-    ))
+    let mut m = base(
+        n.inputs.len(),
+        n.required_inputs.len(),
+        n.output.columns.len(),
+        list,
+        refs,
+    )?;
+    let mut floor = add(physical_header_floor(n)?, backing)?;
+    if let Body::Finish(t) = b {
+        let targets = &t.statistics_targets;
+        m.items = add(m.items, targets.len())?;
+        m.request::<wire::WriterStatisticsTarget>(targets.len(), 1)?;
+        floor = add(floor, bytes::<p::WriterStatisticsTarget>(targets.len())?)?;
+        for target in targets {
+            w.step()?;
+            let count = target.final_outputs.len();
+            m.items = add(m.items, count)?;
+            m.refs = add(m.refs, count)?;
+            m.request::<u32>(count, 1)?;
+            floor = add(floor, bytes::<p::ValueId>(count)?)?;
+        }
+    }
+    Ok((m, floor))
 }
 fn decode_model(
     n: &wire::PhysicalNode,
@@ -492,16 +506,35 @@ fn decode_model(
             )
         }
     };
-    Ok((
-        base(
-            n.input_node_ids.len(),
-            n.required_inputs.len(),
-            port.value_ids.len(),
-            list,
-            refs,
-        )?,
-        add(wire_header_floor(n, port)?, backing?)?,
-    ))
+    let mut m = base(
+        n.input_node_ids.len(),
+        n.required_inputs.len(),
+        port.value_ids.len(),
+        list,
+        refs,
+    )?;
+    let mut floor = add(wire_header_floor(n, port)?, backing?)?;
+    if let Raw::Finish(t) = b {
+        let targets = &t.statistics_targets;
+        m.items = add(m.items, targets.len())?;
+        m.request::<p::WriterStatisticsTarget>(targets.len(), 2)?;
+        floor = add(
+            floor,
+            bytes::<wire::WriterStatisticsTarget>(targets.capacity())?,
+        )?;
+        for target in targets {
+            w.step()?;
+            let count = target.final_output_value_ids.len();
+            m.items = add(m.items, count)?;
+            m.refs = add(m.refs, count)?;
+            m.request::<p::ValueId>(count, 2)?;
+            floor = add(
+                floor,
+                bytes::<u32>(target.final_output_value_ids.capacity())?,
+            )?;
+        }
+    }
+    Ok((m, floor))
 }
 fn prepare_encode(
     n: &p::PhysicalNode,
@@ -540,7 +573,7 @@ fn prepare_encode_core(
     }
     let early = if let Some(callback) = admit.as_mut() {
         let b = physical(n)?;
-        let (mut m, known) = encode_model(n, &b)?;
+        let (mut m, known) = encode_model(n, &b, w)?;
         m.delegated_work = mul(mul(2, calls(&b).len())?, e.aggregates().source_counts())?;
         if matches!(b, Body::Writer(_)) {
             m.delegated_work = add(m.delegated_work, mul(2, values.payloads().source_count())?)?;
@@ -578,7 +611,7 @@ fn prepare_encode_core(
     let b = completed(physical(n), w)?;
     let (mut m, known) = match early {
         Some(counted) => counted,
-        None => encode_model(n, &b)?,
+        None => encode_model(n, &b, w)?,
     };
     m.delegated_work = mul(mul(2, calls(&b).len())?, e.aggregates().source_counts())?;
     if matches!(b, Body::Writer(_)) {
@@ -747,40 +780,6 @@ fn prepare_encode_core(
                 )
             }?;
             merge_schema(&mut m, f, values.count(), l)?;
-            if let Some(g) = &t.grouped_unpivot {
-                let p = GroupedNodeAdmission {
-                    base: m,
-                    values: values.count(),
-                    limits: l.node,
-                };
-                let f = if let Some(callback) = admit.as_mut() {
-                    grouped::preflight_grouped_encode_in(
-                        g,
-                        values,
-                        e,
-                        GroupedProjection {
-                            source,
-                            limits: l.node,
-                            parent: Some(p),
-                        },
-                        &mut **callback,
-                        w,
-                    )
-                } else {
-                    grouped::preflight_grouped_encode_observed(
-                        g,
-                        values,
-                        e,
-                        GroupedProjection {
-                            source,
-                            limits: l.node,
-                            parent: Some(p),
-                        },
-                        w,
-                    )
-                }?;
-                m = p.merge(f)?;
-            }
         }
         _ => {
             return completed(
@@ -822,6 +821,14 @@ fn prepare_encode_core(
             for id in &t.expected_target_ordinals {
                 ordinal(id.get(), w)?;
                 w.step()?;
+            }
+            for target in &t.statistics_targets {
+                ordinal(target.write_target_ordinal.get(), w)?;
+                w.step()?;
+                for id in &target.final_outputs {
+                    reference(id.get(), values, w)?;
+                    w.step()?;
+                }
             }
             for f in t
                 .input_schema
@@ -1116,38 +1123,6 @@ fn prepare_decode_core(
                 )
             }?;
             merge_schema(&mut m, f, e.values().count(), l)?;
-            if let Some(g) = &t.grouped_unpivot {
-                let p = GroupedNodeAdmission {
-                    base: m,
-                    values: e.values().count(),
-                    limits: l.node,
-                };
-                let f = if let Some(callback) = admit.as_mut() {
-                    grouped::preflight_grouped_decode_in(
-                        g,
-                        e,
-                        GroupedProjection {
-                            source,
-                            limits: l.node,
-                            parent: Some(p),
-                        },
-                        &mut **callback,
-                        w,
-                    )
-                } else {
-                    grouped::preflight_grouped_decode_observed(
-                        g,
-                        e,
-                        GroupedProjection {
-                            source,
-                            limits: l.node,
-                            parent: Some(p),
-                        },
-                        w,
-                    )
-                }?;
-                m = p.merge(f)?;
-            }
         }
     }
     let facts = if raw_calls(&b).is_empty() {
@@ -1251,6 +1226,14 @@ fn prepare_decode_core(
             for id in &t.expected_target_ordinals {
                 ordinal(*id, w)?;
                 w.step()?;
+            }
+            for target in &t.statistics_targets {
+                ordinal(target.write_target_ordinal, w)?;
+                w.step()?;
+                for id in &target.final_output_value_ids {
+                    reference(*id, e.values(), w)?;
+                    w.step()?;
+                }
             }
             for f in raw_schema(t.input_schema.as_ref(), w)?
                 .fields
@@ -1378,11 +1361,17 @@ fn emit_encode(
                 input_schema: Some(schema::emit_schema(&t.input_schema, input_schema, w)?),
                 output_schema: Some(schema::emit_schema(&t.output_schema, output_schema, w)?),
                 final_aggregates: encode_calls(&t.final_aggregates, e, w)?,
-                grouped_unpivot: t
-                    .grouped_unpivot
-                    .as_ref()
-                    .map(|g| grouped::emit_encode(g, w))
-                    .transpose()?,
+                statistics_targets: {
+                    let mut targets = reserve(t.statistics_targets.len(), w)?;
+                    for target in &t.statistics_targets {
+                        w.step()?;
+                        targets.push(wire::WriterStatisticsTarget {
+                            write_target_ordinal: target.write_target_ordinal.get(),
+                            final_output_value_ids: encode_ids(&target.final_outputs, w)?,
+                        });
+                    }
+                    targets
+                },
             })
         }
         _ => return Err(invalid("writer type ID view has a different node kind")),
@@ -1467,11 +1456,17 @@ fn emit_decode(
                     w,
                 )?,
                 final_aggregates: decode_calls(&t.final_aggregates, a, w)?,
-                grouped_unpivot: t
-                    .grouped_unpivot
-                    .as_ref()
-                    .map(|g| grouped::emit_decode(g, w))
-                    .transpose()?,
+                statistics_targets: {
+                    let mut targets = reserve(t.statistics_targets.len(), w)?;
+                    for target in &t.statistics_targets {
+                        w.step()?;
+                        targets.push(p::WriterStatisticsTarget {
+                            write_target_ordinal: ordinal(target.write_target_ordinal, w)?,
+                            final_outputs: decode_ids(&target.final_output_value_ids, w)?,
+                        });
+                    }
+                    boxed(targets, w)?
+                },
             })
         }
     };

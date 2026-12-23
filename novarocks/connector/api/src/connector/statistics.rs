@@ -177,8 +177,7 @@ impl StatisticsRequiredAggregation {
     }
 }
 
-/// Generic long-form artifact row produced after an ordinary aggregate and
-/// Unpivot. This carrier contains no connector session or catalog authority.
+/// An aggregate result paired with its original connector requirement.
 #[derive(Clone, Debug)]
 pub struct StatisticsArtifactDraft {
     identity: StatisticsArtifactIdentity,

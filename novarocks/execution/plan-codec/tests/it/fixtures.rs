@@ -125,10 +125,6 @@ pub(super) fn package_with_input(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &BTreeMap::from([(
-            p::FragmentId::new(0),
-            p::FrozenFragmentPruning::try_new(p::FragmentId::new(0), vec![], &Control).unwrap(),
-        )]),
         &BTreeMap::from([(p::FragmentId::new(0), PACKAGE_ADMISSION_FIXTURE)]),
         &Control,
     )

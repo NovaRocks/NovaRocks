@@ -179,20 +179,16 @@ pub fn package_input(
     fragment: crate::Fragment,
     constants: ConstantPools,
 ) -> crate::FragmentPackageInput {
-    let pruning =
-        crate::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control::good()).unwrap();
     crate::FragmentPackageInput {
         constants,
         version: crate::PlanVersionId::try_new([91; 16]).unwrap(),
         fragment,
 
-        pruning,
         cuts: crate::FragmentCuts::default(),
         result: None,
         parameters: novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
-        annotations: Box::default(),
         layouts: Default::default(),
     }
 }

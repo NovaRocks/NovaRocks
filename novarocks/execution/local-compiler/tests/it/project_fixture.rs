@@ -27,8 +27,7 @@ use novarocks_local_compiler::{
 };
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
-    ValueOrigin,
+    NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand, FunctionValueType,
@@ -375,14 +374,11 @@ pub(super) fn package_with_case(
                 constants,
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &FixtureControl)
-                    .unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters,
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             novarocks_local_compiler::testkit::ADMISSION,

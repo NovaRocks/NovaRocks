@@ -18,66 +18,24 @@
 //! Module-only PreparedWriteCommitV1 codec evidence: exact records, limits
 //! refused before a byte is written, bounded turns and no cursor allocation.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
+use super::no_allocation;
 use std::sync::Arc;
 
 use arrow::array::{
-    ArrayRef, BinaryArray, FixedSizeBinaryBuilder, Int8Array, Int32Array, Int64Array, ListArray,
-    MapArray, RecordBatch, StringArray, StructArray,
+    ArrayRef, BinaryArray, FixedSizeBinaryBuilder, Int8Array, Int32Array, Int64Array, RecordBatch,
 };
-use arrow::buffer::OffsetBuffer;
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_connector_api::connector::write_stack::{RootRowKind, root_write_result_schema};
-use novarocks_connector_types::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES;
 use novarocks_result_render::RenderTurnStatus;
 use novarocks_rpc_codec::root_write_commit_codec::*;
 use novarocks_worker_execution::root_write_commit_codec::*;
-
-thread_local! {
-    static TRACK: Cell<bool> = const { Cell::new(false) };
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
-}
-struct Probe;
-fn allocated() {
-    if TRACK.try_with(Cell::get).unwrap_or(false) {
-        let _ = ALLOCATIONS.try_with(|calls| calls.set(calls.get() + 1));
-    }
-}
-// SAFETY: All requests are forwarded unchanged to System; observation uses
-// allocation-free per-thread scalar cells and never allocation contents.
-unsafe impl GlobalAlloc for Probe {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        allocated();
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        allocated();
-        unsafe { System.alloc_zeroed(layout) }
-    }
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
-        allocated();
-        unsafe { System.realloc(ptr, layout, size) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-#[global_allocator]
-static ALLOCATOR: Probe = Probe;
 
 #[derive(Clone)]
 enum ExpectedRecord {
     RowCount(i64),
     DeleteVerification([i64; 3], [u8; 16]),
     Fragment(i32, Vec<u8>),
-    Artifact {
-        target: i32,
-        fields: Vec<i32>,
-        blob: String,
-        body: Vec<u8>,
-        properties: Vec<(String, String)>,
-    },
+    Artifact(i32, Vec<Option<Vec<u8>>>),
     /// Raw kind and presence, for shape refusals.
     Raw {
         kind: i8,
@@ -87,27 +45,19 @@ enum ExpectedRecord {
     },
 }
 
-fn artifact(
-    target: i32,
-    fields: &[i32],
-    blob: &str,
-    body: &[u8],
-    properties: &[(&str, &str)],
-) -> ExpectedRecord {
-    ExpectedRecord::Artifact {
-        target,
-        fields: fields.to_vec(),
-        blob: blob.into(),
-        body: body.to_vec(),
-        properties: properties
-            .iter()
-            .map(|(key, value)| ((*key).into(), (*value).into()))
-            .collect(),
-    }
+fn artifact(target: i32, bodies: &[&[u8]]) -> ExpectedRecord {
+    ExpectedRecord::Artifact(target, bodies.iter().map(|b| Some(b.to_vec())).collect())
 }
-
 fn batch(rows: &[ExpectedRecord]) -> RecordBatch {
-    let schema = root_write_result_schema();
+    let width = rows
+        .iter()
+        .map(|row| match row {
+            ExpectedRecord::Artifact(_, bodies) => bodies.len(),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    let schema = root_write_result_schema(width);
     let mut requested = Vec::new();
     let mut matched = Vec::new();
     let mut insufficient = Vec::new();
@@ -116,15 +66,7 @@ fn batch(rows: &[ExpectedRecord]) -> RecordBatch {
     let mut targets = Vec::new();
     let mut counts = Vec::new();
     let mut fragments: Vec<Option<Vec<u8>>> = Vec::new();
-    let mut field_lengths = Vec::new();
-    let mut field_values = Vec::new();
-    let mut field_valid = Vec::new();
-    let mut blobs: Vec<Option<String>> = Vec::new();
-    let mut bodies: Vec<Option<Vec<u8>>> = Vec::new();
-    let mut entry_lengths = Vec::new();
-    let mut keys = Vec::new();
-    let mut values = Vec::new();
-    let mut entry_valid = Vec::new();
+    let mut statistics = vec![Vec::new(); width];
     for row in rows {
         if let ExpectedRecord::DeleteVerification(counts, fingerprint) = row {
             requested.push(Some(counts[0]));
@@ -141,19 +83,7 @@ fn batch(rows: &[ExpectedRecord]) -> RecordBatch {
             ExpectedRecord::RowCount(count) => (1, None, Some(count), None, None),
             ExpectedRecord::DeleteVerification(_, _) => (4, None, None, None, None),
             ExpectedRecord::Fragment(target, bytes) => (2, Some(target), None, Some(bytes), None),
-            ExpectedRecord::Artifact {
-                target,
-                fields,
-                blob,
-                body,
-                properties,
-            } => (
-                3,
-                Some(target),
-                None,
-                None,
-                Some((fields, blob, body, properties)),
-            ),
+            ExpectedRecord::Artifact(target, bodies) => (3, Some(target), None, None, Some(bodies)),
             ExpectedRecord::Raw {
                 kind,
                 target,
@@ -165,71 +95,25 @@ fn batch(rows: &[ExpectedRecord]) -> RecordBatch {
         targets.push(target);
         counts.push(count);
         fragments.push(fragment);
-        match artifact {
-            Some((fields, blob, body, properties)) => {
-                field_lengths.push(fields.len());
-                field_values.extend(fields);
-                field_valid.push(true);
-                blobs.push(Some(blob));
-                bodies.push(Some(body));
-                entry_lengths.push(properties.len());
-                for (key, value) in properties {
-                    keys.push(key);
-                    values.push(value);
-                }
-                entry_valid.push(true);
-            }
-            None => {
-                field_lengths.push(0);
-                field_valid.push(false);
-                blobs.push(None);
-                bodies.push(None);
-                entry_lengths.push(0);
-                entry_valid.push(false);
-            }
+        for (i, column) in statistics.iter_mut().enumerate() {
+            column.push(artifact.as_ref().and_then(|b| b.get(i)).cloned().flatten());
         }
     }
-    let DataType::List(item) = schema.field(4).data_type() else {
-        unreachable!()
-    };
-    let DataType::Map(entries, false) = schema.field(7).data_type() else {
-        unreachable!()
-    };
-    let DataType::Struct(entry_fields) = entries.data_type() else {
-        unreachable!()
-    };
-    let columns: Vec<ArrayRef> = vec![
+    let mut columns: Vec<ArrayRef> = vec![
         Arc::new(Int8Array::from(kinds)),
         Arc::new(Int32Array::from(targets)),
         Arc::new(Int64Array::from(counts)),
         Arc::new(BinaryArray::from_iter(fragments)),
-        Arc::new(ListArray::new(
-            item.clone(),
-            OffsetBuffer::from_lengths(field_lengths),
-            Arc::new(Int32Array::from(field_values)),
-            Some(field_valid.into()),
-        )),
-        Arc::new(StringArray::from(blobs)),
-        Arc::new(BinaryArray::from_iter(bodies)),
-        Arc::new(MapArray::new(
-            entries.clone(),
-            OffsetBuffer::from_lengths(entry_lengths),
-            StructArray::new(
-                entry_fields.clone(),
-                vec![
-                    Arc::new(StringArray::from(keys)) as ArrayRef,
-                    Arc::new(StringArray::from(values)) as ArrayRef,
-                ],
-                None,
-            ),
-            Some(entry_valid.into()),
-            false,
-        )),
         Arc::new(Int64Array::from(requested)),
         Arc::new(Int64Array::from(matched)),
         Arc::new(Int64Array::from(insufficient)),
         Arc::new(fingerprints.finish()),
     ];
+    columns.extend(
+        statistics
+            .into_iter()
+            .map(|values| Arc::new(BinaryArray::from_iter(values)) as ArrayRef),
+    );
     RecordBatch::try_new(schema, columns).unwrap()
 }
 
@@ -249,11 +133,7 @@ fn encode(batch: RecordBatch, totals: WriteCommitTotals, output: usize) -> Encod
         error: None,
     };
     loop {
-        TRACK.with(|track| track.set(true));
-        ALLOCATIONS.with(|calls| calls.set(0));
-        let turn = encoder.step(&mut buffer);
-        TRACK.with(|track| track.set(false));
-        assert_eq!(ALLOCATIONS.with(Cell::get), 0, "cursor step allocated");
+        let turn = no_allocation(|| encoder.step(&mut buffer));
         let turn = match turn {
             Ok(turn) => turn,
             Err(error) => {
@@ -287,55 +167,89 @@ fn records(mut bytes: &[u8]) -> Vec<(WriteCommitRecordHeader, Vec<u8>)> {
 }
 
 #[test]
-fn summary_fragment_and_artifact_records_are_exact() {
+fn one_row_per_target_yields_manifest_records_and_counts_only_complete_frames() {
     let rows = [
-        ExpectedRecord::Fragment(2, b"frag".to_vec()),
-        artifact(2, &[7, 3], "theta", &[0, 255], &[("k", "vv"), ("a", "")]),
-        ExpectedRecord::RowCount(41),
+        ExpectedRecord::RowCount(11),
+        ExpectedRecord::Fragment(1, vec![23]),
+        artifact(0, &[b"Sa", b"Sb", b"Sc"]),
+        artifact(1, &[b"Tb", b"Ta"]),
+        ExpectedRecord::DeleteVerification([6, 5, 1], [4; 16]),
     ];
-    let encoded = encode(batch(&rows), WriteCommitTotals::default(), 1 << 20);
-    assert!(encoded.error.is_none());
-    assert_eq!(encoded.completed, 3);
-    let records = records(&encoded.bytes);
-    assert_eq!(records.len(), 3);
-    assert_eq!(records[0].0.kind(), RootRowKind::PreparedFragment);
-    assert_eq!(records[0].0.target(), 2);
-    assert_eq!(records[0].1, b"frag");
-    let (header, payload) = &records[1];
-    assert_eq!(header.kind(), RootRowKind::ArtifactDraft);
-    assert_eq!(
-        (
-            header.field_count(),
-            header.blob_type_bytes(),
-            header.body_bytes()
-        ),
-        (2, 5, 2)
-    );
-    assert_eq!((header.property_count(), header.property_bytes()), (2, 4));
-    let mut expected = Vec::new();
-    expected.extend_from_slice(&7_i32.to_le_bytes());
-    expected.extend_from_slice(&3_i32.to_le_bytes());
-    expected.extend_from_slice(b"theta");
-    expected.extend_from_slice(&[0, 255]);
-    for (key, value) in [("k", "vv"), ("a", "")] {
-        expected.extend_from_slice(&(key.len() as u32).to_le_bytes());
-        expected.extend_from_slice(key.as_bytes());
-        expected.extend_from_slice(&(value.len() as u32).to_le_bytes());
-        expected.extend_from_slice(value.as_bytes());
+    let whole = encode(batch(&rows), WriteCommitTotals::default(), 65536);
+    assert_eq!(whole.error, None);
+    whole.totals.finish().unwrap();
+    assert_eq!(whole.completed, 8);
+    let encoded = records(&whole.bytes);
+    assert_eq!(encoded[0].0.row_count(), 11);
+    assert_eq!(encoded[1].0.target(), 1);
+    assert_eq!(encoded[1].1, [23]);
+    for (i, (target, ordinal, body)) in [
+        (0, 0, b"Sa"),
+        (0, 1, b"Sb"),
+        (0, 2, b"Sc"),
+        (1, 0, b"Tb"),
+        (1, 1, b"Ta"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (h, v) = &encoded[i + 2];
+        assert_eq!(h.kind(), RootRowKind::ArtifactDraft);
+        assert_eq!(
+            (h.target(), h.artifact_ordinal(), h.record_bytes()),
+            (target, ordinal, 38)
+        );
+        assert_eq!(v, body);
     }
-    assert_eq!(payload, &expected);
-    assert_eq!(records[2].0.kind(), RootRowKind::RowCount);
-    assert_eq!(records[2].0.row_count(), 41);
-    assert!(records[2].1.is_empty());
-    assert!(encoded.totals.row_count_seen());
-    encoded.totals.finish().unwrap();
+    for output in [1, 37, 38, 73 + 38] {
+        let split = encode(batch(&rows), WriteCommitTotals::default(), output);
+        assert_eq!(split.error, None);
+        assert_eq!(split.completed, 8);
+        assert_eq!(split.bytes, whole.bytes);
+    }
+}
+#[test]
+fn null_padding_yields_and_resumes_without_recounting_or_reading_the_tail_of_fixed_rows() {
+    let mut bodies = vec![None; WRITE_COMMIT_TURN_WORK * 3];
+    bodies[0] = Some(b"only".to_vec());
+    let b = batch(&[
+        ExpectedRecord::Artifact(5, bodies),
+        ExpectedRecord::RowCount(3),
+    ]);
+    let mut encoder =
+        no_allocation(|| WriteCommitEncoder::try_new(b, WriteCommitTotals::default())).unwrap();
+    let mut out = [0; 256];
+    let first = no_allocation(|| encoder.step(&mut out)).unwrap();
+    assert_eq!(first.status, RenderTurnStatus::Yielded);
+    assert_eq!(first.completed_rows, 1);
+    let view = WriteCommitRecordView::parse(&out[..first.emitted_bytes]).unwrap();
+    assert_eq!(
+        (view.header().target(), view.header().artifact_ordinal()),
+        (5, 0)
+    );
+    assert_eq!(view.body(), b"only");
+    let middle = no_allocation(|| encoder.step(&mut out)).unwrap();
+    assert_eq!(middle.visited_cells, WRITE_COMMIT_TURN_WORK);
+    assert_eq!((middle.emitted_bytes, middle.completed_rows), (0, 0));
+    assert_eq!(middle.status, RenderTurnStatus::Yielded);
+    let mut completed = 0;
+    for _ in 0..2 {
+        let turn = no_allocation(|| encoder.step(&mut out)).unwrap();
+        completed += turn.completed_rows;
+        if turn.status == RenderTurnStatus::InputComplete {
+            assert_eq!(completed, 1);
+            encoder.totals().finish().unwrap();
+            return;
+        }
+    }
+    panic!("a fixed row should only visit the prefix");
 }
 
 #[test]
 fn tiny_outputs_and_large_bodies_produce_identical_bytes_in_bounded_turns() {
     let body = vec![0x5a; 200 * 1024];
     let rows = [
-        artifact(1, &[1], "b", &body, &[]),
+        artifact(1, &[&body]),
         ExpectedRecord::Fragment(1, vec![9; 70 * 1024]),
         ExpectedRecord::RowCount(0),
     ];
@@ -343,22 +257,19 @@ fn tiny_outputs_and_large_bodies_produce_identical_bytes_in_bounded_turns() {
     let tiny = encode(batch(&rows), WriteCommitTotals::default(), 7);
     assert!(whole.error.is_none() && tiny.error.is_none());
     assert_eq!(whole.bytes, tiny.bytes);
-    assert_eq!(records(&whole.bytes)[0].1.len(), 4 + 1 + body.len());
+    assert_eq!(records(&whole.bytes)[0].1.len(), body.len());
 }
 
 #[test]
 fn write_statistics_preserves_a_body_wider_than_the_old_packet_limit() {
     let body = vec![0x5a; 24 << 20];
-    let rows = [
-        artifact(1, &[1], "blob", &body, &[]),
-        ExpectedRecord::RowCount(0),
-    ];
+    let rows = [artifact(1, &[&body]), ExpectedRecord::RowCount(0)];
     let output = encode(batch(&rows), WriteCommitTotals::default(), 1 << 20);
     assert!(output.error.is_none());
     output.totals.finish().unwrap();
     let records = records(&output.bytes);
     assert_eq!(records[0].0.body_bytes(), body.len());
-    assert_eq!(&records[0].1[8..], body.as_slice());
+    assert_eq!(&records[0].1[..], body.as_slice());
 }
 
 #[test]
@@ -402,8 +313,7 @@ fn fragments_larger_than_one_mib_and_more_than_16384_records_are_emitted() {
 }
 
 #[test]
-fn shapes_targets_and_artifact_values_are_refused_before_emission() {
-    let long_value = "v".repeat(MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES);
+fn shapes_and_targets_are_refused_before_emission() {
     let cases = [
         (
             ExpectedRecord::Raw {
@@ -431,26 +341,7 @@ fn shapes_targets_and_artifact_values_are_refused_before_emission() {
             ExpectedRecord::Fragment(-3, vec![1]),
             WriteCommitCodecError::Target,
         ),
-        (
-            artifact(1, &[], "b", &[], &[]),
-            WriteCommitCodecError::FieldIds,
-        ),
-        (
-            artifact(1, &[0], "b", &[], &[]),
-            WriteCommitCodecError::FieldIds,
-        ),
-        (
-            artifact(1, &[1], "", &[], &[]),
-            WriteCommitCodecError::BlobType,
-        ),
-        (
-            artifact(1, &[1], "b", &[], &[("", "v")]),
-            WriteCommitCodecError::PropertyKey,
-        ),
-        (
-            artifact(1, &[1], "b", &[], &[("k", long_value.as_str())]),
-            WriteCommitCodecError::PropertyLimit,
-        ),
+        (artifact(-1, &[b"x"]), WriteCommitCodecError::Target),
     ];
     for (row, error) in cases {
         let encoded = encode(batch(&[row]), WriteCommitTotals::default(), 1 << 20);
@@ -488,7 +379,7 @@ fn header_parse_refuses_forged_declarations() {
     assert_eq!(forged(10, 1), Err(WriteCommitCodecError::HeaderVersion));
     assert_eq!(forged(8, 7), Err(WriteCommitCodecError::Kind));
     assert_eq!(forged(4, 0), Err(WriteCommitCodecError::RecordLength));
-    // A fragment record that also declares an artifact field.
+    // A fragment record that also declares an artifact ordinal.
     assert_eq!(forged(28, 1), Err(WriteCommitCodecError::Shape));
     assert_eq!(
         WriteCommitRecordHeader::parse(&header[..WRITE_COMMIT_HEADER_BYTES - 1]),
@@ -506,39 +397,29 @@ fn header_parse_refuses_forged_declarations() {
 }
 
 #[test]
-fn record_views_return_exactly_what_was_encoded() {
-    let rows = [
-        ExpectedRecord::Fragment(3, b"fragment".to_vec()),
-        artifact(3, &[9, 4], "theta", b"body", &[("k", "v"), ("kk", "")]),
-        ExpectedRecord::RowCount(12),
-    ];
-    let encoded = encode(batch(&rows), WriteCommitTotals::default(), 1 << 20);
-    let mut rest = encoded.bytes.as_slice();
-    let mut views = Vec::new();
-    while !rest.is_empty() {
-        let length = WriteCommitRecordHeader::parse(rest).unwrap().record_bytes();
-        views.push(WriteCommitRecordView::parse(&rest[..length]).unwrap());
-        rest = &rest[length..];
-    }
-    assert_eq!(views[0].fragment(), b"fragment");
-    assert_eq!(views[0].header().target(), 3);
-    assert_eq!(views[1].field_ids().collect::<Vec<_>>(), vec![9, 4]);
-    assert_eq!(views[1].blob_type(), "theta");
-    assert_eq!(views[1].body(), b"body");
+fn record_views_use_a_checked_total_and_non_applicable_words_must_be_zero() {
     assert_eq!(
-        views[1].properties().collect::<Vec<_>>(),
-        vec![("k", "v"), ("kk", "")]
+        WriteCommitRecordHeader::artifact(0, 1, u32::MAX as usize),
+        Err(WriteCommitCodecError::RecordLength)
     );
-    assert_eq!(views[2].header().row_count(), 12);
-    // A record whose property bytes disagree with its header is refused.
-    let length = WriteCommitRecordHeader::parse(&encoded.bytes[views[0].header().record_bytes()..])
+    let mut record = WriteCommitRecordHeader::artifact(5, 17, 3)
         .unwrap()
-        .record_bytes();
-    let start = views[0].header().record_bytes();
-    let mut forged = encoded.bytes[start..start + length].to_vec();
-    let last = forged.len() - 1;
-    forged[last - 4] = 0xff; // corrupt the "kk" key's text
-    assert!(WriteCommitRecordView::parse(&forged).is_err());
+        .bytes()
+        .to_vec();
+    record.extend_from_slice(b"xyz");
+    assert_eq!(&record[28..36], &[17, 0, 0, 0, 3, 0, 0, 0]);
+    let view = WriteCommitRecordView::parse(&record).unwrap();
+    assert_eq!(view.header().target(), 5);
+    assert_eq!(view.header().artifact_ordinal(), 17);
+    assert_eq!(view.body(), b"xyz");
+    for at in [16, 24] {
+        let mut raw = record.clone();
+        raw[at] = 1;
+        assert_eq!(
+            WriteCommitRecordView::parse(&raw).unwrap_err(),
+            WriteCommitCodecError::Shape
+        );
+    }
 }
 
 #[test]
@@ -556,17 +437,17 @@ fn deletion_verification_roundtrips_fixed_little_endian_payload_across_one_byte_
     let record = &output.bytes[first..];
     let view = WriteCommitRecordView::parse(record).unwrap();
     assert_eq!(view.header().kind(), RootRowKind::DeleteVerification);
-    assert_eq!(record.len(), 48 + 40);
-    assert_eq!(&record[48..56], &[3, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&record[56..64], &[2, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&record[64..72], &[1, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&record[72..88], &[9; 16]);
+    assert_eq!(record.len(), 36 + 40);
+    assert_eq!(&record[36..44], &[3, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(&record[44..52], &[2, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(&record[52..60], &[1, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(&record[60..76], &[9; 16]);
     assert_eq!(
         view.delete_verification().unwrap().into_wire(),
         ([3, 2, 1], [9; 16])
     );
     let mut negative = record.to_vec();
-    negative[48..56].copy_from_slice(&(-1i64).to_le_bytes());
+    negative[36..44].copy_from_slice(&(-1i64).to_le_bytes());
     assert_eq!(
         WriteCommitRecordView::parse(&negative).unwrap_err(),
         WriteCommitCodecError::DeleteVerificationCount

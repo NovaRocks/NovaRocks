@@ -75,19 +75,17 @@ fn package_data(fields: Arc<[FieldRef]>, data: p::SystemRelationData) -> p::Frag
             p::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let pruning = p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control).unwrap();
+
     p::FragmentPackage::try_new(
         p::FragmentPackageInput {
             version: p::PlanVersionId::try_new([71; 16]).unwrap(),
             fragment,
-            pruning,
             constants: p::ConstantPools::empty(),
             cuts: p::FragmentCuts::default(),
             result: None,
             parameters: novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         PACKAGE_ADMISSION_FIXTURE,

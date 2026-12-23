@@ -138,7 +138,6 @@ fn a_layout_only_fragment_checks_its_catalog_before_opening_the_layout() {
     let input = FragmentPackageInput {
         version: plan.version(),
         constants: constants.for_fragment(&fragment),
-        pruning: FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
         cuts: fragment_cuts(&plan, id).unwrap(),
         fragment,
         result: None,
@@ -146,7 +145,6 @@ fn a_layout_only_fragment_checks_its_catalog_before_opening_the_layout() {
         scans: BTreeMap::new(),
         writes: BTreeMap::new(),
         layouts: BTreeMap::from([(node, recipe.clone())]),
-        annotations: Box::default(),
     };
     let package = |input| {
         FragmentPackage::try_new(

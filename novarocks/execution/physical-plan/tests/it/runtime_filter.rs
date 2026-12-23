@@ -412,7 +412,7 @@ fn aggregate_topn_runtime_filter_consumer_requires_its_exact_producer_witness() 
         unreachable!();
     };
     *producer = RuntimeFilterWitnessId::new(10_105);
-    assert_local_runtime_filter_rejected_at_both_boundaries(
+    assert_runtime_filter_rejected_by_plan(
         fragment,
         filter,
         "runtime filter Aggregate TopN consumer has no exact producer witness",
@@ -430,7 +430,7 @@ fn aggregate_topn_monotonic_updates_require_live_activation() {
             late_apply: LateApplyGranularity::Batch,
         };
 
-    assert_local_runtime_filter_rejected_at_both_boundaries(
+    assert_runtime_filter_rejected_by_plan(
         fragment,
         filter,
         "monotonic runtime-filter consumer requires non-blocking live-update activation",
@@ -499,13 +499,34 @@ fn cross_fragment_scan_filter_checks_the_local_endpoint_on_each_side() {
         let mut cuts = fragment_cuts(&plan, id).unwrap();
         validate_fragment(fragment, &cuts).unwrap();
         let filter = &mut cuts.runtime_filters[0];
-        assert_eq!(filter.consumers[0].endpoint.fragment, source_id);
-        assert_eq!(filter.producers[0].endpoint.fragment, destination_id);
+        if id == source_id {
+            assert!(filter.producers.is_empty() && filter.equality_witnesses.is_empty());
+            assert_eq!(filter.consumers[0].consumer.endpoint.fragment, id);
+        } else {
+            assert!(filter.consumers.is_empty());
+            assert_eq!(filter.producers[0].endpoint.fragment, id);
+        }
+        let mut wrong_type = fragment_cuts(&plan, id).unwrap();
+        wrong_type.runtime_filters[0].domain = RuntimeFilterDomain::Membership {
+            ty: ValueType::new(DataType::Boolean, false),
+            null_semantics: RuntimeFilterNullSemantics::NeverMatches,
+        };
+        let error = validate_fragment(fragment, &wrong_type).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("runtime filter endpoint type differs from its domain"),
+            "{error}"
+        );
+
         // The projected value exists on both sides of the stream. It is
         // neither the connector output nor the join's build input.
         let root = &fragment.nodes()[&fragment.root()];
         let (endpoint, projected) = if id == source_id {
-            (&mut filter.consumers[0].endpoint, root.output.columns[0])
+            (
+                &mut filter.consumers[0].consumer.endpoint,
+                root.output.columns[0],
+            )
         } else {
             (
                 &mut filter.producers[0].endpoint,
@@ -600,7 +621,7 @@ fn runtime_filter_consumer_requires_a_producer_for_its_exact_equality_witness() 
         }
     }
 
-    assert_local_runtime_filter_rejected_at_both_boundaries(
+    assert_runtime_filter_rejected_by_plan(
         fragment,
         filter,
         "runtime filter consumer equality witness has no producer for the same join key",
@@ -617,6 +638,19 @@ fn assert_local_runtime_filter_rejected_at_both_boundaries(
     let cuts = local_runtime_filter_cuts(&fragment, &filter);
     let independent = validate_fragment(&fragment, &cuts).unwrap_err();
 
+    assert!(
+        independent.to_string().contains(expected),
+        "expected '{expected}' in {independent}"
+    );
+    assert_runtime_filter_rejected_by_plan(fragment, filter, expected, fixture_constants);
+}
+
+fn assert_runtime_filter_rejected_by_plan(
+    fragment: Fragment,
+    filter: RuntimeFilter,
+    expected: &str,
+    fixture_constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
+) {
     let mut builder = PlanBuilder::new(version());
     builder.add_fragment(fragment).unwrap();
     builder.add_runtime_filter(filter).unwrap();
@@ -626,12 +660,10 @@ fn assert_local_runtime_filter_rejected_at_both_boundaries(
     )
     .unwrap_err();
 
-    for error in [independent, whole_plan] {
-        assert!(
-            error.to_string().contains(expected),
-            "expected '{expected}' in {error}"
-        );
-    }
+    assert!(
+        whole_plan.to_string().contains(expected),
+        "expected '{expected}' in {whole_plan}"
+    );
 }
 
 #[test]
@@ -645,7 +677,7 @@ fn complete_once_coverage_requires_the_same_boolean_shape_not_only_the_same_leav
     let witness = filter.producers[0].witness;
     filter.terminal_coverage = coverage([witness], false);
 
-    assert_local_runtime_filter_rejected_at_both_boundaries(
+    assert_runtime_filter_rejected_by_plan(
         fragment,
         filter,
         "complete-once runtime filter has different availability and terminal coverage",
@@ -675,7 +707,7 @@ fn runtime_filter_coverage_depth_is_bounded_without_recursive_values() {
     filter.availability_coverage = coverage.clone();
     filter.terminal_coverage = coverage;
 
-    assert_local_runtime_filter_rejected_at_both_boundaries(
+    assert_runtime_filter_rejected_by_plan(
         fragment,
         filter,
         "runtime filter availability coverage exceeds semantic depth",
@@ -692,11 +724,20 @@ fn membership_filter_rejects_each_contribution_and_completion_matrix_drift() {
         &mut fixture_constants,
     );
 
+    let mut wrong_kind = filter.clone();
+    wrong_kind.kind = RuntimeFilterKind::MinMax;
+    assert_runtime_filter_rejected_by_plan(
+        fragment.clone(),
+        wrong_kind,
+        "runtime filter kind differs from its logical domain",
+        &mut fixture_constants,
+    );
+
     let mut wrong_coverage = filter.clone();
     let witness = wrong_coverage.producers[0].witness;
     wrong_coverage.availability_coverage = coverage([witness], false);
     wrong_coverage.terminal_coverage = coverage([witness], false);
-    assert_local_runtime_filter_rejected_at_both_boundaries(
+    assert_runtime_filter_rejected_by_plan(
         fragment.clone(),
         wrong_coverage,
         "fenced final-domain runtime filter requires null-safe AllOf coverage",
@@ -709,7 +750,7 @@ fn membership_filter_rejects_each_contribution_and_completion_matrix_drift() {
         RuntimeFilterContributionKind::FinalDomainShard,
         RuntimeFilterContributionKind::ProducerClosed,
     ]);
-    assert_local_runtime_filter_rejected_at_both_boundaries(
+    assert_runtime_filter_rejected_by_plan(
         fragment.clone(),
         wrong_contributions,
         "runtime filter producer contributions differ from the channel matrix",
@@ -718,7 +759,7 @@ fn membership_filter_rejects_each_contribution_and_completion_matrix_drift() {
 
     let mut wrong_completion = filter;
     wrong_completion.producers[0].completion = RuntimeFilterCompletion::ProducerClosed;
-    assert_local_runtime_filter_rejected_at_both_boundaries(
+    assert_runtime_filter_rejected_by_plan(
         fragment,
         wrong_completion,
         "runtime filter producer completion differs from the channel matrix",
@@ -911,7 +952,7 @@ fn runtime_filter_safety_must_match_the_exact_consumer_join_semantics() {
         equality: RuntimeFilterEqualityWitnessId::new(999),
     };
 
-    assert_local_runtime_filter_rejected_at_both_boundaries(
+    assert_runtime_filter_rejected_by_plan(
         fragment,
         filter,
         "runtime filter equality witness references differ from their definitions",
@@ -1339,25 +1380,24 @@ fn build_join_build_frontier_plan(
     novarocks_physical_plan::testkit::constant_fixture::publish_plan(builder, fixture_constants)
 }
 
-fn assert_frontier_rejected_at_both_boundaries(
+fn assert_frontier_rejected_by_plan(
     fixture: &JoinBuildFrontierFixture,
     filter: RuntimeFilter,
     fixture_constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
 ) {
     let valid_plan =
         build_join_build_frontier_plan(fixture, fixture.filter.clone(), fixture_constants).unwrap();
-    let fragment = &valid_plan.fragments()[&fixture.target_fragment];
-    let mut cuts = fragment_cuts(&valid_plan, fixture.target_fragment).unwrap();
-    cuts.runtime_filters = Box::from([filter.clone()]);
-    let independent = validate_fragment(fragment, &cuts).unwrap_err();
+    assert!(
+        valid_plan
+            .fragments()
+            .contains_key(&fixture.target_fragment)
+    );
     let whole_plan =
         build_join_build_frontier_plan(fixture, filter, fixture_constants).unwrap_err();
 
-    for error in [independent, whole_plan] {
-        assert!(error.to_string().contains(
-            "runtime filter join-build frontier differs from the exact join input exchange cuts"
-        ));
-    }
+    assert!(whole_plan.to_string().contains(
+        "runtime filter join-build frontier differs from the exact join input exchange cuts"
+    ));
 }
 
 #[test]
@@ -1371,7 +1411,7 @@ fn join_build_frontier_cannot_omit_a_nested_build_subtree_edge() {
         non_build_edges: Box::from([fixture.probe_edge, fixture.outer_sibling_edge]),
     };
 
-    assert_frontier_rejected_at_both_boundaries(&fixture, filter, &mut fixture_constants);
+    assert_frontier_rejected_by_plan(&fixture, filter, &mut fixture_constants);
 }
 
 #[test]
@@ -1385,5 +1425,5 @@ fn join_build_frontier_non_build_partition_includes_outer_sibling_inbound_edges(
         non_build_edges: Box::from([fixture.probe_edge]),
     };
 
-    assert_frontier_rejected_at_both_boundaries(&fixture, filter, &mut fixture_constants);
+    assert_frontier_rejected_by_plan(&fixture, filter, &mut fixture_constants);
 }

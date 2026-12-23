@@ -1141,7 +1141,7 @@ pub fn writer_program(
                         intermediate_input_slot_id: SlotId::new(final_input_slot),
                         final_output_slot_id: SlotId::new(999),
                     }],
-                    unpivot: None,
+                    statistics: None,
                 },
             },
             final_layout.clone(),

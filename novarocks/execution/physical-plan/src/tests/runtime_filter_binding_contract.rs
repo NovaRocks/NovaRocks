@@ -189,4 +189,19 @@ fn plan_numbering_follows_each_fragments_own_attachment_order_and_endpoint_index
         }
     );
     assert!(legacy_v1_numbering(&plan).is_err());
+    assert!(
+        matches!(FragmentCutDerivation::try_new_observed(&plan,&mut crate::validation::plain_validation_work()),Err(FragmentCutDerivationError::Binding(RuntimeFilterBindingError::AbsentRuntimeFilter{fragment,filter})) if filter==extra_id && fragment==FragmentId::new(PARTITIONED_PRODUCER_FRAGMENT))
+    );
+}
+
+#[test]
+fn runtime_filter_numbering_uses_the_last_identity_before_exhaustion() {
+    use crate::runtime_filter_binding::next_binding;
+    let mut last = u32::MAX - 1;
+    assert_eq!(next_binding(&mut last).unwrap().get(), u32::MAX);
+    assert_eq!(
+        next_binding(&mut last),
+        Err(crate::RuntimeFilterBindingError::IdentitySpaceExhausted)
+    );
+    assert_eq!(last, u32::MAX);
 }

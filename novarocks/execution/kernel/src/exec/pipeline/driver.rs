@@ -61,7 +61,7 @@ use super::{
     input::RawInput,
     instance::{BufferedInputAdmission, EdgePull, OperatorInstance},
     shape::{ControlStep, SourceDrain, StepOperator},
-    step::{AdmissionNext, InputResult, NextStep, RootPending, UpstreamPull, WaitFact},
+    step::{AdmissionNext, InputResult, NextStep, UpstreamPull, WaitFact},
 };
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::dispatch_metrics::{DriverTurnEnd, observe_driver_step, observe_driver_turn};
@@ -396,7 +396,7 @@ pub struct Driver {
     edge_retirement: Vec<EdgeRetirement>,
     exit_custody: Arc<DriverExitCustody>,
     process_panic: ProcessPanicCustody,
-    // Before publication only: the producer borrows this grant across yields.
+    // Keep the original grant on the edge even if the producer panics.
     // Once a Chunk exists, its RawInput owns the grant through edge custody.
     edge_root_input: Option<(usize, RootInputPermit)>,
     edge_closed: Vec<bool>,
@@ -858,10 +858,6 @@ impl Driver {
         }
         if (self.exit_started || self.operators[index].exit_has_started())
             && self.operators[index].owner_exit_observed()
-            && !self
-                .edge_retirement
-                .get(index)
-                .is_some_and(EdgeRetirement::workspace_unresolved)
         {
             self.operators[index].dispose_after_observed_exit();
             // Destruction may itself lose physical exit. Observe its original
@@ -1251,7 +1247,7 @@ impl Driver {
             if self
                 .edge_retirement
                 .iter()
-                .any(EdgeRetirement::quantum_unresolved)
+                .any(EdgeRetirement::grant_return_unresolved)
             {
                 // Cleanup health is not an originating execution failure. Stop
                 // data work while original edge/operator exit duties remain.
@@ -1483,9 +1479,6 @@ impl Driver {
                 });
             }
         }
-        if let Some((edge, _)) = self.edge_root_input.as_ref() {
-            dependency.push(ReleaseDependency::RootWorkspace { producer: *edge });
-        }
         for (source, drain) in self.source_drains.iter().enumerate() {
             if matches!(
                 drain,
@@ -1511,20 +1504,19 @@ impl Driver {
                 .iter()
                 .filter(|input| input.is_some())
                 .count(),
-            source_continuation: self.edge_root_input.is_some()
-                || self.source_drains.iter().any(|source| {
-                    matches!(
-                        source,
-                        Some(
-                            SourceDrain::Ready
-                                | SourceDrain::Settle
-                                | SourceDrain::Wait {
-                                    retained_work: true,
-                                    ..
-                                }
-                        )
+            source_continuation: self.source_drains.iter().any(|source| {
+                matches!(
+                    source,
+                    Some(
+                        SourceDrain::Ready
+                            | SourceDrain::Settle
+                            | SourceDrain::Wait {
+                                retained_work: true,
+                                ..
+                            }
                     )
-                }),
+                )
+            }),
             output_progress: self.delivered_rows,
             released_ordinary_bytes: self.released_ordinary_bytes,
         }
@@ -1760,18 +1752,10 @@ impl Driver {
 
             match operator.work_next() {
                 Some(NextStep::Wait(wait)) => {
-                    // A retained root grant is still producing the receiver's
-                    // input. Its workspace wait is input-empty at this edge;
-                    // host capacity/finish waits remain output backpressure.
-                    let root_workspace = self
-                        .edge_root_input
-                        .as_ref()
-                        .is_some_and(|(edge, _)| *edge == index);
-                    output_wait |= !root_workspace
-                        && matches!(
-                            wait.reason,
-                            super::step::WaitReason::Output | super::step::WaitReason::Finish
-                        );
+                    output_wait |= matches!(
+                        wait.reason,
+                        super::step::WaitReason::Output | super::step::WaitReason::Finish
+                    );
                     self.frontier_waits.push(wait.clone());
                 }
                 Some(NextStep::NeedInput | NextStep::Runnable | NextStep::Finished) | None => {}
@@ -2320,15 +2304,12 @@ impl Driver {
 
     fn release_edge_buffers(&mut self) {
         // Move every original carrier into its already-installed exit slot
-        // before invoking any workspace or input destructor.
+        // before invoking any input destructor.
         for (edge, input) in self.edge_retirement.iter_mut().zip(&mut self.edge_chunks) {
             edge.retain_raw(input);
         }
         if let Some((index, permit)) = self.edge_root_input.take() {
             self.edge_retirement[index].retain_upstream(permit);
-            let control = self.runtime_state.error_state();
-            self.edge_retirement[index]
-                .retire_workspace(&control, || self.operators[index].release_root_workspace());
         }
         let control = self.runtime_state.error_state();
         for edge in &mut self.edge_retirement {
@@ -2391,7 +2372,7 @@ impl Driver {
                 && self
                     .edge_retirement
                     .iter()
-                    .any(EdgeRetirement::quantum_unresolved)
+                    .any(EdgeRetirement::grant_return_unresolved)
             {
                 break;
             }
@@ -2529,8 +2510,6 @@ impl Driver {
         {
             let (edge, permit) = self.edge_root_input.take().expect("retired upstream grant");
             self.edge_retirement[edge].retain_upstream(permit);
-            self.edge_retirement[edge]
-                .retire_workspace(&control, || self.operators[edge].release_root_workspace());
             self.edge_retirement[edge].retire(&control);
         }
         for edge in &mut self.edge_retirement[..index] {
@@ -2710,12 +2689,6 @@ impl Driver {
         let upstream = upstream_op;
         let downstream = downstream_op;
 
-        let retained_root_input = self
-            .edge_root_input
-            .as_ref()
-            .is_some_and(|(edge, _)| *edge == e);
-        // A retained grant stays with the same workspace across a real
-        // wait. It does not make the producer's continuation runnable.
         let has_output = draining_source || upstream.has_continuation();
         let control = self.runtime_state.error_state();
         let mut conversions = ValueConversionContext::default();
@@ -2725,11 +2698,7 @@ impl Driver {
                     .as_ref()
                     .map(crate::runtime::query_memory::QueryMemoryBinding::memory_context),
             );
-        let admission = if retained_root_input {
-            UpstreamPull::Uncovered
-        } else {
-            downstream.reserve_upstream(&mut context)?
-        };
+        let admission = downstream.reserve_upstream(&mut context)?;
         let admitted = matches!(admission, UpstreamPull::Uncovered | UpstreamPull::Root(_));
         if e == 0 {
             self.source_output_refused = has_output && !admitted;
@@ -2784,13 +2753,7 @@ impl Driver {
                         .map(crate::runtime::query_memory::QueryMemoryBinding::memory_context),
                 )
                 .with_source_drain(draining_source);
-        let grant = self
-            .edge_root_input
-            .as_ref()
-            .filter(|(edge, _)| *edge == e)
-            .map(|(_, input)| input);
-        let step = upstream.drive_edge(&mut context, grant);
-        let (maybe, pending) = match step {
+        let maybe = match upstream.drive_edge(&mut context) {
             Ok(EdgePull::Complete(step)) => {
                 if let Some(handoff) = step.exchange_handoff {
                     self.edge_retirement[e].retain_exchange_handoff(handoff);
@@ -2802,34 +2765,27 @@ impl Driver {
                 ) {
                     *made_progress = true;
                 }
-                (Ok(step.output), None)
+                Ok(step.output)
             }
-            Ok(EdgePull::Pending(pending)) => (Ok(None), Some(pending)),
             Ok(EdgePull::PublicationRefused { step, failure }) => {
                 let edge = &mut self.edge_retirement[e];
                 edge.retain_exchange_handoff(
                     step.exchange_handoff
                         .expect("refused exchange candidate owns its prefix"),
                 );
-                let mut root_output = false;
                 if let Some(chunk) = step.output {
                     let permit = self
                         .edge_root_input
                         .take_if(|(index, _)| *index == e)
                         .map(|(_, permit)| permit);
-                    root_output = permit.is_some();
                     self.edge_chunks[e] = Some(RawInput::new(chunk, permit));
                 }
                 context.report_failure(failure.clone());
-                if root_output {
-                    edge.finish_output_quantum(&control, || upstream.release_root_workspace());
-                }
-                (Err(failure), None)
+                Err(failure)
             }
-            Err(error) => (Err(error), None),
+            Err(error) => Err(error),
         };
-        if pending.is_none()
-            && !matches!(&maybe, Ok(Some(_)))
+        if !matches!(&maybe, Ok(Some(_)))
             && self
                 .edge_root_input
                 .as_ref()
@@ -2839,11 +2795,7 @@ impl Driver {
                 .edge_root_input
                 .take()
                 .expect("original unused Root grant");
-            self.edge_retirement[e]
-                .finish_unused_quantum(&control, permit, || upstream.release_root_workspace());
-        }
-        if matches!(pending, Some(RootPending::Runnable)) {
-            *made_progress = true;
+            self.edge_retirement[e].return_unused_grant(&control, permit);
         }
         let elapsed = start.elapsed();
         if self.profiler.is_some() {
@@ -2927,16 +2879,7 @@ impl Driver {
             } else {
                 None
             };
-            let root_output = permit.is_some();
-            // Purely install both original owners before the first foreign
-            // workspace action. An unwind cannot implicitly drop `chunk`.
             self.edge_chunks[e] = Some(RawInput::new(chunk, permit));
-            if root_output
-                && !self.edge_retirement[e]
-                    .finish_output_quantum(&control, || upstream.release_root_workspace())
-            {
-                return Ok(true);
-            }
             *made_progress = true;
         }
         self.edge_retirement[e]
@@ -5205,15 +5148,13 @@ mod terminal_signal_tests {
 }
 
 #[cfg(test)]
-mod root_quantum_retirement_tests {
+mod root_grant_retirement_tests {
     use super::*;
-    use crate::exec::pipeline::step::RootStep;
     use crate::runtime::exchange::{ExchangeHandoffObligation, ExchangeReceiverPin};
     use crate::runtime::execution_health::ExecutionHealth;
     use crate::runtime::task::io::{
         RootInputAdmission, RootInputAuthority, RootResultWriteSpec, RootWorkExitProgress,
     };
-    use std::mem::ManuallyDrop;
     use std::sync::atomic::AtomicUsize;
 
     struct Storage {
@@ -5227,49 +5168,9 @@ mod root_quantum_retirement_tests {
             self.drops.fetch_add(1, Ordering::SeqCst);
         }
     }
-    struct Primary {
-        data: ManuallyDrop<Arc<Storage>>,
-        drops: Arc<[AtomicUsize; 2]>,
-    }
-    struct Secondary {
-        _data: ManuallyDrop<Arc<Storage>>,
-        drops: Arc<[AtomicUsize; 2]>,
-    }
-    impl Drop for Primary {
-        fn drop(&mut self) {
-            self.drops[0].fetch_add(1, Ordering::SeqCst);
-            let data = unsafe { ManuallyDrop::take(&mut self.data) };
-            std::panic::panic_any(Secondary {
-                _data: ManuallyDrop::new(data),
-                drops: self.drops.clone(),
-            });
-        }
-    }
-    impl Drop for Secondary {
-        fn drop(&mut self) {
-            self.drops[1].fetch_add(1, Ordering::SeqCst);
-            panic!("unknown secondary must remain in its original bounded cell");
-        }
-    }
-    struct Workspace {
-        data: Option<Arc<Storage>>,
-        fault: bool,
-        opaque: Arc<[AtomicUsize; 2]>,
-    }
-    impl Drop for Workspace {
-        fn drop(&mut self) {
-            if self.fault {
-                std::panic::panic_any(Primary {
-                    data: ManuallyDrop::new(self.data.take().unwrap()),
-                    drops: self.opaque.clone(),
-                });
-            }
-        }
-    }
     #[derive(Default)]
     struct Counters {
         pulls: AtomicUsize,
-        workspace: AtomicUsize,
         accepted: AtomicUsize,
         source_drop: AtomicUsize,
         sink_drop: AtomicUsize,
@@ -5277,16 +5178,13 @@ mod root_quantum_retirement_tests {
         closes: AtomicUsize,
     }
     struct RootSource {
-        authority: RootInputAuthority,
+        waiting: Option<WaitFact>,
         counts: Arc<Counters>,
         storage_drops: Arc<AtomicUsize>,
         storage: Arc<Mutex<Vec<Weak<Storage>>>>,
         arrays: Arc<Mutex<Vec<Weak<arrow::array::Int32Array>>>>,
-        workspace: Option<Workspace>,
         exchange_handoff: Option<ExchangeHandoffObligation>,
         output: bool,
-        fault: bool,
-        opaque: Arc<[AtomicUsize; 2]>,
     }
     impl Drop for RootSource {
         fn drop(&mut self) {
@@ -5308,50 +5206,37 @@ mod root_quantum_retirement_tests {
     }
     impl StepOperator for RootSource {
         fn initial_step(&self) -> NextStep {
-            NextStep::Runnable
+            self.waiting
+                .clone()
+                .map_or(NextStep::Runnable, NextStep::Wait)
         }
         fn try_push(&mut self, _: &mut DriverStep<'_>, _: RawInput) -> InputResult {
             panic!("source input")
         }
         fn drive(
             &mut self,
-            _: &mut DriverStep<'_>,
+            ctx: &mut DriverStep<'_>,
         ) -> ExecutionResult<super::super::step::StepResult> {
-            let handoff = self
-                .exchange_handoff
-                .take()
-                .expect("ordinary fixture requires an exchange candidate");
-            self.counts.pulls.fetch_add(1, Ordering::SeqCst);
-            let chunk = self.output.then(Chunk::default);
-            Ok(
-                super::super::step::StepResult::new(chunk, NextStep::Finished, 0)
-                    .with_exchange_handoff(handoff),
-            )
-        }
-        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
-            panic!("source EOS")
-        }
-        fn drive_with_root_input(
-            &mut self,
-            _: &mut DriverStep<'_>,
-            permit: &RootInputPermit,
-        ) -> ExecutionResult<RootStep> {
+            if let Some(wait) = &self.waiting {
+                assert!(ctx.drains_source());
+                assert!(!wait.is_ready());
+                self.counts.pulls.fetch_add(1, Ordering::SeqCst);
+                return Ok(super::super::step::StepResult::new(
+                    None,
+                    NextStep::Wait(wait.clone()),
+                    0,
+                ));
+            }
             let quantum = self.counts.pulls.fetch_add(1, Ordering::SeqCst);
             assert!(
                 quantum < 2,
                 "unknown quantum must not resume normal production"
             );
-            assert!(self.authority.owns_original(permit));
             let storage = Arc::new(Storage {
                 bytes: vec![157; 64 * 1024],
                 drops: self.storage_drops.clone(),
             });
             self.storage.lock().unwrap().push(Arc::downgrade(&storage));
-            self.workspace = Some(Workspace {
-                data: Some(storage.clone()),
-                fault: self.fault,
-                opaque: self.opaque.clone(),
-            });
             let chunk = if self.output {
                 let array = Arc::new(arrow::array::Int32Array::from(vec![1, 2, 3]));
                 self.arrays.lock().unwrap().push(Arc::downgrade(&array));
@@ -5383,13 +5268,10 @@ mod root_quantum_retirement_tests {
             if let Some(handoff) = self.exchange_handoff.take() {
                 step = step.with_exchange_handoff(handoff);
             }
-            Ok(RootStep::Complete(step))
+            Ok(step)
         }
-        fn release_root_workspace(&mut self) {
-            self.counts.workspace.fetch_add(1, Ordering::SeqCst);
-            // The actual materializer takes before Drop as well. A caught
-            // destructor cannot prove its captured data has exited.
-            drop(self.workspace.take());
+        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+            panic!("source EOS")
         }
     }
     struct RootReceiver {
@@ -5469,23 +5351,16 @@ mod root_quantum_retirement_tests {
         arrays: Arc<Mutex<Vec<Weak<arrow::array::Int32Array>>>>,
         health: Arc<ExecutionHealth>,
         generations: Arc<Mutex<Vec<u64>>>,
-        workspace_opaque: Arc<[AtomicUsize; 2]>,
         authority: RootInputAuthority,
     }
-    fn fixture(output: bool, workspace_fault: bool) -> Fixture {
-        fixture_with_handoff(
-            output,
-            workspace_fault,
-            None,
-            true,
-            Arc::new(RuntimeState::default()),
-        )
+    fn fixture(output: bool) -> Fixture {
+        build_fixture(output, None, None, true, Arc::new(RuntimeState::default()))
     }
 
-    fn fixture_with_handoff(
+    fn build_fixture(
         output: bool,
-        workspace_fault: bool,
         exchange_handoff: Option<ExchangeHandoffObligation>,
+        waiting: Option<WaitFact>,
         direct_root: bool,
         state: Arc<RuntimeState>,
     ) -> Fixture {
@@ -5512,21 +5387,17 @@ mod root_quantum_retirement_tests {
         let storage = Arc::new(Mutex::new(Vec::new()));
         let arrays = Arc::new(Mutex::new(Vec::new()));
         let generations = Arc::new(Mutex::new(Vec::new()));
-        let workspace_opaque = Arc::new(std::array::from_fn(|_| AtomicUsize::new(0)));
         let driver = Driver::new(
             101,
             vec![
                 Box::new(RootSource {
-                    authority: authority.clone(),
+                    waiting,
                     counts: counts.clone(),
                     storage_drops: storage_drops.clone(),
                     storage: storage.clone(),
                     arrays: arrays.clone(),
-                    workspace: None,
                     exchange_handoff,
                     output,
-                    fault: workspace_fault,
-                    opaque: workspace_opaque.clone(),
                 }),
                 Box::new(RootReceiver {
                     authority: authority.clone(),
@@ -5549,9 +5420,37 @@ mod root_quantum_retirement_tests {
             arrays,
             health,
             generations,
-            workspace_opaque,
             authority,
         }
+    }
+
+    #[test]
+    fn draining_an_unready_source_returns_the_grant_without_reporting_progress() {
+        let observable = Arc::new(Observable::new());
+        let wait = WaitFact {
+            reason: super::super::step::WaitReason::Input,
+            observed_generation: observable.generation(),
+            observable,
+            deadline: None,
+        };
+        let mut f = build_fixture(
+            false,
+            None,
+            Some(wait),
+            true,
+            Arc::new(RuntimeState::default()),
+        );
+        assert!(!f.driver.can_pull_edge(0));
+        f.driver.source_drains.push(Some(SourceDrain::Ready));
+        let mut progress = false;
+        assert!(!f.driver.drive_pull_edge(0, &mut progress).unwrap());
+        assert!(!progress);
+        assert!(f.authority.is_available());
+        assert!(f.driver.edge_root_input.is_none());
+        assert_eq!(f.generations.lock().unwrap().as_slice(), &[1]);
+        assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
+        f.driver.refresh_source_drain(&mut progress).unwrap();
+        assert!(!f.driver.can_pull_edge(0));
     }
 
     fn claimed_exchange_unit(
@@ -5691,44 +5590,24 @@ mod root_quantum_retirement_tests {
     }
 
     #[test]
-    fn exchange_output_publication_waits_for_verified_root_workspace_exit() {
+    fn exchange_output_publication_follows_edge_installation_or_unused_grant_return() {
         use crate::exec::operators::compiled_expression::RuntimeKernelControl;
         use crate::runtime::exchange::ExchangeUnitPoll;
         for output in [true, false] {
-            for workspace_fault in [false, true] {
-                let (pin, handoff, state, _pump) =
-                    claimed_exchange_unit(if output { 3 } else { 0 }, None);
-                let control = RuntimeKernelControl::new(state.error_state());
-                assert!(pin.complete_input_consumption(1).is_err());
-                let mut f = fixture_with_handoff(
-                    output,
-                    workspace_fault,
-                    Some(handoff),
-                    true,
-                    state.clone(),
-                );
-                f.driver.drive_pull_edge(0, &mut false).unwrap();
-                assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
-                assert_eq!(f.driver.edge_chunks[0].is_some(), output);
-                assert_eq!(
-                    f.driver.edge_retirement[0].has_exchange_handoff(),
-                    workspace_fault
-                );
-                if workspace_fault {
-                    assert!(f.driver.edge_retirement[0].quantum_unresolved());
-                    assert!(matches!(
-                        pin.poll_unit(1, None, &control).unwrap(),
-                        ExchangeUnitPoll::Pending
-                    ));
-                    assert!(pin.complete_input_consumption(1).is_err());
-                } else {
-                    assert!(matches!(
-                        pin.poll_unit(1, None, &control).unwrap(),
-                        ExchangeUnitPoll::Finished(_)
-                    ));
-                    pin.complete_input_consumption(1).unwrap();
-                }
-            }
+            let (pin, handoff, state, _pump) =
+                claimed_exchange_unit(if output { 3 } else { 0 }, None);
+            let control = RuntimeKernelControl::new(state.error_state());
+            assert!(pin.complete_input_consumption(1).is_err());
+            let mut f = build_fixture(output, Some(handoff), None, true, state.clone());
+            f.driver.drive_pull_edge(0, &mut false).unwrap();
+            assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
+            assert_eq!(f.driver.edge_chunks[0].is_some(), output);
+            assert!(!f.driver.edge_retirement[0].has_exchange_handoff());
+            assert!(matches!(
+                pin.poll_unit(1, None, &control).unwrap(),
+                ExchangeUnitPoll::Finished(_)
+            ));
+            pin.complete_input_consumption(1).unwrap();
         }
     }
 
@@ -5741,8 +5620,7 @@ mod root_quantum_retirement_tests {
         const LIMIT: u64 = 16 * 1024 * 1024;
         for direct_root in [false, true] {
             let (pin, handoff, state, _pump) = claimed_exchange_unit(3, NonZeroU64::new(LIMIT));
-            let mut f =
-                fixture_with_handoff(true, false, Some(handoff), direct_root, state.clone());
+            let mut f = build_fixture(true, Some(handoff), None, direct_root, state.clone());
             let scope = state.query_memory().unwrap().memory_context();
             let sibling = scope
                 .open_peer(novarocks_memory::MemoryConsumer::Stage(1))
@@ -5777,9 +5655,9 @@ mod root_quantum_retirement_tests {
         }
     }
     #[test]
-    fn two_healthy_root_quanta_release_each_workspace_and_only_retire_unused_or_delivered_grants() {
+    fn consecutive_pulls_retire_unused_or_delivered_grants() {
         for output in [false, true] {
-            let mut f = fixture(output, false);
+            let mut f = fixture(output);
             let mut state = DriverState::Ready;
             for _ in 0..8 {
                 state = f.driver.process(Duration::from_secs(1));
@@ -5789,7 +5667,6 @@ mod root_quantum_retirement_tests {
             }
             assert_eq!(state, DriverState::Finished);
             assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 2);
-            assert_eq!(f.counts.workspace.load(Ordering::SeqCst), 2);
             assert_eq!(
                 f.counts.accepted.load(Ordering::SeqCst),
                 if output { 2 } else { 0 }
@@ -5824,40 +5701,5 @@ mod root_quantum_retirement_tests {
             assert_eq!(f.counts.source_drop.load(Ordering::SeqCst), 1);
             assert_eq!(f.counts.sink_drop.load(Ordering::SeqCst), 1);
         }
-    }
-    #[test]
-    fn unknown_root_workspace_keeps_unsubmitted_chunk_grant_box_and_bounded_opaque_while_sibling_exits()
-     {
-        let mut f = fixture(true, true);
-        let control = f.driver.runtime_state.error_state();
-        assert_eq!(
-            f.driver.process(Duration::from_secs(1)),
-            DriverState::PendingFinish
-        );
-        assert!(control.error().is_none());
-        assert!(control.local_exit_fault().is_some());
-        assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
-        assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
-        assert_eq!(f.counts.workspace.load(Ordering::SeqCst), 1);
-        assert!(!f.authority.is_available());
-        assert_eq!(f.counts.source_drop.load(Ordering::SeqCst), 0);
-        assert_eq!(f.counts.sink_drop.load(Ordering::SeqCst), 1);
-        assert_eq!(f.counts.begins.load(Ordering::SeqCst), 1);
-        assert_eq!(f.counts.closes.load(Ordering::SeqCst), 1);
-        for _ in 0..2 {
-            assert_eq!(f.driver.process(Duration::ZERO), DriverState::PendingFinish);
-        }
-        assert_eq!(f.workspace_opaque[0].load(Ordering::SeqCst), 1);
-        assert_eq!(f.workspace_opaque[1].load(Ordering::SeqCst), 0);
-        drop(f.driver);
-        assert_eq!(f.counts.source_drop.load(Ordering::SeqCst), 0);
-        assert!(
-            f.arrays.lock().unwrap()[0].upgrade().is_some(),
-            "the original unpublished output was installed before foreign release"
-        );
-        assert!(f.storage.lock().unwrap()[0].upgrade().is_some());
-        assert_eq!(f.storage_drops.load(Ordering::SeqCst), 0);
-        assert!(!f.authority.is_available());
-        assert!(control.error().is_none());
     }
 }

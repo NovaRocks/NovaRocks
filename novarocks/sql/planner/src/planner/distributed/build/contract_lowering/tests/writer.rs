@@ -162,7 +162,7 @@ fn ordinary_write_lowers_to_writer_stream_finish_and_result_port() {
         finish_modes,
         vec![novarocks_physical_plan::FinishCountMode::WriterReported]
     );
-    assert_eq!(plan.result_port().unwrap().fields.len(), 12);
+    assert_eq!(plan.result_port().unwrap().fields.len(), 8);
 }
 
 #[test]
@@ -465,48 +465,14 @@ fn ordinary_write_preserves_two_phase_auxiliary_statistics_contract() {
                 })
                 .unwrap();
             assert_eq!(finish.final_aggregates.len(), 1);
-            let grouped = finish.grouped_unpivot.as_ref().unwrap();
-            let control = crate::compiler::SqlCompileControl::unbounded();
-            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-            let mut checked_collections = 0;
-            for mapping in &grouped.mappings {
-                for constant in &mapping.constants {
-                    match constant {
-                        ContractUnpivotConstant::Int32List(reference) => {
-                            let source = view
-                                .constants()
-                                .resolve_source_observed(*reference, &mut work)
-                                .unwrap();
-                            assert!(!source.value_type().nullable());
-                            let view = source
-                                .int32_list_observed(CompilePhase::Validate, &control)
-                                .unwrap()
-                                .unwrap();
-                            assert_eq!(view.len(), 1);
-                            assert_eq!(view.item_observed(0, &mut work).unwrap(), Some(1));
-                            checked_collections += 1;
-                        }
-                        ContractUnpivotConstant::Utf8Map(reference) => {
-                            let source = view
-                                .constants()
-                                .resolve_source_observed(*reference, &mut work)
-                                .unwrap();
-                            assert!(!source.value_type().nullable());
-                            assert!(
-                                source
-                                    .utf8_map_observed(CompilePhase::Validate, &control)
-                                    .unwrap()
-                                    .unwrap()
-                                    .is_empty()
-                            );
-                            checked_collections += 1;
-                        }
-                        ContractUnpivotConstant::Scalar(_) => {}
-                    }
-                }
-            }
-            work.finish().unwrap();
-            assert_eq!(checked_collections, 2);
+            assert_eq!(finish.statistics_targets.len(), 1);
+            assert_eq!(finish.statistics_targets[0].write_target_ordinal.get(), 0);
+            assert_eq!(
+                finish.statistics_targets[0].final_outputs.as_ref(),
+                &[finish.final_aggregates[0].output]
+            );
+            assert_eq!(finish.output_schema.fields.len(), 9);
+            assert_eq!(finish.output_schema.fields[8].name.as_ref(), "statistics_0");
             Ok(())
         }
     }

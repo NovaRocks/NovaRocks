@@ -31,9 +31,8 @@ use novarocks_functions::{ConstantPool, KernelFailure};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentCuts, FragmentId, FragmentPackage,
-    FragmentPackageAdmission, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
-    ResultPort, ValueOrigin,
+    FragmentPackageAdmission, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain,
+    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
@@ -314,7 +313,6 @@ fn package_with_parameters(
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     };
-    let id = fragment.id();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -322,13 +320,11 @@ fn package_with_parameters(
                 version: PlanVersionId::try_new([57; 16]).unwrap(),
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters,
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             FragmentPackageAdmission {

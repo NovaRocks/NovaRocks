@@ -18,7 +18,7 @@
 use arrow_schema::DataType;
 use novarocks_expression_types::BoundFunction;
 use novarocks_physical_plan::testkit::structure::{
-    Control, builder_with_unit, dop, finish, function_builder, function_unit, source_function,
+    Control, builder_with_unit, dop, finish, function_unit, source_function,
 };
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::*;
@@ -52,36 +52,6 @@ fn structure_stage_consumes_sealed_effects_without_legacy_intrinsic_authority() 
                 ]));
         }
         assert!(function_unit(wrong).is_err());
-    }
-}
-
-#[test]
-fn structure_stage_honors_explicit_count_limits_without_defaulting_zero() {
-    let exact = PlanLimits {
-        fragment_nodes: 1,
-        fragment_values: 1,
-        fragment_expressions: 1,
-        ..PlanLimits::FROZEN
-    };
-    finish(function_builder(), 0, exact, &Control::default()).unwrap();
-    for limits in [
-        PlanLimits {
-            fragment_nodes: 0,
-            ..exact
-        },
-        PlanLimits {
-            fragment_values: 0,
-            ..exact
-        },
-        PlanLimits {
-            fragment_expressions: 0,
-            ..exact
-        },
-    ] {
-        assert!(matches!(
-            finish(function_builder(), 0, limits, &Control::default()),
-            Err(FragmentStructureError::Structure(_))
-        ));
     }
 }
 

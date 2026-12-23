@@ -40,17 +40,14 @@ fn physical_projection_delegates_original_tree_resource_and_control_sources() {
             .unwrap()
             .is::<BTreeResourceError>()
     );
-    let stopped = FragmentPackageError::Pruning(FrozenPruningError::Structure(
-        PruningStructureError::Control(CompileControlError::Cancelled),
-    ));
+    let stopped =
+        FragmentPackageError::Calls(FrozenCallError::Control(CompileControlError::Cancelled));
     assert_eq!(
         stopped.failure_fact().evidence(),
         FailureEvidence::StopObservation
     );
     assert!(
         stopped
-            .source()
-            .unwrap()
             .source()
             .unwrap()
             .source()

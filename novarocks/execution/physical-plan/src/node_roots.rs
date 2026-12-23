@@ -25,7 +25,6 @@ pub(crate) struct NodeRootRequirement {
     pub root: RootOrdinal,
     pub demand: EvaluationDemand,
     pub scope: RootScope,
-    pub constant_only: bool,
 }
 pub(crate) fn visit_node_roots(
     node: &PhysicalNode,
@@ -37,14 +36,13 @@ pub(crate) fn visit_node_roots(
 ) -> Result<(), CompileControlError> {
     use EvaluationDemand::{TruthOnly, Value};
     use RootScope::{AllPorts, Port};
-    let mut add = |root, demand, scope, constant_only, work: &mut CompileCheckpoints<'_>| {
+    let mut add = |root, demand, scope, work: &mut CompileCheckpoints<'_>| {
         work.step()?;
         visit(
             NodeRootRequirement {
                 root,
                 demand,
                 scope,
-                constant_only,
             },
             work,
         )
@@ -55,7 +53,6 @@ pub(crate) fn visit_node_roots(
             RootOrdinal,
             EvaluationDemand,
             RootScope,
-            bool,
             &mut CompileCheckpoints<'_>,
         ) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
@@ -63,13 +60,13 @@ pub(crate) fn visit_node_roots(
         for call in calls {
             work.step()?;
             for root in &call.arguments {
-                add(*root, Value, Port(0), false, work)?;
+                add(*root, Value, Port(0), work)?;
             }
             for key in &call.order_by {
-                add(key.expr, Value, Port(0), false, work)?;
+                add(key.expr, Value, Port(0), work)?;
             }
             if let Some(root) = call.filter_root {
-                add(root, TruthOnly, Port(0), false, work)?;
+                add(root, TruthOnly, Port(0), work)?;
             }
         }
         Ok(())
@@ -77,17 +74,17 @@ pub(crate) fn visit_node_roots(
     match &node.kind {
         NodeKind::Scan { residuals, .. } => {
             for root in residuals {
-                add(*root, TruthOnly, Port(0), false, work)?;
+                add(*root, TruthOnly, Port(0), work)?;
             }
         }
         NodeKind::Filter { predicates } => {
             for root in predicates {
-                add(*root, TruthOnly, Port(0), false, work)?;
+                add(*root, TruthOnly, Port(0), work)?;
             }
         }
         NodeKind::Project { expressions } => {
             for (root, _) in expressions {
-                add(*root, Value, Port(0), false, work)?;
+                add(*root, Value, Port(0), work)?;
             }
         }
         NodeKind::Aggregate {
@@ -96,7 +93,7 @@ pub(crate) fn visit_node_roots(
             ..
         } => {
             for (root, _) in group_by {
-                add(*root, Value, Port(0), false, work)?;
+                add(*root, Value, Port(0), work)?;
             }
             calls(items, &mut add, work)?;
         }
@@ -106,8 +103,8 @@ pub(crate) fn visit_node_roots(
                 .iter()
                 .chain(condition.scope_keys().into_iter().flatten())
             {
-                add(key.left, Value, Port(0), false, work)?;
-                add(key.right, Value, Port(1), false, work)?;
+                add(key.left, Value, Port(0), work)?;
+                add(key.right, Value, Port(1), work)?;
             }
             if let Some(root) = condition.residual() {
                 add(
@@ -118,7 +115,6 @@ pub(crate) fn visit_node_roots(
                         TruthOnly
                     },
                     AllPorts,
-                    false,
                     work,
                 )?;
             }
@@ -138,21 +134,20 @@ pub(crate) fn visit_node_roots(
                         TruthOnly
                     },
                     AllPorts,
-                    false,
                     work,
                 )?;
             }
         }
         NodeKind::Sort { order_by, mode } => {
             for key in order_by {
-                add(key.expr, Value, Port(0), false, work)?;
+                add(key.expr, Value, Port(0), work)?;
             }
             match mode {
                 crate::SortMode::Global => {}
                 crate::SortMode::Analytic { partition_by }
                 | crate::SortMode::PartitionTopN { partition_by, .. } => {
                     for key in partition_by {
-                        add(key.expr, Value, Port(0), false, work)?;
+                        add(key.expr, Value, Port(0), work)?;
                     }
                 }
             }
@@ -163,7 +158,7 @@ pub(crate) fn visit_node_roots(
             ..
         } => {
             for key in order_by {
-                add(key.expr, Value, Port(0), false, work)?;
+                add(key.expr, Value, Port(0), work)?;
             }
             if let crate::TopNReduction::GroupedStates {
                 group_by,
@@ -172,22 +167,22 @@ pub(crate) fn visit_node_roots(
             } = reduction
             {
                 for (root, _) in group_by {
-                    add(*root, Value, Port(0), false, work)?;
+                    add(*root, Value, Port(0), work)?;
                 }
                 calls(items, &mut add, work)?;
             }
         }
         NodeKind::Window(spec) => {
             for key in spec.partition_by.iter().chain(spec.order_by.iter()) {
-                add(key.expr, Value, Port(0), false, work)?;
+                add(key.expr, Value, Port(0), work)?;
             }
             for call in &spec.calls {
                 work.step()?;
                 for root in &call.arguments {
-                    add(*root, Value, Port(0), false, work)?;
+                    add(*root, Value, Port(0), work)?;
                 }
                 for key in &call.order_by {
-                    add(key.expr, Value, Port(0), false, work)?;
+                    add(key.expr, Value, Port(0), work)?;
                 }
             }
         }
@@ -195,15 +190,15 @@ pub(crate) fn visit_node_roots(
             for row in rows {
                 work.step()?;
                 for root in row {
-                    add(*root, Value, AllPorts, false, work)?;
+                    add(*root, Value, AllPorts, work)?;
                 }
             }
         }
         NodeKind::GenerateSeries { start, stop, step } => {
-            add(*start, Value, AllPorts, false, work)?;
-            add(*stop, Value, AllPorts, false, work)?;
+            add(*start, Value, AllPorts, work)?;
+            add(*stop, Value, AllPorts, work)?;
             if let Some(root) = step {
-                add(*root, Value, AllPorts, false, work)?;
+                add(*root, Value, AllPorts, work)?;
             }
         }
         NodeKind::TableFunction { arguments, .. } => {
@@ -216,50 +211,27 @@ pub(crate) fn visit_node_roots(
                     } else {
                         Port(0)
                     },
-                    false,
                     work,
                 )?;
             }
         }
-        NodeKind::Unpivot { spec } => {
-            for mapping in &spec.mappings {
-                work.step()?;
-                for constant in &mapping.constants {
-                    work.step()?;
-                    if let crate::UnpivotConstant::Scalar(root) = constant {
-                        add(*root, Value, Port(0), true, work)?;
-                    }
-                }
-            }
-        }
+
         NodeKind::ChangeEventExpand { events, .. } => {
             for event in events {
                 work.step()?;
                 if let Some(root) = event.predicate {
-                    add(root, TruthOnly, Port(0), false, work)?;
+                    add(root, TruthOnly, Port(0), work)?;
                 }
                 for assignment in &event.assignments {
                     work.step()?;
                     if let Some(root) = assignment.expression {
-                        add(root, Value, Port(0), false, work)?;
+                        add(root, Value, Port(0), work)?;
                     }
                 }
             }
         }
-        NodeKind::TableFinish(spec) => {
-            if let Some(unpivot) = &spec.grouped_unpivot {
-                for mapping in &unpivot.mappings {
-                    work.step()?;
-                    for constant in &mapping.constants {
-                        work.step()?;
-                        if let crate::UnpivotConstant::Scalar(root) = constant {
-                            add(*root, Value, Port(spec.inputs.writer_results), true, work)?;
-                        }
-                    }
-                }
-            }
-        }
-        NodeKind::SystemRelation { .. }
+        NodeKind::TableFinish(_)
+        | NodeKind::SystemRelation { .. }
         | NodeKind::Limit { .. }
         | NodeKind::SetOp { .. }
         | NodeKind::Repeat { .. }

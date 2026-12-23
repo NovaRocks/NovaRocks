@@ -92,10 +92,13 @@ fn source_fixture() -> Source {
         else {
             panic!("original frozen compiler prepares each call");
         };
-        let position = ordinal(writer_multiplex_layout, call.intermediate_slot_id).unwrap();
+        let position = writer_multiplex_layout
+            .slot_position(call.intermediate_slot_id)
+            .unwrap();
         calls.push(PreparedWriterAggregateCall::new(
             kernel.clone(),
             call.input_slot_id,
+            projection.layout.slot_position(call.input_slot_id).unwrap(),
             call.intermediate_slot_id,
             position,
             owner.storage_lifetime(),

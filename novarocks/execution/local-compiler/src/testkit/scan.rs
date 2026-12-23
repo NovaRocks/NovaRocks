@@ -805,20 +805,14 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
         scans.insert(ConnectorReadOccurrenceId::new(1), read);
     }
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, crate::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &scans,
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

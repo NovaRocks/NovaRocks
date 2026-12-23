@@ -17,7 +17,7 @@
 
 //! Completed SQL sources already own the calls consumed by package extraction.
 
-use novarocks_physical_plan::{FrozenFragmentPruning, NodeKind, PhysicalCallSite};
+use novarocks_physical_plan::{NodeKind, PhysicalCallSite};
 
 use super::super::SqlCompileIntent;
 use super::complete_with_exact_statistics;
@@ -34,11 +34,10 @@ fn aggregate_scan_statement_authors_every_fragment_and_covers_each_aggregate_cal
     let owner = owner("SELECT MIN(order_key) AS lo FROM orders");
     let control = SqlCompileControl::unbounded();
     let mut aggregate_calls = 0;
-    for (id, fragment) in owner.plan().fragments() {
+    for fragment in owner.plan().fragments().values() {
         let authored = fragment.calls();
         authored.validate_fragment(fragment, &control).unwrap();
-        let pruning = FrozenFragmentPruning::try_new(*id, Vec::new(), &control).unwrap();
-        assert_eq!(pruning.fragment(), *id);
+
         for node in fragment.nodes().values() {
             if let NodeKind::Aggregate { calls, .. } = &node.kind {
                 for ordinal in 0..calls.len() {

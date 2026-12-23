@@ -29,8 +29,8 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
     Fragment, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput,
-    FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField,
-    ResultPort, ValueDef, ValueId, ValueOrigin,
+    FragmentSink, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort, ValueDef,
+    ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, ControlShape, EvaluationDemand, FunctionValueType,
@@ -253,7 +253,6 @@ fn package(fixture: Fixture) -> Arc<FragmentPackage> {
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     };
-    let fragment_id = fixture.fragment.id();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -266,8 +265,6 @@ fn package(fixture: Fixture) -> Arc<FragmentPackage> {
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
-                pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &Control).unwrap(),
                 layouts: Default::default(),
             },
             novarocks_local_compiler::testkit::ADMISSION,

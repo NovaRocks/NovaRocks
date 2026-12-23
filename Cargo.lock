@@ -3664,7 +3664,6 @@ dependencies = [
  "allocator-api2",
  "arrow",
  "arrow-buffer",
- "arrow-data",
  "async-trait",
  "bytes",
  "datasketches",

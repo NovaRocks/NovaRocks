@@ -16,7 +16,7 @@
 // under the License.
 
 //! Controlled owned collection construction from actual caller source facts.
-//! No Unpivot key validation, nominal retag or host allocation grant is authored here.
+//! No nominal retag or host allocation grant is authored here.
 
 use super::{
     ConstantError, ConstantPool, ConstantValidation, ConstantValue, ValidationCounts, checked_add,

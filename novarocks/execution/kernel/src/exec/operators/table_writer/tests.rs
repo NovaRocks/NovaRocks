@@ -1283,7 +1283,6 @@ pub(crate) fn compiled_projection(
             constants,
             version: PlanVersionId::try_new([71; 16]).unwrap(),
 
-            pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &control).unwrap(),
             fragment,
             cuts: FragmentCuts {
                 outbound: Box::from([cut]),
@@ -1293,7 +1292,6 @@ pub(crate) fn compiled_projection(
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::from([(writer, draft)]),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         FragmentPackageAdmission {
@@ -1550,6 +1548,7 @@ pub(super) fn prepare_count_source(
         calls.push(novarocks_local_program::PreparedWriterAggregateCall::new(
             handle.clone(),
             input.slots()[0],
+            0,
             output.slots()[output_position],
             output_position,
             owner.storage_lifetime(),
@@ -2468,11 +2467,22 @@ fn fragment_prefix_splits_at_the_binary_offset_and_refuses_an_unrepresentable_va
     let half = limit / 2;
     let lengths = [half, half, 2];
     assert_eq!(
-        fragment_batch_prefix(&schema, lengths.into_iter(), usize::MAX, writer_arrow).unwrap(),
+        fragment_batch_prefix(
+            FragmentBatchLayout::Writer(&schema),
+            lengths.into_iter(),
+            usize::MAX,
+            writer_arrow
+        )
+        .unwrap(),
         (2, limit - 1),
     );
-    let failure = fragment_batch_prefix(&schema, [limit + 1].into_iter(), usize::MAX, writer_arrow)
-        .unwrap_err();
+    let failure = fragment_batch_prefix(
+        FragmentBatchLayout::Writer(&schema),
+        [limit + 1].into_iter(),
+        usize::MAX,
+        writer_arrow,
+    )
+    .unwrap_err();
     let fact = failure.failure_fact();
     assert_eq!(fact.class(), FailureClass::Representation);
     assert_eq!(

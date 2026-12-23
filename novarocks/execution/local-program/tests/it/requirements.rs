@@ -38,9 +38,11 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-fn filters(count: i32) -> Vec<BindingRequirement> {
-    (0..count)
-        .map(|binding_id| BindingRequirement::RuntimeFilter { binding_id })
+fn filters(count: u32) -> Vec<BindingRequirement> {
+    (1..=count)
+        .map(|id| BindingRequirement::RuntimeFilter {
+            binding_id: std::num::NonZeroU32::new(id).unwrap(),
+        })
         .collect()
 }
 
@@ -65,8 +67,12 @@ fn compile_requirements_observe_duplicate_error_tail() {
     let control = Control::default();
     let result = BindingRequirements::try_new_for_compile(
         vec![
-            BindingRequirement::RuntimeFilter { binding_id: 7 },
-            BindingRequirement::RuntimeFilter { binding_id: 7 },
+            BindingRequirement::RuntimeFilter {
+                binding_id: std::num::NonZeroU32::new(7).unwrap(),
+            },
+            BindingRequirement::RuntimeFilter {
+                binding_id: std::num::NonZeroU32::new(7).unwrap(),
+            },
         ],
         &control,
     );
@@ -150,8 +156,12 @@ fn empty_compile_requirements_still_observe_publication() {
 #[test]
 fn rejects_ambiguous_binding_slot() {
     let requirements = BindingRequirements::try_new(vec![
-        BindingRequirement::RuntimeFilter { binding_id: 7 },
-        BindingRequirement::RuntimeFilter { binding_id: 7 },
+        BindingRequirement::RuntimeFilter {
+            binding_id: std::num::NonZeroU32::new(7).unwrap(),
+        },
+        BindingRequirement::RuntimeFilter {
+            binding_id: std::num::NonZeroU32::new(7).unwrap(),
+        },
     ]);
     assert!(matches!(
         requirements,

@@ -45,7 +45,7 @@ fn count_in(
     control: &BorrowedControl,
 ) -> Result<usize, FrozenCallError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
-    let result = calls.dynamic_items_in(&mut work);
+    let result = calls.parameter_walk_items_in(&mut work);
     finish_frozen_calls(work, result)
 }
 
@@ -75,14 +75,14 @@ fn actual_sparse_call_environments_keep_original_count_and_caller_phase_without_
     let retained = calls.clone();
     drop(fragment);
     let original = Control::default();
-    assert_eq!(calls.dynamic_items_observed(&original).unwrap(), 5);
+    assert_eq!(calls.parameter_walk_items_observed(&original).unwrap(), 5);
     assert_eq!(
         *original.observations.lock().unwrap(),
         vec![(CompilePhase::Validate, 0), (CompilePhase::Validate, 3)]
     );
     let caller = BorrowedControl::default();
     let mut work = CompileCheckpoints::try_new(&caller, CompilePhase::Decode).unwrap();
-    assert_eq!(calls.dynamic_items_in(&mut work).unwrap(), 5);
+    assert_eq!(calls.parameter_walk_items_in(&mut work).unwrap(), 5);
     assert_eq!(
         *caller.trace.lock().unwrap(),
         vec![(CompilePhase::Decode, 0)]

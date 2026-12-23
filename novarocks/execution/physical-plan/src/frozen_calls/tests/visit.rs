@@ -165,7 +165,7 @@ fn all_sites(constants: &mut crate::testkit::constant_fixture::ConstantFixture) 
                 input_schema: schema.clone(),
                 output_schema: schema,
                 final_aggregates: writer_calls,
-                grouped_unpivot: None,
+                statistics_targets: Box::default(),
             }),
         ),
     ] {

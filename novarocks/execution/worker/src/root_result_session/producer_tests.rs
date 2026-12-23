@@ -1583,67 +1583,24 @@ fn decoded_fixture_schema(schema: &Schema, slots: &[u32]) -> Arc<ChunkSchema> {
     Arc::new(ChunkSchema::try_new_typed(slots, ValueTypeStorageLifetime::pure()).unwrap())
 }
 
-fn statistics_chunk(ids: &[i32], blob: &str, body: &[u8]) -> (Chunk, std::sync::Weak<BinaryArray>) {
-    statistics_batch(&[(ids, blob, body)])
+fn statistics_chunk(body: &[u8]) -> (Chunk, std::sync::Weak<BinaryArray>) {
+    statistics_batch(&[body])
 }
 
-fn statistics_batch(rows: &[(&[i32], &str, &[u8])]) -> (Chunk, std::sync::Weak<BinaryArray>) {
-    use arrow::array::{ListArray, MapArray, StructArray};
-    use arrow::buffer::OffsetBuffer;
-    let entries = Arc::new(Field::new(
-        "entries",
-        DataType::Struct(
-            vec![
-                Arc::new(Field::new("key", DataType::Utf8, false)),
-                Arc::new(Field::new("value", DataType::Utf8, false)),
-            ]
-            .into(),
-        ),
-        false,
-    ));
-    let schema = Schema::new(vec![
-        Field::new(
-            "input_fields",
-            DataType::List(Arc::new(Field::new("item", DataType::Int32, false))),
-            false,
-        ),
-        Field::new("blob_type", DataType::Utf8, false),
-        Field::new("body", DataType::Binary, true),
-        Field::new("properties", DataType::Map(entries, false), false),
-    ]);
-    let chunk_schema = decoded_fixture_schema(&schema, &[1, 2, 3, 4]);
-    let decoded_schema = chunk_schema.arrow_schema_ref();
-    let DataType::List(item) = decoded_schema.field(0).data_type() else {
-        panic!("list");
-    };
-    let DataType::Map(entries, false) = decoded_schema.field(3).data_type() else {
-        panic!("map");
-    };
-    let DataType::Struct(fields) = entries.data_type() else {
-        panic!("entries");
-    };
-    let empty = || Arc::new(StringArray::from(Vec::<&str>::new())) as ArrayRef;
-    let body_array = Arc::new(BinaryArray::from_iter_values(rows.iter().map(|row| row.2)));
-    let weak = Arc::downgrade(&body_array);
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(ListArray::new(
-            item.clone(),
-            OffsetBuffer::from_lengths(rows.iter().map(|row| row.0.len())),
-            Arc::new(Int32Array::from_iter_values(
-                rows.iter().flat_map(|row| row.0.iter().copied()),
-            )),
-            None,
-        )),
-        Arc::new(StringArray::from_iter_values(rows.iter().map(|row| row.1))),
-        body_array,
-        Arc::new(MapArray::new(
-            entries.clone(),
-            OffsetBuffer::from_lengths(rows.iter().map(|_| 0)),
-            StructArray::new(fields.clone(), vec![empty(), empty()], None),
-            None,
-            false,
-        )),
-    ];
+fn statistics_batch(bodies: &[&[u8]]) -> (Chunk, std::sync::Weak<BinaryArray>) {
+    let schema = Schema::new(
+        (0..bodies.len())
+            .map(|i| Field::new(format!("analyze_body_{i}"), DataType::Binary, true))
+            .collect::<Vec<_>>(),
+    );
+    let chunk_schema =
+        decoded_fixture_schema(&schema, &(1..=bodies.len() as u32).collect::<Vec<_>>());
+    let arrays = bodies
+        .iter()
+        .map(|body| Arc::new(BinaryArray::from_vec(vec![*body])))
+        .collect::<Vec<_>>();
+    let weak = Arc::downgrade(&arrays[0]);
+    let columns = arrays.into_iter().map(|a| a as ArrayRef).collect();
     let batch = RecordBatch::try_new(chunk_schema.arrow_schema_ref(), columns).unwrap();
     (
         Chunk::try_new_with_chunk_schema(batch, chunk_schema).unwrap(),
@@ -1657,7 +1614,7 @@ async fn statistics_domain_emits_exact_opaque_records_across_two_original_inputs
     let fixture = Fixture::new(FrozenRootOutput::InternalFacts(
         InternalResultDomain::StatisticsArtifactV1,
     ));
-    let (chunk, weak) = statistics_chunk(&[9, 7], "é", &[0, 255, 65]);
+    let (chunk, weak) = statistics_chunk(&[0, 255, 65]);
     {
         let mut submitted = Some(
             novarocks_execution::runtime::task::io::RootResultInput::new(
@@ -1676,13 +1633,10 @@ async fn statistics_domain_emits_exact_opaque_records_across_two_original_inputs
     let first = read(&fixture.channel, Some(1), 0).await;
     assert_eq!(
         body(&first),
-        &[
-            83, 84, 65, 49, 37, 0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 9, 0, 0,
-            0, 7, 0, 0, 0, 195, 169, 0, 255, 65
-        ]
+        &[83, 84, 65, 49, 15, 0, 0, 0, 0, 0, 0, 0, 0, 255, 65]
     );
     drop(first);
-    let (chunk, _) = statistics_chunk(&[3], "x", &[]);
+    let (chunk, _) = statistics_chunk(&[]);
     {
         let mut submitted = Some(
             novarocks_execution::runtime::task::io::RootResultInput::new(chunk, second_permit),
@@ -1696,13 +1650,7 @@ async fn statistics_domain_emits_exact_opaque_records_across_two_original_inputs
     fixture.session.finish_input().unwrap();
     await_whole_exit(&fixture.session).await;
     let second = read(&fixture.channel, Some(2), 1).await;
-    assert_eq!(
-        body(&second),
-        &[
-            83, 84, 65, 49, 29, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0,
-            0, 120
-        ]
-    );
+    assert_eq!(body(&second), &[83, 84, 65, 49, 12, 0, 0, 0, 0, 0, 0, 0]);
     drop(second);
     assert_end(&read(&fixture.channel, Some(3), 2).await, 3, 2);
     shutdown(&fixture.pool).await;
@@ -1746,12 +1694,7 @@ async fn statistics_original_permit_admits_one_36_mib_batch_and_delivers_all_rec
         vec![0xa7; 12 << 20],
         vec![0x01; 12 << 20],
     ];
-    // Match the ANALYZE statistics materializer's 36 MiB input fixture.
-    let rows: [(&[i32], &str, &[u8]); 3] = [
-        (&[11], "first", &bodies[0]),
-        (&[21], "second", &bodies[1]),
-        (&[31], "third", &bodies[2]),
-    ];
+    let rows = bodies.each_ref().map(Vec::as_slice);
     let (chunk, weak) = statistics_batch(&rows);
     let permit = input(&fixture.session).await;
     let mut submitted = Some(RootResultInput::new(chunk, permit));
@@ -1764,12 +1707,11 @@ async fn statistics_original_permit_admits_one_36_mib_batch_and_delivers_all_rec
         .expect("wide statistics batch reached its End");
 
     let mut rest = bytes.as_slice();
-    for (ids, kind, body) in rows {
+    for (ordinal, body) in rows.into_iter().enumerate() {
         let header = StatisticsArtifactHeader::parse(rest).unwrap();
         let (record, tail) = rest.split_at(header.record_bytes());
         let record = StatisticsArtifactRecordView::parse(record).unwrap();
-        assert!(record.field_ids().eq(ids.iter().copied()));
-        assert_eq!(record.blob_type(), kind);
+        assert_eq!(record.ordinal(), ordinal);
         assert_eq!(record.body(), body);
         rest = tail;
     }
@@ -1799,10 +1741,16 @@ async fn statistics_original_permit_admits_one_36_mib_batch_and_delivers_all_rec
     })
     .await
     .expect("grouped statistics batches reached their End");
-    assert!(
-        bytes == grouped_bytes,
-        "batch boundaries changed the encoded statistics records"
-    );
+    let mut rest = grouped_bytes.as_slice();
+    for (ordinal, body) in [0, 1, 0].into_iter().zip(rows) {
+        let header = StatisticsArtifactHeader::parse(rest).unwrap();
+        let (record, tail) = rest.split_at(header.record_bytes());
+        let view = StatisticsArtifactRecordView::parse(record).unwrap();
+        assert_eq!(view.ordinal(), ordinal);
+        assert_eq!(view.body(), body);
+        rest = tail;
+    }
+    assert!(rest.is_empty());
     await_whole_exit(&grouped.session).await;
     assert!(backings.iter().all(|backing| backing.upgrade().is_none()));
     shutdown(&grouped.pool).await;
@@ -1817,7 +1765,7 @@ async fn a_twenty_four_mib_statistics_body_crosses_actual_root_segments() {
         InternalResultDomain::StatisticsArtifactV1,
     ));
     let expected = vec![0xda; 24 << 20];
-    let (chunk, backing) = statistics_chunk(&[5], "wide", &expected);
+    let (chunk, backing) = statistics_chunk(&expected);
     let permit = input(&fixture.session).await;
     let mut submitted = Some(RootResultInput::new(chunk, permit));
     fixture.session.submit_input(&mut submitted).unwrap();
@@ -1828,8 +1776,7 @@ async fn a_twenty_four_mib_statistics_body_crosses_actual_root_segments() {
         .await
         .expect("one wide statistics record reached End");
     let record = StatisticsArtifactRecordView::parse(&result).unwrap();
-    assert!(record.field_ids().eq([5]));
-    assert_eq!(record.blob_type(), "wide");
+    assert_eq!(record.ordinal(), 0);
     assert_eq!(record.body(), expected.as_slice());
     await_whole_exit(&fixture.session).await;
     assert!(backing.upgrade().is_none());
@@ -1846,7 +1793,7 @@ async fn statistics_record_can_cross_segments_and_cancel_releases_its_original_b
         2 << 20,
     );
     let body_bytes = vec![0xf3; 3 << 20];
-    let (chunk, weak) = statistics_chunk(&[1], "theta", &body_bytes);
+    let (chunk, weak) = statistics_chunk(&body_bytes);
     {
         let mut submitted = Some(
             novarocks_execution::runtime::task::io::RootResultInput::new(
@@ -1885,24 +1832,14 @@ async fn statistics_record_can_cross_segments_and_cancel_releases_its_original_b
 /// Fixed Root write result rows: (target, fragment) pairs plus an optional
 /// ROW_COUNT, with the schema decoded through the layout like a BE task.
 fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
-    use arrow::array::{Int8Array, ListArray, MapArray, StructArray};
-    use arrow::buffer::OffsetBuffer;
+    use arrow::array::Int8Array;
     use novarocks_connector_api::connector::write_stack::root_write_result_schema;
-    let schema = root_write_result_schema();
+    let schema = root_write_result_schema(0);
     let slots = (1..=schema.fields().len())
         .map(|value| u32::try_from(value).unwrap())
         .collect::<Vec<_>>();
     let chunk_schema = decoded_fixture_schema(&schema, &slots);
     let decoded_schema = chunk_schema.arrow_schema_ref();
-    let DataType::List(item) = decoded_schema.field(4).data_type() else {
-        panic!("list");
-    };
-    let DataType::Map(entries, false) = decoded_schema.field(7).data_type() else {
-        panic!("map");
-    };
-    let DataType::Struct(entry_fields) = entries.data_type() else {
-        panic!("entries");
-    };
     let rows = fragments.len() + usize::from(summary.is_some());
     let mut kinds = vec![2_i8; fragments.len()];
     let mut targets = fragments
@@ -1920,32 +1857,15 @@ fn write_chunk(fragments: &[(i32, &[u8])], summary: Option<i64>) -> Chunk {
         counts.push(Some(count));
         bodies.push(None);
     }
-    let none_strings = || Arc::new(StringArray::from(vec![None::<&str>; rows])) as ArrayRef;
-    let empty = || Arc::new(StringArray::from(Vec::<&str>::new())) as ArrayRef;
     let columns: Vec<ArrayRef> = vec![
         Arc::new(Int8Array::from(kinds)),
         Arc::new(Int32Array::from(targets)),
         Arc::new(Int64Array::from(counts)),
         Arc::new(BinaryArray::from(bodies)),
-        Arc::new(ListArray::new(
-            item.clone(),
-            OffsetBuffer::from_lengths(vec![0; rows]),
-            Arc::new(Int32Array::from(Vec::<i32>::new())),
-            Some(vec![false; rows].into()),
-        )),
-        none_strings(),
-        Arc::new(BinaryArray::from(vec![None::<&[u8]>; rows])),
-        Arc::new(MapArray::new(
-            entries.clone(),
-            OffsetBuffer::from_lengths(vec![0; rows]),
-            StructArray::new(entry_fields.clone(), vec![empty(), empty()], None),
-            Some(vec![false; rows].into()),
-            false,
-        )),
-        arrow::array::new_null_array(decoded_schema.field(8).data_type(), rows),
-        arrow::array::new_null_array(decoded_schema.field(9).data_type(), rows),
-        arrow::array::new_null_array(decoded_schema.field(10).data_type(), rows),
-        arrow::array::new_null_array(decoded_schema.field(11).data_type(), rows),
+        arrow::array::new_null_array(decoded_schema.field(4).data_type(), rows),
+        arrow::array::new_null_array(decoded_schema.field(5).data_type(), rows),
+        arrow::array::new_null_array(decoded_schema.field(6).data_type(), rows),
+        arrow::array::new_null_array(decoded_schema.field(7).data_type(), rows),
     ];
     let batch = RecordBatch::try_new(chunk_schema.arrow_schema_ref(), columns).unwrap();
     Chunk::try_new_with_chunk_schema(batch, chunk_schema).unwrap()
@@ -2209,7 +2129,7 @@ async fn client_logical_type_and_internal_domain_mismatches_fail_before_end() {
         ),
         (
             FrozenRootOutput::InternalFacts(InternalResultDomain::PreparedWriteCommitV1),
-            statistics_chunk(&[1], "theta", b"body").0,
+            statistics_chunk(b"body").0,
         ),
         (
             FrozenRootOutput::InternalFacts(InternalResultDomain::DeleteVerificationV1),

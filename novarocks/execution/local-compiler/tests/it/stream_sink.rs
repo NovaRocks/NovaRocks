@@ -41,13 +41,13 @@ use novarocks_physical_plan::{
     DeliveryRequirement, Distribution, EdgeId, EdgeKind, EdgePartitioning,
     ExchangeInputOrder as PhysicalOrder, ExchangePayloadContract, Fragment, FragmentBuilder,
     FragmentCuts, FragmentId, FragmentOutputPort, FragmentPackage, FragmentPackageInput,
-    FragmentSink, FrozenFragmentPruning, HashDefinition, HashPartitionScheme, InboundFragmentCut,
-    NodeId, NodeKind, OutboundFragmentCut, PartitionCountDomain, PartitionCountParameter,
-    PlanVersionId, PositionShardAggregation, PositionShardInput, PositionShardOutput,
-    RequiredInputs, ResultField, ResultPort, ResultValueDomain, RowMultiplicity,
-    StagePlacementPolicy, ValueId, ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
-    WriteTargetOrdinal, WriterDerivedKind, WriterRelationField, WriterRelationFieldRole,
-    WriterRelationSchema, WriterResultCut, WriterResultCutField, WriterTarget, WriterTargetField,
+    FragmentSink, HashDefinition, HashPartitionScheme, InboundFragmentCut, NodeId, NodeKind,
+    OutboundFragmentCut, PartitionCountDomain, PartitionCountParameter, PlanVersionId,
+    PositionShardAggregation, PositionShardInput, PositionShardOutput, RequiredInputs, ResultField,
+    ResultPort, ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueId, ValueOrigin,
+    ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION, WriteTargetOrdinal, WriterDerivedKind,
+    WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterResultCut,
+    WriterResultCutField, WriterTarget, WriterTargetField,
 };
 use novarocks_scalar_types::{
     PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId, PureCompileControl,
@@ -67,20 +67,18 @@ fn package(
     result: Option<ResultPort>,
     writes: BTreeMap<NodeId, ConnectorWriteRecipeDraft>,
 ) -> Arc<FragmentPackage> {
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &HarnessControl).unwrap();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([1; 16]).unwrap(),
                 constants: novarocks_constant_types::ConstantPools::empty(),
                 fragment,
-                pruning,
+
                 cuts,
                 result,
                 parameters: Default::default(),
                 scans: BTreeMap::new(),
                 writes,
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             ADMISSION,

@@ -41,7 +41,7 @@ mod scan;
 mod table_function;
 mod union;
 mod union_flow;
-mod unpivot;
+
 mod window;
 mod writer;
 mod writer_statistics;

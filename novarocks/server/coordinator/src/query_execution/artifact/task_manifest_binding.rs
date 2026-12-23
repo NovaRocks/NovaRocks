@@ -1800,6 +1800,16 @@ mod tests {
         execution: QueryExecutionId,
         purpose: FullBindPurpose,
     ) -> super::super::RequestBoundTemplate {
+        full_bind_artifacts(execution, purpose).0
+    }
+
+    fn full_bind_artifacts(
+        execution: QueryExecutionId,
+        purpose: FullBindPurpose,
+    ) -> (
+        super::super::RequestBoundTemplate,
+        super::super::PreparedDistributedAttemptTemplate,
+    ) {
         use std::sync::Arc;
 
         use arrow::datatypes::DataType;
@@ -1948,11 +1958,14 @@ mod tests {
         // Finite component-only request-bound fixture. All static facts
         // and template affinity above came from the real encoder; no connector,
         // runtime, application request ticket or activation is opened here.
-        super::super::RequestBoundTemplate {
-            execution,
-            template: template.distributed_template.fork_for_attempt(),
-            affinity: std::sync::Arc::new(super::super::PreparedDistributedAttemptAffinity),
-        }
+        (
+            super::super::RequestBoundTemplate {
+                execution,
+                template: template.distributed_template.fork_for_attempt(),
+                affinity: std::sync::Arc::new(super::super::PreparedDistributedAttemptAffinity),
+            },
+            template,
+        )
     }
 
     fn full_bind_schedule(
@@ -2095,7 +2108,7 @@ mod tests {
             let expected_eligible = frozen.eligible_backends().to_vec();
             assert!(frozen.eligible_backends().contains(&other_process));
             let (revision, backends, eligible_backends) = frozen.into_parts();
-            let template = full_bind_template(execution, purpose);
+            let (template, prepared) = full_bind_artifacts(execution, purpose);
             let schedule = full_bind_schedule(execution, process, &template);
             let root = schedule.root;
             let expected_edge = &schedule.edges[0];
@@ -2115,6 +2128,18 @@ mod tests {
                 eligible_backends,
             )
             .expect("production full binding reaches a valid manifest");
+            let query = prepared.instantiate_static_fragment_fixture();
+            let mut foreign = query.schedule_from_manifest(&manifest).unwrap();
+            foreign.handoff_id ^= 1;
+            let error = prepared
+                .instantiate_static_fragment_fixture()
+                .bind_schedule(foreign)
+                .err()
+                .expect("a schedule from a different handoff cannot bind");
+            assert!(error.message().contains("different prepared query handoff"));
+            let original = query.schedule_from_manifest(&manifest).unwrap();
+            let bound = query.bind_schedule(original).unwrap();
+            assert_eq!(bound.schedule.execution_id(), execution);
             assert_eq!(manifest.execution(), execution);
             assert_eq!(manifest.root(), root);
             assert_eq!(manifest.topology_revision(), 84);

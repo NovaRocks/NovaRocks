@@ -98,7 +98,6 @@ use tracing::debug;
 use super::compiled_package::{
     CompiledPackageCompiler, CompiledPackageError, CompiledTaskOptions, TaskPreparationControl,
 };
-use crate::compiled_runtime_filter::program_runtime_filter_bindings;
 use crate::compiled_scan_binding::{CompiledScanTaskFacts, bind_compiled_scans};
 use crate::compiled_writer_binding::{CompiledWriteTaskFacts, bind_compiled_writers};
 #[cfg(novarocks_dev_controls)]
@@ -788,21 +787,12 @@ impl WorkerTaskExecutionHost {
         &self,
         identity: TaskIdentity,
         sink: Option<&novarocks_local_program::StaticSinkProgram>,
-        statistics_source_is_unpivot: bool,
         preparation: &novarocks_worker::TaskPreparationContext,
         preparation_child: &Arc<BackendPreparationChild>,
         memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<Option<Arc<RpcRootResultSession>>, HostRejection> {
         let root_session = match sink {
             Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) => {
-                if contract.kind()
-                    == novarocks_result_types::RootOutputKind::InternalFacts(
-                        novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
-                    )
-                    && !statistics_source_is_unpivot
-                {
-                    return Err(host_failure(RootPreparationFailure::StatisticsSource));
-                }
                 preparation_child.begin_root_birth().map_err(host_failure)?;
                 let channel =
                     novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
@@ -990,6 +980,7 @@ impl WorkerTaskExecutionHost {
             .validate_task_catalogs(execution, &handles)?;
         let task_catalogs = managed.then_some(handles);
         let nodes = compiled_scan_nodes(program).map_err(protocol_failure)?;
+        check_split_progress_capacity(nodes.len())?;
         let splits = self.split_queues.open_attempt(
             attempt,
             SplitQueueConfig {
@@ -1006,13 +997,20 @@ impl WorkerTaskExecutionHost {
             Arc::clone(&splits),
             task_catalogs,
         )?;
-        let runtime_filters = &compiled.runtime_filters;
-        // The bindings this program's runtime-filter sites bind. They decide
-        // whether the task needs the node execution's filter session. The
-        // session must host exactly these bindings for this instance.
-        let runtime_filter_bindings =
-            program_runtime_filter_bindings(program.graph().requirements(), runtime_filters)
-                .map_err(protocol_failure)?;
+        // The independent deployment must cover exactly the sessions this
+        // program opens. FE-only scope gates have no program requirement.
+        let runtime_filter_bindings = program
+            .graph()
+            .requirements()
+            .entries()
+            .iter()
+            .filter_map(|requirement| match requirement {
+                novarocks_local_program::BindingRequirement::RuntimeFilter { binding_id } => {
+                    Some(binding_id.get())
+                }
+                _ => None,
+            })
+            .collect();
         let sink = program.graph().sink().ok_or_else(|| {
             internal_failure(BackendPreparationContractFailure::new(
                 BackendPreparationReason::MissingSink,
@@ -1064,7 +1062,6 @@ impl WorkerTaskExecutionHost {
                 query_options: &instance_input.query_options,
                 identity: established_query_options.identity(),
                 stop: task_stop.view(),
-                runtime_filters,
                 #[cfg(novarocks_dev_controls)]
                 observation_controls: self.queries.observation_controls(),
                 #[cfg(novarocks_dev_controls)]
@@ -1120,10 +1117,6 @@ impl WorkerTaskExecutionHost {
         let root_session = self.open_root_result_session(
             identity,
             program.graph().sink(),
-            matches!(
-                program.graph().nodes()[program.graph().root().index()].kind(),
-                novarocks_local_program::ProgramNodeKind::Unpivot { .. }
-            ),
             &preparation_scope,
             &preparation_child,
             memory.binding(),
@@ -3155,10 +3148,20 @@ fn split_queue_rejection(error: SplitQueueError) -> HostRejection {
     HostRejection::from_domain(category, error)
 }
 
-const _: () = assert!(
-    novarocks_physical_plan::PlanLimits::FROZEN.fragment_nodes
-        == novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES
-);
+// Each installed scan contributes one entry to every Task status reply.
+fn check_split_progress_capacity(scan_count: usize) -> Result<(), HostRejection> {
+    let capacity = novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES;
+    if scan_count > capacity {
+        return Err(HostRejection::from_domain_with_detail(
+            TaskFailureCategory::ResourceExhausted,
+            novarocks_scalar_types::CompileControlError::ResourceExhausted,
+            SafeDetail::truncating_display(format_args!(
+                "task status can report split progress for {capacity} scans, got {scan_count}"
+            )),
+        ));
+    }
+    Ok(())
+}
 
 /// The task's own stop stays primary; a package this interpreter refuses is
 /// content a peer of the same node version must not have sent.
@@ -3174,31 +3177,6 @@ fn compiled_package_rejection(
     HostRejection::from_domain_with_detail(failure_category(&failure), failure, detail)
 }
 
-#[derive(Debug)]
-enum RootPreparationFailure {
-    StatisticsSource,
-}
-impl std::fmt::Display for RootPreparationFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::StatisticsSource => {
-                f.write_str("StatisticsArtifactV1 requires its bounded final Unpivot source")
-            }
-        }
-    }
-}
-impl std::error::Error for RootPreparationFailure {}
-impl novarocks_execution_types::failure::FailureProjection for RootPreparationFailure {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        use novarocks_execution_types::failure::*;
-        match self {
-            Self::StatisticsSource => FailureFact::new(
-                FailureClass::Invariant,
-                FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9400).unwrap()),
-            ),
-        }
-    }
-}
 pub(super) fn execution_rejection(source: ExecutionFailure) -> HostRejection {
     let detail = source.safe_detail();
     HostRejection::from_domain_with_detail(failure_category(&source), source, detail)
@@ -3421,6 +3399,14 @@ pub(crate) mod tests {
         FinalNodeExecutionEvidence, HostRejection, NodeExecutionHost, RunnableTask,
         SharedFactsRequest, TaskExecutionHost, TaskStatusReporter,
     };
+
+    #[test]
+    fn task_status_must_carry_progress_for_all_installed_scans() {
+        let capacity = novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES;
+        super::check_split_progress_capacity(capacity).unwrap();
+        let failure = super::check_split_progress_capacity(capacity + 1).unwrap_err();
+        assert_eq!(failure.category(), TaskFailureCategory::ResourceExhausted);
+    }
 
     #[test]
     fn runtime_scalar_memory_nominal_categories_preserve_original_transport() {
@@ -7796,89 +7782,12 @@ pub(crate) mod tests {
         };
         assert_eq!(
             data.body().as_ref(),
-            &[
-                83, 84, 65, 49, 36, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 7, 0,
-                0, 0, 116, 104, 101, 116, 97, 255, 0, 3
-            ]
+            &[83, 84, 65, 49, 15, 0, 0, 0, 0, 0, 0, 0, 255, 0, 3]
         );
         assert_single_row_end_without_ack(&fixture, root, data, &runtime);
         drop(delivery);
         fixture.abort();
         fixture.host.inner.root_producer_pool.shutdown().unwrap();
-    }
-
-    #[test]
-    fn statistics_host_refuses_an_unprotected_source_before_channel_installation() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(facts.clone()));
-        let root = identity(91_007, 1, 1);
-        let descriptor = consistent_descriptor(root);
-        let body = Body::bounded_root(
-            novarocks_result_types::FrozenRootOutput::InternalFacts(
-                novarocks_result_types::InternalResultDomain::StatisticsArtifactV1,
-            ),
-            &[1],
-        );
-        inspect_rpc_receiver(
-            &host,
-            facts,
-            descriptor.clone(),
-            body.input(),
-            None,
-            move |result| {
-                let error = result
-                    .as_ref()
-                    .expect_err("the actual backend install must refuse this input");
-                use novarocks_execution_types::failure::{FailureClass, domain};
-                let author = assert_host_refusal_source::<super::RootPreparationFailure>(
-                    error,
-                    TaskFailureCategory::Internal,
-                    expected_refusal_fact(FailureClass::Invariant, domain::RPC, 9400),
-                    "Invariant failure (reason 13:9400)",
-                );
-                assert!(matches!(
-                    author,
-                    super::RootPreparationFailure::StatisticsSource
-                ));
-                assert_eq!(
-                    author.to_string(),
-                    "StatisticsArtifactV1 requires its bounded final Unpivot source"
-                );
-            },
-        );
-        assert!(host.task_runtime(root).is_none());
-        host.root_producer_pool.shutdown().unwrap();
-    }
-
-    #[test]
-    fn statistics_host_rejects_a_field_id_that_the_generic_unpivot_would_accept() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(facts.clone()));
-        let root = identity(91_006, 1, 1);
-        let descriptor = consistent_descriptor(root);
-        let body = Body::bounded_statistics_with_field_id(0);
-        inspect_rpc_receiver(
-            &host,
-            facts,
-            descriptor.clone(),
-            body.input(),
-            None,
-            move |result| {
-                let error = result
-                    .as_ref()
-                    .expect_err("generic Unpivot must not replace the protected Statistics source");
-                assert!(
-                    format!("{error:?}")
-                        .contains("statistics field IDs must be positive and unique"),
-                    "unexpected Statistics preparation refusal: {error:?}"
-                );
-            },
-        );
-        assert!(host.task_runtime(root).is_none());
-        // Prepare rollback activates asynchronous producer cleanup. Joining
-        // proves the last worker pin has exited; shutdown keeps the pool's
-        // original fixed reservation, so the full-capacity oracle is unchanged.
-        host.root_producer_pool.shutdown().unwrap();
     }
 
     #[test]
@@ -8035,7 +7944,6 @@ pub(crate) mod tests {
         use super::*;
         use std::collections::BTreeMap;
 
-        use crate::compiled_runtime_filter::CompiledRuntimeFilterEndpoints;
         use crate::worker_task_execution::compiled_package::{
             CompiledPackageCompiler, CompiledPackageError, CompiledPackageInterpreter,
             CompiledTaskOptions, CompiledTaskProgram,
@@ -8043,9 +7951,9 @@ pub(crate) mod tests {
         use novarocks_connector_api::PureConnectorProgramCatalog;
         use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
         use novarocks_physical_plan::{
-            FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
-            FrozenFragmentPruning, NodeKind, PipelineDopDomain, PlanLimits, PlanVersionId,
-            PropertyProofProjectionLimits, extract_fragment_packages,
+            FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, NodeKind,
+            PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
+            extract_fragment_packages,
         };
         use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
         use novarocks_plan_codec::physical_package_v2::testkit::{
@@ -8099,59 +8007,6 @@ pub(crate) mod tests {
 
         fn compiled_host(facts: Arc<StubNodeExecutionFacts>) -> WorkerTaskExecutionHost {
             host(facts).with_compiled_package_compiler(Arc::new(interpreter()))
-        }
-
-        /// The real interpreter, with the package's runtime-filter binding
-        /// table replaced, so a host can be handed a program and a table that
-        /// disagree.
-        struct RenumberedCompiler {
-            inner: CompiledPackageInterpreter<std::convert::Infallible>,
-            runtime_filters: CompiledRuntimeFilterEndpoints,
-        }
-
-        impl CompiledPackageCompiler for RenumberedCompiler {
-            fn compile(
-                &self,
-                package: &[u8],
-                options: CompiledTaskOptions,
-                creation: &mut novarocks_scalar_types::ValueSchemaCreation<
-                    '_,
-                    crate::worker_task_execution::TypeConstructionError,
-                >,
-                type_scopes: &crate::worker_task_execution::CompiledTypeScopes<'_, '_>,
-                control: &dyn PureCompileControl,
-            ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-                let mut compiled =
-                    self.inner
-                        .compile(package, options, creation, type_scopes, control)?;
-                compiled.runtime_filters = self.runtime_filters.clone();
-                Ok(compiled)
-            }
-            fn compile_with_metadata_hosts(
-                &self,
-                package: &[u8],
-                options: CompiledTaskOptions,
-                creation: &mut novarocks_scalar_types::ValueSchemaCreation<
-                    '_,
-                    crate::worker_task_execution::TypeConstructionError,
-                >,
-                type_scopes: &crate::worker_task_execution::CompiledTypeScopes<'_, '_>,
-                control: &dyn PureCompileControl,
-                type_host: &mut crate::worker_task_execution::TypeMaterializationHost<'_>,
-                project_host: &mut crate::worker_task_execution::ProjectMetadataHost<'_>,
-            ) -> Result<CompiledTaskProgram, CompiledPackageError> {
-                let mut compiled = self.inner.compile_with_metadata_hosts(
-                    package,
-                    options,
-                    creation,
-                    type_scopes,
-                    control,
-                    type_host,
-                    project_host,
-                )?;
-                compiled.runtime_filters = self.runtime_filters.clone();
-                Ok(compiled)
-            }
         }
 
         /// The producer fragment of a real `SELECT 1` in v2 bytes, and the
@@ -8606,13 +8461,8 @@ pub(crate) mod tests {
                 ))
                 .expect("the fixture declares its actual CountOnly RootV1 output");
             let plan = owner.plan();
-            let mut pruning = BTreeMap::new();
             let mut admissions = BTreeMap::new();
             for &id in plan.fragments().keys() {
-                pruning.insert(
-                    id,
-                    FrozenFragmentPruning::try_new(id, vec![], &control).unwrap(),
-                );
                 admissions.insert(
                     id,
                     FragmentPackageAdmission {
@@ -8630,7 +8480,6 @@ pub(crate) mod tests {
                 plan,
                 &BTreeMap::new(),
                 &BTreeMap::new(),
-                &pruning,
                 &admissions,
                 &control,
             )
@@ -8849,73 +8698,6 @@ pub(crate) mod tests {
                 },
             );
             host.root_producer_pool.shutdown().unwrap();
-            assert!(host.task_runtime(identity).is_none());
-        }
-
-        // A package that numbers a runtime-filter binding its compiled
-        // program has no site for would bind a session that disagrees with
-        // what the coordinator deployed for the fragment. The task is refused
-        // as content before any session is requested or anything prepared.
-        #[test]
-        fn a_compiled_task_whose_program_drops_a_package_binding_is_refused() {
-            use crate::compiled_runtime_filter::{
-                CompiledRuntimeFilterEndpoint, CompiledRuntimeFilterRole,
-            };
-
-            let (package, receiver, ordinal) = select_one_deployment();
-            let facts = Arc::new(StubNodeExecutionFacts::default());
-            let host = Arc::new(
-                host(Arc::clone(&facts)).with_compiled_package_compiler(Arc::new(
-                    RenumberedCompiler {
-                        inner: interpreter(),
-                        runtime_filters: CompiledRuntimeFilterEndpoints::try_from_endpoints([(
-                            3,
-                            CompiledRuntimeFilterEndpoint::new(
-                                7,
-                                receiver,
-                                CompiledRuntimeFilterRole::Producer,
-                            ),
-                        )])
-                        .expect("one binding"),
-                    },
-                )),
-            );
-            let identity = super::identity(73, 1, 1);
-            let descriptor = producer_descriptor(identity, receiver, ordinal);
-            inspect_rpc_receiver(
-                &host,
-                facts.clone(),
-                descriptor.clone(),
-                TaskCreationInput::new(package_carrier(&package)),
-                None,
-                move |result| {
-                    let refused = result
-                        .as_ref()
-                        .expect_err("binding 3 has no site in the program");
-                    use novarocks_execution_types::failure::{FailureClass, domain};
-                    let author = assert_host_refusal_source::<
-                        crate::compiled_runtime_filter::CompiledRuntimeFilterBindingError,
-                    >(
-                        refused,
-                        TaskFailureCategory::Protocol,
-                        expected_refusal_fact(FailureClass::Invariant, domain::RPC, 9308),
-                        "Invariant failure (reason 13:9308)",
-                    );
-                    assert!(matches!(author, crate::compiled_runtime_filter::CompiledRuntimeFilterBindingError::MissingRequirement { binding: 3 }));
-                    assert_eq!(
-                        author.to_string(),
-                        "package runtime-filter binding_id=3 has no requirement in its compiled program"
-                    );
-                },
-            );
-            assert!(
-                facts
-                    .compiled_filter_bindings
-                    .lock()
-                    .expect("stub compiled filter bindings")
-                    .is_empty(),
-                "no session is requested for a refused program"
-            );
             assert!(host.task_runtime(identity).is_none());
         }
 

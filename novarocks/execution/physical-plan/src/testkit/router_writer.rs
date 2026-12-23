@@ -850,22 +850,6 @@ pub fn finish_router_writer_fixture(
         })
         .unwrap();
     let finish = finish_builder.reserve_node_id().unwrap();
-    let list_type = DataType::List(std::sync::Arc::new(arrow_schema::Field::new(
-        "item",
-        DataType::Int32,
-        false,
-    )));
-    let map_type = DataType::Map(
-        std::sync::Arc::new(arrow_schema::Field::new(
-            "entries",
-            DataType::Struct(arrow_schema::Fields::from(vec![
-                arrow_schema::Field::new("key", DataType::Utf8, false),
-                arrow_schema::Field::new("value", DataType::Utf8, false),
-            ])),
-            false,
-        )),
-        false,
-    );
     let root_specs = [
         (
             "kind",
@@ -894,34 +878,6 @@ pub fn finish_router_writer_fixture(
             true,
             WriterRelationFieldRole::CommitFragment,
             WriterDerivedKind::CommitFragment,
-        ),
-        (
-            "input_fields",
-            list_type,
-            true,
-            WriterRelationFieldRole::Auxiliary,
-            WriterDerivedKind::RelationAuxiliary,
-        ),
-        (
-            "blob_type",
-            DataType::Utf8,
-            true,
-            WriterRelationFieldRole::Auxiliary,
-            WriterDerivedKind::RelationAuxiliary,
-        ),
-        (
-            "body",
-            DataType::Binary,
-            true,
-            WriterRelationFieldRole::Auxiliary,
-            WriterDerivedKind::RelationAuxiliary,
-        ),
-        (
-            "properties",
-            map_type,
-            true,
-            WriterRelationFieldRole::Auxiliary,
-            WriterDerivedKind::RelationAuxiliary,
         ),
         (
             "requested",
@@ -1011,7 +967,7 @@ pub fn finish_router_writer_fixture(
                     fields: root_fields.into_boxed_slice(),
                 },
                 final_aggregates: Box::default(),
-                grouped_unpivot: None,
+                statistics_targets: Box::default(),
             }),
         })
         .unwrap();

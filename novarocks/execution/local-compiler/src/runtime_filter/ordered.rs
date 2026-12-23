@@ -31,7 +31,7 @@ use novarocks_scalar_types::OrderedComparisonAlgorithm;
 use std::num::NonZeroU32;
 
 pub(super) struct PlannedAggregateProducer {
-    requirement: i32,
+    requirement: NonZeroU32,
     key_ordinal: usize,
     key: novarocks_expression_types::RootOrdinal,
     limit: NonZeroU32,
@@ -44,7 +44,7 @@ pub(crate) struct AggregateFilterSites {
 }
 
 fn contract<H, F: ValueSchemaCreationFactory<H>>(
-    filter: &RuntimeFilter,
+    filter: &FragmentRuntimeFilter,
     node: NodeId,
     factory: Option<&F>,
     work: &mut CompileCheckpoints<'_>,
@@ -140,7 +140,7 @@ fn contract<H, F: ValueSchemaCreationFactory<H>>(
 /// narrower installed route, not another physical proof or lineage decoder.
 fn route<H>(
     package: &FragmentPackage,
-    producer: &novarocks_physical_plan::RuntimeFilterProducer,
+    producer: &FragmentRuntimeFilterProducer,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(usize, NonZeroU32), FragmentCreationError<H>> {
     let node = producer.endpoint.node;
@@ -237,15 +237,14 @@ fn route<H>(
 
 pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
-    filter: &RuntimeFilter,
-    binding: &RuntimeFilterBindingCut,
-    index: usize,
+    filter: &FragmentRuntimeFilter,
+    producer: &FragmentRuntimeFilterProducer,
     planned: &mut PlannedRuntimeFilters,
     factory: Option<&F>,
     mut temporary: Option<&mut dyn ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCreationError<H>> {
-    let producer = &filter.producers[index];
+    let binding_id = producer.binding_id;
     let node = producer.endpoint.node;
     let (key_ordinal, limit) = route(package, producer, work)?;
     if producer.contribution_kinds.as_ref()
@@ -283,7 +282,7 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         .into());
     }
     let producer = StaticFilterProducer::try_new(
-        binding.binding_id,
+        binding_id.get(),
         filter.id.get(),
         FilterProducerKind::OrderedBound,
         contract,
@@ -304,7 +303,7 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         work,
     )?;
     producers.push(PlannedAggregateProducer {
-        requirement: requirement_id(binding, node)?,
+        requirement: binding_id,
         key_ordinal,
         key,
         limit,
@@ -316,44 +315,16 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
 
 pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
     package: &FragmentPackage,
-    filter: &RuntimeFilter,
-    binding: &RuntimeFilterBindingCut,
-    index: usize,
+    filter: &FragmentRuntimeFilter,
+    bound: &FragmentRuntimeFilterConsumer,
     planned: &mut PlannedRuntimeFilters,
     factory: Option<&F>,
     mut temporary: Option<&mut dyn ValueSchemaCreationScope<H>>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCreationError<H>> {
-    let consumer = &filter.consumers[index];
+    let consumer = &bound.consumer;
     let node = consumer.endpoint.node;
-    let RuntimeFilterConsumerTarget::AggregateTopNScanField {
-        producer: witness, ..
-    } = &consumer.target
-    else {
-        unreachable!()
-    };
-    let mut producer = None;
-    for candidate in filter.producers.iter() {
-        work.step()?;
-        if candidate.witness == *witness {
-            producer = Some(candidate);
-            break;
-        }
-    }
-    let producer = producer.ok_or(FragmentCompileError::Invalid(
-        "missing ordered consumer producer witness",
-    ))?;
-    // Full-graph and local-cut validation already checked this witness and
-    // its lineage. A remote producer is deliberately absent from this graph.
-    if !matches!(
-        producer.target,
-        RuntimeFilterProducerTarget::AggregateTopNKey { .. }
-    ) {
-        return Err(FragmentCompileError::Invalid(
-            "ordered consumer witness is not Aggregate TopN",
-        )
-        .into());
-    }
+    let binding_id = bound.binding_id;
     let scan = package
         .fragment()
         .nodes()
@@ -436,7 +407,7 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         );
     }
     let consumer = StaticFilterConsumer::try_new(
-        binding.binding_id,
+        binding_id.get(),
         filter.id.get(),
         FilterConsumerActivation::NonBlockingLive {
             late_apply: FilterLateApplyGranularity::Batch,
@@ -459,7 +430,7 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         work,
     )?;
     consumers.push(PlannedConsumer {
-        requirement: requirement_id(binding, node)?,
+        requirement: binding_id,
         ordinal,
         ty,
         consumer,

@@ -27,9 +27,9 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
-    FragmentBuilder, FragmentCuts, FragmentPackage, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
-    StagePlacementPolicy, ValueId, ValueOrigin, ValueType,
+    FragmentBuilder, FragmentCuts, FragmentPackage, FragmentPackageInput, FragmentSink, NodeId,
+    PipelineDopDomain, PlanVersionId, ResultField, ResultPort, StagePlacementPolicy, ValueId,
+    ValueOrigin, ValueType,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, PureCompileControl, SemanticParameters,
@@ -74,14 +74,11 @@ pub(super) fn package(
                 constants,
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &HarnessControl)
-                    .unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters,
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             ADMISSION,

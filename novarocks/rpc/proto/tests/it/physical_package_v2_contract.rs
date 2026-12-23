@@ -28,6 +28,17 @@ fn pool() -> DescriptorPool {
 }
 
 #[test]
+fn fragment_package_keeps_reserved_positions_out_of_the_active_schema() {
+    let package = pool()
+        .get_message_by_name("novarocks.physical_package_v2.FragmentPackage")
+        .unwrap();
+    for (tag, name) in [(15, "pruning"), (21, "annotations")] {
+        assert!(package.reserved_ranges().any(|range| range.contains(&tag)));
+        assert!(package.reserved_names().any(|reserved| reserved == name));
+    }
+}
+
+#[test]
 fn connector_references_share_the_package_binding_namespace_and_preserve_zero_ids() {
     let pool = pool();
     let message = |name: &str| {

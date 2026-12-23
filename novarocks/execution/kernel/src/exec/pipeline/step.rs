@@ -101,31 +101,6 @@ pub enum UpstreamPull {
     Wait(WaitFact),
 }
 
-/// No output can coexist with unpublished workspace under the same grant.
-/// A completed call lets the driver destroy scratch before moving its output
-/// and grant together, or returning an unused grant.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Completed Root steps transfer the original output and handoff by value without a heap allocation per pull."
-)]
-pub enum RootStep {
-    Complete(StepResult),
-    Pending(RootPending),
-}
-#[derive(Clone, Debug)]
-pub enum RootPending {
-    Runnable,
-    Wait(WaitFact),
-}
-impl RootPending {
-    pub fn next(&self) -> NextStep {
-        match self {
-            Self::Runnable => NextStep::Runnable,
-            Self::Wait(wait) => NextStep::Wait(wait.clone()),
-        }
-    }
-}
-
 /// The moved output is the only output delivered by this call. Further rows
 /// remain in the operator continuation and require another output-ready step.
 #[derive(Debug)]

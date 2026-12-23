@@ -102,7 +102,7 @@ fn forwarded_as_any_cannot_hide_the_actual_outer_owner() {
 }
 
 #[test]
-fn caller_cannot_relax_the_frozen_structural_work_ceiling() {
+fn only_client_arrays_apply_the_structural_work_ceiling() {
     let array = Int32Array::from(vec![1]);
     // Array aliases stay alive; the fixed maximum prevents repeated references
     // from turning a single root inspection into unbounded structural work.
@@ -113,6 +113,13 @@ fn caller_cannot_relax_the_frozen_structural_work_ceiling() {
         .collect::<Vec<_>>()
         .into();
     let structure = StructArray::try_new(fields, children, None).unwrap();
+    Inspection {
+        nodes: 0,
+        client: false,
+        inspect_type: &mut |_| Ok(()),
+    }
+    .array(&structure, 0)
+    .unwrap();
     assert_eq!(
         validate_array(&structure),
         Err(RootArrayStorageError::WorkExceeded)

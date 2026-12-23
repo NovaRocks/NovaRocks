@@ -113,17 +113,6 @@ pub trait StepOperator: Send {
             None => UpstreamPull::Uncovered,
         })
     }
-    /// Only an exact root materializer uses this borrowed grant for allocation.
-    /// Ordinary producers retain their own funding and finish in one call.
-    fn drive_with_root_input(
-        &mut self,
-        ctx: &mut DriverStep<'_>,
-        _input: &crate::runtime::task::io::RootInputPermit,
-    ) -> ExecutionResult<super::step::RootStep> {
-        self.drive(ctx).map(super::step::RootStep::Complete)
-    }
-    /// This destroys only unpublished root-covered scratch, synchronously.
-    fn release_root_workspace(&mut self) {}
     /// Explicit initial dataflow state, before the first work call.
     fn initial_step(&self) -> NextStep {
         NextStep::Runnable

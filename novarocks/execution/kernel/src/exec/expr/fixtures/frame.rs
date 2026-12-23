@@ -27,8 +27,8 @@ use novarocks_functions::{FunctionArgument, PureEngineFunctionCatalog};
 use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
-    FragmentBuilder, FragmentCuts, FragmentPackage, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, NodeId, PipelineDopDomain, PlanVersionId, ResultPort,
+    FragmentBuilder, FragmentCuts, FragmentPackage, FragmentPackageInput, FragmentSink, NodeId,
+    PipelineDopDomain, PlanVersionId, ResultPort,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, ControlShape, SemanticParameters};
 use std::{collections::BTreeMap, sync::Arc};
@@ -119,7 +119,6 @@ pub(crate) fn compile_checked_fragment_with_parameters(
     parameters: SemanticParameters,
     source_pools: novarocks_physical_plan::ConstantPools,
 ) -> Arc<LocalProgram> {
-    let fragment_id = builder.id();
     let constants = finish_fixture_units(
         functions,
         &mut builder,
@@ -152,9 +151,6 @@ pub(crate) fn compile_checked_fragment_with_parameters(
                 parameters,
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
-                pruning: FrozenFragmentPruning::try_new(fragment_id, vec![], &FixtureControl)
-                    .unwrap(),
                 layouts: Default::default(),
             },
             package_admission(),

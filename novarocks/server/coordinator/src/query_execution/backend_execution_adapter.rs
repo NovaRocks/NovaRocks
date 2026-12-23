@@ -1373,8 +1373,8 @@ impl ProductionManifestAttemptProjection {
             ));
         }
 
-        let scheduled = crate::runtime_filter::plan_encoder::bind_runtime_filters(artifacts)
-            .and_then(|artifacts| artifacts.bind_schedule(schedule))
+        let scheduled = artifacts
+            .bind_schedule(schedule)
             .map_err(projection_failure)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {

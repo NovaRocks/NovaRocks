@@ -43,11 +43,11 @@ use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
     BoundTableFunction, ConstantPoolId, ConstantPools, ConstantReference, Distribution, EdgeId,
     ExprId, Fragment, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
-    FrozenFragmentPruning, FrozenPhysicalCall, NodeId, NodeKind, NullOrdering, OutputPort,
-    PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RequiredInputs, ResultField,
-    ResultPort, SetOperationKind, SortDirection, SortExpr, SortMode, StaticFunctionArgument,
-    TableFunctionOutput, ValueId, ValueOrigin, extract_fragment_packages, passthrough_requirement,
+    FrozenPhysicalCall, NodeId, NodeKind, NullOrdering, OutputPort, PhysicalCallSite, PhysicalNode,
+    PhysicalPlan, PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId,
+    PropertyProofProjectionLimits, RequiredInputs, ResultField, ResultPort, SetOperationKind,
+    SortDirection, SortExpr, SortMode, StaticFunctionArgument, TableFunctionOutput, ValueId,
+    ValueOrigin, extract_fragment_packages, passthrough_requirement,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -636,20 +636,14 @@ fn admission() -> FragmentPackageAdmission {
 
 /// Every fragment of `plan` as a checked package with its frozen calls.
 fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for id in plan.fragments().keys() {
-        pruning.insert(
-            *id,
-            FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(*id, admission());
     }
     extract_fragment_packages(
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

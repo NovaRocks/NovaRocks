@@ -16,7 +16,6 @@
 // under the License.
 
 use super::*;
-use crate::resource::CutResourcePreflight;
 use crate::validation::ValidationContext;
 use crate::{ExprId, ExprKind, ExprNode, PhysicalNode, PlanLimits, ValueDef, ValueId};
 use std::alloc::Layout;
@@ -278,11 +277,7 @@ pub(super) fn visit_occurrence_calls<E: From<FrozenCallError>>(
 }
 #[derive(Default)]
 struct UnitCounts {
-    definitions: usize,
     uses: usize,
-    references: usize,
-    roots: usize,
-    regions: usize,
     claims: usize,
     ports: usize,
 }
@@ -295,14 +290,7 @@ impl UnitCounts {
         for node in fragment.nodes().values() {
             if let Some(unit) = &node.expressions {
                 for (count, amount) in [
-                    (&mut counts.definitions, unit.definitions().len()),
                     (&mut counts.uses, unit.control_flow().uses().len()),
-                    (
-                        &mut counts.references,
-                        unit.control_flow().use_reference_count(),
-                    ),
-                    (&mut counts.roots, unit.roots().len()),
-                    (&mut counts.regions, unit.control_flow().regions().len()),
                     (&mut counts.claims, unit.claims().len()),
                     (&mut counts.ports, unit.ports().len()),
                 ] {
@@ -474,37 +462,12 @@ impl FrozenFragmentCalls {
             if !std::ptr::eq(self, fragment.calls()) {
                 return Err(FrozenCallError::WrongFragment);
             }
-            // These bounded header laws require no source scan. Keep their
-            // ordinary refusal ahead of later controller observations.
-            if fragment.nodes().len() > limits.fragment_nodes
-                || fragment.values().len() > limits.fragment_values
-                || self.entries.len() > MAX_CONTROL_USE_REFERENCES
-            {
-                return Err(FrozenCallError::TooManyItems);
-            }
             if let Some((source, _)) = admission
                 && source < source_header_floor(fragment, self)?
             {
                 return Err(FrozenCallError::TooManyItems);
             }
             let counts = UnitCounts::read(fragment, work)?;
-            // Bound source cardinalities before a source validator or the new
-            // canonical node index allocates. Limits count definitions, not IDs.
-            for (count, maximum) in [
-                (fragment.nodes().len(), limits.fragment_nodes),
-                (fragment.values().len(), limits.fragment_values),
-                (counts.definitions, limits.fragment_expressions),
-                (self.entries.len(), MAX_CONTROL_USE_REFERENCES),
-                (counts.references, MAX_CONTROL_USE_REFERENCES),
-                (counts.roots, MAX_CONTROL_USE_REFERENCES),
-                (counts.roots, MAX_CONTROL_USE_REFERENCES),
-            ] {
-                let admitted = count <= maximum;
-                work.step()?;
-                if !admitted {
-                    return Err(FrozenCallError::TooManyItems);
-                }
-            }
             let projected = (|| {
                 if let Some((source, _)) = admission
                     && source < source_floor_in(fragment, self, work)?
@@ -559,25 +522,11 @@ impl FrozenFragmentCalls {
                 }
             }
             work.flush()?;
-            let call_items = if admit.is_some() {
-                self.dynamic_items_in(work)?
-            } else {
-                self.dynamic_items_observed(work.control())?
-            };
-            // Reuse the source's numerical vocabulary. This is a structural
-            // envelope, not a model of source/validator allocations or MEM.
             let mut errors = ValidationContext::with_limits(*limits);
-            let mut source = CutResourcePreflight::new();
             work.flush()?;
-            source.add_fragment(fragment, &mut errors);
+            crate::resource::validate_fragment_types(fragment, &mut errors);
             work.step()?;
             work.flush()?;
-            // Unit-owned control and scalar claim collections were counted by
-            // add_fragment. Only the separate relation table remains here.
-            source.add_items(call_items);
-            work.step()?;
-            source.validate("fragment.property_proof.resources", &mut errors);
-            work.step()?;
             if !errors.is_empty() {
                 return Err(FrozenCallError::TooManyItems);
             }

@@ -92,36 +92,52 @@ pub fn dop() -> PipelineDopDomain {
     }
 }
 
-/// The binding slice a fragment carries when it is its plan's only fragment:
-/// its local endpoints numbered from 1 in attachment order, producers before
-/// consumers.
-pub fn single_fragment_runtime_filter_bindings(
+/// Number the local endpoints of a single-fragment fixture.
+pub fn fragment_runtime_filters(
     fragment: FragmentId,
     filters: &[RuntimeFilter],
-) -> Box<[RuntimeFilterBindingCut]> {
-    let mut bindings = Vec::new();
-    for filter in filters {
-        let producers = filter
-            .producers
-            .iter()
-            .enumerate()
-            .filter(|(_, producer)| producer.endpoint.fragment == fragment)
-            .map(|(index, _)| RuntimeFilterBindingRole::Producer(index));
-        let consumers = filter
-            .consumers
-            .iter()
-            .enumerate()
-            .filter(|(_, consumer)| consumer.endpoint.fragment == fragment)
-            .map(|(index, _)| RuntimeFilterBindingRole::Consumer(index));
-        for role in producers.chain(consumers) {
-            bindings.push(RuntimeFilterBindingCut {
-                binding_id: u32::try_from(bindings.len() + 1).unwrap(),
-                filter: filter.id,
-                role,
-            });
-        }
-    }
-    bindings.into_boxed_slice()
+) -> Box<[FragmentRuntimeFilter]> {
+    let mut last = 0;
+    filters
+        .iter()
+        .map(|filter| {
+            let mut bindings = Vec::new();
+            let producers = filter
+                .producers
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (&p.endpoint, RuntimeFilterBindingRole::Producer(i)));
+            let consumers = filter
+                .consumers
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (&c.endpoint, RuntimeFilterBindingRole::Consumer(i)));
+            for (endpoint, role) in producers.chain(consumers) {
+                if endpoint.fragment == fragment {
+                    bindings.push(RuntimeFilterBinding {
+                        binding_id: crate::runtime_filter_binding::next_binding(&mut last).unwrap(),
+                        filter: filter.id,
+                        fragment,
+                        node: endpoint.node,
+                        role,
+                    });
+                }
+            }
+            let witnesses = filter
+                .equality_witnesses
+                .iter()
+                .filter(|w| w.fragment == fragment)
+                .copied()
+                .collect::<Vec<_>>();
+            crate::validation::local_filter(
+                filter,
+                &bindings,
+                &witnesses,
+                &mut crate::validation::plain_validation_work(),
+            )
+            .unwrap()
+        })
+        .collect()
 }
 
 pub fn literal_fragment(

@@ -320,6 +320,9 @@ SQL client
   首次 capture 的完整 binding 原样交给 attempt；没有后台 job、串行 worker 或 permit 移交。
   计算沿共享 `statement_computation.rs`，Ready 在 payload 移交前保留原 statement retention；
   publication 与 residual 继续保管同原 Session，空表无统计产物时不发布 Puffin。
+  ANALYZE 按要求清单的原序号交付。写入共用聚合通道时，每个目标按本目标的有序列表选取最终列，
+  Root 记录携带目标和目标内序号。FE 从原清单恢复产物身份，见
+  [ADR-0372](docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)。
   scoped CPU 作者在 `query_execution/internal_result_cpu/scoped_statistics.rs`，准备访问保管在
   `query_execution/statistics/preparation.rs`。普通业务拒绝、actual quiescence 与 raw health 分别保留，
   不能用其中一项代替另一项；这些源码入口不证明整族或分布式验收完成。
@@ -434,6 +437,9 @@ SQL client
 - `novarocks/execution/worker/src/worker_task_execution/{compiled_package.rs,execution_host.rs}`
   解码 package、验证 connector recipes，经 LocalCompiler 产生 `LocalProgram`；
   再绑定本 Task 的 scan、writer、exchange、sink 与 RF endpoints，准备 compiled pipeline。
+  FE 在完整计划上核对 RF 覆盖条件，按 `RuntimeFilterBindingIndex` 统一编号。
+  片段包只带本地端点、编号和本地见证。Worker 核对原 Task 的实际部署，见
+  [ADR-0371](docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md)。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
   分别承接这些角色本地投影；`type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
 

@@ -64,7 +64,7 @@ pub fn binding(
     role: RuntimeFilterBindingRole,
 ) -> RuntimeFilterBinding {
     RuntimeFilterBinding {
-        binding_id,
+        binding_id: std::num::NonZeroU32::new(binding_id).unwrap(),
         filter: RuntimeFilterId::new(filter),
         fragment: FragmentId::new(fragment),
         node,
@@ -83,18 +83,6 @@ pub fn scan_node(fragment: &Fragment) -> NodeId {
     scan
 }
 
-pub fn cut(
-    binding_id: u32,
-    filter: u32,
-    role: RuntimeFilterBindingRole,
-) -> RuntimeFilterBindingCut {
-    RuntimeFilterBindingCut {
-        binding_id,
-        filter: RuntimeFilterId::new(filter),
-        role,
-    }
-}
-
 /// The numbering the v1 encoder minted before the physical plan
 /// owned it, transcribed verbatim as an independent oracle.
 pub fn legacy_v1_numbering(physical: &PhysicalPlan) -> Result<Vec<RuntimeFilterBinding>, String> {
@@ -110,7 +98,7 @@ pub fn legacy_v1_numbering(physical: &PhysicalPlan) -> Result<Vec<RuntimeFilterB
             "RPC wire v1 runtime-filter binding identity space exhausted".to_string()
         })?;
         bindings.push(RuntimeFilterBinding {
-            binding_id,
+            binding_id: std::num::NonZeroU32::new(binding_id).unwrap(),
             filter,
             fragment,
             node,

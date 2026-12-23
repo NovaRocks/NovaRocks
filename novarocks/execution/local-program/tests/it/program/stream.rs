@@ -363,7 +363,7 @@ fn finish_graph(shape: SummaryInput) -> Result<LocalProgramGraph, LocalProgramEr
         final_aggregates: WriterFinalAggregatePlan {
             prepared: None,
             calls: vec![],
-            unpivot: None,
+            statistics: None,
         },
     };
     let mut nodes = vec![

@@ -520,20 +520,14 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
         typed_frozen_read(&[int64(), int64()], vec![]),
     )]);
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, package_admission());
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &scans,
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

@@ -2934,12 +2934,10 @@ pub fn statistics_connector_read_need(
 /// connector-specific sink for the distributed planner to install. The shape
 /// is always
 ///
-/// `Scan -> Local Aggregate -> Gather -> Global Aggregate -> Unpivot -> Result`
+/// `Scan -> Local Aggregate -> Gather -> Global Aggregate -> Result`
 ///
-/// and the long-form Root relation is exactly
-/// `(input_fields List<Int32>, blob_type Utf8, body Binary,
-/// properties Map<Utf8, Utf8>)`. The frozen internal Root purpose selects
-/// statistics materialization and the Unpivot byte field is its grouping target.
+/// The final aggregate emits one Binary column per manifest entry. The
+/// coordinator keeps the artifact identities in that exact order.
 pub fn build_final_statistics_connector_plan(
     scan: StatisticsConnectorScan,
     required: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
@@ -3111,11 +3109,6 @@ fn build_statistics_connector_physical(
     let mut global_calls = Vec::with_capacity(required.len());
     let mut final_columns = Vec::with_capacity(required.len());
     let mut partial_columns = Vec::with_capacity(required.len());
-    // The one body column the Unpivot stacks every aggregate into says what
-    // those aggregates say. Stating it independently would make the Root
-    // relation claim a nullability no function it reads produces, which is
-    // the same column described twice and only accidentally alike.
-    let mut body_nullable = false;
     for (index, requirement) in required.iter().enumerate() {
         let input = scan
             .output_columns
@@ -3189,13 +3182,11 @@ fn build_statistics_connector_physical(
                 .intermediate_type
                 .clone(),
         );
-        let result_nullable = crate::functions::aggregate_result_type(&resolved).nullable();
         let final_output_id = factory.create(
             None,
             format!("analyze_body_{index}"),
             crate::functions::aggregate_result_type(&resolved).clone(),
         );
-        body_nullable |= result_nullable;
         let output_name = format!("analyze_body_{index}");
         final_columns.push(crate::analysis::OutputColumn {
             column_id: final_output_id,
@@ -3294,120 +3285,12 @@ fn build_statistics_connector_physical(
             },
         )),
         children: vec![gather],
-        output_columns: final_columns.clone(),
-        stats: stats.clone(),
-        probe_runtime_filters: Vec::new(),
-    };
-
-    let input_fields_type = crate::analysis::UnpivotConstant::Int32List(Vec::new()).data_type();
-    let properties_type = crate::analysis::UnpivotConstant::Utf8Map(Vec::new()).data_type();
-    let input_fields = factory.create(
-        None,
-        "input_fields".to_string(),
-        novarocks_scalar_types::FunctionValueType::new(input_fields_type.clone(), false),
-    );
-    let blob_type = factory.create(
-        None,
-        "blob_type".to_string(),
-        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Utf8, false),
-    );
-    let body = factory.create(
-        None,
-        "body".to_string(),
-        novarocks_scalar_types::FunctionValueType::new(
-            arrow::datatypes::DataType::Binary,
-            body_nullable,
-        ),
-    );
-    let properties = factory.create(
-        None,
-        "properties".to_string(),
-        novarocks_scalar_types::FunctionValueType::new(properties_type.clone(), false),
-    );
-    let root_columns = vec![
-        crate::analysis::OutputColumn {
-            column_id: input_fields,
-            name: "input_fields".to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(input_fields_type, false),
-
-            is_internal: true,
-        },
-        crate::analysis::OutputColumn {
-            column_id: blob_type,
-            name: "blob_type".to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(
-                arrow::datatypes::DataType::Utf8,
-                false,
-            ),
-
-            is_internal: true,
-        },
-        crate::analysis::OutputColumn {
-            column_id: body,
-            name: "body".to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(
-                arrow::datatypes::DataType::Binary,
-                body_nullable,
-            ),
-
-            is_internal: true,
-        },
-        crate::analysis::OutputColumn {
-            column_id: properties,
-            name: "properties".to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(properties_type, false),
-
-            is_internal: true,
-        },
-    ];
-    let value_mappings = required
-        .iter()
-        .zip(final_columns.iter())
-        .map(
-            |(requirement, aggregate)| crate::planner::payload::PlanUnpivotValueMapping {
-                input_value_column_id: aggregate.column_id,
-                constants: vec![
-                    crate::analysis::UnpivotConstant::Int32List(
-                        requirement.artifact().input_fields().to_vec(),
-                    ),
-                    crate::analysis::UnpivotConstant::Scalar(crate::analysis::TypedExpr {
-                        kind: crate::analysis::ExprKind::Literal(
-                            crate::analysis::LiteralValue::String(
-                                requirement.artifact().blob_type().to_string(),
-                            ),
-                        ),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            arrow::datatypes::DataType::Utf8,
-                            false,
-                        ),
-                    }),
-                    crate::analysis::UnpivotConstant::Utf8Map(Vec::new()),
-                ],
-            },
-        )
-        .collect::<Vec<_>>();
-    // Emit the domain's frozen four-column order directly. A reorder Project
-    // would put the allocation-producing Unpivot before the root's last edge.
-    let unpivot = crate::planner::payload::PlanUnpivotNode::try_new(
-        &final_columns,
-        Vec::new(),
-        body,
-        vec![input_fields, blob_type, properties],
-        value_mappings,
-        root_columns.clone(),
-        4096,
-        novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES,
-        constant_policy,
-        control,
-    )?;
-    let physical = crate::planner::physical::PhysicalPlanNode {
-        kind: crate::planner::physical::PhysicalPlanKind::Unpivot(unpivot),
-        children: vec![global],
-        output_columns: root_columns,
+        output_columns: final_columns,
         stats,
         probe_runtime_filters: Vec::new(),
     };
-    Ok(physical)
+
+    Ok(global)
 }
 
 #[cfg(test)]
@@ -4437,76 +4320,77 @@ mod tests {
     }
 
     #[test]
-    fn analyze_statistics_authors_mappings_just_below_the_constant_boundary() {
+    fn analyze_root_preserves_manifest_order_independent_of_field_ids_and_scan_ordinals() {
         use novarocks_connector_api::connector::{
             StatisticsArtifactIdentity, StatisticsRequiredAggregation,
         };
         use novarocks_connector_types::StatisticsScanColumn;
 
-        let label = "x".repeat(65_520);
-        let scan_column = StatisticsScanColumn::try_new(
-            0,
-            "id",
-            novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
-        )
-        .unwrap();
-        let requirements = (1..=256)
-            .map(|id| {
-                StatisticsRequiredAggregation::try_new(
-                    scan_column.clone(),
-                    novarocks_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
-                    StatisticsArtifactIdentity::try_new(vec![id], label.clone()).unwrap(),
+        let columns = ["a", "b", "c"]
+            .into_iter()
+            .enumerate()
+            .map(|(i, name)| {
+                StatisticsScanColumn::try_new(
+                    i,
+                    name,
+                    novarocks_scalar_types::FunctionValueType::new(
+                        arrow::datatypes::DataType::Int64,
+                        true,
+                    ),
                 )
                 .unwrap()
             })
             .collect::<Vec<_>>();
+        let requirements = [(2, 17), (0, 3), (1, 8)].map(|(index, id)| {
+            StatisticsRequiredAggregation::try_new(
+                columns[index].clone(),
+                novarocks_iceberg_functions::ICEBERG_THETA_AGGREGATE_NAME,
+                StatisticsArtifactIdentity::try_new(vec![id], "theta").unwrap(),
+            )
+            .unwrap()
+        });
         let scan = super::StatisticsConnectorScan {
             binding: crate::binding::SqlTableBindingId::new_for_test(1),
             catalog: "iceberg".into(),
             namespace: "db".into(),
             table: "t".into(),
             version_ordinal: 42,
-            columns: vec![scan_column],
+            columns,
         };
-        let authored = super::build_final_statistics_connector_plan(
+        let physical = super::build_statistics_connector_physical(
             scan,
             &requirements,
             &crate::functions::test_installed_blob_aggregate_catalog(),
-            crate::functions::test_installed_blob_aggregate_seal(),
-            &SessionOptimizerSettings::default(),
-            statistics_final_context(),
+            novarocks_physical_plan::ConnectorReadOccurrenceId::new(37),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
-        .expect("actual SQL authoring accepts the legal mapping constants");
-        let plan = authored.plan();
-        let result = plan.result_port().unwrap();
-        let fragment = &plan.fragments()[&result.fragment];
-        let node = fragment
-            .nodes()
-            .values()
-            .find_map(|node| match &node.kind {
-                novarocks_physical_plan::NodeKind::Unpivot { spec } => Some(spec),
-                _ => None,
-            })
-            .expect("ANALYZE has an Unpivot root");
-        assert_eq!(node.mappings.len(), 256);
-        assert_eq!(
-            node.max_output_bytes,
-            novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES as u64
-        );
-        let constant_bytes = requirements
-            .iter()
-            .map(|required| {
-                required.artifact().blob_type().len() + 4 * required.artifact().input_fields().len()
-            })
-            .sum::<usize>();
-        assert_eq!(constant_bytes, (16 << 20) - 3072);
+        .unwrap();
+        let crate::planner::physical::PhysicalPlanKind::HashAggregate(global) = &physical.kind
+        else {
+            panic!("expected global aggregate")
+        };
+        assert_eq!(global.aggregates.len(), 3);
+        assert_eq!(physical.output_columns.len(), 3);
+        for (ordinal, (call, expected)) in global.aggregates.iter().zip(&requirements).enumerate() {
+            let output = &physical.output_columns[ordinal];
+            assert_eq!(call.output_column_id, output.column_id);
+            assert_eq!(output.name, format!("analyze_body_{ordinal}"));
+            assert_eq!(
+                output.value_type.data_type(),
+                &arrow::datatypes::DataType::Binary
+            );
+            let (args, _, _) = call.source.logical_parts().unwrap();
+            let crate::analysis::ExprKind::ColumnRef { column, .. } = &args[0].kind else {
+                panic!("expected scan input")
+            };
+            assert_eq!(column, expected.input().name());
+        }
     }
 
     #[test]
-    fn analyze_statistics_uses_ordinary_two_phase_aggregate_unpivot_and_result_sink() {
+    fn analyze_statistics_uses_two_phase_aggregation_directly_at_the_result_sink() {
         use novarocks_connector_api::connector::{
             StatisticsArtifactIdentity, StatisticsRequiredAggregation,
         };
@@ -4558,14 +4442,7 @@ mod tests {
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("ANALYZE physical source");
-        // Unpivot -> Global -> Gather -> Local -> Scan is the production
-        // two-phase tree. The materializer must remain the direct root.
-        assert!(matches!(
-            &physical.kind,
-            crate::planner::physical::PhysicalPlanKind::Unpivot(_)
-        ));
-        assert_eq!(physical.children.len(), 1);
-        let global_node = &physical.children[0];
+        let global_node = &physical;
         assert_eq!(global_node.children.len(), 1);
         let gather_node = &global_node.children[0];
         let crate::planner::physical::PhysicalPlanKind::Redistribute(gather) = &gather_node.kind
@@ -4676,7 +4553,6 @@ mod tests {
         let mut local = 0;
         let mut exchange = 0;
         let mut global = 0;
-        let mut unpivot = 0;
         let result_fragment = plan
             .fragments()
             .get(&plan.result_port().expect("result port").fragment)
@@ -4688,9 +4564,9 @@ mod tests {
                     .get(&result_fragment.root())
                     .expect("result root")
                     .kind,
-                NodeKind::Unpivot { .. }
+                NodeKind::Aggregate { .. }
             ),
-            "the materializer must be the direct root upstream"
+            "the final aggregate must be the direct root upstream"
         );
         for fragment in plan.fragments().values() {
             for node in fragment.nodes().values() {
@@ -4783,19 +4659,11 @@ mod tests {
                         );
                     }
                     NodeKind::ExchangeSource { .. } => exchange += 1,
-                    NodeKind::Unpivot { spec } => {
-                        unpivot += 1;
-                        assert_eq!(
-                            spec.max_output_bytes,
-                            novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
-                                as u64
-                        );
-                    }
                     _ => {}
                 }
             }
         }
-        assert_eq!((scan, local, exchange, global, unpivot), (1, 1, 1, 1, 1));
+        assert_eq!((scan, local, exchange, global), (1, 1, 1, 1));
         assert_eq!(
             plan.result_port()
                 .expect("result port")
@@ -4809,20 +4677,7 @@ mod tests {
                     )
                 })
                 .collect::<Vec<_>>(),
-            vec![
-                (
-                    "input_fields",
-                    crate::analysis::UnpivotConstant::Int32List(Vec::new()).data_type(),
-                    false,
-                ),
-                ("blob_type", arrow::datatypes::DataType::Utf8, false),
-                ("body", arrow::datatypes::DataType::Binary, false),
-                (
-                    "properties",
-                    crate::analysis::UnpivotConstant::Utf8Map(Vec::new()).data_type(),
-                    false,
-                ),
-            ]
+            vec![("analyze_body_0", arrow::datatypes::DataType::Binary, false)]
         );
     }
 
@@ -5212,7 +5067,7 @@ mod tests {
                 .is_empty()
         );
         assert!(auxiliary.final_plan().calls().is_empty());
-        assert!(auxiliary.final_plan().unpivot().is_none());
+        assert!(auxiliary.final_plan().statistics_targets().is_empty());
     }
 
     #[test]
@@ -5292,15 +5147,7 @@ mod tests {
         }
         assert_eq!(auxiliary.schema().auxiliary_channels().len(), 1);
         assert_eq!(auxiliary.final_plan().calls().len(), 1);
-        assert_eq!(
-            auxiliary
-                .final_plan()
-                .unpivot()
-                .expect("artifact unpivot")
-                .mappings()
-                .len(),
-            2
-        );
+        assert_eq!(auxiliary.final_plan().statistics_targets().len(), 2);
     }
     #[test]
     fn actual_dml_output_interning_preserves_control_categories() {

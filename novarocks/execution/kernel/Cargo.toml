@@ -26,7 +26,6 @@ novarocks-failure-types.workspace = true
 novarocks-result-types.workspace = true
 arrow.workspace = true
 arrow-buffer.workspace = true
-arrow-data.workspace = true
 async-trait.workspace = true
 bytes.workspace = true
 futures.workspace = true

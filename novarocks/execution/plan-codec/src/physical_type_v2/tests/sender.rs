@@ -744,47 +744,6 @@ fn relation_fields(
                 p::WriterDerivedKind::CommitFragment,
             ),
             (
-                "input_fields",
-                DataType::List(Arc::new(Field::new("item", DataType::Int32, false))),
-                true,
-                p::WriterRelationFieldRole::Auxiliary,
-                p::WriterDerivedKind::RelationAuxiliary,
-            ),
-            (
-                "blob_type",
-                DataType::Utf8,
-                true,
-                p::WriterRelationFieldRole::Auxiliary,
-                p::WriterDerivedKind::RelationAuxiliary,
-            ),
-            (
-                "body",
-                DataType::Binary,
-                true,
-                p::WriterRelationFieldRole::Auxiliary,
-                p::WriterDerivedKind::RelationAuxiliary,
-            ),
-            (
-                "properties",
-                DataType::Map(
-                    Arc::new(Field::new(
-                        "entries",
-                        DataType::Struct(
-                            vec![
-                                Field::new("key", DataType::Utf8, false),
-                                Field::new("value", DataType::Utf8, false),
-                            ]
-                            .into(),
-                        ),
-                        false,
-                    )),
-                    false,
-                ),
-                true,
-                p::WriterRelationFieldRole::Auxiliary,
-                p::WriterDerivedKind::RelationAuxiliary,
-            ),
-            (
                 "requested",
                 DataType::Int64,
                 true,
@@ -1314,7 +1273,7 @@ fn checked_writer_plan_packages_inner(
                     fields: outputs,
                 },
                 final_aggregates: Box::default(),
-                grouped_unpivot: None,
+                statistics_targets: Box::default(),
             }),
         })
         .unwrap();
@@ -1449,13 +1408,8 @@ fn checked_writer_plan_packages_inner(
     })
     .unwrap();
     let plan = plan.finish_observed(&Setup).unwrap();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for id in plan.fragments().keys() {
-        pruning.insert(
-            *id,
-            p::FrozenFragmentPruning::try_new(*id, vec![], &Setup).unwrap(),
-        );
         admissions.insert(
             *id,
             p::FragmentPackageAdmission {
@@ -1473,7 +1427,6 @@ fn checked_writer_plan_packages_inner(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::from([(ordinal, recipe)]),
-        &pruning,
         &admissions,
         &Setup,
     )

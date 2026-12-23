@@ -52,104 +52,11 @@ use novarocks_scalar_types::{
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-const JOINER: FragmentId = FragmentId::new(4);
-const PROBE_EDGE: EdgeId = EdgeId::new(7);
-const PROBE_RECEIVER: NodeId = NodeId::new(14);
 const PROJECT: NodeId = NodeId::new(17);
 const FINAL: NodeId = NodeId::new(18);
 
 fn partitioned() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
-    let mut builder = FragmentBuilder::new(PROBE);
-    let scan = add_scan(&mut builder, Distribution::Unconstrained);
-    builder.attach_runtime_filter(FILTER).unwrap();
-    let probe = builder
-        .finish_fixture_definition(
-            SCAN,
-            FragmentSink::Stream { edge: PROBE_EDGE },
-            dop(),
-            novarocks_physical_plan::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
-    let (build, build_column, constants) = build_fragment(BUILD_EDGE, false);
-
-    let mut joiner = FragmentBuilder::new(JOINER);
-    let probe_columns = receive(
-        &mut joiner,
-        PROBE_RECEIVER,
-        PROBE_EDGE,
-        &scan,
-        int64(),
-        |imports| hash(&imports[..1]),
-        RowMultiplicity::SingleCopy,
-    );
-    let build_columns = receive(
-        &mut joiner,
-        BUILD_RECEIVER,
-        BUILD_EDGE,
-        &[build_column],
-        int64(),
-        |imports| hash(&imports[..1]),
-        RowMultiplicity::SingleCopy,
-    );
-    add_join(
-        &mut joiner,
-        (PROBE_RECEIVER, &probe_columns),
-        (BUILD_RECEIVER, build_columns[0]),
-        JoinDistribution::Partitioned,
-        false,
-    );
-    joiner.attach_runtime_filter(FILTER).unwrap();
-    let joiner = joiner
-        .finish_fixture_definition(
-            JOIN,
-            FragmentSink::Result,
-            dop(),
-            novarocks_physical_plan::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
-
-    let mut plan = PlanBuilder::new(PlanVersionId::try_new([7; 16]).unwrap());
-    for (&id, pool) in constants.entries() {
-        plan.insert_constant_pool(id, pool.clone()).unwrap();
-    }
-    plan.add_fragment(probe).unwrap();
-    plan.add_fragment(build).unwrap();
-    plan.add_fragment(joiner).unwrap();
-    plan.add_edge(edge(
-        PROBE_EDGE,
-        (PROBE, &scan),
-        (JOINER, PROBE_RECEIVER, &probe_columns),
-        hash(&scan[..1]),
-        hash(&probe_columns[..1]),
-    ))
-    .unwrap();
-    plan.add_edge(edge(
-        BUILD_EDGE,
-        (BUILD, &[build_column]),
-        (JOINER, BUILD_RECEIVER, &build_columns),
-        hash(&[build_column]),
-        hash(&build_columns),
-    ))
-    .unwrap();
-    plan.set_result_port(result_port(JOINER, JOIN, &probe_columns))
-        .unwrap();
-    plan.add_runtime_filter(join_filter(
-        Rf::blocking(),
-        JoinDistribution::Partitioned,
-        JOINER,
-        build_columns[0],
-        RuntimeFilterProducerProgress {
-            build_edges: Box::from([BUILD_EDGE]),
-            non_build_edges: Box::from([PROBE_EDGE]),
-        },
-        PROBE,
-        scan[0],
-    ))
-    .unwrap();
-    let plan = plan
-        .finish_observed(&FixtureControl)
-        .unwrap_or_else(|error| panic!("the partitioned runtime-filter plan validates: {error:?}"));
-    let mut packages = packages(&plan, Some(frozen_read(false, vec![dynamic_filter()])));
+    let mut packages = partitioned_packages();
     (
         packages.remove(&PROBE).unwrap(),
         packages.remove(&JOINER).unwrap(),
@@ -203,14 +110,14 @@ fn node_of(program: &LocalProgram, pick: fn(&ProgramNodeKind) -> bool) -> Progra
     )
 }
 
-fn filter_requirements(program: &LocalProgram) -> Vec<i32> {
+fn filter_requirements(program: &LocalProgram) -> Vec<u32> {
     program
         .graph()
         .requirements()
         .entries()
         .iter()
         .filter_map(|requirement| match requirement {
-            BindingRequirement::RuntimeFilter { binding_id } => Some(*binding_id),
+            BindingRequirement::RuntimeFilter { binding_id } => Some(binding_id.get()),
             _ => None,
         })
         .collect()
@@ -321,24 +228,10 @@ fn assert_consumer_activation(
 #[test]
 fn broadcast_join_produces_the_filter_its_probe_scan_consumes_in_one_fragment() {
     let package = broadcast(Rf::blocking());
-    // The package's own slice of the plan numbering: the producer, then the
-    // consumer, under consecutive identities.
-    let bindings = &package.cuts().runtime_filter_bindings;
-    assert_eq!(
-        bindings.as_ref(),
-        [
-            RuntimeFilterBindingCut {
-                binding_id: 1,
-                filter: FILTER,
-                role: RuntimeFilterBindingRole::Producer(0),
-            },
-            RuntimeFilterBindingCut {
-                binding_id: 2,
-                filter: FILTER,
-                role: RuntimeFilterBindingRole::Consumer(0),
-            },
-        ]
-    );
+    let filter = &package.cuts().runtime_filters[0];
+    assert_eq!(filter.id, FILTER);
+    assert_eq!(filter.producers[0].binding_id.get(), 1);
+    assert_eq!(filter.consumers[0].binding_id.get(), 2);
     let program = compile(&package, None).unwrap();
     assert_producer(&program, 1, FilterNullSemantics::NeverMatches);
     assert_consumer(&program, 2, FilterNullSemantics::NeverMatches);
@@ -367,21 +260,15 @@ fn a_null_safe_key_lowers_null_safe_membership_sites() {
 fn partitioned_producer_and_consumer_compile_in_their_own_fragments() {
     let (probe, joiner) = partitioned();
     // Fragments are numbered in id order: the scan fragment's consumer first.
-    assert_eq!(
-        probe.cuts().runtime_filter_bindings.as_ref(),
-        [RuntimeFilterBindingCut {
-            binding_id: 1,
-            filter: FILTER,
-            role: RuntimeFilterBindingRole::Consumer(0),
-        }]
-    );
-    assert_eq!(
-        joiner.cuts().runtime_filter_bindings.as_ref(),
-        [RuntimeFilterBindingCut {
-            binding_id: 2,
-            filter: FILTER,
-            role: RuntimeFilterBindingRole::Producer(0),
-        }]
+    let scan = &probe.cuts().runtime_filters[0];
+    let join = &joiner.cuts().runtime_filters[0];
+    assert_eq!((scan.id, join.id), (FILTER, FILTER));
+    assert_eq!(scan.consumers[0].binding_id.get(), 1);
+    assert_eq!(join.producers[0].binding_id.get(), 2);
+    assert!(
+        scan.producers.is_empty()
+            && scan.equality_witnesses.is_empty()
+            && join.consumers.is_empty()
     );
 
     let consumer = compile(&probe, None).unwrap();
@@ -1025,13 +912,8 @@ fn count_star_join_with(
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the COUNT(*) runtime-filter plan validates: {error:?}"));
 
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, novarocks_local_compiler::testkit::ADMISSION);
     }
     let mut packages = extract_fragment_packages(
@@ -1041,7 +923,6 @@ fn count_star_join_with(
             frozen_read_columns(false, 1, vec![dynamic_filter()]),
         )]),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )

@@ -30,7 +30,6 @@ use novarocks_scalar_types::{
 };
 
 use crate::assert_rows::reserve_vec;
-use crate::unpivot::{UnpivotInputPort, UnpivotLoweringError, plan_unpivot_channels};
 
 use crate::repeat::{RepeatInputPort, RepeatLoweringError, plan_repeat_channels};
 
@@ -38,7 +37,6 @@ pub(crate) struct PlannedChannels {
     pub nodes: BTreeMap<NodeId, NodeChannels>,
     summary_author_inputs: BTreeMap<NodeId, Port>,
     pub persistent_grouping_keys: BTreeMap<NodeId, Box<[SlotId]>>,
-    pub unpivot_sources: BTreeMap<NodeId, BTreeMap<ValueId, SlotId>>,
     pub assertion_keys: BTreeMap<NodeId, Vec<SlotId>>,
     pub sink_projection: Option<SinkProjectionChannels>,
     pub summary_slots: novarocks_local_program::PerKind<Arc<[SlotId]>>,
@@ -49,7 +47,7 @@ pub(crate) struct PlannedChannels {
     /// field order. Its output slots are its multiplex relation's.
     pub writer_projections: BTreeMap<NodeId, Arc<[SlotId]>>,
     /// Fresh internal slots of each TableFinish's statistics: the grouped
-    /// Unpivot's grouping output followed by one final output per call.
+    /// Grouping output followed by one final output per call.
     /// Empty without statistics.
     pub finish_statistics: BTreeMap<NodeId, Arc<[SlotId]>>,
     /// Each join's planned channels. A join whose physical output is not
@@ -108,7 +106,7 @@ pub(crate) enum ChannelLoweringError {
     Control(CompileControlError),
     ValueType(ValueTypeError),
     Repeat(RepeatLoweringError),
-    Unpivot(UnpivotLoweringError),
+
     /// Nested lowering and ordinal failures retain their original causes.
     Compile(crate::lowering::FragmentCompileError),
     Invalid(&'static str),
@@ -143,22 +141,14 @@ impl From<RepeatLoweringError> for ChannelLoweringError {
         }
     }
 }
-impl From<UnpivotLoweringError> for ChannelLoweringError {
-    fn from(error: UnpivotLoweringError) -> Self {
-        match error {
-            UnpivotLoweringError::Control(c) => Self::Control(c),
-            UnpivotLoweringError::Invalid(m) => Self::Invalid(m),
-            e => Self::Unpivot(e),
-        }
-    }
-}
+
 impl fmt::Display for ChannelLoweringError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Control(error) => error.fmt(f),
             Self::ValueType(error) => error.fmt(f),
             Self::Repeat(error) => error.fmt(f),
-            Self::Unpivot(error) => error.fmt(f),
+
             Self::Compile(error) => error.fmt(f),
             Self::Invalid(message) => write!(f, "invalid planned channels: {message}"),
         }
@@ -170,7 +160,7 @@ impl Error for ChannelLoweringError {
             Self::Control(error) => Some(error),
             Self::ValueType(error) => Some(error),
             Self::Repeat(error) => Some(error),
-            Self::Unpivot(error) => Some(error),
+
             Self::Compile(error) => Some(error),
             Self::Invalid(_) => None,
         }
@@ -210,7 +200,6 @@ fn resolve_core_with_creation<H>(
     let mut ports = BTreeMap::<NodeId, Port>::new();
     let mut next_slot = 0_u64;
     let mut persistent_grouping_keys = BTreeMap::new();
-    let mut unpivot_sources = BTreeMap::new();
     let mut assertion_keys = BTreeMap::new();
     let mut assertion_applicability = BTreeMap::new();
     let mut next_node = 0usize;
@@ -721,26 +710,7 @@ fn resolve_core_with_creation<H>(
                 work.flush()?;
                 (slots, port)
             }
-            NodeKind::Unpivot { .. } => {
-                let child = single_child(&node.inputs)?;
-                let child_channels = nodes.get(&child).ok_or(ChannelLoweringError::Invalid(
-                    "missing lowered Unpivot child",
-                ))?;
-                let planned = plan_unpivot_channels(
-                    fragment,
-                    node,
-                    UnpivotInputPort {
-                        node: &fragment.nodes()[&child],
-                        slots: &child_channels.slots,
-                        representatives: &ports[&child],
-                    },
-                    &mut next_slot,
-                    work,
-                )?;
-                unpivot_sources.insert(source, planned.sources);
-                work.step()?;
-                (planned.slots, planned.port)
-            }
+
             NodeKind::Repeat { .. } => {
                 let child = single_child(&node.inputs)?;
                 let child_channels = nodes.get(&child).ok_or(ChannelLoweringError::Invalid(
@@ -889,9 +859,6 @@ fn resolve_core_with_creation<H>(
                     })
             })
             .ok_or(CompileControlError::ResourceExhausted)?;
-        if width > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         let local = ProgramNodeId::new(next_node);
         let mut sources = Vec::new();
         reserve_vec(&mut sources, width, work)?;
@@ -970,7 +937,6 @@ fn resolve_core_with_creation<H>(
         nodes,
         summary_author_inputs,
         persistent_grouping_keys,
-        unpivot_sources,
         assertion_keys,
         sink_projection,
         summary_slots,

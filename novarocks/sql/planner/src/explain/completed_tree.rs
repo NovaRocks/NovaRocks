@@ -1595,12 +1595,7 @@ impl TreeContext<'_> {
                     grouping_sets.len()
                 ))?;
             }
-            NodeKind::Unpivot { spec } => {
-                out.push(format_args!(
-                    "{prefix}UNPIVOT (mappings={}){stats}",
-                    spec.mappings.len()
-                ))?;
-            }
+
             NodeKind::GenerateSeries { start, stop, step } => {
                 let step = text(|f| match step {
                     None => f.write_str("1"),

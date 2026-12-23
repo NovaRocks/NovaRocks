@@ -308,45 +308,6 @@ fn occurrence_property_proof_bounds_source_before_index_and_rechecks_call_corres
     let mut constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let fixture = scalar_fixture(2, 71, &mut constants);
     let calls = fixture.checked().unwrap();
-    for limits in [
-        PlanLimits {
-            fragment_nodes: 0,
-            ..PlanLimits::FROZEN
-        },
-        PlanLimits {
-            fragment_values: 0,
-            ..PlanLimits::FROZEN
-        },
-        PlanLimits {
-            fragment_expressions: 0,
-            ..PlanLimits::FROZEN
-        },
-    ] {
-        prefixes(
-            |control| {
-                calls
-                    .property_proof(
-                        &fixture.fragment,
-                        &limits,
-                        SOURCE_INVOICE,
-                        PROJECTION_LIMITS,
-                        control,
-                    )
-                    .map(|_| ())
-            },
-            false,
-        );
-        assert!(matches!(
-            calls.property_proof(
-                &fixture.fragment,
-                &limits,
-                SOURCE_INVOICE,
-                PROJECTION_LIMITS,
-                &ProofControl::default()
-            ),
-            Err(FrozenCallError::TooManyItems)
-        ));
-    }
     // A detached but equal table cannot override the immutable fragment's
     // actual relation source. Correspondence errors below use owned tables.
     let detached = (*calls).clone();
@@ -1353,7 +1314,7 @@ fn source_floor_real_unitless_nodes_finish_before_projection_envelope_refusal() 
             (CompilePhase::Validate, 0),
             (CompilePhase::Validate, 256),
             (CompilePhase::Validate, 256),
-            (CompilePhase::Validate, 137)
+            (CompilePhase::Validate, 130)
         ]
     );
     prefixes(run, false);
@@ -1377,55 +1338,46 @@ fn known_header_refusal_precedes_late_control_for_plain_and_borrowed_proof() {
         }
     }
     let fixture = floor_source(320, 0);
-    for source_missing in [false, true] {
-        let source = if source_missing { 0 } else { SOURCE_INVOICE };
-        let limits = if source_missing {
-            PlanLimits::FROZEN
-        } else {
-            PlanLimits {
-                fragment_nodes: 319,
-                ..PlanLimits::FROZEN
-            }
-        };
-        for borrowed in [false, true] {
-            for cause in [
-                CompileControlError::Cancelled,
-                CompileControlError::DeadlineExceeded,
-                CompileControlError::ResourceExhausted,
-            ] {
-                let control = LateControl {
-                    trace: Mutex::new(vec![]),
-                    cause,
-                };
-                let calls = fixture.fragment.calls();
-                let result = if borrowed {
-                    let mut work =
-                        CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-                    let result = calls
-                        .property_proof_in(
-                            &fixture.fragment,
-                            &limits,
-                            source,
-                            PROJECTION_LIMITS,
-                            &mut |_| Ok(()),
-                            &mut work,
-                        )
-                        .map(|_| ());
-                    finish_frozen_calls(work, result)
-                } else {
-                    calls
-                        .property_proof(
-                            &fixture.fragment,
-                            &limits,
-                            source,
-                            PROJECTION_LIMITS,
-                            &control,
-                        )
-                        .map(|_| ())
-                };
-                assert!(matches!(result, Err(FrozenCallError::TooManyItems)));
-                assert_eq!(*control.trace.lock().unwrap(), vec![0, 0]);
-            }
+    let source = 0;
+    let limits = PlanLimits::FROZEN;
+    for borrowed in [false, true] {
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::ResourceExhausted,
+        ] {
+            let control = LateControl {
+                trace: Mutex::new(vec![]),
+                cause,
+            };
+            let calls = fixture.fragment.calls();
+            let result = if borrowed {
+                let mut work =
+                    CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+                let result = calls
+                    .property_proof_in(
+                        &fixture.fragment,
+                        &limits,
+                        source,
+                        PROJECTION_LIMITS,
+                        &mut |_| Ok(()),
+                        &mut work,
+                    )
+                    .map(|_| ());
+                finish_frozen_calls(work, result)
+            } else {
+                calls
+                    .property_proof(
+                        &fixture.fragment,
+                        &limits,
+                        source,
+                        PROJECTION_LIMITS,
+                        &control,
+                    )
+                    .map(|_| ())
+            };
+            assert!(matches!(result, Err(FrozenCallError::TooManyItems)));
+            assert_eq!(*control.trace.lock().unwrap(), vec![0, 0]);
         }
     }
 }

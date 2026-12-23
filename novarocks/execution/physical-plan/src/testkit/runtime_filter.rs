@@ -18,8 +18,8 @@
 //! Share scan endpoints and equality witnesses across filter, binding and package checks.
 
 use crate::testkit::plan::{
-    connector_binding, dop, encoded, metadata_relation, single_fragment_runtime_filter_bindings,
-    singleton, ty, unconstrained, version,
+    connector_binding, dop, encoded, fragment_runtime_filters, metadata_relation, singleton, ty,
+    unconstrained, version,
 };
 use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
@@ -657,11 +657,7 @@ pub fn local_runtime_filter_cuts(fragment: &Fragment, filter: &RuntimeFilter) ->
     FragmentCuts {
         inbound: Box::default(),
         outbound: Box::default(),
-        runtime_filters: Box::from([filter.clone()]),
-        runtime_filter_bindings: single_fragment_runtime_filter_bindings(
-            fragment.id(),
-            std::slice::from_ref(filter),
-        ),
+        runtime_filters: fragment_runtime_filters(fragment.id(), std::slice::from_ref(filter)),
     }
 }
 

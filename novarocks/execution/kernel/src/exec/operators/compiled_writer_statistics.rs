@@ -26,8 +26,7 @@
 //!   each `AGGREGATE_PARTIAL` row into one state per call of that row's
 //!   target. It groups strictly by target, never by channel, and emits every
 //!   target group once at finish in ascending target order.
-//! * A finish's grouped Unpivot expands each target's final values through
-//!   that target's own mappings with the shared compiled Unpivot core.
+//! * Each target selects final values in manifest order, sharing their buffers.
 //!   Its scalar constant roots evaluate once per final batch over an empty
 //!   projection of one row in the declared writer-results port.
 //!
@@ -50,7 +49,7 @@ use std::sync::Arc;
 use arrow::array::{Array, ArrayRef, Int32Array, new_null_array};
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_api::connector::write_stack::{
-    target_ordinal_from_wire, target_ordinal_to_wire,
+    WRITE_RELATION_COLUMN_COUNT, target_ordinal_from_wire, target_ordinal_to_wire,
 };
 use novarocks_functions::{
     AggregateCallContract, AggregateKernelPhase, AggregateStateAllocator, AggregateStateColumn,
@@ -59,17 +58,13 @@ use novarocks_functions::{
 };
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
-    LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
-    ProgramStateTemplate, StaticLayout, UnpivotConstant, WriterGroupedUnpivotPlan,
+    LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramStateTemplate,
+    StaticLayout,
 };
 
-use super::compiled_expression::{RuntimeKernelControl, evaluate_projected_chunk_all, instances};
-use super::compiled_unpivot::{
-    LiteralSource, Producer, UnpivotExpansion, list_item_field, map_entries_field,
-};
+use super::compiled_expression::RuntimeKernelControl;
 use super::table_finish::{
-    FinishStatisticsCoverage, FinishStatisticsFactory, GroupedUnpivotKernel, GroupedUnpivotSource,
-    root_artifact_chunk_with_construction,
+    FinishStatisticsCoverage, FinishStatisticsFactory, StatisticsRowsKernel, StatisticsRowsSource,
 };
 use crate::exec::chunk::{
     ArrayNormalizationStep, Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema,
@@ -87,20 +82,41 @@ use crate::exec::pipeline::{
 };
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use novarocks_expression::CompiledExpressionInstance;
-use novarocks_expression::InputColumnProjection;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 
 /// Target bytes of one state backing block of the finish's target groups.
 const STATE_BLOCK_BYTES: usize = 64 * 1024;
 const MAX_STATES_PER_BLOCK: usize = 4096;
 
+/// A position belongs to the layout that supplied it.
+#[derive(Clone, Copy)]
+struct InputColumn {
+    slot: SlotId,
+    position: usize,
+}
+impl InputColumn {
+    fn binding(self, schema: &ChunkSchema) -> Option<&crate::exec::chunk::ChunkSlotSchema> {
+        schema
+            .slots()
+            .get(self.position)
+            .filter(|field| field.slot_id() == self.slot)
+    }
+    fn values(self, chunk: &Chunk) -> ExecutionResult<&ArrayRef> {
+        chunk.columns().get(self.position).ok_or_else(|| {
+            failure::contract(format_args!(
+                "writer input slot {} is absent at position {}",
+                self.slot, self.position
+            ))
+        })
+    }
+}
+
 /// One prepared writer call: its exact handle and the slot it reads.
 #[derive(Clone)]
 struct WriterCall {
     handle: PreparedAggregateHandle,
     contract: Arc<AggregateCallContract>,
-    input: SlotId,
+    input: InputColumn,
 }
 
 /// The prepared handle of one writer call site, checked against its phase.
@@ -108,7 +124,7 @@ fn writer_call(
     program: &LocalProgram,
     site: ProgramCallSite,
     phase: AggregateKernelPhase,
-    input: SlotId,
+    input: InputColumn,
 ) -> ExecutionResult<WriterCall> {
     let Some(ProgramStateTemplate::Aggregate { kernel, .. }) = program.state_template(site) else {
         return Err(failure::contract(format_args!(
@@ -131,14 +147,6 @@ fn writer_call(
         contract,
         input,
     })
-}
-
-/// The ordinal of `slot` in `layout`.
-fn ordinal(layout: &StaticLayout, slot: SlotId) -> Option<usize> {
-    layout
-        .slots()
-        .iter()
-        .position(|candidate| *candidate == slot)
 }
 
 fn statistics_work(
@@ -377,7 +385,7 @@ enum PartialCallSource {
 struct PartialCallRef<'a> {
     handle: &'a PreparedAggregateHandle,
     contract: &'a Arc<AggregateCallContract>,
-    input: SlotId,
+    input: InputColumn,
 }
 enum PartialCallIter<'a> {
     Compiled(std::slice::Iter<'a, WriterCall>),
@@ -397,7 +405,10 @@ impl<'a> Iterator for PartialCallIter<'a> {
             Self::Prepared(calls) => calls.next().map(|call| PartialCallRef {
                 handle: call.handle(),
                 contract: call.handle().contract(),
-                input: call.input(),
+                input: InputColumn {
+                    slot: call.input(),
+                    position: call.input_position(),
+                },
             }),
         }
     }
@@ -479,6 +490,10 @@ pub(crate) struct WriterPartialOperatorFactory {
 }
 
 impl WriterPartialOperatorFactory {
+    pub(super) fn output_positions(&self) -> impl Iterator<Item = usize> + '_ {
+        self.calls.positions()
+    }
+
     #[cfg(test)]
     /// The PlanTree/local host already prepared its independent frozen calls.
     /// Create only this runtime header under the actual installed preparation
@@ -556,14 +571,14 @@ impl WriterPartialOperatorFactory {
                 node,
                 call: failure::index(IndexKind::PartialCall, ordinal_in_node)?,
             };
-            if ordinal(&projection.layout, call.input_slot_id).is_none() {
+            let Some(input) = projection.layout.slot_position(call.input_slot_id) else {
                 return Err(failure::contract(format_args!(
                     "compiled writer partial call {site:?} reads slot {} outside its projection",
                     call.input_slot_id
                 )));
-            }
-            let output = ordinal(writer_multiplex_layout, call.intermediate_slot_id)
-                .filter(|ordinal| *ordinal > 3)
+            };
+            let output = writer_multiplex_layout.slot_position(call.intermediate_slot_id)
+                .filter(|ordinal| *ordinal >= WRITE_RELATION_COLUMN_COUNT)
                 .ok_or_else(|| {
                     failure::contract(format_args!(
                         "compiled writer partial call {site:?} writes slot {} outside its auxiliary channels",
@@ -574,7 +589,10 @@ impl WriterPartialOperatorFactory {
                 program,
                 site,
                 AggregateKernelPhase::Partial,
-                call.input_slot_id,
+                InputColumn {
+                    slot: call.input_slot_id,
+                    position: input,
+                },
             )?;
             let binding = writer_multiplex_layout
                 .value_binding_at(output)
@@ -688,12 +706,11 @@ impl WriterPartialOperator {
         let mapping = vec![0usize; rows];
         let states = self.states.as_mut().expect("states were created");
         for (call, column) in self.calls.iter().zip(states.iter_mut()) {
-            let values = chunk.column_by_slot_id(call.input)?;
-            let arguments = [EvaluatedArgument::Column(&values)];
+            let values = call.input.values(chunk)?;
+            let arguments = [EvaluatedArgument::Column(values)];
             let source = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
-                chunk
-                    .chunk_schema()
-                    .slot(call.input)
+                call.input
+                    .binding(chunk.chunk_schema())
                     .ok_or_else(|| {
                         ConstructionFailure::InvalidSource(
                             "writer typed input slot is absent".into(),
@@ -881,7 +898,7 @@ impl InputEncodingPolicy for WriterPartialOperator {
     ) -> bool {
         self.calls
             .iter()
-            .filter(|call| call.input == occurrence.slot)
+            .filter(|call| call.input.slot == occurrence.slot)
             .all(|call| {
                 occurrence.path.is_empty()
                     && matches!(occurrence.carrier, DataType::Dictionary(key, values) if key.as_ref() == &DataType::Int32 && matches!(values.as_ref(), DataType::Utf8 | DataType::LargeUtf8))
@@ -920,31 +937,16 @@ impl TransformKernel for WriterPartialOperator {
     }
 }
 
-/// One grouped Unpivot mapping: the final channel it reads and, per literal,
-/// its frozen constant (a scalar's root index into the evaluated constants).
-#[derive(Clone)]
-struct GroupedMapping {
-    target: u32,
-    value: SlotId,
-    literals: Vec<LiteralSource>,
-}
-
-/// The compiled statistics of one finish: its prepared final calls, its
-/// grouped Unpivot plan and the roots of the plan's scalar constants.
+/// The final calls and the final batch positions in each target's manifest order.
 pub(crate) struct CompiledFinishStatistics {
-    program: Arc<LocalProgram>,
     node: ProgramNodeId,
     calls: Arc<[WriterCall]>,
     /// The finish's final aggregate output: the grouping channel followed
     /// by one final channel per call.
     final_layout: StaticLayout,
     final_slots: Arc<[SlotId]>,
-    plan: WriterGroupedUnpivotPlan,
-    mappings: Vec<GroupedMapping>,
-    /// Every scalar constant root, in mapping-then-literal order.
-    constant_sites: Vec<ProgramRootRef>,
-    /// The Root layout that receives the grouped artifact fields.
-    root_port: StaticLayout,
+    grouping: InputColumn,
+    positions: Arc<BTreeMap<u32, Vec<usize>>>,
     error: Arc<RuntimeErrorState>,
 }
 
@@ -976,29 +978,42 @@ impl CompiledFinishStatistics {
                 "compiled table finish at local node {at} {what}"
             ))
         };
-        let unpivot = match (&final_aggregates.unpivot, final_aggregates.calls.is_empty()) {
+        let statistics = match (
+            &final_aggregates.statistics,
+            final_aggregates.calls.is_empty(),
+        ) {
             (None, true) => return Ok(None),
-            (Some(unpivot), false) => unpivot,
+            (Some(statistics), false) => statistics,
             _ => {
                 return Err(invalid(format_args!(
-                    "has final aggregates and a grouped Unpivot that are not both present"
+                    "has final aggregates and statistics targets that are not both present"
                 )));
             }
         };
-        let grouping = ordinal(writer_multiplex_layout, unpivot.grouping_input_slot_id)
+        let grouping = writer_multiplex_layout
+            .slot_position(statistics.grouping_input_slot_id)
             .ok_or_else(|| invalid(format_args!("groups by a slot outside its writer relation")))?;
-        if writer_multiplex_layout.schema().field(grouping).data_type() != &DataType::Int32 {
-            return Err(invalid(format_args!("groups by a non-Int32 channel")));
+        if grouping != 1
+            || writer_multiplex_layout.schema().field(grouping).data_type() != &DataType::Int32
+            || writer_multiplex_layout
+                .schema()
+                .field(grouping)
+                .is_nullable()
+        {
+            return Err(invalid(format_args!(
+                "requires the non-null Int32 target ordinal at position 1"
+            )));
         }
         let mut calls = Vec::with_capacity(final_aggregates.calls.len());
-        let mut slots = vec![unpivot.grouping_output_slot_id];
+        let mut slots = vec![statistics.grouping_output_slot_id];
         for (call_ordinal, call) in final_aggregates.calls.iter().enumerate() {
             let site = ProgramCallSite::WriterFinal {
                 node,
                 call: failure::index(IndexKind::FinalCall, call_ordinal)?,
             };
-            let input = ordinal(writer_multiplex_layout, call.intermediate_input_slot_id)
-                .filter(|ordinal| *ordinal > 3)
+            let input = writer_multiplex_layout
+                .slot_position(call.intermediate_input_slot_id)
+                .filter(|ordinal| *ordinal >= WRITE_RELATION_COLUMN_COUNT)
                 .ok_or_else(|| {
                     invalid(format_args!(
                         "final call {call_ordinal} reads slot {} outside its auxiliary channels",
@@ -1009,7 +1024,10 @@ impl CompiledFinishStatistics {
                 program,
                 site,
                 AggregateKernelPhase::Final,
-                call.intermediate_input_slot_id,
+                InputColumn {
+                    slot: call.intermediate_input_slot_id,
+                    position: input,
+                },
             )?;
             if writer_multiplex_layout.schema().field(input).data_type()
                 != prepared.contract.intermediate_type().data_type()
@@ -1022,197 +1040,76 @@ impl CompiledFinishStatistics {
             calls.push(prepared);
         }
 
-        let root_field = |slot: SlotId| {
-            ordinal(root_result_layout, slot)
-                .map(|ordinal| {
-                    root_result_layout
-                        .schema()
-                        .field(ordinal)
-                        .data_type()
-                        .clone()
-                })
-                .ok_or_else(|| invalid(format_args!("expands into slot {slot} outside its Root")))
-        };
-        if root_field(unpivot.passthrough_output_slot_id)? != DataType::Int32 {
-            return Err(invalid(format_args!(
-                "passes its target through a non-Int32 channel"
-            )));
-        }
-        let value_type = root_field(unpivot.value_output_slot_id)?;
-        let literal_types = unpivot
-            .literal_output_slot_ids
+        // Position zero is the actual grouping column.
+        let by_slot: BTreeMap<_, _> = slots
             .iter()
-            .map(|slot| root_field(*slot))
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut mappings = Vec::with_capacity(unpivot.mappings.len());
-        let mut constant_sites = Vec::new();
-        for (mapping_ordinal, mapping) in unpivot.mappings.iter().enumerate() {
-            let value = final_aggregates
-                .calls
-                .iter()
-                .position(|call| call.final_output_slot_id == mapping.input_value_slot_id)
-                .ok_or_else(|| {
-                    invalid(format_args!(
-                        "mapping {mapping_ordinal} reads a slot outside its final aggregates"
-                    ))
-                })?;
-            if *calls[value].contract.final_type().data_type() != value_type {
+            .copied()
+            .enumerate()
+            .skip(1)
+            .map(|(position, slot)| (slot, position))
+            .collect();
+        let mut positions = BTreeMap::new();
+
+        for target in &statistics.targets {
+            let mut selected = Vec::with_capacity(target.final_output_slots.len());
+            for (ordinal, slot) in target.final_output_slots.iter().enumerate() {
+                let position = *by_slot
+                    .get(slot)
+                    .ok_or_else(|| invalid(format_args!("references unknown final slot {slot}")))?;
+                let field = root_result_layout
+                    .schema()
+                    .fields()
+                    .get(8 + ordinal)
+                    .ok_or_else(|| {
+                        invalid(format_args!("has no Root statistics column {ordinal}"))
+                    })?;
+                if field.data_type() != &DataType::Binary
+                    || !field.is_nullable()
+                    || calls[position - 1].contract.final_type().data_type() != field.data_type()
+                {
+                    return Err(invalid(format_args!(
+                        "final slot {slot} differs from statistics column {ordinal}"
+                    )));
+                }
+                selected.push(position);
+            }
+            if positions
+                .insert(target.write_target_ordinal, selected)
+                .is_some()
+            {
                 return Err(invalid(format_args!(
-                    "mapping {mapping_ordinal} final value differs from its Root value channel"
+                    "repeats statistics target {}",
+                    target.write_target_ordinal
                 )));
             }
-            if mapping.constants.len() != literal_types.len() {
-                return Err(invalid(format_args!(
-                    "mapping {mapping_ordinal} has another literal width"
-                )));
-            }
-            let mut literals = Vec::with_capacity(mapping.constants.len());
-            for (constant, literal_type) in mapping.constants.iter().zip(&literal_types) {
-                literals.push(match constant {
-                    UnpivotConstant::Scalar { expr_id, .. } => {
-                        constant_sites.push(*expr_id);
-                        LiteralSource::Root(constant_sites.len() - 1)
-                    }
-                    UnpivotConstant::Int32List(values) => {
-                        if list_item_field(literal_type).is_none() {
-                            return Err(invalid(format_args!(
-                                "expands an Int32List constant into {literal_type:?}"
-                            )));
-                        }
-                        LiteralSource::Int32List(Arc::from(values.as_slice()))
-                    }
-                    UnpivotConstant::Utf8Map(entries) => {
-                        if map_entries_field(literal_type).is_none() {
-                            return Err(invalid(format_args!(
-                                "expands a Utf8Map constant into {literal_type:?}"
-                            )));
-                        }
-                        LiteralSource::Utf8Map(Arc::from(entries.as_slice()))
-                    }
-                });
-            }
-            mappings.push(GroupedMapping {
-                target: mapping.grouping_key,
-                value: mapping.input_value_slot_id,
-                literals,
-            });
         }
-        let coverage = FinishStatisticsCoverage::new(
-            final_aggregates
-                .calls
-                .iter()
-                .map(|call| (call.intermediate_input_slot_id, call.final_output_slot_id))
-                .collect(),
-            Some(
-                unpivot
-                    .mappings
-                    .iter()
-                    .map(|mapping| (mapping.grouping_key, mapping.input_value_slot_id))
-                    .collect(),
-            ),
-        );
+        let positions = Arc::new(positions);
+        let mut channel_to_call =
+            vec![None; writer_multiplex_layout.slots().len() - WRITE_RELATION_COLUMN_COUNT];
+        for (ordinal, call) in calls.iter().enumerate() {
+            let channel = call.input.position - WRITE_RELATION_COLUMN_COUNT;
+            channel_to_call[channel].get_or_insert(ordinal);
+        }
+        let coverage = FinishStatisticsCoverage {
+            calls: calls.len(),
+            channel_to_call: channel_to_call.into(),
+            positions: Arc::clone(&positions),
+        };
         Ok(Some((
             coverage,
             Arc::new(Self {
-                program: Arc::clone(program),
                 node,
                 calls: Arc::from(calls),
                 final_layout: writer_multiplex_layout.clone(),
                 final_slots: Arc::from(slots),
-                plan: unpivot.clone(),
-                mappings,
-                constant_sites,
-                root_port: root_result_layout.clone(),
+                grouping: InputColumn {
+                    slot: statistics.grouping_input_slot_id,
+                    position: grouping,
+                },
+                positions,
                 error,
             }),
         )))
-    }
-
-    /// The constants read no columns from the writer-results input. Retain
-    /// its exact prepared declaration and evaluate an explicit empty projection.
-    fn evaluate_constants(
-        &self,
-        receiver: &RuntimeKernelControl,
-        writer_schema: &ChunkSchema,
-        root_schema: &ChunkSchemaRef,
-        factory: &Arc<dyn InputConstructionFactory>,
-    ) -> ExecutionResult<GroupedConstants> {
-        let owner = factory.begin_typed_construction(root_schema)?;
-        if self.constant_sites.is_empty() {
-            return Ok(GroupedConstants {
-                arrays: Vec::new(),
-                storage: owner.storage_lifetime(),
-            });
-        }
-        // Keep the prepared Root artifact check separate from the input port
-        // that these constants were compiled against.
-        for slot in root_schema.slots() {
-            let original = self
-                .root_port
-                .value_binding(slot.slot_id())
-                .ok_or_else(|| {
-                    ExecutionFailure::from(FragmentBindingError::new(
-                        FragmentBindingTarget::Program,
-                        FragmentBindingErrorKind::MissingAssignment,
-                        "compiled grouped Unpivot Root binding is absent",
-                    ))
-                })?;
-            if original != slot.typed_binding() {
-                return Err(ExecutionFailure::from(FragmentBindingError::new(
-                    FragmentBindingTarget::Program,
-                    FragmentBindingErrorKind::LayoutMismatch,
-                    "compiled grouped Unpivot Root binding differs from its declared layout",
-                )));
-            }
-        }
-        let temporary = factory.begin_typed_construction(writer_schema)?;
-        let mut control = receiver.for_receiver().at_expression_node(self.node);
-
-        control.bind_construction_factory(Arc::clone(factory));
-        let compact =
-            project_statistics_schema(&self.final_layout, std::iter::empty(), temporary.as_ref())?;
-        grouped_arc::<InputColumnProjection>(temporary.as_ref())?;
-        let projection = Arc::new(InputColumnProjection::from_owned(
-            Vec::new(),
-            temporary.storage_lifetime(),
-        ));
-        let row = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-            compact,
-            Vec::new(),
-            1,
-            temporary.storage_lifetime(),
-            |step| temporary.observe(0, &[], step),
-        )?;
-        if !self.constant_sites.is_empty() {
-            owner.request(
-                Layout::array::<CompiledExpressionInstance>(self.constant_sites.len())
-                    .map_err(|_| KernelFailure::ResourceExhausted)?,
-            )?;
-        }
-        let mut created = None;
-        instances(&mut created, &self.program, &self.constant_sites, &control)?;
-        let created = created.as_mut().expect("instances were created");
-        let mut constants = super::unpivot_processor::unpivot_vec::<ArrayRef>(
-            self.constant_sites.len(),
-            owner.as_ref(),
-        )?;
-        for (instance, site) in created.iter_mut().zip(&self.constant_sites) {
-            constants.push(evaluate_projected_chunk_all(
-                instance,
-                *site,
-                &row,
-                writer_schema,
-                &projection,
-                &control,
-            )?);
-        }
-        // This hold covers only this actual constant/reference scaffold.
-        // Evaluated payload custody belongs to the original scalar kernel;
-        // no source/program/query owner is fabricated to fill that proof.
-        Ok(GroupedConstants {
-            arrays: constants,
-            storage: owner.storage_lifetime(),
-        })
     }
 }
 
@@ -1246,7 +1143,7 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
             WriterFinalAggregationOperator {
                 name,
                 calls: FinalCallSource::Compiled(Arc::clone(&self.calls)),
-                grouping: self.plan.grouping_input_slot_id,
+                grouping: self.grouping,
                 output_layout: Some(self.final_layout.clone()),
                 input_schema: None,
                 _creation: Some(owner.storage_lifetime()),
@@ -1261,26 +1158,27 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
         )))
     }
 
-    fn grouped_unpivot(
+    fn statistics_rows(
         &self,
         receiver: &RuntimeKernelControl,
         final_chunk: Chunk,
-        writer_schema: &ChunkSchema,
         root_schema: ChunkSchemaRef,
 
         factory: Arc<dyn InputConstructionFactory>,
-    ) -> ExecutionResult<Box<dyn GroupedUnpivotSource>> {
+    ) -> ExecutionResult<Box<dyn StatisticsRowsSource>> {
         if !root_schema.is_typed() || !final_chunk.chunk_schema().is_typed() {
             return Err(ConstructionFailure::MissingOwner.into());
         }
 
         let owner = factory.begin_typed_construction(&root_schema)?;
-        let temporary = factory.begin_typed_construction(&root_schema)?;
         let mut control = receiver.for_receiver();
         control.bind_construction_factory(Arc::clone(&factory));
-        // Group/row traversal borrows the actual final array; it constructs
-        // neither an Int32Array clone nor a second source Chunk.
-        let groups = final_chunk.column_by_slot_id(self.plan.grouping_output_slot_id)?;
+        if final_chunk.chunk_schema().slot_ids() != self.final_slots.as_ref() {
+            return Err(failure::contract(format_args!(
+                "final batch layout differs from prepared statistics slots"
+            )));
+        }
+        let groups = &final_chunk.columns()[0];
         let groups = groups
             .as_any()
             .downcast_ref::<Int32Array>()
@@ -1291,18 +1189,13 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                     "table finish final aggregate grouping output is not Int32",
                 ))
             })?;
-        let mut rows = super::unpivot_processor::unpivot_vec::<(u32, usize)>(
-            groups.len(),
-            temporary.as_ref(),
+        owner.request(
+            Layout::array::<u32>(groups.len()).map_err(|_| KernelFailure::ResourceExhausted)?,
         )?;
-        let table =
-            novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<u32, ()>(
-                groups.len(),
-            )
-            .map_err(grouped_hashmap_error)?;
-        temporary.observe_opaque_upper_bound(table.request_bytes_upper_bound)?;
-        control.checkpoint(0)?;
-        let mut seen = std::collections::HashSet::with_capacity(groups.len());
+        let mut targets = Vec::new();
+        targets
+            .try_reserve_exact(groups.len())
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
         for row in 0..groups.len() {
             control.checkpoint(1)?;
             if groups.is_null(row) {
@@ -1318,251 +1211,21 @@ impl FinishStatisticsFactory for CompiledFinishStatistics {
                     cause,
                 )
             })?;
-            if !seen.insert(target.get()) {
-                return Err(ExecutionFailure::from(FragmentBindingError::new(
-                    FragmentBindingTarget::Program,
-                    FragmentBindingErrorKind::InvalidAssignment,
-                    format!(
-                        "table finish final aggregate produced duplicate target {}",
-                        target.get()
-                    ),
+            if !self.positions.contains_key(&target.get()) {
+                return Err(failure::contract(format_args!(
+                    "final batch contains unexpected statistics target {}",
+                    target.get()
                 )));
             }
-            if !self
-                .mappings
-                .iter()
-                .any(|mapping| mapping.target == target.get())
-            {
-                return Err(ExecutionFailure::from(FragmentBindingError::new(
-                    FragmentBindingTarget::Program,
-                    FragmentBindingErrorKind::MissingAssignment,
-                    format!(
-                        "table finish final aggregate produced target {} with no grouped Unpivot mapping",
-                        target.get()
-                    ),
-                )));
-            }
-            rows.push((target.get(), row));
+            targets.push(target.get());
         }
-        control.checkpoint(0)?;
-        // The originating expression/type authors establish scalar meaning;
-        // the Arrow arrays returned later can establish only representation.
-        for mapping in &self.mappings {
-            for (ordinal, literal) in mapping.literals.iter().enumerate() {
-                let expected = root_schema
-                    .slot(self.plan.literal_output_slot_ids[ordinal])
-                    .ok_or_else(|| {
-                        ExecutionFailure::from(FragmentBindingError::new(
-                            FragmentBindingTarget::Program,
-                            FragmentBindingErrorKind::MissingAssignment,
-                            "grouped Unpivot literal declaration is absent",
-                        ))
-                    })?;
-                match literal {
-                    LiteralSource::Root(root) => {
-                        let source = super::compiled_expression::root_value_type(
-                            &self.program,
-                            self.constant_sites[*root],
-                        )?;
-                        let expected =
-                            novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
-                                expected.typed_binding().clone(),
-                            )
-                            .map_err(ExecutionFailure::from_domain)?;
-                        if !source
-                            .fits_physical_binding_observed(&expected, || control.checkpoint(1))?
-                        {
-                            return Err(ExecutionFailure::from(FragmentBindingError::new(
-                                FragmentBindingTarget::Program,
-                                FragmentBindingErrorKind::SchemaMismatch,
-                                "grouped Unpivot scalar differs from the complete Root literal declaration",
-                            )));
-                        }
-                    }
-                    LiteralSource::Int32List(_) => {
-                        if !matches!(expected.typed_binding().value_type().kind(),
-                            novarocks_scalar_types::ValueKind::List(item)
-                                if item.kind() == &novarocks_scalar_types::ValueKind::Scalar(DataType::Int32))
-                        {
-                            return Err(ExecutionFailure::from(FragmentBindingError::new(
-                                FragmentBindingTarget::Program,
-                                FragmentBindingErrorKind::SchemaMismatch,
-                                "grouped Unpivot Int32List differs from its Root value domain",
-                            )));
-                        }
-                    }
-                    LiteralSource::Utf8Map(_) => {
-                        if !matches!(expected.typed_binding().value_type().kind(),
-                            novarocks_scalar_types::ValueKind::Map {key,value}
-                                if key.kind() == &novarocks_scalar_types::ValueKind::String
-                                    && value.kind() == &novarocks_scalar_types::ValueKind::String)
-                        {
-                            return Err(ExecutionFailure::from(FragmentBindingError::new(
-                                FragmentBindingTarget::Program,
-                                FragmentBindingErrorKind::SchemaMismatch,
-                                "grouped Unpivot Utf8Map differs from its Root value domains",
-                            )));
-                        }
-                    }
-                }
-            }
-        }
-        let constants = self.evaluate_constants(receiver, writer_schema, &root_schema, &factory)?;
-        let count = self
-            .plan
-            .literal_output_slot_ids
-            .len()
-            .checked_add(2)
-            .ok_or(KernelFailure::ResourceExhausted)?;
-        let mut output_fields =
-            super::unpivot_processor::unpivot_vec::<ChunkSlotSchema>(count, owner.as_ref())?;
-        for slot in [
-            self.plan.passthrough_output_slot_id,
-            self.plan.value_output_slot_id,
-        ]
-        .into_iter()
-        .chain(self.plan.literal_output_slot_ids.iter().copied())
-        {
-            output_fields.push(root_schema.slot(slot).cloned().ok_or_else(|| {
-                FragmentBindingError::new(
-                    FragmentBindingTarget::Program,
-                    FragmentBindingErrorKind::MissingAssignment,
-                    format!("table finish Root schema is missing slot {slot}"),
-                )
-            })?);
-        }
-        let output = ChunkSchema::try_new_typed_observed::<ConstructionFailure>(
-            output_fields,
-            owner.storage_lifetime(),
-            |layout| owner.request(layout),
-            |units| {
-                owner.observe(
-                    0,
-                    &[],
-                    ArrayNormalizationStep::InspectConstructionWork { units },
-                )
-            },
-        )?;
-        grouped_arc::<ChunkSchema>(owner.as_ref())?;
-        let output = Arc::new(output);
-        let final_ordinal = |slot| {
-            final_chunk.chunk_schema().index_of(slot).ok_or_else(|| {
-                FragmentBindingError::new(
-                    FragmentBindingTarget::Program,
-                    FragmentBindingErrorKind::MissingAssignment,
-                    format!("table finish final aggregate is missing value slot {slot}"),
-                )
-            })
-        };
-        let grouping_ordinal = final_ordinal(self.plan.grouping_output_slot_id)?;
-        let expected_value = root_schema
-            .slot(self.plan.value_output_slot_id)
-            .ok_or_else(|| {
-                ExecutionFailure::from(FragmentBindingError::new(
-                    FragmentBindingTarget::Program,
-                    FragmentBindingErrorKind::MissingAssignment,
-                    "grouped Unpivot Root value declaration is absent",
-                ))
-            })?;
-        for mapping in &self.mappings {
-            let source = final_chunk
-                .chunk_schema()
-                .slot(mapping.value)
-                .ok_or_else(|| {
-                    ExecutionFailure::from(FragmentBindingError::new(
-                        FragmentBindingTarget::Program,
-                        FragmentBindingErrorKind::MissingAssignment,
-                        "grouped Unpivot final value declaration is absent",
-                    ))
-                })?;
-            let source = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
-                source.typed_binding().clone(),
-            )
-            .map_err(ExecutionFailure::from_domain)?;
-            let expected = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
-                expected_value.typed_binding().clone(),
-            )
-            .map_err(ExecutionFailure::from_domain)?;
-            if !source.fits_physical_binding_observed(&expected, || control.checkpoint(1))? {
-                return Err(ExecutionFailure::from(FragmentBindingError::new(
-                    FragmentBindingTarget::Program,
-                    FragmentBindingErrorKind::SchemaMismatch,
-                    "grouped Unpivot final value differs from the complete Root declaration",
-                )));
-            }
-        }
-
-        let mut targets =
-            super::unpivot_processor::unpivot_vec::<GroupedTarget>(rows.len(), owner.as_ref())?;
-        for (target, row) in rows {
-            let mapping_count = self
-                .mappings
-                .iter()
-                .filter(|mapping| mapping.target == target)
-                .count();
-            let mut producers =
-                super::unpivot_processor::unpivot_vec::<Producer>(count, owner.as_ref())?;
-            producers.push(Producer::Passthrough {
-                input: grouping_ordinal,
-            });
-            let mut inputs =
-                super::unpivot_processor::unpivot_vec::<usize>(mapping_count, owner.as_ref())?;
-            for mapping in self
-                .mappings
-                .iter()
-                .filter(|mapping| mapping.target == target)
-            {
-                inputs.push(final_ordinal(mapping.value)?);
-            }
-            producers.push(Producer::Value { inputs });
-            for literal in 0..self.plan.literal_output_slot_ids.len() {
-                let mut sources = super::unpivot_processor::unpivot_vec::<LiteralSource>(
-                    mapping_count,
-                    owner.as_ref(),
-                )?;
-                for mapping in self
-                    .mappings
-                    .iter()
-                    .filter(|mapping| mapping.target == target)
-                {
-                    sources.push(mapping.literals[literal].clone());
-                }
-                producers.push(Producer::Literal { sources });
-            }
-            if producers.capacity() > producers.len() {
-                owner.request(
-                    Layout::array::<Producer>(producers.len())
-                        .map_err(|_| KernelFailure::ResourceExhausted)?,
-                )?;
-            }
-            owner.request(
-                novarocks_scalar_types::owned_resources::layout::arc_layout(
-                    Layout::array::<Producer>(producers.len())
-                        .map_err(|_| KernelFailure::ResourceExhausted)?,
-                )
-                .map_err(ConstructionFailure::Resource)?,
-            )?;
-            let producers = Arc::from(producers);
-            targets.push(GroupedTarget {
-                target,
-                row,
-                expansion: UnpivotExpansion::new(
-                    producers,
-                    Arc::clone(&output),
-                    mapping_count,
-                    self.plan.max_output_rows,
-                    self.plan.max_output_bytes,
-                ),
-            });
-        }
-        owner.request(Layout::new::<WriterGroupedUnpivotStep>())?;
-        Ok(Box::new(Source::new(WriterGroupedUnpivotOperator {
+        owner.request(Layout::new::<Source<WriterStatisticsRows>>())?;
+        Ok(Box::new(Source::new(WriterStatisticsRows {
             final_chunk,
-            constants,
+            positions: Arc::clone(&self.positions),
             root_schema,
             targets,
             next: 0,
-            started: false,
 
             factory,
             control,
@@ -1679,7 +1342,14 @@ fn prepared_final_in(
                 calls: calls.clone(),
             },
             calls: FinalCallSource::Prepared(calls),
-            grouping: grouping_input,
+            grouping: InputColumn {
+                slot: grouping_input,
+                position: input_schema.index_of(grouping_input).ok_or_else(|| {
+                    ConstructionFailure::InvalidSource(
+                        "writer final grouping source is absent".into(),
+                    )
+                })?,
+            },
             output_layout: None,
             input_schema: Some(input_schema),
             _creation: Some(owner.storage_lifetime()),
@@ -1699,7 +1369,7 @@ type WriterFinalAggregationStep = Transform<WriterFinalAggregationOperator, Hydr
 struct WriterFinalAggregationOperator {
     name: String,
     calls: FinalCallSource,
-    grouping: SlotId,
+    grouping: InputColumn,
     output_layout: Option<StaticLayout>,
     input_schema: Option<ChunkSchemaRef>,
     _creation: Option<ValueTypeStorageLifetime>,
@@ -1741,7 +1411,7 @@ impl WriterFinalAggregationOperator {
     /// Each row's target group, creating a target's group with one initial
     /// state per call on its first row.
     fn assign_groups(&mut self, chunk: &Chunk) -> ExecutionResult<Vec<usize>> {
-        let targets = chunk.column_by_slot_id(self.grouping)?;
+        let targets = self.grouping.values(chunk)?;
         let targets = targets
             .as_any()
             .downcast_ref::<Int32Array>()
@@ -1784,7 +1454,7 @@ impl WriterFinalAggregationOperator {
             )
             .into());
         }
-        let grouping = chunk.chunk_schema().slot(self.grouping).ok_or_else(|| {
+        let grouping = self.grouping.binding(chunk.chunk_schema()).ok_or_else(|| {
             ConstructionFailure::InvalidSource("writer final grouping occurrence is absent".into())
         })?;
         if grouping.typed_binding().value_type().kind()
@@ -1796,7 +1466,7 @@ impl WriterFinalAggregationOperator {
             .into());
         }
         for call in self.calls.iter() {
-            let slot = chunk.chunk_schema().slot(call.input).ok_or_else(|| {
+            let slot = call.input.binding(chunk.chunk_schema()).ok_or_else(|| {
                 ConstructionFailure::InvalidSource("writer final state occurrence is absent".into())
             })?;
             let actual = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
@@ -1831,7 +1501,7 @@ impl WriterFinalAggregationOperator {
                 )
                 .into());
             }
-            let values = chunk.column_by_slot_id(call.input)?;
+            let values = call.input.values(chunk)?;
             // A NULL channel carries no state of this call on that row.
             let selected = (0..rows)
                 .filter(|row| !values.is_null(*row))
@@ -1845,7 +1515,7 @@ impl WriterFinalAggregationOperator {
             let input = SelectedAggregateMergeInput::try_new(
                 call.contract.as_ref(),
                 selection,
-                EvaluatedArgument::Column(&values),
+                EvaluatedArgument::Column(values),
                 &self.control,
             )?;
             let mut frame = column.prepare_merge_batch_evaluation(&groups, input, &self.control)?;
@@ -1954,7 +1624,7 @@ impl OperatorLifecycle for WriterFinalAggregationOperator {
             }
         };
         if let Some(input) = &self.input_schema {
-            let grouping = input.slot(self.grouping).ok_or_else(|| {
+            let grouping = self.grouping.binding(input).ok_or_else(|| {
                 ConstructionFailure::InvalidSource("writer final grouping source is absent".into())
             })?;
             if grouping.typed_binding().value_type().kind()
@@ -1973,7 +1643,7 @@ impl OperatorLifecycle for WriterFinalAggregationOperator {
                     )
                     .into());
                 }
-                let source = input.slot(call.input).ok_or_else(|| {
+                let source = call.input.binding(input).ok_or_else(|| {
                     ConstructionFailure::InvalidSource("writer final state input is absent".into())
                 })?;
                 let actual = novarocks_scalar_types::FunctionValueType::try_from_typed_binding(
@@ -2052,10 +1722,6 @@ impl TransformKernel for WriterFinalAggregationOperator {
     }
 }
 
-struct GroupedConstants {
-    arrays: Vec<ArrayRef>,
-    storage: ValueTypeStorageLifetime,
-}
 fn grouped_arc<T>(owner: &dyn InputConstructionOwner) -> ExecutionResult<()> {
     owner.request(
         novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<T>())
@@ -2063,17 +1729,20 @@ fn grouped_arc<T>(owner: &dyn InputConstructionOwner) -> ExecutionResult<()> {
     )?;
     Ok(())
 }
-fn grouped_hashmap_error(
-    error: novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError,
-) -> ExecutionFailure {
-    use novarocks_scalar_types::owned_resources::hashmap::HashMapResourceError;
-    match error {
-        HashMapResourceError::SourceModel(message) => {
-            ConstructionFailure::InvalidSource(message.to_owned()).into()
-        }
-        HashMapResourceError::Arithmetic(_) => KernelFailure::ResourceExhausted.into(),
+fn statistics_copy_failure(
+    failure: novarocks_functions::selected_copy::CopyConstructionError<
+        crate::exec::pipeline::operator::input_construction::ConstructionFailure,
+    >,
+) -> crate::runtime::task::ExecutionFailure {
+    use crate::exec::pipeline::operator::input_construction::ConstructionFailure;
+    use novarocks_functions::selected_copy::CopyConstructionError;
+    match failure {
+        CopyConstructionError::Creator(cause) => cause.into(),
+        CopyConstructionError::Resource(cause) => ConstructionFailure::Resource(cause).into(),
+        CopyConstructionError::Copy(cause) => cause.into_kernel().into(),
     }
 }
+
 pub(crate) fn grouped_null_array(
     layout: &novarocks_scalar_types::ValueLayout,
     rows: usize,
@@ -2093,124 +1762,113 @@ pub(crate) fn grouped_null_array(
         &mut creation,
         control,
     )
-    .map_err(super::unpivot_processor::unpivot_copy_failure)?;
+    .map_err(statistics_copy_failure)?;
     control.checkpoint(0)?;
     let output = new_null_array(layout.data_type(), rows);
     control.checkpoint(0)?;
     Ok(output)
 }
 
-/// One target's expansion over its one final row.
-struct GroupedTarget {
-    target: u32,
-    row: usize,
-    expansion: UnpivotExpansion,
-}
-
-/// The Root artifact rows of one final batch, target by target in the
-/// batch's row order.
-type WriterGroupedUnpivotStep = Source<WriterGroupedUnpivotOperator>;
-
-struct WriterGroupedUnpivotOperator {
+/// Emits one row per target. Slices borrow the original final arrays.
+struct WriterStatisticsRows {
     final_chunk: Chunk,
-    constants: GroupedConstants,
     root_schema: ChunkSchemaRef,
-    targets: Vec<GroupedTarget>,
+    targets: Vec<u32>,
+    positions: Arc<BTreeMap<u32, Vec<usize>>>,
     next: usize,
-    started: bool,
-
     factory: Arc<dyn InputConstructionFactory>,
     control: RuntimeKernelControl,
     _storage: ValueTypeStorageLifetime,
 }
-
-impl GroupedUnpivotKernel for WriterGroupedUnpivotOperator {
+impl StatisticsRowsKernel for WriterStatisticsRows {
     fn visit_targets(
         &self,
         visit: &mut dyn FnMut(u32) -> ExecutionResult<()>,
     ) -> ExecutionResult<()> {
-        for target in &self.targets {
-            visit(target.target)?;
+        for &target in &self.targets {
+            visit(target)?;
         }
         Ok(())
     }
 }
-impl SourceKernel for WriterGroupedUnpivotOperator {
+impl SourceKernel for WriterStatisticsRows {
     fn poll_output(&mut self, _ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        if self.next == self.targets.len() {
-            return Ok(StepResult::new(None, NextStep::Finished, 0));
-        }
-        let Some(target) = self.targets.get_mut(self.next) else {
+        let row = self.next;
+        let Some(target) = self.targets.get(row) else {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         };
-        if !self.started {
-            let owner = self.factory.begin_input_construction(&self.final_chunk)?;
-            let row = self
-                .final_chunk
-                .slice_typed_observed::<ConstructionFailure, _>(
-                    target.row,
-                    1,
-                    owner.storage_lifetime(),
-                    |step| owner.observe(0, &[], step),
-                )?;
-            let mut constants = super::unpivot_processor::unpivot_vec::<ArrayRef>(
-                self.constants.arrays.len(),
+        let positions = &self.positions[target];
+        let owner = self.factory.begin_typed_construction(&self.root_schema)?;
+        let slots = self.root_schema.slots();
+        owner.request(
+            Layout::array::<ArrayRef>(slots.len()).map_err(|_| KernelFailure::ResourceExhausted)?,
+        )?;
+        let mut columns = Vec::<ArrayRef>::new();
+        columns
+            .try_reserve_exact(slots.len())
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        grouped_arc::<arrow::array::Int8Array>(owner.as_ref())?;
+        owner.request(Layout::new::<i8>())?;
+        let kind = novarocks_connector_api::connector::write_stack::RootRowKind::ArtifactDraft;
+        columns.push(Arc::new(arrow::array::Int8Array::from(vec![
+            kind.to_wire(),
+        ])));
+        grouped_arc::<Int32Array>(owner.as_ref())?;
+        columns.push(self.final_chunk.columns()[0].slice(row, 1));
+        let null = |index: usize| {
+            grouped_null_array(
+                slots[index].typed_binding().layout(),
+                1,
                 owner.as_ref(),
-            )?;
-            for constant in &self.constants.arrays {
-                owner.observe(
-                    0,
-                    &[],
-                    ArrayNormalizationStep::SliceArray {
-                        source: constant,
-                        offset: 0,
-                        length: 1,
-                    },
-                )?;
-                constants.push(constant.slice(0, 1));
-                owner.observe(0, &[], ArrayNormalizationStep::OpaqueOperationFinished)?;
-            }
-            let storage = row
-                .source_storage_lifetime_observed::<ConstructionFailure>(
-                    owner.storage_lifetime(),
-                    |layout| owner.request(layout),
-                )?
-                .retaining_observed(&self.constants.storage, |layout| owner.request(layout))?;
-            target
-                .expansion
-                .start_typed(row.into_batch_projection(), constants, storage)?;
-            self.started = true;
-        }
-        let step = target
-            .expansion
-            .step_writer_statistics(self.factory.as_ref(), &self.control)?;
-        let complete = matches!(step.next, NextStep::NeedInput);
-        if complete {
-            self.next += 1;
-            self.started = false;
-        }
-        let output = match step.output {
-            Some(chunk) => root_artifact_chunk_with_construction(
-                chunk,
-                &self.root_schema,
-                self.factory.as_ref(),
                 &self.control,
-            )?,
-            None => None,
+            )
         };
+        for index in 2..8 {
+            columns.push(null(index)?);
+        }
+        for (ordinal, &position) in positions.iter().enumerate() {
+            self.control.checkpoint(1)?;
+            let value = &self.final_chunk.columns()[position];
+            if value.is_null(row) {
+                return Err(failure::contract(format_args!(
+                    "statistics target {target} has NULL output at ordinal {ordinal}"
+                )));
+            }
+            grouped_arc::<arrow::array::BinaryArray>(owner.as_ref())?;
+            columns.push(value.slice(row, 1));
+        }
+        if columns.len() < slots.len() {
+            let padding = null(columns.len())?;
+            while columns.len() < slots.len() {
+                self.control.checkpoint(1)?;
+                columns.push(Arc::clone(&padding));
+            }
+        }
+        let storage = self
+            .final_chunk
+            .source_storage_lifetime_observed::<ConstructionFailure>(
+                owner.storage_lifetime(),
+                |layout| owner.request(layout),
+            )?;
+        let output = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
+            Arc::clone(&self.root_schema),
+            columns,
+            1,
+            storage,
+            |step| owner.observe(0, &[], step),
+        )?;
+        self.next += 1;
         let next = if self.next == self.targets.len() {
             NextStep::Finished
-        } else if complete {
-            NextStep::Runnable
         } else {
-            step.next
+            NextStep::Runnable
         };
-        Ok(StepResult::new(output, next, 0))
+        Ok(StepResult::new(Some(output), next, 0))
     }
 }
-impl OperatorLifecycle for WriterGroupedUnpivotOperator {
+impl OperatorLifecycle for WriterStatisticsRows {
     fn name(&self) -> &str {
-        "COMPILED_GROUPED_WRITER_UNPIVOT"
+        "WRITER_STATISTICS_ROWS"
     }
 }
 

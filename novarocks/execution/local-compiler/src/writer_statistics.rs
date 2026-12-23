@@ -19,9 +19,7 @@
 //!
 //! A writer's partial calls read its projected connector input and write the
 //! auxiliary channels of its multiplex relation. A finish's final calls merge
-//! those channels per write target into internal final channels, and its
-//! grouped Unpivot expands each target's final values into Root artifact rows
-//! through that target's own mappings.
+//! those channels per write target. Each target selects final channels in manifest order.
 //!
 //! Every call is prepared through its installed pure owner from the frozen
 //! binding, the original request and the frozen call effects; the display
@@ -37,24 +35,23 @@ use crate::{
     lowering::FragmentCompileError,
 };
 use novarocks_functions::{
-    AggregateBindingSelection, AggregateKernelPhase, AggregateOverloadIdentity, ConstantError,
+    AggregateBindingSelection, AggregateKernelPhase, AggregateOverloadIdentity,
     FunctionBindingSelection, FunctionResultType, PureCallSpecialization,
     PureEngineFunctionCatalog, ResolvedAggregateSignature,
 };
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
-    ProgramCallSite, ProgramChannelSite, ProgramNodeId, UnpivotConstant, WriterFinalAggregateCall,
-    WriterFinalAggregatePlan, WriterGroupedUnpivotMapping, WriterGroupedUnpivotPlan,
-    WriterPartialAggregateCall,
+    ProgramCallSite, ProgramChannelSite, ProgramNodeId, WriterFinalAggregateCall,
+    WriterFinalAggregatePlan, WriterPartialAggregateCall, WriterStatisticsPlan,
+    WriterStatisticsTarget,
 };
 use novarocks_physical_plan::{
-    AggregateBinding, AggregatePhase, ConstantReferenceError, FragmentPackage,
-    FunctionArgumentType, NodeId, NodeKind, PhysicalCallSite, PhysicalNode,
-    UnpivotConstant as SourceConstant, ValueId, WriterAggregateCall, WriterFinishSpec,
+    AggregateBinding, AggregatePhase, FragmentPackage, FunctionArgumentType, NodeId, NodeKind,
+    PhysicalCallSite, PhysicalNode, ValueId, WriterAggregateCall, WriterFinishSpec,
     WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
 };
 use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, FunctionKind, FunctionValueType,
+    CompileCheckpoints, CompileControlError, FunctionKind, FunctionValueType,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -63,23 +60,6 @@ fn unsupported(node: &PhysicalNode, feature: &'static str) -> FragmentCompileErr
         node: Some(node.id),
         feature,
     }
-}
-
-/// The ordinal of the first relation field carrying `value` in `role`.
-fn relation_ordinal(
-    schema: &WriterRelationSchema,
-    value: ValueId,
-    role: WriterRelationFieldRole,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<usize>, FragmentCompileError> {
-    for (ordinal, field) in schema.fields.iter().enumerate() {
-        let found = field.value == value && field.role == role;
-        work.step()?;
-        if found {
-            return Ok(Some(ordinal));
-        }
-    }
-    Ok(None)
 }
 
 /// Every writer call has one logical value channel.
@@ -107,21 +87,54 @@ fn admit_single_channel(
     Ok(())
 }
 
-fn projected_position(
-    target: &WriterTarget,
-    value: ValueId,
+/// Only auxiliary fields can carry aggregate state. Preserve the first
+/// occurrence for that role even when a prefix field has the same value.
+fn auxiliary_positions(
+    schema: &WriterRelationSchema,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<usize>, FragmentCompileError> {
-    let mut found = None;
-    for (ordinal, field) in target.target_fields.iter().enumerate() {
+) -> Result<BTreeMap<ValueId, usize>, FragmentCompileError> {
+    let mut positions = BTreeMap::new();
+    for (ordinal, field) in schema.fields.iter().enumerate() {
         work.step()?;
-        if field.projected == value && found.replace(ordinal).is_some() {
-            return Err(FragmentCompileError::Invalid(
-                "writer partial aggregate input has duplicate projected owners",
-            ));
+        if field.role == WriterRelationFieldRole::Auxiliary {
+            positions.entry(field.value).or_insert(ordinal);
         }
     }
-    Ok(found)
+    Ok(positions)
+}
+
+struct PartialPositions {
+    projected: BTreeMap<ValueId, Option<usize>>,
+    auxiliary: BTreeMap<ValueId, usize>,
+}
+impl PartialPositions {
+    fn new(
+        target: &WriterTarget,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, FragmentCompileError> {
+        let mut projected = BTreeMap::new();
+        for (ordinal, field) in target.target_fields.iter().enumerate() {
+            work.step()?;
+            // Reject ambiguity only when this projection is actually used.
+            projected
+                .entry(field.projected)
+                .and_modify(|position| *position = None)
+                .or_insert(Some(ordinal));
+        }
+        Ok(Self {
+            projected,
+            auxiliary: auxiliary_positions(&target.output_schema, work)?,
+        })
+    }
+    fn input(&self, value: ValueId) -> Result<Option<usize>, FragmentCompileError> {
+        match self.projected.get(&value) {
+            Some(None) => Err(FragmentCompileError::Invalid(
+                "writer partial aggregate input has duplicate projected owners",
+            )),
+            Some(position) => Ok(*position),
+            None => Ok(None),
+        }
+    }
 }
 
 /// Admit a writer's partial calls: each runs its Partial phase over one value
@@ -132,6 +145,7 @@ pub(crate) fn admit_partial_calls(
     target: &WriterTarget,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCompileError> {
+    let positions = PartialPositions::new(target, work)?;
     for call in target.partial_aggregates.iter() {
         work.step()?;
         if !matches!(call.binding.phase, AggregatePhase::Partial) {
@@ -141,18 +155,13 @@ pub(crate) fn admit_partial_calls(
             ));
         }
         admit_single_channel(node, call)?;
-        if projected_position(target, call.input, work)?.is_none() {
+        if positions.input(call.input)?.is_none() {
             return Err(unsupported(
                 node,
                 "writer partial aggregate over a value outside its target input",
             ));
         }
-        let output = relation_ordinal(
-            &target.output_schema,
-            call.output,
-            WriterRelationFieldRole::Auxiliary,
-            work,
-        )?;
+        let output = positions.auxiliary.get(&call.output).copied();
         if output.is_none() {
             return Err(FragmentCompileError::Invalid(
                 "writer partial aggregate output is not an auxiliary writer relation field",
@@ -162,16 +171,14 @@ pub(crate) fn admit_partial_calls(
     Ok(())
 }
 
-/// Admit a finish's final calls and grouped Unpivot: each call runs its Final
-/// phase over one auxiliary channel of the writer relation; the grouped
-/// Unpivot groups by the writer relation's target ordinal, expands only into
-/// the Root relation's target-ordinal and auxiliary fields, and maps only the
-/// finish's own targets onto its own final values.
+/// Each Final call reads one multiplex auxiliary column. Grouping uses
+/// the target ordinal in the same layout as those columns.
 pub(crate) fn admit_finish_statistics(
     node: &PhysicalNode,
     spec: &WriterFinishSpec,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FragmentCompileError> {
+    let inputs = auxiliary_positions(&spec.input_schema, work)?;
     for call in spec.final_aggregates.iter() {
         work.step()?;
         if !matches!(call.binding.phase, AggregatePhase::Final) {
@@ -181,12 +188,7 @@ pub(crate) fn admit_finish_statistics(
             ));
         }
         admit_single_channel(node, call)?;
-        let input = relation_ordinal(
-            &spec.input_schema,
-            call.input,
-            WriterRelationFieldRole::Auxiliary,
-            work,
-        )?;
+        let input = inputs.get(&call.input).copied();
         if input.is_none() {
             return Err(unsupported(
                 node,
@@ -194,83 +196,34 @@ pub(crate) fn admit_finish_statistics(
             ));
         }
     }
-    let Some(unpivot) = &spec.grouped_unpivot else {
-        return if spec.final_aggregates.is_empty() {
-            Ok(())
-        } else {
-            Err(FragmentCompileError::Invalid(
-                "writer final aggregates have no grouped Unpivot",
-            ))
-        };
-    };
-    if spec.final_aggregates.is_empty() || unpivot.mappings.is_empty() {
-        return Err(FragmentCompileError::Invalid(
-            "writer grouped Unpivot has no final aggregate or mapping",
-        ));
-    }
-    let grouping = relation_ordinal(
-        &spec.input_schema,
-        unpivot.grouping_input,
-        WriterRelationFieldRole::TargetOrdinal,
-        work,
-    )?;
-    let passthrough = relation_ordinal(
-        &spec.output_schema,
-        unpivot.passthrough_output,
-        WriterRelationFieldRole::TargetOrdinal,
-        work,
-    )?;
-    if grouping.is_none() || passthrough.is_none() {
-        return Err(FragmentCompileError::Invalid(
-            "writer grouped Unpivot does not group and pass through the target ordinal",
-        ));
-    }
-    for output in
-        std::iter::once(unpivot.value_output).chain(unpivot.literal_outputs.iter().copied())
-    {
-        let ordinal = relation_ordinal(
-            &spec.output_schema,
-            output,
-            WriterRelationFieldRole::Auxiliary,
-            work,
-        )?;
-        if ordinal.is_none() {
-            return Err(FragmentCompileError::Invalid(
-                "writer grouped Unpivot expands into a non-auxiliary Root field",
-            ));
-        }
-    }
-    for mapping in unpivot.mappings.iter() {
-        work.step()?;
-        let expected = spec
-            .expected_target_ordinals
-            .contains(&mapping.write_target_ordinal)
-            && unpivot
-                .statistics_target_ordinals
-                .contains(&mapping.write_target_ordinal);
-        if !expected {
-            return Err(unsupported(
-                node,
-                "writer grouped Unpivot mapping for a target outside the finish's statistics targets",
-            ));
-        }
-        let mut mapped = false;
-        for call in spec.final_aggregates.iter() {
-            mapped |= call.output == mapping.input;
-            work.step()?;
-        }
-        if !mapped {
-            return Err(FragmentCompileError::Invalid(
-                "writer grouped Unpivot mapping reads a value outside its final aggregates",
-            ));
-        }
-        if mapping.constants.len() != unpivot.literal_outputs.len() {
-            return Err(FragmentCompileError::Invalid(
-                "writer grouped Unpivot constant width differs from its literal outputs",
-            ));
-        }
+    if !spec.statistics_targets.is_empty() {
+        grouping_column(spec)?;
     }
     Ok(())
+}
+
+fn grouping_column(spec: &WriterFinishSpec) -> Result<usize, FragmentCompileError> {
+    const TARGET_ORDINAL: usize = 1;
+    let field =
+        spec.input_schema
+            .fields
+            .get(TARGET_ORDINAL)
+            .ok_or(FragmentCompileError::Invalid(
+                "writer target ordinal is missing",
+            ))?;
+    if field.role != WriterRelationFieldRole::TargetOrdinal
+        || field.ty.nullable()
+        || !matches!(
+            field.ty.logical_type(),
+            novarocks_scalar_types::ValueLogicalType::Physical
+        )
+        || field.ty.data_type() != &arrow_schema::DataType::Int32
+    {
+        return Err(FragmentCompileError::Invalid(
+            "writer target ordinal must be non-null Int32 at position 1",
+        ));
+    }
+    Ok(TARGET_ORDINAL)
 }
 
 /// The local signature of one frozen writer binding. The binding itself is
@@ -336,19 +289,21 @@ pub(crate) fn lower_partial_calls<H>(
     }
     let mut calls = Vec::new();
     reserve_vec(&mut calls, target.partial_aggregates.len(), work)?;
+    let positions = PartialPositions::new(target, work)?;
     for call in target.partial_aggregates.iter() {
-        let input = projected_position(target, call.input, work)?.ok_or(
-            FragmentCompileError::Invalid("writer partial aggregate input is not projected"),
-        )?;
-        let output = relation_ordinal(
-            &target.output_schema,
-            call.output,
-            WriterRelationFieldRole::Auxiliary,
-            work,
-        )?
-        .ok_or(FragmentCompileError::Invalid(
-            "writer partial aggregate output has no multiplex channel",
-        ))?;
+        let input = positions
+            .input(call.input)?
+            .ok_or(FragmentCompileError::Invalid(
+                "writer partial aggregate input is not projected",
+            ))?;
+        let output =
+            positions
+                .auxiliary
+                .get(&call.output)
+                .copied()
+                .ok_or(FragmentCompileError::Invalid(
+                    "writer partial aggregate output has no multiplex channel",
+                ))?;
         let (function_name, resolved) = resolved_signature(&call.binding, work)?;
         calls.push(WriterPartialAggregateCall {
             frozen: Some(crate::aggregate::freeze_binding_with_creation(
@@ -366,16 +321,11 @@ pub(crate) fn lower_partial_calls<H>(
     Ok(calls)
 }
 
-/// The channels of one finish's statistics: its receiver relation, its Root
-/// relation and the fresh internal slots of the grouped Unpivot's grouping
-/// output followed by one final output per call.
+/// The receiver relation and fresh internal grouping and final output slots.
 pub(crate) struct FinishStatisticsChannels<'a> {
     pub node: ProgramNodeId,
-    pub physical: NodeId,
     pub input_slots: &'a [SlotId],
-    pub root_slots: &'a [SlotId],
     pub statistics_slots: &'a [SlotId],
-    pub expressions: &'a crate::expressions::RootMap,
 }
 
 pub(crate) struct LoweredFinishStatistics {
@@ -387,33 +337,31 @@ pub(crate) struct LoweredFinishStatistics {
 
 /// The number of fresh internal slots a finish's statistics own.
 pub(crate) fn finish_statistics_slots(spec: &WriterFinishSpec) -> usize {
-    if spec.grouped_unpivot.is_none() {
+    if spec.statistics_targets.is_empty() {
         0
     } else {
         spec.final_aggregates.len().saturating_add(1)
     }
 }
 
-/// Lower one admitted finish's final calls and grouped Unpivot.
+/// Lower the final calls and resolve the selection for each write target.
 pub(crate) fn lower_finish_statistics<H>(
-    package: &FragmentPackage,
     spec: &WriterFinishSpec,
     channels: FinishStatisticsChannels<'_>,
     work: &mut CompileCheckpoints<'_>,
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
 ) -> Result<LoweredFinishStatistics, crate::FragmentCreationError<H>> {
-    let Some(unpivot) = &spec.grouped_unpivot else {
+    if spec.statistics_targets.is_empty() {
         return Ok(LoweredFinishStatistics {
             plan: WriterFinalAggregatePlan {
                 prepared: None, // CompiledPackage uses its actual state-template owner.
                 calls: Vec::new(),
-                unpivot: None,
+                statistics: None,
             },
             channels: Vec::new(),
         });
     };
     if channels.input_slots.len() != spec.input_schema.fields.len()
-        || channels.root_slots.len() != spec.output_schema.fields.len()
         || channels.statistics_slots.len() != finish_statistics_slots(spec)
     {
         return Err((FragmentCompileError::Invalid(
@@ -426,24 +374,23 @@ pub(crate) fn lower_finish_statistics<H>(
             .statistics_slots
             .split_first()
             .ok_or(FragmentCompileError::Invalid(
-                "writer grouped Unpivot has no grouping output channel",
+                "writer finish has no grouping output channel",
             ))?;
     let mut calls = Vec::new();
     let mut lowered_channels = Vec::new();
     reserve_vec(&mut calls, spec.final_aggregates.len(), work)?;
     reserve_vec(&mut lowered_channels, spec.final_aggregates.len(), work)?;
+    let inputs = auxiliary_positions(&spec.input_schema, work)?;
+    let mut outputs = BTreeMap::new();
     for (ordinal, (call, final_output_slot_id)) in
         spec.final_aggregates.iter().zip(final_slots).enumerate()
     {
-        let input = relation_ordinal(
-            &spec.input_schema,
-            call.input,
-            WriterRelationFieldRole::Auxiliary,
-            work,
-        )?
-        .ok_or(FragmentCompileError::Invalid(
-            "writer final aggregate input has no multiplex channel",
-        ))?;
+        let input = inputs
+            .get(&call.input)
+            .copied()
+            .ok_or(FragmentCompileError::Invalid(
+                "writer final aggregate input has no multiplex channel",
+            ))?;
         let (function_name, resolved) = resolved_signature(&call.binding, work)?;
         calls.push(WriterFinalAggregateCall {
             frozen: Some(crate::aggregate::freeze_binding_with_creation(
@@ -465,280 +412,37 @@ pub(crate) fn lower_finish_statistics<H>(
             call.binding.function.result_type.clone(),
         ));
         work.step()?;
+        outputs.entry(call.output).or_insert(*final_output_slot_id);
     }
-    let root = |value: ValueId, role, work: &mut CompileCheckpoints<'_>| {
-        relation_ordinal(&spec.output_schema, value, role, work)?
-            .map(|ordinal| channels.root_slots[ordinal])
-            .ok_or(FragmentCompileError::Invalid(
-                "writer grouped Unpivot output has no Root channel",
-            ))
-    };
-    let grouping_input_slot_id = relation_ordinal(
-        &spec.input_schema,
-        unpivot.grouping_input,
-        WriterRelationFieldRole::TargetOrdinal,
-        work,
-    )?
-    .map(|ordinal| channels.input_slots[ordinal])
-    .ok_or(FragmentCompileError::Invalid(
-        "writer grouped Unpivot grouping input has no multiplex channel",
-    ))?;
-    let passthrough_output_slot_id = root(
-        unpivot.passthrough_output,
-        WriterRelationFieldRole::TargetOrdinal,
-        work,
-    )?;
-    let value_output_slot_id = root(
-        unpivot.value_output,
-        WriterRelationFieldRole::Auxiliary,
-        work,
-    )?;
-    let mut literal_output_slot_ids = Vec::new();
-    reserve_vec(
-        &mut literal_output_slot_ids,
-        unpivot.literal_outputs.len(),
-        work,
-    )?;
-    for output in unpivot.literal_outputs.iter() {
-        literal_output_slot_ids.push(root(*output, WriterRelationFieldRole::Auxiliary, work)?);
-    }
-    let fragment = package.fragment();
-    let value_type =
-        |value: ValueId| {
-            fragment.values().get(&value).map(|value| &value.ty).ok_or(
-                FragmentCompileError::Invalid("missing writer grouped Unpivot value"),
-            )
-        };
-    let value_output = value_type(unpivot.value_output)?;
-    let mut mappings = Vec::new();
-    reserve_vec(&mut mappings, unpivot.mappings.len(), work)?;
-    for mapping in unpivot.mappings.iter() {
-        let call = spec
-            .final_aggregates
-            .iter()
-            .position(|call| call.output == mapping.input)
-            .ok_or(FragmentCompileError::Invalid(
-                "writer grouped Unpivot mapping reads a value outside its final aggregates",
-            ))?;
+    let mut targets = Vec::new();
+    reserve_vec(&mut targets, spec.statistics_targets.len(), work)?;
+    for target in &spec.statistics_targets {
         work.step()?;
-        // The final value may only widen into the Root value field.
-        let source = &spec.final_aggregates[call].binding.function.result_type;
-        work.flush()?;
-        let same_domain = source
-            .same_value_domain_observed::<FragmentCompileError>(value_output, || {
-                work.step().map_err(Into::into)
-            })?;
-        if !same_domain || (source.nullable() && !value_output.nullable()) {
-            return Err((FragmentCompileError::Invalid(
-                "writer grouped Unpivot final value differs from its Root value field",
-            ))
-            .into());
-        }
-        if mapping.constants.len() != unpivot.literal_outputs.len() {
-            return Err((FragmentCompileError::Invalid(
-                "writer grouped Unpivot constant width differs from its literal outputs",
-            ))
-            .into());
-        }
-        let mut constants = Vec::new();
-        reserve_vec(&mut constants, mapping.constants.len(), work)?;
-        for (constant, output) in mapping.constants.iter().zip(unpivot.literal_outputs.iter()) {
-            constants.push(lower_constant(
-                package,
-                channels.physical,
-                constant,
-                value_type(*output)?,
-                channels.expressions,
-                work,
-            )?);
+        let mut final_output_slots = Vec::new();
+        reserve_vec(&mut final_output_slots, target.final_outputs.len(), work)?;
+        for value in &target.final_outputs {
             work.step()?;
+            final_output_slots.push(*outputs.get(value).ok_or(FragmentCompileError::Invalid(
+                "writer statistics reference has no final output channel",
+            ))?);
         }
-        mappings.push(WriterGroupedUnpivotMapping {
-            grouping_key: mapping.write_target_ordinal.get(),
-            input_value_slot_id: *final_slots.get(call).ok_or(FragmentCompileError::Invalid(
-                "writer grouped Unpivot mapping has no final channel",
-            ))?,
-            constants,
+        targets.push(WriterStatisticsTarget {
+            write_target_ordinal: target.write_target_ordinal.get(),
+            final_output_slots,
         });
-        work.step()?;
-    }
-    let max_output_rows = usize::try_from(unpivot.max_output_rows).map_err(|_| {
-        FragmentCompileError::Invalid("writer grouped Unpivot row bound exceeds host range")
-    })?;
-    let max_output_bytes = usize::try_from(unpivot.max_output_bytes).map_err(|_| {
-        FragmentCompileError::Invalid("writer grouped Unpivot byte bound exceeds host range")
-    })?;
-    if max_output_rows == 0 || max_output_bytes == 0 {
-        return Err(
-            (FragmentCompileError::Invalid("writer grouped Unpivot bounds are zero")).into(),
-        );
     }
     Ok(LoweredFinishStatistics {
         plan: WriterFinalAggregatePlan {
-            prepared: None, // CompiledPackage uses its actual state-template owner.
+            prepared: None,
             calls,
-            unpivot: Some(WriterGroupedUnpivotPlan {
-                grouping_input_slot_id,
+            statistics: Some(WriterStatisticsPlan {
+                grouping_input_slot_id: channels.input_slots[grouping_column(spec)?],
                 grouping_output_slot_id: *grouping_output_slot_id,
-                passthrough_output_slot_id,
-                value_output_slot_id,
-                literal_output_slot_ids,
-                mappings,
-                max_output_rows,
-                max_output_bytes,
+                targets,
             }),
         },
         channels: lowered_channels,
     })
-}
-
-fn constant_error(error: ConstantReferenceError) -> FragmentCompileError {
-    match error {
-        ConstantReferenceError::Control(cause) => FragmentCompileError::Control(cause),
-        error => FragmentCompileError::Owner {
-            phase: "writer grouped Unpivot constant",
-            error: novarocks_failure_types::SharedFailureCause::new(error),
-        },
-    }
-}
-
-fn collection_error(error: ConstantError) -> FragmentCompileError {
-    constant_error(ConstantReferenceError::from(error))
-}
-
-/// A special collection constant is a nonnull source of exactly its output
-/// field's value domain.
-fn collection_domain(
-    source: &FunctionValueType,
-    output: &FunctionValueType,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), FragmentCompileError> {
-    work.step()?;
-    if source.nullable() {
-        return Err(FragmentCompileError::Invalid(
-            "writer grouped Unpivot collection constant must be nonnull",
-        ));
-    }
-    if !source.same_value_domain_observed::<FragmentCompileError>(output, || {
-        work.step().map_err(Into::into)
-    })? {
-        return Err(FragmentCompileError::Invalid(
-            "writer grouped Unpivot collection constant differs from its Root field",
-        ));
-    }
-    Ok(())
-}
-
-/// Lower one mapping constant onto its literal output field: a scalar
-/// constant is the root definition its `FinishUnpivotConstant` root
-/// evaluates; a collection constant is copied from the package's checked
-/// constant pools.
-fn lower_constant(
-    package: &FragmentPackage,
-    node: NodeId,
-    constant: &SourceConstant,
-    output: &FunctionValueType,
-    expressions: &crate::expressions::RootMap,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<UnpivotConstant, FragmentCompileError> {
-    match constant {
-        SourceConstant::Scalar(id) => {
-            let definition = crate::expressions::bound_root(package, node, *id)?;
-            work.step()?;
-            if !matches!(
-                definition.kind,
-                novarocks_expression_types::ExprKind::Constant(_)
-            ) {
-                return Err(FragmentCompileError::Invalid(
-                    "writer grouped Unpivot scalar source is not a static constant",
-                ));
-            }
-            if definition.ty.nullable() && !output.nullable() {
-                return Err(FragmentCompileError::Invalid(
-                    "writer grouped Unpivot constant narrows its Root field",
-                ));
-            }
-            work.flush()?;
-            let same = definition
-                .ty
-                .same_physical_binding_ignoring_root_nullability_observed(output, || {
-                    work.step().map_err(FragmentCompileError::from)
-                })?;
-            if !same {
-                return Err(FragmentCompileError::Invalid(
-                    "writer grouped Unpivot constant differs from its Root field",
-                ));
-            }
-            Ok(UnpivotConstant::Scalar {
-                expr_id: *expressions.get(id).ok_or(FragmentCompileError::Invalid(
-                    "missing lowered writer grouped Unpivot constant",
-                ))?,
-                nullable: definition.ty.nullable(),
-            })
-        }
-        SourceConstant::Int32List(reference) => {
-            let value = package
-                .constants()
-                .resolve_source_observed(*reference, work)
-                .map_err(|error| constant_error(error.into()))?;
-            collection_domain(value.value_type(), output, work)?;
-            work.flush()?;
-            let selected = value
-                .int32_list_observed(CompilePhase::LowerProgram, work.control())
-                .map_err(collection_error)?;
-            work.flush()?;
-            let selected = selected.ok_or(FragmentCompileError::Invalid(
-                "writer grouped Unpivot Int32List constant is NULL",
-            ))?;
-            let mut copied = Vec::new();
-            reserve_vec(&mut copied, selected.len(), work)?;
-            for index in 0..selected.len() {
-                let item = selected
-                    .item_observed(index, work)
-                    .map_err(collection_error)?
-                    .ok_or(FragmentCompileError::Invalid(
-                        "writer grouped Unpivot Int32List item is NULL",
-                    ))?;
-                copied.push(item);
-                work.step()?;
-            }
-            Ok(UnpivotConstant::Int32List(copied))
-        }
-        SourceConstant::Utf8Map(reference) => {
-            let value = package
-                .constants()
-                .resolve_source_observed(*reference, work)
-                .map_err(|error| constant_error(error.into()))?;
-            collection_domain(value.value_type(), output, work)?;
-            work.flush()?;
-            let selected = value
-                .utf8_map_observed(CompilePhase::LowerProgram, work.control())
-                .map_err(collection_error)?;
-            work.flush()?;
-            let selected = selected.ok_or(FragmentCompileError::Invalid(
-                "writer grouped Unpivot Utf8Map constant is NULL",
-            ))?;
-            let mut copied = Vec::new();
-            reserve_vec(&mut copied, selected.len(), work)?;
-            for index in 0..selected.len() {
-                let (key, value) = selected
-                    .item_observed(index, work)
-                    .map_err(collection_error)?;
-                let key = key.ok_or(FragmentCompileError::Invalid(
-                    "writer grouped Unpivot Utf8Map key is NULL",
-                ))?;
-                let value = value.ok_or(FragmentCompileError::Invalid(
-                    "writer grouped Unpivot Utf8Map value is NULL",
-                ))?;
-                work.flush()?;
-                let entry: (Arc<str>, Arc<str>) = (Arc::from(key), Arc::from(value));
-                work.flush()?;
-                copied.push(entry);
-                work.step()?;
-            }
-            Ok(UnpivotConstant::Utf8Map(copied))
-        }
-    }
 }
 
 /// Prepare every frozen writer Partial and Final call of the fragment through

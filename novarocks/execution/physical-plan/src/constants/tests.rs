@@ -19,13 +19,13 @@
 
 use super::*;
 use crate::testkit::constants::*;
-use arrow_array::{Array, Int64Array, StringArray, new_null_array};
-use arrow_schema::{DataType, Field};
+use arrow_array::Int64Array;
+use arrow_schema::DataType;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::{Arc, Mutex};
 
 mod borrowed_validation;
-mod collection_reference;
+
 mod request_reference;
 
 #[test]

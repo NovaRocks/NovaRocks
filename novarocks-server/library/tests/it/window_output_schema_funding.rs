@@ -317,20 +317,17 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
             },
         ]),
     };
-    let id = fragment.id();
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
             version: PlanVersionId::try_new([74; 16]).unwrap(),
             fragment,
             constants: ConstantPools::empty(),
 
-            pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
             cuts: FragmentCuts::default(),
             result: Some(result),
             parameters,
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         FragmentPackageAdmission {

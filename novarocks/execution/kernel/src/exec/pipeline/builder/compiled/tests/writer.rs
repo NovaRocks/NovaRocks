@@ -55,8 +55,8 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentId, FragmentPackage, FragmentSink, FrozenFragmentPruning, NodeId, NodeKind, OutputPort,
-    PhysicalNode, PhysicalPlan, PhysicalProperties, PipelineDopDomain, PlanVersionId,
+    FragmentId, FragmentPackage, FragmentSink, NodeId, NodeKind, OutputPort, PhysicalNode,
+    PhysicalPlan, PhysicalProperties, PipelineDopDomain, PlanVersionId,
     ROOT_WRITE_RESULT_SCHEMA_REVISION, ResultField, ResultPort, RowMultiplicity, ValueOrigin,
     WRITER_MULTIPLEX_SCHEMA_REVISION, WriteTargetOrdinal, WriterDerivedKind, WriterFinishSpec,
     WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
@@ -184,15 +184,14 @@ fn draft_with_storage(
     .unwrap()
 }
 
-/// The writer multiplex relation (`root == false`) or the Root result
-/// relation (`root == true`): the SPI's own schema, field by field.
+/// The multiplex relation or the Root relation with the given statistics width.
 fn relation_fields(
     builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
     owner: NodeId,
-    root: bool,
+    statistics: Option<usize>,
 ) -> Box<[WriterRelationField]> {
-    let schema = if root {
-        root_write_result_schema()
+    let schema = if let Some(width) = statistics {
+        root_write_result_schema(width)
     } else {
         writer_output_schema()
     };
@@ -329,7 +328,7 @@ fn plan_with_cells(
         })
         .unwrap();
     let writer = builder.reserve_node_id().unwrap();
-    let fields = relation_fields(&mut builder, writer, false);
+    let fields = relation_fields(&mut builder, writer, None);
     let projected_target_fields_0: Box<[novarocks_physical_plan::WriterTargetField]> = draft
         .input()
         .fields_iter()
@@ -445,7 +444,7 @@ fn plan_with_cells(
         })
         .unwrap();
     let finish = builder.reserve_node_id().unwrap();
-    let outputs = relation_fields(&mut builder, finish, true);
+    let outputs = relation_fields(&mut builder, finish, Some(0));
     builder
         .insert_node_unchecked(PhysicalNode {
             expressions: None,
@@ -474,7 +473,7 @@ fn plan_with_cells(
                     fields: outputs.clone(),
                 },
                 final_aggregates: Box::default(),
-                grouped_unpivot: None,
+                statistics_targets: Box::default(),
             }),
         })
         .unwrap();
@@ -552,20 +551,14 @@ fn packages_with_draft(
     plan: &PhysicalPlan,
     draft: ConnectorWriteRecipeDraft,
 ) -> BTreeMap<FragmentId, FragmentPackage> {
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(id, admission());
     }
     extract_fragment_packages(
         plan,
         &BTreeMap::new(),
         &BTreeMap::from([(WriteTargetOrdinal::try_new(0).unwrap(), draft)]),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
@@ -934,7 +927,10 @@ fn compiled_insert_values_writes_pages_and_publishes_the_root_relation() {
     let mut summary = None;
     let mut fragments = Vec::new();
     for chunk in &chunks {
-        assert_eq!(chunk.schema().as_ref(), root_write_result_schema().as_ref());
+        assert_eq!(
+            chunk.schema().as_ref(),
+            root_write_result_schema(0).as_ref()
+        );
         let kinds = chunk
             .record_batch()
             .column(0)

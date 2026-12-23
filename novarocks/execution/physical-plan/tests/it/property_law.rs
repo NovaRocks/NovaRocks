@@ -199,35 +199,6 @@ fn repeat_drops_ordering_of_a_passthrough_key() {
     assert_output_order(builder, node, &[]);
 }
 
-#[test]
-fn unpivot_drops_ordering_of_a_passthrough_key() {
-    let (mut builder, input, key, measure) = ordered_input();
-    let node = builder.reserve_node_id().unwrap();
-    let output = value(&mut builder, node, 1);
-    builder
-        .add_row_rewriting(
-            node,
-            input,
-            Some(&BTreeMap::from([(key, key)])),
-            Box::new([key, output]),
-            NodeKind::Unpivot {
-                spec: UnpivotSpec {
-                    passthrough: Box::new([(key, key)]),
-                    value_output: output,
-                    literal_outputs: Box::default(),
-                    mappings: Box::new([UnpivotValueMapping {
-                        input: measure,
-                        constants: Box::default(),
-                    }]),
-                    max_output_rows: 16,
-                    max_output_bytes: 1024,
-                },
-            },
-        )
-        .unwrap();
-    assert_output_order(builder, node, &[]);
-}
-
 fn partitioned_input(builder: &mut FragmentBuilder, edge: EdgeId) -> (NodeId, [ValueId; 2]) {
     let node = builder.reserve_node_id().unwrap();
     let source = [ValueId::new(1), ValueId::new(2)];

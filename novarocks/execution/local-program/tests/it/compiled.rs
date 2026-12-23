@@ -793,60 +793,27 @@ fn final_owner_keeps_nonempty_split_predicates_outside_compiled_capability() {
 }
 
 #[test]
-fn final_owner_definition_budget_counts_actual_unit_table_positions() {
-    let half = novarocks_expression::MAX_STATIC_EXPRESSIONS / 2;
-    let unit = crate::fixtures::large_static_unit(half);
-    assert_eq!(unit.definitions().nodes().len(), half);
-    let mut exact = checked(false, true);
-    exact.units = vec![unit.clone(), unit.clone()];
-    let accepted = finish(
-        exact,
+fn final_owner_preserves_shared_and_distinct_unit_positions() {
+    let unit = crate::fixtures::large_static_unit(6);
+    let tail = crate::fixtures::constant_unit(
+        &[crate::fixtures::integer(9)],
+        &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
+    );
+    let mut fixture = checked(false, true);
+    fixture.units = vec![unit.clone(), unit.clone(), tail.clone()];
+    let program = finish(
+        fixture,
         operators(false, u32::MAX),
         &allowed(),
         CompiledProgramFacts::default(),
         &Control::default(),
     )
     .unwrap();
-    assert_eq!(
-        accepted
-            .units()
-            .iter()
-            .map(|unit| unit.definitions().nodes().len())
-            .sum::<usize>(),
-        novarocks_expression::MAX_STATIC_EXPRESSIONS
-    );
-    assert!(Arc::ptr_eq(&accepted.units()[0], &accepted.units()[1]));
-    let mut over = checked(false, true);
-    over.units = vec![
-        unit.clone(),
-        unit,
-        crate::fixtures::constant_unit(
-            &[crate::fixtures::integer(9)],
-            &[(0, novarocks_scalar_types::EvaluationDemand::Value)],
-        ),
-    ];
-    let error = match finish(
-        over,
-        operators(false, u32::MAX),
-        &allowed(),
-        CompiledProgramFacts::default(),
-        &Control::default(),
-    ) {
-        Ok(_) => panic!("expected the original fragment resource limit"),
-        Err(error) => error,
-    };
-    assert_eq!(error, LocalProgramCompileError::TooManyDefinitions);
-    use novarocks_failure_types::{FailureClass, FailureProjection, ResourceDimension};
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-    let facts = error.failure_fact();
-    assert_eq!(
-        facts.resource().unwrap().dimension,
-        ResourceDimension::Items
-    );
-    assert_eq!(
-        facts.resource().unwrap().limit,
-        Some(novarocks_expression::MAX_STATIC_EXPRESSIONS as u64)
-    );
+    assert_eq!(program.units().len(), 3);
+    assert!(Arc::ptr_eq(&program.units()[0], &unit));
+    assert!(Arc::ptr_eq(&program.units()[1], &unit));
+    assert!(Arc::ptr_eq(&program.units()[2], &tail));
+    assert_eq!(program.units()[2].control_flow().use_reference_count(), 1);
 }
 
 #[test]
@@ -922,76 +889,6 @@ fn final_owner_constant_backing_keeps_shared_and_independent_sources() {
     assert!(independent_source.upgrade().is_some());
     drop(keep);
     assert!(independent_source.upgrade().is_none());
-}
-
-#[test]
-fn final_owner_reference_budget_sums_individually_legal_units_at_near_exact_and_over() {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_scalar_types::{EvaluationDemand, MAX_CONTROL_USE_REFERENCES};
-    let root_count = MAX_CONTROL_USE_REFERENCES / 2;
-    let roots = vec![(0, EvaluationDemand::Value); root_count];
-    let unit = crate::fixtures::constant_unit(&[crate::fixtures::integer(7)], &roots);
-    assert_eq!(unit.control_flow().use_reference_count(), root_count);
-    let one = crate::fixtures::constant_unit(
-        &[crate::fixtures::integer(9)],
-        &[(0, EvaluationDemand::Value)],
-    );
-    for extra in [false, true] {
-        let mut fixture = checked(false, true);
-        fixture.units = vec![unit.clone(), unit.clone()];
-        if extra {
-            fixture.units.push(one.clone());
-        }
-        let result = finish(
-            fixture,
-            operators(false, u32::MAX),
-            &allowed(),
-            CompiledProgramFacts::default(),
-            &Control::default(),
-        );
-        if extra {
-            let error = match result {
-                Ok(_) => panic!("fragment references exceeded the original shared bound"),
-                Err(error) => error,
-            };
-            assert_eq!(
-                error,
-                LocalProgramCompileError::Calls(ProgramResolvedCallsError::TooManyItems)
-            );
-            assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-        } else {
-            let program = result.unwrap();
-            assert_eq!(
-                program
-                    .units()
-                    .iter()
-                    .map(|unit| unit.control_flow().use_reference_count())
-                    .sum::<usize>(),
-                MAX_CONTROL_USE_REFERENCES
-            );
-            assert!(Arc::ptr_eq(&program.units()[0], &program.units()[1]));
-        }
-    }
-    let near =
-        crate::fixtures::constant_unit(&[crate::fixtures::integer(7)], &roots[..root_count - 1]);
-    let mut fixture = checked(false, true);
-    fixture.units = vec![unit, near];
-    let program = finish(
-        fixture,
-        operators(false, u32::MAX),
-        &allowed(),
-        CompiledProgramFacts::default(),
-        &Control::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        program
-            .units()
-            .iter()
-            .map(|unit| unit.control_flow().use_reference_count())
-            .sum::<usize>(),
-        MAX_CONTROL_USE_REFERENCES - 1
-    );
 }
 
 #[test]

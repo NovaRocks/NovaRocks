@@ -359,7 +359,7 @@ fn package_refuses_exact_relation_and_batch_contract_drift() {
 }
 
 #[test]
-fn result_and_annotation_facts_are_checked_at_the_local_boundary() {
+fn result_facts_are_checked_at_the_local_boundary() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let id = FragmentId::new(81);
@@ -392,21 +392,10 @@ fn result_and_annotation_facts_are_checked_at_the_local_boundary() {
             .to_string()
             .contains("result type differs")
     );
-    input.annotations = Box::from([PlanAnnotation {
-        subject: AnnotationSubject::Node(FragmentId::new(82), fragment.root()),
-        key: "statistics.row_count".into(),
-        value: "17".into(),
-    }]);
-    assert!(
-        FragmentPackage::try_new(input, package_admission(), &Control)
-            .unwrap_err()
-            .to_string()
-            .contains("subject this plan does not have")
-    );
 }
 
 #[test]
-fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
+fn package_refuses_duplicate_runtime_filter_binding_ids() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let plan = novarocks_physical_plan::testkit::runtime_filter_binding::numbered_plan();
@@ -424,57 +413,20 @@ fn package_refuses_a_runtime_filter_binding_table_other_than_its_plan_slice() {
     .unwrap();
     constant_work.finish().unwrap();
     let package = FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
-    assert_eq!(
-        package.cuts().runtime_filter_bindings,
-        input.cuts.runtime_filter_bindings
-    );
-    let refusal = |input: FragmentPackageInput| match FragmentPackage::try_new(
-        input,
-        package_admission(),
-        &Control,
-    ) {
-        Err(FragmentPackageError::Structure(errors)) => errors,
-        other => panic!("tampered binding table was not refused: {other:?}"),
+    assert_eq!(package.cuts().runtime_filters, input.cuts.runtime_filters);
+    let filter = &mut input.cuts.runtime_filters[0];
+    filter.consumers[0].binding_id = filter.producers[0].binding_id;
+    let Err(FragmentPackageError::Structure(errors)) =
+        FragmentPackage::try_new(input, package_admission(), &Control)
+    else {
+        panic!("duplicate endpoint identity was not refused")
     };
-    let mut swapped = input.clone();
-    swapped.cuts.runtime_filter_bindings.swap(0, 1);
-    let errors = refusal(swapped);
     assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[412].cuts.runtime_filter_bindings[0]"
-            && error
-                .message()
-                .starts_with("runtime-filter binding is out of numbering order")),
-        "{errors}"
+        errors
+            .errors()
+            .iter()
+            .any(|e| e.message() == "duplicate runtime filter endpoint binding id")
     );
-    let mut missing = input;
-    missing.cuts.runtime_filter_bindings = Box::default();
-    let errors = refusal(missing);
-    assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[412].cuts.runtime_filter_bindings"
-            && error.message() == "local producer 0 of runtime filter 410 has no binding"),
-        "{errors}"
-    );
-}
-
-#[test]
-fn package_cannot_carry_whole_plan_display_annotations() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, _) = literal_fragment(
-        FragmentId::new(81),
-        FragmentSink::Noop,
-        false,
-        &mut fixture_constants,
-    );
-    let mut input = package_input(fragment, &mut fixture_constants);
-    input.annotations = Box::from([PlanAnnotation {
-        subject: AnnotationSubject::Plan,
-        key: "optimizer.table_statistics".into(),
-        value: "peer facts".into(),
-    }]);
-    assert!(FragmentPackage::try_new(input, package_admission(), &Control).is_err());
 }
 
 #[test]
@@ -651,19 +603,11 @@ fn parameter_free_actual_definitions_keep_original_control_at_every_package_boun
     };
     FragmentPackage::try_new(input.clone(), package_admission(), &good).unwrap();
     let trace = good.calls.into_inner().unwrap();
-    // The original entry is observed before the constant/resource and call
-    // passes. Those independently observed passes may add earlier callbacks;
-    // their positions are not a contract for the parameter count pass.
+    // The definition walk is still observed. Parameter projection visits
+    // actual claims and requests, both empty for these literal definitions.
     assert_eq!(trace.first(), Some(&0));
-    // Both actual 320-definition walks remain observed. Node/unit bookkeeping
-    // can move their tails; a complete 256-unit quantum is still bounded and visible.
-    assert!(
-        trace
-            .iter()
-            .filter(|&&units| units == novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK)
-            .count()
-            >= 2
-    );
+    assert!(trace.contains(&novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK));
+    assert!(trace.iter().copied().sum::<u32>() >= 320);
     for index in 0..trace.len() {
         for error in [
             CompileControlError::Cancelled,

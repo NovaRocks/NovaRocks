@@ -37,8 +37,8 @@ use novarocks_functions::{
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
-    MAX_CONTROL_USE_REFERENCES, PureCompileControl, ValueSchemaCreationScope, ValueTypeError,
-    ValueTypeStorageLifetime, WindowBound, WindowFrameExclusion, WindowFrameUnits,
+    PureCompileControl, ValueSchemaCreationScope, ValueTypeError, ValueTypeStorageLifetime,
+    WindowBound, WindowFrameExclusion, WindowFrameUnits,
     arrow_data_types_exact_with_profile_observed,
 };
 use std::{
@@ -135,7 +135,6 @@ pub struct ProgramResolvedCalls {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProgramResolvedCallsError {
     Control(CompileControlError),
-    TooManyItems,
     InvalidSite,
     DuplicateSite,
     MissingSite(ProgramCallSite),
@@ -221,9 +220,6 @@ impl ProgramResolvedCalls {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
         let mut temporary = ProgramCreation { creator: temporary };
         let mut retained = ProgramCreation { creator: retained };
-        if calls.len() > MAX_CONTROL_USE_REFERENCES {
-            return Err(ProgramResolvedCallsError::TooManyItems.into());
-        }
         let mut pending = BTreeMap::new();
         for (site, call) in calls {
             work.step()?;
@@ -239,15 +235,6 @@ impl ProgramResolvedCalls {
             if pending.insert(site, call).is_some() {
                 return Err(ProgramResolvedCallsError::DuplicateSite.into());
             }
-        }
-        let mut references = 0usize;
-        for unit in units {
-            let flow = unit.control_flow();
-            references = references
-                .checked_add(flow.use_reference_count())
-                .filter(|n| *n <= MAX_CONTROL_USE_REFERENCES)
-                .ok_or(ProgramResolvedCallsError::TooManyItems)?;
-            work.step()?;
         }
         // Cache only source channels actually requested by call sites. Each
         // borrowed layout is scanned once; schema width is not an invocation
@@ -320,10 +307,6 @@ impl ProgramResolvedCalls {
                 ProgramCreationFailure<ProgramResolvedCallsError, H>,
             > {
                 work.step()?;
-                references = references
-                    .checked_add(1)
-                    .filter(|n| *n <= MAX_CONTROL_USE_REFERENCES)
-                    .ok_or(ProgramResolvedCallsError::TooManyItems)?;
                 let call = pending
                     .remove(&site)
                     .ok_or(ProgramResolvedCallsError::MissingSite(site))?;
@@ -348,7 +331,7 @@ impl ProgramResolvedCalls {
                 } => {
                     for (ordinal, function) in functions.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         attach(
                             ProgramCallSite::Aggregate {
                                 node: node_id,
@@ -377,7 +360,7 @@ impl ProgramResolvedCalls {
                 ProgramNodeKind::GroupedTopN { functions, .. } => {
                     for (ordinal, function) in functions.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         let scope = ProgramAggregateCallScope::TopNState {
                             node: node_id,
                             call,
@@ -397,7 +380,7 @@ impl ProgramResolvedCalls {
                 ProgramNodeKind::Analytic { functions, .. } => {
                     for (ordinal, function) in functions.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         attach(
                             ProgramCallSite::Window {
                                 node: node_id,
@@ -419,7 +402,7 @@ impl ProgramResolvedCalls {
                 } => {
                     for (ordinal, function) in partial_aggregates.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         attach(
                             ProgramCallSite::WriterPartial {
                                 node: node_id,
@@ -472,7 +455,7 @@ impl ProgramResolvedCalls {
                 } => {
                     for (ordinal, function) in final_aggregates.calls.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         attach(
                             ProgramCallSite::WriterFinal {
                                 node: node_id,

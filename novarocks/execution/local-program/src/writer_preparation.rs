@@ -31,6 +31,7 @@ use std::{alloc::Layout, fmt, sync::Arc};
 pub struct PreparedWriterAggregateCall {
     handle: PreparedAggregateHandle,
     input: SlotId,
+    input_position: usize,
     output: SlotId,
     output_position: usize,
     _storage: ValueTypeStorageLifetime,
@@ -39,6 +40,7 @@ impl PreparedWriterAggregateCall {
     pub fn new(
         handle: PreparedAggregateHandle,
         input: SlotId,
+        input_position: usize,
         output: SlotId,
         output_position: usize,
         storage: ValueTypeStorageLifetime,
@@ -46,6 +48,7 @@ impl PreparedWriterAggregateCall {
         Self {
             handle,
             input,
+            input_position,
             output,
             output_position,
             _storage: storage,
@@ -56,6 +59,9 @@ impl PreparedWriterAggregateCall {
     }
     pub fn input(&self) -> SlotId {
         self.input
+    }
+    pub fn input_position(&self) -> usize {
+        self.input_position
     }
     pub fn output(&self) -> SlotId {
         self.output

@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::{ExprKind, Fragment, NodeKind, PhysicalNode, RootScope, UnitLimits};
+use crate::{Fragment, NodeKind, PhysicalNode, RootScope, UnitLimits};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::collections::BTreeSet;
 
@@ -58,16 +58,6 @@ pub(super) fn validate_node_unit_in(
             errors.push(ValidationError::new(
                 &path,
                 "unit root demand or scope differs from its node field",
-            ));
-        }
-        if required.constant_only
-            && !unit
-                .definition(root.definition)
-                .is_some_and(|d| matches!(d.kind, ExprKind::Constant(_)))
-        {
-            errors.push(ValidationError::new(
-                &path,
-                "Unpivot scalar root must name a checked constant definition",
             ));
         }
         Ok(())

@@ -75,7 +75,9 @@ fn canonical_typed_actual_schema_requires_the_original_arc_not_equal_foreign_sch
     )
     .unwrap();
 
-    assert!(validate_root_chunk(&chunk).is_ok());
+    assert!(
+        validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &chunk).is_ok()
+    );
     let foreign = Arc::new(Schema::new(vec![Field::new(
         "value",
         DataType::Int32,
@@ -86,7 +88,7 @@ fn canonical_typed_actual_schema_requires_the_original_arc_not_equal_foreign_sch
         RecordBatch::try_new(foreign, chunk.record_batch().columns().to_vec()).unwrap();
     chunk.replace_record_batch_for_test(replacement);
     assert_eq!(
-        validate_root_chunk(&chunk),
+        validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &chunk),
         Err(RootArrayStorageError::UnknownMetadataOwner)
     );
     drop(chunk);

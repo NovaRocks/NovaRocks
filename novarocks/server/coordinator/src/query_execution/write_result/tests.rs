@@ -17,10 +17,9 @@
 
 use std::sync::Arc;
 
-use arrow::array::builder::{Int32Builder, ListBuilder, MapBuilder, MapFieldNames, StringBuilder};
-use arrow::array::{ArrayRef, BinaryArray, Int8Array, Int32Array, Int64Array, StringArray};
-use arrow::datatypes::{DataType, Field};
-use novarocks_execution::exec::node::table_write_relation::RootWriteResultRelationSchema;
+use arrow::array::{ArrayRef, BinaryArray, Int8Array, Int32Array, Int64Array};
+use novarocks_execution::exec::chunk::ChunkSchema;
+use novarocks_local_program::SlotId;
 
 use super::*;
 
@@ -31,10 +30,8 @@ struct Row {
     target: Option<i32>,
     row_count: Option<i64>,
     fragment: Option<Vec<u8>>,
-    input_fields: Option<Vec<Option<i32>>>,
-    blob_type: Option<String>,
+    ordinal: usize,
     body: Option<Vec<u8>>,
-    properties: Option<Vec<(Option<String>, Option<String>)>>,
 }
 
 fn summary(row_count: i64) -> Row {
@@ -43,10 +40,8 @@ fn summary(row_count: i64) -> Row {
         target: None,
         row_count: Some(row_count),
         fragment: None,
-        input_fields: None,
-        blob_type: None,
+        ordinal: 0,
         body: None,
-        properties: None,
     }
 }
 
@@ -56,23 +51,19 @@ fn fragment(target: i32, bytes: usize) -> Row {
         target: Some(target),
         row_count: None,
         fragment: Some(vec![7_u8; bytes]),
-        input_fields: None,
-        blob_type: None,
+        ordinal: 0,
         body: None,
-        properties: None,
     }
 }
 
-fn artifact(target: i32, field_id: i32, blob_type: &str, body: &[u8]) -> Row {
+fn artifact(target: i32, ordinal: usize, body: &[u8]) -> Row {
     Row {
         kind: RootRowKind::ARTIFACT_DRAFT,
         target: Some(target),
         row_count: None,
         fragment: None,
-        input_fields: Some(vec![Some(field_id)]),
-        blob_type: Some(blob_type.to_string()),
+        ordinal,
         body: Some(body.to_vec()),
-        properties: Some(vec![(Some("ndv".into()), Some("1".into()))]),
     }
 }
 
@@ -91,84 +82,31 @@ fn chunk(rows: Vec<Row>) -> Chunk {
             .map(|row| row.fragment.as_deref())
             .collect::<Vec<_>>(),
     ));
-    let mut fields = ListBuilder::new(Int32Builder::new()).with_field(Arc::new(Field::new(
-        "item",
-        DataType::Int32,
-        false,
-    )));
-    let mut properties = MapBuilder::new(
-        Some(MapFieldNames {
-            entry: "entries".into(),
-            key: "key".into(),
-            value: "value".into(),
-        }),
-        StringBuilder::new(),
-        StringBuilder::new(),
-    )
-    .with_keys_field(Arc::new(Field::new("key", DataType::Utf8, false)))
-    .with_values_field(Arc::new(Field::new("value", DataType::Utf8, false)));
-    for row in &rows {
-        match row.input_fields.as_ref() {
-            Some(values) => {
-                for value in values {
-                    match value {
-                        Some(value) => fields.values().append_value(*value),
-                        None => fields.values().append_null(),
-                    }
-                }
-                fields.append(true);
-            }
-            None => fields.append(false),
-        }
-        match row.properties.as_ref() {
-            Some(values) => {
-                for (key, value) in values {
-                    match key {
-                        Some(key) => properties.keys().append_value(key),
-                        None => properties.keys().append_null(),
-                    }
-                    match value {
-                        Some(value) => properties.values().append_value(value),
-                        None => properties.values().append_null(),
-                    }
-                }
-                properties.append(true).expect("map row");
-            }
-            None => properties.append(false).expect("null map row"),
-        }
-    }
-    let blob_types: ArrayRef = Arc::new(StringArray::from(
-        rows.iter()
-            .map(|row| row.blob_type.as_deref())
-            .collect::<Vec<_>>(),
-    ));
     let bodies: ArrayRef = Arc::new(BinaryArray::from(
         rows.iter()
             .map(|row| row.body.as_deref())
             .collect::<Vec<_>>(),
     ));
-    let relation = RootWriteResultRelationSchema::fixed();
-    Chunk::try_new_with_columns(
-        Arc::clone(relation.chunk_schema()),
-        vec![
-            kinds,
-            targets,
-            counts,
-            fragments,
-            Arc::new(fields.finish()),
-            blob_types,
-            bodies,
-            Arc::new(properties.finish()),
-            arrow::array::new_null_array(&arrow::datatypes::DataType::Int64, rows.len()),
-            arrow::array::new_null_array(&arrow::datatypes::DataType::Int64, rows.len()),
-            arrow::array::new_null_array(&arrow::datatypes::DataType::Int64, rows.len()),
-            arrow::array::new_null_array(
-                &arrow::datatypes::DataType::FixedSizeBinary(16),
-                rows.len(),
-            ),
-        ],
-    )
-    .expect("root relation chunk")
+    let statistics = rows.iter().any(|r| r.body.is_some());
+    let contract = RootWriteResultSchema::new(usize::from(statistics));
+    let mut slots = contract.prefix_slot_ids().map(SlotId::new).to_vec();
+    let mut columns = vec![
+        kinds,
+        targets,
+        counts,
+        fragments,
+        arrow::array::new_null_array(&arrow::datatypes::DataType::Int64, rows.len()),
+        arrow::array::new_null_array(&arrow::datatypes::DataType::Int64, rows.len()),
+        arrow::array::new_null_array(&arrow::datatypes::DataType::Int64, rows.len()),
+        arrow::array::new_null_array(&arrow::datatypes::DataType::FixedSizeBinary(16), rows.len()),
+    ];
+    if statistics {
+        slots.push(SlotId::new(1));
+        columns.push(bodies);
+    }
+    let schema =
+        ChunkSchema::try_ref_from_schema_and_slot_ids(&contract.arrow_schema(), &slots).unwrap();
+    Chunk::try_new_with_columns(schema, columns).unwrap()
 }
 
 /// Backend record encoder with the original session's real outer envelope.
@@ -187,10 +125,8 @@ pub(crate) fn fragment_record(fragment: Vec<u8>) -> Vec<u8> {
         target: Some(0),
         row_count: None,
         fragment: Some(fragment),
-        input_fields: None,
-        blob_type: None,
+        ordinal: 0,
         body: None,
-        properties: None,
     }])
     .pop()
     .unwrap()
@@ -247,37 +183,13 @@ fn records(rows: Vec<Row>) -> Vec<Vec<u8>> {
                 stream.extend(payload);
             }
             RootRowKind::ARTIFACT_DRAFT => {
-                let fields = row.input_fields.unwrap();
-                let blob = row.blob_type.unwrap();
                 let body = row.body.unwrap();
-                let properties = row.properties.unwrap();
-                let property_bytes = properties
-                    .iter()
-                    .map(|(k, v)| k.as_ref().unwrap().len() + v.as_ref().unwrap().len())
-                    .sum();
                 stream.extend(
-                    Header::artifact(
-                        row.target.unwrap(),
-                        fields.len(),
-                        blob.len(),
-                        body.len(),
-                        properties.len(),
-                        property_bytes,
-                    )
-                    .unwrap()
-                    .bytes(),
+                    Header::artifact(row.target.unwrap(), row.ordinal, body.len())
+                        .unwrap()
+                        .bytes(),
                 );
-                for field in fields {
-                    stream.extend(field.unwrap().to_le_bytes());
-                }
-                stream.extend(blob.bytes());
                 stream.extend(body);
-                for (key, value) in properties {
-                    for word in [key.unwrap(), value.unwrap()] {
-                        stream.extend(u32::try_from(word.len()).unwrap().to_le_bytes());
-                        stream.extend(word.bytes());
-                    }
-                }
             }
             kind => panic!("unexpected record kind {kind}"),
         }
@@ -506,7 +418,7 @@ fn a_large_prepared_write_record_round_trips_across_root_segments() {
     let expected: Vec<u8> = (0..PAYLOAD_BYTES)
         .map(|index| (index % 251) as u8)
         .collect();
-    const HEADER_BYTES: usize = 48;
+    const HEADER_BYTES: usize = 36;
     let record_len = HEADER_BYTES + PAYLOAD_BYTES;
     let mut record = Vec::with_capacity(record_len);
     record.extend_from_slice(b"PWC1");
@@ -564,11 +476,7 @@ fn prepared_payload_and_last_statistics_body_clone_retain_actual_capacity() {
         )],
     );
     let mut decoder = RootWriteResultDecoder::new_with_capacity(contract, &binding).unwrap();
-    for record in records(vec![
-        fragment(0, 5),
-        artifact(0, 11, "theta-v1", b"sketch"),
-        summary(9),
-    ]) {
+    for record in records(vec![fragment(0, 5), artifact(0, 0, b"sketch"), summary(9)]) {
         decoder.apply_relay_body(&record).unwrap();
     }
     let prepared = finish(decoder).unwrap();
@@ -610,7 +518,7 @@ fn relayed_records_decode_to_the_same_prepared_set_as_the_arrow_relation() {
     let rows = || {
         vec![
             fragment(0, 5),
-            artifact(0, 11, "theta-v1", b"sketch"),
+            artifact(0, 0, b"sketch"),
             fragment(0, 3),
             summary(9),
         ]
@@ -658,9 +566,9 @@ fn relayed_records_obey_membership_targets_and_artifact_sets() {
     let mut decoder = new_decoder(1);
     let foreign = records(vec![fragment(3, 1), summary(0)]);
     assert!(decoder.apply_record(&foreign[0]).is_err());
-    // An unexpected artifact identity is refused.
+    // An ordinal outside this target's manifest is refused.
     let mut decoder = exact_decoder();
-    let unexpected = records(vec![artifact(0, 12, "theta-v1", b"x")]);
+    let unexpected = records(vec![artifact(0, 1, b"x")]);
     assert!(decoder.apply_record(&unexpected[0]).is_err());
     // A missing ROW_COUNT fails at finish; records after EOF are refused.
     let mut decoder = new_decoder(1);
@@ -739,10 +647,8 @@ fn a_row_whose_payload_contradicts_its_kind_is_refused() {
                 target: Some(0),
                 row_count: Some(1),
                 fragment: None,
-                input_fields: None,
-                blob_type: None,
+                ordinal: 0,
                 body: None,
-                properties: None,
             }]))
             .is_err()
     );
@@ -756,10 +662,8 @@ fn a_row_whose_payload_contradicts_its_kind_is_refused() {
                 target: Some(0),
                 row_count: None,
                 fragment: None,
-                input_fields: None,
-                blob_type: None,
+                ordinal: 0,
                 body: None,
-                properties: None,
             }]))
             .is_err()
     );
@@ -773,10 +677,8 @@ fn a_row_whose_payload_contradicts_its_kind_is_refused() {
                 target: None,
                 row_count: Some(1),
                 fragment: None,
-                input_fields: None,
-                blob_type: None,
+                ordinal: 0,
                 body: None,
-                properties: None,
             }]))
             .is_err()
     );
@@ -843,8 +745,8 @@ fn artifact_identity_includes_the_query_local_target() {
     decoder
         .apply_chunk(&chunk(vec![
             summary(2),
-            artifact(0, 11, "theta-v1", b"a"),
-            artifact(1, 11, "theta-v1", b"b"),
+            artifact(0, 0, b"a"),
+            artifact(1, 0, b"b"),
         ]))
         .expect("two target-qualified artifacts");
     let complete = finish(decoder).expect("complete Root result");
@@ -885,7 +787,7 @@ fn exact_root_rows_and_eof_preserve_the_original_complete_payload() {
         .apply_chunk(&chunk(vec![
             summary(7),
             fragment(0, 3),
-            artifact(0, 11, "theta-v1", b"sketch"),
+            artifact(0, 0, b"sketch"),
         ]))
         .unwrap();
     decoder.observe_root_eof().unwrap();
@@ -910,7 +812,7 @@ fn root_eof_before_rows_rejects_the_original_trailing_batch() {
         .apply_chunk(&chunk(vec![
             summary(7),
             fragment(0, 3),
-            artifact(0, 11, "theta-v1", b"sketch"),
+            artifact(0, 0, b"sketch"),
         ]))
         .expect_err("EOF closes the Root stream");
     assert!(error.to_string().contains("trailing batch after EOF"));
@@ -922,14 +824,14 @@ fn undeclared_deletion_verification_is_refused_in_arrow_and_record_forms() {
     let mut columns = template.columns().to_vec();
     columns[0] = Arc::new(Int8Array::from(vec![RootRowKind::DELETE_VERIFICATION]));
     columns[2] = arrow::array::new_null_array(&arrow::datatypes::DataType::Int64, 1);
-    for (index, value) in [(8, 7), (9, 5), (10, 1)] {
+    for (index, value) in [(4, 7), (5, 5), (6, 1)] {
         columns[index] = Arc::new(Int64Array::from(vec![Some(value)]));
     }
     let mut fingerprint = arrow::array::FixedSizeBinaryBuilder::with_capacity(1, 16);
     fingerprint.append_value([3; 16]).unwrap();
-    columns[11] = Arc::new(fingerprint.finish());
+    columns[7] = Arc::new(fingerprint.finish());
     let verification = Chunk::try_new_with_columns(template.chunk_schema_ref(), columns).unwrap();
-    let mut decoder = exact_decoder();
+    let mut decoder = new_decoder(1);
     assert!(
         decoder
             .apply_chunk(&verification)
@@ -938,7 +840,7 @@ fn undeclared_deletion_verification_is_refused_in_arrow_and_record_forms() {
             .contains("undeclared summary kind DeleteVerification")
     );
     let bytes = verification_record([7, 5, 1], [3; 16]);
-    assert_eq!(bytes.len(), 88);
+    assert_eq!(bytes.len(), 76);
     let mut decoder = exact_decoder();
     assert!(
         decoder
@@ -968,12 +870,12 @@ fn verification_chunk(value: DeleteVerificationCounts) -> Chunk {
     columns[0] = Arc::new(Int8Array::from(vec![RootRowKind::DELETE_VERIFICATION]));
     columns[2] = arrow::array::new_null_array(&arrow::datatypes::DataType::Int64, 1);
     let (counts, fingerprint) = value.into_wire();
-    for (index, value) in [8, 9, 10].into_iter().zip(counts) {
+    for (index, value) in [4, 5, 6].into_iter().zip(counts) {
         columns[index] = Arc::new(Int64Array::from(vec![Some(value)]));
     }
     let mut builder = arrow::array::FixedSizeBinaryBuilder::with_capacity(1, 16);
     builder.append_value(fingerprint).unwrap();
-    columns[11] = Arc::new(builder.finish());
+    columns[7] = Arc::new(builder.finish());
     Chunk::try_new_with_columns(template.chunk_schema_ref(), columns).unwrap()
 }
 
@@ -1042,4 +944,70 @@ fn write_counts_declaration_still_uses_the_ordinary_row_count_record() {
     let prepared = finish(decoder).unwrap();
     assert_eq!(prepared.row_count(), 23);
     assert_eq!(prepared.delete_verification, None);
+}
+
+#[test]
+fn sparse_target_decodes_original_ordinals_then_delivers_in_identity_order() {
+    let target = WriteTargetOrdinal::try_new(5).unwrap();
+    let new = || {
+        RootWriteResultDecoder::for_test_local(RootWriteDecodeContract::for_test(
+            [target],
+            [17, 3, 8].map(|field| {
+                (
+                    target,
+                    StatisticsArtifactIdentity::try_new(vec![field], "theta-v1").unwrap(),
+                )
+            }),
+        ))
+    };
+    let frames = records(vec![
+        summary(7),
+        artifact(5, 2, b"Sc"),
+        artifact(5, 0, b"Sa"),
+        artifact(5, 1, b"Sb"),
+    ]);
+    let mut decoder = new();
+    for record in &frames {
+        decoder.apply_relay_body(record).unwrap();
+    }
+    for count in [3, 5] {
+        assert!(decoder.check_relay_end(count).is_err());
+    }
+    decoder.check_relay_end(4).unwrap();
+    let prepared = finish(decoder).unwrap();
+    assert_eq!(prepared.statistics.len(), 3);
+    for (artifact, (id, body)) in
+        prepared
+            .statistics
+            .iter()
+            .zip([(3, b"Sb"), (8, b"Sc"), (17, b"Sa")])
+    {
+        assert_eq!(artifact.target(), target);
+        let draft = artifact.draft();
+        assert_eq!(draft.identity().input_fields(), &[id]);
+        assert_eq!(draft.identity().blob_type(), "theta-v1");
+        assert!(draft.properties().is_empty());
+        assert_eq!(draft.body().as_ref(), body);
+    }
+    let mut missing = new();
+    missing.apply_record(&frames[0]).unwrap();
+    missing.apply_record(&frames[1]).unwrap();
+    assert!(
+        finish(missing)
+            .unwrap_err()
+            .contains("missing target 5 ordinal 0")
+    );
+    let mut duplicate = new();
+    duplicate.apply_record(&frames[1]).unwrap();
+    assert!(
+        duplicate
+            .apply_record(&frames[1])
+            .unwrap_err()
+            .contains("duplicate")
+    );
+    for frame in records(vec![artifact(5, 3, b"x"), artifact(4, 0, b"y")]) {
+        let mut decoder = new();
+        assert!(decoder.apply_record(&frame).is_err());
+        assert!(!decoder.statistics_seen.contains(&true));
+    }
 }

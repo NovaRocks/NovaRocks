@@ -1470,11 +1470,8 @@ fn real_relational_and_window_calls_preserve_lifecycle_context_and_require_exact
 }
 
 #[test]
-fn canonical_calls_with_environment_references_can_exceed_control_reference_count() {
-    // 32769 actual zero-argument Window relations keep independent call ids.
-    // Their original one-reference environments exceed 65536 dynamic items
-    // without inventing scalar roots or resetting the fragment call bound.
-    let mut fixture = relation_fixture(MAX_CONTROL_USE_REFERENCES / 2 + 1, u32::MAX);
+fn each_call_preserves_its_original_environment_references() {
+    let mut fixture = relation_fixture(3, u32::MAX);
     for call in &mut fixture.calls {
         call.effects.environment = Box::from([SemanticParameterRef {
             id: SemanticParameterId::new(0),
@@ -1482,38 +1479,18 @@ fn canonical_calls_with_environment_references_can_exceed_control_reference_coun
         }]);
     }
     let checked = fixture.checked().unwrap();
-    assert_eq!(checked.entries().len(), 32769);
+    assert_eq!(checked.entries().len(), 3);
     let dto = encode_relation_checked(&checked, &TestControl::default()).unwrap();
-    assert_eq!(dto.entries.len(), 32769);
+    assert_eq!(dto.entries.len(), 3);
     let decoded = decode_relation_checked(&fixture, &dto, &TestControl::default()).unwrap();
     assert_eq!(decoded, checked);
 }
 
 #[test]
-fn cumulative_calls_and_environment_bounds_precede_output_allocation() {
-    assert_eq!(
-        count_references(MAX_CONTROL_USE_REFERENCES, 1).unwrap(),
-        MAX_CONTROL_USE_REFERENCES + 1
-    );
-    assert_eq!(
-        count_references(MAX_PLAN_DERIVED_CUT_ITEMS - 1, 1).unwrap(),
-        MAX_PLAN_DERIVED_CUT_ITEMS
-    );
-    assert!(count_references(MAX_PLAN_DERIVED_CUT_ITEMS, 1).is_err());
-    assert!(count_references(usize::MAX, 1).is_err());
-    assert!(count_references(0, MAX_SEMANTIC_PARAMETERS + 1).is_err());
+fn duplicate_calls_and_oversized_environments_are_rejected() {
     let fixture = relation_fixture(1, 0);
     let dto =
         encode_relation_checked(&fixture.checked().unwrap(), &TestControl::default()).unwrap();
-    let too_many_calls = wire::FrozenCalls {
-        entries: vec![dto.entries[0].clone(); MAX_CONTROL_USE_REFERENCES + 1],
-    };
-    assert!(matches!(
-        decode_relation_checked(&fixture, &too_many_calls, &TestControl::default()),
-        Err(E::InvalidShape(_))
-    ));
-    // A small table with duplicate occurrences reaches the canonical
-    // structural rejection rather than a fabricated reference-budget error.
     let duplicate = wire::FrozenCalls {
         entries: vec![dto.entries[0].clone(); 2],
     };

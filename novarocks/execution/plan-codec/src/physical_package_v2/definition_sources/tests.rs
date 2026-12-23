@@ -561,12 +561,10 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
         p::FragmentPackageInput {
             constants: pools,
             version: p::PlanVersionId::try_new([3; 16]).unwrap(),
-            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             cuts: p::FragmentCuts {
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
             result: Some(p::ResultPort {
                 fragment: fragment.id(),
@@ -589,7 +587,6 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
@@ -768,15 +765,12 @@ pub(in crate::physical_package_v2) fn cv_package() -> p::FragmentPackage {
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
-            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             fragment,
             constants: pools,
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
@@ -930,15 +924,12 @@ pub(in crate::physical_package_v2) fn values_package_with_pool(
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
-            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             fragment,
             constants: pools,
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
@@ -2416,9 +2407,7 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
-            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             fragment,
             constants: pools,
             parameters: SemanticParameters::try_new([(
@@ -2428,7 +2417,6 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
             .unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {

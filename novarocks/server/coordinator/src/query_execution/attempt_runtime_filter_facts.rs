@@ -188,12 +188,11 @@ pub(crate) struct AttemptRuntimeFilterFacts {
 impl AttemptRuntimeFilterFacts {
     /// The same facts, from a completed plan's own runtime-filter contract.
     ///
-    /// The per-fragment binding table is deliberately absent: a completed
-    /// plan's fragments already carry their encoded bindings, written by the
-    /// same numbering this projection joins on, so nothing needs to encode
-    /// them a second time from these facts.
+    /// The package projection also returns the original indices needed to
+    /// deploy the numbered endpoints without walking the attachments again.
     pub(crate) fn from_completed(
         plan: &PhysicalPlan,
+        bindings: &[novarocks_physical_plan::RuntimeFilterBinding],
         control: &dyn PureCompileControl,
     ) -> Result<Self, PhysicalEncodeError> {
         let mut channels = Vec::with_capacity(plan.runtime_filters().len());
@@ -201,9 +200,7 @@ impl AttemptRuntimeFilterFacts {
             channels.push(completed_channel(filter)?);
         }
         let mut deployment_bindings = Vec::new();
-        for binding in novarocks_physical_plan::runtime_filter_bindings(plan)
-            .map_err(|error| error.to_string())?
-        {
+        for binding in bindings {
             let filter = &plan.runtime_filters()[&binding.filter];
             let (role, witness) = match binding.role {
                 novarocks_physical_plan::RuntimeFilterBindingRole::Producer(index) => {
@@ -237,7 +234,7 @@ impl AttemptRuntimeFilterFacts {
                 }
             };
             deployment_bindings.push(AttemptRuntimeFilterDeploymentBindingFacts {
-                binding_id: binding.binding_id,
+                binding_id: binding.binding_id.get(),
                 channel_id: filter.id.get(),
                 fragment_id: binding.fragment.get(),
                 node_id: wire_node_id(binding.node.get())?,

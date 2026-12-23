@@ -22,9 +22,7 @@ use arrow_array::{ArrayRef, Int64Array};
 use arrow_schema::{DataType, Field, Schema};
 use novarocks_functions::*;
 use novarocks_local_program::*;
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, MAX_CONTROL_USE_REFERENCES, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
 use std::sync::Arc;
 use std::sync::{Mutex, atomic::Ordering};
 
@@ -656,7 +654,7 @@ fn resolved_relational_entry_and_positive_quantum_keep_all_three_typed_controls(
 }
 
 #[test]
-fn graph_reference_and_actual_relational_call_share_one_combined_near_over_budget() {
+fn relational_call_is_bound_after_all_group_and_argument_occurrences() {
     let owner = Arc::new(Owner::new(
         FunctionKind::Aggregate,
         &[PureKernelAbi::AggregateWindowV1],
@@ -664,34 +662,11 @@ fn graph_reference_and_actual_relational_call_share_one_combined_near_over_budge
     let catalog = aggregate_catalog(owner.clone());
     let call = Call::new(expressions().inputs(), &owner, 0);
     let token = prepare_aggregate_token(&catalog, &call, AggregateKernelPhase::Partial);
-    // One actual argument root plus group occurrences, then one actual call.
-    let near = aggregate_node(
-        &owner,
-        false,
-        false,
-        StaticAggregateOrder::default(),
-        MAX_CONTROL_USE_REFERENCES - 2,
-    );
-    assert_eq!(
-        near.units[0].control_flow().use_reference_count(),
-        MAX_CONTROL_USE_REFERENCES - 1
-    );
-    resolve(near, vec![(aggregate_site(), token.clone())], &COMPILE).unwrap();
-    let over = aggregate_node(
-        &owner,
-        false,
-        false,
-        StaticAggregateOrder::default(),
-        MAX_CONTROL_USE_REFERENCES - 1,
-    );
-    assert_eq!(
-        over.units[0].control_flow().use_reference_count(),
-        MAX_CONTROL_USE_REFERENCES
-    );
-    assert_eq!(
-        resolve(over, vec![(aggregate_site(), token)], &COMPILE).unwrap_err(),
-        ProgramResolvedCallsError::TooManyItems
-    );
+    let fixture = aggregate_node(&owner, false, false, StaticAggregateOrder::default(), 3);
+    assert_eq!(fixture.units[0].control_flow().use_reference_count(), 4);
+    let bound = resolve(fixture, vec![(aggregate_site(), token)], &COMPILE).unwrap();
+    assert_eq!(bound.calls().len(), 1);
+    assert!(bound.calls().contains_key(&aggregate_site()));
 }
 
 #[test]

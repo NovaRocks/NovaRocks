@@ -25,9 +25,8 @@ use novarocks_expression_types::ExprKind;
 use novarocks_functions::{ConstantPool, PureEngineFunctionCatalog};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
-    FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, RowCountAssertion,
-    RowCountAssertionSpec, ValueOrigin,
+    FragmentPackage, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanLimits,
+    PlanVersionId, ResultField, ResultPort, RowCountAssertion, RowCountAssertionSpec, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
@@ -273,13 +272,11 @@ pub fn fixture(shape: Shape, downstream: bool) -> Result<Fixture, Box<dyn std::e
             version: PlanVersionId::try_new([81; 16]).unwrap(),
             fragment,
 
-            pruning: FrozenFragmentPruning::try_new(fid, vec![], &Control)?,
             cuts: FragmentCuts::default(),
             result: Some(result),
             parameters: SemanticParameters::try_new([])?,
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         crate::testkit::ADMISSION,

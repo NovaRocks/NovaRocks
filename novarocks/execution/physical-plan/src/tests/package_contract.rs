@@ -18,13 +18,12 @@
 //! Inspect unpublished request tables and replace private fragment or plan parts before extraction.
 
 use crate::testkit::package::{
-    Control, ParameterClaimSpec, candidate_fixture_unit, extract, fixture_pruning_tables,
-    package_admission, package_admissions, package_input, parameter_fragment,
-    parameter_fragment_with_claims, parameter_unit, public_read,
+    Control, ParameterClaimSpec, candidate_fixture_unit, extract, package_admission,
+    package_admissions, package_input, parameter_fragment, parameter_fragment_with_claims,
+    parameter_unit, public_read,
 };
 use crate::testkit::plan::{
-    connector_binding, dop, literal_fragment, single_fragment_runtime_filter_bindings, singleton,
-    ty, version,
+    connector_binding, dop, fragment_runtime_filters, literal_fragment, singleton, ty, version,
 };
 use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
@@ -323,7 +322,6 @@ fn package_control_checks_correspondence_without_claiming_literal_content_identi
         matches!(
             error,
             FragmentPackageError::Calls(FrozenCallError::WrongFragment)
-                | FragmentPackageError::Pruning(FrozenPruningError::WrongFragment)
         ),
         "{error:?}"
     );
@@ -393,11 +391,7 @@ fn duplicate_scan_payloads_keep_runtime_filter_assignment_occurrences() {
     .unwrap();
     let mut input = package_input(fragment.clone(), &mut fixture_constants);
     input.cuts = FragmentCuts {
-        runtime_filter_bindings: single_fragment_runtime_filter_bindings(
-            fragment.id(),
-            std::slice::from_ref(&filter),
-        ),
-        runtime_filters: Box::from([filter]),
+        runtime_filters: fragment_runtime_filters(fragment.id(), std::slice::from_ref(&filter)),
         ..FragmentCuts::default()
     };
     // The consumer targets the first ValueId. The second assignment has an
@@ -664,7 +658,6 @@ fn frozen_call_environment_is_the_only_package_dependency_authority() {
         &fixture_plan_parameters(&plan, snapshot.clone()),
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &fixture_pruning_tables(&plan),
         &package_admissions(&fixture_plan_parameters(&plan, snapshot.clone())),
         &Control,
     )
@@ -695,7 +688,6 @@ fn frozen_call_environment_is_the_only_package_dependency_authority() {
             &malformed,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &fixture_pruning_tables(&malformed),
             &package_admissions(&malformed),
             &Control,
         ),
@@ -751,7 +743,6 @@ fn package_parameters_are_the_exact_call_dependency_closure() {
             &malformed,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &fixture_pruning_tables(&malformed),
             &package_admissions(&malformed),
             &Control,
         ),
@@ -879,39 +870,6 @@ fn writer_package_separates_declared_value_binding_from_connector_dictionary_fac
         input.writes.insert(original.root(), recipe);
         let result = FragmentPackage::try_new(input.clone(), package_admission(), &Control);
         result.unwrap();
-    }
-}
-
-#[test]
-fn extraction_reference_preallocation_uses_the_existing_fragment_profile_boundary() {
-    let fragment = parameter_fragment(SemanticParameterRef {
-        id: SemanticParameterId::new(0),
-        expected_key: SemanticParameterKey::TimeZone,
-    });
-    let mut errors = crate::validation::ValidationContext::new();
-    let mut usage = crate::resource::CutResourcePreflight::new();
-    usage.add_fragment(&fragment, &mut errors);
-    let actual = usage.validate("fixture.resources", &mut errors);
-    assert!(errors.is_empty());
-    let remaining = crate::MAX_FRAGMENT_DYNAMIC_ITEMS - actual.items;
-    // Counts come from the allocation-free observed walk. Test the real
-    // preallocation gate without allocating millions of repeated references.
-    crate::validation::validate_fragment_parameter_resource_usage(
-        &fragment,
-        PlanLimits::FROZEN,
-        remaining,
-    )
-    .unwrap();
-    for count in [remaining + 1, usize::MAX] {
-        let errors = crate::validation::validate_fragment_parameter_resource_usage(
-            &fragment,
-            PlanLimits::FROZEN,
-            count,
-        )
-        .unwrap_err();
-        assert!(errors.errors().iter().any(|error| {
-            error.path() == "package.resources" && error.message().contains("dynamic items")
-        }));
     }
 }
 

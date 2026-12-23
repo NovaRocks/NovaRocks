@@ -94,11 +94,10 @@ fn finish(
 }
 fn source(
     requests: &[(PhysicalCallSite, PhysicalCallRequest)],
-    capacity: usize,
     control: &dyn PureCompileControl,
 ) -> Result<(), CallRequestError> {
     finish(
-        |work| validate_call_request_source_observed(requests, capacity, work),
+        |work| validate_call_request_source_observed(requests, work),
         control,
     )
 }
@@ -227,34 +226,17 @@ fn prefixes(
 }
 
 #[test]
-fn request_owned_arguments_and_lambda_types_preserve_the_sole_resource_numerics() {
+fn validates_argument_and_lambda_types_under_the_original_control() {
     let request = mixed_request();
-    let mut expected =
-        ResourceUsage::limited(MAX_FRAGMENT_DYNAMIC_ITEMS, MAX_FRAGMENT_DYNAMIC_BYTES);
     let mut errors = ValidationContext::new();
-    add_call_request_usage(&request, &mut expected, &mut errors, &mut |_| {
-        Ok::<(), std::convert::Infallible>(())
-    })
-    .unwrap();
-    assert!(errors.is_empty());
-    assert_eq!(expected.items, 9);
-    assert_eq!(
-        expected.bytes,
-        2 * std::mem::size_of::<FunctionArgument<crate::ConstantReference>>()
-            + 2 * std::mem::size_of::<ValueType>()
-    );
-    let mut actual = ResourceUsage::limited(MAX_FRAGMENT_DYNAMIC_ITEMS, MAX_FRAGMENT_DYNAMIC_BYTES);
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, PHASE).unwrap();
-    add_call_request_usage(&request, &mut actual, &mut errors, &mut |opaque| {
+    validate_request_types(&request, &mut errors, &mut |opaque| {
         if opaque { work.flush() } else { work.step() }
     })
     .unwrap();
     work.finish().unwrap();
-    assert_eq!(
-        (actual.items, actual.bytes),
-        (expected.items, expected.bytes)
-    );
+    assert!(errors.is_empty());
     assert_eq!(
         control
             .trace
@@ -268,37 +250,6 @@ fn request_owned_arguments_and_lambda_types_preserve_the_sole_resource_numerics(
 }
 
 #[test]
-fn request_source_capacity_and_owned_extents_refuse_before_the_unadmitted_walk() {
-    let requests = vec![(
-        PhysicalCallSite::Table {
-            node: crate::NodeId::new(0),
-        },
-        mixed_request(),
-    )];
-    let control = Control::default();
-    assert_eq!(
-        source(&requests, usize::MAX, &control),
-        Err(CallRequestError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    );
-    assert_eq!(*control.trace.lock().unwrap(), vec![(PHASE, 0)]);
-    let mut usage = ResourceUsage::limited(1, MAX_FRAGMENT_DYNAMIC_BYTES);
-    let mut errors = ValidationContext::new();
-    let control = Control::default();
-    let mut work = CompileCheckpoints::try_new(&control, PHASE).unwrap();
-    add_call_request_usage(&requests[0].1, &mut usage, &mut errors, &mut |opaque| {
-        if opaque { work.flush() } else { work.step() }
-    })
-    .unwrap();
-    assert!(usage.exhausted());
-    assert_eq!(*control.trace.lock().unwrap(), vec![(PHASE, 0)]);
-    assert!(errors.is_empty());
-    // The real source Vec capacity coexists with destination headers. No type
-    // or backing scratch is reached after its numerical primary refusal.
-}
-
-#[test]
 fn request_resource_success_preserves_control_prefix_and_type_author_refuses_invalid_requests() {
     let requests = vec![(
         PhysicalCallSite::Table {
@@ -306,10 +257,7 @@ fn request_resource_success_preserves_control_prefix_and_type_author_refuses_inv
         },
         mixed_request(),
     )];
-    prefixes(
-        |control| source(&requests, requests.capacity(), control),
-        Ok(()),
-    );
+    prefixes(|control| source(&requests, control), Ok(()));
     assert!(
         ValueType::try_with_logical_type(
             DataType::FixedSizeBinary(-1),
@@ -347,7 +295,7 @@ fn request_table_and_source_wide_owned_loops_have_real_quantum_without_a_type_in
                     control,
                 )
             } else {
-                source(&requests, requests.capacity(), control)
+                source(&requests, control)
             }
         };
         let baseline = Control::default();
@@ -363,13 +311,5 @@ fn request_table_and_source_wide_owned_loops_have_real_quantum_without_a_type_in
             assert_eq!(*control.trace.lock().unwrap(), trace[..2]);
         }
     }
-    let mut usage = ResourceUsage::limited(MAX_FRAGMENT_DYNAMIC_ITEMS, MAX_FRAGMENT_DYNAMIC_BYTES);
-    let mut errors = ValidationContext::new();
-    add_call_request_table_usage(fragment.call_requests(), &mut usage, &mut errors);
-    assert!(errors.is_empty());
-    assert_eq!(usage.items, 320);
-    assert_eq!(
-        usage.bytes,
-        320 * std::mem::size_of::<(PhysicalCallSite, PhysicalCallRequest)>()
-    );
+    assert_eq!(fragment.call_requests().entries().len(), 320);
 }

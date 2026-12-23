@@ -18,13 +18,10 @@
 //! Typed projection of the v2 semantic components after resource-safe DTO
 //! admission. This is neither raw-byte preflight nor a complete package codec.
 //! Decoded parts must enter the same checked `FragmentPackage` constructor to
-//! prove parameter closure and actual pruning consumers. Exact installed owner
+//! prove parameter closure. Exact installed owner
 //! refinement, implication and allocation admission remain separate checks.
 
-use novarocks_physical_plan::{
-    Fragment, FragmentPackage, FrozenCallError, FrozenFragmentCalls, FrozenFragmentPruning,
-    FrozenPruningError, PredicateSourceError, PruningStructureError,
-};
+use novarocks_physical_plan::{Fragment, FragmentPackage, FrozenCallError, FrozenFragmentCalls};
 use novarocks_proto::physical_semantics_v2 as wire;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ExpressionControlFlowError,
@@ -38,7 +35,6 @@ mod calls;
 mod owned_resources;
 mod parameter_resources;
 mod parameters;
-mod pruning;
 
 pub use parameter_resources::{
     ParameterProjectionFacts, ParameterProjectionLimits, PreparedSemanticParametersDecode,
@@ -53,7 +49,6 @@ pub use calls::{
     decode_frozen_writer_call_with_creator_in, encode_frozen_calls_observed,
     encode_frozen_calls_pure_in, encode_frozen_writer_call_with_creator_in,
 };
-pub use pruning::{decode_frozen_pruning_observed, encode_frozen_pruning_observed};
 
 pub(crate) use calls::{
     decode_expression_claims_in, decode_frozen_call_entries_observed,
@@ -74,7 +69,6 @@ pub enum SemanticsCodecError {
     SourceModel(&'static str),
     Parameter(SemanticParameterError),
     Calls(FrozenCallError),
-    Pruning(FrozenPruningError),
     ControlComponent(ControlCodecError),
 }
 impl fmt::Display for SemanticsCodecError {
@@ -84,7 +78,6 @@ impl fmt::Display for SemanticsCodecError {
             Self::InvalidShape(message) | Self::SourceModel(message) => f.write_str(message),
             Self::Parameter(error) => error.fmt(f),
             Self::Calls(error) => error.fmt(f),
-            Self::Pruning(error) => error.fmt(f),
             Self::ControlComponent(error) => error.fmt(f),
         }
     }
@@ -95,7 +88,6 @@ impl std::error::Error for SemanticsCodecError {
             Self::Control(source) => Some(source),
             Self::Parameter(source) => Some(source),
             Self::Calls(source) => Some(source),
-            Self::Pruning(source) => Some(source),
             Self::ControlComponent(source) => Some(source),
             _ => None,
         }
@@ -116,18 +108,6 @@ impl From<FrozenCallError> for SemanticsCodecError {
         match error {
             FrozenCallError::Control(error) => Self::Control(error),
             error => Self::Calls(error),
-        }
-    }
-}
-impl From<FrozenPruningError> for SemanticsCodecError {
-    fn from(error: FrozenPruningError) -> Self {
-        match error {
-            FrozenPruningError::Control(error)
-            | FrozenPruningError::Structure(PruningStructureError::Control(error))
-            | FrozenPruningError::Structure(PruningStructureError::Source(
-                PredicateSourceError::Control(error),
-            )) => Self::Control(error),
-            error => Self::Pruning(error),
         }
     }
 }
@@ -160,13 +140,12 @@ fn finish_projection<T>(
     result
 }
 
-/// The three exact DTO fields of a fragment package. Envelope field presence
+/// The semantic DTO fields of a fragment package. Envelope field presence
 /// and raw resource admission belong to the complete package codec.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EncodedFragmentSemantics {
     pub parameters: wire::SemanticParameters,
     pub calls: wire::FrozenCalls,
-    pub pruning: wire::FrozenPruning,
 }
 
 /// Structural component results, without a claim of package closure or owner
@@ -174,17 +153,10 @@ pub struct EncodedFragmentSemantics {
 pub struct DecodedFragmentSemantics {
     parameters: SemanticParameters,
     calls: FrozenFragmentCalls,
-    pruning: FrozenFragmentPruning,
 }
 impl DecodedFragmentSemantics {
-    pub fn into_parts(
-        self,
-    ) -> (
-        SemanticParameters,
-        FrozenFragmentCalls,
-        FrozenFragmentPruning,
-    ) {
-        (self.parameters, self.calls, self.pruning)
+    pub fn into_parts(self) -> (SemanticParameters, FrozenFragmentCalls) {
+        (self.parameters, self.calls)
     }
 }
 
@@ -196,12 +168,7 @@ pub fn encode_fragment_semantics(
     let result = (|| {
         let parameters = parameters::encode_parameters(package.parameters(), &mut work)?;
         let calls = calls::encode_calls(package.calls(), &mut work)?;
-        let pruning = pruning::encode_pruning(package.pruning(), &mut work)?;
-        Ok(EncodedFragmentSemantics {
-            parameters,
-            calls,
-            pruning,
-        })
+        Ok(EncodedFragmentSemantics { parameters, calls })
     })();
     finish_projection(work, result)
 }
@@ -215,12 +182,7 @@ pub fn decode_fragment_semantics(
     let result = (|| {
         let parameters = parameters::decode_parameters(&encoded.parameters, &mut work)?;
         let calls = calls::decode_calls(fragment, &encoded.calls, &mut work, control)?;
-        let pruning = pruning::decode_pruning(fragment.id(), &encoded.pruning, &mut work, control)?;
-        Ok(DecodedFragmentSemantics {
-            parameters,
-            calls,
-            pruning,
-        })
+        Ok(DecodedFragmentSemantics { parameters, calls })
     })();
     finish_projection(work, result)
 }

@@ -1763,8 +1763,6 @@ fn compiled_values(
         FragmentPackageInput {
             constants,
             version: PlanVersionId::try_new([0x5b; 16]).expect("version"),
-            pruning: FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control)
-                .expect("empty pruning"),
             fragment,
 
             cuts,
@@ -1772,7 +1770,6 @@ fn compiled_values(
             parameters: SemanticParameters::try_new([]).expect("parameters"),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         novarocks_physical_plan::PlanLimits::FROZEN,

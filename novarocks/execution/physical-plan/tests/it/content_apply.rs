@@ -17,7 +17,7 @@
 
 use novarocks_physical_plan::testkit::{
     aggregate::add_connector_scan,
-    content_apply::{Shape, build, runtime_filter_content_apply_fixture},
+    content_apply::{Shape, build, runtime_filter_content_apply_fixture, validate_content_filter},
     plan::{dop, hash_properties, singleton},
     runtime_filter::local_runtime_filter_cuts,
     unit_fixture::DefinitionFixture,
@@ -184,6 +184,37 @@ fn content_demand_checks_the_same_ordinal_on_both_sides_of_the_target_stream() {
         node: root,
         values: Box::from([values[0]]),
     };
+    let edge = |input: &InboundFragmentCut| Edge {
+        id: input.edge,
+        role: OutputRole::Relational,
+        delivery: input.delivery,
+        kind: input.kind,
+        source: EdgeSource {
+            fragment: input.source_fragment,
+            port: input.source_port,
+            projection: input
+                .imports
+                .iter()
+                .map(|import| import.source.value)
+                .collect(),
+        },
+        destination: EdgeDestination {
+            fragment: apply.id(),
+            node: input.destination_node,
+            receive_mapping: input
+                .imports
+                .iter()
+                .map(|import| (import.source.value, import.destination))
+                .collect(),
+        },
+        partitioning: input.partitioning.clone(),
+    };
+    let edges = [edge(&weighted), edge(&target)];
+    let check = |filter: &RuntimeFilter, edges: &[Edge]| {
+        validate_content_filter(&apply, &scan, edges, filter)
+    };
+    let diagnostics = check(&filter, &edges);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
     let mut scan_cuts = local_runtime_filter_cuts(&scan, &filter);
     scan_cuts.outbound = Box::from([OutboundFragmentCut {
         edge: target.edge,
@@ -205,14 +236,29 @@ fn content_demand_checks_the_same_ordinal_on_both_sides_of_the_target_stream() {
     apply_cuts.inbound = Box::from([weighted, target]);
     apply_cuts.outbound = Box::from([verification_cut(&apply)]);
 
-    for (fragment, mut cuts) in [(&scan, scan_cuts), (&apply, apply_cuts)] {
-        validate_fragment(fragment, &cuts).unwrap();
-        // Position is also Int64, but cannot stand in for the content key.
-        cuts.runtime_filters[0].consumers[0].endpoint.values[0] = values[2];
-        assert!(validate_fragment(fragment, &cuts).is_err());
-        cuts.runtime_filters[0].consumers[0].endpoint.values[0] = values[0];
-        cuts.runtime_filters[0].producers[0].target =
-            RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 2 };
-        assert!(validate_fragment(fragment, &cuts).is_err());
-    }
+    validate_fragment(&scan, &scan_cuts).unwrap();
+    validate_fragment(&apply, &apply_cuts).unwrap();
+
+    // Position is also Int64, but cannot stand in for the content key.
+    let assert_mismatch = |filter: &RuntimeFilter, edges: &[Edge]| {
+        let errors = check(filter, edges);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message().contains("matching target input ordinal")),
+            "{errors:?}"
+        );
+    };
+    let mut wrong = filter.clone();
+    wrong.consumers[0].endpoint.values[0] = values[2];
+    assert_mismatch(&wrong, &edges);
+    let mut wrong = filter.clone();
+    wrong.producers[0].target = RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 2 };
+    assert_mismatch(&wrong, &edges);
+    let mut wrong = edges.clone();
+    wrong[1].source.projection[0] = values[2];
+    assert_mismatch(&filter, &wrong);
+    let mut wrong = edges;
+    wrong[1].destination.receive_mapping[0].0 = values[2];
+    assert_mismatch(&filter, &wrong);
 }

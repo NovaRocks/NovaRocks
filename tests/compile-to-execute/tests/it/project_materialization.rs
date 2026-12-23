@@ -77,7 +77,11 @@ fn programs(
         .collect()
 }
 
-fn run_project(program: Arc<LocalProgram>, node: Option<ProgramNodeId>, input: Chunk) -> Chunk {
+pub(super) fn run_project(
+    program: Arc<LocalProgram>,
+    node: Option<ProgramNodeId>,
+    input: Chunk,
+) -> Chunk {
     let execution =
         QueryExecutionId::new(QueryId::new(37, 307), AttemptId::new(1).unwrap()).unwrap();
     let state = runtime_state_for_test(query_memory_for_test(execution));
@@ -236,7 +240,7 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
                     &Float64Array::from(vec![Some(first_float), None, Some(last_float), None])
                 );
             }
-            validate_root_chunk(&output)
+            validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &output)
                 .expect("actual compiled arithmetic Project publishes a concrete standard carrier");
             let source_array = output.columns()[0].clone();
             let roots = programs
@@ -267,11 +271,12 @@ fn numeric_arithmetic_project_preserves_concrete_carriers_through_the_root_bound
             .unwrap();
             let output = run_project(root_program.clone(), None, input);
             assert!(Arc::ptr_eq(&source_array, &output.columns()[0]));
-            validate_root_chunk(&output)
+            validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &output)
                 .expect("actual compiled final boundary preserves the arithmetic array owner");
             let wrapped: ArrayRef = Arc::new(output.columns()[0].clone());
             assert_eq!(
                 validate_root_chunk(
+                    novarocks_result_types::RootOutputKind::ClientRows,
                     &Chunk::try_new_with_chunk_schema(
                         RecordBatch::try_new(output.record_batch().schema(), vec![wrapped])
                             .unwrap(),

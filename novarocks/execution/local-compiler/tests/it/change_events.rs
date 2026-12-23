@@ -29,8 +29,8 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
-    FragmentPackage, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort, ValueOrigin,
+    FragmentPackage, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanLimits,
+    PlanVersionId, ResultField, ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
@@ -324,13 +324,11 @@ fn try_fixture(count: usize, downstream: bool) -> Result<Fixture, Box<dyn std::e
             version: PlanVersionId::try_new([81; 16]).unwrap(),
             fragment,
 
-            pruning: FrozenFragmentPruning::try_new(fid, vec![], &Control).unwrap(),
             cuts: FragmentCuts::default(),
             result: Some(result),
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         novarocks_local_compiler::testkit::ADMISSION,

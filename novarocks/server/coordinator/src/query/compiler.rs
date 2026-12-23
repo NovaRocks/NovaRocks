@@ -762,8 +762,7 @@ mod compile_control_tests {
         }
     }
     #[test]
-    fn comparison_source_survives_freeze_encode_and_the_actual_session_consumer() {
-        use crate::query_execution::package_freeze::PackageFreezeError;
+    fn comparison_source_survives_encoding_and_the_actual_session_consumer() {
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
         use novarocks_functions::ComparisonPrepareError;
         use novarocks_query::execution_error::ExecutionFailureSite;
@@ -783,26 +782,26 @@ mod compile_control_tests {
             let original_source = SharedFailureCause::new(original.clone());
             let expected = original_source.failure_fact();
             assert_eq!(expected.class(), class);
-            let encoded = novarocks_plan_codec::PhysicalEncodeError::from(
-                PackageFreezeError::Semantics(PackageSemanticsError::PrimitiveSource {
+            let encoded = novarocks_plan_codec::PhysicalEncodeError::from_domain(
+                PackageSemanticsError::PrimitiveSource {
                     source: original_source.clone(),
                     cast: None,
-                }),
+                },
             );
             let error = CoordinatorQueryCompilerError::from_encode(encoded);
             let CoordinatorQueryCompilerError::Source(retained) = &error else {
                 panic!("the encoded source must remain typed");
             };
             let retained = retained.clone();
-            let Some(novarocks_plan_codec::PhysicalEncodeError::Source(freeze_source)) =
+            let Some(novarocks_plan_codec::PhysicalEncodeError::Source(encode_source)) =
                 retained.downcast_ref::<novarocks_plan_codec::PhysicalEncodeError>()
             else {
                 panic!("retain the actual physical encode source");
             };
-            let Some(PackageFreezeError::Semantics(PackageSemanticsError::PrimitiveSource {
+            let Some(PackageSemanticsError::PrimitiveSource {
                 source: actual,
                 cast: None,
-            })) = freeze_source.downcast_ref::<PackageFreezeError>()
+            }) = encode_source.downcast_ref::<PackageSemanticsError>()
             else {
                 panic!("retain the exact comparison source below its wrappers");
             };

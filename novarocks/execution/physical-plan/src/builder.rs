@@ -38,7 +38,6 @@ mod nullability_rebind;
 mod structure;
 pub use nullability_rebind::{NullabilityRebindError, UnpublishedNullabilityEditor};
 pub use structure::FragmentStructureError;
-pub(crate) use structure::admit_structure_counts;
 
 /// Mutable construction state. It cannot be encoded or scheduled as a complete
 /// plan. A structural definition still requires actual call/property proofs
@@ -1415,26 +1414,6 @@ impl PlanBuilder {
                     crate::NodeKind::Window(spec) => !spec.calls.is_empty(),
                     _ => false,
                 })
-                || fragment.nodes().values().any(|node| {
-                    let special = |constant: &crate::UnpivotConstant| {
-                        crate::constants::collection_reference(constant).is_some()
-                    };
-                    match &node.kind {
-                        crate::NodeKind::Unpivot { spec } => spec
-                            .mappings
-                            .iter()
-                            .any(|mapping| mapping.constants.iter().any(special)),
-                        crate::NodeKind::TableFinish(spec) => {
-                            spec.grouped_unpivot.as_ref().is_some_and(|grouped| {
-                                grouped
-                                    .mappings
-                                    .iter()
-                                    .any(|mapping| mapping.constants.iter().any(special))
-                            })
-                        }
-                        _ => false,
-                    }
-                })
         }) || !self.constants.entries().is_empty()
         {
             let mut errors = crate::validation::ValidationContext::new();
@@ -1739,8 +1718,12 @@ pub fn validate_plan_observed(
         novarocks_scalar_types::CompilePhase::Validate,
     )
     .map_err(crate::ConstantReferenceError::from)?;
-    let result =
-        crate::validation::validate_plan_with_limits_in(plan, crate::PlanLimits::FROZEN, &mut work);
+    let result = crate::validation::validate_plan_structure_in(
+        plan,
+        crate::PlanLimits::FROZEN,
+        crate::validation::CallValidation::AlreadyObserved,
+        &mut work,
+    );
     if result.is_ok() {
         work.step().map_err(crate::ConstantReferenceError::from)?;
     }

@@ -79,9 +79,8 @@ impl RootOutputSemantics {
         if columns.len() != field_names.len() {
             return Err("root name declaration differs from its occurrence count".into());
         }
-        if columns.len() > novarocks_result_types::RootProfileV1::MAX_COLUMNS {
-            return Err("root output occurrence count exceeds its admitted profile".into());
-        }
+        // INSERT and CTAS also bind their input projection here. Only the
+        // client render schema has a result descriptor column limit.
         let private_persistence_domain =
             columns
                 .iter()
@@ -788,7 +787,7 @@ mod tests {
     #[test]
     fn m07_scalar_repeated_nested_occurrences_do_not_clone_a_declaration_tree() {
         let (factory, column) = declared_map(true);
-        let repeated = vec![column.clone(); novarocks_result_types::RootProfileV1::MAX_COLUMNS];
+        let repeated = vec![column.clone(); novarocks_result_types::RootProfileV1::MAX_COLUMNS + 1];
         let semantics = RootOutputSemantics::capture(&repeated, &factory).unwrap();
         assert_eq!(semantics.occurrences.len(), repeated.len());
         assert!(
@@ -803,8 +802,6 @@ mod tests {
             }),
             "repeated occurrences retain the original immutable author without cloning its tree"
         );
-        let excessive = vec![column; novarocks_result_types::RootProfileV1::MAX_COLUMNS + 1];
-        assert!(RootOutputSemantics::capture(&excessive, &factory).is_err());
     }
 
     #[test]
