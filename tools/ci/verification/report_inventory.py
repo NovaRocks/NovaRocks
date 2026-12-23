@@ -62,6 +62,7 @@ def functional(domain, data):
             row['launch_profile'] = entry['launch_profile']
         else:
             row['requirements'] = fingerprint(entry['conditions'])
+            row['groups'] = entry.get('selection_groups', [])
         rows.append(row)
     return rows, {path for row in rows for path in row['inputs']}
 

@@ -250,8 +250,11 @@ class Materials(unittest.TestCase):
     def test_suite_init_failure_does_not_establish_case_execution(self):
         records = self.sql()
         records[2].update(status='fail', reason='suite_init_failed', failure={'class': 'error_code', 'error_code': 'NR-INIT'})
+        records[3].update(status='fail', reason='suite_init_failed')
         path = self.sql_file(records)
         observations, _ = read_sql(path, 'now')
+        self.assertEqual([o.result for o in observations], ['fail', 'fail'])
+        self.assertFalse(any(o.terminated for o in observations))
         self.assertEqual(observations[0].result, 'fail')
         self.assertFalse(observations[0].terminated)
         self.assertFalse(observations[0].record_complete)
