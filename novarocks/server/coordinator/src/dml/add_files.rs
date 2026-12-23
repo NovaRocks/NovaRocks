@@ -209,22 +209,15 @@ fn finish(
             finalization,
             ..
         } => committed(attempt, file_count, finalization),
-        AddFilesOutcome::CommitUnknown {
-            failure: _,
-            evidence,
-        } => {
+        AddFilesOutcome::CommitUnknown { failure: original } => {
             let capability = attempt.begin_adjudication().map_err(DmlError::executor)?;
-            match engine.adjudicate_add_files(prepared.handle.as_ref(), &evidence) {
+            match engine.adjudicate_add_files(prepared.handle.as_ref()) {
                 AddFilesOutcome::KnownCommitted {
                     file_count,
                     finalization,
                     ..
                 } => committed_after_adjudication(attempt, capability, file_count, finalization),
-                AddFilesOutcome::CommitUnknown { failure, .. }
-                | AddFilesOutcome::KnownUncommitted { failure }
-                | AddFilesOutcome::ContractFailure { failure, .. } => {
-                    unknown_after_adjudication(attempt, capability, failure)
-                }
+                _ => unknown_after_adjudication(attempt, capability, original),
             }
         }
         AddFilesOutcome::KnownUncommitted { failure }

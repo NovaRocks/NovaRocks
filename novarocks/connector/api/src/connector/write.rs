@@ -212,10 +212,10 @@ impl ConnectorWriteTargetRef {
     }
 
     pub(super) fn validate(&self) -> Result<(), ConnectorError> {
-        if self.0.is_empty() || self.0.len() > 256 || self.0.chars().any(char::is_control) {
+        if self.0.is_empty() || self.0.chars().any(char::is_control) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "connector write target ref must contain 1..=256 non-control bytes",
+                "connector write target ref must be nonempty and contain no control characters",
             ));
         }
         Ok(())

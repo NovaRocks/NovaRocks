@@ -4100,8 +4100,7 @@ mod tests {
                 .process_local_payload()
                 .is_none()
         );
-        let wire = evidence.try_to_wire_v1().unwrap();
-        let decoded = ExternalMutationEvidence::try_from_wire_v1(&wire).unwrap();
+        let decoded = evidence.without_process_local_payload();
         assert_eq!(decoded, evidence);
         assert!(
             PublicationJournal::<String>::from_evidence(&decoded)

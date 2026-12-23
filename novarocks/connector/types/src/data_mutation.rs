@@ -26,7 +26,6 @@ use crate::{
 };
 
 pub const CONNECTOR_DATA_MUTATION_CONTRACT_VERSION: u16 = 5;
-pub const MAX_CONNECTOR_DATA_MUTATION_TARGET_REF_BYTES: usize = 256;
 
 const REQUEST_DIGEST_DOMAIN: &[u8] = b"novarocks.connector-data-mutation.request.v1\0";
 
@@ -151,11 +150,15 @@ impl ConnectorDataMutationOperation {
             Self::RegisterExistingFiles { .. }
             | Self::TruncateMain { .. }
             | Self::DeleteByCondition { .. } => Ok(()),
-            Self::Truncate { target_ref, .. } => validate_bounded_text(
-                target_ref,
-                MAX_CONNECTOR_DATA_MUTATION_TARGET_REF_BYTES,
-                "connector data mutation target ref",
-            ),
+            Self::Truncate { target_ref, .. } => {
+                if target_ref.is_empty() || target_ref.chars().any(char::is_control) {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "connector data mutation target ref must be nonempty and contain no control characters",
+                    ));
+                }
+                Ok(())
+            }
         }
     }
 
@@ -419,22 +422,6 @@ fn corrupt(message: impl Into<String>) -> ConnectorError {
 fn digest_bytes(hasher: &mut Sha256, value: &[u8]) {
     hasher.update((value.len() as u64).to_be_bytes());
     hasher.update(value);
-}
-
-fn validate_bounded_text(value: &str, max: usize, field: &str) -> Result<(), ConnectorError> {
-    if value.is_empty() {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::InvalidRequest,
-            format!("{field} must not be empty"),
-        ));
-    }
-    if value.len() > max {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!("{field} exceeds the hard limit"),
-        ));
-    }
-    Ok(())
 }
 
 pub fn validate_data_mutation_operation_kind(kind: &str) -> Result<(), ConnectorError> {

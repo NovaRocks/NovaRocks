@@ -2295,13 +2295,19 @@ mod tests {
                 );
             }
         }
-        assert!(matches!(
-            AttributionExpectation::table_commit(
-                uuid(TABLE_UUID),
-                Some(ExpectedSnapshot::new(S, Some("r".repeat(2048)))),
-            ),
-            Err(ExpectationError::View(ViewRequestError::RefNameTooLong))
-        ));
+        let name = "r".repeat(1025);
+        let expect = AttributionExpectation::table_commit(
+            uuid(TABLE_UUID),
+            Some(ExpectedSnapshot::new(S, Some(name.clone()))),
+        )
+        .unwrap();
+        let body = table_body(r#""metadata-location":"m","#, TABLE_UUID, &[S], Some(S))
+            .replace("main", &name);
+        let RestEvidence::Applied { receipt } = classify_body(&expect, 200, Some(&body)) else {
+            panic!("snapshot identity must determine the result")
+        };
+        assert_eq!(receipt.ref_relation, RefRelation::NotTracked);
+        assert_eq!(receipt.snapshot_id, Some(S));
         assert!(expectation(E::DropTable).table_view_request().is_none());
         assert!(expectation(E::StageCreate).table_view_request().is_some());
     }

@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::query_execution::dml::truncate::{
-    PreparedTruncate, TruncateEffect, TruncateEvidence, TruncateFailureKind, TruncatePrepared,
+    PreparedTruncate, TruncateEffect, TruncateFailureKind, TruncatePrepared, TruncateTarget,
 };
 use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_types::LakePublicationDisposition;
@@ -89,11 +89,6 @@ impl FakeTruncateEngine {
                 } else {
                     failure("catalog response lost")
                 },
-                evidence: TruncateEvidence {
-                    schema_version: 1,
-                    digest: [7; 32],
-                    wire_bytes: vec![1, 2, 3],
-                },
             },
             Mode::KnownUncommitted => TruncateOutcome::KnownUncommitted {
                 failure: failure("catalog rejected mutation"),
@@ -127,11 +122,7 @@ impl TruncateEngine for FakeTruncateEngine {
         self.outcome(self.execute)
     }
 
-    fn adjudicate_truncate(
-        &self,
-        _prepared: &dyn TruncatePrepared,
-        _evidence: &TruncateEvidence,
-    ) -> TruncateOutcome {
+    fn adjudicate_truncate(&self, _prepared: &dyn TruncatePrepared) -> TruncateOutcome {
         self.adjudicate_calls.fetch_add(1, Ordering::SeqCst);
         self.outcome(self.adjudicate)
     }
@@ -242,19 +233,13 @@ fn finalization_failure_preserves_known_committed_terminal() {
 }
 
 #[test]
-fn known_uncommitted_truncate_is_definite_and_full_branch_delete_stays_conservative() {
-    let cases = [
-        (
-            TruncateTarget::Main,
-            LakePublicationDisposition::KnownUncommitted,
-        ),
-        (
-            TruncateTarget::WholeBranch("main".into()),
-            LakePublicationDisposition::CommitUnknown,
-        ),
-    ];
+fn truncate_and_whole_branch_delete_preserve_definite_rejections() {
     let service = DmlService::new();
-    for (target, disposition) in cases {
+    for target in [
+        TruncateTarget::Main,
+        TruncateTarget::WholeBranch("audit".into()),
+    ] {
+        let disposition = LakePublicationDisposition::KnownUncommitted;
         let engine = FakeTruncateEngine::new(Mode::KnownUncommitted, Mode::Committed);
         let prepared = service
             .prepare_truncate(

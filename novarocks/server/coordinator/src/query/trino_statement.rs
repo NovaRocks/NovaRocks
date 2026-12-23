@@ -660,7 +660,7 @@ impl CoordinatorQuerySession {
         let execution_owner = statement
             .take_execution_owner()
             .expect("SQL command has one execution owner");
-        let main_truncate = matches!(&command.target, TruncateTarget::Main);
+
         let dml = Arc::clone(&self.service.dml);
         let engine = Arc::clone(&self.service.truncate_engine);
         let prepare_dml = Arc::clone(&dml);
@@ -672,23 +672,16 @@ impl CoordinatorQuerySession {
             input.command.result_window_alias(),
             statement.take_control_timing(),
             move || {
-                prepare_dml
-                    .prepare_truncate(
-                        prepare_engine.as_ref(),
-                        command,
-                        &input.request,
-                        Some(&input.options),
-                    )
-                    .map_err(|error| RoutedExecutionError::Engine(error.to_string()))
+                dml_result(prepare_dml.prepare_truncate(
+                    prepare_engine.as_ref(),
+                    command,
+                    &input.request,
+                    Some(&input.options),
+                ))
             },
             move |prepared| {
-                let result = dml.execute_prepared_truncate(engine.as_ref(), prepared);
-                if main_truncate {
-                    dml_result(result)
-                } else {
-                    result.map_err(|error| RoutedExecutionError::Engine(error.to_string()))
-                }
-                .map(|()| StatementResult::Ok)
+                dml_result(dml.execute_prepared_truncate(engine.as_ref(), prepared))
+                    .map(|()| StatementResult::Ok)
             },
         )) as TypedCommandWorker;
         self.finish_command_worker_with_unknown_count(

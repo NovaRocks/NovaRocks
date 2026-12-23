@@ -149,8 +149,6 @@ pub enum ResolvedDataMutation {
     },
     CommitUnknown {
         failure: ConnectorMutationFailure,
-        #[allow(dead_code)]
-        evidence: ExternalMutationEvidence,
     },
     ContractFailure {
         error: ConnectorError,
@@ -187,10 +185,10 @@ pub fn resolve_data_mutation(
         Err(failure) => return failure,
     };
     let executed = session.execute_once();
-    let ResolvedDataMutation::CommitUnknown { evidence, .. } = &executed else {
+    let ResolvedDataMutation::CommitUnknown { .. } = &executed else {
         return executed;
     };
-    session.adjudicate_once(evidence.clone())
+    session.adjudicate_once()
 }
 
 pub struct DataMutationSession {
@@ -317,8 +315,8 @@ impl DataMutationSession {
     /// Invoke the connector once with the retained plan.
     ///
     /// A commit-unknown outcome is deliberately returned without adjudication.
-    /// The caller may make one same-statement, read-only adjudication with the
-    /// exact evidence returned here. This session never recreates its lease or
+    /// The session retains the evidence for a single read-only adjudication.
+    /// This session never recreates its lease or
     /// retries execution.
     pub fn execute_once(&mut self) -> ResolvedDataMutation {
         self.execute_once_with_author(None)
@@ -376,52 +374,39 @@ impl DataMutationSession {
                 return contract_failure(error, DataMutationSendState::PossiblySent);
             }
         };
-        self.phase = match &outcome {
-            ExternalMutationOutcome::CommitUnknown { evidence, failure } => {
-                DataMutationSessionPhase::AwaitingAdjudication {
-                    evidence: Box::new(evidence.clone()),
-                    failure: failure.clone(),
-                }
-            }
-            _ => DataMutationSessionPhase::Terminal,
-        };
+        if let ExternalMutationOutcome::CommitUnknown { evidence, failure } = outcome {
+            self.phase = DataMutationSessionPhase::AwaitingAdjudication {
+                evidence: Box::new(evidence),
+                failure: failure.clone(),
+            };
+            return ResolvedDataMutation::CommitUnknown { failure };
+        }
         resolve_terminal_outcome(outcome)
     }
 
     /// Adjudicate one previously returned unknown outcome on the retained exact
     /// lease. The method is intentionally one-shot and has no mutation,
     /// cleanup, or retry branch.
-    pub fn adjudicate_once(&mut self, evidence: ExternalMutationEvidence) -> ResolvedDataMutation {
-        let DataMutationSessionPhase::AwaitingAdjudication {
-            evidence: expected,
-            failure: original_failure,
-        } = &self.phase
-        else {
-            return contract_failure(
-                ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "connector data mutation session is not awaiting adjudication",
-                ),
-                DataMutationSendState::ConfirmedNotSent,
-            );
-        };
-        if expected.as_ref() != &evidence {
-            return contract_failure(
-                ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "connector data mutation evidence does not match the execute outcome",
-                ),
-                DataMutationSendState::ConfirmedNotSent,
-            );
-        }
-        // Wire carriers validate identity, while the same-statement session
-        // retains the original connector owner and its exact journal entry.
-        let original_failure = original_failure.clone();
-        let original_evidence = expected.as_ref().clone();
-        self.phase = DataMutationSessionPhase::Terminal;
+    pub fn adjudicate_once(&mut self) -> ResolvedDataMutation {
+        let (evidence, original_failure) =
+            match std::mem::replace(&mut self.phase, DataMutationSessionPhase::Terminal) {
+                DataMutationSessionPhase::AwaitingAdjudication { evidence, failure } => {
+                    (*evidence, failure)
+                }
+                previous => {
+                    self.phase = previous;
+                    return contract_failure(
+                        ConnectorError::new(
+                            ConnectorErrorKind::InvalidRequest,
+                            "connector data mutation session is not awaiting adjudication",
+                        ),
+                        DataMutationSendState::ConfirmedNotSent,
+                    );
+                }
+            };
         let outcome = ConnectorDataMutationReconcileRequest::try_new(
             &self.facts,
-            original_evidence.clone(),
+            evidence,
             self.context.clone().after_external_effect(),
         )
         .and_then(|request| self.session.reconcile(request));
@@ -431,7 +416,6 @@ impl DataMutationSession {
             }
             _ => ResolvedDataMutation::CommitUnknown {
                 failure: original_failure,
-                evidence: original_evidence,
             },
         }
     }
@@ -463,8 +447,8 @@ fn resolve_terminal_outcome(
                 cleanup,
             }
         }
-        ExternalMutationOutcome::CommitUnknown { failure, evidence } => {
-            ResolvedDataMutation::CommitUnknown { failure, evidence }
+        ExternalMutationOutcome::CommitUnknown { failure, .. } => {
+            ResolvedDataMutation::CommitUnknown { failure }
         }
     }
 }

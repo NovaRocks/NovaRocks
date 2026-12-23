@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 
 use novarocks_connector_api::connector::{
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorPayloadRetentionGuard,
-    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
+    ExternalMutationEffect, ExternalMutationFinalization,
 };
 use novarocks_connector_types::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
@@ -172,15 +172,6 @@ pub enum AddFilesFinalization {
     Failed(AddFilesFailure),
 }
 
-/// Lossless SPI-owned evidence encoding retained for exact-session
-/// adjudication only.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AddFilesEvidence {
-    pub schema_version: u16,
-    pub digest: [u8; 32],
-    pub wire_bytes: Vec<u8>,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AddFilesOutcome {
     KnownCommitted {
@@ -193,7 +184,6 @@ pub enum AddFilesOutcome {
     },
     CommitUnknown {
         failure: AddFilesFailure,
-        evidence: AddFilesEvidence,
     },
     ContractFailure {
         failure: AddFilesFailure,
@@ -215,11 +205,7 @@ pub trait AddFilesEngine: Send + Sync {
         byte_author: ConnectorPayloadRetentionGuard,
     ) -> AddFilesOutcome;
 
-    fn adjudicate_add_files(
-        &self,
-        prepared: &dyn AddFilesPrepared,
-        evidence: &AddFilesEvidence,
-    ) -> AddFilesOutcome;
+    fn adjudicate_add_files(&self, prepared: &dyn AddFilesPrepared) -> AddFilesOutcome;
 }
 
 struct CorePreparedAddFiles {
@@ -326,36 +312,16 @@ impl AddFilesEngine for DmlExecutionKernel {
         project_outcome(session.execute_registration_once(byte_author))
     }
 
-    fn adjudicate_add_files(
-        &self,
-        prepared: &dyn AddFilesPrepared,
-        evidence: &AddFilesEvidence,
-    ) -> AddFilesOutcome {
+    fn adjudicate_add_files(&self, prepared: &dyn AddFilesPrepared) -> AddFilesOutcome {
         let prepared = match downcast_prepared(prepared) {
             Ok(prepared) => prepared,
             Err(outcome) => return outcome,
-        };
-        let evidence = match ExternalMutationEvidence::try_from_wire_v1(&evidence.wire_bytes) {
-            Ok(decoded)
-                if decoded.schema_version() == evidence.schema_version
-                    && decoded.digest() == evidence.digest =>
-            {
-                decoded
-            }
-            Ok(_) => {
-                return contract_outcome(
-                    ConnectorErrorKind::CorruptData,
-                    "ADD FILES evidence digest or schema version does not match its wire bytes",
-                    AddFilesSendState::ConfirmedNotSent,
-                );
-            }
-            Err(error) => return project_contract_error(error, false),
         };
         let mut session = match prepared.session.lock() {
             Ok(session) => session,
             Err(_) => return poisoned_session(),
         };
-        project_outcome(session.adjudicate_once(evidence))
+        project_outcome(session.adjudicate_once())
     }
 }
 
@@ -424,19 +390,9 @@ fn project_outcome(outcome: ResolvedDataMutation) -> AddFilesOutcome {
                 failure: project_uncommitted(failure, cleanup),
             }
         }
-        ResolvedDataMutation::CommitUnknown { failure, evidence } => {
-            match evidence.try_to_wire_v1() {
-                Ok(wire) => AddFilesOutcome::CommitUnknown {
-                    failure: project_mutation_failure(failure),
-                    evidence: AddFilesEvidence {
-                        schema_version: evidence.schema_version(),
-                        digest: evidence.digest(),
-                        wire_bytes: wire.to_vec(),
-                    },
-                },
-                Err(error) => project_contract_error(error, true),
-            }
-        }
+        ResolvedDataMutation::CommitUnknown { failure } => AddFilesOutcome::CommitUnknown {
+            failure: project_mutation_failure(failure),
+        },
         ResolvedDataMutation::ContractFailure { error, send_state } => {
             AddFilesOutcome::ContractFailure {
                 failure: AddFilesFailure::from_connector(error),
@@ -492,17 +448,6 @@ fn project_send_state(send_state: DataMutationSendState) -> AddFilesSendState {
     match send_state {
         DataMutationSendState::ConfirmedNotSent => AddFilesSendState::ConfirmedNotSent,
         DataMutationSendState::PossiblySent => AddFilesSendState::PossiblySent,
-    }
-}
-
-fn project_contract_error(error: ConnectorError, possibly_sent: bool) -> AddFilesOutcome {
-    AddFilesOutcome::ContractFailure {
-        failure: AddFilesFailure::from_connector(error),
-        send_state: if possibly_sent {
-            AddFilesSendState::PossiblySent
-        } else {
-            AddFilesSendState::ConfirmedNotSent
-        },
     }
 }
 

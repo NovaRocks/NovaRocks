@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use novarocks_connector_api::connector::{
     ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect,
-    ExternalMutationEvidence, ExternalMutationFinalization,
+    ExternalMutationFinalization,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 use novarocks_failure_types::{
@@ -162,15 +162,6 @@ pub enum TruncateFinalization {
     Failed(TruncateFailure),
 }
 
-/// Lossless SPI-owned evidence encoding. Coordinator persists these opaque bytes
-/// and returns them unchanged; it never parses connector-private payloads.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TruncateEvidence {
-    pub schema_version: u16,
-    pub digest: [u8; 32],
-    pub wire_bytes: Vec<u8>,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TruncateOutcome {
     KnownCommitted {
@@ -182,7 +173,6 @@ pub enum TruncateOutcome {
     },
     CommitUnknown {
         failure: TruncateFailure,
-        evidence: TruncateEvidence,
     },
     ContractFailure {
         failure: TruncateFailure,
@@ -199,11 +189,7 @@ pub trait TruncateEngine: Send + Sync {
 
     fn execute_truncate(&self, prepared: &dyn TruncatePrepared) -> TruncateOutcome;
 
-    fn adjudicate_truncate(
-        &self,
-        prepared: &dyn TruncatePrepared,
-        evidence: &TruncateEvidence,
-    ) -> TruncateOutcome;
+    fn adjudicate_truncate(&self, prepared: &dyn TruncatePrepared) -> TruncateOutcome;
 }
 
 struct CorePreparedTruncate {
@@ -307,36 +293,16 @@ impl TruncateEngine for DmlExecutionKernel {
         project_outcome(session.execute_once())
     }
 
-    fn adjudicate_truncate(
-        &self,
-        prepared: &dyn TruncatePrepared,
-        evidence: &TruncateEvidence,
-    ) -> TruncateOutcome {
+    fn adjudicate_truncate(&self, prepared: &dyn TruncatePrepared) -> TruncateOutcome {
         let prepared = match downcast_prepared(prepared) {
             Ok(prepared) => prepared,
             Err(outcome) => return outcome,
-        };
-        let evidence = match ExternalMutationEvidence::try_from_wire_v1(&evidence.wire_bytes) {
-            Ok(decoded)
-                if decoded.schema_version() == evidence.schema_version
-                    && decoded.digest() == evidence.digest =>
-            {
-                decoded
-            }
-            Ok(_) => {
-                return contract_outcome(
-                    TruncateFailureKind::CorruptData,
-                    "TRUNCATE evidence digest or schema version does not match its wire bytes",
-                    TruncateSendState::ConfirmedNotSent,
-                );
-            }
-            Err(error) => return project_contract_error(error, false),
         };
         let mut session = match prepared.session.lock() {
             Ok(session) => session,
             Err(_) => return poisoned_session(),
         };
-        project_outcome(session.adjudicate_once(evidence))
+        project_outcome(session.adjudicate_once())
     }
 }
 
@@ -405,19 +371,9 @@ fn project_outcome(outcome: ResolvedDataMutation) -> TruncateOutcome {
                 failure: project_uncommitted(failure, cleanup),
             }
         }
-        ResolvedDataMutation::CommitUnknown { failure, evidence } => {
-            match evidence.try_to_wire_v1() {
-                Ok(wire) => TruncateOutcome::CommitUnknown {
-                    failure: project_mutation_failure(failure),
-                    evidence: TruncateEvidence {
-                        schema_version: evidence.schema_version(),
-                        digest: evidence.digest(),
-                        wire_bytes: wire.to_vec(),
-                    },
-                },
-                Err(error) => project_contract_error(error, true),
-            }
-        }
+        ResolvedDataMutation::CommitUnknown { failure } => TruncateOutcome::CommitUnknown {
+            failure: project_mutation_failure(failure),
+        },
         ResolvedDataMutation::ContractFailure { error, send_state } => {
             TruncateOutcome::ContractFailure {
                 failure: project_connector_error(error),
@@ -532,17 +488,6 @@ fn project_send_state(send_state: DataMutationSendState) -> TruncateSendState {
     }
 }
 
-fn project_contract_error(error: ConnectorError, possibly_sent: bool) -> TruncateOutcome {
-    TruncateOutcome::ContractFailure {
-        failure: project_connector_error(error),
-        send_state: if possibly_sent {
-            TruncateSendState::PossiblySent
-        } else {
-            TruncateSendState::ConfirmedNotSent
-        },
-    }
-}
-
 fn contract_outcome(
     kind: TruncateFailureKind,
     message: impl Into<String>,
@@ -572,7 +517,7 @@ mod tests {
         let outcome = ResolvedDataMutation::KnownUncommitted {
             failure: KnownUncommittedDataMutation::Planning(ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
-                "Iceberg TRUNCATE evidence exceeds durable wire cap",
+                "Iceberg TRUNCATE planning ran out of memory",
             )),
             cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
         };

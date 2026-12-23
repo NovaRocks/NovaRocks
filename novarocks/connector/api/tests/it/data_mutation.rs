@@ -113,3 +113,25 @@ fn delete_receipt_preserves_an_optional_bigint_count() {
             .is_err()
     );
 }
+
+#[test]
+fn writes_and_whole_branch_deletes_require_nonempty_refs_without_control_characters() {
+    use novarocks_connector_api::connector::ConnectorWriteTargetRef;
+    let table = ConnectorTableHandle::try_new(
+        CatalogName::parse("analytics").unwrap(),
+        Bytes::from_static(b"table"),
+    )
+    .unwrap();
+    for name in ["", "a\nb", "a\u{7f}"] {
+        assert!(ConnectorWriteTargetRef::parse(name).is_err());
+        assert!(ConnectorDataMutationOperation::truncate(table.clone(), name).is_err());
+    }
+    let name = "x".repeat(1025);
+    assert_eq!(
+        ConnectorWriteTargetRef::parse(name.as_str())
+            .unwrap()
+            .as_str(),
+        name
+    );
+    ConnectorDataMutationOperation::truncate(table, name).unwrap();
+}

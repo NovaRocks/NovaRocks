@@ -5276,14 +5276,13 @@ mod tests {
             .unwrap()
             .unwrap();
             let key = journal.entry_descriptor(entry).unwrap().key;
-            let wire_only =
-                ExternalMutationEvidence::try_from_wire_v1(&evidence.try_to_wire_v1().unwrap())
-                    .unwrap();
+            let detached = evidence.without_process_local_payload();
+            assert_eq!(detached, evidence);
             let reads = server.count("GET", "/v1/namespaces/db/views/v");
             assert!(matches!(
                 connector
                     .reconcile(ConnectorCatalogMutationReconcileRequest {
-                        evidence: wire_only,
+                        evidence: detached,
                         context: context()
                     })
                     .unwrap(),
@@ -5292,7 +5291,7 @@ mod tests {
             assert_eq!(
                 server.count("GET", "/v1/namespaces/db/views/v"),
                 reads,
-                "wire-only facts cannot synthesize the original entry"
+                "detached facts cannot synthesize the original entry"
             );
             let result = connector
                 .reconcile(ConnectorCatalogMutationReconcileRequest {

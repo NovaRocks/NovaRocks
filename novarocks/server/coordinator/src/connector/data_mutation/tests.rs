@@ -605,18 +605,19 @@ fn unknown_waits_for_explicit_reconcile_on_the_same_session() {
     )
     .expect("planned session");
 
-    let ResolvedDataMutation::CommitUnknown { evidence, .. } = session.execute_once() else {
+    let ResolvedDataMutation::CommitUnknown { .. } = session.execute_once() else {
         panic!("expected commit unknown");
     };
     assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
     assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 0);
     assert_eq!(resolver.releases.load(Ordering::SeqCst), 0);
 
-    let decoded =
-        ExternalMutationEvidence::try_from_wire_v1(&evidence.try_to_wire_v1().unwrap()).unwrap();
-    assert!(decoded.process_local_payload().is_none());
+    let DataMutationSessionPhase::AwaitingAdjudication { evidence, .. } = &session.phase else {
+        panic!("missing evidence")
+    };
+    assert!(evidence.process_local_payload().is_some());
     assert!(matches!(
-        session.adjudicate_once(decoded),
+        session.adjudicate_once(),
         ResolvedDataMutation::KnownCommitted(_)
     ));
     assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 1);
@@ -624,7 +625,7 @@ fn unknown_waits_for_explicit_reconcile_on_the_same_session() {
     assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
     assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
     assert!(matches!(
-        session.adjudicate_once(evidence),
+        session.adjudicate_once(),
         ResolvedDataMutation::ContractFailure { .. }
     ));
     assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
@@ -677,11 +678,11 @@ fn all_mutations_reconcile_with_a_fresh_observation_on_the_original_session() {
             session.execute_once()
         };
         assert!(connector.frozen.lock().unwrap().upgrade().is_none());
-        let ResolvedDataMutation::CommitUnknown { evidence, .. } = outcome else {
+        let ResolvedDataMutation::CommitUnknown { .. } = outcome else {
             panic!("expected one unknown send");
         };
         assert!(matches!(
-            session.adjudicate_once(evidence),
+            session.adjudicate_once(),
             ResolvedDataMutation::KnownCommitted(_)
         ));
 
@@ -698,7 +699,7 @@ fn all_mutations_reconcile_with_a_fresh_observation_on_the_original_session() {
 }
 
 #[test]
-fn negative_reconciliation_preserves_the_original_unknown_and_its_owner() {
+fn negative_reconciliation_preserves_the_original_failure() {
     for mode in [
         Mode::UnknownThenNegative,
         Mode::UnknownThenReadError,
@@ -715,65 +716,19 @@ fn negative_reconciliation_preserves_the_original_unknown_and_its_owner() {
             context(),
         )
         .unwrap();
-        let ResolvedDataMutation::CommitUnknown { evidence, failure } = session.execute_once()
-        else {
+        let ResolvedDataMutation::CommitUnknown { failure } = session.execute_once() else {
             panic!("unknown");
         };
-        let ResolvedDataMutation::CommitUnknown {
-            evidence: after,
-            failure: original,
-        } = session.adjudicate_once(evidence.clone())
+        let ResolvedDataMutation::CommitUnknown { failure: original } = session.adjudicate_once()
         else {
             panic!("negative observation cannot clear Unknown");
         };
-        assert_eq!(after, evidence);
-        assert!(after.process_local_payload().is_some());
+        assert!(matches!(session.phase, DataMutationSessionPhase::Terminal));
         assert_eq!(original, failure);
         assert!(connector.events.lock().unwrap().is_empty());
         assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
         assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
     }
-}
-
-#[test]
-fn mismatched_evidence_fails_before_reconcile_call() {
-    let connector = FakeConnector::new(Mode::UnknownThenCommitted);
-
-    let mut session = DataMutationSession::plan(
-        &Resolver::new(connector.clone()),
-        &connector.descriptor.catalog_name,
-        ConnectorMutationOperationId::from_bytes([12; 16]),
-        table(&connector.descriptor.catalog_name),
-        truncate_intent(),
-        context(),
-    )
-    .expect("planned session");
-    let ResolvedDataMutation::CommitUnknown { evidence, .. } = session.execute_once() else {
-        panic!("expected commit unknown");
-    };
-    let mismatched = ExternalMutationEvidence::try_new(
-        evidence.schema_version(),
-        evidence.descriptor().clone(),
-        evidence.incarnation(),
-        ConnectorMutationOperationId::from_bytes([99; 16]),
-        evidence.operation_kind(),
-        evidence.connector_payload().clone(),
-    )
-    .expect("mismatched evidence");
-
-    assert!(matches!(
-        session.adjudicate_once(mismatched),
-        ResolvedDataMutation::ContractFailure {
-            send_state: DataMutationSendState::ConfirmedNotSent,
-            ..
-        }
-    ));
-    assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 0);
-    assert!(matches!(
-        session.adjudicate_once(evidence),
-        ResolvedDataMutation::KnownCommitted(_)
-    ));
-    assert_eq!(connector.reconcile_calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
