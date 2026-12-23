@@ -7,11 +7,12 @@ use super::{probe::*, *};
 pub(super) fn declaration() -> ScenarioDeclaration {
     ScenarioDeclaration::member(file!())
 }
-// The two local builds reach 37-40 MB before the first large resize,
-// then 45-46 MB with one outstanding reservation. Put the pool and the
-// node limit between these readings and above either build (32-35 MB).
-// The corresponding post-purge plateau is about 120-125 MB.
-pub(super) const LAYOUT: Layout = Layout(140, 84, 42);
+// With both local gathers, one pending resize brings the builds to
+// 45-46 MB and two bring them to 53 MB. Place the pool between those
+// readings so the leader can keep growing while the second catches up.
+// The 126 MiB process bound puts the observed 120-131 MB resident
+// plateau above the purge trigger and below local protection.
+pub(super) const LAYOUT: Layout = Layout(140, 78, 48);
 pub(super) const HOLD: &str =
     novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
 
