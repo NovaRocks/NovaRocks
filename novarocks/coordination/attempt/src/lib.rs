@@ -46,6 +46,7 @@ pub mod start;
 pub mod observation;
 pub mod operation;
 pub mod publication;
+mod remote_operation;
 
 /// The pure protocol surface frozen for host adapters and deterministic worlds.
 pub trait AttemptCore: Sized {

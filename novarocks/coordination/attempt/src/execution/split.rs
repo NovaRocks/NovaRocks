@@ -338,7 +338,7 @@ impl QueryTaskExecution {
         } else if coordinator_action(reply.kind, reply.dispatch_result())
             == CoordinatorAction::RetryExactRequest
             && self.task_by_identity_ref(row.task).is_some_and(|task| {
-                !task.update_request_matches(operation)
+                !task.update_in_flight(operation)
                     && task.normally_stood_down()
                     && task
                         .status()

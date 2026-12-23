@@ -25,12 +25,10 @@ use novarocks_execution_types::{
 };
 
 fn send_original_create(execution: &mut QueryTaskExecution, task: TaskIdentity) -> TaskOperationId {
-    execution
-        .task_by_identity(task)
-        .unwrap()
-        .release_create()
-        .unwrap()
-        .operation_id()
+    let mut row = execution.task_by_identity(task).unwrap();
+    let create = row.release_create().unwrap();
+    row.mark_sent(&create);
+    create.operation_id()
 }
 fn create_receipt(operation: TaskOperationId, status: TaskStatus) -> OperationReply {
     OperationReply {

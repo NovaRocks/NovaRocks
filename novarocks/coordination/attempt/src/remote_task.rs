@@ -32,8 +32,9 @@
 //! or Installed observation releases them for good. Status and control never
 //! decode the create payload.
 
+use crate::dispatch::{OperationKey, TaskSlot};
+use crate::remote_operation::{RemoteOperation, Replay, SendState};
 use std::collections::VecDeque;
-use std::sync::Arc;
 
 use crate::domain_tracker::{
     TaskDomainIntentTracker, TaskDomainReceiptExpectation, verify_task_domain_receipt,
@@ -115,20 +116,18 @@ pub struct TaskTerminalReport {
     pub discarded_updates: usize,
 }
 
-/// One update this owner has released and must be able to replay verbatim.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct ReleasedUpdate {
-    operation_id: TaskOperationId,
-    request: Arc<UpdateTask>,
+    operation: RemoteOperation<UpdateTask>,
     expected_receipt: TaskDomainReceiptExpectation,
-    /// Whether this request is released and its outcome not yet known.
-    ///
-    /// A retained request is handed out again only after a genuinely unknown
-    /// outcome. While it is merely in flight it must not be queued a second
-    /// time: two copies of one immutable request would each expect the
-    /// receipt the other consumed.
-    awaiting_outcome: bool,
 }
+
+#[derive(Debug)]
+struct Creation {
+    envelope: OperationEnvelope,
+    material: Option<FrozenCreation>,
+}
+
 #[derive(Debug)]
 struct PendingUpdate {
     operation_id: TaskOperationId,
@@ -139,58 +138,18 @@ fn is_destination_close(update: &TaskDomainUpdate) -> bool {
     matches!(update, TaskDomainUpdate::CloseExchangeDestination { .. })
 }
 
-#[derive(Debug)]
-enum CreationReplay {
-    Frozen(FrozenCreation),
-    Settled,
-    Closed,
-}
-
-#[derive(Clone, Copy, Debug)]
-enum CancelProgress {
-    Unrequested,
-    Replay(CancelTask),
-    Awaiting {
-        request: CancelTask,
-        prior_unknown: bool,
-    },
-    Settled,
-}
-
-impl CancelProgress {
-    fn unknown_request(self) -> Option<CancelTask> {
-        match self {
-            Self::Replay(request)
-            | Self::Awaiting {
-                request,
-                prior_unknown: true,
-            } => Some(request),
-            _ => None,
-        }
-    }
-
-    fn awaiting(self, operation: TaskOperationId) -> Option<(CancelTask, bool)> {
-        match self {
-            Self::Awaiting {
-                request,
-                prior_unknown,
-            } if request.envelope().operation_id() == operation => Some((request, prior_unknown)),
-            _ => None,
-        }
-    }
-}
+pub(crate) type RetiredTimer = (TaskOperationId, OperationKey, Replay);
 
 /// The coordinator's owner of one remote task.
 #[derive(Debug)]
 pub struct RemoteTask {
-    released_payloads: Vec<PayloadRef>,
+    released_payload: Option<PayloadRef>,
+    retired: Vec<RetiredTimer>,
     identity: TaskIdentity,
     node_execution: NodeExecutionRef,
     wait_caps: novarocks_execution_types::OperationWaitCaps,
-    create_envelope: OperationEnvelope,
-    creation: CreationReplay,
+    creation: Option<RemoteOperation<Creation>>,
     state: RemoteTaskState,
-    create_in_flight: Option<TaskOperationId>,
     create_remote_unknown: bool,
     create_ownership_proven: bool,
     normal_stand_down: bool,
@@ -199,7 +158,8 @@ pub struct RemoteTask {
     pending_control: VecDeque<PendingUpdate>,
     released_ordinary: Option<ReleasedUpdate>,
     released_control: Option<ReleasedUpdate>,
-    cancel: CancelProgress,
+    cancel: Option<RemoteOperation<CancelTask>>,
+    cancel_requested: bool,
     status: Option<TaskStatus>,
     domains: TaskDomainIntentTracker,
     awaiting_terminal_status: bool,
@@ -265,18 +225,20 @@ impl RemoteTask {
             TaskDomainIntentTracker::new(seed.split_plan_nodes().iter().copied(), outbound_edges)
                 .with_exchange_destinations(outbound_destinations);
         Ok(Self {
-            released_payloads: Vec::new(),
+            released_payload: None,
+            retired: Vec::new(),
             identity,
             node_execution,
             wait_caps,
-            create_envelope: OperationEnvelope::new(
-                ids.issue(),
-                OperationKind::CreateTask,
-                wait_caps.for_kind(OperationKind::CreateTask),
-            ),
-            creation: CreationReplay::Frozen(creation),
+            creation: Some(RemoteOperation::new(Creation {
+                envelope: OperationEnvelope::new(
+                    ids.issue(),
+                    OperationKind::CreateTask,
+                    wait_caps.for_kind(OperationKind::CreateTask),
+                ),
+                material: Some(creation),
+            })),
             state: RemoteTaskState::Creating,
-            create_in_flight: None,
             create_remote_unknown: false,
             create_ownership_proven: false,
             normal_stand_down: false,
@@ -285,7 +247,8 @@ impl RemoteTask {
             pending_control: VecDeque::new(),
             released_ordinary: None,
             released_control: None,
-            cancel: CancelProgress::Unrequested,
+            cancel: None,
+            cancel_requested: false,
             status: None,
             domains,
             awaiting_terminal_status: false,
@@ -303,8 +266,10 @@ impl RemoteTask {
         self.node_execution
     }
 
-    pub(crate) const fn create_operation(&self) -> TaskOperationId {
-        self.create_envelope.operation_id()
+    fn creating(&self) -> bool {
+        self.creation
+            .as_ref()
+            .is_some_and(|op| op.state.in_flight.is_some())
     }
 
     pub const fn state(&self) -> RemoteTaskState {
@@ -322,9 +287,7 @@ impl RemoteTask {
     pub(crate) fn create_rejected(&self) -> bool {
         !self.create_ownership_proven
             && (self.fenced_out
-                || (self.is_terminal()
-                    && self.create_in_flight.is_none()
-                    && !self.create_remote_unknown))
+                || (self.is_terminal() && !self.creating() && !self.create_remote_unknown))
     }
 
     pub const fn fenced_out(&self) -> bool {
@@ -337,27 +300,102 @@ impl RemoteTask {
     pub(crate) fn begin_normal_stand_down(&mut self) {
         self.normal_stand_down = true;
         self.discard_pending(self.create_ownership_proven);
-        if !self.create_ownership_proven
-            && self.create_in_flight.is_none()
-            && !self.create_remote_unknown
-        {
+        if !self.create_ownership_proven && !self.creating() && !self.create_remote_unknown {
             self.fenced_out = true;
             self.enter_terminal();
         }
-        if self
-            .released_ordinary
-            .as_ref()
-            .is_some_and(|row| !row.awaiting_outcome)
+        self.stop(TaskSlot::Update);
+    }
+
+    pub(crate) fn stop_business(&mut self) {
+        self.close_creation();
+        self.stop(TaskSlot::Update);
+        self.stop(TaskSlot::Withdraw);
+        self.stop(TaskSlot::Cancel);
+        self.discard_pending(true);
+    }
+
+    pub(crate) fn take_retired(&mut self) -> Vec<RetiredTimer> {
+        std::mem::take(&mut self.retired)
+    }
+
+    /// Retire the timer immediately. Only a send still owed a report
+    /// keeps the original request (and its receipt expectation) alive.
+    pub(crate) fn stop(&mut self, slot: TaskSlot) {
+        if slot == TaskSlot::Create
+            && let Some(material) = self
+                .creation
+                .as_mut()
+                .and_then(|row| row.request.material.take())
         {
-            self.released_ordinary = None;
+            self.released_payload = Some(material.resource);
+        }
+        let Some((id, state)) = self.operation(slot) else {
+            return;
+        };
+        let timer = state.replay.take();
+        if state.in_flight.is_none() {
+            match slot {
+                TaskSlot::Create => self.creation = None,
+                TaskSlot::Cancel => self.cancel = None,
+                TaskSlot::Withdraw => self.released_control = None,
+                TaskSlot::Update => self.released_ordinary = None,
+            }
+        }
+        if let Some(timer) = timer {
+            self.retired
+                .push((id, OperationKey::Task(self.identity, slot), timer));
         }
     }
 
-    /// Returns coordinator replay backing after the attempt has failed. A sent
-    /// transport retains its own carrier until that physical operation exits.
-    pub(crate) fn discard_creation_after_attempt_failure(&mut self) {
-        self.close_creation();
-        self.discard_pending(true);
+    pub(crate) fn operation(
+        &mut self,
+        slot: TaskSlot,
+    ) -> Option<(TaskOperationId, &mut SendState)> {
+        match slot {
+            TaskSlot::Create => {
+                let r = self.creation.as_mut()?;
+                Some((r.request.envelope.operation_id(), &mut r.state))
+            }
+            TaskSlot::Cancel => {
+                let r = self.cancel.as_mut()?;
+                Some((r.request.envelope().operation_id(), &mut r.state))
+            }
+            TaskSlot::Update | TaskSlot::Withdraw => {
+                let r = if slot == TaskSlot::Update {
+                    self.released_ordinary.as_mut()?
+                } else {
+                    self.released_control.as_mut()?
+                };
+                Some((
+                    r.operation.request.envelope().operation_id(),
+                    &mut r.operation.state,
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn original(&self, slot: TaskSlot) -> Option<OperationIntent> {
+        Some(match slot {
+            TaskSlot::Create => {
+                let r = &self.creation.as_ref()?.request;
+                OperationIntent::CreateTask {
+                    envelope: r.envelope,
+                    identity: self.identity,
+                    creation: r.material?.resource,
+                }
+            }
+            TaskSlot::Update => self.released_ordinary.as_ref()?.operation.request.intent(),
+            TaskSlot::Withdraw => self.released_control.as_ref()?.operation.request.intent(),
+            TaskSlot::Cancel => OperationIntent::CancelTask(self.cancel.as_ref()?.request),
+        })
+    }
+
+    pub(crate) fn update_in_flight(&self, op: TaskOperationId) -> bool {
+        self.released_ordinary.as_ref().is_some_and(|r| {
+            r.operation.request.envelope().operation_id() == op
+                && r.operation.state.in_flight.is_some()
+        })
     }
 
     fn discard_pending(&mut self, include_destination_close: bool) {
@@ -414,62 +452,37 @@ impl RemoteTask {
         self.converged_after_terminal
     }
 
-    /// Whether an operation for this task is currently released.
     #[cfg(test)]
     pub fn has_released_operation(&self) -> bool {
-        self.create_in_flight.is_some()
-            || matches!(self.cancel, CancelProgress::Awaiting { .. })
-            || self.released().any(|r| r.awaiting_outcome)
+        self.creating()
+            || self.cancel.is_some()
+            || self.released_ordinary.is_some()
+            || self.released_control.is_some()
     }
 
-    /// Whether this task still owes a create send.
     #[cfg(test)]
     pub(crate) fn create_pending(&self) -> bool {
-        !self.create_ownership_proven
-            && !matches!(self.state, RemoteTaskState::Terminal)
-            && matches!(self.creation, CreationReplay::Frozen(_))
+        self.creation
+            .as_ref()
+            .is_some_and(|r| r.request.material.is_some())
     }
 
-    fn create_sendable(&self) -> bool {
-        !self.create_ownership_proven
-            && self.create_in_flight.is_none()
-            && !matches!(self.state, RemoteTaskState::Terminal)
-            && matches!(self.creation, CreationReplay::Frozen(_))
-    }
-
-    /// What sending this task's create would cost, while it still needs to
-    /// be sent, without releasing or freezing anything.
-    ///
-    /// An unfrozen create is measured the first time it is asked for, and the
-    /// measurement is kept: a create that waits behind backpressure for many
-    /// turns is measured once and never encoded until it is admitted.
-    pub(crate) fn release_create(&mut self) -> Result<OperationIntent, TaskExecutionError> {
-        let CreationReplay::Frozen(creation) = self.creation else {
-            return Err(TaskExecutionError::UnknownOperation);
-        };
-        if !self.create_sendable() {
+    pub(crate) fn release_create(&self) -> Result<OperationIntent, TaskExecutionError> {
+        if self.creating() {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        self.create_in_flight = Some(self.create_operation());
-        Ok(OperationIntent::CreateTask {
-            envelope: self.create_envelope,
-            identity: self.identity,
-            creation: creation.resource,
-        })
+        self.original(TaskSlot::Create)
+            .ok_or(TaskExecutionError::UnknownOperation)
     }
     pub(crate) fn creation_size(&self) -> Option<crate::start::OperationSize> {
-        if let CreationReplay::Frozen(creation) = self.creation
-            && self.create_sendable()
-        {
-            Some(creation.size)
-        } else {
-            None
-        }
+        let op = self.creation.as_ref()?;
+        op.state
+            .in_flight
+            .is_none()
+            .then_some(op.request.material?.size)
     }
     pub(crate) fn may_contribute(&self) -> bool {
-        self.create_ownership_proven
-            || self.create_remote_unknown
-            || self.create_in_flight.is_some()
+        self.create_ownership_proven || self.create_remote_unknown || self.creating()
     }
 
     pub fn enqueue_update(
@@ -604,15 +617,13 @@ impl RemoteTask {
         }
     }
 
-    fn released(&self) -> impl Iterator<Item = &ReleasedUpdate> {
-        self.released_control
-            .iter()
-            .chain(self.released_ordinary.iter())
-    }
     fn slot_mut(&mut self, id: TaskOperationId) -> Option<&mut Option<ReleasedUpdate>> {
         [&mut self.released_control, &mut self.released_ordinary]
             .into_iter()
-            .find(|slot| slot.as_ref().is_some_and(|r| r.operation_id == id))
+            .find(|slot| {
+                slot.as_ref()
+                    .is_some_and(|r| r.operation.request.envelope().operation_id() == id)
+            })
     }
 
     pub(crate) fn release_update(
@@ -716,19 +727,29 @@ impl RemoteTask {
         };
         queue.drain(index..index + count);
         let expected_receipt = self.domains.receipt_expectation(&domain);
-        let request = Arc::new(UpdateTask::try_new(
-            operation_id,
-            self.identity,
-            domain,
-            self.wait_caps,
-        )?);
+        let request = UpdateTask::try_new(operation_id, self.identity, domain, self.wait_caps)?;
+        let intent = request.intent();
         *slot = Some(ReleasedUpdate {
-            operation_id,
-            request: Arc::clone(&request),
+            operation: RemoteOperation::new(request),
             expected_receipt,
-            awaiting_outcome: true,
         });
-        Ok(Some((request.intent(), cost)))
+        Ok(Some((intent, cost)))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_sent(&mut self, op: &OperationIntent) {
+        let OperationKey::Task(_, slot) = OperationKey::of(op).unwrap() else {
+            unreachable!()
+        };
+        let (_, state) = self.operation(slot).unwrap();
+        assert!(
+            state
+                .in_flight
+                .replace(novarocks_coordination_types::AttemptActionId::new(
+                    std::num::NonZeroU64::MIN
+                ))
+                .is_none()
+        );
     }
 
     #[cfg(test)]
@@ -740,95 +761,40 @@ impl RemoteTask {
             if let Some((intent, _)) =
                 self.release_update(lane, &edges, crate::test_support::test_budget())?
             {
+                self.mark_sent(&intent);
                 return Ok(Some(intent));
             }
         }
-        let retry = self
-            .released()
-            .find(|r| !r.awaiting_outcome)
-            .map(|r| r.request.intent());
-        if let Some(intent) = &retry {
-            self.resume_update_receipt(intent.operation_id());
-        }
-        Ok(retry)
-    }
-
-    /// Rolls back a request that never crossed process queue admission.
-    ///
-    /// An unresolved original request survives a definitely-unsent replay.
-    /// A Cancel with no prior send can clear its local marker.
-    pub(crate) fn rollback_unsent(&mut self, operation_id: TaskOperationId) {
-        if self.create_in_flight == Some(operation_id) {
-            self.create_in_flight = None;
-            return;
-        }
-        let stopped = self.normal_stand_down || self.is_terminal();
-        if let Some(slot) = self.slot_mut(operation_id) {
-            if stopped {
-                *slot = None;
-            } else {
-                slot.as_mut().unwrap().awaiting_outcome = false;
+        for slot in [TaskSlot::Withdraw, TaskSlot::Update] {
+            if self
+                .operation(slot)
+                .is_some_and(|(_, state)| state.in_flight.is_none())
+            {
+                let intent = self.original(slot).unwrap();
+                self.mark_sent(&intent);
+                return Ok(Some(intent));
             }
-            return;
         }
-        if let Some((request, prior_unknown)) = self.cancel.awaiting(operation_id) {
-            self.cancel = if prior_unknown {
-                CancelProgress::Replay(request)
-            } else {
-                CancelProgress::Unrequested
-            };
-        }
+        Ok(None)
     }
 
-    /// Stands this task down normally, replaying the exact unresolved request.
     pub fn cancel_intent(
         &mut self,
         reason: CancelReason,
         ids: &mut OperationIds,
     ) -> Option<OperationIntent> {
-        if (self.normal_stand_down && !self.create_ownership_proven)
+        if self.cancel_requested
+            || (self.normal_stand_down && !self.create_ownership_proven)
             || self.is_terminal()
             || self.awaiting_terminal_status
         {
             return None;
         }
-        let (request, prior_unknown) = match self.cancel {
-            CancelProgress::Unrequested => (
-                CancelTask::new(ids.issue(), self.identity(), reason)
-                    .with_max_wait(self.wait_caps.for_kind(OperationKind::CancelTask)),
-                false,
-            ),
-            CancelProgress::Replay(request) => (request, true),
-            CancelProgress::Awaiting { .. } | CancelProgress::Settled => return None,
-        };
-        self.cancel = CancelProgress::Awaiting {
-            request,
-            prior_unknown,
-        };
+        let request = CancelTask::new(ids.issue(), self.identity(), reason)
+            .with_max_wait(self.wait_caps.for_kind(OperationKind::CancelTask));
+        self.cancel_requested = true;
+        self.cancel = Some(RemoteOperation::new(request));
         Some(OperationIntent::CancelTask(request))
-    }
-
-    pub(crate) fn tracks_unknown_cancel(&self, operation: TaskOperationId) -> bool {
-        self.cancel
-            .unknown_request()
-            .is_some_and(|request| request.envelope().operation_id() == operation)
-    }
-
-    pub(crate) fn resume_cancel_receipt(&mut self, operation: TaskOperationId) {
-        let request = self
-            .cancel
-            .unknown_request()
-            .expect("original unresolved Cancel");
-        debug_assert_eq!(request.envelope().operation_id(), operation);
-        self.cancel = CancelProgress::Awaiting {
-            request,
-            prior_unknown: true,
-        };
-    }
-
-    #[cfg(test)]
-    pub const fn cancel_requested(&self) -> bool {
-        !matches!(self.cancel, CancelProgress::Unrequested)
     }
 
     /// Settles the create acknowledgement.
@@ -843,18 +809,28 @@ impl RemoteTask {
         ack: &OperationAcknowledgement,
     ) -> Result<CreateSettlement, TaskExecutionError> {
         if ack.kind() != OperationKind::CreateTask
-            || self.create_in_flight != Some(ack.operation_id())
+            || self
+                .creation
+                .as_ref()
+                .is_none_or(|r| r.request.envelope.operation_id() != ack.operation_id())
         {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        self.apply_create_ack(ack)
+        self.creation.as_mut().unwrap().state.in_flight = None;
+        let result = self.apply_create_ack(ack);
+        if !matches!(
+            result,
+            Ok(CreateSettlement::RetryExactRequest | CreateSettlement::RetryAfterProgress(_))
+        ) {
+            self.close_creation();
+        }
+        result
     }
 
     fn apply_create_ack(
         &mut self,
         ack: &OperationAcknowledgement,
     ) -> Result<CreateSettlement, TaskExecutionError> {
-        self.create_in_flight = None;
         if matches!(
             ack.dispatch_result(),
             OperationDispatchResult::ApplyReplyContractViolation
@@ -888,7 +864,7 @@ impl RemoteTask {
             // Settled before the status is adopted: the task exists on the
             // backend from here on whatever the snapshot says, and no create
             // may follow an applied one.
-            self.settle_creation();
+            self.close_creation();
             self.create_ownership_proven = true;
             if !matches!(self.state, RemoteTaskState::Terminal) {
                 self.state = RemoteTaskState::Created;
@@ -917,6 +893,12 @@ impl RemoteTask {
                 self.create_remote_unknown |=
                     ack.dispatch_result() == OperationDispatchResult::TransportUnknown;
                 Ok(CreateSettlement::RetryExactRequest)
+            }
+            CoordinatorAction::StopSendingAndReconcile if self.create_ownership_proven => {
+                if !self.is_terminal() {
+                    self.await_terminal_status();
+                }
+                Ok(CreateSettlement::Closing)
             }
             CoordinatorAction::RetryAfterProgress => Ok(CreateSettlement::RetryAfterProgress(
                 OperationOutcome::NotReady,
@@ -964,18 +946,17 @@ impl RemoteTask {
         let mut released = self
             .slot_mut(id)
             .and_then(Option::take)
-            .filter(|r| r.awaiting_outcome)
             .ok_or(TaskExecutionError::UnknownOperation)?;
-        released.awaiting_outcome = false;
         if ack.worker_outcome() == Some(OperationOutcome::OwnerFailed) {
             self.stand_down_after_owner_failure();
             return Ok(UpdateSettlement::FailedClosed(
                 OperationOutcome::OwnerFailed,
             ));
         }
-        let identity = released.request.identity();
+        released.operation.state.in_flight = None;
+        let identity = released.operation.request.identity();
         let obsolete_input =
-            self.normal_stand_down && !is_destination_close(released.request.domain());
+            self.normal_stand_down && !is_destination_close(released.operation.request.domain());
         if ack.is_applied() {
             let AckPayload::Update(receipt) = ack.payload() else {
                 return Err(TaskExecutionError::MissingReceipt(
@@ -984,13 +965,13 @@ impl RemoteTask {
             };
             identity.verify_matches(receipt.identity())?;
             verify_task_domain_receipt(
-                released.request.domain(),
+                released.operation.request.domain(),
                 &released.expected_receipt,
                 receipt.receipt(),
             )
             .map_err(|error| TaskExecutionError::DomainReceipt(error.to_string()))?;
             if let TaskDomainUpdate::CloseExchangeDestination { destinations } =
-                released.request.domain()
+                released.operation.request.domain()
             {
                 self.domains.confirm_withdrawal(destinations);
             }
@@ -1008,7 +989,7 @@ impl RemoteTask {
                     self.record_terminal_convergence();
                     return Ok(UpdateSettlement::ConvergedAfterTerminal);
                 }
-                if is_destination_close(released.request.domain()) {
+                if is_destination_close(released.operation.request.domain()) {
                     self.released_control = Some(released)
                 } else {
                     self.released_ordinary = Some(released)
@@ -1044,18 +1025,6 @@ impl RemoteTask {
         Ok(UpdateSettlement::FailedClosed(outcome))
     }
 
-    pub(crate) fn update_request_matches(&self, operation: TaskOperationId) -> bool {
-        self.released().any(|r| r.operation_id == operation)
-    }
-
-    pub(crate) fn resume_update_receipt(&mut self, operation: TaskOperationId) {
-        let row = self
-            .slot_mut(operation)
-            .and_then(Option::as_mut)
-            .expect("original unresolved update");
-        row.awaiting_outcome = true;
-    }
-
     /// Settles one cancel acknowledgement.
     ///
     /// A cancel is a request to stand down, not a terminal fact: the terminal
@@ -1064,20 +1033,19 @@ impl RemoteTask {
         &mut self,
         ack: &OperationAcknowledgement,
     ) -> Result<(), TaskExecutionError> {
-        let (request, _) = self
+        let request = self
             .cancel
-            .awaiting(ack.operation_id())
+            .as_ref()
             .ok_or(TaskExecutionError::UnknownOperation)?;
-        if matches!(ack.dispatch_result(), OperationDispatchResult::IngressRejected(reason) if reason.is_busy())
+        if request.request.envelope().operation_id() != ack.operation_id() {
+            return Err(TaskExecutionError::UnknownOperation);
+        }
+        if coordinator_action(ack.kind(), ack.dispatch_result())
+            == CoordinatorAction::RetryExactRequest
         {
-            // Keep the exact outstanding cancel while Dispatch backs off.
             return Ok(());
         }
-        self.cancel = if ack.dispatch_result() == OperationDispatchResult::TransportUnknown {
-            CancelProgress::Replay(request)
-        } else {
-            CancelProgress::Settled
-        };
+        self.cancel = None;
         let outcome = ack.worker_outcome();
         if matches!(
             outcome,
@@ -1182,7 +1150,7 @@ impl RemoteTask {
         let terminal = observed.is_terminal();
         self.status = Some(observed.clone());
         self.create_ownership_proven = true;
-        self.settle_creation();
+        self.close_creation();
         if observed.installed() && !terminal && matches!(self.state, RemoteTaskState::Creating) {
             self.state = RemoteTaskState::Created;
         }
@@ -1198,27 +1166,23 @@ impl RemoteTask {
     /// evidence. Existing published status and physical convergence remain
     /// owned by the status/node execution channels.
     fn stand_down_after_owner_failure(&mut self) {
-        self.discard_creation_after_attempt_failure();
+        self.stop_business();
         if !self.is_terminal() {
             self.await_terminal_status();
         }
     }
 
     fn enter_terminal(&mut self) {
-        for slot in [&mut self.released_control, &mut self.released_ordinary] {
-            if slot.as_ref().is_some_and(|row| !row.awaiting_outcome) {
-                *slot = None;
-            }
-        }
+        self.stop(TaskSlot::Update);
+        self.stop(TaskSlot::Withdraw);
+        self.stop(TaskSlot::Cancel);
         self.state = RemoteTaskState::Terminal;
         self.awaiting_terminal_status = false;
         self.discard_pending(true);
         // A terminal task is never created again, so neither its seed nor its
         // frozen parts can be needed. A send already in flight keeps its own
         // handle until it settles.
-        if !matches!(self.creation, CreationReplay::Settled) {
-            self.close_creation();
-        }
+        self.close_creation();
     }
 
     fn await_terminal_status(&mut self) {
@@ -1227,18 +1191,10 @@ impl RemoteTask {
     }
 
     fn close_creation(&mut self) {
-        self.retire_creation(CreationReplay::Closed);
-    }
-    fn settle_creation(&mut self) {
-        self.retire_creation(CreationReplay::Settled);
-    }
-    fn retire_creation(&mut self, next: CreationReplay) {
-        if let CreationReplay::Frozen(c) = std::mem::replace(&mut self.creation, next) {
-            self.released_payloads.push(c.resource);
-        }
+        self.stop(TaskSlot::Create);
     }
     pub(crate) fn take_released_payload(&mut self) -> Option<PayloadRef> {
-        self.released_payloads.pop()
+        self.released_payload.take()
     }
     /// The caller charges one cleanup item before consuming this original ref.
     pub fn terminal_report(&self) -> Option<TaskTerminalReport> {

@@ -27,4 +27,5 @@ mod domain_receipts;
 
 mod batched_inputs;
 mod coordinator_action;
+mod operation_settlement;
 mod protocol_close;

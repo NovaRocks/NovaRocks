@@ -142,6 +142,7 @@ impl Core {
                 }
             }
         }
+        self.retire_timers();
         Ok(())
     }
 
@@ -554,9 +555,12 @@ impl Core {
         Ok(())
     }
     fn advance(&mut self, wake: TerminalWake) -> Result<(), Error> {
-        self.tick_sends()?;
         if !self.closed_business {
             self.execution.propagate_demand()?;
+        }
+        self.retire_timers();
+        self.tick_sends()?;
+        if !self.closed_business {
             self.execution.try_begin_normal_drain();
             if self
                 .execution

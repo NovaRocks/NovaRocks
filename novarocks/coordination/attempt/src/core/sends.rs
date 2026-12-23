@@ -17,6 +17,7 @@
 
 //! Each send references its original operation, including after an unknown reply.
 use super::*;
+use crate::dispatch::{OperationKey, TaskSlot};
 use crate::operation::{CoordinatorAction, OperationDispatchResult as D, coordinator_action};
 use crate::port_projection::worker_closure;
 
@@ -54,7 +55,21 @@ impl Core {
         .then(|| self.issue())
         .transpose()?;
         let (send, _) = self.issue()?;
-        let batch = self.dispatch.batch(self.now, send, operations, cleanup)?;
+        let batch = self.dispatch.batch(
+            self.now,
+            send,
+            operations,
+            cleanup,
+            |identity, slot, first| {
+                self.execution
+                    .task_by_identity(identity)
+                    .and_then(|mut t| {
+                        t.operation(slot)
+                            .map(|(_, state)| state.dispatch(send, first))
+                    })
+                    .ok_or(Error::UnknownOperation)?
+            },
+        )?;
         if let Some(OperationIntent::CreationHeader { node_execution, .. }) = batch.header() {
             let p = *node_execution;
             let id = self.headers[&p].operation;
@@ -172,14 +187,12 @@ impl Core {
             header.pending = pending;
             batches.push(members);
         } else {
-            // A late header success may arrive after its first items reported
-            // unknown. Reconsider those same items without duplicating sends
-            // still awaiting a reply or items with a definitive receipt.
+            // Reconsider only members that still owe a send after confirmation.
             pending.extend(header.replay.take().into_iter().flatten());
             let mut size = Geometry::ordinary(self.limits);
             let mut members = Vec::new();
             for identity in pending {
-                let mut task = self
+                let task = self
                     .execution
                     .task_by_identity(identity)
                     .ok_or(Error::UnknownOperation)?;
@@ -217,7 +230,6 @@ impl Core {
                 .ok_or(Error::UnknownOperation)?;
             let p = row.node_execution();
             let possible = row.may_contribute();
-            let create = row.create_operation();
             let payload = row.take_released_payload();
             let terminal = row.is_terminal();
             let withdrawn = row.normally_stood_down();
@@ -227,8 +239,6 @@ impl Core {
                     EffectClass::Cleanup,
                     EffectBody::ReleaseCreationPayload { task, payload },
                 )?;
-                self.dispatch.finish(create);
-                self.retries.remove(&create);
             }
             if !possible {
                 self.execution
@@ -258,9 +268,6 @@ impl Core {
                 continue;
             }
             for (intent, cost) in self.execution.priced_intents(task, budget)? {
-                if self.retries.contains_key(&intent.operation_id()) {
-                    continue;
-                }
                 let key = (
                     intent.worker_process_id(),
                     intent.requires_control_progress(),
@@ -297,17 +304,7 @@ impl Core {
         if self.closure_started.contains_key(&p) {
             return Ok(());
         }
-        self.dispatch.finish(self.headers[&p].operation);
-        self.retries.remove(&self.headers[&p].operation);
-        for &task in self.execution.tasks_for_node_execution(p) {
-            let create = self
-                .execution
-                .task(task.task_id())
-                .unwrap()
-                .create_operation();
-            self.dispatch.finish(create);
-            self.retries.remove(&create);
-        }
+        self.stop_node_business(p)?;
         let row = self
             .execution
             .remote_node_execution(p)
@@ -366,7 +363,7 @@ impl Core {
                 return Ok(());
             }
         };
-        debug_assert_eq!(self.dispatch.active[&id].generation, send);
+        debug_assert_eq!(self.dispatch.nodes[&id].state.in_flight, Some(send));
         self.aborts.insert(id, action);
         Ok(())
     }
@@ -389,7 +386,6 @@ impl Core {
             return Ok(());
         }
         self.closed_business = true;
-        self.dispatch.stop_business();
         self.execution.stop_split_deliveries(success);
         if !success {
             self.execution.begin_terminal_cleanup();
@@ -408,145 +404,124 @@ impl Core {
             self.close_node_executions();
         }
         for p in self.headers.keys().copied().collect::<Vec<_>>() {
-            for task in self.execution.tasks_for_node_execution(p).to_vec() {
-                let mut row = self.execution.task_by_identity(task).unwrap();
-                row.discard_creation_after_attempt_failure();
-                let op = row.create_operation();
-                let payload = row.take_released_payload();
-                drop(row);
-                self.dispatch.finish(op);
-                if let Some(payload) = payload {
-                    self.emit(
-                        EffectClass::Cleanup,
-                        EffectBody::ReleaseCreationPayload { task, payload },
-                    )?;
-                }
-            }
+            self.stop_node_business(p)?;
             self.info_candidates.insert(p);
         }
-        self.retries.retain(|_, op| {
-            matches!(
-                op.kind(),
-                Kind::AbortNodeExecution | Kind::ReleaseNodeExecution
-            )
-        });
         Ok(())
     }
-    pub(super) fn tick_sends(&mut self) -> Result<(), Error> {
-        while let Some((id, err)) = self.dispatch.expire(self.now) {
-            self.retries.remove(&id);
-            let header = self.header_owner.get(&id).copied();
-            if let Some(p) = header
-                && self
-                    .execution
-                    .remote_node_execution(p)
-                    .is_some_and(|o| o.may_have_started())
-            {
-                self.fail(protocol(Error::PreReadyHeaderTransportUnknown {
-                    backend: p.worker_process_id(),
-                }));
-            } else if matches!(
-                err,
-                Error::OperationDeadlineExpired {
-                    kind: Kind::AbortNodeExecution | Kind::ReleaseNodeExecution,
-                    ..
-                }
-            ) {
-                if let Some(send) = self.dispatch.active.get(&id) {
-                    self.emit(
-                        EffectClass::Cleanup,
-                        EffectBody::Withdraw {
-                            effect: send.generation,
-                        },
-                    )?;
-                }
-                self.diagnostic_failure.get_or_insert(protocol(err));
-            } else {
-                self.fail(protocol(err));
+
+    pub(super) fn retire_timers(&mut self) {
+        for (id, key, replay) in self.execution.retired_timers.drain(..) {
+            self.dispatch.retire(id, key, replay);
+        }
+    }
+
+    fn stop_node_business(&mut self, p: Part) -> Result<(), Error> {
+        self.dispatch.finish_node(self.headers[&p].operation);
+        for task in self.execution.tasks_for_node_execution(p).to_vec() {
+            let mut row = self.execution.task_by_identity(task).unwrap();
+            row.stop_business();
+            for (id, key, replay) in row.take_retired() {
+                self.dispatch.retire(id, key, replay);
+            }
+            let payload = row.take_released_payload();
+            drop(row);
+            if let Some(payload) = payload {
+                self.emit(
+                    EffectClass::Cleanup,
+                    EffectBody::ReleaseCreationPayload { task, payload },
+                )?;
             }
         }
-        while let Some(id) = self.dispatch.retry_due(self.now) {
-            let Some(op) = self.retries.remove(&id) else {
-                continue;
-            };
-            if self.failure.is_some()
-                && !matches!(
-                    op.kind(),
-                    Kind::AbortNodeExecution | Kind::ReleaseNodeExecution
-                )
-            {
-                self.dispatch.finish(id);
-                continue;
-            }
-            if matches!(
-                op.kind(),
-                Kind::AbortNodeExecution | Kind::ReleaseNodeExecution
-            ) && let Some(p) = self
-                .execution
-                .graph()
-                .node_execution_on_backend(op.worker_process_id())
-                && (self.convergence.resolved(p)
-                    || self
+        Ok(())
+    }
+
+    pub(super) fn tick_sends(&mut self) -> Result<(), Error> {
+        while let Some((id, key)) = self.dispatch.expired(self.now) {
+            match key {
+                OperationKey::Task(task, slot) => {
+                    let mut row = self
+                        .execution
+                        .task_by_identity(task)
+                        .ok_or(Error::UnknownOperation)?;
+                    let (_, state) = row.operation(slot).ok_or(Error::UnknownOperation)?;
+                    let replay = state.replay.take().ok_or(Error::UnknownOperation)?;
+                    let err = replay.expired(self.now, id, slot.kind());
+                    self.dispatch.retire(id, key, replay);
+                    row.stop(slot);
+                    drop(row);
+                    self.fail(protocol(err));
+                }
+                OperationKey::Header(p) | OperationKey::Close(p) => {
+                    let op = &self.dispatch.nodes[&id];
+                    let err =
+                        op.state
+                            .replay
+                            .as_ref()
+                            .unwrap()
+                            .expired(self.now, id, op.request.kind());
+                    let send = op.state.in_flight;
+                    self.dispatch.finish_node(id);
+                    if matches!(key, OperationKey::Close(_)) {
+                        if let Some(effect) = send {
+                            self.emit(EffectClass::Cleanup, EffectBody::Withdraw { effect })?;
+                        }
+                        self.diagnostic_failure.get_or_insert(protocol(err));
+                    } else if self
                         .execution
                         .remote_node_execution(p)
-                        .is_some_and(|row| row.closed()))
-            {
-                self.dispatch.finish(id);
+                        .unwrap()
+                        .may_have_started()
+                    {
+                        self.fail(protocol(Error::PreReadyHeaderTransportUnknown {
+                            backend: p.worker_process_id(),
+                        }));
+                    } else {
+                        self.fail(protocol(err));
+                    }
+                }
+            }
+        }
+        while let Some((id, key)) = self.dispatch.retry_due(self.now) {
+            if self.failure.is_some() && !matches!(key, OperationKey::Close(_)) {
+                // Failure stops business. Leave no retry alive while publishing it.
+                match key {
+                    OperationKey::Task(task, slot) => {
+                        let mut row = self.execution.task_by_identity(task).unwrap();
+                        row.stop(slot);
+                        for (id, key, replay) in row.take_retired() {
+                            self.dispatch.retire(id, key, replay);
+                        }
+                    }
+                    _ => self.dispatch.finish_node(id),
+                }
                 continue;
             }
-            let cleanup = match &op {
-                OperationIntent::CreationHeader { node_execution, .. } => {
-                    self.create(*node_execution)?;
-                    continue;
-                }
-                OperationIntent::ReleaseNodeExecution(r) => {
-                    Some(self.closure_started[&r.node_execution()])
-                }
-                OperationIntent::AbortNodeExecution(r) => {
-                    Some(self.closure_started[&r.node_execution()])
-                }
-                _ if self.closed_business => continue,
-                OperationIntent::CreateTask { identity, .. } => {
-                    let mut t = self.execution.task_by_identity(*identity).unwrap();
-                    if t.creation_size().is_none() {
-                        continue;
-                    }
-                    let p = t.node_execution();
-                    if self.closure_started.contains_key(&p) {
-                        continue;
-                    }
-                    let next = t.release_create()?;
-                    drop(t);
+            match key {
+                OperationKey::Task(task, slot) => {
+                    let next = self
+                        .execution
+                        .task(task.task_id())
+                        .and_then(|row| row.original(slot))
+                        .ok_or(Error::UnknownOperation)?;
                     self.send(vec![next], None)?;
-                    continue;
                 }
-                OperationIntent::UpdateTask { identity, .. } => {
-                    let mut t = self.execution.task_by_identity(*identity).unwrap();
-                    if !t.update_request_matches(id)
-                        || t.is_terminal()
-                        || self.closure_started.contains_key(&t.node_execution())
+                OperationKey::Header(p) => self.create(p)?,
+                OperationKey::Close(p) => {
+                    if self.convergence.resolved(p)
+                        || self.execution.remote_node_execution(p).unwrap().closed()
                     {
-                        continue;
+                        self.dispatch.finish_node(id);
+                    } else {
+                        let op = self.dispatch.nodes[&id].request.clone();
+                        self.send(vec![op], Some(self.closure_started[&p]))?;
                     }
-                    t.resume_update_receipt(id);
-                    None
                 }
-                OperationIntent::CancelTask(r) => {
-                    let mut t = self.execution.task_by_identity(r.identity()).unwrap();
-                    if t.is_terminal() || self.closure_started.contains_key(&t.node_execution()) {
-                        continue;
-                    }
-                    if t.tracks_unknown_cancel(id) {
-                        t.resume_cancel_receipt(id);
-                    }
-                    None
-                }
-                _ => None,
-            };
-            self.send(vec![op], cleanup)?;
+            }
         }
         Ok(())
     }
+
     fn activate_node_execution(&mut self, p: Part) -> Result<(), Error> {
         if !self.closed_business && !self.closure_started.contains_key(&p) {
             self.subscriptions.activate(self.now, p)?;
@@ -555,18 +530,20 @@ impl Core {
         Ok(())
     }
     pub(super) fn retire_late_closure(&mut self, generation: Action, id: Op) -> Result<(), Error> {
-        if let Some(flight) = self.dispatch.take(generation, id) {
-            self.dispatch.finish(id);
-            self.retries.remove(&id);
+        if let Some(OperationKey::Close(p)) = self.dispatch.take(generation, id) {
+            self.dispatch
+                .nodes
+                .get_mut(&id)
+                .ok_or(Error::UnknownOperation)?
+                .state
+                .receive(generation)?;
+            self.dispatch.finish_node(id);
             if let Some(abort_action) = self.aborts.remove(&id) {
-                let OperationIntent::AbortNodeExecution(request) = flight.operation else {
-                    return Err(Error::UnknownOperation);
-                };
                 self.port(Output::AbortSettlement {
                     abort_action,
                     generation,
                     receipt_generation: None,
-                    node_execution: request.node_execution(),
+                    node_execution: p,
                     operation_id: id,
                     settlement: AbortIssueSettlement::FailedClosed,
                 })?;
@@ -582,11 +559,20 @@ impl Core {
         id: Op,
         reply: Option<OperationReply>,
     ) -> Result<(), Error> {
-        let flight = self
+        let key = self
             .dispatch
             .take(send, id)
             .ok_or(Error::UnknownOperation)?;
-        let op = &flight.operation;
+        if let OperationKey::Task(task, slot) = key {
+            return self.receive_task(send, id, task, slot, reply);
+        }
+        let node = self
+            .dispatch
+            .nodes
+            .get_mut(&id)
+            .ok_or(Error::UnknownOperation)?;
+        node.state.receive(send)?;
+        let op = &node.request.clone();
         if reply
             .as_ref()
             .is_some_and(|r| r.kind != op.kind() || r.operation_id != id)
@@ -701,79 +687,95 @@ impl Core {
                     }
                 }
             }
-            _ => {
-                let task = target(op).ok_or(Error::UnknownOperation)?;
-                let p = self
-                    .execution
-                    .task(task.task_id())
-                    .unwrap()
-                    .node_execution();
-                if let Some(r) = &reply {
-                    let result =
-                        self.execution
-                            .acknowledge_task_reply(task.stage_id(), task.task_id(), r);
-                    if r.kind == Kind::CreateTask {
-                        self.reconcile_contributor(task, p)?;
-                    }
-                    result?;
-                    retry |= r.kind == Kind::CreateTask
-                        && r.worker_outcome() == Some(OperationOutcome::NotReady);
-                } else {
-                    // Keep ownership of the same pending update or cancel
-                    // through backoff. A new operation must not overtake it.
-                    if op.kind() == Kind::CreateTask
-                        || self.closed_business
-                        || self.closure_started.contains_key(&p)
-                    {
-                        self.execution
-                            .task_by_identity(task)
-                            .unwrap()
-                            .rollback_unsent(id);
-                    }
-                    if op.kind() == Kind::CreateTask {
-                        self.reconcile_contributor(task, p)?;
-                    }
-                    if self.closed_business && op.kind() == Kind::UpdateTask {
-                        self.execution.finish_split_no_more_input(id);
-                    }
-                }
-                if self.closure_started.contains_key(&p)
-                    || self.closed_business
-                    || (op.kind() == Kind::UpdateTask
-                        && !self
-                            .execution
-                            .task(task.task_id())
-                            .is_some_and(|row| row.update_request_matches(id)))
-                {
-                    retry = false;
-                }
-                if op.kind() == Kind::CreateTask
-                    && !self
-                        .execution
-                        .remote_node_execution(p)
-                        .unwrap()
-                        .acknowledged()
-                    && retry
-                {
-                    // Header and item share a physical send. Replay is driven by that header.
-                    return Ok(());
-                }
-            }
+            _ => return Err(Error::UnknownOperation),
         }
         if retry
-            && (!self.closed_business
-                || matches!(
-                    op.kind(),
-                    Kind::ReleaseNodeExecution | Kind::AbortNodeExecution
-                ))
+            && (!self.closed_business || matches!(key, OperationKey::Close(_)))
+            && let Some(mut replay) = self
+                .dispatch
+                .nodes
+                .get_mut(&id)
+                .unwrap()
+                .state
+                .replay
+                .take()
         {
-            self.retries.insert(id, op.clone());
-            self.dispatch.backoff(self.now, flight);
-        } else {
-            self.dispatch.finish(id);
+            self.dispatch.backoff(self.now, id, key, &mut replay);
+            self.dispatch.nodes.get_mut(&id).unwrap().state.replay = Some(replay);
+            return Ok(());
         }
+        self.dispatch.finish_node(id);
         Ok(())
     }
+
+    fn receive_task(
+        &mut self,
+        send: Action,
+        id: Op,
+        task: Task,
+        slot: TaskSlot,
+        reply: Option<OperationReply>,
+    ) -> Result<(), Error> {
+        let mut row = self
+            .execution
+            .task_by_identity(task)
+            .ok_or(Error::UnknownOperation)?;
+        let p = row.node_execution();
+        let (original, state) = row.operation(slot).ok_or(Error::UnknownOperation)?;
+        state.receive(send)?;
+        let replay = state.replay.take();
+        drop(row);
+        let result = match &reply {
+            _ if original != id
+                || reply
+                    .as_ref()
+                    .is_some_and(|r| r.kind != slot.kind() || r.operation_id != id) =>
+            {
+                Err(Error::UnknownOperation)
+            }
+            Some(r) => self
+                .execution
+                .acknowledge_task_reply(task.stage_id(), task.task_id(), r),
+            None => Ok(()),
+        };
+        let retry = result.is_ok()
+            && reply.as_ref().is_none_or(|r| {
+                coordinator_action(r.kind, r.dispatch_result())
+                    == CoordinatorAction::RetryExactRequest
+                    || (slot == TaskSlot::Create
+                        && r.worker_outcome() == Some(OperationOutcome::NotReady))
+            });
+        let with_header = slot == TaskSlot::Create
+            && !self
+                .execution
+                .remote_node_execution(p)
+                .unwrap()
+                .acknowledged();
+        let mut row = self.execution.task_by_identity(task).unwrap();
+        if let Some(mut replay) = replay {
+            let key = OperationKey::Task(task, slot);
+            if retry && let Some((_, state)) = row.operation(slot) {
+                if !with_header {
+                    self.dispatch.backoff(self.now, id, key, &mut replay);
+                }
+                state.replay = Some(replay);
+            } else {
+                self.dispatch.retire(id, key, replay);
+                row.stop(slot);
+            }
+        } else {
+            row.stop(slot);
+        }
+        drop(row);
+        if slot == TaskSlot::Create {
+            self.reconcile_contributor(task, p)?;
+        }
+        if slot == TaskSlot::Update && reply.is_none() && self.closed_business {
+            self.execution.finish_split_no_more_input(id);
+        }
+        result
+    }
+
     fn reconcile_contributor(&mut self, task: Task, p: Part) -> Result<(), Error> {
         if !self
             .execution
@@ -811,15 +813,6 @@ impl Core {
         Ok(())
     }
 }
-fn target(op: &OperationIntent) -> Option<Task> {
-    match op {
-        OperationIntent::CreateTask { identity, .. }
-        | OperationIntent::UpdateTask { identity, .. } => Some(*identity),
-        OperationIntent::CancelTask(r) => Some(r.identity()),
-        _ => None,
-    }
-}
-
 fn closure(
     p: Part,
     r: &OperationReply,

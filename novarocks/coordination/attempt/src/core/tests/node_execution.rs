@@ -298,14 +298,15 @@ fn actor_abort_uses_measured_control_input_and_owner_failed_never_closes_node_ex
     let op = core.execution.issue_operation_id();
     let request = AbortNodeExecution::new(op, p, AbortCause::QueryFailed);
     core.actor_abort(Action::new(id(902)), request).unwrap();
-    let flight = &core.dispatch.active[&op];
-    assert!(flight.operation.requires_control_progress());
+    let flight = &core.dispatch.nodes[&op];
+    assert!(flight.request.requires_control_progress());
     let failure = worker(
-        &flight.operation,
+        &flight.request,
         OperationOutcome::OwnerFailed,
         AckPayload::None,
     );
-    core.receive(flight.generation, op, Some(failure)).unwrap();
+    core.receive(flight.state.in_flight.unwrap(), op, Some(failure))
+        .unwrap();
     assert!(!core.execution.remote_node_execution(p).unwrap().closed());
     assert!(!core.convergence.resolved(p));
     assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::AbortSettlement{settlement:AbortIssueSettlement::FailedClosed,..}))));
@@ -352,7 +353,13 @@ fn original_authorized_close_and_create_reply_permutations() {
                 .iter()
                 .any(|e| matches!(e.body,EffectBody::Withdraw{effect} if effect==send))
         );
-        assert!(core.retries.is_empty());
+        assert!(
+            core.dispatch.nodes.values().all(|r| r
+                .state
+                .replay
+                .as_ref()
+                .is_none_or(|p| p.retry_at.is_none()))
+        );
     }
 }
 #[test]
@@ -465,8 +472,8 @@ fn a_permanent_abort_failure_is_neither_a_close_nor_permission_to_resend() {
         let op = core.execution.issue_operation_id();
         let request = AbortNodeExecution::new(op, p, AbortCause::QueryFailed);
         core.actor_abort(Action::new(id(902)), request).unwrap();
-        let flight = &core.dispatch.active[&op];
-        let mut failure = lost(&flight.operation);
+        let flight = &core.dispatch.nodes[&op];
+        let mut failure = lost(&flight.request);
         let OperationReplyResult::Local {
             result: dispatch, ..
         } = &mut failure.result
@@ -474,7 +481,8 @@ fn a_permanent_abort_failure_is_neither_a_close_nor_permission_to_resend() {
             unreachable!()
         };
         *dispatch = result;
-        core.receive(flight.generation, op, Some(failure)).unwrap();
+        core.receive(flight.state.in_flight.unwrap(), op, Some(failure))
+            .unwrap();
         assert!(!core.execution.remote_node_execution(p).unwrap().closed());
         assert!(!core.convergence.resolved(p));
         assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::AbortSettlement{settlement:AbortIssueSettlement::FailedClosed,..}))), "{result:?}");

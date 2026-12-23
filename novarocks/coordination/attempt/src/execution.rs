@@ -122,6 +122,7 @@ pub struct QueryTaskExecution {
     released_children_of: BTreeSet<StageId>,
 
     dirty: BTreeSet<TaskIdentity>,
+    pub(crate) retired_timers: Vec<crate::remote_task::RetiredTimer>,
     counter_changes: Vec<TaskFinalCounters>,
 }
 impl QueryTaskExecution {
@@ -254,6 +255,7 @@ impl QueryTaskExecution {
             released_children_of: BTreeSet::new(),
 
             dirty: BTreeSet::new(),
+            retired_timers: Vec::new(),
             counter_changes: Vec::new(),
         })
     }
@@ -497,11 +499,12 @@ impl QueryTaskExecution {
         &mut self,
         identity: TaskIdentity,
     ) -> Result<Vec<OperationIntent>, TaskExecutionError> {
-        Ok(self
-            .priced_intents(identity, crate::test_support::test_budget())?
-            .into_iter()
-            .map(|(op, _)| op)
-            .collect())
+        let mut out = Vec::new();
+        for (op, _) in self.priced_intents(identity, crate::test_support::test_budget())? {
+            self.task_by_identity(identity).unwrap().mark_sent(&op);
+            out.push(op);
+        }
+        Ok(out)
     }
     pub(crate) fn priced_intents(
         &mut self,
@@ -1087,6 +1090,13 @@ impl QueryTaskExecution {
 
     /// Publishes one task's drain facts to its node execution owner, once each.
     fn settle_task_drain(&mut self, stage_id: StageId, task_id: TaskId) {
+        if let Some(mut row) = self
+            .stages
+            .get_mut(&stage_id)
+            .and_then(|s| s.task_mut(task_id))
+        {
+            self.retired_timers.extend(row.take_retired());
+        }
         let Some(stage) = self.stages.get(&stage_id) else {
             return;
         };
@@ -1117,7 +1127,7 @@ impl QueryTaskExecution {
         }
         if (task.is_terminal() || task.normally_stood_down())
             && let Some(operation) = self.split_operation_for(identity)
-            && !task.update_request_matches(operation)
+            && !task.update_in_flight(operation)
         {
             self.finish_split_no_more_input(operation);
         }

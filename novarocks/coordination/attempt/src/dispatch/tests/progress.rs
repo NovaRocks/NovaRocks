@@ -30,22 +30,29 @@ fn independent_progress_does_not_move_another_operations_deadline() {
         );
         let mut ids = OperationIds::new(IdSeed::new(1, 1));
         let op = ids.issue();
-        let end = d.begin(Time::ORIGIN, op, OperationKind::CreateTask, None);
+        let key = OperationKey::Task(crate::test_support::remote(1).identity(), TaskSlot::Create);
+        let end = Time::from_origin(Duration::from_secs(2));
+        d.deadlines.insert((end, op, key));
         let now = Time::from_origin(Duration::from_secs(1));
         for _ in 0..count {
             let other = ids.issue();
-            d.begin(now, other, OperationKind::CreateTask, None);
-            d.finish(other);
+            let timer = Replay::new(now, now.saturating_add(d.budget), d.retry);
+            d.deadlines.insert((timer.deadline, other, key));
+            d.retire(other, key, timer);
         }
-        assert_eq!(d.begin(now, op, OperationKind::CreateTask, None), end);
+        assert_eq!(d.next_deadline(), Some(end));
         assert_eq!(d.deadlines.len(), 1);
-        assert_eq!(d.expire(end).unwrap().0, op);
+        assert_eq!(d.expired(end), Some((op, key)));
+        d.retire(op, key, Replay::new(Time::ORIGIN, end, d.retry));
         assert!(d.next_deadline().is_none());
     }
 }
 
 use novarocks_execution_types::{OperationEnvelope, StageId, TaskId, TaskIdentity};
 use std::num::NonZeroU64;
+fn pending(d: &Dispatch) -> usize {
+    d.sends.values().map(BTreeMap::len).sum()
+}
 fn burst(count: u32, fanout: bool, bytes: usize) -> (Dispatch, Vec<DispatchBatch>) {
     let mut d = Dispatch::new(
         OperationWaitCaps::DEFAULT,
@@ -118,6 +125,7 @@ fn burst(count: u32, fanout: bool, bytes: usize) -> (Dispatch, Vec<DispatchBatch
                         AttemptActionId::new(NonZeroU64::new(send).unwrap()),
                         std::mem::take(&mut chunk),
                         None,
+                        |_, _, first| Ok(first.deadline),
                     )
                     .unwrap(),
                 );
@@ -134,27 +142,32 @@ fn burst(count: u32, fanout: bool, bytes: usize) -> (Dispatch, Vec<DispatchBatch
                 AttemptActionId::new(NonZeroU64::new(send).unwrap()),
                 chunk,
                 None,
+                |_, _, first| Ok(first.deadline),
             )
             .unwrap(),
         );
     }
     assert_eq!(seen.len(), count as usize);
-    assert_eq!(d.active.len(), seen.len());
+    assert_eq!(pending(&d), seen.len());
     (d, batches)
 }
 #[test]
 fn original_sixty_six_large_quotes_wait_at_the_target_bound_and_drain_without_duplicate_send() {
     let (mut dispatch, batches) = burst(66, false, 15 * 1024 * 1024);
     assert_eq!(batches.len(), 66);
-    for batch in batches {
+    for (index, batch) in batches.into_iter().enumerate() {
         assert_eq!(batch.items().len(), 1);
         let op = batch.items()[0].operation_id();
-        let send = dispatch.active[&op].generation;
-        assert!(dispatch.take(send, op).is_some());
+        let send = AttemptActionId::new(NonZeroU64::new(index as u64 + 1).unwrap());
+        let key = dispatch.take(send, op).unwrap();
         assert!(dispatch.take(send, op).is_none());
-        dispatch.finish(op);
+        dispatch.retire(
+            op,
+            key,
+            Replay::new(Time::ORIGIN, batch.deadline, dispatch.retry),
+        );
     }
-    assert!(dispatch.active.is_empty() && dispatch.deadlines.is_empty());
+    assert!(dispatch.sends.is_empty() && dispatch.deadlines.is_empty());
 }
 #[test]
 fn original_ten_hundred_thousand_leaf_fanout_keeps_four_backend_bounds_and_parallel_rounds() {
@@ -162,20 +175,18 @@ fn original_ten_hundred_thousand_leaf_fanout_keeps_four_backend_bounds_and_paral
         let (mut d, batches) = burst(leaves + 5, true, 256);
         assert_eq!(batches.len(), 4);
         let stalled = batches[0].backend;
-        for batch in &batches[1..] {
+        for (index, batch) in batches.iter().enumerate().skip(1) {
             for op in batch.items() {
                 let id = op.operation_id();
-                let generation = d.active[&id].generation;
-                d.take(generation, id).unwrap();
-                d.finish(id);
+                let generation = AttemptActionId::new(NonZeroU64::new(index as u64 + 1).unwrap());
+                let key = d.take(generation, id).unwrap();
+                d.retire(id, key, Replay::new(Time::ORIGIN, batch.deadline, d.retry));
             }
         }
-        assert!(
-            d.active
-                .values()
-                .all(|flight| flight.operation.worker_process_id() == stalled)
-        );
-        assert_eq!(d.active.len(), batches[0].items().len());
+        assert!(d.sends.values().flat_map(|items| items.values()).all(
+            |key| matches!(key,OperationKey::Task(task,_) if task.worker_process_id()==stalled)
+        ));
+        assert_eq!(pending(&d), batches[0].items().len());
     }
 }
 #[test]
@@ -197,10 +208,11 @@ fn original_sixty_six_create_burst_preserves_lifecycle_in_the_same_rotation() {
             AttemptActionId::new(NonZeroU64::new(100).unwrap()),
             vec![control],
             Some(Time::from_origin(Duration::from_secs(5))),
+            |_, _, _| unreachable!(),
         )
         .unwrap();
     assert!(batch.control_progress);
-    assert_eq!(d.active.len(), 67);
+    assert_eq!(pending(&d), 67);
 }
 #[test]
 fn more_than_32768_distinct_tasks_dispatch_on_one_backend() {
@@ -209,94 +221,5 @@ fn more_than_32768_distinct_tasks_dispatch_on_one_backend() {
         batches.iter().map(|b| b.items().len()).sum::<usize>(),
         32769
     );
-    assert_eq!(d.active.len(), 32769);
-}
-
-/// Drive the real per-send index with explicit time. Busy outlives both a
-/// single RPC and the window that a fabricated network loss would open.
-#[test]
-fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
-    use crate::{effect::TaskDomainIntent, start::PayloadRef};
-    use novarocks_execution_types::{MaxWait, PlanNodeId, SplitOffer, SplitSequence};
-    use std::sync::Arc;
-
-    let retry = TaskUpdateRetryPolicy::default();
-    let budget = Duration::from_secs(60);
-    let end = Time::from_origin(budget);
-    let beyond_network_window = Time::from_origin(retry.rpc_timeout() + retry.error_duration());
-    let id = OperationIds::new(IdSeed::new(11, 1)).issue();
-    let kind = OperationKind::UpdateTask;
-    let first = SplitSequence::new(1).unwrap();
-    let domain = Arc::new(TaskDomainIntent::SplitAssignment {
-        node: PlanNodeId::new(7).unwrap(),
-        offer: SplitOffer::batch(first, first, true).unwrap(),
-        payload: PayloadRef(NonZeroU64::MIN),
-        queued_bytes: 16,
-    });
-    let original = OperationIntent::UpdateTask {
-        envelope: OperationEnvelope::new(id, kind, MaxWait::default_for(kind)),
-        identity: crate::test_support::remote(1).identity(),
-        domain: domain.clone(),
-    };
-    enum Outcome {
-        Success,
-        Cancel,
-        Expire,
-    }
-    for outcome in [Outcome::Success, Outcome::Cancel, Outcome::Expire] {
-        let mut dispatch = Dispatch::new(OperationWaitCaps::DEFAULT, budget, retry, None);
-        let mut now = Time::ORIGIN;
-        let mut sends = 0;
-        loop {
-            sends += 1;
-            let generation = AttemptActionId::new(NonZeroU64::new(sends).unwrap());
-            let batch = dispatch
-                .batch(now, generation, vec![original.clone()], None)
-                .unwrap();
-            let [
-                OperationIntent::UpdateTask {
-                    envelope,
-                    domain: sent,
-                    ..
-                },
-            ] = batch.items()
-            else {
-                unreachable!()
-            };
-            assert!(Arc::ptr_eq(sent, &domain));
-            assert_eq!(batch.deadline, end);
-            assert_eq!(
-                envelope.max_wait(),
-                MaxWait::new(end.saturating_duration_since(now).min(retry.rpc_timeout())).unwrap()
-            );
-            assert_eq!(dispatch.active.len(), 1);
-            let flight = dispatch.take(generation, id).unwrap();
-            if matches!(outcome, Outcome::Success) && now > beyond_network_window {
-                dispatch.finish(id);
-                break;
-            }
-            dispatch.backoff(now, flight);
-            assert_eq!(dispatch.retries.len(), 1);
-            assert!(dispatch.retry_due(now).is_none());
-            if now > Time::from_origin(retry.rpc_timeout()) && matches!(outcome, Outcome::Cancel) {
-                dispatch.stop_business();
-                break;
-            }
-            let due = dispatch.next_deadline().unwrap();
-            assert!(due > now && due <= end);
-            now = due;
-            if let Some((expired, error)) = dispatch.expire(now) {
-                assert!(matches!(outcome, Outcome::Expire));
-                assert_eq!((expired, now), (id, end));
-                assert!(
-                    matches!(error, TaskExecutionError::OperationDeadlineExpired{waited,..} if waited == budget)
-                );
-                break;
-            }
-            assert_eq!(dispatch.retry_due(now), Some(id));
-            assert!(dispatch.retry_due(now).is_none());
-        }
-        assert!(sends > 1 && dispatch.next_deadline().is_none());
-        assert!(dispatch.active.is_empty());
-    }
+    assert_eq!(pending(&d), 32769);
 }
