@@ -21,14 +21,13 @@
 //! deliberately no second NovaRocks-private statistics payload codec.
 
 use bytes::Bytes;
-use novarocks_connector_types::ConnectorError;
 use novarocks_connector_types::{StatisticsDataVersion, StatisticsMetric};
 
 pub fn statistics_data_version(
     table_uuid: &str,
     snapshot_id: Option<i64>,
-) -> Result<StatisticsDataVersion, ConnectorError> {
-    StatisticsDataVersion::try_new(Bytes::from(format!(
+) -> StatisticsDataVersion {
+    StatisticsDataVersion::new(Bytes::from(format!(
         "iceberg/v1/{table_uuid}/{}",
         snapshot_id
             .map(|snapshot| snapshot.to_string())

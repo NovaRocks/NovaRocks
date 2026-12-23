@@ -187,7 +187,7 @@ mod tests {
     use super::*;
 
     fn data_version(token: &'static [u8]) -> StatisticsDataVersion {
-        StatisticsDataVersion::try_new(Bytes::from_static(token)).expect("bounded data version")
+        StatisticsDataVersion::new(Bytes::from_static(token))
     }
 
     fn evidence_with(
@@ -195,8 +195,7 @@ mod tests {
     ) -> StatisticsEvidence {
         StatisticsEvidence::try_new(
             data_version(b"data-v1"),
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"rev-1"))
-                .expect("bounded evidence revision"),
+            StatisticsEvidenceRevision::new(Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             metrics,
         )
@@ -245,8 +244,7 @@ mod tests {
                 Bytes::from_static(b"table"),
             )
             .expect("table handle"),
-            data_version: StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1"))
-                .expect("data version"),
+            data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
             incarnation,
         }
     }
@@ -305,8 +303,7 @@ mod tests {
 
         let foreign_evidence = StatisticsEvidence::try_new(
             data_version(b"data-v2"),
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"rev-1"))
-                .expect("bounded evidence revision"),
+            StatisticsEvidenceRevision::new(Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             BTreeMap::new(),
         )
@@ -418,7 +415,7 @@ mod tests {
         let epoch = LocalConnectorBindingEpoch::from_bytes([9; 16]);
         let wrong_evidence = StatisticsEvidence::try_new(
             data_version(b"foreign-data"),
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"rev-foreign")).unwrap(),
+            StatisticsEvidenceRevision::new(Bytes::from_static(b"rev-foreign")),
             StatisticsRowCoverage::AllVisibleRows,
             BTreeMap::new(),
         )

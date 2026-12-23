@@ -190,16 +190,16 @@ impl Projection {
         &self,
         request: &FrozenRequest,
         operation: &IcebergCommitOperation,
-        journal: &PublicationJournal<StatisticsReceipt>,
+        journal: &PublicationJournal<()>,
     ) -> crate::iceberg::Result<()> {
-        let (evidence, receipt) = self.prepare_evidence(request, operation)?;
-        journal.record(evidence, receipt, request)
+        let evidence = self.prepare_evidence(request, operation)?;
+        journal.record(evidence, (), request)
     }
     pub(super) fn prepare_evidence(
         &self,
         request: &FrozenRequest,
         operation: &IcebergCommitOperation,
-    ) -> crate::iceberg::Result<(ExternalMutationEvidence, StatisticsReceipt)> {
+    ) -> crate::iceberg::Result<ExternalMutationEvidence> {
         if request.shape() != RequestShape::MetadataOnly
             || request.identifier() != &self.target
             || request.target_ref() != "main"
@@ -246,7 +246,7 @@ impl Projection {
             }));
         }
         let bytes = encoded.bytes;
-        let evidence = ExternalMutationEvidence::try_new(
+        ExternalMutationEvidence::try_new(
             STATISTICS_PUBLICATION_EVIDENCE_VERSION,
             self.descriptor.clone(),
             self.incarnation,
@@ -254,23 +254,10 @@ impl Projection {
             STATISTICS_OPERATION_KIND,
             Bytes::from(bytes),
         )
-        .map_err(preparation_error)?;
-        let receipt = StatisticsReceipt::try_new(
-            self.descriptor.clone(),
-            self.incarnation,
-            self.operation_id,
-            self.data_version.clone(),
-            self.revision.clone(),
-            Bytes::from(statistics.statistics_path.clone()),
-        )
-        .map_err(preparation_error)?;
-        Ok((evidence, receipt))
+        .map_err(preparation_error)
     }
 
-    pub(super) fn preflight_callback(
-        &self,
-        journal: &PublicationJournal<StatisticsReceipt>,
-    ) -> RecoveryPreflight {
+    pub(super) fn preflight_callback(&self, journal: &PublicationJournal<()>) -> RecoveryPreflight {
         let projection = self.clone();
         let journal = journal.clone();
         Arc::new(move |request, operation| projection.preflight(request, operation, &journal))
@@ -310,9 +297,9 @@ fn run_publication(
     intent: OperationIntent,
     preparer: Arc<dyn Preparer>,
     publisher: Arc<dyn Publisher>,
-    journal: &PublicationJournal<StatisticsReceipt>,
+    journal: &PublicationJournal<()>,
     policy: RetryPolicy,
-) -> ExternalMutationOutcome<StatisticsReceipt> {
+) -> ExternalMutationOutcome<()> {
     let run_operation = operation.clone();
     match operation.runtime().block_on(async move {
         attempt::run(
@@ -353,7 +340,7 @@ pub(super) fn publish(
     session: IcebergStatisticsCollectionSession,
     drafts: Vec<StatisticsArtifactDraft>,
     revision: StatisticsEvidenceRevision,
-) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError> {
+) -> Result<ExternalMutationOutcome<()>, ConnectorError> {
     let snapshot_id = session
         .snapshot_id
         .ok_or_else(|| corrupt("Statistics session has no measured snapshot"))?;
@@ -551,12 +538,10 @@ mod tests {
                 uuid: metadata.uuid(),
                 snapshot_id: 7,
                 sequence_number: 1,
-                data_version: StatisticsDataVersion::try_new(Bytes::from_static(
+                data_version: StatisticsDataVersion::new(Bytes::from_static(
                     b"measured-snapshot-7",
-                ))
-                .unwrap(),
-                revision: StatisticsEvidenceRevision::try_new(Bytes::from_static(b"revision-7"))
-                    .unwrap(),
+                )),
+                revision: StatisticsEvidenceRevision::new(Bytes::from_static(b"revision-7")),
             };
             Self {
                 _runtime: runtime,
@@ -598,7 +583,7 @@ mod tests {
             &self,
             publisher: Arc<TestPublisher>,
             preparer: Arc<dyn Preparer>,
-        ) -> ExternalMutationOutcome<StatisticsReceipt> {
+        ) -> ExternalMutationOutcome<()> {
             run_publication(
                 &self.operation,
                 self.projection.intent().unwrap(),
@@ -665,7 +650,7 @@ mod tests {
         metadata: Mutex<TableMetadata>,
         metadata_location: String,
         projection: Projection,
-        journal: PublicationJournal<StatisticsReceipt>,
+        journal: PublicationJournal<()>,
         behavior: Behavior,
         sends: AtomicUsize,
         loads: AtomicUsize,
@@ -703,7 +688,7 @@ mod tests {
             if matches!(self.behavior, Behavior::RefuseCapacity) {
                 let mut projection = self.projection.clone();
                 projection.data_version =
-                    StatisticsDataVersion::try_new(Bytes::from(vec![b'x'; 65500])).unwrap();
+                    StatisticsDataVersion::new(Bytes::from(vec![b'x'; 65500]));
                 return projection.preflight(request, operation, &self.journal);
             }
             self.projection.preflight(request, operation, &self.journal)
@@ -792,14 +777,13 @@ mod tests {
         rig._runtime.block_on(async {
             let ready = source.finish().await.unwrap();
             let StatisticsPublicationReady::Committed {
-                ref receipt,
+                effect: ExternalMutationEffect::Applied,
                 finalization: ExternalMutationFinalization::Complete,
                 ..
             } = ready
             else {
-                panic!("actual committed frontier must retain its needed receipt");
+                panic!("expected applied statistics before cleanup");
             };
-            assert_eq!(receipt.operation_id(), rig.projection.operation_id);
             assert!(!publisher.journal.cleanup_inventory_is_disposed());
             assert!(exists(&publisher.paths.lock().unwrap()[0]));
             assert_eq!(source.finish().await.unwrap(), ready);
@@ -863,15 +847,14 @@ mod tests {
         let publisher = rig.publisher(append_snapshot(rig.metadata.clone(), 8), Behavior::Commit);
         let outcome = rig.run(publisher.clone(), rig.preparer());
         let ExternalMutationOutcome::KnownCommitted {
-            receipt,
+            effect: ExternalMutationEffect::Applied,
+            cleanup: ExternalMutationFinalization::Complete,
             finalization: ExternalMutationFinalization::Complete,
             ..
         } = outcome
         else {
             panic!("expected committed statistics")
         };
-        assert_eq!(receipt.operation_id(), rig.projection.operation_id);
-        assert_eq!(receipt.data_version(), &rig.projection.data_version);
         let metadata = publisher.metadata.lock().unwrap();
         assert_eq!(metadata.current_snapshot_id(), Some(8));
         let statistics = metadata.statistics_for_snapshot(7).unwrap();

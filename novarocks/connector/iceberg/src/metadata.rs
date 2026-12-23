@@ -2012,7 +2012,7 @@ pub(crate) fn build_table_metadata_with_domains(
     let statistics_data_version = crate::statistics_codec::statistics_data_version(
         &metadata.uuid().to_string(),
         projected_snapshot,
-    )?;
+    );
     let data_projection = crate::typed_read::runtime::IcebergReadProjection::for_state_owner(
         crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
     );

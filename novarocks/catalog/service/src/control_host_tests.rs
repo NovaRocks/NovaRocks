@@ -486,8 +486,8 @@ impl StatisticsReader for TestStatistics {
         _request: StatisticsReadRequest,
     ) -> Result<StatisticsEvidence, ConnectorError> {
         StatisticsEvidence::try_new(
-            StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1"))?,
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"evidence-v1"))?,
+            StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
+            StatisticsEvidenceRevision::new(Bytes::from_static(b"evidence-v1")),
             StatisticsRowCoverage::AllVisibleRows,
             Default::default(),
         )

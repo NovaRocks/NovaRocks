@@ -372,12 +372,11 @@ mod tests {
         coverage: StatisticsRowCoverage,
         relation: StatisticsBasisRelation,
     ) -> StatisticsEvidence {
-        let queried =
-            StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"queried")).unwrap();
-        let basis = StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"basis")).unwrap();
+        let queried = StatisticsDataVersion::new(bytes::Bytes::from_static(b"queried"));
+        let basis = StatisticsDataVersion::new(bytes::Bytes::from_static(b"basis"));
         StatisticsEvidence::try_new(
             queried,
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"revision")).unwrap(),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"revision")),
             coverage,
             [(
                 StatisticsMetric::AverageSize {

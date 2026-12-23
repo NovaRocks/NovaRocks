@@ -711,8 +711,7 @@ mod unified_tests {
                 Bytes::from_static(b"orders"),
             )
             .expect("table handle"),
-            data_version: StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1"))
-                .expect("data version"),
+            data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
         });
         binding.admission = QueryTableBindingAdmission::Exact(planning_pin);
         binding

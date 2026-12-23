@@ -216,7 +216,7 @@ struct FakeSession {
     adapter: WriteRuntimeAdapter<FakeConnector>,
     binding_key: LocalConnectorBindingKey,
     targets: usize,
-    statistics: bool,
+    statistics_fields: Vec<Option<i32>>,
     recorded: Arc<Mutex<Recorded>>,
     finish_outcome: Mutex<Option<ExternalMutationOutcome<ConnectorWriteReceipt>>>,
 }
@@ -755,9 +755,9 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
                     ],
                 };
                 let target = ConnectorWriteTargetPlan::new(ordinal, handle, input.clone());
-                if !self.statistics {
+                let Some(&Some(field_id)) = self.statistics_fields.get(index) else {
                     return Ok(target);
-                }
+                };
                 let requirement = StatisticsRequiredAggregation::try_new(
                     StatisticsScanColumn::try_new(
                         0,
@@ -769,7 +769,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
                     )?,
                     "$test_stat",
                     StatisticsArtifactIdentity::try_new(
-                        vec![i32::try_from(index + 1).expect("bounded field id")],
+                        vec![field_id],
                         "test/blob",
                     )?,
                 )?;
@@ -1142,7 +1142,7 @@ fn unopened_fixture_with_encoder(
         adapter: adapter.clone(),
         binding_key,
         targets,
-        statistics: false,
+        statistics_fields: Vec::new(),
         recorded: Arc::clone(&recorded),
         finish_outcome: Mutex::new(Some(outcome)),
     });
@@ -1167,6 +1167,14 @@ fn unopened_fixture_with_encoder(
 }
 
 fn fixture_with_statistics(targets: usize) -> Fixture {
+    fixture_with_statistics_fields(
+        (1..=targets)
+            .map(|index| Some(i32::try_from(index).unwrap()))
+            .collect(),
+    )
+}
+
+fn fixture_with_statistics_fields(statistics_fields: Vec<Option<i32>>) -> Fixture {
     let adapter = adapter();
     let binding_key = LocalConnectorBindingKey {
         catalog_name: catalog_handle().catalog_name().clone(),
@@ -1176,8 +1184,8 @@ fn fixture_with_statistics(targets: usize) -> Fixture {
     let session_control = Arc::new(FakeSession {
         adapter: adapter.clone(),
         binding_key,
-        targets,
-        statistics: true,
+        targets: statistics_fields.len(),
+        statistics_fields,
         recorded: Arc::clone(&recorded),
         finish_outcome: Mutex::new(Some(ExternalMutationOutcome::KnownUncommitted {
             failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
@@ -2808,6 +2816,41 @@ fn statistics_artifacts_follow_the_prepared_set_into_the_single_commit() {
     assert_eq!(recorded.statistics[0].draft().body().as_ref(), b"zero");
     assert_eq!(recorded.statistics[1].target().get(), 1);
     assert_eq!(recorded.statistics[1].draft().body().as_ref(), b"one");
+}
+
+// Exercise the session's cross-computation identity set, before Iceberg unions bodies.
+#[test]
+fn statistics_on_the_same_field_are_unique_within_each_target_across_computations() {
+    let fixture = fixture_with_statistics_fields(vec![Some(7), None, None, None, None, Some(7)]);
+    let receive = |target, body| {
+        fixture
+            .session
+            .receive_for_test(DecodedPreparedWriteSet::for_test_with_statistics(
+                2,
+                Vec::new(),
+                vec![statistics_artifact(target, 7, body)],
+            ))
+    };
+    receive(0, b"first").unwrap();
+    let duplicate = receive(0, b"duplicate").unwrap_err();
+    assert_eq!(duplicate.kind(), ConnectorErrorKind::InvalidRequest);
+    assert_eq!(fixture.session.accumulated_row_count().unwrap(), 2);
+    assert_eq!(fixture.recorded.lock().unwrap().finish, 0);
+    receive(5, b"second").unwrap();
+    let _ = fixture.session.publish_for_test(request_context());
+    let recorded = fixture.recorded.lock().unwrap();
+    assert_eq!(recorded.finish, 1);
+    assert_eq!(recorded.finish_rows, 4);
+    assert_eq!(recorded.statistics.len(), 2);
+    for (artifact, (target, body)) in recorded
+        .statistics
+        .iter()
+        .zip([(0, b"first".as_slice()), (5, b"second".as_slice())])
+    {
+        assert_eq!(artifact.target().get(), target);
+        assert_eq!(artifact.draft().identity().input_fields(), &[7]);
+        assert_eq!(artifact.draft().body().as_ref(), body);
+    }
 }
 
 #[test]

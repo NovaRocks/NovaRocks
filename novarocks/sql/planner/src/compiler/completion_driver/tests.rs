@@ -1499,8 +1499,7 @@ fn available_statistics_evidence_with_average_size(
         StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
         StatisticsNumericNature, StatisticsRowCoverage,
     };
-    let basis = StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"frozen-data"))
-        .expect("data version");
+    let basis = StatisticsDataVersion::new(bytes::Bytes::from_static(b"frozen-data"));
     let mut metrics = std::collections::BTreeMap::from([(
         StatisticsMetric::RowCount,
         StatisticsMetricState::Available(StatisticsMetricObservation::new(
@@ -1537,8 +1536,7 @@ fn available_statistics_evidence_with_average_size(
         }],
         evidence: StatisticsEvidence::try_new(
             basis.clone(),
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"frozen-revision"))
-                .expect("evidence revision"),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"frozen-revision")),
             StatisticsRowCoverage::AllVisibleRows,
             metrics,
         )

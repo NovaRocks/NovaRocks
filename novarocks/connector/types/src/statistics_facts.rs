@@ -15,28 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{
-    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
-    LocalConnectorBindingEpoch,
-};
+use crate::{ConnectorError, ConnectorErrorKind};
 use arrow_schema::DataType;
 use bytes::Bytes;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fmt, sync::Arc};
-
-/// Maximum size of one connector-owned data-version, evidence-revision, plan,
-/// result, or receipt payload. The values may cross a durable FE boundary but
-/// are never executable code or BE runtime state.
-pub const MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES: usize = 64 * 1024;
-
-/// Maximum number of columns addressed by one statistics operation.
-pub const MAX_CONNECTOR_STATISTICS_COLUMNS: usize = 1024;
-
-/// Maximum number of independently requested column metrics in one connector
-/// read. Each bounded column can request every currently defined column metric;
-/// a request may additionally contain the single table-level
-/// [`StatisticsMetric::RowCount`] metric.
-pub const MAX_CONNECTOR_STATISTICS_METRICS: usize = MAX_CONNECTOR_STATISTICS_COLUMNS * 5;
 
 /// Opaque connector token that pins a table's data state. It is deliberately
 /// distinct from `ConnectorTableMetadata::version`, whose current connectors
@@ -45,8 +28,8 @@ pub const MAX_CONNECTOR_STATISTICS_METRICS: usize = MAX_CONNECTOR_STATISTICS_COL
 pub struct StatisticsDataVersion(Bytes);
 
 impl StatisticsDataVersion {
-    pub fn try_new(bytes: Bytes) -> Result<Self, ConnectorError> {
-        bounded_payload(bytes, "statistics data version").map(Self)
+    pub fn new(bytes: Bytes) -> Self {
+        Self(bytes)
     }
 
     pub fn as_bytes(&self) -> &Bytes {
@@ -66,8 +49,8 @@ impl fmt::Debug for StatisticsDataVersion {
 pub struct StatisticsEvidenceRevision(Bytes);
 
 impl StatisticsEvidenceRevision {
-    pub fn try_new(bytes: Bytes) -> Result<Self, ConnectorError> {
-        bounded_payload(bytes, "statistics evidence revision").map(Self)
+    pub fn new(bytes: Bytes) -> Self {
+        Self(bytes)
     }
 
     pub fn as_bytes(&self) -> &Bytes {
@@ -119,14 +102,6 @@ impl StatisticsMetricRequest {
                 "statistics metric request must not be empty",
             ));
         }
-        let column_metrics = metrics.iter().filter_map(metric_column);
-        let column_metric_count = column_metrics.clone().count();
-        if column_metric_count > MAX_CONNECTOR_STATISTICS_METRICS {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "statistics metric request exceeds the column metric limit",
-            ));
-        }
         if metrics
             .iter()
             .collect::<std::collections::BTreeSet<_>>()
@@ -136,16 +111,6 @@ impl StatisticsMetricRequest {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "statistics metric request contains a duplicate metric",
-            ));
-        }
-        if column_metrics
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            > MAX_CONNECTOR_STATISTICS_COLUMNS
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "statistics metric request exceeds the column limit",
             ));
         }
         for metric in &metrics {
@@ -178,18 +143,18 @@ pub enum StatisticsColumnSelection {
 
 impl StatisticsColumnSelection {
     pub fn explicit(columns: Vec<Arc<str>>) -> Result<Self, ConnectorError> {
-        if columns.len() > MAX_CONNECTOR_STATISTICS_COLUMNS {
+        if columns.is_empty() {
             return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "statistics column selection exceeds the column limit",
+                ConnectorErrorKind::InvalidRequest,
+                "statistics column selection must not be empty",
             ));
         }
         let mut normalized = std::collections::BTreeSet::new();
         for column in &columns {
-            if column.is_empty() || column.len() > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES {
+            if column.is_empty() {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
-                    "statistics column name is empty or exceeds the payload limit",
+                    "statistics column name must not be empty",
                 ));
             }
             if !normalized.insert(column.to_ascii_lowercase()) {
@@ -272,15 +237,6 @@ pub enum StatisticsMetricValue {
     I64(i64),
     F64(f64),
     Bytes(Bytes),
-}
-
-impl StatisticsMetricValue {
-    pub fn try_bytes(bytes: Bytes) -> Result<Self, ConnectorError> {
-        Ok(Self::Bytes(bounded_payload(
-            bytes,
-            "statistics metric value",
-        )?))
-    }
 }
 
 /// One provided metric value together with the three per-metric facts that
@@ -500,10 +456,10 @@ impl StatisticsScanColumn {
         value_type: novarocks_scalar_types::FunctionValueType,
     ) -> Result<Self, ConnectorError> {
         let name = name.into();
-        if name.is_empty() || name.len() > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES {
+        if name.is_empty() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "statistics scan column name is empty or exceeds the payload limit",
+                "statistics scan column name must not be empty",
             ));
         }
         value_type.validate().map_err(|error| {
@@ -537,69 +493,6 @@ impl StatisticsScanColumn {
 
     pub fn nullable(&self) -> bool {
         self.value_type.nullable()
-    }
-}
-
-#[derive(Clone, Eq, PartialEq)]
-pub struct StatisticsReceipt {
-    descriptor: CatalogConnectorBinding,
-    incarnation: LocalConnectorBindingEpoch,
-    operation_id: ConnectorMutationOperationId,
-    data_version: StatisticsDataVersion,
-    evidence_revision: StatisticsEvidenceRevision,
-    connector_payload: Bytes,
-}
-
-impl StatisticsReceipt {
-    pub fn try_new(
-        descriptor: CatalogConnectorBinding,
-        incarnation: LocalConnectorBindingEpoch,
-        operation_id: ConnectorMutationOperationId,
-        data_version: StatisticsDataVersion,
-        evidence_revision: StatisticsEvidenceRevision,
-        connector_payload: Bytes,
-    ) -> Result<Self, ConnectorError> {
-        Ok(Self {
-            descriptor,
-            incarnation,
-            operation_id,
-            data_version,
-            evidence_revision,
-            connector_payload: bounded_payload(connector_payload, "statistics receipt")?,
-        })
-    }
-
-    pub fn descriptor(&self) -> &CatalogConnectorBinding {
-        &self.descriptor
-    }
-    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
-        self.incarnation
-    }
-    pub const fn operation_id(&self) -> ConnectorMutationOperationId {
-        self.operation_id
-    }
-    pub fn data_version(&self) -> &StatisticsDataVersion {
-        &self.data_version
-    }
-    pub fn evidence_revision(&self) -> &StatisticsEvidenceRevision {
-        &self.evidence_revision
-    }
-    pub fn connector_payload(&self) -> &Bytes {
-        &self.connector_payload
-    }
-}
-
-impl fmt::Debug for StatisticsReceipt {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("StatisticsReceipt")
-            .field("descriptor", &self.descriptor)
-            .field("incarnation", &self.incarnation)
-            .field("operation_id", &self.operation_id)
-            .field("data_version", &self.data_version)
-            .field("evidence_revision", &self.evidence_revision)
-            .field("connector_payload_len", &self.connector_payload.len())
-            .finish()
     }
 }
 
@@ -643,16 +536,6 @@ pub struct StatisticsSummaryColumn {
 pub struct TableStatisticsSummary {
     pub row_count: u64,
     pub columns: Vec<StatisticsSummaryColumn>,
-}
-
-fn bounded_payload(bytes: Bytes, label: &str) -> Result<Bytes, ConnectorError> {
-    if bytes.len() > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!("{label} exceeds 64 KiB"),
-        ));
-    }
-    Ok(bytes)
 }
 
 fn metric_column(metric: &StatisticsMetric) -> Option<&str> {

@@ -4676,7 +4676,7 @@ mod tests {
     }
 
     fn version(token: &'static [u8]) -> StatisticsDataVersion {
-        StatisticsDataVersion::try_new(bytes::Bytes::from_static(token)).expect("data version")
+        StatisticsDataVersion::new(bytes::Bytes::from_static(token))
     }
 
     fn observed(
@@ -4712,8 +4712,7 @@ mod tests {
         let queried = version(b"data-v1");
         let evidence = StatisticsEvidence::try_new(
             queried.clone(),
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"rev-1"))
-                .expect("revision"),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             std::collections::BTreeMap::from([
                 (
@@ -4775,8 +4774,7 @@ mod tests {
         let queried = version(b"data-v1");
         let evidence = StatisticsEvidence::try_new(
             queried.clone(),
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"rev-1"))
-                .expect("revision"),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             std::collections::BTreeMap::from([(
                 StatisticsMetric::ThetaNdv {
@@ -4805,8 +4803,7 @@ mod tests {
         let queried = version(b"data-v1");
         let evidence = StatisticsEvidence::try_new(
             queried,
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"rev-1"))
-                .expect("revision"),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             std::collections::BTreeMap::from([(
                 StatisticsMetric::ThetaNdv {
@@ -4834,8 +4831,7 @@ mod tests {
         let queried = version(b"data-v1");
         let evidence = StatisticsEvidence::try_new(
             queried,
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"rev-1"))
-                .expect("revision"),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             std::collections::BTreeMap::from([(
                 StatisticsMetric::ThetaNdv {
@@ -4864,8 +4860,7 @@ mod tests {
         let queried = version(b"data-v1");
         let evidence = StatisticsEvidence::try_new(
             queried.clone(),
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"rev-1"))
-                .expect("revision"),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             std::collections::BTreeMap::from([(
                 StatisticsMetric::RowCount,
@@ -4890,8 +4885,7 @@ mod tests {
         let unsafe_integer = (1_i64 << 53) + 1;
         let evidence = StatisticsEvidence::try_new(
             queried.clone(),
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"rev-1"))
-                .expect("revision"),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             std::collections::BTreeMap::from([(
                 StatisticsMetric::Minimum {

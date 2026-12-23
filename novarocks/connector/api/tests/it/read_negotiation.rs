@@ -547,8 +547,7 @@ fn statistics_request(
         table: ConnectorTableHandle::try_new(owner, bytes::Bytes::from_static(b"table-v1"))
             .expect("table handle"),
         narrowed_read,
-        data_version: StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"data-v1"))
-            .expect("data version"),
+        data_version: StatisticsDataVersion::new(bytes::Bytes::from_static(b"data-v1")),
         metrics: StatisticsMetricRequest::try_new(vec![StatisticsMetric::RowCount])
             .expect("metrics"),
         context: ConnectorRequestContext::try_new(

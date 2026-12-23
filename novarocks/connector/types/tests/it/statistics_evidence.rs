@@ -26,11 +26,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn data_version(token: &'static [u8]) -> StatisticsDataVersion {
-    StatisticsDataVersion::try_new(Bytes::from_static(token)).expect("data version")
+    StatisticsDataVersion::new(Bytes::from_static(token))
 }
 
 fn revision() -> StatisticsEvidenceRevision {
-    StatisticsEvidenceRevision::try_new(Bytes::from_static(b"rev-1")).expect("revision")
+    StatisticsEvidenceRevision::new(Bytes::from_static(b"rev-1"))
 }
 
 fn theta() -> StatisticsMetric {

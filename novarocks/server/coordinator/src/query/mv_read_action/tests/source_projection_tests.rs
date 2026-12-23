@@ -523,7 +523,7 @@ impl SourceFixture {
         )
     }
     fn statistics_version(snapshot: i64) -> StatisticsDataVersion {
-        StatisticsDataVersion::try_new(Bytes::copy_from_slice(&snapshot.to_be_bytes())).unwrap()
+        StatisticsDataVersion::new(Bytes::copy_from_slice(&snapshot.to_be_bytes()))
     }
     fn metadata_for_projection(
         &self,
@@ -1445,7 +1445,7 @@ impl StatisticsReader for SourceFixture {
             .collect();
         StatisticsEvidence::try_new(
             data_version.clone(),
-            StatisticsEvidenceRevision::try_new(data_version.as_bytes().clone())?,
+            StatisticsEvidenceRevision::new(data_version.as_bytes().clone()),
             StatisticsRowCoverage::AllVisibleRows,
             metrics,
         )

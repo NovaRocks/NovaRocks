@@ -678,11 +678,17 @@ fn assert_snapshot_metadata_projects_to_schema_without_current_partition_members
     );
     assert_eq!(
         to.statistics_data_version,
-        Some(crate::statistics_codec::statistics_data_version(&uuid, Some(101)).unwrap())
+        Some(crate::statistics_codec::statistics_data_version(
+            &uuid,
+            Some(101)
+        ))
     );
     assert_eq!(
         current.statistics_data_version,
-        Some(crate::statistics_codec::statistics_data_version(&uuid, Some(102)).unwrap())
+        Some(crate::statistics_codec::statistics_data_version(
+            &uuid,
+            Some(102)
+        ))
     );
     let current_revision = connector
         .exact_semantic_revision(&to.table, ConnectorReadSelector::Current)

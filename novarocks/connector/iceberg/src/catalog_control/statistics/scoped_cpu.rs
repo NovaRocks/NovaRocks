@@ -33,7 +33,7 @@ use novarocks_connector_api::connector::{
 use std::sync::{Mutex, Weak};
 
 type PublicationResult = Result<async_publication::PreparedStatisticsPublication, ConnectorError>;
-type EvidenceResult = crate::iceberg::Result<(ExternalMutationEvidence, StatisticsReceipt)>;
+type EvidenceResult = crate::iceberg::Result<ExternalMutationEvidence>;
 #[path = "scoped_capture.rs"]
 pub(crate) mod scoped_capture;
 #[path = "scoped_prepared_source.rs"]
@@ -146,7 +146,7 @@ enum CpuBody {
         projection: publication::Projection,
         request: Option<FrozenRequest>,
         operation: IcebergCommitOperation,
-        journal: PublicationJournal<StatisticsReceipt>,
+        journal: PublicationJournal<()>,
         result: Option<EvidenceResult>,
     },
 }
@@ -482,7 +482,7 @@ impl IcebergMetadataCpuOriginal {
         projection: publication::Projection,
         request: FrozenRequest,
         operation: IcebergCommitOperation,
-        journal: PublicationJournal<StatisticsReceipt>,
+        journal: PublicationJournal<()>,
     ) -> Arc<Self> {
         Self::new(
             projection.descriptor.clone(),
@@ -594,30 +594,23 @@ impl IcebergMetadataCpuOriginal {
                     drafts.as_ref().expect("same original drafts").clone(),
                 );
                 *result = Some(normalized.and_then(|normalized| {
-                    let revision = collection_revision(
-                        &session.data_version,
-                        session.operation_id,
-                        &session.expectations,
-                    )?;
                     if normalized.is_empty() {
-                        Ok(async_publication::PreparedStatisticsPublication::NoOp(
-                            statistics_receipt(
-                                &session.connector,
-                                session.operation_id,
-                                session.data_version.clone(),
-                                revision,
-                                Bytes::new(),
-                                ExternalMutationEffect::NoOp,
-                            )?,
+                        Ok(async_publication::PreparedStatisticsPublication::Settled(
+                            Box::new(empty_collection_outcome()),
                         ))
                     } else {
+                        let revision = collection_revision(
+                            &session.data_version,
+                            session.operation_id,
+                            &session.expectations,
+                        );
                         Ok(async_publication::PreparedStatisticsPublication::Active(
-                            async_publication::StatisticsPublicationSource::new(
+                            Box::new(async_publication::StatisticsPublicationSource::new(
                                 session,
                                 normalized,
                                 revision,
                                 cpu.clone(),
-                            )?,
+                            )?),
                         ))
                     }
                 }));
@@ -716,11 +709,9 @@ impl IcebergMetadataCpuOriginal {
         };
         let result = result.take().expect("actual evidence CPU result");
         let outcome = match result {
-            Ok((evidence, receipt)) => journal.record(
-                evidence,
-                receipt,
-                request.as_ref().expect("same frozen request"),
-            ),
+            Ok(evidence) => {
+                journal.record(evidence, (), request.as_ref().expect("same frozen request"))
+            }
             Err(error) => Err(error),
         };
         // No clone/remint. A journal callback panic above retains the request
