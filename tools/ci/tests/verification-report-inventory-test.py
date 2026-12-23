@@ -60,6 +60,16 @@ class InventoryTests(unittest.TestCase):
         with patch('verification.report_inventory.write_record', side_effect=OSError('disk')):
             self.assertEqual(self.observer.read('stages', lambda: {'stages': []}), {'stages': []})
 
+    def test_sql_dispatch_does_not_depend_on_optional_retention(self):
+        self.observer.source = {'dirty': True}
+        case = dict(id='sql-case:s/c', case='c', explicit_only=False, conditions={'spark': True},
+                    disabled_reason=None, owned_inputs=[])
+        document = dict(schema=1, suites=[dict(name='s', cases=[case])])
+        with patch('verification.report_inventory.write_record', side_effect=OSError('disk')) as write:
+            native = self.observer.read('sql', lambda: document)
+            write.assert_called_once()
+        self.assertEqual(cli.sql_scope(native)['s']['sql-case:s/c']['inputs'], ['spark'])
+
     def test_shared_versions_and_paused_instance(self):
         def git(*args):
             subprocess.run(['git', *args], cwd=self.root, check=True, capture_output=True)

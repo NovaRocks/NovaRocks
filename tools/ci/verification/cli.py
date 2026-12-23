@@ -32,7 +32,7 @@ from pathlib import Path
 import subprocess
 
 from . import functional, run, run_store
-from .declarations import native_selector_requests, validate_declarations
+from .declarations import native_selector_requests, sql_scope, validate_declarations
 from .materials import read_json
 from .model import Scope
 from .record import write_record
@@ -94,7 +94,7 @@ def declarations(repo, inputs, observer=None):
                 unit = run.UnitKey.parse(row['unit'])
                 row['expression'] = run._rust_expression(Scope(str(unit), (unit,)), bindings['binaries'],
                                                           packages, listing)
-    value.update(stages=native['stages']['stages'], prepared=str(inputs),
+    value.update(sql_scope=sql_scope(native['sql']), stages=native['stages']['stages'], prepared=str(inputs),
                  preparation_id=run_store.verified_preparation(repo, inputs)['preparation_id'])
     if run.identity_snapshot.source_snapshot(repo) != run_store.verified_preparation(repo, inputs)['source_start']:
         raise ValueError('source state changed while checking declarations')

@@ -19,131 +19,164 @@
 explicit_only = false
 
 [case_conditions.java_timestamptz_write_adaptation]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.java_uuid_write_rejected]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.java_variant_bounds_hint]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.java_variant_dv_delete]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.java_variant_nested_projection]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.java_variant_shredded_read]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.java_variant_timestamp_render]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.java_variant_unshredded_read]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.java_variant_write_rejected]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_affine_write_read_by_spark]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_mor_lineage_spark_read]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_rest_minio_v2_position_delete_read_by_spark]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.rwm16_append_manifests_read_by_spark]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.rwm16_row_delta_manifests_read_by_spark]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.rwm18_metadata_delete_read_by_spark]
+spark = true
 catalogs = ["ice_rest_add_files"]
 
 [case_conditions.spark_fixed_width_writes]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_multi_dv_puffin_novarocks_dml]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_delete_applicability]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_delete_materialization]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_manifest_historical_encoding]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_manifest_lineage_mixed]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_composite_scan_units]
+spark = true
 catalogs = ["ice_rest_add_files"]
 
 [case_conditions.spark_rest_minio_row_group_scan_units]
+spark = true
 catalogs = ["ice_rest_add_files"]
 
 [case_conditions.spark_rest_minio_v3_complex_nested]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_metadata_tables]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_partition_evolution]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_partition_read]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_primitive_types]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_read]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_refs_time_travel]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_row_level_delete]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_schema_evolution]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_rest_minio_v3_schema_readd]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
@@ -151,29 +184,36 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 catalogs = ["ice_rest_add_files"]
 
 [case_conditions.spark_rest_minio_v3_update_merge]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_v2_upgrade_first_novarocks_write]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_v2_upgrade_lineage_mor]
+spark = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_v2_upgrade_optimize_unnumbered_history]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_v3_optimize_preserves_row_ids]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.trc6c_temporal_add_files_range]
+spark = true
 catalogs = ["ice_rest_add_files"]
 
 [case_conditions.writer_wide_page]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
