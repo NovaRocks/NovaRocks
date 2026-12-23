@@ -326,3 +326,145 @@ fn normalize(
         Ok(Term::And(terms))
     }
 }
+
+mod estimate;
+use estimate::{Estimate, Lane};
+
+fn converted_facts(arena: &ScalarArena, expr: ScalarId, base: GroundedColumn) -> GroundedColumn {
+    use novarocks_scalar_types::TrinoCastMode;
+    let (child, try_cast) = match arena.node(expr) {
+        ScalarNode::Nested(inner) => return converted_facts(arena, *inner, base),
+        ScalarNode::Cast {
+            child, cast_mode, ..
+        } => (*child, *cast_mode == Some(TrinoCastMode::Try)),
+        _ => return base,
+    };
+    let mut c = converted_facts(arena, child, base);
+    let src = arena.data_type(child);
+    let dst = arena.data_type(expr);
+    if try_cast {
+        c.nulls = None;
+    }
+    if arena.value_type(expr).logical_type() != arena.value_type(child).logical_type()
+        || (src != dst && !(src.is_numeric() && dst.is_numeric()))
+    {
+        c.bounds = None;
+    } else if dst.is_integer()
+        && let Some((lo, hi)) = c.bounds
+    {
+        let (lo, hi) = (lo.round(), hi.round());
+        c.bounds = Some((lo, hi));
+        c.ndv = c.ndv.map(|n| n.min(hi - lo + 1.));
+    }
+    c
+}
+
+fn write_cost(stat: &mut ColumnStatistic, c: GroundedColumn) {
+    (stat.min_value, stat.max_value) = c.bounds.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
+    stat.nulls_fraction = c.nulls.unwrap_or(0.);
+    stat.nulls_estimated = c.nulls.is_some();
+    if let Some(n) = c.ndv {
+        if stat.trusted_ndv_value() != Some(n) {
+            stat.set_known_ndv(n, Confidence::Estimated, StatsSource::Derived);
+        }
+    } else if stat.trusted_ndv_value().is_some() {
+        stat.ndv = ColumnStatistic::unknown().ndv;
+    }
+}
+
+pub(super) fn projected(arena: &ScalarArena, expr: ScalarId, stat: &mut ColumnStatistic) {
+    let facts = converted_facts(arena, expr, Lane::Cost.facts(stat));
+    write_cost(stat, facts);
+    stat.grounded = Default::default();
+}
+
+pub(super) fn evaluate(
+    arena: &ScalarArena,
+    columns: &HashMap<ColumnId, ColumnStatistic>,
+    ids: &[ScalarId],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(Estimate, Estimate), SqlCompileError> {
+    let term = normalize(arena, ids, work)?;
+    let run = |lane, work: &mut CompileCheckpoints<'_>| {
+        group::Input {
+            arena,
+            lane,
+            columns,
+        }
+        .evaluate(&term, &HashMap::new(), work)
+    };
+    Ok((run(Lane::Cost, work)?, run(Lane::Grounded, work)?))
+}
+
+pub(super) fn publish(stats: &mut Statistics, cost: Estimate, grounded: Estimate) {
+    (stats.output_row_count, stats.row_count_confidence) = apply_filter(
+        stats.output_row_count,
+        stats.row_count_confidence,
+        cost.ratio,
+    );
+    stats.grounded_rows = stats.grounded_rows.map(|n| (n * grounded.ratio).max(1.));
+    for (id, c) in cost.columns {
+        if let Some(stat) = stats.column_statistics.get_mut(&id) {
+            write_cost(stat, c);
+        }
+    }
+    for (id, c) in grounded.columns {
+        if let Some(stat) = stats.column_statistics.get_mut(&id) {
+            stat.grounded = c;
+        }
+    }
+    cap_column_ndvs(&mut stats.column_statistics, stats.output_row_count);
+    stats.cap_grounded_ndvs();
+}
+
+pub(super) fn timestamps(
+    arena: &ScalarArena,
+    rows: &[Vec<ScalarId>],
+    idx: usize,
+    out: &OutputColumn,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<ColumnStatistic>, SqlCompileError> {
+    let mut keys = std::collections::HashSet::new();
+    let mut low = f64::INFINITY;
+    let mut high = f64::NEG_INFINITY;
+    let mut complete = true;
+    let mut nulls = 0;
+    for row in rows {
+        work.step()?;
+        let Some(&expr) = row.get(idx) else {
+            return Ok(None);
+        };
+        match endpoint::read(arena, expr, work)? {
+            Endpoint::Null => nulls += 1,
+            Endpoint::Value(Point {
+                key: Key::Temporal(key),
+                coordinate,
+            }) => {
+                keys.insert(key);
+                if let Some(x) = coordinate {
+                    low = low.min(x);
+                    high = high.max(x)
+                } else {
+                    complete = false;
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+    let bounds = (complete && !keys.is_empty()).then_some((low, high));
+    let ndv = keys.len().max(1) as f64;
+    let nulls = nulls as f64 / rows.len() as f64;
+    let mut stat = ColumnStatistic::for_type(out.value_type.data_type()).with_known_ndv(
+        ndv,
+        Confidence::Exact,
+        StatsSource::Derived,
+    );
+    stat.grounded = GroundedColumn {
+        ndv: Some(ndv),
+        bounds,
+        nulls: Some(nulls),
+    };
+    let facts = stat.grounded;
+    write_cost(&mut stat, facts);
+    Ok(Some(stat))
+}
