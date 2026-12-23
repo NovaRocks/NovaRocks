@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle, runtime-role]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0377
+    scope: "Resolve only the deferred choice of merging node close records. Keep both cores, one writer, receive order, supervision and effective deadlines."
+    link: "ADR-0377-own-remote-operations-and-node-closure-in-the-attempt.md"
 partially-supersedes:
   - id: ADR-0211
     scope: "Only the plan to run FE logical executions on the common control runtime. Worker scheduling, settlement and custody remain unchanged."
