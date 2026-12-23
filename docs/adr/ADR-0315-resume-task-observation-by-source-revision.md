@@ -12,6 +12,9 @@ partially-superseded-by:
   - id: ADR-0350
     scope: "Rules 3 and 4 on ordered Quiesce and membership inference. Keep the applied prefix, generation, source revision and response capacity checks."
     link: "ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md"
+  - id: ADR-0373
+    scope: "Only query memory attribution of the observation index and retained control state. Preserve revision tracking, resumption, retention and reply capacity checks."
+    link: "ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md"
 partially-supersedes:
   - id: ADR-0161
     scope: "Rule 8 on covered observation and the cumulative membership-list representation in rule 10"
@@ -20,10 +23,10 @@ date: 2026-12-10
 provenance:
   - "discussion: 2026-12-09 source revision resume, ordered Quiesce facts and declared Apply reply capacity"
 code-anchors:
-  - "idl/novarocks/service.proto (SubscribeTaskStatus, QuiesceParticipationAck, ApplyTaskOperationsRequest, ApplyTaskControlOperationsRequest)"
+  - "idl/novarocks/service.proto (SubscribeTaskStatus, ObservationBookmark, ApplyTaskOperationsRequest, ApplyTaskControlOperationsRequest)"
   - "novarocks/coordination/worker-decisions/src/observation.rs (ObservationSource)"
-  - "novarocks/worker/src/control_runtime/participation_host/observation.rs (publication of original observation facts)"
-  - "novarocks/coordination/attempt/src/execution/quiesce.rs (QuiescePass)"
+  - "novarocks/worker/src/control_runtime/node_execution_host/observation.rs (NodeExecutionObservation::publish)"
+  - "novarocks/coordination/attempt/src/core/observations.rs (Core::drive_observation)"
 ---
 
 ## 问题
