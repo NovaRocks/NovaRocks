@@ -194,28 +194,41 @@ impl Probe {
             let mut offset = 0;
             let mut all = Ok(());
             for load in self.loads() {
-                if self == Self::Drain || self == Self::Process && offset != 0 {
-                    while sequence % order.len() != target(usize::from(load.name == "correction"))?
-                    {
-                        ensure!(
-                            session.execute("SELECT 484")?.rows == [vec![TrinoValue::Integer(484)]],
-                            "placement prelude failed"
-                        );
-                        sequence += 1;
+                // Put the gather for each grouped build on the constrained
+                // worker. In the drain case advance before the short holder
+                // so its lifetime still spans two consecutive fresh rounds.
+                let select = |i: usize| -> Result<SelectedStatement> {
+                    let placement = match (self, i) {
+                        (Self::Arbitration, _) => Some((0, 0)),
+                        (Self::Drain, 0) => Some((usize::from(load.name == "correction"), 0)),
+                        (Self::Drain, 1) => Some((0, 1)),
+                        (Self::Process, 0) if offset != 0 => Some((0, 0)),
+                        _ => None,
+                    };
+                    if let Some((node, ahead)) = placement {
+                        let index = target(node)?;
+                        while (sequence + ahead) % order.len() != index {
+                            ensure!(
+                                session.execute("SELECT 484")?.rows
+                                    == [vec![TrinoValue::Integer(484)]],
+                                "placement prelude failed"
+                            );
+                            sequence += 1;
+                        }
                     }
-                }
+                    sequence += 1;
+                    intent.take(offset + i)
+                };
                 let baseline = resource_snapshot(context)?;
                 let count = load.queries.len();
                 let observed = if load.name == "drain-with-creates" {
                     crate::scenarios::rpc_ingress::receive::with_creates(
                         context,
                         &receivers.get()?,
-                        |context, drain| {
-                            self.exercise(check, intent, context, offset, &load, Some(drain))
-                        },
+                        |context, drain| self.exercise(check, context, &load, select, Some(drain)),
                     )
                 } else {
-                    self.exercise(check, intent, context, offset, &load, None)
+                    self.exercise(check, context, &load, select, None)
                 };
                 all = combine(all, observed);
                 let convergence = await_resource_convergence(context, &baseline);
@@ -223,7 +236,7 @@ impl Probe {
                     return combine(all, convergence);
                 }
                 offset += count;
-                sequence += count + 1;
+                sequence += 1;
                 ensure!(
                     check.workers == processes(context)?,
                     "Worker process changed"
@@ -349,10 +362,9 @@ impl Probe {
     fn exercise(
         self,
         check: &Check,
-        intent: &SqlIntentOwner,
         context: &mut ScenarioContext,
-        offset: usize,
         load: &Load,
+        mut select: impl FnMut(usize) -> Result<SelectedStatement>,
         mut drain_streams: Option<crate::scenarios::rpc_ingress::receive::DrainStreams<'_>>,
     ) -> Result<()> {
         let mut h = History {
@@ -443,6 +455,18 @@ impl Probe {
                         pause_for(context, Duration::from_millis(15))?;
                     }
                 }
+                // Submission starts the reader asynchronously. Wait for the
+                // original admission before consuming any intervening slots.
+                if self == Self::Arbitration && i == 1 {
+                    while single_attempt::participant(context, &clients[0].selected, 0)?.is_none() {
+                        ensure!(
+                            !clients[0].reader.is_finished(),
+                            "first aggregation exited before its competitor"
+                        );
+                        pause_for(context, Duration::from_millis(query.offset_ms))?;
+                    }
+                }
+                let selected = select(i)?;
                 // Start a short holder and then growth on consecutive fresh
                 // coordinator rounds. Both original clients must still be live.
                 if matches!(load.name, "drain" | "drain-with-creates") && i > 0 {
@@ -484,7 +508,6 @@ impl Probe {
                 }
                 h.timeline
                     .push(json!({"event":"submit","client":i,"us":origin.elapsed().as_micros()}));
-                let selected = intent.take(offset + i)?;
                 if source.is_some() && i == 0 {
                     held_token = Some(selected.token.clone());
                 }
