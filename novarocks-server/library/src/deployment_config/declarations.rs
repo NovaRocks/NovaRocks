@@ -608,6 +608,10 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Minimum age of a completed query eligible for expiration";
     Server, "max-recursion-depth", Fe, Supported(Text), Trino("10"),
         "Maximum permitted recursive query depth";
+    Server, "join-distribution-type", Fe, Supported(Enum(&["BROADCAST", "PARTITIONED", "AUTOMATIC"])), Trino("AUTOMATIC"),
+        "Default distribution for eligible joins";
+    Server, "join-max-broadcast-table-size", Fe, Supported(DataSize), Trino("100MB"),
+        "Maximum estimated table size for automatic broadcast joins";
     Server, "enable-dynamic-filtering", Fe, Supported(Boolean), Trino("true"),
         "Allow placement of dynamic filters in eligible queries";
     Server, "query.max-length", Fe, Supported(Text), Trino("1000000"),

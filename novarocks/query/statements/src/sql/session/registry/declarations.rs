@@ -19,7 +19,7 @@
 use super::super::SessionExecutionSettings;
 use super::*;
 use novarocks_sql::{
-    compiler::SessionOptimizerSettings,
+    compiler::{JoinDistributionType, SessionOptimizerSettings},
     sql_mode::{SqlMode, SqlSemanticSettings},
 };
 
@@ -30,6 +30,7 @@ enum Constraint {
     Positive,
     PlatformCount,
     ExplainDetail,
+    JoinDistribution,
 }
 fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), String> {
     use SessionPropertyValue as V;
@@ -46,6 +47,9 @@ fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), Str
             _ => false,
         },
         Constraint::PlatformCount => matches!(value, V::Bigint(v) if usize::try_from(*v).is_ok()),
+        Constraint::JoinDistribution => {
+            matches!(value, V::Varchar(v) if v.parse::<JoinDistributionType>().is_ok())
+        }
         Constraint::ExplainDetail => {
             matches!(value, V::Varchar(v) if super::super::ExplainDetail::from_sql_value(v).is_some())
         }
@@ -55,6 +59,7 @@ fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), Str
     } else {
         Err(match constraint {
             Constraint::Positive => "Value must be positive",
+            Constraint::JoinDistribution => "Expected BROADCAST, PARTITIONED, or AUTOMATIC",
             Constraint::ExplainDetail => "Expected NORMAL, VERBOSE, COSTS, CONTRACT, LOGICAL, LOGICAL_VERBOSE, or LOGICAL_COSTS",
             Constraint::PlatformCount => "Value must be a non-negative platform count",
             _ => "Value must be non-negative",
@@ -416,6 +421,30 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "join_distribution_type",
+        Varchar,
+        Some(V::Varchar(baseline.join_distribution_type.as_str().into())),
+        "Join distribution type. Possible values: [BROADCAST, PARTITIONED, AUTOMATIC]",
+        JoinDistribution,
+        |state, value| {
+            state.optimizer_settings.join_distribution_type = Some(
+                value
+                    .parse()
+                    .map_err(|_| SessionPropertyError::ProjectionInvariant)?,
+            );
+        }
+    );
+    declaration!(
+        "cost_estimation_worker_count",
+        Integer,
+        None,
+        "Set the estimate count of workers while planning",
+        Positive,
+        |state, value| {
+            state.optimizer_settings.cost_estimation_worker_count = Some(*value);
+        }
+    );
+    declaration!(
         "enable_dynamic_filtering",
         Boolean,
         Some(V::Boolean(baseline.enable_dynamic_filtering)),
@@ -498,6 +527,11 @@ pub(super) fn system_declarations(
                 property.default_visibility = baseline.max_recursion_depth_visibility;
                 property.default_source = Source::Deployment("max-recursion-depth");
             }
+            "cost_estimation_worker_count" => property.hidden = true,
+            "join_distribution_type" => {
+                property.default_visibility = baseline.join_distribution_type_visibility;
+                property.default_source = Source::Deployment("join-distribution-type");
+            }
             "enable_dynamic_filtering" => {
                 property.default_visibility = baseline.enable_dynamic_filtering_visibility;
                 property.default_source = Source::Deployment("enable-dynamic-filtering");
@@ -523,6 +557,24 @@ pub(super) fn system_declarations(
         state.execution_settings.set_query_max_run_time(duration);
         Ok(())
     });
+    let mut broadcast_size = PropertyDeclaration::catalog(
+        "join_max_broadcast_table_size",
+        SessionPropertyType::Varchar,
+        Some(V::Varchar(baseline.join_max_broadcast_table_size_display.clone())),
+        "Maximum estimated size of a table that can be broadcast when using automatic join type selection",
+        false,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::Deployment("join-max-broadcast-table-size"))
+    .with_default_visibility(baseline.join_max_broadcast_table_size_visibility);
+    broadcast_size.decoder = PropertyDecoder::DataSize;
+    broadcast_size.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::DataSize(bytes) = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        state.optimizer_settings.join_max_broadcast_table_size_bytes = Some(bytes as u64);
+        Ok(())
+    });
     let mut memory = PropertyDeclaration::catalog(
         "query_max_memory_per_node",
         SessionPropertyType::Varchar,
@@ -543,7 +595,7 @@ pub(super) fn system_declarations(
             .set_query_mem_limit_bytes(bytes)
             .map_err(SessionPropertyError::SettingProjection)
     });
-    values.extend([run_time, memory]);
+    values.extend([run_time, broadcast_size, memory]);
     values.extend(cluster_memory_properties(baseline)?);
     super::trino_484::append_system_properties(&mut values);
     Ok(values)

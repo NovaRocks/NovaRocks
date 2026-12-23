@@ -170,7 +170,7 @@ fn from_session_default_keeps_ci_baseline_profile() {
 )]
 fn from_session_uses_admission_snapshot_when_set_unset() {
     let mut settings = SessionOptimizerSettings::default();
-    settings.cbo_broadcast_backend_count = None;
+    settings.cost_estimation_worker_count = None;
     settings.effective_backend_count = Some(11.0);
     let default_per_node = CostOptions::default()
         .profile
@@ -194,10 +194,51 @@ fn from_session_uses_admission_snapshot_when_set_unset() {
 fn from_session_explicit_set_overrides_admission_snapshot() {
     // SET takes precedence over the admission-frozen estimate.
     let mut settings = SessionOptimizerSettings::default();
-    settings.cbo_broadcast_backend_count = Some(7.0);
+    settings.cost_estimation_worker_count = Some(7);
     settings.effective_backend_count = Some(3.0);
     let opts = OptimizerOptions::from_session(&settings);
     assert_eq!(opts.cost_options.profile.effective_backend_count, 7.0);
+    assert_eq!(settings.effective_backend_count, Some(3.0));
+}
+
+#[test]
+fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
+    let settings = SessionOptimizerSettings::declaration_defaults();
+    let defaults = OptimizerOptions::from_session(&settings);
+    assert_eq!(
+        defaults.join_distribution_type,
+        JoinDistributionType::Automatic
+    );
+    assert_eq!(
+        defaults.join_max_broadcast_table_size_bytes,
+        100 * 1024 * 1024
+    );
+    let digest = settings.stable_digest_material();
+    for override_settings in [
+        SessionOptimizerSettings {
+            join_distribution_type: Some(JoinDistributionType::Partitioned),
+            ..settings.clone()
+        },
+        SessionOptimizerSettings {
+            join_max_broadcast_table_size_bytes: Some(0),
+            ..settings.clone()
+        },
+        SessionOptimizerSettings {
+            cost_estimation_worker_count: Some(16),
+            ..settings.clone()
+        },
+    ] {
+        assert_ne!(override_settings.stable_digest_material(), digest);
+        let opts = OptimizerOptions::from_session(&override_settings);
+        assert_eq!(
+            Some(opts.join_distribution_type),
+            override_settings.join_distribution_type
+        );
+        assert_eq!(
+            Some(opts.join_max_broadcast_table_size_bytes),
+            override_settings.join_max_broadcast_table_size_bytes
+        );
+    }
 }
 
 #[test]

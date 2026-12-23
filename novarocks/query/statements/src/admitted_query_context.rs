@@ -658,10 +658,7 @@ impl QueryExecutionContext {
         mut optimizer_settings: SessionOptimizerSettings,
         sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     ) -> Self {
-        if optimizer_settings.cbo_broadcast_backend_count.is_none()
-            && optimizer_settings.effective_backend_count.is_none()
-            && !topology.targets().is_empty()
-        {
+        if optimizer_settings.effective_backend_count.is_none() && !topology.targets().is_empty() {
             optimizer_settings.effective_backend_count = Some(topology.targets().len() as f64);
         }
         Self {
@@ -794,12 +791,7 @@ impl QueryExecutionContext {
         if let Some(capacity) = &self.result_capacity {
             capacity.scope().check()?;
         }
-        if self
-            .optimizer_settings
-            .cbo_broadcast_backend_count
-            .is_none()
-            && self.optimizer_settings.effective_backend_count.is_none()
-        {
+        if self.optimizer_settings.effective_backend_count.is_none() {
             self.optimizer_settings.effective_backend_count = Some(topology.targets().len() as f64);
         }
         self.topology = topology;
@@ -1247,7 +1239,7 @@ mod tests {
         let deadline = Instant::now();
         let mut admitted_settings = SessionOptimizerSettings {
             enable_eliminate_agg: true,
-            cbo_broadcast_backend_count: Some(3.0),
+            cost_estimation_worker_count: Some(3),
             ..SessionOptimizerSettings::default()
         };
         let context = RequestContext::new(
@@ -1277,15 +1269,15 @@ mod tests {
         );
 
         admitted_settings.enable_eliminate_agg = false;
-        admitted_settings.cbo_broadcast_backend_count = Some(99.0);
+        admitted_settings.cost_estimation_worker_count = Some(99);
 
         assert!(context.session().optimizer_settings().enable_eliminate_agg);
         assert_eq!(
             context
                 .execution()
                 .optimizer_settings()
-                .cbo_broadcast_backend_count,
-            Some(3.0)
+                .cost_estimation_worker_count,
+            Some(3)
         );
         assert_eq!(context.execution().deadline(), Some(deadline));
         assert!(context.execution().topology().targets().is_empty());
@@ -1311,7 +1303,10 @@ mod tests {
             topology(7, 0),
             None,
             QueryCancellationSource::new().view(),
-            SessionOptimizerSettings::default(),
+            SessionOptimizerSettings {
+                cost_estimation_worker_count: Some(16),
+                ..Default::default()
+            },
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
         )
         .with_result_capacity(binding)
@@ -1321,6 +1316,10 @@ mod tests {
             .with_first_compute_topology(topology(8, 3))
             .unwrap();
         assert_eq!(admitted.topology().targets().len(), 3);
+        assert_eq!(
+            admitted.optimizer_settings().cost_estimation_worker_count,
+            Some(16)
+        );
         assert_eq!(
             admitted.optimizer_settings().effective_backend_count,
             Some(3.0)
@@ -1415,7 +1414,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_session_backend_count_wins_over_admitted_topology() {
+    fn admission_preserves_both_cost_override_and_real_worker_count() {
         let first = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),
@@ -1424,7 +1423,7 @@ mod tests {
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings {
-                cbo_broadcast_backend_count: Some(11.0),
+                cost_estimation_worker_count: Some(11),
                 ..SessionOptimizerSettings::default()
             },
             novarocks_sql::sql_mode::SqlSemanticSettings::default(),
@@ -1463,15 +1462,15 @@ mod tests {
                 context
                     .execution()
                     .optimizer_settings()
-                    .cbo_broadcast_backend_count,
-                Some(11.0)
+                    .cost_estimation_worker_count,
+                Some(11)
             );
             assert_eq!(
                 context
                     .execution()
                     .optimizer_settings()
                     .effective_backend_count,
-                None
+                Some(3.0)
             );
         }
     }

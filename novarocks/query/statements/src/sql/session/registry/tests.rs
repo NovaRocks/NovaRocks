@@ -168,6 +168,212 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
 }
 
 #[test]
+fn join_settings_use_applied_trino_defaults_and_hide_the_worker_estimate() {
+    use novarocks_sql::compiler::JoinDistributionType;
+    let registry = registry();
+    let state = registry.new_session_sql_state();
+    let settings = &state.optimizer_settings;
+    assert_eq!(
+        settings.join_distribution_type,
+        Some(JoinDistributionType::Automatic)
+    );
+    assert_eq!(
+        settings.join_max_broadcast_table_size_bytes,
+        Some(100 << 20)
+    );
+    assert_eq!(settings.cost_estimation_worker_count, None);
+    let visible = registry
+        .visible_metadata(state.property_inputs(), &[])
+        .unwrap();
+    for (name, key, expected) in [
+        (
+            "join_distribution_type",
+            "join-distribution-type",
+            "AUTOMATIC",
+        ),
+        (
+            "join_max_broadcast_table_size",
+            "join-max-broadcast-table-size",
+            "100MB",
+        ),
+    ] {
+        let property = registry
+            .lookup_system(name, SessionPropertyOrigin::Header)
+            .unwrap();
+        assert_eq!(property.support(), SessionPropertySupport::Applied);
+        assert_eq!(
+            property.default_source(),
+            SessionPropertyDefaultSource::Deployment(key)
+        );
+        let row = visible.iter().find(|row| row.name == name).unwrap();
+        assert_eq!(row.default.as_deref(), Some(expected));
+        assert_eq!(row.value, row.default);
+        assert_eq!(state.property_inputs().read_override(name), None);
+    }
+    let workers = registry
+        .lookup_system(
+            "cost_estimation_worker_count",
+            SessionPropertyOrigin::Header,
+        )
+        .unwrap();
+    assert_eq!(workers.support(), SessionPropertySupport::Applied);
+    assert_eq!(
+        workers.default_source(),
+        SessionPropertyDefaultSource::Product
+    );
+    assert_eq!(workers.default_value(), None);
+    assert!(workers.hidden());
+    assert!(visible.iter().all(|row| row.name != workers.name()));
+    for name in ["join_reordering_strategy", "max_reordered_joins"] {
+        let property = registry
+            .lookup_system(name, SessionPropertyOrigin::Header)
+            .unwrap();
+        assert_eq!(
+            property.support(),
+            SessionPropertySupport::AcceptedWithoutExecutionEffect
+        );
+    }
+}
+
+#[test]
+fn join_settings_validate_boundaries_and_preserve_the_execution_memory_boundary() {
+    use novarocks_sql::compiler::JoinDistributionType;
+    let registry = registry();
+    let mut state = registry.new_session_sql_state();
+    for (input, expected) in [
+        ("brOadcast", JoinDistributionType::Broadcast),
+        ("partitioned", JoinDistributionType::Partitioned),
+        ("AuToMaTiC", JoinDistributionType::Automatic),
+    ] {
+        state
+            .apply_session_property_text(&registry, "join_distribution_type", input)
+            .unwrap();
+        assert_eq!(
+            state.optimizer_settings.join_distribution_type,
+            Some(expected)
+        );
+        assert_eq!(
+            state
+                .property_inputs()
+                .raw_system_value("join_distribution_type"),
+            Some(input)
+        );
+    }
+    for (input, expected) in [
+        ("0B", 0),
+        ("1.5MB", 1_572_864),
+        ("9223372036854775807B", i64::MAX as u64),
+    ] {
+        state
+            .apply_session_property_text(&registry, "join_max_broadcast_table_size", input)
+            .unwrap();
+        assert_eq!(
+            state.optimizer_settings.join_max_broadcast_table_size_bytes,
+            Some(expected)
+        );
+    }
+    for count in [1, i32::MAX] {
+        state
+            .apply_session_property_text(
+                &registry,
+                "cost_estimation_worker_count",
+                &count.to_string(),
+            )
+            .unwrap();
+        assert_eq!(
+            state.optimizer_settings.cost_estimation_worker_count,
+            Some(count)
+        );
+    }
+    let before = state.optimizer_settings.clone();
+    state
+        .apply_session_property_text(&registry, "query_max_memory_per_node", "1B")
+        .unwrap();
+    assert_eq!(state.execution_settings.query_mem_limit_bytes(), Some(1));
+    assert_eq!(state.optimizer_settings, before);
+    for (name, invalid) in [
+        ("join_distribution_type", &["", "unknown", " BROADCAST"][..]),
+        (
+            "join_max_broadcast_table_size",
+            &["-1B", "1", "1XB", "8EB"][..],
+        ),
+        (
+            "cost_estimation_worker_count",
+            &["0", "-1", "1.5", "2147483648"][..],
+        ),
+    ] {
+        for text in invalid {
+            assert!(
+                matches!(
+                    registry.prepare_system_header(name, text),
+                    Err(SessionPropertyError::InvalidValue { .. })
+                ),
+                "{name}={text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn resetting_join_settings_restores_private_deployment_defaults() {
+    use crate::session_effects::SessionEffects;
+    use SessionPropertyDefaultVisibility::Private;
+    use novarocks_sql::compiler::JoinDistributionType;
+    let baseline = SessionPropertyBaseline::trino_defaults()
+        .unwrap()
+        .with_join_distribution_type(JoinDistributionType::Partitioned, Private)
+        .with_join_max_broadcast_table_size("2MB", Private)
+        .unwrap();
+    let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
+    let mut state = registry.new_session_sql_state();
+    let defaults = state.optimizer_settings.clone();
+    assert_eq!(
+        defaults.join_distribution_type,
+        Some(JoinDistributionType::Partitioned)
+    );
+    assert_eq!(defaults.join_max_broadcast_table_size_bytes, Some(2 << 20));
+    let overrides = [
+        ("join_distribution_type", "BROADCAST"),
+        ("join_max_broadcast_table_size", "0B"),
+        ("cost_estimation_worker_count", "16"),
+    ];
+    for (name, value) in overrides {
+        state
+            .apply_session_property_text(&registry, name, value)
+            .unwrap();
+    }
+    let visible = registry
+        .visible_metadata(state.property_inputs(), &[])
+        .unwrap();
+    assert!(
+        visible
+            .iter()
+            .all(|row| row.name != "cost_estimation_worker_count")
+    );
+    for (name, expected) in &overrides[..2] {
+        let row = visible.iter().find(|row| row.name == *name).unwrap();
+        assert_eq!(row.default, None);
+        assert_eq!(row.value.as_deref(), Some(*expected));
+    }
+    let catalogs = NoCatalog {
+        calls: AtomicUsize::new(0),
+    };
+    for (name, _) in overrides {
+        let parsed =
+            novarocks_sql_parser::parser::parse_query(&format!("WITH SESSION {name} = 1 SELECT 1"))
+                .unwrap();
+        let property = registry
+            .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
+            .unwrap();
+        state
+            .apply_effects(&SessionEffects::reset_property(property))
+            .unwrap();
+    }
+    assert!(state.property_inputs().raw_values().is_empty());
+    assert_eq!(state.optimizer_settings, defaults);
+}
+
+#[test]
 fn configured_baseline_preserves_explicit_zero_and_reset_restores_deployment() {
     use crate::session_effects::SessionEffects;
     let baseline = SessionPropertyBaseline::new(parse_duration("1600ms").unwrap(), 3, false)
