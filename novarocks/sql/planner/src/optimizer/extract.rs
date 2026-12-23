@@ -23,7 +23,10 @@
 use std::collections::HashMap;
 
 use super::memo::{GroupId, Memo};
-use super::operator::{JoinDistribution, Operator, PhysicalDistributionOp, ProjectOp, SortOp};
+use super::operator::{
+    JoinDistribution, Operator, PhysicalDistributionOp, PhysicalHashJoinEqCondition, ProjectOp,
+    SortOp,
+};
 use super::optimized_tree::{
     JoinExecutionDistribution, OptimizedOperatorNode, OptimizerExplainStats, PlanExecutionProps,
 };
@@ -179,7 +182,16 @@ fn extract_group(
     if let (Operator::PhysicalHashJoin(join), Some(distribution)) = (&mut op, join_distribution) {
         join.distribution = match distribution {
             JoinExecutionDistribution::Broadcast => JoinDistribution::Broadcast,
-            JoinExecutionDistribution::Partitioned => JoinDistribution::Shuffle,
+            JoinExecutionDistribution::Partitioned => {
+                bind_partitioned_keys(
+                    &mut memo.scalars,
+                    join.condition.keys_mut(),
+                    winner,
+                    &children,
+                    control,
+                )?;
+                JoinDistribution::Shuffle
+            }
             JoinExecutionDistribution::Colocate => JoinDistribution::Colocate,
             JoinExecutionDistribution::Singleton => JoinDistribution::Singleton,
         };
@@ -245,7 +257,7 @@ fn extract_group(
             },
             output_columns,
             execution_props: PlanExecutionProps {
-                output_property: required.clone(),
+                output_property: winner.output.clone(),
                 child_output_properties: vec![inner_output_property],
                 join_distribution: None,
                 scalar_arena: None,
@@ -455,6 +467,72 @@ fn scan_output_columns(scan: &super::operator::ScanOp) -> Result<Vec<OutputColum
         output.push(column.clone());
     }
     Ok(output)
+}
+
+/// Match whole comparisons in request order, then bind them to the layouts
+/// delivered by the two children. Only the extracted copy is mutated.
+fn bind_partitioned_keys(
+    arena: &mut ScalarArena,
+    keys: &mut [PhysicalHashJoinEqCondition],
+    winner: &Winner,
+    children: &[OptimizedOperatorNode],
+    control: &dyn PureCompileControl,
+) -> Result<(), SqlCompileError> {
+    use super::derive::scalar_expr_to_column_id;
+
+    fn columns(
+        props: &[PhysicalPropertySet],
+        side: usize,
+        count: usize,
+    ) -> Result<&[crate::column_id::ColumnId], String> {
+        props
+            .get(side)
+            .and_then(|prop| prop.distribution.hash_cols())
+            .filter(|cols| cols.len() == count)
+            .ok_or_else(|| format!("Partitioned join input {side} requires {count} hash keys"))
+    }
+    let left = columns(&winner.child_props, 0, keys.len())?;
+    let right = columns(&winner.child_props, 1, keys.len())?;
+    let delivered = [
+        columns(&winner.child_outputs, 0, keys.len())?,
+        columns(&winner.child_outputs, 1, keys.len())?,
+    ];
+    for (i, (&l, &r)) in left.iter().zip(right).enumerate() {
+        control.checkpoint(CompilePhase::Validate, 1)?;
+        let offset = keys[i..]
+            .iter()
+            .position(|key| {
+                scalar_expr_to_column_id(arena, key.left) == Some(l)
+                    && scalar_expr_to_column_id(arena, key.right) == Some(r)
+            })
+            .ok_or_else(|| {
+                format!("No unused join comparison for partition key {i} ({l:?}, {r:?})")
+            })?;
+        keys.swap(i, i + offset);
+        let key = &mut keys[i];
+        for (side, (operand, requested)) in [(&mut key.left, l), (&mut key.right, r)]
+            .into_iter()
+            .enumerate()
+        {
+            let id = delivered[side][i];
+            if id == requested {
+                continue;
+            }
+            let column = children[side]
+                .output_columns
+                .iter()
+                .find(|col| col.column_id == id)
+                .ok_or_else(|| {
+                    format!("Partition key {i} column {id:?} is missing from join input {side}")
+                })?;
+            *operand = arena.intern_observed(
+                ScalarNode::ColumnRef(id),
+                column.value_type.clone(),
+                control,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Convert an `OrderingSpec` to scalar sort keys for the enforcer PhysicalSort node.

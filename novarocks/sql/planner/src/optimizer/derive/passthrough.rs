@@ -132,7 +132,10 @@ impl DeriveOutput for ProjectOp {
                 .map(map_column)
                 .collect::<Option<Vec<_>>>()
                 .map_or(DistributionSpec::Any, |cols| {
-                    DistributionSpec::hash_partitioned(cols, *source)
+                    DistributionSpec::HashPartitioned {
+                        cols,
+                        source: *source,
+                    }
                 }),
             DistributionSpec::Broadcast
                 if self.items.iter().any(|item| {

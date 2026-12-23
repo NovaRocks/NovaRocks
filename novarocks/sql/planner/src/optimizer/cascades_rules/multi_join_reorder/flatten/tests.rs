@@ -342,6 +342,7 @@ fn flatten_builds_transitive_equivalence_class() {
         "one cross-atom equivalence class"
     );
     let class = &graph.equi_classes[0];
+    assert!(!class.has_multi_column_atom);
     assert!(class.rep_in(0b001).is_some(), "class has a rep in atom A");
     assert!(class.rep_in(0b100).is_some(), "class has a rep in atom C");
     assert!(
@@ -401,7 +402,16 @@ fn flatten_projects_root_equivalence_class_with_atom_internal_strict_fact() {
         "root strict facts should project one class spanning A, B, and C"
     );
     let class = &graph.equi_classes[0];
-    assert!(class.rep_in(0b001).is_some(), "class has a rep in atom A");
+    assert!(class.has_multi_column_atom);
+    let rep = class.rep_in(0b001).unwrap();
+    assert!(matches!(
+        memo.scalars.node(rep),
+        ScalarNode::ColumnRef(ColumnId(1))
+    ));
+    assert!(
+        class.contains(ColumnId(2)),
+        "A also contributes its non-representative column"
+    );
     assert!(class.rep_in(0b010).is_some(), "class has a rep in atom B");
     assert!(class.rep_in(0b100).is_some(), "class has a rep in atom C");
     assert!(

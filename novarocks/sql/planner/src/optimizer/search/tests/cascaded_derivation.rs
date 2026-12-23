@@ -102,9 +102,9 @@ fn table_stats_for_cascaded() -> HashMap<String, TableStatistics> {
     ts
 }
 
-/// Build: Window[part=c10] -> BroadcastJoin(inner) -> (ShuffleJoin(a.c10 = b.c10), small)
+/// Build: Window[part=c10] -> BroadcastJoin(inner) -> (ShuffleJoin(a.c10 = b.c20), small)
 /// Returns (memo, root_group_id, broadcast_join_group_id).
-fn memo_window_over_broadcast_join() -> (Memo, GroupId, GroupId) {
+fn memo_window_over_broadcast_join(keys: &[u32]) -> (Memo, GroupId, GroupId) {
     let mut memo = Memo::new();
 
     let g_a = memo.new_group(MExpr {
@@ -128,7 +128,7 @@ fn memo_window_over_broadcast_join() -> (Memo, GroupId, GroupId) {
         build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
         distribution: JoinDistribution::Shuffle,
         condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![eq_cond(&mut memo, col(10), col(10))],
+            keys: vec![eq_cond(&mut memo, col(10), col(20))],
             residual: None,
         },
     });
@@ -143,7 +143,7 @@ fn memo_window_over_broadcast_join() -> (Memo, GroupId, GroupId) {
         build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
         distribution: JoinDistribution::Broadcast,
         condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![eq_cond(&mut memo, col(10), col(10))],
+            keys: vec![eq_cond(&mut memo, col(11), col(40))],
             residual: None,
         },
     });
@@ -159,7 +159,7 @@ fn memo_window_over_broadcast_join() -> (Memo, GroupId, GroupId) {
         binding: crate::functions::test_resolved_aggregate("max", &[DataType::Int64], false),
         function_order_by: vec![],
         aggregate_binding: None,
-        partition_by: vec![col(10)],
+        partition_by: keys.iter().copied().map(col).collect(),
         order_by: vec![],
         window_frame: None,
         ignore_nulls: false,
@@ -203,52 +203,124 @@ fn winner_records_actual_output_for_scan() {
 }
 
 #[test]
-fn cascaded_output_through_broadcast_join_repartitions_after_join() {
-    let (memo, root, g_bj) = memo_window_over_broadcast_join();
-    let mut ctx =
-        SearchContext::new_for_test(super::legacy_stats_input(table_stats_for_cascaded()));
-    let cost = ctx
-        .optimize_group(&memo, root, &PhysicalPropertySet::any())
-        .unwrap();
-    assert!(cost.is_finite(), "search must produce a feasible plan");
+fn window_keeps_the_probe_partition_when_only_sorting_is_needed() {
+    for (keys, needs_exchange) in [(&[10][..], false), (&[10, 11], false), (&[11], true)] {
+        let (memo, root, broadcast) = memo_window_over_broadcast_join(keys);
+        let mut ctx =
+            SearchContext::new_for_test(super::legacy_stats_input(table_stats_for_cascaded()));
+        let required = super::hash_request(&[10, 11], HashSource::ShuffleJoin);
+        assert!(
+            ctx.optimize_group(&memo, root, &required)
+                .unwrap()
+                .is_finite()
+        );
+        let window = &ctx.winners[&(root, required)];
+        let child = &ctx.winners[&(broadcast, window.child_props[0].clone())];
+        assert_eq!(
+            child.child_props,
+            [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()]
+        );
+        let expected = if needs_exchange { 11 } else { 10 };
+        assert_eq!(
+            child.output.distribution.hash_cols(),
+            Some(&[ColumnId(expected)][..])
+        );
+        if needs_exchange {
+            assert!(matches!(
+                &child.enforcer.as_ref().unwrap().kind,
+                EnforcerKind::Distribution(_)
+            ));
+        } else {
+            assert!(matches!(
+                &child.enforcer.as_ref().unwrap().kind,
+                EnforcerKind::Sort(_)
+            ));
+            assert_eq!(child.output.ordering, window.child_props[0].ordering);
+        }
+        let enforcer = window.enforcer.as_ref().unwrap();
+        assert!(matches!(enforcer.kind, EnforcerKind::Distribution(_)));
+        assert_eq!(enforcer.child_props, child.output);
+    }
+}
 
-    // Window group's direct winner still has no top enforcer; the child
-    // winner below is responsible for satisfying the partition requirement.
-    let w = ctx
-        .winners
-        .get(&(root, PhysicalPropertySet::any()))
-        .unwrap();
-    assert!(
-        w.enforcer.is_none(),
-        "Window should receive an already-partitioned child. winner = {w:?}"
-    );
-
-    // Broadcast joins do not advertise inherited left distribution. When
-    // a parent requires hash partitioning, the enforcer must sit above the
-    // entire broadcast join, not below it on only the probe child.
-    let window_expr = memo.groups[root]
-        .physical_exprs
-        .first()
-        .expect("window physical expr");
-    assert_eq!(window_expr.children.as_slice(), &[g_bj]);
-    let bj_req = crate::optimizer::derive::derive_required(
-        &window_expr.op,
-        &memo.scalars,
-        &PhysicalPropertySet::any(),
-        1,
-    )
-    .into_iter()
-    .next()
-    .expect("window child requirement");
-    let bj_winner = ctx
-        .winners
-        .get(&(g_bj, bj_req))
-        .expect("broadcast join child requirement should have a winner");
-    assert!(
-        matches!(
-            bj_winner.enforcer.as_ref().map(|e| &e.kind),
-            Some(EnforcerKind::Distribution(_))
-        ),
-        "Broadcast Join should repartition above the join. winner = {bj_winner:?}"
-    );
+#[test]
+fn broadcast_preserves_the_equivalent_probe_key_and_only_three_shuffles_are_charged() {
+    use crate::optimizer::statistics::Confidence;
+    let (mut memo, _, abd) = memo_window_over_broadcast_join(&[10]);
+    let c = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: scan_op("c"),
+        children: vec![],
+    });
+    let key = eq_cond(&mut memo, col(20), col(30));
+    let root = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
+            join_type: JoinKind::Inner,
+            build_side: HashJoinBuildSide::Right,
+            distribution: JoinDistribution::Unknown,
+            condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
+                keys: vec![key],
+                residual: None,
+            },
+        }),
+        children: vec![abd, c],
+    });
+    let ab = memo.groups[abd].physical_exprs[0].children[0];
+    let d = memo.groups[abd].physical_exprs[0].children[1];
+    let a = memo.groups[ab].physical_exprs[0].children[0];
+    let b = memo.groups[ab].physical_exprs[0].children[1];
+    for group in [ab, abd] {
+        let Operator::PhysicalHashJoin(join) = &mut memo.groups[group].physical_exprs[0].op else {
+            unreachable!()
+        };
+        join.distribution = JoinDistribution::Unknown;
+    }
+    for id in [a, b, c, d, ab, abd, root] {
+        super::set_group_logical_stats_for_test(
+            &mut memo,
+            id,
+            if id == d { 1. } else { 1_000_000. },
+            8.,
+            Confidence::Exact,
+        );
+    }
+    let props = memo.groups[abd].logical_props.as_mut().unwrap();
+    props.output_columns = [10, 11, 20, 40].map(super::key_column).to_vec();
+    props
+        .equivalence_classes
+        .merge_pair(ColumnId(10), ColumnId(20));
+    let mut options = CostOptions::default();
+    options.apply_profile(crate::optimizer::cost::ClusterResourceProfile {
+        per_node_build_memory_budget_bytes: 16384.,
+        ..Default::default()
+    });
+    let mut ctx = SearchContext::new_with_options_for_test(super::empty_stats_input(), options);
+    let any = PhysicalPropertySet::any();
+    ctx.optimize_group(&memo, root, &any).unwrap();
+    let mut pending = vec![(root, any)];
+    let mut hash = vec![];
+    let mut broadcast = vec![];
+    while let Some(pair) = pending.pop() {
+        let winner = &ctx.winners[&pair];
+        if let Some(cost) = &winner.enforcer_cost_estimate {
+            assert!(cost.network_cost > 0.);
+            if winner.output == PhysicalPropertySet::broadcast() {
+                broadcast.push(pair.0);
+            } else {
+                assert!(winner.output.distribution.hash_cols().is_some());
+                hash.push(pair.0);
+            }
+        }
+        pending.extend(
+            memo.groups[pair.0].physical_exprs[winner.expr_index]
+                .children
+                .iter()
+                .copied()
+                .zip(winner.child_props.iter().cloned()),
+        );
+    }
+    hash.sort_unstable();
+    assert_eq!(hash, [a, b, c]);
+    assert_eq!(broadcast, [d]);
 }

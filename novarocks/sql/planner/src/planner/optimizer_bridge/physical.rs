@@ -886,7 +886,7 @@ fn map_hash_source(source: crate::optimizer::property::HashSource) -> HashSource
     use crate::optimizer::property::HashSource as O;
     match source {
         O::ShuffleAgg => HashSource::ShuffleAgg,
-        O::ShuffleJoin => HashSource::ShuffleJoin,
+        O::ShuffleJoin | O::ShuffleSet => HashSource::ShuffleJoin,
         O::MapGrouping => HashSource::MapGrouping,
         O::MapSet => HashSource::MapSet,
         O::VariantJoin => HashSource::VariantJoin,

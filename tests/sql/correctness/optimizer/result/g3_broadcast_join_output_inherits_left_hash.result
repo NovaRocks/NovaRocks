@@ -3,11 +3,12 @@
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 2, node = 6, expr = (b.k)
-    consumer binding 1, fragment = 2, node = 7, expr = (a.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 1, node = 5, expr = (b.k)
+    consumer binding 1, fragment = 2, node = 9, expr = (a.k), activation = BlockingSnapshot
   dynamic filter channel 2
-    producer binding 2, fragment = 2, node = 5, expr = (s.s)
-    consumer binding 2, fragment = 2, node = 7, expr = (a.k), activation = BlockingSnapshot
+    producer binding 2, fragment = 1, node = 4, expr = (s.s)
+    consumer binding 2, fragment = 2, node = 9, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 2, fragment = 3, node = 10, expr = (b.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -16,7 +17,7 @@ PLAN FRAGMENT 0
 0:GATHER stats={rows=1}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: follow-sources([2])
+  STAGE PLACEMENT: follow-sources([2,3,4])
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: HASH_PARTITIONED (a.k)
   STREAM DATA SINK
@@ -27,33 +28,33 @@ PLAN FRAGMENT 1
     partition by: [a.k ASC NULLS FIRST]
     order by: [a.v ASC NULLS FIRST]
     3:SORT BY [a.k ASC NULLS FIRST, a.v ASC NULLS FIRST] stats={rows=1}
-      4:HASH EXCHANGE stats={rows=1}
+      4:HASH JOIN (PARTITIONED, INNER, eq: [a.k = s.s]) stats={rows=1}
+        5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=2}
+          6:HASH EXCHANGE
+          7:HASH EXCHANGE
+        8:HASH EXCHANGE
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 4
+    EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (a.k)
-5:HASH JOIN (BROADCAST, INNER, eq: [a.k = s.s]) bcast_verdict=feasible stats={rows=1}
-  6:HASH JOIN (BROADCAST, INNER, eq: [a.k = b.k]) bcast_verdict=feasible stats={rows=2}
-    7:SCAN ${case_db}.g3_bj_left (alias=a) stats={rows=2}
-         TABLE: ${case_db}.g3_bj_left
-         connector-filter scan=cr0 disposition=pruning-only
-           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-         columns: k, v, _file, _pos, _spec_id, _partition
-         predicates: a.k IS NOT NULL
-    8:BROADCAST EXCHANGE stats={rows=2}
-  9:BROADCAST EXCHANGE stats={rows=1}
+9:SCAN ${case_db}.g3_bj_left (alias=a) stats={rows=2}
+     TABLE: ${case_db}.g3_bj_left
+     connector-filter scan=cr0 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: k, v, _file, _pos, _spec_id, _partition
+     predicates: a.k IS NOT NULL
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 8
-    PARTITION: BROADCAST
+    EXCHANGE ID: 7
+    PARTITION: HASH_PARTITIONED (b.k)
 10:SCAN ${case_db}.g3_bj_right (alias=b) stats={rows=2}
      TABLE: ${case_db}.g3_bj_right
      connector-filter scan=cr1 disposition=pruning-only
@@ -66,8 +67,8 @@ PLAN FRAGMENT 4
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 9
-    PARTITION: BROADCAST
+    EXCHANGE ID: 8
+    PARTITION: HASH_PARTITIONED (s.s)
 11:SCAN ${case_db}.g3_bj_small (alias=s) stats={rows=1}
      TABLE: ${case_db}.g3_bj_small
      connector-filter scan=cr2 disposition=pruning-only

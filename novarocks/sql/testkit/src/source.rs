@@ -213,6 +213,36 @@ fn compile_fields(
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
     novarocks_sql::compiler::SqlCompileProgressError,
 > {
+    try_sql_source_with_optimizer_in(
+        functions,
+        sql,
+        fields,
+        sql_semantics,
+        SessionOptimizerSettings {
+            disabled_rules: if fold_constants {
+                Vec::new()
+            } else {
+                vec!["FoldConstant".into()]
+            },
+            enable_materialized_view_rewrite: Some(false),
+            enable_common_subexpr_reuse: Some(false),
+            enable_connector_static_predicate_pushdown: static_predicate_offer,
+            ..SessionOptimizerSettings::default()
+        },
+    )
+}
+
+/// Compile declared fields with explicit session rules and cost settings.
+pub fn try_sql_source_with_optimizer_in(
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    fields: &[Field],
+    sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
+    optimizer_settings: SessionOptimizerSettings,
+) -> Result<
+    novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
+    novarocks_sql::compiler::SqlCompileProgressError,
+> {
     let control = SqlCompileControl::unbounded();
     let request = SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new([91; 16]).unwrap(),
@@ -222,17 +252,7 @@ fn compile_fields(
             sql_semantics,
             current_catalog: None,
             current_database: "fixture".into(),
-            optimizer_settings: SessionOptimizerSettings {
-                disabled_rules: if fold_constants {
-                    Vec::new()
-                } else {
-                    vec!["FoldConstant".into()]
-                },
-                enable_materialized_view_rewrite: Some(false),
-                enable_common_subexpr_reuse: Some(false),
-                enable_connector_static_predicate_pushdown: static_predicate_offer,
-                ..SessionOptimizerSettings::default()
-            },
+            optimizer_settings,
         },
         SqlPlanningEnvironment::Distributed,
         Arc::new(functions.metadata().clone()),

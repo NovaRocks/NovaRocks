@@ -553,24 +553,11 @@ fn connecting_predicates(
         .collect()
 }
 
-/// The full connecting condition for joining `left`/`right`, reduced to **at
-/// most one equi predicate per equivalence class** (plus every non-equi
-/// connecting predicate). This is the M4 transitive-predicate fix.
-///
-/// Assembly:
-/// 1. Walk the literal connecting predicates. A non-equi one is always kept; an
-///    equi `cL = cR` is kept only if its equivalence class has no kept equi yet
-///    (later equis of the same class are dropped as redundant).
-/// 2. For each equivalence class that *straddles* the cut but got no literal
-///    equi, synthesize one `leftRep = rightRep`, reusing the chain's
-///    already-interned column-ref scalars (no fresh deep copies).
-///
-/// Emitting one equi per class is both the transitive fix (step 2 connects
-/// atoms the literals only relate transitively) and a correctness guard: a path
-/// cut like `{A,C} ⋈ {B}` — which only becomes reachable *because* of a
-/// synthesized `a=c` edge — would otherwise collect both `a=b` and `b=c` and
-/// double-count the class's selectivity. Dropping the redundant `b=c` is safe:
-/// the `{A,C}` sub-plan already enforces `a≡c`, so `a=b` implies `b=c`.
+/// One crossing equality suffices when each atom contributes at most one
+/// column to the class: previous joins already connect each side internally.
+/// Otherwise preserve every original comparison. Equalities outside a root
+/// class (e.g. below CROSS JOIN) neither cover it nor qualify for deduplication.
+/// Synthesize a transitive edge only if no original comparison covered the cut.
 fn connecting_condition_scalars(
     functions: &dyn crate::compiler::SqlFunctionCatalog,
     graph: &MultiJoinGraph,
@@ -582,21 +569,15 @@ fn connecting_condition_scalars(
     let mut parts: Vec<ScalarId> = Vec::new();
     let mut class_covered = vec![false; graph.equi_classes.len()];
     for predicate in connecting_predicates(&graph.predicates, left_mask, right_mask) {
-        match equi_columns(arena, predicate) {
-            Some((left_col, right_col)) => {
-                match class_index(&graph.equi_classes, left_col, right_col) {
-                    Some(idx) if class_covered[idx] => {} // redundant equi for this class
-                    Some(idx) => {
-                        class_covered[idx] = true;
-                        parts.push(predicate);
-                    }
-                    // An equi not tracked by any class (shouldn't happen, since
-                    // classes are built from these same equis) — keep it.
-                    None => parts.push(predicate),
-                }
+        if let Some((left, right)) = equi_columns(arena, predicate)
+            && let Some(idx) = class_index(&graph.equi_classes, left, right)
+        {
+            if class_covered[idx] && !graph.equi_classes[idx].has_multi_column_atom {
+                continue;
             }
-            None => parts.push(predicate), // non-equi connecting predicate
+            class_covered[idx] = true;
         }
+        parts.push(predicate);
     }
     for (idx, class) in graph.equi_classes.iter().enumerate() {
         if class_covered[idx] {
@@ -618,7 +599,7 @@ fn connecting_condition_scalars(
     Ok(parts)
 }
 
-/// Index of the equivalence class containing either column of an equi predicate.
+/// Index of the equivalence class containing both columns of an equi predicate.
 fn class_index(
     classes: &[super::EquiClass],
     left_col: ColumnId,
@@ -626,7 +607,7 @@ fn class_index(
 ) -> Option<usize> {
     classes
         .iter()
-        .position(|c| c.contains(left_col) || c.contains(right_col))
+        .position(|c| c.contains(left_col) && c.contains(right_col))
 }
 
 /// If `expr` is a `col = col` equi conjunct, return its two column ids.

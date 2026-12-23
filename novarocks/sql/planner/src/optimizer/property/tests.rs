@@ -324,3 +324,26 @@ fn equivalence_classes_extend_merges_overlapping_classes() {
         vec![ColumnId(1), ColumnId(2), ColumnId(4)]
     );
 }
+
+#[test]
+fn ordinary_set_requests_require_exact_exchange_v1_positions() {
+    use HashSource::*;
+    let keys = [ColumnId(1), ColumnId(2)];
+    let set = DistributionSpec::hash_partitioned(keys, ShuffleSet);
+    for source in [
+        ShuffleAgg,
+        ShuffleJoin,
+        ShuffleSet,
+        MapGrouping,
+        MapSet,
+        VariantJoin,
+        VariantGrouping,
+    ] {
+        let compatible = matches!(source, ShuffleAgg | ShuffleJoin | ShuffleSet);
+        let same = DistributionSpec::hash_partitioned(keys, source);
+        assert_eq!(same.satisfies(&set), compatible);
+        assert_eq!(set.satisfies(&same), compatible);
+        assert!(!DistributionSpec::hash_partitioned([keys[1], keys[0]], source).satisfies(&set));
+        assert!(!DistributionSpec::hash_partitioned([keys[0]], source).satisfies(&set));
+    }
+}

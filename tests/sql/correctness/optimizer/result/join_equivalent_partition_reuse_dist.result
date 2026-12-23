@@ -1,0 +1,299 @@
+-- query 30
+-- types	varchar
+Explain String
+RUNTIME FILTER GRAPH
+  dynamic filter channel 1
+    producer binding 1, fragment = 1, node = 4, expr = (d.id)
+    consumer binding 1, fragment = 2, node = 10, expr = (a.d_id), activation = BlockingSnapshot
+  dynamic filter channel 2
+    producer binding 2, fragment = 1, node = 3, expr = (c.k)
+    consumer binding 2, fragment = 2, node = 10, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 2, fragment = 3, node = 11, expr = (b.k), activation = BlockingSnapshot
+PLAN FRAGMENT 0
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: singleton
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST] stats={rows=2703}
+  1:GATHER stats={rows=2703}
+PLAN FRAGMENT 1
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: follow-sources([2,3,5])
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: HASH_PARTITIONED (a.k)
+  STREAM DATA SINK
+    EXCHANGE ID: 1
+    PARTITION: UNPARTITIONED
+2:PROJECT [a.k, b.v, d.name, c.v] stats={rows=2703}
+  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k]) stats={rows=2703}
+    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible stats={rows=2703}
+      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=2703}
+        6:HASH EXCHANGE
+        7:HASH EXCHANGE
+      8:BROADCAST EXCHANGE stats={rows=1}
+    9:HASH EXCHANGE
+PLAN FRAGMENT 2
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 6
+    PARTITION: HASH_PARTITIONED (a.k)
+10:SCAN ${case_db}.a (alias=a) stats={rows=2702}
+     TABLE: ${case_db}.a
+     connector-filter scan=cr0 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=1 column=d_id ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: k, d_id
+     min-max stats
+     predicates: a.k IS NOT NULL AND a.d_id IS NOT NULL
+PLAN FRAGMENT 3
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 7
+    PARTITION: HASH_PARTITIONED (b.k)
+11:SCAN ${case_db}.b (alias=b) stats={rows=3003}
+     TABLE: ${case_db}.b
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: k, v
+     min-max stats
+     predicates: b.k IS NOT NULL
+PLAN FRAGMENT 4
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 8
+    PARTITION: BROADCAST
+12:SCAN ${case_db}.d (alias=d) stats={rows=1}
+     TABLE: ${case_db}.d
+     connector-filter scan=cr2 disposition=pruning-only
+       connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: id, name
+     min-max stats
+     predicates: d.id IS NOT NULL
+PLAN FRAGMENT 5
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 9
+    PARTITION: HASH_PARTITIONED (c.k)
+13:SCAN ${case_db}.c (alias=c) stats={rows=3003}
+     TABLE: ${case_db}.c
+     connector-filter scan=cr3 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: k, v
+     min-max stats
+     predicates: c.k IS NOT NULL
+
+-- query 31
+-- types	bigint	bigint	varchar	bigint
+k	v	name	v
+1	10	d	100
+1	10	d	100
+2	20	d	200
+
+-- query 32
+-- types	varchar
+Explain String
+RUNTIME FILTER GRAPH
+  dynamic filter channel 1
+    producer binding 1, fragment = 1, node = 4, expr = (d.id)
+    consumer binding 1, fragment = 2, node = 10, expr = (a.d_id), activation = BlockingSnapshot
+  dynamic filter channel 2
+    producer binding 2, fragment = 1, node = 3, expr = (c.k)
+    consumer binding 2, fragment = 2, node = 10, expr = (a.k), activation = BlockingSnapshot
+    consumer binding 2, fragment = 3, node = 11, expr = (b.k), activation = BlockingSnapshot
+PLAN FRAGMENT 0
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: singleton
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST] stats={rows=2703}
+  1:GATHER stats={rows=2703}
+PLAN FRAGMENT 1
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: follow-sources([2,3,5])
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: HASH_PARTITIONED (a.k)
+  STREAM DATA SINK
+    EXCHANGE ID: 1
+    PARTITION: UNPARTITIONED
+2:PROJECT [a.k, b.v, d.name, c.v] stats={rows=2703}
+  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k]) stats={rows=2703}
+    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible stats={rows=2703}
+      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=2703}
+        6:HASH EXCHANGE
+        7:HASH EXCHANGE
+      8:BROADCAST EXCHANGE stats={rows=1}
+    9:HASH EXCHANGE
+PLAN FRAGMENT 2
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 6
+    PARTITION: HASH_PARTITIONED (a.k)
+10:SCAN ${case_db}.a (alias=a) stats={rows=2702}
+     TABLE: ${case_db}.a
+     connector-filter scan=cr0 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=1 column=d_id ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: k, d_id
+     min-max stats
+     predicates: a.k IS NOT NULL AND a.d_id IS NOT NULL
+PLAN FRAGMENT 3
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 7
+    PARTITION: HASH_PARTITIONED (b.k)
+11:SCAN ${case_db}.b (alias=b) stats={rows=3003}
+     TABLE: ${case_db}.b
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: k, v
+     min-max stats
+     predicates: b.k IS NOT NULL
+PLAN FRAGMENT 4
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 8
+    PARTITION: BROADCAST
+12:SCAN ${case_db}.d (alias=d) stats={rows=1}
+     TABLE: ${case_db}.d
+     connector-filter scan=cr2 disposition=pruning-only
+       connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: id, name
+     min-max stats
+     predicates: d.id IS NOT NULL
+PLAN FRAGMENT 5
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 9
+    PARTITION: HASH_PARTITIONED (c.k)
+13:SCAN ${case_db}.c (alias=c) stats={rows=3003}
+     TABLE: ${case_db}.c
+     connector-filter scan=cr3 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: k, v
+     min-max stats
+     predicates: c.k IS NOT NULL
+
+-- query 33
+-- types	bigint	bigint	varchar	bigint
+k	v	name	v
+1	10	d	100
+1	10	d	100
+2	20	d	200
+
+-- query 34
+-- types	bigint	bigint	varchar	bigint
+k	v	name	v
+1	10	d	700
+1	10	d	700
+2	20	d	700
+
+-- query 35
+-- types	bigint	bigint	bigint
+k	d_id	rn
+1	7	1
+1	7	2
+2	7	1
+
+-- query 43
+-- types	bigint	bigint	bigint	bigint
+k	k	k	v
+1	1	1	100
+1	1	1	100
+
+-- query 44
+-- types	bigint	bigint	bigint	bigint
+k	k	k	v
+1	1	1	100
+1	1	1	100
+2	2	NULL	NULL
+
+-- query 45
+-- types	bigint	bigint	bigint	bigint
+k	k	k	v
+1	1	1	100
+1	1	1	100
+NULL	NULL	3	300
+NULL	NULL	NULL	300
+
+-- query 46
+-- types	bigint	bigint	bigint	bigint
+k	k	k	v
+1	1	1	100
+1	1	1	100
+2	2	NULL	NULL
+NULL	NULL	3	300
+NULL	NULL	NULL	300
+
+-- query 47
+-- types	bigint	bigint
+k	k
+1	1
+1	1
+
+-- query 48
+-- types	bigint	bigint
+k	k
+2	2
+
+-- query 49
+-- types	bigint	bigint
+k	n
+1	2
+2	1
+
+-- query 50
+-- types	bigint	bigint
+k	n
+1	2
+2	1
+
+-- query 51
+-- types	bigint
+k
+1
+
+-- query 52
+-- types	bigint
+k
+2
+
+-- query 53
+-- types	bigint
+k
+1
+2
+
+-- query 55
+-- types	bigint	bigint	bigint	bigint
+k	k	k	v
+
+-- query 56
+-- types	bigint	bigint	bigint	bigint
+k	k	k	v
+1	1	NULL	NULL
+1	1	NULL	NULL
+2	2	NULL	NULL
