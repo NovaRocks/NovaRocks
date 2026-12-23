@@ -61,6 +61,15 @@ impl<'a> AggregateTypeArguments<'a> {
     }
 }
 
+/// Payload of a MAP result. The original key and value declarations are
+/// retained even when several logical types share the same Arrow carrier.
+#[derive(Clone, Copy)]
+pub enum MapPayload {
+    Count,
+    Value(usize),
+    List,
+}
+
 /// The original aggregate type rule's lazy construction decision. It borrows
 /// complete arguments; no expected tree, Field, name or argument Vec is built
 /// while deciding or replaying the selected signature.
@@ -72,7 +81,7 @@ pub enum AggregateTypeRecipe<'a> {
     List(AggregateTypeArguments<'a>, usize),
     FloatList,
     OrderedLists(AggregateTypeArguments<'a>),
-    Map(AggregateTypeArguments<'a>, usize, usize),
+    Map(AggregateTypeArguments<'a>, usize, MapPayload),
     TopK(AggregateTypeArguments<'a>, usize),
 }
 
@@ -218,7 +227,7 @@ impl<'a> AggregateTypeRecipe<'a> {
                 }
                 true
             }
-            Self::Map(source, key, val) => {
+            Self::Map(source, key, payload) => {
                 let DataType::Map(entries, sorted) = actual.data_type() else {
                     return Ok(false);
                 };
@@ -243,7 +252,14 @@ impl<'a> AggregateTypeRecipe<'a> {
                     && !k.value_type().nullable()
                     && v.value_type().nullable()
                     && same_source(*source, *key, k, work)?
-                    && same_source(*source, *val, v, work)?
+                    && match payload {
+                        MapPayload::Count => scalar(v, &DataType::Int64, L::Physical, work)?,
+                        MapPayload::Value(i) => same_source(*source, *i, v, work)?,
+                        MapPayload::List => match recipe_list_child(v, work)? {
+                            Some(child) => same_source(*source, 1, child, work)?,
+                            None => false,
+                        },
+                    }
             }
             Self::TopK(source, index) => {
                 let Some(child) = recipe_list_child(actual, work)? else {
@@ -368,13 +384,29 @@ impl<'a> AggregateTypeRecipe<'a> {
                     DataType::Struct(fields.into()),
                 )
             }
-            Self::Map(source, key, val) => {
+            Self::Map(source, key, payload) => {
                 let key_source = value(*source, *key)?;
-                let value_source = value(*source, *val)?;
                 retain(key_source)?;
-                retain(value_source)?;
                 let key = key_source.with_nullable(false)?;
-                let val = value_source.with_nullable(true)?;
+                let val = match payload {
+                    MapPayload::Count => {
+                        novarocks_functions::FunctionValueType::new(DataType::Int64, true)
+                    }
+                    MapPayload::List | MapPayload::Value(_) => {
+                        let i = if let MapPayload::Value(i) = payload {
+                            *i
+                        } else {
+                            1
+                        };
+                        let source = value(*source, i)?;
+                        retain(source)?;
+                        if matches!(payload, MapPayload::List) {
+                            novarocks_functions::signature::declared_list(source, true)?
+                        } else {
+                            source.with_nullable(true)?
+                        }
+                    }
+                };
                 (
                     ValueKind::Map {
                         key: key.value_type().clone(),
@@ -487,9 +519,14 @@ impl<'a> AggregateTypeRecipe<'a> {
                     })
                     .collect::<Vec<_>>(),
             )),
-            Self::Map(source, key, value) => {
-                map(argument(*source, *key), argument(*source, *value))
-            }
+            Self::Map(source, key, payload) => map(
+                argument(*source, *key),
+                match payload {
+                    MapPayload::Count => DataType::Int64,
+                    MapPayload::Value(i) => argument(*source, *i),
+                    MapPayload::List => list(argument(*source, 1)),
+                },
+            ),
             Self::TopK(source, index) => list(DataType::Struct(
                 vec![
                     Arc::new(Field::new("item", argument(*source, *index), true)),
@@ -728,7 +765,17 @@ fn aggregate_type_recipes_core<'a>(
                 },
             )
         }
-        "map_agg" => (R::Map(arguments, 0, 1), R::Map(arguments, 0, 1)),
+        "map_agg" | "histogram" | "multimap_agg" => {
+            let payload = match name {
+                "histogram" => MapPayload::Count,
+                "multimap_agg" => MapPayload::List,
+                _ => MapPayload::Value(1),
+            };
+            let map = R::Map(arguments, 0, payload);
+            (map.clone(), map)
+        }
+        "map_union" if matches!(first, DataType::Map(..)) => (existing(), existing()),
+        "map_union" => return Err("map_union requires MAP input".into()),
         "multi_distinct_count" => (scalar(DataType::Int64), binary()),
         "multi_distinct_sum" => {
             let out = match first {

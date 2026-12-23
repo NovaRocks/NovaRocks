@@ -256,6 +256,37 @@ SELECT geometric_mean(x) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
 SELECT geometric_mean(x) FILTER (WHERE x = 1) OVER () FROM (VALUES 1,2) t(x);
 
 -- query 32
+SELECT i, element_at(multimap_agg(DISTINCT 1,x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),1) AS by_position,
+       element_at(multimap_agg(DISTINCT 1,x ORDER BY x DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),1) AS by_value,
+       element_at(histogram(DISTINCT x ORDER BY x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),2) AS twos,
+       element_at(map_union(MAP(ARRAY[i],ARRAY[x]) ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),1) AS first_value
+FROM (VALUES (1,2),(2,2),(3,1)) t(i,x)
+ORDER BY i;
+
+-- query 33
+SELECT g, element_at(multimap_agg(1,g ORDER BY sum(x)) OVER (),1) AS by_total
+FROM (VALUES (1,4),(2,1),(2,1)) t(g,x) GROUP BY g ORDER BY g;
+
+-- query 34
+SELECT i, element_at(histogram(DISTINCT x) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW),2) AS twos,
+       element_at(histogram(DISTINCT x) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW),3) AS threes,
+       element_at(multimap_agg(1,x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW),1) AS items
+FROM (VALUES (1,2),(2,3),(3,2)) t(i,x)
+ORDER BY i;
+
+-- query 35
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT histogram(x) FILTER (WHERE x=1) OVER () FROM (VALUES 1,2) t(x);
+
+-- query 36
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT multimap_agg(1,x) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 37
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT histogram(x ORDER BY JSON '1') OVER () FROM (VALUES 1,2) t(x);
+
+-- query 38
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

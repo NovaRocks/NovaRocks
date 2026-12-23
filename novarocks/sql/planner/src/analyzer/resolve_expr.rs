@@ -2325,6 +2325,25 @@ impl<'a> super::AnalyzerContext<'a> {
             }
         }
 
+        if name == "map_union" && arg_types == [DataType::Null] {
+            use arrow::datatypes::Field;
+            let entries = DataType::Struct(
+                vec![
+                    Field::new("key", DataType::Null, false),
+                    Field::new("value", DataType::Null, true),
+                ]
+                .into(),
+            );
+            let map = DataType::Map(
+                std::sync::Arc::new(Field::new("entries", entries, false)),
+                false,
+            );
+            let target = novarocks_scalar_types::FunctionValueType::new(map.clone(), true);
+            let argument = self.coerce_common_value(args_typed.remove(0), &target, func.span)?;
+            args_typed.push(argument);
+            arg_types[0] = map;
+        }
+
         let needs_boolean_args = matches!(name.as_str(), "bool_or" | "bool_and" | "count_if");
         if needs_boolean_args {
             let boolean = novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true);
@@ -2785,8 +2804,9 @@ impl<'a> super::AnalyzerContext<'a> {
     ) -> Result<Vec<SortItem>, AnalyzeError> {
         let func_name = print_object_name(&func.name).to_ascii_lowercase();
         let trino_order = matches!(func_name.trim_matches('"'), "listagg" | "array_agg");
-        let distinct_order =
-            func.distinct && (trino_order || (ignores_order && func.window.is_none()));
+        let multimap = func_name.trim_matches('"') == "multimap_agg";
+        let distinct_order = func.distinct
+            && (trino_order || ((ignores_order || multimap) && func.window.is_none()));
         let distinct_arguments = if distinct_order {
             func.arguments
                 .iter()
@@ -2811,7 +2831,7 @@ impl<'a> super::AnalyzerContext<'a> {
                         ob.sort_key.span(),
                     ));
                 }
-                if ignores_order
+                if (ignores_order || multimap)
                     && !novarocks_functions::position_order::is_orderable_type(
                         typed.value_type.value_type(),
                         &mut || self.check_control(),

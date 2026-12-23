@@ -58,6 +58,7 @@ pub(crate) mod aggregate_extrema_utf8;
 #[cfg(test)]
 mod aggregate_fold_tests;
 mod aggregate_fold_window;
+mod aggregate_maps;
 mod aggregate_n;
 pub mod aggregate_n_core;
 mod aggregate_n_dispatch;

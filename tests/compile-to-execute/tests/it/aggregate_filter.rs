@@ -437,6 +437,31 @@ fn statistical_aggregates_preserve_eleven_keys_across_filtered_stages() {
     );
 }
 
+#[test]
+fn map_aggregates_keep_checked_stages_only_for_unordered_calls() {
+    check_filtered_stages(
+        "SELECT histogram(k ORDER BY k DESC), map_union(MAP(ARRAY[k],ARRAY[k]) ORDER BY k),
+            multimap_agg(k,k) FILTER (WHERE k > 0) FROM fixture.source",
+        3,
+        "builtin.aggregate/multimap_agg/v1",
+    );
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
+        "SELECT count(DISTINCT k), multimap_agg(k,k ORDER BY k) FROM fixture.source",
+        DataType::Int64,
+    );
+    let programs = programs_with_checked_catalogue(&source, &installed_builtin_owner_catalogue());
+    let nodes = aggregates(source.plan()).collect::<Vec<_>>();
+    let [(fragment, node, [_, multi])] = nodes.as_slice() else {
+        panic!("ordered multimap cannot concatenate independently sorted partials");
+    };
+    assert_eq!(multi.binding.phase, AggregatePhase::Single);
+    assert!(matches!(
+        local_aggregate(&programs[&fragment.id()], node).kind(),
+        ProgramNodeKind::Aggregate { .. }
+    ));
+}
+
 fn check_filtered_stages(sql: &str, expected: usize, filtered: &str) {
     use novarocks_functions::AggregateKernelPhase;
     use novarocks_local_program::{ProgramCallSite, ProgramStateTemplate};

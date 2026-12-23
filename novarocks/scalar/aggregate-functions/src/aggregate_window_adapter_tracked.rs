@@ -90,10 +90,35 @@ impl TrackedWindowOwner {
         contract: Arc<WindowCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
+        self.prepare_tracked(contract, control)
+    }
+}
+
+trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
+    fn contract(&self) -> &Arc<AggregateCallContract>;
+    fn array(&self) -> bool {
+        false
+    }
+    fn check(
+        partition: &mut TrackedWindowPartition<Self>,
+        work: &mut EvaluationCheckpoints<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure>;
+    fn emit(
+        partition: &mut TrackedWindowPartition<Self>,
+        selection: Selection<'_>,
+        work: &mut EvaluationCheckpoints<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, KernelFailure>;
+    fn prepare_tracked(
+        self,
+        contract: Arc<WindowCallContract>,
+        control: &dyn PureCompileControl,
+    ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
             .map_err(compile_failure)?;
         let result = (|| {
-            let aggregate = self.aggregate();
+            let aggregate = self.contract();
             work.step().map_err(compile_failure)?;
             if !contract
                 .aggregate()
@@ -111,7 +136,8 @@ impl TrackedWindowOwner {
                 ));
             }
             let json_distinct = aggregate.distinct()
-                && matches!(&self, Self::Array(_))
+                && self.array()
+                && aggregate.order_keys().is_empty()
                 && aggregate.logical_argument_types().len() == 1
                 && aggregate
                     .logical_argument_types()
@@ -120,8 +146,9 @@ impl TrackedWindowOwner {
             let keys = if aggregate.distinct() && !json_distinct {
                 aggregate
                     .logical_argument_types()
+                    .chain(aggregate.order_argument_types())
                     .map(|argument| {
-                        PreparedKeyOperations::prepare_observed(
+                        PreparedKeyOperations::prepare_collection_key_observed(
                             argument,
                             KeyRelation::Identical,
                             &mut |units| observe_compile(units, &mut work),
@@ -244,8 +271,8 @@ pub(crate) fn admit_known_frame_modifiers(
 }
 
 #[derive(Debug)]
-struct PreparedTrackedWindow {
-    owner: TrackedWindowOwner,
+struct PreparedTrackedWindow<S> {
+    owner: S,
     contract: Arc<WindowCallContract>,
     keys: Box<[PreparedKeyOperations]>,
     json_distinct: bool,
@@ -253,11 +280,17 @@ struct PreparedTrackedWindow {
     offsets: usize,
 }
 
-struct WindowChannel {
+pub(crate) struct WindowChannel {
     array: ArrayRef,
     broadcast: Option<usize>,
 }
 impl WindowChannel {
+    pub(crate) fn column(array: ArrayRef) -> Self {
+        Self {
+            array,
+            broadcast: None,
+        }
+    }
     fn new(source: EvaluatedArgument<'_>) -> Self {
         let broadcast = match source {
             EvaluatedArgument::Column(_) | EvaluatedArgument::SelectedColumn(_) => None,
@@ -268,14 +301,17 @@ impl WindowChannel {
             broadcast,
         }
     }
+    pub(crate) fn input(&self, row: usize) -> (&ArrayRef, usize) {
+        (&self.array, self.row(row))
+    }
     fn row(&self, row: usize) -> usize {
         self.broadcast.unwrap_or(row)
     }
 }
 type WindowVec<T> = HostVec<T, HostAggregateAllocator>;
 
-struct TrackedWindowPartition {
-    prepared: Arc<PreparedTrackedWindow>,
+struct TrackedWindowPartition<S> {
+    prepared: Arc<PreparedTrackedWindow<S>>,
     frames: WindowVec<WindowRowRange>,
     logical: WindowVec<WindowChannel>,
     order: WindowVec<WindowChannel>,
@@ -289,7 +325,7 @@ struct TrackedWindowPartition {
     closed: bool,
 }
 
-impl PreparedWindowKernel for PreparedTrackedWindow {
+impl<S: Strategy> PreparedWindowKernel for PreparedTrackedWindow<S> {
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }
@@ -342,7 +378,7 @@ impl PreparedWindowKernel for PreparedTrackedWindow {
     }
 }
 
-impl PreparedTrackedWindow {
+impl<S: Strategy> PreparedTrackedWindow<S> {
     fn prepare_partition(
         self: Arc<Self>,
         input: WindowPartitionInput<'_>,
@@ -357,7 +393,7 @@ impl PreparedTrackedWindow {
             work.flush()?;
             let allocator = HostAggregateAllocator::try_new_with_journal(Arc::clone(&host))?;
             let charge = OpaqueRetainedCharge::try_new(Arc::clone(&host))?;
-            let body = charge.reserve_operation(size_of::<TrackedWindowPartition>())?;
+            let body = charge.reserve_operation(size_of::<TrackedWindowPartition<S>>())?;
             let rows = full.partition_rows();
             let mut logical = scratch(full.logical_arguments().len(), &allocator)?;
             let mut order = scratch(full.order_arguments().len(), &allocator)?;
@@ -369,8 +405,8 @@ impl PreparedTrackedWindow {
                 order.push(WindowChannel::new(*argument));
                 work.step()?;
             }
-            if let (TrackedWindowOwner::Array(_), DataType::List(item)) =
-                (&self.owner, self.contract.result_type().data_type())
+            if self.owner.array()
+                && let DataType::List(item) = self.contract.result_type().data_type()
             {
                 logical[0].array = normalize_indexed_value_in(
                     &logical[0].array,
@@ -387,14 +423,7 @@ impl PreparedTrackedWindow {
             let count = rows
                 .checked_mul(self.offsets)
                 .ok_or(KernelFailure::ResourceExhausted)?;
-            let checked = scratch(
-                if matches!(&self.owner, TrackedWindowOwner::Array(_)) {
-                    0
-                } else {
-                    rows
-                },
-                &allocator,
-            )?;
+            let checked = scratch(if self.owner.array() { 0 } else { rows }, &allocator)?;
             let emission = FrameScratch::new(&allocator)?;
             let json_keys = self.json_distinct.then(|| WindowJsonKeys::new(&allocator));
             let mut result = TrackedWindowPartition {
@@ -411,7 +440,7 @@ impl PreparedTrackedWindow {
                 body,
                 closed: false,
             };
-            result.check_frames(work, control)?;
+            S::check(&mut result, work, control)?;
             work.flush()?;
             Ok(Box::new(result) as Box<dyn WindowKernelPartition>)
         })
@@ -524,6 +553,10 @@ impl FrameScratch {
             + self.index.allocation_info().1.size()
     }
 }
+const KEY_HASH: novarocks_value_arrays::hash_eq::ByteHashAlgorithm =
+    novarocks_value_arrays::hash_eq::ByteHashAlgorithm::Fnv1a64 {
+        seed: 0xcbf2_9ce4_8422_2325,
+    };
 struct FrameRows<'a> {
     logical: &'a [WindowChannel],
     order: &'a [WindowChannel],
@@ -536,8 +569,8 @@ struct FrameRows<'a> {
 }
 
 impl<'a> FrameRows<'a> {
-    fn new(
-        prepared: &'a PreparedTrackedWindow,
+    fn new<S: Strategy>(
+        prepared: &'a PreparedTrackedWindow<S>,
         logical: &'a [WindowChannel],
         order: &'a [WindowChannel],
         allocator: &'a HostAggregateAllocator,
@@ -547,7 +580,7 @@ impl<'a> FrameRows<'a> {
     ) -> Result<Self, KernelFailure> {
         let keys = &prepared.keys;
         let mut bound_keys = scratch(keys.len(), allocator)?;
-        for (key, source) in keys.iter().zip(logical) {
+        for (key, source) in keys.iter().zip(logical.iter().chain(order)) {
             let bound = key
                 .bind_observed(&source.array, KeyRows::All, &mut |units| {
                     observe_eval(units, work)
@@ -633,15 +666,35 @@ impl<'a> FrameRows<'a> {
             keys.prepare(source, source.row(row), self.allocator, work)?
         } else {
             let mut hash = std::hash::DefaultHasher::new();
-            for ((recipe, values), source) in
-                self.keys.iter().zip(&self.bound_keys).zip(self.logical)
+            for ((recipe, values), source) in self
+                .keys
+                .iter()
+                .zip(&self.bound_keys)
+                .zip(self.logical.iter().chain(self.order))
             {
                 hash.write_u64(
                     recipe
-                        .hash_observed(values, source.row(row), &mut |units| {
-                            observe_eval(units, work)
-                        })
-                        .map_err(key_failure)?,
+                        .hash_collection_key(
+                            values,
+                            source.row(row),
+                            Some(
+                                &mut novarocks_functions::json_canonical::JsonPreparedKeys::new(
+                                    self.allocator,
+                                    work.control(),
+                                ),
+                            ),
+                            &mut |units| observe_eval(units, work),
+                            &mut |v, w| {
+                                novarocks_functions::variant_value::relation::hash_in(
+                                    v,
+                                    KEY_HASH,
+                                    self.allocator,
+                                    w,
+                                )
+                            },
+                        )
+                        .map_err(key_failure)?
+                        .hash,
                 );
             }
             hash.finish()
@@ -692,14 +745,41 @@ impl<'a> FrameRows<'a> {
             let source = &self.logical[0];
             return keys.same(source, source.row(left), source.row(right), work);
         }
-        for ((recipe, values), source) in self.keys.iter().zip(&self.bound_keys).zip(self.logical) {
+        for ((recipe, values), source) in self
+            .keys
+            .iter()
+            .zip(&self.bound_keys)
+            .zip(self.logical.iter().chain(self.order))
+        {
             let comparison = recipe
-                .compare_in_observed(
+                .compare_collection_keys(
                     values,
                     values,
                     (source.row(left), source.row(right)),
                     self.allocator,
+                    Some(
+                        &mut novarocks_functions::json_canonical::JsonPreparedKeys::new(
+                            self.allocator,
+                            work.control(),
+                        ),
+                    ),
                     &mut |units| observe_eval(units, work),
+                    &mut |a, b, w| {
+                        novarocks_functions::variant_value::relation::equal_in(
+                            a,
+                            b,
+                            self.allocator,
+                            w,
+                        )
+                    },
+                    &mut |v, w| {
+                        novarocks_functions::variant_value::relation::hash_in(
+                            v,
+                            KEY_HASH,
+                            self.allocator,
+                            w,
+                        )
+                    },
                 )
                 .map_err(key_failure)?;
             match comparison {
@@ -726,7 +806,7 @@ fn key_failure(failure: ValueFailure<KernelFailure>) -> KernelFailure {
     }
 }
 
-fn compare_order(
+pub(crate) fn compare_order(
     ordering: &[(ExtremaOrder, AggregateOrderKey)],
     channels: &[WindowChannel],
     left: usize,
@@ -769,7 +849,7 @@ fn listagg_rows<'a>(
     })
 }
 
-impl TrackedWindowPartition {
+impl TrackedWindowPartition<TrackedWindowOwner> {
     fn check_frames(
         &mut self,
         work: &mut EvaluationCheckpoints<'_>,
@@ -1083,7 +1163,7 @@ impl TrackedWindowPartition {
     }
 }
 
-impl WindowKernelPartition for TrackedWindowPartition {
+impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
     fn visit_output_row_offsets(
         &self,
         row: usize,
@@ -1119,13 +1199,7 @@ impl WindowKernelPartition for TrackedWindowPartition {
                     "tracked window output differs from its original domain or capacity",
                 ));
             }
-            let values = match &self.prepared.owner {
-                TrackedWindowOwner::Array(_) => self.emit_array(selection, work)?,
-                TrackedWindowOwner::Listagg(_) => self.emit_listagg(selection, work)?,
-                TrackedWindowOwner::Utf8Extrema(_) => {
-                    self.emit_extrema(selection, work, control)?
-                }
-            };
+            let values = S::emit(self, selection, work, control)?;
             SelectedValues::try_new_observed(
                 selection,
                 self.prepared.contract.result_type().data_type(),
@@ -1162,3 +1236,35 @@ impl WindowKernelPartition for TrackedWindowPartition {
                 .map_or(0, WindowJsonKeys::retained_bytes)
     }
 }
+
+impl Strategy for TrackedWindowOwner {
+    fn contract(&self) -> &Arc<AggregateCallContract> {
+        self.aggregate()
+    }
+    fn array(&self) -> bool {
+        matches!(self, Self::Array(_))
+    }
+    fn check(
+        partition: &mut TrackedWindowPartition<Self>,
+        work: &mut EvaluationCheckpoints<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        partition.check_frames(work, control)
+    }
+    fn emit(
+        partition: &mut TrackedWindowPartition<Self>,
+        selection: Selection<'_>,
+        work: &mut EvaluationCheckpoints<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, KernelFailure> {
+        match &partition.prepared.owner {
+            TrackedWindowOwner::Array(_) => partition.emit_array(selection, work),
+            TrackedWindowOwner::Listagg(_) => partition.emit_listagg(selection, work),
+            TrackedWindowOwner::Utf8Extrema(_) => partition.emit_extrema(selection, work, control),
+        }
+    }
+}
+
+#[path = "aggregate_window_adapter_tracked/fold.rs"]
+mod fold;
+pub(crate) use fold::{FrameFold, prepare_fold};

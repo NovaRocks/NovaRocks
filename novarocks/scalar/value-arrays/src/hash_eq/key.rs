@@ -84,18 +84,18 @@ pub struct BoundKeyArray<'a> {
 /// A reachable non-NULL JSON leaf in the caller's current input scope.
 #[derive(Clone, Copy)]
 pub struct JsonKeyInput<'a> {
-    array: &'a LargeBinaryArray,
-    row: usize,
+    location: (usize, usize),
+    bytes: &'a [u8],
 }
 
 impl<'a> JsonKeyInput<'a> {
     /// Use this coordinate only while the input arrays remain in scope.
     pub fn location(self) -> (usize, usize) {
-        (std::ptr::from_ref(self.array).addr(), self.row)
+        self.location
     }
 
     pub fn bytes(self) -> &'a [u8] {
-        self.array.value(self.row)
+        self.bytes
     }
 }
 
@@ -545,6 +545,49 @@ impl PreparedKeyOperations {
         determinate(values.position(row)?, work)
     }
 
+    /// Use the same leaf operations as the column path. JSON storage must
+    /// be scoped to these live values, including any recursive children.
+    pub fn hash_retained_collection<E>(
+        &self,
+        value: &dyn RetainedKeyValue,
+        json: Option<&mut dyn JsonKeyStorage<E>>,
+        work: &mut Work<'_, E>,
+        hash_variant: &mut VariantLeafHash<'_, E>,
+    ) -> Result<KeyHash, ValueFailure<E>> {
+        collection_hash(
+            Position::retained(self.declaration.value_type(), Some(value)),
+            json,
+            work,
+            hash_variant,
+        )
+    }
+
+    pub fn compare_retained_collection<A: Allocator + Clone, E>(
+        &self,
+        left: &dyn RetainedKeyValue,
+        right: &dyn RetainedKeyValue,
+        allocator: &A,
+        json: Option<&mut dyn JsonKeyStorage<E>>,
+        work: &mut Work<'_, E>,
+        compare_variant: &mut VariantLeafComparison<'_, E>,
+        hash_variant: &mut VariantLeafHash<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
+        let declaration = self.declaration.value_type();
+        ComparisonWork {
+            relation: self.relation,
+            growth: &mut |_| Ok(()),
+            work,
+            allocator,
+            json,
+            compare_variant,
+            hash: MapHash::Collection(hash_variant),
+        }
+        .compare(
+            Position::retained(declaration, Some(left)),
+            Position::retained(declaration, Some(right)),
+        )
+    }
+
     pub fn hash_retained_observed<E>(
         &self,
         value: &dyn RetainedKeyValue,
@@ -837,10 +880,13 @@ impl<'a> Position<'a> {
                 Value::Bytes(downcast::<FixedSizeBinaryArray>(array)?.value(row))
             }
             Some(KeyLeaf::Number) => Value::Number(number_key(primitive!(LargeBinaryArray))?),
-            Some(KeyLeaf::Json) => Value::Json(JsonKeyInput {
-                array: downcast(array)?,
-                row,
-            }),
+            Some(KeyLeaf::Json) => {
+                let values = downcast::<LargeBinaryArray>(array)?;
+                Value::Json(JsonKeyInput {
+                    location: (std::ptr::from_ref(values).addr(), row),
+                    bytes: values.value(row),
+                })
+            }
             Some(KeyLeaf::Variant) => Value::Variant(
                 VariantRef::from_serialized(primitive!(arrow_array::LargeBinaryArray))
                     .map_err(ValueError::Variant)?,

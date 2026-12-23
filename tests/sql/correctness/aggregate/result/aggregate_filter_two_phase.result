@@ -73,12 +73,32 @@ g	gm	skew	excess	slope	intercept	sparse_mean	empty_slope
 g	kinds	slope
 7	6	0.001165307141668054
 
+-- query 20
+-- types	integer	bigint	bigint	bigint	bigint	boolean
+g	n	key_count	contributions	union_keys	has_selected
+7	12	1	12	1	true
+
+-- query 21
+-- types	integer	bigint	array(integer)
+g	kinds	items
+7	6	[6,5,4,3,2,1,6,5,4,3,2,1]
+
 -- query 22
+-- types	integer	bigint	array(integer)
+g	kinds	items
+7	6	[1,1,2,2,3,3,4,4,5,5,6,6]
+
+-- query 23
+-- types	integer	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint	integer
+g	num_count	nested_count	row_count	json_count	variant_count	json_nested	variant_nested	items	val
+7	12	12	12	12	12	12	12	12	7
+
+-- query 26
 -- types	integer	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
 g	crossing_low	sparse_default	crossing_default	crossing_explicit	sparse_high	dense_low	dense_default	crossing_high
 7	5	251	247	247	8191	6342	8237	8238
 
--- query 23
+-- query 27
 -- types	integer	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
 g	crossing_low	sparse_default	crossing_default	crossing_explicit	sparse_high	dense_low	dense_default	crossing_high
 7	5	251	247	247	8191	6342	8237	8238
