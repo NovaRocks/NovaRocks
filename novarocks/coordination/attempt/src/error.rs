@@ -39,6 +39,11 @@ use novarocks_execution_types::{
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum NodeExecutionObservationFailure {
     Transport(&'static str),
+    /// A remote failure whose safe detail remains with the original reader's host.
+    Subscription(
+        crate::failure::HostFailureRef,
+        crate::input::ObservationFailureKind,
+    ),
     /// Original typed connection loss survived the bounded covered reconnect.
     ConnectionLost,
     IdentityViolation(&'static str),
@@ -49,6 +54,16 @@ impl NodeExecutionObservationFailure {
         match self {
             Self::Transport(state) | Self::IdentityViolation(state) => state,
             Self::ConnectionLost => "connection_lost",
+            Self::Subscription(_, crate::input::ObservationFailureKind::ForeignProcess) => {
+                "foreign_process"
+            }
+            Self::Subscription(
+                _,
+                crate::input::ObservationFailureKind::RecoverableTransport {
+                    observed_connection_loss: true,
+                },
+            ) => "connection_lost",
+            Self::Subscription(..) => "subscription_failed",
         }
     }
 }

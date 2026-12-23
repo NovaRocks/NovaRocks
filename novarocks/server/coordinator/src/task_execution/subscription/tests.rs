@@ -29,6 +29,27 @@ use super::read_record::{Reception, StreamKey};
 use novarocks_attempt::input::ObservationEvent;
 use std::{sync::Arc, task::Poll};
 
+impl super::failure::OriginalSubscriptionFailure {
+    pub(crate) fn reset_for_test(
+        effect: novarocks_coordination_types::AttemptActionId,
+        key: StreamKey,
+    ) -> (Self, ObservationEvent) {
+        use novarocks_coordinator_rpc::subscription::{SubscriptionFailure, SubscriptionStatus};
+        let status = tonic::Status::from_error(Box::new(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset,
+        )));
+        let original = Self::new(
+            effect,
+            key,
+            super::failure::SubscriptionError::Rpc(SubscriptionFailure::Read(
+                SubscriptionStatus::from_status_for_test(status),
+            )),
+        );
+        let event = ObservationEvent::Failed(original.projection());
+        (original, event)
+    }
+}
+
 impl Reception {
     pub(crate) fn open_for_test(self: &Arc<Self>, key: StreamKey) {
         let request = fixtures::request(key.node_execution, key.generation.get());

@@ -158,6 +158,10 @@ fn project_task_failure(
             SafeDetail::truncating("coordinator task protocol capacity bound was exceeded"),
             ExecutionFailureSite::Coordinator,
         ),
+        E::NodeExecutionUnobservable {
+            state: NodeExecutionObservationFailure::Subscription(id, _),
+            ..
+        } => resolve_host(*id).ok_or(FailureProjectionError::MissingOriginalHostFailure(*id))?,
         E::PreReadyHeaderTransportUnknown { backend }
         | E::NodeExecutionUnobservable {
             backend,

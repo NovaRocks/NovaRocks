@@ -22,10 +22,10 @@
 
 use super::{
     opening::{COVERED_OPENING_BUDGET, OpeningEligibility, opening_eligibility},
-    retry::{CoveredRetryBudget, RetryDisposition},
+    retry::CoveredRetryBudget,
 };
 use crate::{
-    error::TaskExecutionError,
+    error::{NodeExecutionObservationFailure as Loss, TaskExecutionError},
     ids::IdSeed,
     input::{
         ObservationEvent, ObservationFact, ObservationFailure, ObservationFailureKind,
@@ -34,7 +34,7 @@ use crate::{
 };
 use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::NodeExecutionRef;
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, time::Duration};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SubscriptionStatus {
@@ -43,8 +43,7 @@ pub enum SubscriptionStatus {
     Opening,
     Live,
     Backoff { until: MonotonicInstant },
-    BudgetExhausted,
-    ConnectionLossExhausted,
+    Exhausted(Loss),
     Fatal(ObservationFailure),
     Stopped,
 }
@@ -87,17 +86,12 @@ pub struct CoveredSubscription {
     close_issued: bool,
     actual_exited: bool,
     retry: CoveredRetryBudget,
-    last_failure: Option<ObservationFailure>,
 }
 impl CoveredSubscription {
-    pub fn new(
-        node_execution: NodeExecutionRef,
-        seed: IdSeed,
-        error_budget: u32,
-    ) -> Result<Self, TaskExecutionError> {
+    pub fn new(node_execution: NodeExecutionRef, seed: IdSeed, window: Duration) -> Self {
         let worker_process_bits =
             u128::from_be_bytes(node_execution.worker_process_id().to_bytes());
-        Ok(Self {
+        Self {
             node_execution,
             enabled: false,
             status: SubscriptionStatus::Dormant,
@@ -109,9 +103,8 @@ impl CoveredSubscription {
             close_needed: false,
             close_issued: false,
             actual_exited: true,
-            retry: CoveredRetryBudget::new(error_budget, seed, worker_process_bits)?,
-            last_failure: None,
-        })
+            retry: CoveredRetryBudget::new(window, seed, worker_process_bits),
+        }
     }
     pub const fn status(&self) -> SubscriptionStatus {
         self.status
@@ -119,8 +112,23 @@ impl CoveredSubscription {
     pub const fn generation(&self) -> Option<NonZeroU64> {
         NonZeroU64::new(self.last_generation)
     }
-    pub const fn last_failure(&self) -> Option<ObservationFailure> {
-        self.last_failure
+    pub(crate) fn last_failure(&self) -> Option<Loss> {
+        match self.status {
+            SubscriptionStatus::Exhausted(reason) => Some(reason),
+            SubscriptionStatus::Fatal(failure) => {
+                Some(Loss::Subscription(failure.cause.original, failure.kind))
+            }
+            _ => self.retry.last(),
+        }
+    }
+
+    /// A terminal decision takes custody of this cause, so later successful
+    /// observations cannot retire its original host projection.
+    pub(crate) fn take_failure(&mut self) -> Option<Loss> {
+        match self.status {
+            SubscriptionStatus::Exhausted(_) | SubscriptionStatus::Fatal(_) => self.last_failure(),
+            _ => self.retry.take_last(),
+        }
     }
     pub fn activate(&mut self) {
         self.enabled = true;
@@ -134,8 +142,7 @@ impl CoveredSubscription {
     fn final_status(&self) -> bool {
         matches!(
             self.status,
-            SubscriptionStatus::BudgetExhausted
-                | SubscriptionStatus::ConnectionLossExhausted
+            SubscriptionStatus::Exhausted(_)
                 | SubscriptionStatus::Fatal(_)
                 | SubscriptionStatus::Stopped
         )
@@ -145,7 +152,10 @@ impl CoveredSubscription {
     }
     pub fn stop(&mut self) {
         self.enabled = false;
-        self.status = SubscriptionStatus::Stopped;
+        // A later stop must not erase a cause already in adjudication.
+        if !self.final_status() {
+            self.status = SubscriptionStatus::Stopped;
+        }
         self.request_close();
     }
     /// Explicit reconciliation bypasses the previous stream's ordinary-break
@@ -211,7 +221,6 @@ impl CoveredSubscription {
             })?;
             let generation =
                 NonZeroU64::new(next.max(minimum_generation.get())).expect("positive generation");
-            self.retry.begin_generation(generation)?;
             self.last_generation = generation.get();
             self.started_at = None;
             self.opened_at = None;
@@ -269,24 +278,18 @@ impl CoveredSubscription {
                     .opening_started_at
                     .saturating_add(COVERED_OPENING_BUDGET)
         }) {
-            self.failed(phase.opened_at.expect("late successful open"), false);
+            self.failed(
+                phase.opened_at.expect("late successful open"),
+                Loss::Transport("opening_timeout"),
+            );
         }
         Ok(())
     }
-    fn failed(&mut self, at: MonotonicInstant, observed_connection_loss: bool) {
-        let Some(generation) = self.generation() else {
-            return;
-        };
-        let disposition = self.retry.failed(generation, at, observed_connection_loss);
-        self.status = match disposition {
-            RetryDisposition::Ignored => return,
-            RetryDisposition::Backoff { until } => SubscriptionStatus::Backoff { until },
-            RetryDisposition::Exhausted {
-                connection_loss: true,
-            } => SubscriptionStatus::ConnectionLossExhausted,
-            RetryDisposition::Exhausted {
-                connection_loss: false,
-            } => SubscriptionStatus::BudgetExhausted,
+    fn failed(&mut self, at: MonotonicInstant, reason: Loss) {
+        let generation = self.generation().expect("active subscription");
+        self.status = match self.retry.failed(generation, at, reason) {
+            Some(until) => SubscriptionStatus::Backoff { until },
+            None => SubscriptionStatus::Exhausted(reason),
         };
         self.request_close();
     }
@@ -304,9 +307,23 @@ impl CoveredSubscription {
         }
         let eligibility = opening_eligibility(&observation)?;
         let current = observation.generation.get() == self.last_generation;
+        if let ObservationEvent::Failed(ObservationFailure {
+            kind: ObservationFailureKind::ForeignProcess,
+            cause,
+        }) = &observation.event
+        {
+            if current && self.active() {
+                self.status = SubscriptionStatus::Exhausted(Loss::Subscription(
+                    cause.original,
+                    ObservationFailureKind::ForeignProcess,
+                ));
+                self.request_close();
+            }
+            return Ok(ObservationDisposition::Ignore);
+        }
         if eligibility == OpeningEligibility::TimedOut {
             if current && self.active() {
-                self.failed(observation.received_at, false);
+                self.failed(observation.received_at, Loss::Transport("opening_timeout"));
             }
             return Ok(ObservationDisposition::Ignore);
         }
@@ -348,7 +365,7 @@ impl CoveredSubscription {
                     _ => false,
                 };
                 if fresh {
-                    self.retry.liveness(observation.generation);
+                    self.retry.recovered();
                 }
                 Ok(ObservationDisposition::ApplyEntity(AcceptedObservation(
                     observation,
@@ -356,17 +373,17 @@ impl CoveredSubscription {
             }
             ObservationEvent::Closed => {
                 if current && self.active() {
-                    self.failed(observation.received_at, false);
+                    self.failed(observation.received_at, Loss::Transport("eof"));
                 }
                 Ok(ObservationDisposition::Ignore)
             }
             ObservationEvent::Failed(failure) => {
                 if current && self.active() {
-                    self.last_failure = Some(*failure);
                     match failure.kind {
-                        ObservationFailureKind::RecoverableTransport {
-                            observed_connection_loss,
-                        } => self.failed(observation.received_at, observed_connection_loss),
+                        ObservationFailureKind::RecoverableTransport { .. } => self.failed(
+                            observation.received_at,
+                            Loss::Subscription(failure.cause.original, failure.kind),
+                        ),
                         _ => {
                             self.status = SubscriptionStatus::Fatal(*failure);
                             self.request_close();
@@ -382,12 +399,11 @@ impl CoveredSubscription {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
     #[test]
     fn generation_overflow_is_sticky_before_any_original_spawn() {
         let node_execution = crate::test_support::remote(1).node_execution();
         let mut original =
-            CoveredSubscription::new(node_execution, IdSeed::new(100, 1), 2).unwrap();
+            CoveredSubscription::new(node_execution, IdSeed::new(100, 1), Duration::from_secs(1));
         original.activate();
         let last = generation(u64::MAX);
         assert_eq!(
@@ -420,28 +436,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_subscription_needs_a_nonzero_error_budget() {
-        let node_execution = crate::test_support::remote(1).node_execution();
-        let error = CoveredSubscription::new(node_execution, IdSeed::new(100, 1), 0)
-            .expect_err("an unbounded retry policy must fail before activation or I/O");
-        assert_eq!(
-            error,
-            TaskExecutionError::Schedule(
-                "covered subscription error budget must be nonzero".into()
-            )
-        );
-    }
     fn at(ms: u64) -> MonotonicInstant {
         MonotonicInstant::from_origin(Duration::from_millis(ms))
     }
     fn generation(value: u64) -> NonZeroU64 {
         NonZeroU64::new(value).unwrap()
     }
-    fn start(limit: u32) -> CoveredSubscription {
+    fn start() -> CoveredSubscription {
         let task = crate::test_support::remote(1);
-        let mut controller =
-            CoveredSubscription::new(task.node_execution(), IdSeed::new(100, 1), limit).unwrap();
+        let mut controller = CoveredSubscription::new(
+            task.node_execution(),
+            IdSeed::new(100, 1),
+            Duration::from_secs(1),
+        );
         controller.activate();
         assert_eq!(
             controller.drive(at(0), generation(1)).unwrap(),
@@ -464,7 +471,7 @@ mod tests {
         }
     }
     fn opened() -> CoveredSubscription {
-        let mut controller = start(8);
+        let mut controller = start();
         controller
             .observe_phase(phase(&controller, 0, Some(1000)))
             .unwrap();
@@ -513,7 +520,7 @@ mod tests {
 
     #[test]
     fn opening_and_reading_are_timed_by_the_reader() {
-        let mut controller = start(8);
+        let mut controller = start();
         assert_eq!(controller.next_deadline(at(10_000)), None);
         controller
             .observe_phase(phase(&controller, 10_000, None))
@@ -529,7 +536,7 @@ mod tests {
 
     #[test]
     fn late_openings_spend_one_failure_per_generation_and_wait_for_exit() {
-        let mut controller = start(2);
+        let mut controller = start();
         controller
             .observe_phase(phase(&controller, 0, Some(5001)))
             .unwrap();
@@ -541,12 +548,23 @@ mod tests {
         controller
             .observe_phase(phase(&controller, 7100, Some(12_101)))
             .unwrap();
-        assert_eq!(controller.status(), SubscriptionStatus::BudgetExhausted);
-        assert_eq!(controller.retry.failures(), 2);
+        assert!(matches!(
+            controller.status(),
+            SubscriptionStatus::Backoff { .. }
+        ));
+        close_and_reopen(&mut controller, 12_101);
+        controller
+            .observe_phase(phase(&controller, 15_000, Some(20_001)))
+            .unwrap();
+        assert_eq!(
+            controller.status(),
+            SubscriptionStatus::Exhausted(Loss::Transport("opening_timeout"))
+        );
+        assert_eq!(controller.retry.failures(), 3);
     }
     #[test]
     fn per_frame_late_open_is_declined_before_entity_adoption_and_charged_once() {
-        let mut controller = start(8);
+        let mut controller = start();
         controller
             .observe_phase(phase(&controller, 0, None))
             .unwrap();
@@ -577,61 +595,50 @@ mod tests {
         ));
     }
     #[test]
-    fn ordinary_duplicate_and_old_generation_frames_never_renew_current_liveness() {
-        let mut controller = opened();
-        let ordinary = frame(
-            &controller,
-            4000,
-            ObservationFact::Status(novarocks_execution_types::TaskStatus::created(
-                crate::test_support::remote(1).identity(),
-            )),
-        );
+    fn only_fresh_markers_reset_the_current_streak() {
+        let mut c = opened();
+        let bookmark = |generation, sequence| ObservationFact::Bookmark {
+            generation,
+            sequence,
+            covered_prefix: 0,
+            source_cut: 0,
+        };
+        let old = frame(&c, 1100, bookmark(1, 1));
+        c.failed(at(1200), Loss::Transport("eof"));
+        close_and_reopen(&mut c, 1200);
+        c.observe_phase(phase(&c, 3300, Some(3400))).unwrap();
+        let status = ObservationFact::Status(novarocks_execution_types::TaskStatus::created(
+            crate::test_support::remote(1).identity(),
+        ));
         assert!(matches!(
-            controller.observe(ordinary.clone()).unwrap(),
+            c.observe(frame(&c, 3500, status)).unwrap(),
             ObservationDisposition::ApplyEntity(_)
         ));
-        assert_eq!(controller.next_deadline(at(4000)), None);
+        c.observe(old).unwrap();
+        assert_eq!(c.retry.failures(), 1);
+        c.reconcile(at(3700));
+        close_and_reopen(&mut c, 3700);
+        assert_eq!(c.retry.failures(), 1);
+        c.observe_phase(phase(&c, 5800, Some(5900))).unwrap();
         let catchup = frame(
-            &controller,
-            5000,
+            &c,
+            6000,
             ObservationFact::CatchUpComplete {
-                generation: 1,
+                generation: 3,
                 initial_cut: 0,
             },
         );
-        controller.observe(catchup.clone()).unwrap();
-        let duplicate = frame(
-            &controller,
-            7000,
-            ObservationFact::CatchUpComplete {
-                generation: 1,
-                initial_cut: 0,
-            },
-        );
-        controller.observe(duplicate.clone()).unwrap();
-        assert_eq!(controller.next_deadline(at(7000)), None);
-        let old = frame(
-            &controller,
-            8000,
-            ObservationFact::Bookmark {
-                generation: 1,
-                sequence: 2,
-                covered_prefix: 0,
-                source_cut: 0,
-            },
-        );
-        controller.observe(old.clone()).unwrap();
-        assert_eq!(controller.next_deadline(at(8000)), None);
-        controller.reconcile(at(9000));
-        close_and_reopen(&mut controller, 9000);
-        controller
-            .observe_phase(phase(&controller, 11_000, Some(12_000)))
-            .unwrap();
-        assert!(matches!(
-            controller.observe(old.clone()).unwrap(),
-            ObservationDisposition::ApplyEntity(_)
-        ));
-        assert_eq!(controller.next_deadline(at(12_000)), None);
+        c.observe(catchup.clone()).unwrap();
+        assert_eq!(c.retry.failures(), 0);
+        c.observe(frame(&c, 6200, bookmark(3, 1))).unwrap();
+        // Keep the active generation fixed to isolate marker freshness from opening.
+        c.retry
+            .failed(generation(3), at(6300), Loss::Transport("eof"));
+        c.observe(catchup).unwrap();
+        c.observe(frame(&c, 6500, bookmark(3, 1))).unwrap();
+        assert_eq!(c.retry.failures(), 1);
+        c.observe(frame(&c, 6600, bookmark(3, 2))).unwrap();
+        assert_eq!(c.retry.failures(), 0);
     }
     #[test]
     fn a_closed_reader_spends_retry_budget_only_once_at_its_fifo_position() {
@@ -652,7 +659,7 @@ mod tests {
     }
     #[test]
     fn stop_closes_once_and_late_phase_never_revives_the_original_generation() {
-        let mut controller = start(8);
+        let mut controller = start();
         controller.stop();
         assert_eq!(
             controller.drive(at(100), generation(1)).unwrap(),
@@ -677,7 +684,6 @@ mod owner_cut_tests {
     use crate::root_control::RootControl;
     use novarocks_coordination_types::AttemptActivationIdentity;
     use novarocks_execution_types::{TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion};
-    use std::time::Duration;
     fn at(ms: u64) -> MonotonicInstant {
         MonotonicInstant::from_origin(Duration::from_millis(ms))
     }
@@ -685,7 +691,8 @@ mod owner_cut_tests {
         NonZeroU64::new(value).unwrap()
     }
     fn controller(node_execution: NodeExecutionRef) -> CoveredSubscription {
-        let mut result = CoveredSubscription::new(node_execution, IdSeed::new(100, 1), 8).unwrap();
+        let mut result =
+            CoveredSubscription::new(node_execution, IdSeed::new(100, 1), Duration::from_secs(1));
         result.activate();
         result.drive(at(0), generation(1)).unwrap();
         result

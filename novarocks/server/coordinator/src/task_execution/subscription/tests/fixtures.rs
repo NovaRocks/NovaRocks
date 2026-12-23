@@ -185,9 +185,12 @@ pub(super) fn wire(
     .unwrap()
 }
 
-pub(super) fn policy(key: StreamKey, budget: u32) -> CoveredSubscription {
-    let mut policy =
-        CoveredSubscription::new(key.node_execution, IdSeed::new(35, 1), budget).unwrap();
+pub(super) fn policy(key: StreamKey) -> CoveredSubscription {
+    let mut policy = CoveredSubscription::new(
+        key.node_execution,
+        IdSeed::new(35, 1),
+        Duration::from_secs(60),
+    );
     policy.activate();
     assert_eq!(
         policy

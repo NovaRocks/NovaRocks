@@ -70,8 +70,12 @@ pub enum ObservationFailureKind {
     RpcRejected,
     ProtocolViolation,
     ProcessMismatch,
+    /// The RPC refusal identifies a different process at the original address.
+    ForeignProcess,
     QueryMismatch,
-    RecoverableTransport { observed_connection_loss: bool },
+    RecoverableTransport {
+        observed_connection_loss: bool,
+    },
 }
 
 /// Classification comes from the original typed adapter error, never text.

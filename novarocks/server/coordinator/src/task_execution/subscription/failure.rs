@@ -49,7 +49,8 @@ impl SubscriptionError {
         use ObservationFailureKind as Kind;
         use SubscriptionFailure as Rpc;
         match self {
-            Self::Silence | Self::Rpc(Rpc::ForeignProcess(_)) => Kind::RecoverableTransport {
+            Self::Rpc(Rpc::ForeignProcess(_)) => Kind::ForeignProcess,
+            Self::Silence => Kind::RecoverableTransport {
                 observed_connection_loss: false,
             },
             Self::Rpc(
@@ -85,7 +86,18 @@ impl SubscriptionError {
             ObservationFailureKind::ProtocolViolation | ObservationFailureKind::RpcRejected => {
                 Transport("rejected")
             }
-            ObservationFailureKind::RecoverableTransport { .. } => Transport("resubscribing"),
+            ObservationFailureKind::ForeignProcess => {
+                NodeExecutionObservationFailure::ForeignProcess
+            }
+            ObservationFailureKind::RecoverableTransport {
+                observed_connection_loss: true,
+            } => NodeExecutionObservationFailure::ConnectionLost,
+            ObservationFailureKind::RecoverableTransport { .. } => Transport(match self {
+                Self::Silence => "silence",
+                Self::Rpc(SubscriptionFailure::Open(_)) => "open_failed",
+                Self::Rpc(SubscriptionFailure::Channel(_)) => "channel_failed",
+                _ => "read_failed",
+            }),
         }
     }
 }

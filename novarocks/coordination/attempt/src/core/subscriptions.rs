@@ -42,12 +42,7 @@ struct Row {
 impl Row {
     fn exhaustion(&self) -> Option<NodeExecutionObservationFailure> {
         match self.controller.status() {
-            SubscriptionStatus::BudgetExhausted => Some(
-                NodeExecutionObservationFailure::Transport("budget_exhausted"),
-            ),
-            SubscriptionStatus::ConnectionLossExhausted => {
-                Some(NodeExecutionObservationFailure::ConnectionLost)
-            }
+            SubscriptionStatus::Exhausted(reason) => Some(reason),
             _ => None,
         }
     }
@@ -79,24 +74,31 @@ impl Subscriptions {
     pub(super) fn new(
         node_executions: impl Iterator<Item = NodeExecutionRef>,
         seed: IdSeed,
-        error_budget: u32,
-    ) -> Result<Self, TaskExecutionError> {
+        window: std::time::Duration,
+    ) -> Self {
         let rows = node_executions
             .map(|node_execution| {
-                Ok((
+                (
                     node_execution,
                     Row {
-                        controller: CoveredSubscription::new(node_execution, seed, error_budget)?,
+                        controller: CoveredSubscription::new(node_execution, seed, window),
                         deadline: None,
                         opened: None,
                     },
-                ))
+                )
             })
-            .collect::<Result<_, TaskExecutionError>>()?;
-        Ok(Self {
+            .collect();
+        Self {
             rows,
             due: BTreeSet::new(),
-        })
+        }
+    }
+
+    pub(super) fn take_failure(
+        &mut self,
+        node: NodeExecutionRef,
+    ) -> Option<NodeExecutionObservationFailure> {
+        self.rows.get_mut(&node)?.controller.take_failure()
     }
 
     fn update<R>(
@@ -156,11 +158,7 @@ impl Subscriptions {
         node_execution: NodeExecutionRef,
     ) -> Result<(), TaskExecutionError> {
         self.update(now, node_execution, |row| {
-            // Exhaustion already requested a close. Keep its precise cause
-            // for a later demand for the original root's terminal status.
-            if row.exhaustion().is_none() {
-                row.controller.stop();
-            }
+            row.controller.stop();
             Ok(())
         })
         .map(|((), _)| ())
@@ -266,5 +264,24 @@ impl Subscriptions {
             class: EffectClass::Settlement,
             body,
         }))
+    }
+}
+
+impl super::Core {
+    /// Only the current unresolved observation needs a transient host record.
+    pub fn subscription_failure(
+        &self,
+        node: NodeExecutionRef,
+    ) -> Option<crate::failure::HostFailureRef> {
+        match self
+            .subscriptions
+            .rows
+            .get(&node)?
+            .controller
+            .last_failure()?
+        {
+            NodeExecutionObservationFailure::Subscription(id, _) => Some(id),
+            _ => None,
+        }
     }
 }

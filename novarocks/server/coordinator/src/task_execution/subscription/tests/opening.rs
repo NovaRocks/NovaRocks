@@ -36,7 +36,7 @@ async fn stalled_opening_counts_from_first_poll_and_stops_at_the_original_deadli
     let mut b = Backend::start(node(), TransportBudget::DEFAULT).await;
     b.peer.expect_covered_opening_blackhole();
     let (key, reading) = b.prepare(&request(b.node, 3));
-    let mut policy = policy(key, 1);
+    let mut policy = policy(key);
     let observe = async {
         let f = &mut b.capture;
         f.clock.advance(Duration::from_secs(7));
@@ -75,7 +75,10 @@ async fn stalled_opening_counts_from_first_poll_and_stops_at_the_original_deadli
             tonic::Code::DeadlineExceeded
         );
         policy.observe(observation).unwrap();
-        assert_eq!(policy.status(), SubscriptionStatus::BudgetExhausted);
+        assert!(matches!(
+            policy.status(),
+            SubscriptionStatus::Backoff { .. }
+        ));
         assert_eq!(
             policy.drive(deadline, key.generation).unwrap(),
             Some(SubscriptionDirective::Close {
@@ -130,7 +133,7 @@ async fn rejected_openings_are_fatal_while_only_a_real_connection_loss_counts_as
             generation: row.generation,
         };
         let rejected = code.is_some_and(|c| c != Code::Unavailable);
-        let mut policy = policy(key, if rejected { 4 } else { 1 });
+        let mut policy = policy(key);
         assert_eq!(row.opening.opened_at, None);
         assert_eq!(row.opening.started_at, MonotonicInstant::ORIGIN);
         let ObservationEvent::Failed(failure) = row.event else {
@@ -149,19 +152,18 @@ async fn rejected_openings_are_fatal_while_only_a_real_connection_loss_counts_as
         match code {
             None => {
                 assert!(source.is::<ChannelAcquisitionError>());
-                assert_eq!(policy.status(), SubscriptionStatus::ConnectionLossExhausted);
             }
             Some(code) => {
                 assert_eq!(source.downcast_ref::<tonic::Status>().unwrap().code(), code);
-                assert_eq!(
-                    policy.status(),
-                    if rejected {
-                        SubscriptionStatus::Fatal(failure)
-                    } else {
-                        SubscriptionStatus::BudgetExhausted
-                    }
-                );
             }
+        }
+        if rejected {
+            assert_eq!(policy.status(), SubscriptionStatus::Fatal(failure));
+        } else {
+            assert!(matches!(
+                policy.status(),
+                SubscriptionStatus::Backoff { .. }
+            ));
         }
         assert_eq!(
             policy
@@ -171,10 +173,18 @@ async fn rejected_openings_are_fatal_while_only_a_real_connection_loss_counts_as
                 generation: key.generation
             })
         );
-        policy.observe_actual_exit(key.generation).unwrap();
         assert_eq!(policy.next_deadline(MonotonicInstant::ORIGIN), None);
+        policy.observe_actual_exit(key.generation).unwrap();
         let late = MonotonicInstant::from_origin(Duration::from_secs(100));
-        assert_eq!(policy.drive(late, key.generation).unwrap(), None);
+        if rejected {
+            assert_eq!(policy.next_deadline(MonotonicInstant::ORIGIN), None);
+            assert_eq!(policy.drive(late, key.generation).unwrap(), None);
+        } else {
+            assert!(policy.next_deadline(MonotonicInstant::ORIGIN).is_some());
+            assert!(
+                matches!(policy.drive(late,key.generation).unwrap(),Some(SubscriptionDirective::Open{generation}) if generation>key.generation)
+            );
+        }
         assert_eq!(
             b.peer.subscription_requests().len(),
             usize::from(code.is_some())

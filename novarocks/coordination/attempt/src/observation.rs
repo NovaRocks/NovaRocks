@@ -30,6 +30,6 @@ pub struct SubscriptionRequest {
 
 pub mod opening;
 
-pub mod retry;
+mod retry;
 
 pub mod controller;

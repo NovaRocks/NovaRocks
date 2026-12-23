@@ -169,7 +169,7 @@ impl Core {
             wait_caps,
             max_error_duration,
             statement_deadline,
-            coordination,
+            coordination: _,
             transport,
             retry,
             pumps,
@@ -220,12 +220,8 @@ impl Core {
             activation.policy.observe_task_summaries,
             graph.tasks().map(|task| task.identity()),
         );
-        let subscriptions = Subscriptions::new(
-            graph.node_executions().copied(),
-            ids,
-            coordination.status_subscription_error_budget,
-        )?;
-
+        let subscriptions =
+            Subscriptions::new(graph.node_executions().copied(), ids, max_error_duration);
         let convergence = crate::convergence::RemoteConvergence::new(&graph);
         let mut execution = QueryTaskExecution::new(
             graph,
