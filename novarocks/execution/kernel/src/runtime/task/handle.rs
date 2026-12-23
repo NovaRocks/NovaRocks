@@ -726,6 +726,14 @@ impl JobTaskExecution {
         });
     }
 
+    /// A panic before activation still owes a group-stop signal. Once bound,
+    /// the existing group alone owns that signal.
+    pub fn recover_activation(&mut self) {
+        if self.dormant.is_some() {
+            self.finish_without_start();
+        }
+    }
+
     pub fn finish_without_start(&mut self) {
         self.bind(false).finish_without_start();
     }

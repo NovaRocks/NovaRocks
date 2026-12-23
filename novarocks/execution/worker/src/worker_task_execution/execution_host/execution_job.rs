@@ -374,6 +374,10 @@ impl PreparedTask for Prepared {
         self.with_kernel(|kernel| kernel.start(failure));
     }
 
+    fn recover_activation(&self) {
+        self.with_kernel(JobTaskExecution::recover_activation);
+    }
+
     fn finish_without_start(&self) {
         self.with_kernel(JobTaskExecution::finish_without_start);
     }

@@ -70,6 +70,7 @@ pub trait PreparedTask: Send + Sync {
     fn take_stopped(&self) -> oneshot::Receiver<StoppedExecution>;
     fn endpoints(&self) -> Arc<dyn TaskEndpoints>;
     fn start(&self);
+    fn recover_activation(&self);
     fn finish_without_start(&self);
     fn notify_stop(&self, cause: TerminationDetail);
     fn retire_execution(&self, stopped: StoppedExecution) -> ExecutionOutcome;

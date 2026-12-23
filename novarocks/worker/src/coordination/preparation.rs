@@ -14,3 +14,194 @@
 // KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations
 // under the License.
+
+//! Admission order is process-wide. Taking an entry for compilation and
+//! withdrawing it are mutually exclusive operations on the same queue.
+use super::ports::{PreparationFailure, PreparedTask};
+use crate::TaskPreparationLimits;
+use novarocks_execution_types::TaskIdentity;
+use std::{
+    collections::VecDeque,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{Arc, Condvar, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+use tokio::sync::oneshot;
+
+type Compile = Box<dyn FnOnce() -> Result<Arc<dyn PreparedTask>, PreparationFailure> + Send>;
+pub(super) enum Preparation {
+    Ready(Arc<dyn PreparedTask>),
+    Failed(PreparationFailure),
+    Withdrawn(Compile),
+    Closed(Compile),
+    Panicked,
+}
+struct Entry {
+    task: TaskIdentity,
+    queued: Instant,
+    bytes: u64,
+    compile: Compile,
+    reply: oneshot::Sender<Preparation>,
+}
+
+#[derive(Default)]
+struct State {
+    closed: bool,
+    waiting: VecDeque<Entry>,
+    waiting_bytes: u64,
+    running: usize,
+    running_bytes: u64,
+    #[cfg(novarocks_dev_controls)]
+    paused: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct Queue {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+#[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct Usage {
+    pub waiting: usize,
+    pub waiting_bytes: u64,
+    pub running: usize,
+    pub running_bytes: u64,
+    pub oldest: Duration,
+}
+
+impl Queue {
+    pub(super) fn enqueue(
+        &self,
+        task: TaskIdentity,
+        bytes: u64,
+        compile: Compile,
+        reply: oneshot::Sender<Preparation>,
+    ) {
+        let mut state = self.state.lock().expect("preparation queue");
+        if state.closed {
+            drop(state);
+            let _ = reply.send(Preparation::Closed(compile));
+            return;
+        }
+        state.waiting.push_back(Entry {
+            task,
+            queued: Instant::now(),
+            bytes,
+            compile,
+            reply,
+        });
+        state.waiting_bytes += bytes;
+        drop(state);
+        self.changed.notify_one();
+    }
+    pub(super) fn withdraw(&self, task: TaskIdentity) {
+        let mut state = self.state.lock().expect("preparation queue");
+        if let Some(i) = state.waiting.iter().position(|e| e.task == task) {
+            let Entry {
+                bytes,
+                compile,
+                reply,
+                ..
+            } = state.waiting.remove(i).expect("waiting task");
+            state.waiting_bytes -= bytes;
+            drop(state);
+            let _ = reply.send(Preparation::Withdrawn(compile));
+        }
+    }
+    pub fn usage(&self) -> Usage {
+        let state = self.state.lock().expect("preparation queue");
+        Usage {
+            waiting: state.waiting.len(),
+            waiting_bytes: state.waiting_bytes,
+            running: state.running,
+            running_bytes: state.running_bytes,
+            oldest: state
+                .waiting
+                .front()
+                .map_or(Duration::ZERO, |e| e.queued.elapsed()),
+        }
+    }
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn pause(&self, paused: bool) {
+        self.state.lock().expect("preparation queue").paused = paused;
+        self.changed.notify_all();
+    }
+    fn take(&self) -> Option<Entry> {
+        let mut state = self.state.lock().expect("preparation queue");
+        loop {
+            #[cfg(novarocks_dev_controls)]
+            let paused = state.paused && !state.closed;
+            #[cfg(not(novarocks_dev_controls))]
+            let paused = false;
+            if !paused && let Some(entry) = state.waiting.pop_front() {
+                state.waiting_bytes -= entry.bytes;
+                state.running += 1;
+                state.running_bytes += entry.bytes;
+                return Some(entry);
+            }
+            if state.closed {
+                return None;
+            }
+            state = self.changed.wait(state).expect("preparation queue");
+        }
+    }
+    fn serve(&self) {
+        while let Some(Entry {
+            compile,
+            reply,
+            bytes,
+            ..
+        }) = self.take()
+        {
+            let result = match catch_unwind(AssertUnwindSafe(compile)) {
+                Ok(Ok(prepared)) => Preparation::Ready(prepared),
+                Ok(Err(error)) => Preparation::Failed(error),
+                Err(_) => Preparation::Panicked,
+            };
+            let mut state = self.state.lock().expect("preparation queue");
+            state.running -= 1;
+            state.running_bytes -= bytes;
+            drop(state);
+            let _ = reply.send(result);
+        }
+    }
+    fn close(&self) {
+        self.state.lock().expect("preparation queue").closed = true;
+        self.changed.notify_all();
+    }
+}
+pub(crate) struct Pool {
+    pub queue: Arc<Queue>,
+    threads: Vec<thread::JoinHandle<()>>,
+}
+impl Pool {
+    pub fn start(limits: TaskPreparationLimits) -> std::io::Result<Self> {
+        let mut pool = Self {
+            queue: Arc::default(),
+            threads: vec![],
+        };
+        for index in 0..limits.workers() {
+            let queue = pool.queue.clone();
+            let handle = thread::Builder::new()
+                .name(format!("task-preparation-{index}"))
+                .spawn(move || queue.serve())?;
+            pool.threads.push(handle);
+        }
+        Ok(pool)
+    }
+    /// Called off the coordination runtime after the last executing Task.
+    pub fn join(mut self) {
+        self.queue.close();
+        for thread in self.threads.drain(..) {
+            if thread.join().is_err() {
+                tracing::error!("Task preparation thread panicked");
+            }
+        }
+    }
+}
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.queue.close();
+    }
+}
