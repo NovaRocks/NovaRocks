@@ -46,6 +46,9 @@ fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
                 | BitwiseOr
                 | BitwiseXor
                 | Checksum
+                | Histogram
+                | MapUnion
+                | Multimap
                 | GeometricMean
                 | Skewness
                 | Kurtosis

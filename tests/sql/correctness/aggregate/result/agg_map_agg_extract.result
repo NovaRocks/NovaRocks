@@ -3,3 +3,43 @@
 g	v_a	v_b	map_size
 1	10	20	2
 2	30	NULL	1
+
+-- query 4
+-- types	bigint	array(varchar(1))	boolean
+n	items	empty_union
+2	["x",null]	true
+
+-- query 5
+-- types	boolean	bigint	integer	array(integer)
+candidate	keys_found	present_null	null_items
+true	2	NULL	[null]
+
+-- query 6
+-- types	bigint	bigint	bigint
+keys_found	n	other
+2	2	1
+
+-- query 7
+-- types	array(bigint)
+counts
+[2]
+
+-- query 11
+-- types	boolean	boolean	boolean
+no_counts	no_values	filtered
+true	true	true
+
+-- query 12
+-- types	array(integer)	array(integer)
+unique_values	ordered_values
+[2,1,null]	[null,1,2,2]
+
+-- query 13
+-- types	integer	array(bigint)	array(integer)
+hit	counts	items
+7	[2]	[7,null]
+
+-- query 14
+-- types	boolean	boolean
+first_pair	second_pair
+true	true

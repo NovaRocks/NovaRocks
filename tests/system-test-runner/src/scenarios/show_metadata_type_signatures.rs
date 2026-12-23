@@ -240,6 +240,9 @@ fn check_public_forms(rows: &[Value]) -> Result<()> {
         ("bitwise_and_agg", "bigint", "bigint"),
         ("bitwise_or_agg", "bigint", "bigint"),
         ("bitwise_xor_agg", "bigint", "bigint"),
+        ("histogram", "T", "map(T,bigint)"),
+        ("map_union", "map(K,V)", "map(K,V)"),
+        ("multimap_agg", "K, V", "map(K,array(V))"),
         ("checksum", "T", "varbinary"),
     ] {
         let mut matches = rows.iter().filter(|row| row[0] == name);

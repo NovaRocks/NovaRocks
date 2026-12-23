@@ -50,6 +50,7 @@ pub(super) fn register(
 ) -> Result<(), FunctionCatalogError> {
     use super::registration::Aggregate;
     super::aggregate_statistics::register(builder)?;
+    super::aggregate_maps::register(builder)?;
     for (name, meaning) in [
         ("bitwise_and_agg", AggregateSemantics::BitwiseAnd),
         ("bitwise_or_agg", AggregateSemantics::BitwiseOr),
@@ -200,6 +201,9 @@ pub(super) trait Fold: Copy + Send + Sync + 'static {
     type Kernel: PreparedAggregateKernel;
     fn arity(self) -> usize;
     fn supports_distinct(self) -> bool;
+    fn supports_order(self) -> bool {
+        false
+    }
     fn prepare(
         self,
         contract: Arc<AggregateCallContract>,
@@ -397,7 +401,8 @@ impl<O: Fold> PureFunctionMetadataOwner for BasicOwner<O> {
         control: &dyn PureCompileControl,
     ) -> Result<(), FunctionBindingError> {
         if let PureCallLifecycle::AggregateWindow { distinct, ordered } = lifecycle
-            && (ordered || (distinct && !self.operation.supports_distinct()))
+            && ((ordered && !self.operation.supports_order())
+                || (distinct && !self.operation.supports_distinct()))
         {
             return Err(FunctionBindingError::UnavailableImplementation(
                 selected.overload.clone(),
@@ -556,9 +561,10 @@ impl<O: Fold> BasicOwner<O> {
                 ));
             }
             let supported = (!contract.distinct() || self.operation.supports_distinct())
-                && contract.order_keys().is_empty()
+                && (contract.order_keys().is_empty() || self.operation.supports_order())
                 && input.request.logical_argument_count == self.operation.arity()
-                && input.request.logical_argument_count == input.request.arguments.len();
+                && input.request.logical_argument_count + contract.order_keys().len()
+                    == input.request.arguments.len();
             work.step().map_err(compile_failure)?;
             if !supported {
                 return Err(invalid(

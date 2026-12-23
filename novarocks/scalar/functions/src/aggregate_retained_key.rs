@@ -25,6 +25,9 @@ impl<A: ScalarStateAllocator> RetainedKeyValue for TrackedAggScalarValue<A> {
     fn contents(&self, leaf: Option<KeyLeaf>) -> Result<RetainedKeyContents<'_>, ValueError> {
         use RetainedKeyContents as Value;
         Ok(match (self, leaf) {
+            (Self::Binary(bytes), Some(KeyLeaf::Number | KeyLeaf::Json | KeyLeaf::Variant)) => {
+                Value::Bytes(bytes)
+            }
             (Self::Bool(value), Some(KeyLeaf::Boolean)) => Value::Boolean(*value),
             (Self::Int64(value) | Self::Timestamp(value), Some(KeyLeaf::Signed)) => {
                 Value::Signed(*value)

@@ -66,14 +66,14 @@ impl JsonCanonicalKey {
 
 /// One operation's selected inputs remain borrowed for the lifetime of this
 /// cache. Keys and the index use the same caller allocation authority.
-pub(crate) struct JsonPreparedKeys<'a> {
+pub struct JsonPreparedKeys<'a> {
     keys: HashMap<(usize, usize), JsonCanonicalKey, DefaultHashBuilder, HostAggregateAllocator>,
     allocator: &'a HostAggregateAllocator,
     control: &'a dyn KernelEvaluationControl,
 }
 
 impl<'a> JsonPreparedKeys<'a> {
-    pub(crate) fn new(
+    pub fn new(
         allocator: &'a HostAggregateAllocator,
         control: &'a dyn KernelEvaluationControl,
     ) -> Self {
