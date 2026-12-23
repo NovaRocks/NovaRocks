@@ -194,33 +194,32 @@ impl Probe {
             let mut offset = 0;
             let mut all = Ok(());
             for load in self.loads() {
-                // Put the gather for each grouped build on the constrained
-                // worker. In the drain case advance before the short holder
-                // so its lifetime still spans two consecutive fresh rounds.
-                let select = |i: usize| -> Result<SelectedStatement> {
-                    let placement = match (self, i) {
-                        (Self::Arbitration, _) => Some((0, 0)),
-                        (Self::Drain, 0) => Some((usize::from(load.name == "correction"), 0)),
-                        (Self::Drain, 1) => Some((0, 1)),
-                        (Self::Process, 0) if offset != 0 => Some((0, 0)),
-                        _ => None,
-                    };
-                    if let Some((node, ahead)) = placement {
-                        let index = target(node)?;
-                        while (sequence + ahead) % order.len() != index {
-                            ensure!(
-                                session.execute("SELECT 484")?.rows
-                                    == [vec![TrinoValue::Integer(484)]],
-                                "placement prelude failed"
-                            );
-                            sequence += 1;
-                        }
+                let count = load.queries.len();
+                let mut align = |node, ahead: usize| -> Result<()> {
+                    let index = target(node)?;
+                    while (sequence + ahead) % order.len() != index {
+                        ensure!(
+                            session.execute("SELECT 484")?.rows == [vec![TrinoValue::Integer(484)]],
+                            "placement prelude failed"
+                        );
+                        sequence += 1;
                     }
-                    sequence += 1;
+                    Ok(())
+                };
+                // Keep initial placement outside the sampling and launch clocks.
+                if self != Self::Process || offset != 0 {
+                    align(usize::from(load.name == "correction"), 0)?;
+                }
+                let select = |i: usize| -> Result<SelectedStatement> {
+                    // The last query in both pool workloads builds groups.
+                    // Advance before the second launch so the short holder
+                    // still spans consecutive fresh rounds in the drain case.
+                    if i == 1 && self != Self::Process {
+                        align(0, count - 1)?;
+                    }
                     intent.take(offset + i)
                 };
                 let baseline = resource_snapshot(context)?;
-                let count = load.queries.len();
                 let observed = if load.name == "drain-with-creates" {
                     crate::scenarios::rpc_ingress::receive::with_creates(
                         context,
@@ -236,7 +235,7 @@ impl Probe {
                     return combine(all, convergence);
                 }
                 offset += count;
-                sequence += 1;
+                sequence += count + 1;
                 ensure!(
                     check.workers == processes(context)?,
                     "Worker process changed"
