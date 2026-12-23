@@ -1670,13 +1670,14 @@ fn deep_wide_query(table: &str, observe: bool) -> String {
     let odd_wide = wide(73);
     if observe {
         // Every scan key matches a VALUES row. Preserve the distributed scan
-        // on the left so only the constant side can be broadcast.
+        // on the left so only the constant side can be broadcast. Include
+        // the right key in the sort so the TopN needs the joined rows.
         return format!(
             "SELECT n, deep{leaf} AS leaf, wide[{ROW_WIDTH}][{ROW_WIDTH}] AS corner \
              FROM (SELECT n, deep, wide FROM {table} LEFT JOIN \
                    (VALUES (BIGINT '0',{even},{even_wide}), (BIGINT '1',{odd},{odd_wide}), \
                            (BIGINT '9',{null},{odd_wide})) original(k,deep,wide) \
-                   ON (CASE WHEN n=9 THEN 9 ELSE n%2 END)=k ORDER BY n LIMIT 9) t ORDER BY n"
+                   ON (CASE WHEN n=9 THEN 9 ELSE n%2 END)=k ORDER BY n, k LIMIT 9) t ORDER BY n"
         );
     }
     format!(
