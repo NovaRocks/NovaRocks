@@ -67,6 +67,22 @@ class Classification(unittest.TestCase):
         self.dispositions['quarantine']=[{'unit':'sql-case:s/a','reason':'bounded test quarantine',
           'owner':'test owner','review_by':'2026-11-01','exit_condition':'fix the native failure'}]
 
+    def test_service_failure_never_matches_dispositions(self):
+        self.known_a()
+        self.records[0]['sql_evidence_version'] = 1
+        self.records[2]['failure']['source'] = 'assertion'
+        self.assertEqual(self.evaluate()['status'], 'KNOWN_FAIL')
+        self.assertEqual(self.evaluate('full')['status'], 'FAIL')
+        self.records[2]['failure']['source'] = 'service'
+        self.quarantine_a()
+        for scope in ('default', 'full'):
+            verdict = self.evaluate(scope)
+            self.assertEqual(verdict['status'], 'FAIL')
+            row = next(row for row in verdict['rows'] if row['case']=='a')
+            self.assertFalse(row['native_failure'])
+            self.assertIsNone(row['disposition'])
+            self.assertEqual(row['status'], 'DIAGNOSTIC')
+
     def test_native_pass_and_unexplained_exit(self):
         self.assertEqual(self.evaluate()['status'],'PASS')
         self.records[-1]['exit_code']=1

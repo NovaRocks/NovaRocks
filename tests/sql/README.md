@@ -50,6 +50,13 @@ runner 根据选中成员从 `[env]` 和 `[exclusive_fixture]` 检查端点，�
 
 SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以及 runner 配置与 SQL corpus 输入的摘要。
 
+预检与正式运行共用选中成员的输入检查。用相同的 `--config`、选集和拓扑追加 `--check-run-inputs`，检查成功也不生成用例结果。只读列举不查询 Docker。
+
+- 直接或间接调用 Spark 的成员声明 `spark = true`。按该批次重载环境后检查 Compose 项目、网络、端点、defaults 和附加文件。HMS 另核对两份 defaults、回执的名称对、仓库和准备环境。主机的 `127.0.0.1:28005` 与容器的 `hms:9083` 可由同一项目映射。
+- Trino 通过本机镜像检查取得不可变 ID，子进程按该 ID 启动并核对容器。缺镜像和 Docker 故障分列，不拉取。数据集沿用已有 READY 发布，按数据集及比例在每次调用中绑定一次。
+- 手动整轮只有 `--scope full --sql-config PATH` 明确指向本轮配置才授权使用 HMS 回执，按 `-j 1` 执行。最后的清理会删除该名称对下的测试表。预检拒绝或未完成清理时，由准备者核实原名称并收尾。仅在专用窗口允许用 `--reset-exclusive-fixture` 重置已核实归属的 MV 项目。
+- 对照原生记录的 `failure.source`、附加失败和收尾。服务故障阻断处置和续收。纠正输入后用原选集在新目录复验，HMS 重新准备并授权。历史比较保留实际绑定与稳定判据，原始错误行或更新行数差异仍可与先前通过对照。
+
 用 `--list-declarations` 查看成员的有效条件、来源与批次要求。`--suite` 与 `--suite all` 默认选择普通成员，`--include-explicit` 扩大该范围；`--feature` 和 `--member` 可直接选择显式成员。`--check-run-inputs` 使用实际调用参数，只读检查完整选集。运行先按默认 worker 池执行普通成员，等它们及其清理退出后逐个执行整集群独占成员。`-j` 可调整普通段的 worker 数。
 
 `--selection-group smoke`、`--selection-group targeted` 和 `--selection-group cross-process-core` 将 suite 选择限制到对应组。组归属由 suite manifest 的 `selection_groups` 与 `case_selection_groups.<stem>` 声明，逐例声明覆盖整个默认集合。`--include-explicit` 只扩大组内的资格。`--list-suites` 保留实际有命中的目录，`--list-declarations` 显示所选成员及其有效组。
@@ -257,7 +264,7 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 case的`diagnostics`独立保存publication故障中原查询的错误、部分执行和保留状态，不进入`oracle.required/executed`。保留诊断不授予正确性断言或完整`R_old`输入资格；真实保留失败仍使原case失败，不能靠诊断字段伪造PASS。
 
-开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。手动回归按 suite 归组，逐批核验计划成员、执行、退出与清理。`--scope full` 仍缺显式范围，`--from` 只在新目录生成 SQL 报告。见[测试流程](../../docs/guides/zh/developer-guide/testing/workflow.md)。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
+开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。手动回归按 suite 归组，逐批核验计划成员、执行、退出与清理。`--scope full` 包含所有活动 SQL 成员，显式 System 仍有缺口，`--from` 只在新目录生成 SQL 报告。见[测试流程](../../docs/guides/zh/developer-guide/testing/workflow.md)。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
 
 ## 受管进程与原始双流
 

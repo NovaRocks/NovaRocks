@@ -70,6 +70,7 @@ heavy = { reason = "fixture", detail = "Coordinator restart with a private REST 
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_backing_table_physical_purge]
+spark = true
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
@@ -106,6 +107,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_hidden_equality_key_visibility]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -134,6 +136,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_partition_affinity]
+spark = true
 explicit_only = false
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
@@ -170,6 +173,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_publication_full_refresh_retry]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -188,6 +192,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_publication_incremental_storage_moved]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -215,6 +220,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_publication_service_occ_conflict]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -269,6 +275,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_storage_contract_external_cleanup]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -332,6 +339,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_storage_contract_physical_occ_conflict]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -359,6 +367,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_storage_contract_result_rows]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -413,26 +422,31 @@ heavy = { reason = "fixture", detail = "Coordinator restart with a private REST 
 sequential_reason = { kind = "derived" }
 
 [case_conditions.novarocks_mv_recursive_schema]
+spark = true
 explicit_only = false
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_mv_visible_content_encodings]
+spark = true
 explicit_only = false
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_rest_minio_mv_table_read_by_spark]
+spark = true
 explicit_only = false
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.spark_mv_pending_external_maintenance]
+spark = true
 explicit_only = false
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "derived" }
 
 [case_conditions.spark_rest_minio_v3_mv_direct_read]
+spark = true
 explicit_only = false
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }

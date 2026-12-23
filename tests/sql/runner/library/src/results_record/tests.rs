@@ -91,6 +91,7 @@ fn unresolved_final_retry_supplies_the_failure_feature() {
     let mut evidence = CaseEvidence::default();
     evidence.begin_step(7, false);
     evidence.begin_attempt();
+    evidence.observe_origin(Some(crate::ExecutionFailureOrigin::Transport));
     evidence
         .record_failure(json!({"class":"error_code","error_code":"NR-RETRY","statement_index":7}));
     evidence.begin_attempt();
@@ -98,6 +99,7 @@ fn unresolved_final_retry_supplies_the_failure_feature() {
     evidence.finish_execution(true);
     evidence.finish_case(true);
     assert_eq!(evidence.failure.as_ref().unwrap()["class"], "mismatch");
+    assert_eq!(evidence.failure.as_ref().unwrap()["source"], "assertion");
     assert_eq!(
         evidence.failure.as_ref().unwrap()["actual_digest"],
         "final-result"

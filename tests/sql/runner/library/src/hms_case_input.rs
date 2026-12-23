@@ -209,6 +209,52 @@ impl PreparedInput {
         })
     }
 
+    pub(crate) fn check_target(
+        &self,
+        root: &Path,
+        environment: &BTreeMap<String, String>,
+    ) -> Result<String> {
+        for (key, expected) in self.shell_environment() {
+            let actual = std::env::var(key).with_context(|| format!("missing prepared {key}"))?;
+            if actual != expected {
+                return Err(anyhow::anyhow!("{key} differs from the HMS receipt"))
+                    .context(crate::run_inputs::InputCategory("target_mismatch"));
+            }
+        }
+        for key in [
+            "NOVA_ENV_COMPOSE_ENV",
+            "NOVA_ENV_COMPOSE_FILE",
+            "NOVA_ENV_COMPOSE_PROJECT",
+            "NOVA_ENV_COMPOSE_NETWORK",
+            "NOVAROCKS_SPARK_DEFAULTS",
+            "AWS_S3_ENDPOINT",
+            "AWS_S3_ACCESS_KEY_ID",
+            "AWS_S3_SECRET_ACCESS_KEY",
+        ] {
+            let original = std::env::var(key).with_context(|| format!("missing prepared {key}"))?;
+            if let Some(value) = environment.get(key)
+                && value != &original
+            {
+                return Err(anyhow::anyhow!(
+                    "{key} differs from the prepared HMS environment"
+                ))
+                .context(crate::run_inputs::InputCategory("target_mismatch"));
+            }
+        }
+        let target = crate::run_inputs::client(
+            root,
+            &[
+                "hms",
+                "shared",
+                self.path.to_str().context("invalid receipt path")?,
+                &self.primary,
+                &self.sibling,
+            ],
+            environment,
+        )?;
+        crate::run_inputs::fingerprint(&(&self.sha256, target))
+    }
+
     pub(crate) fn overlay_variables(&self, variables: &mut HashMap<String, String>) {
         variables.insert("iceberg_hms_uris".into(), self.uri.clone());
         variables.insert("iceberg_hms_warehouse".into(), self.warehouse.clone());

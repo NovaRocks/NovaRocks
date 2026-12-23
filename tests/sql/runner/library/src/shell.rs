@@ -97,7 +97,8 @@ impl ShellInputs<'_> {
         [
             reference
                 .and_then(|r| r.trino_image.as_ref())
-                .map(|image| (REFERENCE_VARIABLES[0], std::ffi::OsStr::new(&image.alias))),
+                .and_then(|image| image.image_id.as_deref())
+                .map(|id| (REFERENCE_VARIABLES[0], std::ffi::OsStr::new(id))),
             reference
                 .and_then(|r| r.trino_jdbc_driver.as_ref())
                 .map(|driver| (REFERENCE_VARIABLES[1], driver.path.as_os_str())),
@@ -317,7 +318,7 @@ mod tests {
         let reference = ResolvedReference {
             trino_image: Some(TrinoImageRef {
                 alias: "declared-image".into(),
-                image_id: None,
+                image_id: Some("sha256:bound".into()),
                 version: "test-version".into(),
             }),
             ..Default::default()
@@ -332,7 +333,7 @@ mod tests {
         let supplied =
             execute_shell_step_observed_with_inputs(sql, None, &env("shared"), Some(&reference));
         assert!(supplied.0, "{}", supplied.2);
-        assert_eq!(supplied.1.unwrap().text_output, "0\ndeclared-image/shared");
+        assert_eq!(supplied.1.unwrap().text_output, "0\nsha256:bound/shared");
         let unrelated = execute_shell_step_observed_with_inputs(
             sql,
             Some(Instant::now() + Duration::from_secs(5)),

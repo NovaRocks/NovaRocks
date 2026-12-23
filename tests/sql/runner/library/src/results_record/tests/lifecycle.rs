@@ -418,6 +418,7 @@ fn cleanup_statement_failure_preserves_primary_without_a_known_failure_feature()
     evidence.begin_step(2, true);
     evidence.mark_cleanup_step();
     evidence.begin_attempt();
+    evidence.observe_origin(Some(crate::ExecutionFailureOrigin::Transport));
     evidence.record_failure(
         json!({"class":"error_code","error_code":"NR-CLEANUP","statement_index":2}),
     );
@@ -443,6 +444,8 @@ fn cleanup_statement_failure_preserves_primary_without_a_known_failure_feature()
     let cleanup = &record["failure"]["additional_failures"][0];
     assert_eq!(cleanup["class"], "error");
     assert_eq!(cleanup["error_code"], "NR-CLEANUP");
+    assert_eq!(primary["source"], "assertion");
+    assert_eq!(cleanup["source"], "service");
     assert_eq!(cleanup["cleanup"], true);
 }
 #[test]
@@ -1178,12 +1181,18 @@ fn cli_float_epsilon_records_effective_policy_and_still_compares() {
             use clap::Parser;
             let (config, sql_dir, result_dir) =
                 local_cli_inputs(root, "-- query 1\nSELECT CAST(1.05 AS DOUBLE) AS id;\n");
+            fs::write(root.join("suite.toml"), "").unwrap();
             let original_expected = "-- query 1\n-- types\tdouble\nid\n1.0\n";
             fs::write(result_dir.join("one.result"), original_expected).unwrap();
             for (name, epsilon, expected_code, status) in [
                 ("within", "0.1", 0, "pass"),
                 ("outside", "0.001", 1, "fail"),
+                ("transport", "0.001", 1, "fail"),
             ] {
+                if name == "transport" {
+                    fs::write(sql_dir.join("one.sql"),
+                        "-- query 1\n-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR\nSELECT trc2_http_failure AS id;\n").unwrap();
+                }
                 let base_fe = root.join(format!("{name}-base-fe"));
                 let base_be = root.join(format!("{name}-base-be"));
                 fs::create_dir(&base_fe).unwrap();
@@ -1277,6 +1286,12 @@ fn cli_float_epsilon_records_effective_policy_and_still_compares() {
                     .find(|record| record["kind"] == "case")
                     .unwrap();
                 assert_eq!(case["status"], status);
+                assert_eq!(records.last().unwrap()["exit_code"], expected_code);
+                if name == "transport" {
+                    assert_eq!(case["failure"]["source"], "service", "{case}");
+                    assert_eq!(case["failure"]["statement_index"], 1);
+                    continue;
+                }
                 assert_eq!(
                     case["oracle"]["required"],
                     json!([{"step":1,"kind":"result_set"}])
@@ -1286,6 +1301,7 @@ fn cli_float_epsilon_records_effective_policy_and_still_compares() {
                     json!([{"step":1,"kind":"result_set","outcome":status,"policy":{"float_epsilon":policy,"order_sensitive":false,"explain_rewritten":false}}])
                 );
                 if expected_code != 0 {
+                    assert_eq!(case["failure"]["source"], "assertion");
                     assert_eq!(case["failure"]["class"], "mismatch");
                     assert_eq!(case["failure"]["statement_index"], 1);
                     assert_eq!(case["artifacts"], case["oracle"]["artifacts"]);
@@ -1309,7 +1325,6 @@ fn cli_float_epsilon_records_effective_policy_and_still_compares() {
                             .is_empty()
                     );
                 }
-                assert_eq!(records.last().unwrap()["exit_code"], expected_code);
             }
             assert_eq!(
                 fs::read_to_string(result_dir.join("one.result")).unwrap(),
@@ -1563,4 +1578,38 @@ fn declared_environment_distinguishes_unset_and_empty_without_mutating_process_e
         "unset"
     );
     assert_ne!(digest(b""), "unset");
+}
+
+#[test]
+fn comparison_uses_declared_update_counts_not_query_observations() {
+    use clap::Parser;
+    let dir = tempfile::tempdir().unwrap();
+    let (ps, _) = prepared(dir.path());
+    let mut case = ps.cases[0].clone();
+    let cli = crate::Cli::parse_from(["novarocks-sql-test", "--suite", "unit"]);
+    let mut member = json!({"conditions":{"heavy":{"reason":"matrix"},"spark":true},"bindings":{"spark":"identity"}});
+    case.steps[0].meta.expect_update_count = Some(crate::types::UpdateCountExpectation::Counted(1));
+    let original = comparison(&member, &case, &cli, "batch").unwrap();
+    member["conditions"]["heavy"] = json!(null);
+    assert_eq!(original, comparison(&member, &case, &cli, "batch").unwrap());
+    let mut evidence = CaseEvidence::default();
+    for actual in [1, 2] {
+        evidence.record(
+            &case.steps[0],
+            "update_count",
+            actual == 1,
+            json!({"actual_update_count":actual,"query_id":actual}),
+        );
+        let oracle = evidence.oracle(&case, None);
+        assert_eq!(oracle["required"][0]["expected_update_count"], 1);
+        assert_eq!(
+            oracle["executed"][0]["policy"]["actual_update_count"],
+            actual
+        );
+    }
+    case.steps[0].meta.expect_update_count = Some(crate::types::UpdateCountExpectation::Counted(2));
+    assert_ne!(
+        original["criteria_sha256"],
+        comparison(&member, &case, &cli, "batch").unwrap()["criteria_sha256"]
+    );
 }

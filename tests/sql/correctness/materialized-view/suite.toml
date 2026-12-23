@@ -115,6 +115,7 @@ auto_case_db = true
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_show_create]
+spark = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []

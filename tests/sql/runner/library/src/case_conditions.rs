@@ -44,6 +44,8 @@ pub struct CaseConditions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_input: Option<CaseInputRecipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub spark: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_inputs: Option<Vec<ReferenceInput>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env_inputs: Option<Vec<EnvInput>>,
@@ -154,6 +156,7 @@ impl CaseConditions {
             rest_isolation,
             prepared_dataset,
             case_input,
+            spark,
             reference_inputs,
             env_inputs,
             explicit_only,

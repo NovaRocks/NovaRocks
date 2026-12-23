@@ -205,13 +205,15 @@ impl ResultsWriter {
             source_hashes.insert("runner", self.track_file(path)?);
             capture_environment_references(&reference, &fs::read(path)?, &mut env);
         }
+        let mut role_env = BTreeMap::new();
         if cli.cluster_mode == crate::ClusterMode::CrossProcess && !cli.dry_run {
             let template = crate::cluster::resolve_role_template(root)?;
             source_hashes.insert(
                 "harness",
                 self.track_input(&template, InputKind::RoleTemplate)?,
             );
-            capture_template_environment(&template, &reference, &mut env)?;
+            capture_template_environment(&template, &reference, &mut role_env)?;
+            env.extend(role_env.clone());
         }
         for name in [
             "NOVAROCKS_SQL_TEST_HOST",
@@ -260,7 +262,7 @@ impl ResultsWriter {
         let corpus_path = root.join("tests/sql/correctness/corpus.toml");
         let corpus_session = crate::config::load_corpus_session(root)?;
         source_hashes.insert("corpus_session", self.track_file(&corpus_path)?);
-        let value = json!({"schema":1,"source_hashes":source_hashes,"configured_values":configured_values,"cluster_values":cluster_values,"environment":env,
+        let value = json!({"schema":1,"source_hashes":source_hashes,"configured_values":configured_values,"cluster_values":cluster_values,"environment":env,"role_environment":role_env,
             "client_capabilities":novarocks_test_trino_client::CLIENT_CAPABILITIES,
             "corpus_session":corpus_session,
             "cli":{"host":cli.host,"trino_port":cli.trino_port,"user":cli.user,
@@ -695,6 +697,7 @@ pub(crate) struct CaseEvidence {
     statement: Option<usize>,
     candidate_failure: Option<Value>,
     cleanup_step: bool,
+    service_failure: bool,
 }
 impl CaseEvidence {
     pub fn begin_step(&mut self, statement: usize, previous_failed: bool) {
@@ -704,15 +707,34 @@ impl CaseEvidence {
         self.statement = Some(statement);
         self.candidate_failure = None;
         self.cleanup_step = false;
+        self.service_failure = false;
     }
     pub fn begin_attempt(&mut self) {
+        self.service_failure = false;
         // Only the last unresolved retry can describe this statement's failure.
         self.candidate_failure = None;
     }
+    pub fn observe_origin(&mut self, origin: Option<crate::ExecutionFailureOrigin>) {
+        self.service_failure |= crate::execution_failure_is_infrastructure(origin);
+    }
+
+    fn source(&self, statement: Option<usize>, cleanup: bool) -> &'static str {
+        if self.service_failure {
+            "service"
+        } else if cleanup {
+            "cleanup"
+        } else if statement.is_none() {
+            "preparation"
+        } else {
+            "assertion"
+        }
+    }
+
     pub fn mark_cleanup_step(&mut self) {
         self.cleanup_step = true;
     }
     pub fn record_failure(&mut self, mut failure: Value) {
+        failure["source"] = json!(self.source(self.statement, self.cleanup_step));
         if self.cleanup_step {
             failure["class"] = json!("error");
             failure["cleanup"] = json!(true);
@@ -743,8 +765,9 @@ impl CaseEvidence {
         if let Some(candidate) = self.candidate_failure.take() {
             self.append_failure(candidate);
         } else if self.failure.is_none() {
-            self.failure = Some(json!({"class":"error","error_code":null,
+            self.record_failure(json!({"class":"error","error_code":null,
                 "statement_index":self.statement,"actual_digest":null}));
+            self.failure = self.candidate_failure.take();
         }
     }
     fn record_distinct_failure(&mut self, statement: Option<usize>, error: String, cleanup: bool) {
@@ -754,7 +777,8 @@ impl CaseEvidence {
         }
         let mut failure = json!({"class":"error", "error_code":null,
             "statement_index":statement,"actual_digest":null,"error":error});
-        if cleanup {
+        failure["source"] = json!(self.source(statement, cleanup || self.cleanup_step));
+        if cleanup || self.cleanup_step {
             failure["cleanup"] = json!(true);
         }
         self.append_failure(failure);
@@ -770,6 +794,8 @@ impl CaseEvidence {
             self.freeze_failure();
         }
         self.statement = None;
+        self.cleanup_step = false;
+        self.service_failure = false;
         self.candidate_failure = None;
     }
     pub fn finish_case(&mut self, failed: bool) {
@@ -793,17 +819,80 @@ impl CaseEvidence {
         self.executed.push(json!({"step":step.query_number,"kind":kind,"outcome":if passed {"pass"} else {"fail"},"policy":policy}));
     }
     pub fn oracle(&self, case: &SqlCase, expected: Option<&Path>) -> Value {
-        let required = case
-            .steps
+        json!({"required":Self::requirements(case),"executed":self.executed,"expected_source":expected})
+    }
+
+    fn requirements(case: &SqlCase) -> Vec<Value> {
+        case.steps
             .iter()
             .flat_map(|step| {
-                required(step)
-                    .into_iter()
-                    .map(move |kind| json!({"step":step.query_number,"kind":kind}))
+                required(step).into_iter().map(move |kind| {
+                    let mut row = json!({"step":step.query_number,"kind":kind});
+                    if kind == "update_count" {
+                        row["expected_update_count"] = match step.meta.expect_update_count {
+                            Some(crate::types::UpdateCountExpectation::Counted(value)) => {
+                                json!(value)
+                            }
+                            _ => Value::Null,
+                        };
+                    }
+                    row
+                })
             })
-            .collect::<Vec<_>>();
-        json!({"required":required,"executed":self.executed,"expected_source":expected})
+            .collect()
     }
+}
+
+/// Freeze the oracle before the first submission, including steps an early
+/// failure may prevent from executing. Generated case names never enter it.
+pub(crate) fn comparison(
+    member: &Value,
+    case: &SqlCase,
+    cli: &crate::Cli,
+    effective: &str,
+) -> Result<Value> {
+    let mut conditions = member["conditions"].clone();
+    if let Some(map) = conditions.as_object_mut() {
+        for name in ["explicit_only", "heavy", "sources"] {
+            map.remove(name);
+        }
+    }
+    let mut needs = Vec::new();
+    if conditions["spark"] == true {
+        needs.push("spark");
+    }
+    if conditions.get("case_input").is_some() {
+        needs.push("hms");
+    }
+    if conditions.get("prepared_dataset").is_some() {
+        needs.push("ready");
+    }
+    if conditions["reference_inputs"]
+        .as_array()
+        .is_some_and(|refs| refs.iter().any(|item| item == "trino-image"))
+    {
+        needs.push("trino");
+    }
+    let policy = case
+        .steps
+        .iter()
+        .map(|step| {
+            json!({
+                "step":step.query_number,"cleanup":step.meta.cleanup,
+                "order_sensitive":crate::query_order_sensitive(step,cli.order_sensitive_default),
+                "float_epsilon":crate::query_float_epsilon(step,cli.float_epsilon),
+            })
+        })
+        .collect::<Vec<_>>();
+    let criteria = crate::run_inputs::fingerprint(&(
+        CaseEvidence::requirements(case),
+        policy,
+        &member["source_sha256"],
+        &member["expected_sha256"],
+    ))?;
+    Ok(json!({"requires":needs,"bindings":member["bindings"],
+        "effective_sha256":crate::run_inputs::fingerprint(&(effective,conditions,&member["query_timeout_secs"]))?,
+        "criteria_sha256":criteria}))
 }
 
 pub(crate) struct SuiteRecorder {
@@ -874,7 +963,21 @@ impl SuiteRecorder {
         } else {
             None
         };
-        self.writer.observe(json!({"kind":"case","suite":self.config.name,"case":outcome.case_id,
+        let comparison = self.start["cases"]
+            .as_array()
+            .and_then(|cases| {
+                cases
+                    .iter()
+                    .find(|member| member["case"] == outcome.case_id)
+            })
+            .and_then(|member| member.get("comparison"));
+        let failure = failure.map(|mut value| {
+            if value.get("primary_failure").is_none() && value.get("source").is_none() {
+                value["source"] = json!("preparation");
+            }
+            value
+        });
+        self.writer.observe(json!({"kind":"case","suite":self.config.name,"case":outcome.case_id,"comparison":comparison,
             "lifecycle_id":self.lifecycle,"status":status,"reason":reason,"elapsed_ms":outcome.elapsed.as_millis(),
             "oracle":oracle,"failure":failure,"artifacts":artifacts,"diagnostics":diagnostics,"schedule":schedule}));
     }
@@ -1030,7 +1133,7 @@ pub(crate) fn run_record(
         Some(crate::cluster::discover_novarocks_binary(root)?)
     };
     Ok(
-        json!({"kind":"run","schema":3,"attempt_id":format!("sql-{}-{}",now(),std::process::id()),"started_at":now(),
+        json!({"kind":"run","schema":3,"sql_evidence_version":1,"attempt_id":format!("sql-{}-{}",now(),std::process::id()),"started_at":now(),
         "verification_run":verification_run()?,
         "source":{"commit":git(&["rev-parse","HEAD"])?,"dirty":!git(&["status","--porcelain","--untracked-files=all"])?.is_empty()},
         "platform":execution_platform()?,

@@ -19,9 +19,11 @@
 explicit_only = false
 
 [case_conditions.connector_data_mutation_add_files]
+spark = true
 catalogs = ["ice_rest_add_files", "ice_rest"]
 
 [case_conditions.connector_data_mutation_add_files_nested]
+spark = true
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
@@ -166,6 +168,7 @@ catalogs = ["ice_rest"]
 catalogs = ["ice_rest"]
 
 [case_conditions.rwm18_metadata_delete_transforms]
+spark = true
 catalogs = ["ice_rest"]
 
 [case_conditions.rwm18_read_absorption]
@@ -205,9 +208,11 @@ catalogs = ["ice_rest"]
 catalogs = ["ice_rest"]
 
 [case_conditions.variant_insert]
+spark = true
 catalogs = ["ice_rest"]
 
 [case_conditions.variant_mutations]
+spark = true
 catalogs = ["ice_rest"]
 
 [case_conditions.write_adaptation_types]

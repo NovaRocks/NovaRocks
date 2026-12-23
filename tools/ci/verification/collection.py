@@ -29,6 +29,10 @@ def _observations(observations, errors):
     if not observations:
         blockers.append("no native terminal observations")
     for observation in observations:
+        if observation.unit.kind == "sql-case":
+            for source in observation.detail.get("failure_sources", []):
+                if source != "assertion":
+                    blockers.append(f"SQL {source} failure: {observation.unit}")
         if not (observation.result in {"pass", "fail"}
                 and observation.record_complete and observation.terminated
                 and observation.cleanup == "ok"
