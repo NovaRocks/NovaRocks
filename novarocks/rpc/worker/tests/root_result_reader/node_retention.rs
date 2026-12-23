@@ -59,8 +59,7 @@ fn release_empty_node_execution(fixture: &Fixture, node_execution: NodeExecution
         deadline(&fixture.control),
     ))
     .unwrap();
-    let novarocks_worker::node_coordination::WorkerCloseDelivery::Hosted(released) = released
-    else {
+    let novarocks_worker::WorkerCloseDelivery::Hosted(released) = released else {
         panic!("expected a hosted close")
     };
     assert!(matches!(

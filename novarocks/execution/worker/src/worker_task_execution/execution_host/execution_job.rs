@@ -36,7 +36,7 @@ use tokio::sync::oneshot;
 /// A Root producer or a development gate may wake the rollback owner before
 /// the preparation thread hands it back to the blocking cleanup step.
 #[derive(Default)]
-struct PreparationReady {
+pub(crate) struct PreparationReady {
     signaled: Mutex<bool>,
     changed: Condvar,
 }
@@ -53,7 +53,7 @@ impl Wake for PreparationReady {
 }
 
 impl PreparationReady {
-    fn wait(&self) {
+    pub(crate) fn wait(&self) {
         let ready = self.signaled.lock().unwrap();
         *self.changed.wait_while(ready, |ready| !*ready).unwrap() = false;
     }
@@ -126,7 +126,7 @@ impl TaskEndpoints for Endpoints {
 struct Preparation {
     endpoints: Arc<Endpoints>,
     ready: Arc<PreparationReady>,
-    child: Option<Arc<BackendPreparationChild>>,
+    child: Option<Arc<PreparedResources>>,
 }
 
 impl Preparation {
@@ -154,6 +154,7 @@ impl Preparation {
         &mut self,
         work: PreparationWork,
         stop: &StopToken,
+        #[cfg(any(test, novarocks_dev_controls))] observe: Option<InstallObserver>,
     ) -> Result<Arc<dyn PreparedTask>, HostRejection> {
         let PreparationWork {
             descriptor,
@@ -164,6 +165,7 @@ impl Preparation {
             statistics,
             dynamic_filters,
             final_statistics,
+            ..
         } = work;
         let host = &self.endpoints.host;
         let installation = host.prepare_and_install(
@@ -174,31 +176,30 @@ impl Preparation {
                 control: control.clone(),
                 scan_sources,
                 readiness: Waker::from(self.ready.clone()),
-                admitted_work: None,
-                start: None,
-                terminal: None,
+
                 statistics,
                 dynamic_filters,
                 final_statistics,
-                completion_exit: None,
-                stop: Some(stop.clone()),
+
+                stop: stop.clone(),
             },
             |child| {
                 self.child = Some(child);
                 Ok(())
             },
-        )?;
+        );
+        #[cfg(any(test, novarocks_dev_controls))]
+        if let Some(observe) = observe {
+            observe(&installation)?;
+        }
+        let installation = installation?;
         host.capabilities.install(descriptor.clone())?;
         let runtime = self.endpoints.runtime();
         #[cfg(novarocks_dev_controls)]
         let injected = host.claim_execution_failure(descriptor.identity(), &runtime)?;
         host.bind_feedback(&descriptor, &runtime);
         let (send, receive) = oneshot::channel();
-        let kernel = runtime
-            .preparation
-            .take_for_job()
-            .map_err(execution_rejection)?
-            .into_execution_job(send);
+        let kernel = runtime.preparation.take_for_job().into_execution_job(send);
         Ok(Arc::new(Prepared {
             endpoints: self.endpoints.clone(),
             control,
@@ -211,11 +212,17 @@ impl Preparation {
     }
 }
 
-impl novarocks_worker::TaskPreparer for WorkerTaskExecutionHost {
-    fn prepare(
+#[cfg(any(test, novarocks_dev_controls))]
+type InstallObserver = Box<
+    dyn FnOnce(&Result<PreparedTaskInstallation, HostRejection>) -> Result<(), HostRejection>
+        + Send,
+>;
+impl WorkerTaskExecutionHost {
+    pub(crate) fn prepare_observed(
         self: Arc<Self>,
         work: PreparationWork,
         stop: &StopToken,
+        #[cfg(any(test, novarocks_dev_controls))] observe: Option<InstallObserver>,
     ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
         let mut preparation = Preparation {
             endpoints: Arc::new(Endpoints {
@@ -226,7 +233,12 @@ impl novarocks_worker::TaskPreparer for WorkerTaskExecutionHost {
             child: None,
         };
         let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            preparation.prepare(work, stop)
+            preparation.prepare(
+                work,
+                stop,
+                #[cfg(any(test, novarocks_dev_controls))]
+                observe,
+            )
         }));
         let (failure, panic) = match prepared {
             Ok(Ok(prepared)) => return Ok(prepared),
@@ -247,7 +259,20 @@ impl novarocks_worker::TaskPreparer for WorkerTaskExecutionHost {
             })),
         })
     }
-
+}
+impl novarocks_worker::TaskPreparer for WorkerTaskExecutionHost {
+    fn prepare(
+        self: Arc<Self>,
+        work: PreparationWork,
+        stop: &StopToken,
+    ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
+        self.prepare_observed(
+            work,
+            stop,
+            #[cfg(any(test, novarocks_dev_controls))]
+            None,
+        )
+    }
     fn close_node_execution_admission(&self, node: NodeExecutionRef) {
         self.capabilities.close_node_execution(node);
     }

@@ -125,43 +125,27 @@ impl PreparedPipelineExecution {
         self.tasks.test_reserve = Some(|_, queue, _| queue.try_reserve(usize::MAX));
     }
 
-    #[cfg(test)]
-    pub(crate) fn admit_local_completion_poller(
-        &self,
-        poller: crate::runtime::local_completion::LocalCompletionPoller,
-    ) {
-        self.completion.admit_local_completion_poller(poller);
-    }
-
-    pub(crate) fn admit_completion_work(
-        &self,
-        finisher: novarocks_execution_types::CompletionWork,
-        wall_time: novarocks_execution_types::CompletionWork,
-    ) {
-        self.completion.admit_completion_work(finisher, wall_time);
-    }
-
     pub(crate) fn failure_control(&self) -> Arc<crate::runtime::runtime_state::RuntimeErrorState> {
         self.runtime_state.error_state()
-    }
-
-    pub(crate) fn resources_finisher(
-        &self,
-    ) -> Arc<super::global_driver_executor::completion_custody::OnceCustody<DriverGroupStoppedFact>>
-    {
-        self.completion.resources_finisher()
     }
 
     pub(crate) fn bind_resources_finisher(
         &self,
         slot: &mut Option<
-            super::global_driver_executor::completion_custody::Callback<DriverGroupStoppedFact>,
+            super::global_driver_executor::stop_callback::Callback<DriverGroupStoppedFact>,
         >,
     ) -> ExecutionResult<()> {
         self.completion.bind_resources_finisher(slot)
     }
 
-    #[cfg(test)]
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn task_protocol_observation(
+        &self,
+    ) -> Option<crate::runtime::runtime_state::TaskProtocolTestObservation> {
+        self.runtime_state.task_protocol_observation.clone()
+    }
+
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn driver_count(&self) -> usize {
         self.tasks.len()
     }
@@ -207,6 +191,7 @@ impl PreparedPipelineExecution {
             task_profiler,
         } = self;
         let initial_failure_submitted = initial_failure.is_some();
+        #[cfg(test)]
         let mut submitted_driver_count = 0;
         let control = runtime_state.error_state();
         tasks.defer_activation();
@@ -217,10 +202,9 @@ impl PreparedPipelineExecution {
                 .as_ref()
                 .map(|p| p.scoped_timer("TaskWallTime"));
             let mut wall_time: Option<
-                super::global_driver_executor::completion_custody::Callback<DriverGroupStoppedFact>,
+                super::global_driver_executor::stop_callback::Callback<DriverGroupStoppedFact>,
             > = Some(Box::new(move |_| {
                 drop(task_wall_timer.take());
-                true
             }));
             completion
                 .bind_wall_time(&mut wall_time)
@@ -265,6 +249,9 @@ impl PreparedPipelineExecution {
                     false
                 }
             };
+            #[cfg(not(test))]
+            let _ = submitted;
+            #[cfg(test)]
             if submitted {
                 submitted_driver_count = tasks.len();
             }
@@ -277,6 +264,7 @@ impl PreparedPipelineExecution {
         RunningPipelineExecution {
             completion,
             task_ctx,
+            #[cfg(test)]
             submitted_driver_count,
         }
     }
@@ -286,15 +274,18 @@ impl PreparedPipelineExecution {
 pub(crate) struct RunningPipelineExecution {
     completion: Arc<DriverGroupCompletion>,
     task_ctx: Arc<TaskContext>,
+    #[cfg(test)]
     submitted_driver_count: usize,
 }
 
 impl RunningPipelineExecution {
+    #[cfg(test)]
     pub const fn submitted_driver_count(&self) -> usize {
         self.submitted_driver_count
     }
 
     /// Locally cancel this fragment and wake any blocked drivers so join can drain them.
+    #[cfg(test)]
     pub(crate) fn cancel(&self, err: impl Into<ExecutionFailure>) {
         let err = err.into();
         self.task_ctx.set_final_status(err);
@@ -308,6 +299,7 @@ impl RunningPipelineExecution {
     /// Returns the local execution conclusion as soon as it is known.
     ///
     /// An error can be visible while submitted drivers are still draining.
+    #[cfg(test)]
     pub(crate) fn conclusion(&self) -> Option<ExecutionResult<()>> {
         self.completion.conclusion()
     }

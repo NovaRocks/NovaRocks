@@ -26,7 +26,7 @@ use crate::{
 };
 use futures::FutureExt;
 use novarocks_coordination_runtime::{CoordinationExecutor, JobExecutor};
-use novarocks_worker_decisions::node::NodeExecutionConfig;
+use novarocks_worker_decisions::node_execution::NodeExecutionConfig;
 use std::{fmt, panic::AssertUnwindSafe, sync::Mutex, time::Instant};
 
 pub struct WorkerNodeConfig {
@@ -75,6 +75,18 @@ pub struct WorkerNodeRuntime {
     done: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 impl WorkerNodeRuntime {
+    /// Server-free fixtures run the same Worker under a shared test runtime.
+    #[cfg(novarocks_dev_controls)]
+    pub fn fixture_executor() -> CoordinationExecutor {
+        use novarocks_coordination_runtime::CoordinationRuntime;
+        static COORDINATION: std::sync::LazyLock<CoordinationRuntime> =
+            std::sync::LazyLock::new(|| {
+                CoordinationRuntime::new(std::num::NonZeroUsize::MIN, 16 * 1024 * 1024, || {})
+                    .expect("Worker fixture coordination")
+            });
+        COORDINATION.executor()
+    }
+
     pub fn start(config: WorkerNodeConfig) -> Result<Self, WorkerNodeStartRefusal> {
         let worker = Self::start_prepared(config)?;
         worker.publish_ready();

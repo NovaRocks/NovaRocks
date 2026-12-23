@@ -228,13 +228,6 @@ pub struct GrpcRuntimeFilterEnvelopeSink {
     completions: Mutex<mpsc::Receiver<WorkerRuntimeFilterSinkCompletion>>,
     shutdown: Arc<AtomicBool>,
     shutdown_notify: Arc<Notify>,
-    worker: Mutex<
-        Option<
-            tokio::task::JoinHandle<
-                Result<(), novarocks_control_runtime::exit_work::ExitWorkError>,
-            >,
-        >,
-    >,
 }
 
 struct PreparedGrpcSender {
@@ -262,7 +255,7 @@ impl PreparedRuntimeFilterSender for PreparedGrpcSender {
         delivery: novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
     ) {
         self.transport
-            .start_with_memory(self.runtime, launch, Some(delivery));
+            .start_with_memory(self.runtime, launch, delivery);
     }
 }
 
@@ -272,29 +265,18 @@ pub(crate) struct PreparedRuntimeFilterTransport {
 }
 
 impl PreparedRuntimeFilterTransport {
-    pub(crate) fn start(
-        self,
-        runtime: WorkerDataRuntime,
-        work: novarocks_worker::RuntimeFilterSenderWork,
-    ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
-        self.start_with_memory(runtime, RuntimeFilterLaunch::Admitted(work), None)
-    }
-
     pub(crate) fn start_with_memory(
         self,
         runtime: WorkerDataRuntime,
         launch: RuntimeFilterLaunch,
-        delivery: Option<
-            novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
-        >,
+        delivery: novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
     ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
-        let memory = launch.memory_context().cloned().zip(delivery);
         let sender = self.sender;
+        let RuntimeFilterLaunch {
+            senders,
+            memory: scope,
+        } = launch;
         let send = async move {
-            let Some((scope, delivery)) = memory else {
-                sender.await;
-                return;
-            };
             use std::task::Poll;
             let future = match novarocks_memory::attribution::future::TaskAttributedFuture::try_new(
                 scope,
@@ -323,37 +305,12 @@ impl PreparedRuntimeFilterTransport {
             })
             .await;
         };
-        match launch {
-            RuntimeFilterLaunch::Admitted(work) => {
-                let worker = runtime.spawn_with_obligation(work, send);
-                *self
-                    .sink
-                    .worker
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner()) = Some(worker);
-            }
-            RuntimeFilterLaunch::Scoped { senders, .. } => {
-                // The node retains this job and awaits its actual exit. The
-                // transport only needs its shutdown signal and reply queue.
-                senders.start(runtime.handle().clone(), send);
-            }
-        }
+        senders.start(runtime.handle().clone(), send);
         self.sink
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "Retained for target-specific integration and regression coverage."
-)]
 impl GrpcRuntimeFilterEnvelopeSink {
-    pub fn new(
-        runtime: WorkerDataRuntime,
-        work: novarocks_worker::RuntimeFilterSenderWork,
-    ) -> Arc<Self> {
-        Self::prepare(&runtime).start(runtime, work)
-    }
-
     pub(crate) fn prepare(runtime: &WorkerDataRuntime) -> PreparedRuntimeFilterTransport {
         Self::prepare_with_client_and_capacities(
             Arc::new(LiveRuntimeFilterEnvelopeUnaryClient {
@@ -361,22 +318,6 @@ impl GrpcRuntimeFilterEnvelopeSink {
             }),
             LIVE_REQUEST_CAPACITY,
             LIVE_COMPLETION_CAPACITY,
-        )
-    }
-
-    #[cfg(test)]
-    fn new_for_test(
-        client: Arc<dyn WorkerRuntimeFilterEnvelopeUnaryClient>,
-        request_capacity: usize,
-        completion_capacity: usize,
-        work: novarocks_worker::RuntimeFilterSenderWork,
-    ) -> Result<Arc<Self>, String> {
-        if request_capacity == 0 || completion_capacity == 0 {
-            return Err("runtime filter sink capacities must be nonzero".to_string());
-        }
-        Ok(
-            Self::prepare_with_client_and_capacities(client, request_capacity, completion_capacity)
-                .start(test_worker_data_runtime(), work),
         )
     }
 
@@ -394,7 +335,6 @@ impl GrpcRuntimeFilterEnvelopeSink {
             completions: Mutex::new(completion_rx),
             shutdown: Arc::clone(&shutdown),
             shutdown_notify: Arc::clone(&shutdown_notify),
-            worker: Mutex::new(None),
         });
         PreparedRuntimeFilterTransport {
             sink,
@@ -441,14 +381,6 @@ impl WorkerRuntimeFilterEnvelopeSink for GrpcRuntimeFilterEnvelopeSink {
         if !self.shutdown.swap(true, Ordering::AcqRel) {
             self.shutdown_notify.notify_waiters();
             self.shutdown_notify.notify_one();
-        }
-        if let Some(worker) = self
-            .worker
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .take()
-        {
-            worker.abort();
         }
     }
 }

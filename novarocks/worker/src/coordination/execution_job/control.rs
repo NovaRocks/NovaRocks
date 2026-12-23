@@ -112,6 +112,7 @@ impl Control {
     }
     pub fn enter(&self, stage: Stage) {
         *self.stage.lock().expect("task stage") = stage;
+        tracing::trace!(task=%self.task, ?stage, "Task execution job entered stage");
     }
     pub fn retain(&self, source: SourceId, failure: ExecutionFailure) {
         self.sources

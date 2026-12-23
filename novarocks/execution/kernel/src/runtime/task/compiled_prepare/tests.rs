@@ -466,29 +466,18 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
 fn incomplete_or_foreign_task_capabilities_are_refused_before_host_acquisition() {
     use crate::runtime::task_control::test_support::Owner;
     use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
-    for scenario in 0..6 {
+    for scenario in 0..3 {
         let owner = Owner::new();
         let foreign = Owner::new();
         let root = BoundedRootSession::collecting();
         let control = Arc::new(owner.view(TaskFailurePhase::Execution));
         let mut context = LocalTaskPrepareContext::default().with_root_result_session(root.clone());
         context = match scenario {
-            0 => context
-                .with_result_identity(owner.identity())
-                .with_task_control(control),
+            0 => context.with_result_identity(owner.identity()),
             1 => context
                 .with_result_identity(owner.identity())
-                .with_completion_work(owner.issue_fixture_completion_work()),
-            2 => context
-                .with_result_identity(owner.identity())
-                .with_task_control(Arc::new(foreign.view(TaskFailurePhase::Execution)))
-                .with_completion_work(owner.issue_fixture_completion_work()),
-            3 => context
-                .with_result_identity(owner.identity())
-                .with_task_control(control)
-                .with_completion_work(foreign.issue_fixture_completion_work()),
-            4 => context.with_task_control(control),
-            5 => context.with_completion_work(owner.issue_fixture_completion_work()),
+                .with_task_control(Arc::new(foreign.view(TaskFailurePhase::Execution))),
+            2 => context.with_task_control(control),
             _ => unreachable!(),
         };
         let submission = CompiledTaskSubmission::try_new(

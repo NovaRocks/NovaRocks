@@ -41,7 +41,7 @@ use novarocks_execution_types::NodeExecutionRef;
 use novarocks_worker::{
     ManualClock, NodeExecutionConfig, PreparationFailure, PreparationWork, PreparedTask,
     TaskPreparationLimits, TaskPreparer,
-    node_coordination::{StopToken, WorkerNodeConfig, WorkerNodeRuntime, WorkerTaskControl},
+    {StopToken, WorkerNodeConfig, WorkerNodeRuntime, WorkerTaskControl},
 };
 use std::time::Duration;
 

@@ -47,7 +47,7 @@ pub(crate) struct Gate {
     changed: Condvar,
 }
 impl Gate {
-    fn block(&self) {
+    pub(crate) fn block(&self) {
         drop(
             self.changed
                 .wait_while(self.released.lock().unwrap(), |v| !*v)
@@ -61,6 +61,10 @@ impl Gate {
 }
 #[derive(Default)]
 pub(crate) struct Host {
+    pub(crate) pause_materialization: std::sync::atomic::AtomicBool,
+    pub(crate) materializing: Notify,
+    pub(crate) materialize: Gate,
+    pub(crate) observed_stop: std::sync::atomic::AtomicBool,
     pub(crate) entered: Notify,
     pub(crate) prepare: Gate,
     pub(crate) started: Notify,
@@ -296,6 +300,8 @@ impl Run {
             Arc::default(),
             &mut jobs,
             Accepted {
+                #[cfg(novarocks_dev_controls)]
+                binding: Arc::new(crate::coordination::publication::TaskReadBinding::new(task)),
                 bytes: 712,
                 descriptor: Arc::new(TaskDescriptor::new(
                     task,
@@ -467,13 +473,15 @@ async fn exercise(stop: Stage, disconnect: Option<Stage>, panic: Option<Stage>) 
                 assert!(!stopped);
                 stopped = true;
                 let ack = run.execution.waits.stopped.take().unwrap();
+                if stop == Stage::AwaitStopped {
+                    // Commit the preceding stop only after the group has
+                    // signaled, before acknowledging the writer's decision.
+                    run.stop()
+                }
                 if disconnect == Some(Stage::AwaitStopped) {
                     drop(ack)
                 } else {
                     ack.send(()).unwrap()
-                }
-                if stop == Stage::AwaitStopped {
-                    run.stop()
                 }
             }
             NodeMessage::ExecutionOutcome { .. } => {
@@ -498,6 +506,14 @@ async fn exercise(stop: Stage, disconnect: Option<Stage>, panic: Option<Stage>) 
         Stage::Starting
     };
     assert_eq!(history[1], activated);
+    if matches!(stop, Stage::Running | Stage::AwaitStopped) {
+        let before_retirement = history.iter().position(|s| *s == Stage::Retiring).unwrap();
+        assert_eq!(history[before_retirement - 1], Stage::Notifying);
+        assert_eq!(
+            history.iter().filter(|&&s| s == Stage::Notifying).count(),
+            1
+        );
+    }
     assert_eq!(history.iter().filter(|&&s| s == Stage::Retiring).count(), 1);
     assert_eq!(history.last(), Some(&Stage::Removing));
     assert_eq!(

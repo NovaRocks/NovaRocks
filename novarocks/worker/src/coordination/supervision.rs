@@ -32,9 +32,9 @@ use novarocks_execution_types::{
     root_lifetime::RootRetentionClose,
 };
 use novarocks_worker_decisions::{
-    node::{NodeExecutionAbortOrigin, NodeExecutionClose, RootDrainVerdict},
+    control::Report,
+    node_execution::{NodeExecutionAbortOrigin, NodeExecutionClose, RootDrainVerdict},
     retention::RetentionOrigin,
-    worker_control::Report,
 };
 use std::{
     panic::AssertUnwindSafe,
@@ -121,6 +121,13 @@ impl NodeTask {
         self.inbox.close();
         self.route.published.failed.store(true, Ordering::Release);
         self.report(Report::WriterFailed);
+        tracing::error!(node=?self.instance.node, business_jobs=self.business.len(), cleanup_jobs=self.cleanup.len(), "Supervisor took over failed node execution");
+        for (task, row) in &self.tasks {
+            if !row.exited {
+                let stage = *row.execution.control.stage.lock().expect("task stage");
+                tracing::error!(%task, ?stage, "Task awaiting exit after node writer failure");
+            }
+        }
         let close =
             self.route
                 .published
@@ -154,6 +161,7 @@ impl NodeTask {
         self.report(Report::HeaderDecided);
         self.stop_tasks();
         while let Some((job, result)) = self.business.next().await {
+            self.finish_application(job);
             if let Err(error) = result {
                 tracing::warn!(node=?self.instance.node,?job,%error,"Failed node job exited abnormally");
             }

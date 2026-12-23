@@ -22,7 +22,7 @@ use novarocks_execution_types::{
 };
 use novarocks_worker_decisions::{
     domain::{CredentialInput, NodeExecutionDomainInput, TaskDomainInput},
-    node::TaskUpdateRefusal,
+    node_execution::TaskUpdateRefusal,
 };
 
 fn filter(version: u64, byte: u8) -> TaskDomainInput {
@@ -359,6 +359,18 @@ fn credential(epoch: u64, resource: u64) -> Command {
             same_material: false,
         }),
     }
+}
+
+#[test]
+fn a_credential_update_before_materialization_cannot_reach_the_instance() {
+    let mut m = Model::establishing();
+    let effects = m.command(credential(2, 102));
+    expect(&effects, OperationOutcome::NotReady);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ApplyNodeExecutionDomain { .. }))
+    );
 }
 
 #[test]

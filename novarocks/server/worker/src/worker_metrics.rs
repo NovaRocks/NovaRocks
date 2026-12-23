@@ -45,7 +45,7 @@ pub struct WorkerMetricsRegistry {
     registry: Registry,
     rpc_query_resources:
         Option<std::sync::Arc<dyn Fn() -> QueryExecutionResourceSnapshot + Send + Sync>>,
-    worker_node: Option<novarocks_worker::node_coordination::WorkerTaskControl>,
+    worker_node: Option<novarocks_worker::WorkerTaskControl>,
     worker_node_gauges: IntGaugeVec,
     worker_node_snapshot_available: IntGauge,
     preparation_gauges: IntGaugeVec,
@@ -1262,10 +1262,7 @@ impl WorkerMetricsRegistry {
         self
     }
 
-    pub fn with_worker_node(
-        mut self,
-        control: novarocks_worker::node_coordination::WorkerTaskControl,
-    ) -> Self {
+    pub fn with_worker_node(mut self, control: novarocks_worker::WorkerTaskControl) -> Self {
         self.worker_node = Some(control);
         self
     }
@@ -1486,7 +1483,7 @@ impl WorkerMetricsRegistry {
 }
 
 fn protocol_retention_values(
-    snapshot: novarocks_worker::node_coordination::WorkerProtocolRetentionSnapshot,
+    snapshot: novarocks_worker::WorkerProtocolRetentionSnapshot,
 ) -> Option<Vec<(&'static str, &'static str, i64)>> {
     let mut rows = Vec::with_capacity(16);
     for (owner, resource, value) in [
@@ -1567,7 +1564,7 @@ fn inbound_retention_values(
 
 /// Pure scalar projection; the original owner supplied every field.
 fn execution_quiescence_values(
-    sample: novarocks_worker::node_coordination::WorkerExecutionQuiescenceSnapshot,
+    sample: novarocks_worker::WorkerExecutionQuiescenceSnapshot,
 ) -> [(&'static str, u64); 16] {
     [
         ("active_tasks", sample.active_tasks),

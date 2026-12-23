@@ -49,11 +49,13 @@ pub trait SharedHostFactory: Send + Sync {
 
 pub(crate) type JobHandoff = Arc<dyn Fn(OutstandingJobs<(), ()>) + Send + Sync>;
 
+type SenderJobs = Vec<JobScope<(), ()>>;
+
 /// Each participant registers its sender against the actual data runtime.
 /// The list is taken once, after the last possible installation job exits.
 #[derive(Clone)]
 pub struct FilterSenders {
-    jobs: Arc<Mutex<Option<Vec<JobScope<(), ()>>>>>,
+    jobs: Arc<Mutex<Option<SenderJobs>>>,
     report: Arc<dyn Fn(SharedFailureCause) + Send + Sync>,
     handoff: JobHandoff,
 }

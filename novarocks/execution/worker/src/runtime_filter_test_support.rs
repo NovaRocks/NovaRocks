@@ -16,7 +16,7 @@ use novarocks_worker::runtime_filter::domain::BackendParticipantIdentity;
 /// The caller closes and drops every participant alias before awaiting the
 /// original owner's `finish`, including this participant's real sender work.
 pub fn participant_for_test(
-    owner: &mut novarocks_worker::NodeExecutionWorkTestOwner,
+    owner: &novarocks_worker::FilterSenders,
 ) -> std::sync::Arc<crate::runtime_filter_participant::RuntimeFilterParticipant> {
     use crate::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
 
@@ -57,11 +57,10 @@ pub fn participant_for_test(
         .install(
             participant_execution_id(),
             decoded,
-            crate::runtime_filter_sender::RuntimeFilterLaunch::Admitted(
-                owner
-                    .runtime_filter_sender()
-                    .with_memory_context(Some(&scope)),
-            ),
+            crate::runtime_filter_sender::RuntimeFilterLaunch {
+                senders: owner.clone(),
+                memory: scope,
+            },
         )
         .expect("a channel-less participant installs")
 }

@@ -67,35 +67,6 @@ fn unary_ack_decode_rejects_success_with_rejection_reason() {
     ));
 }
 
-#[test]
-fn shutdown_retires_the_owned_runtime_filter_worker_after_actual_exit() {
-    let runtime = test_worker_data_runtime();
-    let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
-    let sink = GrpcRuntimeFilterEnvelopeSink::new(runtime.clone(), owner.runtime_filter_sender());
-    assert!(
-        sink.worker
-            .lock()
-            .expect("runtime filter worker lock")
-            .is_some()
-    );
-    assert!(
-        !owner
-            .poll_finish()
-            .expect("the live sender remains supervised")
-    );
-
-    sink.shutdown();
-
-    assert!(
-        sink.worker
-            .lock()
-            .expect("runtime filter worker lock")
-            .is_none()
-    );
-    drop(sink);
-    runtime.block_on(owner.finish());
-}
-
 struct ScriptedClient {
     failure: Option<WorkerRuntimeFilterUnaryError>,
     calls: AtomicUsize,
@@ -285,8 +256,7 @@ fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
 
 fn full_completion_channel_stops(retry: bool) {
     let runtime = test_worker_data_runtime();
-    let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
-    let worker = runtime.spawn_with_obligation(owner.runtime_filter_sender(), async move {
+    runtime.block_on(async move {
         let request = request();
         let identity = *request.envelope.envelope().route_identity();
         let (requests, receiver) = mpsc::channel(1);
@@ -322,13 +292,6 @@ fn full_completion_channel_stops(retry: bool) {
         notify.notify_one();
         assert_eq!(poll_once(future.as_mut()), Poll::Ready(()));
         drop(future);
-    });
-    runtime.block_on(async {
-        worker
-            .await
-            .expect("the sender task does not panic")
-            .expect("the actual sender exits");
-        owner.finish().await;
     });
 }
 
@@ -395,11 +358,11 @@ fn scoped_sender_rejects_after_shutdown_and_waits_for_in_flight_rpc_drop() {
     let sink = GrpcRuntimeFilterEnvelopeSink::prepare_with_client_and_capacities(client, 1, 1)
         .start_with_memory(
             runtime.clone(),
-            RuntimeFilterLaunch::Scoped {
+            RuntimeFilterLaunch {
                 senders: senders.clone(),
                 memory,
             },
-            Some(delivery),
+            delivery,
         );
     let item = request();
     assert_eq!(

@@ -1343,17 +1343,6 @@ impl RootResultChannel {
             pool_blocked: usize::from(state.pool_blocked),
         }))
     }
-    /// Task execution may relinquish this Root without consuming its End or
-    /// destroying Context-retained buffers. Producer exit remains independent.
-    pub(crate) fn producer_retirement_ready(&self) -> bool {
-        let state = self
-            .state
-            .lock()
-            .expect("original Root producer retirement");
-        (!self.physical.producer_started.load(Ordering::Acquire)
-            || self.physical.producer_exited.load(Ordering::Acquire))
-            && state.lifetime.validate_task_retirement().is_ok()
-    }
     pub fn physical_exit_observation(&self) -> RootPhysicalExitObservation {
         RootPhysicalExitObservation {
             original: self.physical.clone(),

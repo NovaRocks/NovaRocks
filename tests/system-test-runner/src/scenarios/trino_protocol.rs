@@ -230,7 +230,7 @@ impl Scenario for TrinoProtocol {
                 overlay.set(
                     RoleTarget::AllBe,
                     RoleFile::Log,
-                    "novarocks_worker::control_runtime::node_execution_host::teardown",
+                    "novarocks_worker::coordination::writer::effects",
                     "DEBUG",
                 );
             }
@@ -1847,7 +1847,7 @@ fn original_reader_retired(
     let attempt = format!("attempt={} ", parts.next().context("reader attempt")?);
     let worker = format!("backend={backend} ");
     Ok(log.lines().any(|line| {
-        line.contains("Worker NodeExecution custody retired")
+        line.contains(novarocks_observation_markers::NODE_RESOURCES_RETIRED)
             && line.contains(&high)
             && line.contains(&low)
             && line.contains(&attempt)

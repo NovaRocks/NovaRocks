@@ -3465,19 +3465,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-control-runtime"
-version = "0.1.0"
-dependencies = [
- "loom",
- "novarocks-control-runtime-core",
- "novarocks-process-stop",
-]
-
-[[package]]
-name = "novarocks-control-runtime-core"
-version = "0.1.0"
-
-[[package]]
 name = "novarocks-conversion-functions"
 version = "0.1.0"
 dependencies = [
@@ -3677,8 +3664,6 @@ dependencies = [
  "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
- "novarocks-control-runtime",
- "novarocks-control-runtime-core",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
@@ -4152,8 +4137,6 @@ dependencies = [
  "hyper-util",
  "libc",
  "novarocks-cluster-types",
- "novarocks-control-runtime",
- "novarocks-control-runtime-core",
  "novarocks-dev-controls",
  "novarocks-http-access",
  "novarocks-http-security",
@@ -4981,12 +4964,9 @@ dependencies = [
  "async-trait",
  "bytes",
  "futures",
- "loom",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
- "novarocks-control-runtime",
- "novarocks-control-runtime-core",
  "novarocks-coordination-runtime",
  "novarocks-execution",
  "novarocks-execution-types",
@@ -5034,7 +5014,6 @@ dependencies = [
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
- "novarocks-control-runtime",
  "novarocks-coordination-runtime",
  "novarocks-dev-controls",
  "novarocks-execution",
@@ -5094,7 +5073,6 @@ dependencies = [
  "libc",
  "novarocks-cluster-types",
  "novarocks-connector-types",
- "novarocks-control-runtime",
  "novarocks-coordination-runtime",
  "novarocks-dev-controls",
  "novarocks-execution",

@@ -65,8 +65,8 @@ use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_worker::SharedFactsRequest;
 use novarocks_worker::{CatalogManager, ConnectorExecutionRoleBindingFactorySet};
 use novarocks_worker::{
-    HostRejection, NodeExecutionHost, NodeExecutionHostFactory, NodeExecutionHostInstance,
-    NodeExecutionMaterializationControl,
+    HostRejection, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
+    SharedHostFactory,
 };
 use novarocks_worker::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 
@@ -341,7 +341,7 @@ struct Fixture {
     catalog_manager: Arc<CatalogManager<ConnectorExecutionRoleBinding>>,
     catalog_factory: Arc<ScriptedFactory>,
     filter_factory: Arc<RecordingFilterFactory>,
-    owners: Mutex<BTreeMap<NodeExecutionRef, novarocks_worker::NodeExecutionWorkTestOwner>>,
+    owners: Mutex<BTreeMap<NodeExecutionRef, novarocks_worker::FilterSenders>>,
     instances: Mutex<BTreeMap<NodeExecutionRef, Arc<dyn NodeExecutionHostInstance>>>,
 }
 
@@ -403,16 +403,12 @@ impl Fixture {
         &self,
         node_execution: NodeExecutionRef,
     ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
-        let grant = self
-            .owners
-            .lock()
-            .unwrap()
-            .entry(node_execution)
-            .or_insert_with(|| {
-                novarocks_worker::NodeExecutionWorkTestOwner::new_for(node_execution)
-            })
-            .instance();
-        self.host.clone().create_instance(node_execution, grant)
+        let senders = novarocks_worker::FilterSenders::for_test();
+        let instance = self.host.clone().create(node_execution, senders.clone())?;
+        if let Some(previous) = self.owners.lock().unwrap().insert(node_execution, senders) {
+            test_worker_runtime().block_on(previous.join());
+        }
+        Ok(instance)
     }
 
     fn release(
@@ -422,7 +418,7 @@ impl Fixture {
         let instance = self.instances.lock().unwrap().get(&node_execution).cloned();
         match instance {
             Some(instance) => instance.release(),
-            None => self.host.release(node_execution),
+            None => panic!("missing instance"),
         }
     }
 
@@ -432,10 +428,9 @@ impl Fixture {
         domain: &NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         let instance = self.instances.lock().unwrap().get(&node_execution).cloned();
-        match instance {
-            Some(instance) => instance.advance_shared_domain(domain),
-            None => self.host.advance_shared_domain(node_execution, domain),
-        }
+        instance
+            .expect("the writer advances an established instance")
+            .advance_shared_domain(domain)
     }
 
     fn establish(
@@ -495,26 +490,6 @@ impl Fixture {
         )
     }
 
-    fn legacy_establish(
-        &self,
-        node_execution: NodeExecutionRef,
-        catalogs: Vec<CatalogProperties>,
-        contribution: proto::RuntimeFilterContribution,
-        credential: &CredentialUpdate,
-    ) -> Result<(), HostRejection> {
-        let catalog = catalog_payload(catalogs);
-        let filter = filter_payload(contribution);
-        let options = query_options_payload();
-        self.host.materialize(SharedFactsRequest::new(
-            node_execution,
-            &catalog,
-            &filter,
-            &options,
-            credential,
-            &crate::connector_scan_test_support::test_support::operation_identity(),
-        ))
-    }
-
     fn query_leases(&self) -> usize {
         self.catalog_manager.pin_snapshot().query_pins
     }
@@ -534,7 +509,7 @@ impl Drop for Fixture {
         let owners = std::mem::take(self.owners.get_mut().unwrap());
         let runtime = test_worker_runtime();
         for owner in owners.into_values() {
-            runtime.block_on(owner.finish());
+            runtime.block_on(owner.join());
         }
     }
 }
@@ -818,24 +793,6 @@ fn the_actual_instance_rotates_and_closes_its_original_slot_without_key_fallback
             .resolve_vended_s3(&storage_request("s3://bucket/b/file.parquet"))
             .is_ok()
     );
-    assert!(
-        fixture
-            .host
-            .advance_shared_domain(
-                identity,
-                &NodeExecutionDomainUpdate::Credential(credential(
-                    3,
-                    ANNOUNCED_SCOPE,
-                    live_until()
-                ),)
-            )
-            .is_err()
-    );
-    assert!(
-        fixture
-            .legacy_establish(identity, vec![], no_contribution(), &empty_credential())
-            .is_err()
-    );
     assert_eq!(original.credentials.installed_epoch(lease_id(1)), Some(2));
     drop(instance.release());
     assert_eq!(fixture.query_leases(), 0);
@@ -858,7 +815,7 @@ fn the_actual_instance_rotates_and_closes_its_original_slot_without_key_fallback
     drop(instance.release());
     drop(instance);
     let original_work = fixture.owners.lock().unwrap().remove(&identity).unwrap();
-    test_worker_runtime().block_on(original_work.finish());
+    test_worker_runtime().block_on(original_work.join());
     let successor = fixture.create_instance(identity).unwrap();
     materialize_instance(
         &successor,
@@ -924,7 +881,7 @@ fn an_inflight_materialization_keeps_its_released_instance_until_the_actual_call
     *fixture.catalog_factory.entered.lock().unwrap() = None;
     *fixture.catalog_factory.proceed.lock().unwrap() = None;
     let original_work = fixture.owners.lock().unwrap().remove(&identity).unwrap();
-    test_worker_runtime().block_on(original_work.finish());
+    test_worker_runtime().block_on(original_work.join());
     let successor = fixture.create_instance(identity).unwrap();
     materialize_instance(
         &successor,
@@ -1335,6 +1292,18 @@ fn a_failed_catalog_install_leaves_no_credential_and_no_participant_behind() {
         .expect_err("an unbindable catalog fails the establish");
     assert_eq!(rejection.category(), TaskFailureCategory::Execution);
 
+    let senders = fixture
+        .owners
+        .lock()
+        .unwrap()
+        .remove(&node_execution)
+        .unwrap();
+    test_worker_runtime().block_on(senders.join());
+    assert_eq!(
+        fixture.filter_factory.ledger.closes.load(Ordering::SeqCst),
+        0
+    );
+    fixture.release(node_execution);
     assert_eq!(fixture.query_leases(), 0);
     assert_eq!(
         fixture.filter_factory.ledger.closes.load(Ordering::SeqCst),
@@ -1582,85 +1551,6 @@ fn storage_credentials_are_refused_rather_than_defaulted() {
     }
 }
 
-#[test]
-fn an_unreadable_establish_after_a_release_leaves_no_marker_behind() {
-    // A released marker is consumed only by the materialize that answers
-    // it. `node_executions` lives as long as the process and a node execution reference
-    // is distinct per attempt, so an early return that skipped the marker
-    // would leak one entry per occurrence — reachable only through a
-    // protocol bug, which is exactly when unbounded growth is worst.
-    let fixture = Fixture::new();
-    let node_execution = node_execution(1);
-    fixture.release(node_execution);
-
-    // A catalog payload where the runtime filter belongs: well-formed, and
-    // not what this domain asked for, so the projection refuses.
-    let wrong_domain = catalog_payload(vec![catalog_properties()]);
-    let options = query_options_payload();
-    let refusal = fixture
-        .host
-        .materialize(SharedFactsRequest::new(
-            node_execution,
-            &wrong_domain,
-            &wrong_domain,
-            &options,
-            &credential(1, ANNOUNCED_SCOPE, live_until()),
-            &crate::connector_scan_test_support::test_support::operation_identity(),
-        ))
-        .expect_err("a payload of the wrong domain is refused");
-    assert!(!refusal.detail().as_str().contains("access-key"));
-
-    assert!(
-        fixture
-            .host
-            .node_executions
-            .lock()
-            .expect("node execution map")
-            .get(node_execution)
-            .is_none(),
-        "a refused establish must take the marker with it"
-    );
-}
-
-#[test]
-fn an_establish_after_its_node_execution_was_released_installs_nothing() {
-    let fixture = Fixture::new();
-    let node_execution = node_execution(1);
-
-    fixture.release(node_execution);
-    let rejection = fixture
-        .legacy_establish(
-            node_execution,
-            vec![catalog_properties()],
-            participant_contribution(1),
-            &credential(1, ANNOUNCED_SCOPE, live_until()),
-        )
-        .expect_err("a released node execution cannot be established");
-    assert_eq!(rejection.category(), TaskFailureCategory::Execution);
-
-    assert_eq!(fixture.query_leases(), 0);
-    assert_eq!(
-        fixture
-            .filter_factory
-            .ledger
-            .installs
-            .load(Ordering::SeqCst),
-        0,
-        "no participant may be built for a node execution that was already released"
-    );
-    assert_eq!(
-        fixture.catalog_factory.binds.load(Ordering::SeqCst),
-        0,
-        "no connector may be bound for a node execution that was already released"
-    );
-    assert!(
-        fixture
-            .host
-            .storage_resolver_for_node_execution(node_execution)
-            .is_none()
-    );
-}
-
 /// The empty contribution is how a query with no runtime filter establishes.
 #[test]
 fn a_contribution_that_names_no_participant_installs_none() {
@@ -1721,17 +1611,27 @@ fn a_payload_of_the_wrong_domain_fails_before_anything_is_installed() {
     let filter = catalog_payload(vec![]);
     let options = query_options_payload();
     let credential = credential(1, ANNOUNCED_SCOPE, live_until());
-    let rejection = fixture
-        .host
-        .materialize(SharedFactsRequest::new(
-            node_execution,
-            &catalog,
-            &filter,
-            &options,
-            &credential,
-            &crate::connector_scan_test_support::test_support::operation_identity(),
-        ))
+    let instance = fixture.create_instance(node_execution).unwrap();
+    struct Active;
+    impl NodeExecutionMaterializationControl for Active {
+        fn is_stopped(&self) -> bool {
+            false
+        }
+    }
+    let rejection = instance
+        .materialize(
+            SharedFactsRequest::new(
+                node_execution,
+                &catalog,
+                &filter,
+                &options,
+                &credential,
+                &crate::connector_scan_test_support::test_support::operation_identity(),
+            ),
+            &Active,
+        )
         .expect_err("a catalog set is not a participant contribution");
+    drop(instance.release());
     assert_eq!(rejection.category(), TaskFailureCategory::Internal);
 
     assert_eq!(
@@ -2006,31 +1906,11 @@ fn the_execution_index_resolves_only_a_live_node_execution() {
         None,
         "a released node execution must not stay resolvable by a task"
     );
-
-    // A release that arrives before its establish leaves a marker behind.
-    // A marker carries no facts, so it must never be resolvable either.
-    fixture.release(node_execution(2));
-    assert_eq!(
-        fixture.host.node_execution_for_execution(execution_id(2)),
-        None
-    );
 }
 
-/// An advance for a node execution this host holds no facts for must fail closed,
-/// and must not claim to know whether it lost a race or found a bug.
 #[test]
-fn an_advance_for_a_node_execution_without_shared_facts_is_refused() {
+fn an_advance_cannot_install_credentials_after_the_instance_was_released() {
     let fixture = Fixture::new();
-    let rejection = fixture
-        .advance_shared_domain(
-            node_execution(1),
-            &NodeExecutionDomainUpdate::Credential(empty_credential()),
-        )
-        .expect_err("a node execution with no shared facts cannot take an advance");
-    assert_eq!(rejection.category(), TaskFailureCategory::Execution);
-
-    // A released node execution is the same answer: an advance must never install
-    // credential material into a node execution that has been torn down.
     let released = node_execution(2);
     fixture
         .establish(released, vec![], no_contribution(), &empty_credential())

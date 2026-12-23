@@ -254,24 +254,6 @@ fn destination_close_transport_unknown_replays_the_same_passive_update() {
     else {
         panic!("replay remains a task update");
     };
-    let mut busy = transport_unknown(first_envelope.operation_id(), OperationKind::UpdateTask);
-    let OperationReplyResult::Local { result, .. } = &mut busy.result else {
-        unreachable!()
-    };
-    *result =
-        LocalDispatchResult::IngressRejected(crate::operation::IngressRejection::HandoffBlocked);
-    assert_eq!(
-        producer.on_update_ack(&busy).unwrap(),
-        UpdateSettlement::RetryExactRequest
-    );
-    let OperationIntent::UpdateTask {
-        envelope, domain, ..
-    } = producer.next_update_intent().unwrap().unwrap()
-    else {
-        unreachable!()
-    };
-    assert_eq!(first_envelope.operation_id(), envelope.operation_id());
-    assert!(Arc::ptr_eq(&first_domain, &domain));
     // The pure carrier preserves its original immutable domain allocation.
     // Actual RPC request custody is verified by its own executor tests.
     assert!(Arc::ptr_eq(&first_domain, &replay_domain));
@@ -335,23 +317,13 @@ fn withdrawal_progresses_while_split_outcome_is_unknown_and_retry_is_blocked() {
         .unwrap();
         let split = p.next_update_intent().unwrap().unwrap();
         assert!(!split.requires_control_progress());
-        let mut unknown = transport_unknown(split.operation_id(), OperationKind::UpdateTask);
+        let unknown = transport_unknown(split.operation_id(), OperationKind::UpdateTask);
         assert_eq!(
             p.on_update_ack(&unknown).unwrap(),
             UpdateSettlement::RetryExactRequest
         );
         let replay = p.next_update_intent().unwrap().unwrap();
         assert_eq!(split.operation_id(), replay.operation_id());
-        let OperationReplyResult::Local { result, .. } = &mut unknown.result else {
-            unreachable!()
-        };
-        *result = LocalDispatchResult::IngressRejected(
-            crate::operation::IngressRejection::HandoffBlocked,
-        );
-        assert_eq!(
-            p.on_update_ack(&unknown).unwrap(),
-            UpdateSettlement::RetryExactRequest
-        );
         enqueue(&mut p, &mut ids, close_member(edge, target)).unwrap();
         let control = p.next_update_intent().unwrap().unwrap();
         assert!(control.requires_control_progress());

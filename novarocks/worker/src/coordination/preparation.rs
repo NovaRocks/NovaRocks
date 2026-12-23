@@ -32,7 +32,7 @@ use tokio::sync::oneshot;
 type Compile = Box<dyn FnOnce() -> Result<Arc<dyn PreparedTask>, PreparationFailure> + Send>;
 pub(super) enum Preparation {
     Ready(Arc<dyn PreparedTask>),
-    Failed(PreparationFailure),
+    Failed(Box<PreparationFailure>),
     Withdrawn(Compile),
     Closed(Compile),
     Panicked,
@@ -181,7 +181,7 @@ impl Queue {
         {
             let mut result = match catch_unwind(AssertUnwindSafe(compile)) {
                 Ok(Ok(prepared)) => Preparation::Ready(prepared),
-                Ok(Err(error)) => Preparation::Failed(error),
+                Ok(Err(error)) => Preparation::Failed(Box::new(error)),
                 Err(_) => Preparation::Panicked,
             };
             let mut state = self.state.lock().expect("preparation queue");
@@ -223,6 +223,10 @@ impl Pool {
         };
         for index in 0..limits.workers() {
             let queue = pool.queue.clone();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "Worker service threads are owned by Pool and joined at shutdown after Task jobs exit."
+            )]
             let handle = thread::Builder::new()
                 .name(format!("task-preparation-{index}"))
                 .spawn(move || queue.serve())?;
@@ -245,3 +249,6 @@ impl Drop for Pool {
         self.queue.close();
     }
 }
+
+#[cfg(test)]
+mod tests;

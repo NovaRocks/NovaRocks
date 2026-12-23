@@ -1413,7 +1413,10 @@ struct DisposalControl {
 }
 impl Scenario for DisposalControl {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("task.lifecycle")
+        ScenarioFeatures {
+            primary: "rpc.ingress",
+            secondary: &["task.lifecycle"],
+        }
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -1421,7 +1424,7 @@ impl Scenario for DisposalControl {
             .with_workers(REQUIRED_BACKENDS)
             .with_heavy(EXPLICIT_DISTRIBUTED)
             .with_observation(ScenarioObservation::Prelaunch(
-                "the exact replay body and the installed Task stop signal",
+                "same-Worker creation and credential update while another query holds a replay destructor",
             ))
     }
 
@@ -1478,7 +1481,7 @@ impl Scenario for DisposalControl {
                 && context.deadline() == intent.deadline,
             "disposal control requires the original 1FE+3BE launch"
         );
-        context.recheck_live_process_launch_identities()?;
+        let processes = context.recheck_live_process_launch_identities()?;
         let token = intent.token(0)?;
         let mut hold = HostActionRendezvous::bind(token)?;
         let query = &intent.queries[0];
@@ -1488,11 +1491,7 @@ impl Scenario for DisposalControl {
         let mut create = RawCreate::values(&session, 1);
         create.pipeline_dop = 1;
         create.exchange_input = true;
-        let sibling = RawBackendSession::establish(context, 0)?;
-        ensure!(
-            sibling.backend == session.backend && sibling.query_id != session.query_id,
-            "expected another query on the same BE"
-        );
+        let mut sibling = None;
         let primary = (|| -> Result<()> {
             ensure_accepted(&session, &create)?;
             await_installed(context, &session, &create)?;
@@ -1544,13 +1543,23 @@ impl Scenario for DisposalControl {
             hold.stream = Some(stream);
             let stream = hold.stream.as_mut().expect("owned disposal rendezvous");
             context.action("The unused replay body is held in its destructor");
-            let mut other = RawCreate::values(&sibling, 1);
+            // Establish a new route as well as a Task while the original
+            // destructor is blocked. The stop handshake below brackets both.
+            let sibling = sibling.insert(RawBackendSession::establish(context, 0)?);
+            ensure!(
+                sibling.backend == session.backend && sibling.query_id != session.query_id,
+                "expected another query on the same BE"
+            );
+            let mut other = RawCreate::values(sibling, 1);
             other.pipeline_dop = 1;
             other.exchange_input = true;
-            ensure_accepted(&sibling, &other)?;
-            await_installed(context, &sibling, &other)?;
-            sibling.advance_original_credential_epoch()?;
-            context.action("A second query on this Worker installed a Task and advanced its credential epoch while disposal remained held");
+            ensure_accepted(sibling, &other)?;
+            await_installed(context, sibling, &other)?;
+            let update = sibling.advance_original_credential_epoch()?;
+            context.action(format!(
+                "BE {} established query {}:{}:1, installed Task 1 and applied credential epoch {} while query {}:{}:1 held disposal",
+                session.backend, sibling.query_id.hi, sibling.query_id.lo, update.epoch, session.query_id.hi, session.query_id.lo
+            ));
             let cancel = session_control(
                 &session,
                 proto::task_control_operation::Control::CancelTask(proto::CancelTaskRequest {
@@ -1594,14 +1603,21 @@ impl Scenario for DisposalControl {
             Ok(())
         })();
         drop(hold);
-        let result = primary;
         let cleanup = (|| -> Result<()> {
-            let other = sibling.release(context);
             let original = session.release(context);
-            ensure!(
-                other? == proto::TaskOperationOutcome::Accepted,
-                "sibling did not release"
-            );
+            if let Some(sibling) = &sibling {
+                ensure!(
+                    sibling.release(context)? == proto::TaskOperationOutcome::Accepted,
+                    "sibling did not release"
+                );
+                if primary.is_ok() {
+                    observe_all_canceled_and_stopped(
+                        context,
+                        sibling,
+                        &[raw_create_identity(&RawCreate::values(sibling, 1))],
+                    )?;
+                }
+            }
             ensure!(
                 original? == proto::TaskOperationOutcome::Accepted,
                 "original NodeExecution did not release"
@@ -1612,9 +1628,14 @@ impl Scenario for DisposalControl {
                 "after-original-release",
                 epoch,
             )?;
+            ensure!(
+                context.recheck_live_process_launch_identities()? == processes,
+                "a role process changed during cross-query disposal"
+            );
+            context.action("Both NodeExecutions released and the same Worker returned to idle");
             Ok(())
         })();
-        super::rpc::combine_raw_cleanup(result, cleanup)
+        super::rpc::combine_raw_cleanup(primary, cleanup)
     }
 }
 

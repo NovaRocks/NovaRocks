@@ -28,7 +28,7 @@ use novarocks_worker::{
     PreparationWork, PreparedTask, SharedHostFactory, StoppedExecution, TaskEndpoints,
     TaskIngressRetirement, TaskPreparer, TaskTerminalIntent, WorkerControlReplyBody,
     WorkerNodeExecutionReplyBody,
-    node_coordination::{
+    {
         ObservationProjection, StopToken, WorkerCreateReply, WorkerNodeConfig, WorkerNodeRuntime,
         WorkerTaskControl,
     },
@@ -499,8 +499,7 @@ impl Fixture {
                 deadline(&control),
             ))
             .unwrap();
-            let novarocks_worker::node_coordination::WorkerCloseDelivery::Hosted(reply) = reply
-            else {
+            let novarocks_worker::WorkerCloseDelivery::Hosted(reply) = reply else {
                 panic!("expected a hosted close")
             };
             match reply.body() {
@@ -626,10 +625,9 @@ fn observation_projection() -> ObservationProjection {
     };
     fn bytes(
         fact: &novarocks_worker::NodeCoveredObservationFact,
-    ) -> Result<usize, novarocks_worker::node_coordination::ObservationProjectionError> {
+    ) -> Result<usize, novarocks_worker::ObservationProjectionError> {
         use novarocks_worker::{
-            NodeCoveredObservationFact as Fact,
-            node_coordination::ObservationProjectionError as Error,
+            NodeCoveredObservationFact as Fact, ObservationProjectionError as Error,
         };
         let fact = match fact {
             Fact::Status(v) => WireFact::Status(v.clone()),
@@ -892,8 +890,7 @@ mod root_observation_tests {
             deadline(&fixture.control),
         ))
         .unwrap();
-        let novarocks_worker::node_coordination::WorkerCloseDelivery::Hosted(replay) = replay
-        else {
+        let novarocks_worker::WorkerCloseDelivery::Hosted(replay) = replay else {
             panic!("expected a hosted close")
         };
         assert!(
@@ -1285,7 +1282,7 @@ async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier()
                     deadline(&control),
                 ))
                 .unwrap();
-let novarocks_worker::node_coordination::WorkerCloseDelivery::Hosted(result)=result else{panic!("expected a hosted close")};
+let novarocks_worker::WorkerCloseDelivery::Hosted(result)=result else{panic!("expected a hosted close")};
                 assert!(matches!(
                     result.body(),
                     WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()

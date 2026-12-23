@@ -31,18 +31,12 @@ use novarocks_rpc_codec::{
     status::encode_task_status,
 };
 use novarocks_worker::{
-    WorkerControlReplyBody, WorkerIngressResponsibility, WorkerMonotonicInstant,
-    WorkerNodeExecutionReplyBody, WorkerRequestError, WorkerRequestRefusal, WorkerRequestResult,
-    node_coordination::WorkerCancelOutcome, node_coordination::WorkerCloseDelivery,
-    node_coordination::WorkerControlDelivery, node_coordination::WorkerCreateDelivery,
-    node_coordination::WorkerCreateReply, node_coordination::WorkerNodeExecutionDelivery,
-    node_coordination::WorkerTaskControl, node_coordination::WorkerTaskDelivery,
+    WorkerCancelOutcome, WorkerCloseDelivery, WorkerControlDelivery, WorkerControlReplyBody,
+    WorkerCreateDelivery, WorkerCreateReply, WorkerIngressResponsibility, WorkerMonotonicInstant,
+    WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody, WorkerRequestError,
+    WorkerRequestResult, WorkerTaskControl, WorkerTaskDelivery,
 };
-use std::{
-    fmt,
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 use tonic::Status;
 
 type Ack = proto::task_operation_verdict::Ack;
@@ -869,24 +863,6 @@ fn project_node_execution(
     Ok(verdict(operation, outcome, Some(ack)))
 }
 
-/// Tonic's error source retains the same refused original, instead of
-/// formatting away its ownership. Mutex adds no scheduling or new obligation.
-struct RefusedHandoff(Mutex<WorkerRequestRefusal>);
-impl fmt::Display for RefusedHandoff {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "original Worker handoff refused at {}",
-            self.0.lock().expect("original Worker refusal").stage()
-        )
-    }
-}
-impl fmt::Debug for RefusedHandoff {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
-impl std::error::Error for RefusedHandoff {}
 pub(crate) fn request_status(error: WorkerRequestError) -> Status {
     match error {
         WorkerRequestError::StartupIncomplete => {
@@ -897,12 +873,6 @@ pub(crate) fn request_status(error: WorkerRequestError) -> Status {
         }
         WorkerRequestError::ForeignProcess(actual) => {
             novarocks_rpc_transport::subscription::status_subscription_foreign_process(actual)
-        }
-        WorkerRequestError::HandoffRefused(original) => {
-            tracing::warn!(stage = original.stage(), "Worker request handoff refused");
-            let mut status = Status::internal("the original Worker handoff was refused");
-            status.set_source(Arc::new(RefusedHandoff(Mutex::new(original))));
-            status
         }
     }
 }

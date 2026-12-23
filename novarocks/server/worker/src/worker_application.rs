@@ -44,7 +44,7 @@ use novarocks_http_access::{NodeInfo, NodeInfoLifecycle};
 use novarocks_node_management::management_http::{ManagementWork, MetricsHttpServer};
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
-use novarocks_worker::node_coordination::{WorkerNodeRuntime, WorkerTaskControl};
+use novarocks_worker::{WorkerNodeRuntime, WorkerTaskControl};
 use novarocks_worker_execution::root_result_session::{RootProducerLimits, RootProducerPool};
 use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress;
 use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
@@ -521,7 +521,6 @@ fn compose_worker_application_services(
             Arc::clone(&exchange_receiver_port),
             Arc::clone(&execution_runtime),
             scan_stream_host,
-            None,
         );
     #[cfg(novarocks_dev_controls)]
     let execution_host = match test_session {
@@ -529,26 +528,25 @@ fn compose_worker_application_services(
         None => execution_host,
     };
     let execution_host = Arc::new(execution_host);
-    let worker_node =
-        WorkerNodeRuntime::start_prepared(novarocks_worker::node_coordination::WorkerNodeConfig {
-            observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
-            backend: worker_process_id,
-            clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
-            node_execution_factory: rpc_node_execution_host.clone(),
-            execution: execution_host,
-            execution_ports,
-            node_execution: novarocks_worker::NodeExecutionConfig {
-                client_timeout: task_client_timeout,
-                info_max_age: task_info_max_age,
-                metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
-            },
-            preparation: preparation_limits,
-            coordination,
-            data: data_runtime.handle().clone(),
-        })
-        .map_err(|original| {
-            WorkerApplicationError::new(WorkerApplicationErrorKind::Start, original.to_string())
-        })?;
+    let worker_node = WorkerNodeRuntime::start_prepared(novarocks_worker::WorkerNodeConfig {
+        observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
+        backend: worker_process_id,
+        clock: Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
+        node_execution_factory: rpc_node_execution_host.clone(),
+        execution: execution_host,
+        execution_ports,
+        node_execution: novarocks_worker::NodeExecutionConfig {
+            client_timeout: task_client_timeout,
+            info_max_age: task_info_max_age,
+            metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
+        },
+        preparation: preparation_limits,
+        coordination,
+        data: data_runtime.handle().clone(),
+    })
+    .map_err(|original| {
+        WorkerApplicationError::new(WorkerApplicationErrorKind::Start, original.to_string())
+    })?;
     let task_control = worker_node.task_control();
     let task_execution_ingress = WorkerNodeTaskIngress::new(
         task_control.clone(),
@@ -829,6 +827,14 @@ impl WorkerApplicationHost {
             return None;
         }
         require_worker_drain(admission, &listener_shutdown);
+        #[cfg(novarocks_dev_controls)]
+        if self.test_session.is_some() && listener_shutdown.is_ok() {
+            tracing::info!(
+                "{} pid={}",
+                novarocks_observation_markers::WORKER_RPC_LISTENERS_CLOSED,
+                std::process::id()
+            );
+        }
         let node_result = shutdown_worker(
             self.worker_node,
             &self.root_producer_pool,

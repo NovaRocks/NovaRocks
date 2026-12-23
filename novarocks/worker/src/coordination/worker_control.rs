@@ -34,9 +34,7 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_runtime::{JobScope, OutstandingJobs};
 use novarocks_execution_types::NodeExecutionRef;
 use novarocks_process_stop::{Category, stop};
-use novarocks_worker_decisions::worker_control::{
-    ControlCore, Effect, Input, Instance, Report, Request,
-};
+use novarocks_worker_decisions::control::{ControlCore, Effect, Input, Instance, Report, Request};
 use std::{
     collections::BTreeMap,
     sync::{Arc, atomic::Ordering},
@@ -302,6 +300,7 @@ impl Worker {
                         .remove(instance.node, instance.id)
                         .expect("joined node instance");
                     self.hosted.remove(&instance);
+                    tracing::debug!(node=?instance.node, "Worker node execution removed after job exit");
                     self.dispose(route);
                 }
                 Effect::PublishDrain => {

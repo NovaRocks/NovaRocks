@@ -74,7 +74,7 @@ fn test_data_runtime() -> WorkerDataRuntime {
 fn the_production_timer_expires_the_original_early_abort() {
     use novarocks_execution_types::{AbortCause, AbortNodeExecution, OperationOutcome};
     use novarocks_execution_types::{QueryExecutionId, QueryId};
-    use novarocks_worker::{WorkerControlReplyBody, node_coordination::WorkerCloseDelivery};
+    use novarocks_worker::{WorkerCloseDelivery, WorkerControlReplyBody};
     use novarocks_worker_execution::worker_task_execution::node_test_support::await_original;
     let node = crate::worker_test_support::preparation_owner();
     let backend = node.control.worker_process_id();
@@ -251,9 +251,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
     use novarocks_rpc_codec::domain::{WireContent, WireCredential};
     use novarocks_worker::SharedFactsRequest;
     use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
-    use novarocks_worker::{
-        NodeExecutionHostFactory, NodeExecutionMaterializationControl, NodeExecutionWorkTestOwner,
-    };
+    use novarocks_worker::{FilterSenders, NodeExecutionMaterializationControl, SharedHostFactory};
     use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
     use novarocks_worker_execution::runtime_filter_test_support::{
         delivery_envelope_for_test, participant_execution_id,
@@ -353,11 +351,11 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
                 .expect("an empty rotation is legal"),
         ),
     );
-    let work_owner = NodeExecutionWorkTestOwner::new_for(node_execution);
+    let senders = FilterSenders::for_test();
     let instance = services
         .node_execution_host
         .clone()
-        .create_instance(node_execution, work_owner.instance())
+        .create(node_execution, senders.clone())
         .expect("the original NodeExecution grants its instance Work");
     struct Active;
     impl NodeExecutionMaterializationControl for Active {
@@ -386,10 +384,11 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
             .rejection_reason()
             .map(str::to_string)
     });
+    test_data_runtime().handle().block_on(senders.join());
     let _released = instance.release();
     drop(ingress);
     drop(instance);
-    test_data_runtime().handle().block_on(work_owner.finish());
+
     let reason = reason
         .expect("establishing a node execution with a participant is legal")
         .expect("a channel-less participant refuses this delivery itself");

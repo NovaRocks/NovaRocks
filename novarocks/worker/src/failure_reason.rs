@@ -71,11 +71,7 @@ pub(crate) enum WorkerFailureReason {
     FilterTransportZeroRpcDeadline = 110,
     FilterTransportIdentityConflict = 111,
     FilterTransportRetiredIdentity = 112,
-    CompletionShuttingDown = 120,
-    CompletionUnavailable = 121,
-    CompletionDuplicate = 122,
-    // 123 was CompletionSlotCapacity.
-    CompletionStatusIdentity = 124,
+    // 120-124 are retired.
     CatalogExecutionLeaseUnavailable = 140,
     CatalogExecutionReadUnavailable = 141,
     CatalogExecutionWriteUnavailable = 142,
@@ -83,30 +79,16 @@ pub(crate) enum WorkerFailureReason {
     ReadRegistrationDuplicate = 144,
     PreparationOwnerUnavailable = 145,
     // 146 is retired and must not be reused (PreparationWorkerStart).
-    PreparationPanicked = 147,
-    // 149 and 150 are retired.
-    PreparationChildRegistration = 151,
-    PreparationChildRollback = 152,
-    PreparationInboundCleanup = 153,
-    PreparationReceiverCleanup = 154,
-    PreparationChildPoll = 155,
-    PreparationChildAdopt = 156,
-    PreparationChildDrop = 157,
-    PreparationExitPublication = 158,
-    PreparationChildUnresolved = 159,
-    // 160 is retired and must not be reused (PreparationRuntimeStandDown).
-    // 161 is retired and must not be reused (PreparationPanicPayloadDrop).
-    // 162 is retired and must not be reused (SinkCommitAfterSettled).
+    // 147 and 149-162 are retired.
     RootMetadataNotification = 163,
     RootMetadataNotificationInvariant = 164,
     RootReadUnknown = 165,
-    SettlementCall = 166,
-    CompletionWorkUnresolved = 167,
+    // 166 and 167 are retired.
     ProtocolOwnerFailed = 168,
-    CausalInputUnresolved = 169,
+    // 169 is retired.
     RootControlReadCapacity = 170,
     RootControlReadAdmission = 171,
-    TaskDisposalCallback = 172,
+    // 172 is retired.
     NodeExecutionMissing = 173,
     NodeExecutionWorkUnresolved = 174,
 }

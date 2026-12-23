@@ -21,7 +21,9 @@ use novarocks_execution_types::{
     AttemptId, OperationOutcome, QueryExecutionId, QueryId, StageId, TaskExecutionCounters,
     TaskFinalCounters, TaskId, TaskIdentity, TaskStatus, TaskStopVersion,
 };
-use novarocks_worker_decisions::{node::RequestResult, observation::CoveredObservationFrame};
+use novarocks_worker_decisions::{
+    node_execution::RequestResult, observation::CoveredObservationFrame,
+};
 
 fn fixture() -> (Inbox, Subscriptions, TaskIdentity) {
     let node = NodeExecutionRef::new(

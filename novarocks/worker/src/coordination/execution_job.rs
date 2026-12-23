@@ -21,7 +21,7 @@ use super::{
     dynamic_filters::{TaskDynamicFilterProducer, TaskDynamicFilters},
     jobs::{ExecutionWaits, NodeJob},
     message::{NodeMessage, Sender},
-    ports::{ExecutionOutcome, PreparationWork, TaskPreparer},
+    ports::{ExecutionOutcome, PreparationWork, PreparedTask, TaskPreparer},
     preparation::{Preparation, Queue},
     shared::JobHandoff,
     statistics::TaskStatisticsProducer,
@@ -41,7 +41,7 @@ use novarocks_execution_types::{
     TaskFailurePhase, TaskIdentity, TerminationDetail,
     failure::{FailureClass, FailureFact, FailureProjection},
 };
-use novarocks_worker_decisions::node::TerminalIntent;
+use novarocks_worker_decisions::node_execution::TerminalIntent;
 use std::{
     future::pending,
     sync::{Arc, atomic::AtomicU64},
@@ -98,6 +98,8 @@ pub(crate) struct Execution {
     pub waits: ExecutionWaits,
 }
 pub(crate) struct Accepted {
+    #[cfg(novarocks_dev_controls)]
+    pub binding: Arc<super::publication::TaskReadBinding>,
     pub descriptor: Arc<TaskDescriptor>,
     pub input: TaskCreationInput,
     pub ingress: WorkerIngressResponsibility,
@@ -112,6 +114,8 @@ impl ExecutionService {
         accepted: Accepted,
     ) -> Execution {
         let Accepted {
+            #[cfg(novarocks_dev_controls)]
+            binding,
             descriptor,
             input,
             ingress,
@@ -131,6 +135,8 @@ impl ExecutionService {
             TaskStatisticsProducer::new(task, sender.clone(), control.measurements.clone());
         let (dynamic_filters, filters) = TaskDynamicFilterProducer::new(task, sender.clone());
         let work = PreparationWork {
+            #[cfg(novarocks_dev_controls)]
+            read: super::publication::TaskStatusRead(binding),
             input,
             view: TaskPreparationView::from_task(&owner),
             control: Arc::new(
@@ -144,9 +150,9 @@ impl ExecutionService {
                 descriptor.task_key(),
             ),
             descriptor,
-            statistics: statistics.clone().into(),
-            dynamic_filters: dynamic_filters.into(),
-            final_statistics: final_statistics.into(),
+            statistics: statistics.clone(),
+            dynamic_filters,
+            final_statistics,
         };
         let (start, permission) = oneshot::channel();
         let (stopped, ack) = oneshot::channel();
@@ -244,6 +250,22 @@ impl Job {
             self.control.signal();
         }
     }
+    async fn notify_stop(&mut self, kernel: Arc<dyn PreparedTask>) {
+        let cause = self.control.cause().unwrap_or_else(|| {
+            let failure = ExecutionFailure::from_domain(ExecutionFault(
+                "Task owner stopped before publishing its decision",
+            ));
+            let fact = failure.failure_fact();
+            TerminationDetail::Failed(TaskFailure::new_in_phase(
+                fact,
+                failure.safe_detail_for_fact(fact),
+                TaskFailurePhase::Execution,
+            ))
+        });
+        self.step(Stage::Notifying, move || kernel.notify_stop(cause))
+            .await;
+    }
+
     async fn run(
         mut self,
         result: oneshot::Receiver<Preparation>,
@@ -337,13 +359,7 @@ impl Job {
                 }
                 _=stop.stopped(),if !notified=>{
                     notified=true;
-                    let cause=self.control.cause().unwrap_or_else(||{
-                        let failure=ExecutionFailure::from_domain(ExecutionFault("Task owner stopped before publishing its decision"));
-                        let fact=failure.failure_fact();
-                        TerminationDetail::Failed(TaskFailure::new_in_phase(fact,failure.safe_detail_for_fact(fact),TaskFailurePhase::Execution))
-                    });
-                    let kernel=prepared.clone();
-                    self.step(Stage::Notifying,move||kernel.notify_stop(cause)).await;
+                    self.notify_stop(prepared.clone()).await;
                 }
                 outcome=&mut stopped=>match outcome{
                     Ok(result)=>break result,
@@ -360,6 +376,11 @@ impl Job {
         self.send(NodeMessage::DriversStopped { task });
         if ack.await.is_err() {
             self.disconnected()
+        }
+        // The last driver can finish before the writer processes its
+        // preceding failure proposal. The acknowledgement covers both.
+        if !notified && stop.is_stopped() {
+            self.notify_stop(prepared.clone()).await;
         }
         let kernel = prepared.clone();
         let outcome = self

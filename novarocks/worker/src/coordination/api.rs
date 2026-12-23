@@ -17,6 +17,7 @@
 
 //! Role entry points project already-decoded requests onto one instance.
 //! A timeout after enqueue only ends the caller's observation.
+use self::{WorkerControlReplyBody as ControlBody, WorkerNodeExecutionReplyBody as Body};
 use super::{
     message::{NodeMessage, NodeRequest, Reply, RequestKind, RequestReply, StreamEvent},
     publication,
@@ -26,11 +27,7 @@ use super::{
     worker_control::{Event, Front},
     writer::Route,
 };
-use crate::{
-    MonotonicInstant as Time, TaskCreationProjection, TaskDynamicFilterRead,
-    WorkerControlReplyBody as ControlBody, WorkerIngressResponsibility,
-    WorkerNodeExecutionReplyBody as Body, WorkerRequestError,
-};
+use crate::{MonotonicInstant as Time, TaskCreationProjection, TaskDynamicFilterRead};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask,
@@ -38,7 +35,8 @@ use novarocks_execution_types::{
     OperationOutcome, ReleaseNodeExecution, TaskCreationInput, TaskIdentity, TaskOperationId,
     UpdateTask, root_result::RootResultRead,
 };
-use novarocks_worker_decisions::node::{RequestResult, TaskControlRefusal};
+use novarocks_worker_decisions::node_execution::{RequestResult, TaskControlRefusal};
+use std::fmt;
 use std::sync::{Arc, atomic::Ordering};
 
 #[derive(Clone)]
@@ -725,3 +723,63 @@ impl WorkerTaskControl {
         .await
     }
 }
+
+pub use novarocks_worker_decisions::{
+    control::ControlReplyBody as WorkerControlReplyBody,
+    node_execution::{
+        NodeExecutionReplyBody as WorkerNodeExecutionReplyBody,
+        RequestResult as WorkerRequestResult,
+    },
+    retention::MonotonicInstant as WorkerMonotonicInstant,
+};
+
+/// The original admitted transport responsibility, not a new request permit.
+/// Trusted role composition implements this only for admission bookkeeping:
+/// Drop may return scheduler credits, but must perform no I/O, user callback,
+/// or destruction of a rich input. Rich inputs have their separate host job.
+pub trait WorkerIngressBacking: Send + Sync + 'static {}
+
+/// One validated batch item's responsibility for its original ingress owner.
+/// Sharing the underlying owner grants neither another runtime permit nor
+/// another item; only the bounded ingress projection constructs these values.
+/// The wrapper is deliberately not Clone and has no empty/default form.
+pub struct WorkerIngressResponsibility {
+    _original: Arc<dyn WorkerIngressBacking>,
+}
+impl WorkerIngressResponsibility {
+    pub fn from_admitted(original: Arc<dyn WorkerIngressBacking>) -> Self {
+        Self {
+            _original: original,
+        }
+    }
+}
+impl fmt::Debug for WorkerIngressResponsibility {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("WorkerIngressResponsibility")
+            .finish_non_exhaustive()
+    }
+}
+#[derive(Debug)]
+pub enum WorkerRequestError {
+    StartupIncomplete,
+    ForeignProcess(novarocks_cluster_types::WorkerProcessId),
+    /// The actual request owner failed before admission or its same original
+    /// reply observer failed. Existing commitments and physical exits remain
+    /// independently owned facts.
+    OwnerFailed,
+}
+impl fmt::Display for WorkerRequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::StartupIncomplete => f.write_str("the Worker has not completed startup"),
+            Self::ForeignProcess(actual) => {
+                write!(
+                    f,
+                    "the request targets a different Worker process (local: {actual})"
+                )
+            }
+            Self::OwnerFailed => f.write_str("the original Worker request owner failed"),
+        }
+    }
+}
+impl std::error::Error for WorkerRequestError {}

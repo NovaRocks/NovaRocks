@@ -59,6 +59,19 @@ pub(crate) struct TaskReadBinding {
     current: RwLock<Option<Arc<TaskReadSnapshot>>>,
 }
 
+#[cfg(novarocks_dev_controls)]
+#[derive(Clone)]
+pub struct TaskStatusRead(pub(crate) Arc<TaskReadBinding>);
+#[cfg(novarocks_dev_controls)]
+impl TaskStatusRead {
+    pub fn current(&self) -> Result<TaskStatus, TaskReadError> {
+        Ok(self.0.snapshot()?.status.clone())
+    }
+    pub fn convergence(&self) -> Result<TaskConvergenceSnapshot, TaskReadError> {
+        Ok(self.0.snapshot()?.convergence)
+    }
+}
+
 impl TaskReadBinding {
     pub fn new(identity: TaskIdentity) -> Self {
         Self {
@@ -129,7 +142,7 @@ pub(crate) fn protocol_event(
 fn node_event(
     operation: TaskOperationId,
     kind: OperationKind,
-    ack: &novarocks_worker_decisions::node::NodeExecutionAcknowledgement,
+    ack: &novarocks_worker_decisions::node_execution::NodeExecutionAcknowledgement,
 ) -> Option<TaskProtocolEvent> {
     let identity = ack.receipt.node_execution();
     let receipt = crate::NodeExecutionOutcome::acknowledged(

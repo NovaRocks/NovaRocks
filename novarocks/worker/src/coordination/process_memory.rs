@@ -16,10 +16,73 @@
 // under the License.
 
 use super::{api::WorkerTaskControl, execution_job::Control, writer::Route};
-use crate::{
-    ProcessMemoryAttempt, ProcessMemoryCandidate, ProcessMemoryOutcome, ProcessMemoryProtection,
-    ProcessMemorySubmission, ProcessMemoryTarget, WorkerServingState,
-};
+use crate::WorkerServingState;
+use novarocks_execution_types::NodeExecutionRef;
+/// Diagnostics for the actual local decision. These values carry no port,
+/// execution borrow, accounting reference or new authority to submit.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessMemoryTarget {
+    pub node_execution: NodeExecutionRef,
+    pub task: novarocks_execution_types::TaskIdentity,
+    pub payload: novarocks_worker_decisions::creation::PayloadId,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessMemoryAttempt {
+    pub node_execution: NodeExecutionRef,
+    /// First eligible original Task in this attempt, if any.
+    pub target: Option<ProcessMemoryTarget>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessMemoryCandidate {
+    pub query: novarocks_execution_types::QueryId,
+    pub accounted_bytes: i64,
+    pub outstanding_growth_bytes: u64,
+    pub estimated_bytes: u64,
+    pub attempts: Vec<ProcessMemoryAttempt>,
+}
+
+/// A transferred proposal can also have a discarded source. The original
+/// Task publication alone proves which conclusion won.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ProcessMemorySubmission {
+    pub at: std::time::Instant,
+    pub transferred: bool,
+    pub discarded: bool,
+    pub error: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProcessMemoryOutcome {
+    ProcessChanged,
+    Stopping,
+    BalancesUnavailable,
+    BelowLimit,
+    NoTarget,
+    Stale,
+    Submitted,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProcessMemoryProtection {
+    pub candidates: Vec<ProcessMemoryCandidate>,
+    pub selected: Option<ProcessMemoryTarget>,
+    pub outcome: ProcessMemoryOutcome,
+    pub submission: Option<ProcessMemorySubmission>,
+}
+
+impl ProcessMemoryProtection {
+    pub(crate) fn skipped(outcome: ProcessMemoryOutcome) -> Self {
+        Self {
+            candidates: Vec::new(),
+            selected: None,
+            outcome,
+            submission: None,
+        }
+    }
+}
+
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::{task::ExecutionFailure, task_control::TaskExecutionPort};
 use novarocks_execution_types::{

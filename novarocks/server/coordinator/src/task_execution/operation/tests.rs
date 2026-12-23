@@ -69,13 +69,6 @@ fn transport_unknown_and_explicit_ingress_busy_replay_the_exact_operation() {
         ),
         CoordinatorAction::FailAttempt
     );
-    assert_eq!(
-        coordinator_action(
-            novarocks_execution_types::OperationKind::UpdateTask,
-            OperationDispatchResult::IngressRejected(IngressRejection::HandoffBlocked,)
-        ),
-        CoordinatorAction::RetryExactRequest
-    );
     for reason in [
         IngressRejection::BodyLimit,
         IngressRejection::UnclassifiedCapacity,

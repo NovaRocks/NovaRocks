@@ -10,7 +10,6 @@ workspace = true
 
 [dependencies]
 novarocks-resource-api.workspace = true
-novarocks-control-runtime.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-arrow-batch-codec.workspace = true
 novarocks-result-types.workspace = true

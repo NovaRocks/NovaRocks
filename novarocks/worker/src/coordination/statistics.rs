@@ -19,13 +19,18 @@
 //! wakeup. The terminal owner also sees the most recent unsent operator sample.
 
 use super::message::{NodeMessage, Sender};
-pub use crate::control_runtime::operator_stats::StatisticsSubmission;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatisticsSubmission {
+    Pending,
+    Sealed,
+}
+
 use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
 use novarocks_execution_types::{
     FINAL_TASK_INFO_MAX_OPERATORS, SplitProgressSnapshot, TaskExecutionCounters, TaskIdentity,
     TaskResourceFacts,
 };
-use novarocks_worker_decisions::node::{Statistics, TerminalStatistics};
+use novarocks_worker_decisions::node_execution::{Statistics, TerminalStatistics};
 use std::sync::{Arc, Mutex, Weak};
 
 type SplitSampler = Arc<dyn Fn() -> SplitProgressSnapshot + Send + Sync>;

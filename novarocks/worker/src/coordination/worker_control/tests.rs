@@ -31,7 +31,7 @@ use novarocks_execution::runtime::{execution_health::ExecutionHealth, terminatio
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, OperationOutcome, testkit::task_operation_id,
 };
-use novarocks_worker_decisions::node::{NodeExecutionConfig, RequestResult};
+use novarocks_worker_decisions::node_execution::{NodeExecutionConfig, RequestResult};
 use std::{num::NonZeroUsize, time::Duration};
 
 fn start() -> (WorkerNodeRuntime, Arc<Host>) {

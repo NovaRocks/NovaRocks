@@ -13,7 +13,6 @@ novarocks-worker-execution.workspace = true
 novarocks-rpc-transport.workspace = true
 futures.workspace = true
 novarocks-cluster-types.workspace = true
-novarocks-control-runtime.workspace = true
 novarocks-transport-io.workspace = true
 novarocks-result-types.workspace = true
 novarocks-scalar-types.workspace = true

@@ -26,7 +26,7 @@ use novarocks_rpc_codec::operation::{
 };
 use novarocks_worker::{
     NodeCoveredObservationFact as Fact, NodeCoveredObservationFrame as Frame,
-    node_coordination::ObservationProjection, node_coordination::ObservationProjectionError,
+    ObservationProjection, ObservationProjectionError,
 };
 use prost::Message;
 use std::num::NonZeroUsize;

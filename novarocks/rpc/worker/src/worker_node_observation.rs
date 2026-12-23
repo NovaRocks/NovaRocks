@@ -29,11 +29,10 @@ use novarocks_rpc_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
     decode_revision_status_subscription, encode_revision_status_event,
 };
-use novarocks_worker::node_coordination::WorkerObservationFrameDelivery;
+use novarocks_worker::WorkerObservationFrameDelivery;
 use novarocks_worker::{
     NodeCoveredObservationBookmark, NodeCoveredObservationFrame, NodeCoveredSubscriptionError,
-    node_coordination::WorkerObservationError, node_coordination::WorkerObservationErrorKind,
-    node_coordination::WorkerObservationStream, node_coordination::WorkerTaskControl,
+    WorkerObservationError, WorkerObservationErrorKind, WorkerObservationStream, WorkerTaskControl,
 };
 use prost::Message;
 use std::{

@@ -322,11 +322,6 @@ impl TaskAdmissionResources {
         event_sink: Arc<dyn TaskEventSink>,
         identity: novarocks_execution_types::TaskIdentity,
         control: Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>,
-        completion: Option<
-            novarocks_execution_types::AdmittedWorkParts<
-                novarocks_execution::runtime::task::ExecutionFailure,
-            >,
-        >,
     ) -> LocalTaskPrepareContext {
         let mut context = LocalTaskPrepareContext::for_execution_job(
             profiler,
@@ -337,9 +332,7 @@ impl TaskAdmissionResources {
             control,
         )
         .with_query_memory(self.query_memory);
-        if let Some(completion) = completion {
-            context = context.with_completion_work(completion);
-        }
+
         if let Some(guard) = self.query_task {
             context = context.with_query_task_guard(guard);
         }

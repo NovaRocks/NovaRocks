@@ -17,7 +17,7 @@
 
 use super::node_support::*;
 use novarocks_execution_types::TaskFailurePhase;
-use novarocks_worker_decisions::{node::RootDrainVerdict, proposal_summary::Diagnostic};
+use novarocks_worker_decisions::{node_execution::RootDrainVerdict, proposal_summary::Diagnostic};
 
 fn failure(n: u64) -> Proposal {
     let mut proposal = completion_failure(n);

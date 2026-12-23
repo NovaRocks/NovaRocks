@@ -20,9 +20,14 @@
 
 use super::message::{NodeMessage, Sender};
 use crate::TaskDynamicFilterRead;
-pub use crate::control_runtime::dynamic_filters::{
-    DynamicFilterSubmission, TaskDynamicFilterCommittedNotice,
-};
+pub trait TaskDynamicFilterCommittedNotice: Send {
+    fn committed(self: Box<Self>, task: TaskIdentity, version: DomainVersion);
+}
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DynamicFilterSubmission {
+    Pending,
+    Sealed,
+}
 use novarocks_execution_types::{CodecOwnedContent, DomainVersion, TaskIdentity};
 use novarocks_worker_decisions::creation::PayloadId;
 use std::{

@@ -608,25 +608,17 @@ pub(crate) enum ExecutionReason {
     PipelineFinisherCaptureDropPanicked = 599,
     WallTimeCallPanicked = 600,
     WallTimeCaptureDropPanicked = 601,
-    TerminalPublisherCallPanicked = 602,
-    TerminalPublisherCaptureDropPanicked = 603,
-    FragmentResourceHookPanicked = 604,
-    FragmentResourceHolderDropPanicked = 605,
+    // 602-605 are retired.
     ProgressCallPanicked = 606,
     ProgressCaptureDropPanicked = 607,
     CompletionRoleBindingConflict = 608,
-    PreparedDrainMissingOwner = 609,
-    PreparedDrainBeforeConclusion = 610,
+    // 609 and 610 are retired.
     RootReadinessNotificationPanicked = 611,
     RootReadinessNotificationInvariant = 612,
     SummaryCount = 613,
     SummaryContract = 614,
     FanoutRequiredBranchWithdrawn = 615,
-    // Taskless completion is test-only; 639 and 640 remain reserved in production.
-    #[cfg(test)]
-    SettlementContinuationPanicked = 639,
-    #[cfg(test)]
-    CompletionWorkUnresolved = 640,
+    // 639 and 640 are retired.
     TaskExecutionOwnerRetired = 641,
     ReceiverConstructionClosed = 642,
     DriverStartRuntimeMetadata = 646,

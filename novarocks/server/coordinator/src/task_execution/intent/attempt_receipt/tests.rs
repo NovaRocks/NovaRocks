@@ -130,14 +130,14 @@ fn original_local_governance_refusal_maps_to_its_retained_host_error() {
 }
 
 #[test]
-fn ingress_rejection_and_transport_unknown_keep_distinct_send_generations() {
+fn preflight_refusal_and_transport_unknown_keep_distinct_send_generations() {
     let operation = novarocks_execution_types::testkit::task_operation_id();
     let kind = OperationKind::UpdateTask;
     let unknown = OperationAcknowledgement::transport_unknown(operation, kind);
     let refused = OperationAcknowledgement::from_dispatch_result(
         operation,
         kind,
-        OperationDispatchResult::IngressRejected(IngressRejection::HandoffBlocked),
+        OperationDispatchResult::IngressRejected(IngressRejection::RequestPreflight),
         AckPayload::None,
     );
     let unknown = unknown
@@ -160,7 +160,7 @@ fn ingress_rejection_and_transport_unknown_keep_distinct_send_generations() {
     assert!(matches!(
         refused.reply.result,
         OperationReplyResult::Local {
-            result: LocalDispatchResult::IngressRejected(IngressRejection::HandoffBlocked),
+            result: LocalDispatchResult::IngressRejected(IngressRejection::RequestPreflight),
             ..
         }
     ));

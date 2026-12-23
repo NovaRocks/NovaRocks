@@ -215,14 +215,7 @@ impl NodeTask {
         if let Err(error) = &exit {
             tracing::error!(node=?self.instance.node,?job,%error,"Node job failed")
         }
-        if matches!(job, NodeJob::Apply(_) | NodeJob::ApplyShared) {
-            self.route
-                .published
-                .applying
-                .lock()
-                .expect("node update times")
-                .remove(&job);
-        }
+        self.finish_application(job);
         let failed = exit.is_err();
         let task_failure =
             |task: TaskIdentity| {
@@ -287,6 +280,19 @@ impl NodeTask {
             }
         };
         self.decide(input)
+    }
+    pub fn finish_application(&self, job: NodeJob) {
+        if matches!(job, NodeJob::Apply(_) | NodeJob::ApplyShared) {
+            self.route
+                .published
+                .applying
+                .lock()
+                .expect("node update times")
+                .remove(&job);
+            if job == NodeJob::ApplyShared && self.route.published.closed.get().is_some() {
+                self.observe_node_cleanup();
+            }
+        }
     }
     pub fn finish_execution(&mut self, task: TaskIdentity) {
         let row = self.tasks.get_mut(&task).expect("admitted Task");

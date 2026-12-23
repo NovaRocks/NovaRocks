@@ -51,7 +51,7 @@ class Records(unittest.TestCase):
             compiler.chmod(0o755)
         env["PATH"] = str(root) + os.pathsep + env["PATH"]
         stages = [item for item in models.run.stage_declarations(repo)["stages"] if item.get("mode")]
-        self.assertCountEqual([stage["mode"] for stage in stages], ["loom", "loom", "loom", "miri"])
+        self.assertCountEqual([stage["mode"] for stage in stages], ["loom", "loom", "miri"])
         with mock.patch.object(models.run, 'stage_argv', return_value=[sys.executable, '-c', 'pass']), \
              mock.patch.object(models.run, 'stage_spec', return_value={}):
             for stage in stages:

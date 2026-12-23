@@ -22,18 +22,6 @@ use novarocks_execution_types::{CreateTask, OperationOutcome, TaskCreationInput}
 use novarocks_worker_decisions::{creation::CreationCost, node_execution::TaskShape};
 use std::mem::{size_of, size_of_val};
 
-pub(crate) fn measure(
-    request: &CreateTask,
-    input: &TaskCreationInput,
-    ingress_retained_bytes: usize,
-) -> CreationCost {
-    CreationCost {
-        input_retained_bytes: input.retained_bytes() as u64,
-        ingress_retained_bytes: ingress_retained_bytes as u64,
-        structural_bytes: structural_bytes(request).unwrap_or(u64::MAX),
-    }
-}
-
 fn structural_bytes(request: &CreateTask) -> Option<u64> {
     let topology = request.descriptor().topology();
     let mut bytes = (size_of::<CreateTask>() as u64)

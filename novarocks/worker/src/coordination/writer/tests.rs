@@ -41,7 +41,7 @@ use novarocks_execution_types::{
     testkit::task_operation_id,
 };
 use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-use novarocks_worker_decisions::node::RequestResult;
+use novarocks_worker_decisions::node_execution::RequestResult;
 use std::{
     num::{NonZeroU32, NonZeroUsize},
     time::Duration,
@@ -120,8 +120,14 @@ impl NodeExecutionHostInstance for Host {
     fn materialize(
         &self,
         _: SharedFactsRequest<'_>,
-        _: &dyn NodeExecutionMaterializationControl,
+        stop: &dyn NodeExecutionMaterializationControl,
     ) -> Result<(), HostRejection> {
+        if self.pause_materialization.load(Ordering::Acquire) {
+            self.materializing.notify_one();
+            self.materialize.block();
+            self.observed_stop
+                .store(stop.is_stopped(), Ordering::Release);
+        }
         Ok(())
     }
     fn release(&self) -> FinalNodeExecutionEvidence {
@@ -140,7 +146,7 @@ pub(crate) struct Fixture {
     pub directory: Directory<Board>,
 }
 impl Fixture {
-    pub async fn active(root: bool) -> Self {
+    fn pending(root: bool) -> (Self, ReplyWait<RequestReply>) {
         let root = root.then(|| {
             RootResultChannel::try_open(
                 RootResultWriteSpec {
@@ -210,13 +216,17 @@ impl Fixture {
         )
         .unwrap();
         directory.publish(writer.route.clone());
-        let mut result = Self {
+        let result = Self {
             writer,
             pool,
             host,
             clock,
             directory,
         };
+        (result, reply)
+    }
+    pub async fn active(root: bool) -> Self {
+        let (mut result, reply) = Self::pending(root);
         result.writer.turn().unwrap();
         result.until(|w| w.business.is_empty()).await;
         assert!(
@@ -372,6 +382,31 @@ async fn drain_flag_fences_new_admission_while_accepted_creation_replays() {
     expect(replay, OperationOutcome::Idempotent).await;
     assert_eq!(f.pool.queue.usage().waiting, 0);
     assert!(!f.writer.tasks.contains_key(&task(2)));
+    f.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_held_preparation_detaches_only_its_task_before_node_release() {
+    use novarocks_execution::runtime::termination::WorkKind;
+    let mut f = Fixture::active(false).await;
+    let activity = f.writer.services.execution.ports.local_activity();
+    let create = f.create(1, 200);
+    f.writer.turn().unwrap();
+    f.host.entered.notified().await;
+    let abort = f.abort();
+    let result = f.writer.turn();
+    f.clock.advance(Duration::from_secs(6));
+    activity.observe_deadline();
+    let task = activity.detached_count(WorkKind::Task);
+    let node = activity.detached_count(WorkKind::NodeExecution);
+    f.host.prepare.release();
+    f.host.launch.release();
+    result.unwrap();
+    expect(create, OperationOutcome::Accepted).await;
+    assert!(abort.await.is_ok());
+    assert_eq!((task, node), (1, 0));
+    f.until(|w| w.release_published).await;
+    assert_eq!(activity.detached_count(WorkKind::Task), 0);
     f.shutdown().await;
 }
 
@@ -660,5 +695,69 @@ async fn original_header_and_replay_return_control_acknowledgements() {
     assert!(
         matches!(replay.await,Ok(Reply::Control(body)) if matches!(body.as_ref(),WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Idempotent))
     );
+    f.shutdown().await;
+}
+
+mod materialization;
+
+#[tokio::test(start_paused = true)]
+async fn retired_task_rejects_late_updates_even_while_the_previous_payload_is_being_destroyed() {
+    use crate::coordination::execution_job::tests::Gate;
+    struct PausedPayload(Option<tokio::sync::oneshot::Sender<()>>, Arc<Gate>);
+    impl std::fmt::Debug for PausedPayload {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("PausedPayload")
+        }
+    }
+    impl CodecOwnedContent for PausedPayload {
+        fn fingerprint(&self) -> ContentFingerprint {
+            ContentFingerprint::from_bytes([17; 16])
+        }
+        fn encoded_len(&self) -> usize {
+            4
+        }
+    }
+    impl Drop for PausedPayload {
+        fn drop(&mut self) {
+            let _ = self.0.take().unwrap().send(());
+            self.1.block();
+        }
+    }
+    let mut f = Fixture::active(false).await;
+    f.running().await;
+    let cancel = f.cancel();
+    f.until(|w| w.business.is_empty()).await;
+    assert!(cancel.await.is_ok());
+    assert_eq!(
+        f.writer.core().status(task(1)).unwrap().state(),
+        TaskState::Canceled
+    );
+    let (entered, held) = tokio::sync::oneshot::channel();
+    let gate = Arc::new(Gate::default());
+    let make_update = |payload: Arc<dyn CodecOwnedContent>| {
+        TaskDomainUpdate::SplitAssignment(SplitAssignmentIntent::new(
+            PlanNodeId::new(3).unwrap(),
+            SplitOffer::Batch {
+                first: SplitSequence::new(1).unwrap(),
+                last: SplitSequence::new(1).unwrap(),
+                no_more: false,
+            },
+            payload,
+        ))
+    };
+    let first = f.update(
+        task_operation_id(),
+        make_update(Arc::new(PausedPayload(Some(entered), gate.clone()))),
+    );
+    drop(first);
+    f.writer.turn().unwrap();
+    held.await.unwrap();
+    let next = f.update(task_operation_id(), make_update(Arc::new(Bytes)));
+    let abort = f.abort();
+    let turn = f.writer.turn();
+    gate.release();
+    turn.unwrap();
+    expect(next, OperationOutcome::TerminalRejected).await;
+    assert!(abort.await.is_ok());
     f.shutdown().await;
 }

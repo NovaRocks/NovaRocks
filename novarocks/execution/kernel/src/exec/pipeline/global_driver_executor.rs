@@ -51,8 +51,8 @@ use crate::runtime::dispatch_metrics::{
 };
 use tracing::error;
 
-#[path = "completion_custody.rs"]
-pub(crate) mod completion_custody;
+#[path = "stop_callback.rs"]
+pub(crate) mod stop_callback;
 
 #[path = "driver_batch.rs"]
 mod driver_batch;
@@ -82,11 +82,9 @@ const DRIVER_THREAD_STACK_BYTES: usize = 2 * 1024 * 1024;
 pub struct DriverGroupCompletion {
     mu: Mutex<DriverGroupCompletionState>,
     cv: Condvar,
-    resources_finisher: Arc<completion_custody::OnceCustody<DriverGroupStoppedFact>>,
-    wall_time: Arc<completion_custody::OnceCustody<DriverGroupStoppedFact>>,
+    resources_finisher: stop_callback::StopCallback<DriverGroupStoppedFact>,
+    wall_time: stop_callback::StopCallback<DriverGroupStoppedFact>,
     control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
-    #[cfg(test)]
-    local_completion: std::sync::OnceLock<crate::runtime::local_completion::LocalCompletionPoller>,
 }
 
 /// Immutable proof that every submitted driver has actually stopped.
@@ -129,15 +127,11 @@ impl DriverGroupCompletion {
                 stopped,
             }),
             cv: Condvar::new(),
-            resources_finisher: completion_custody::OnceCustody::new(
-                completion_custody::CompletionKind::PipelineFinisher,
+            resources_finisher: stop_callback::StopCallback::new(
+                stop_callback::CompletionKind::PipelineFinisher,
             ),
-            wall_time: completion_custody::OnceCustody::new(
-                completion_custody::CompletionKind::WallTime,
-            ),
+            wall_time: stop_callback::StopCallback::new(stop_callback::CompletionKind::WallTime),
             control,
-            #[cfg(test)]
-            local_completion: std::sync::OnceLock::new(),
         })
     }
 
@@ -247,66 +241,26 @@ impl DriverGroupCompletion {
             .clone()
     }
 
-    pub(crate) fn resources_finisher(
-        &self,
-    ) -> Arc<completion_custody::OnceCustody<DriverGroupStoppedFact>> {
-        Arc::clone(&self.resources_finisher)
-    }
-
-    pub(crate) fn admit_completion_work(
-        &self,
-        finisher: novarocks_execution_types::CompletionWork,
-        wall_time: novarocks_execution_types::CompletionWork,
-    ) {
-        self.resources_finisher
-            .admit_work(&mut Some(finisher))
-            .expect("original dormant finisher has no bound callback or prior work");
-        self.wall_time
-            .admit_work(&mut Some(wall_time))
-            .expect("original dormant wall-time role has no bound callback or prior work");
-    }
-
-    #[cfg(test)]
-    pub(crate) fn admit_local_completion_poller(
-        &self,
-        poller: crate::runtime::local_completion::LocalCompletionPoller,
-    ) {
-        assert!(
-            self.local_completion.set(poller).is_ok(),
-            "one local completion poller"
-        );
-    }
-
     fn run_completion_work(&self, stopped: &DriverGroupStoppedFact) {
         self.wall_time.invoke(stopped, &self.control);
         self.resources_finisher.invoke(stopped, &self.control);
-        #[cfg(test)]
-        if let Some(poller) = self.local_completion.get() {
-            // The original callback's stack and return-publication step have
-            // finished before this taskless barrier can invoke its one child.
-            poller.run();
-        }
     }
 
     /// Bind the unique original resource owner before submitting its drivers.
     pub(crate) fn bind_resources_finisher(
         &self,
-        slot: &mut Option<completion_custody::Callback<DriverGroupStoppedFact>>,
+        slot: &mut Option<stop_callback::Callback<DriverGroupStoppedFact>>,
     ) -> ExecutionResult<()> {
         self.resources_finisher.bind(slot)?;
         if let Some(stopped) = self.stopped_fact() {
             self.resources_finisher.invoke(&stopped, &self.control);
-            #[cfg(test)]
-            if let Some(driver) = self.local_completion.get() {
-                driver.run();
-            }
         }
         Ok(())
     }
 
     pub(crate) fn bind_wall_time(
         &self,
-        slot: &mut Option<completion_custody::Callback<DriverGroupStoppedFact>>,
+        slot: &mut Option<stop_callback::Callback<DriverGroupStoppedFact>>,
     ) -> ExecutionResult<()> {
         self.wall_time.bind(slot)?;
         if let Some(stopped) = self.stopped_fact() {
@@ -348,26 +302,17 @@ impl DriverGroupCompletion {
     #[cfg(test)]
     fn bind_test_resources_finisher(
         &self,
-        mut callback: impl FnMut(&DriverGroupStoppedFact) + Send + 'static,
+        callback: impl FnMut(&DriverGroupStoppedFact) + Send + 'static,
     ) {
-        let mut slot: Option<completion_custody::Callback<DriverGroupStoppedFact>> =
-            Some(Box::new(move |fact| {
-                callback(fact);
-                true
-            }));
+        let mut slot: Option<stop_callback::Callback<DriverGroupStoppedFact>> =
+            Some(Box::new(callback));
         self.bind_resources_finisher(&mut slot)
             .expect("one test resource owner");
     }
     #[cfg(test)]
-    fn bind_test_wall_time(
-        &self,
-        mut callback: impl FnMut(&DriverGroupStoppedFact) + Send + 'static,
-    ) {
-        let mut slot: Option<completion_custody::Callback<DriverGroupStoppedFact>> =
-            Some(Box::new(move |fact| {
-                callback(fact);
-                true
-            }));
+    fn bind_test_wall_time(&self, callback: impl FnMut(&DriverGroupStoppedFact) + Send + 'static) {
+        let mut slot: Option<stop_callback::Callback<DriverGroupStoppedFact>> =
+            Some(Box::new(callback));
         self.bind_wall_time(&mut slot)
             .expect("one test wall-time owner");
     }

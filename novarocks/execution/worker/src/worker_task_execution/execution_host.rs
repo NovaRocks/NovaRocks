@@ -15,41 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The backend task side of execution: one frozen descriptor becomes one
-//! prepared, then running, fragment on this backend process.
-//!
-//! The owner in [`super::registry`] calls the four install steps in commit
-//! order and undoes them in reverse, so this host's whole job is to make each
-//! step separately undoable:
-//!
-//! ```text
-//! install_receiver          decode + prepare_compiled_fragment -> dormant handle
-//! install_inbound_capability register the descriptor for frame admission
-//! apply_task_domain         initial splits / edge opens / filters
-//! submit_runnable           reserve completion and return a dormant runnable
-//! commit_creation           start and attach after Worker installs Live
-//! ```
-//!
-//! The dormant handle is what makes that split honest. Receiver registration
-//! is not a step the fragment kernel exposes on its own: it happens inside
-//! `prepare_compiled_fragment`, which also builds the pipeline and hands back a
-//! [`PreparedTaskExecution`]. So `install_receiver` prepares the whole
-//! fragment and parks the handle, transferring its physical receivers into
-//! the task's retirement owner. `remove_receiver` synchronously retires those
-//! receivers under the Worker's inbound gate, including when another task
-//! handle still exists. The Worker's Live commit starts the prepared execution.
-//!
-//! This host reads nothing from the fragment-based lifecycle registry. Every
-//! query-scoped fact it needs arrives through [`TaskNodeExecutionFacts`], which
-//! the node execution half of execution implements.
-
-use super::prepared_owner::{
-    BackendPreparationChild, BackendPreparationUnresolved, PreparedLocalTaskOffer,
-};
+//! Execution adapter for a compiled Task. Preparation builds dormant drivers
+//! and installs their receiver. The Task job alone activates, stops and retires
+//! the original group. Domain updates borrow installed endpoints.
+use super::prepared_owner::PreparedResources;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::mem::ManuallyDrop;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex};
 
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::connector::read_stack::ConnectorSession;
@@ -72,8 +45,8 @@ use novarocks_execution::runtime::task::io::{
 use novarocks_execution::runtime::task::scan::compiled_scan_nodes;
 use novarocks_execution::runtime::task::{
     CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, LocalTaskLaunchError,
-    LocalTaskOutcome, LocalTaskTerminalFact, RunningTaskExecution, TaskCancelDetail,
-    TaskInstanceSpec, TaskRuntimeOptions, compiled_sink_kind, prepare_compiled_task,
+    LocalTaskOutcome, LocalTaskTerminalFact, TaskInstanceSpec, TaskRuntimeOptions,
+    compiled_sink_kind, prepare_compiled_task,
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
 use novarocks_execution_types::FragmentSinkKind;
@@ -84,7 +57,7 @@ use novarocks_execution_types::task_execution::domain::{CodecOwnedContent, Domai
 use novarocks_execution_types::task_execution::identity::{NodeExecutionRef, TaskIdentity};
 use novarocks_execution_types::task_execution::operation::TaskDomainUpdate;
 use novarocks_execution_types::task_execution::status::{
-    AbortCause, CancelReason, SafeDetail, TaskFailureCategory, TaskOutputFacts,
+    AbortCause, SafeDetail, TaskFailureCategory, TaskOutputFacts,
 };
 use novarocks_proto::connector_read as connector_dto;
 use novarocks_resource_api::stop::{StopSource, StopToken};
@@ -92,7 +65,7 @@ use novarocks_rpc_codec::connector_read::{
     ConnectorReadDecoder, SPLIT_QUEUE_WINDOW_BYTES, SplitAssignment,
 };
 use novarocks_rpc_codec::domain::stored_message;
-use novarocks_worker::{TaskCompletionSupervisor, TaskInboundCapabilities};
+use novarocks_worker::TaskInboundCapabilities;
 use tracing::debug;
 
 use super::compiled_package::{
@@ -111,8 +84,7 @@ use novarocks_local_program::LocalProgram;
 use novarocks_worker::read_attempt::{ReceivedReadSplit, TaskReadBindingRegistry};
 use novarocks_worker::{
     CatalogReadExecutionResolver, CatalogWriteExecutionResolver, ConnectorScanRuntime,
-    HostRejection, RunnableTask, RuntimeFilterSessionResolver, TaskExecutionHost,
-    TaskStatusReporter,
+    HostRejection, RuntimeFilterSessionResolver,
 };
 
 /// Everything one node execution contributes to preparing and running a task.
@@ -253,24 +225,24 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
     ) -> Result<Arc<dyn ConnectorStorageResolver>, HostRejection>;
 }
 
-mod execution_job;
+pub(crate) mod execution_job;
 
 struct PreparationInputs {
     view: novarocks_worker::TaskPreparationView,
     control: Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>,
     scan_sources: novarocks_worker::TaskScanSourceIssuer,
     readiness: std::task::Waker,
-    admitted_work: Option<novarocks_execution_types::AdmittedWorkParts<ExecutionFailure>>,
-    start: Option<novarocks_worker::TaskStartPermit>,
-    terminal: Option<novarocks_worker::TaskTerminalPermit>,
     statistics: novarocks_worker::TaskStatisticsProducer,
     dynamic_filters: novarocks_worker::TaskDynamicFilterProducer,
     final_statistics: novarocks_worker::TaskStatisticsFinalizer,
-    completion_exit: Option<novarocks_worker::CompletionExitNotice>,
-    stop: Option<StopToken>,
+
+    stop: StopToken,
 }
 
-/// The production [`TaskExecutionHost`].
+#[cfg(novarocks_dev_controls)]
+type PreparedPrograms = Arc<Mutex<HashMap<TaskIdentity, Arc<LocalProgram>>>>;
+
+/// Prepares compiled Tasks on this Worker.
 pub struct WorkerTaskExecutionHost {
     queries: QueryResources,
     node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
@@ -280,7 +252,6 @@ pub struct WorkerTaskExecutionHost {
     exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     execution_runtime: Arc<ExecutionRuntime>,
     scan_stream_host: novarocks_worker::ScanStreamHost,
-    completion_supervisor: Option<Arc<TaskCompletionSupervisor>>,
     /// Split delivery, keyed by execution and kernel key so a replaced attempt
     /// gets a fresh queue set and can never inherit a sequence space.
     split_queues: Arc<SplitQueueRegistry<ReceivedReadSplit>>,
@@ -294,7 +265,7 @@ pub struct WorkerTaskExecutionHost {
     #[cfg(test)]
     test_pool_pump: Option<novarocks_execution::runtime::node_memory::PoolNotificationPump>,
     #[cfg(novarocks_dev_controls)]
-    test_prepared_program: Option<Arc<Mutex<HashMap<TaskIdentity, Arc<LocalProgram>>>>>,
+    test_prepared_program: Option<PreparedPrograms>,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
 }
@@ -368,15 +339,12 @@ struct TaskRuntime {
     /// keep its metadata live while node execution release waits for that same exit.
     root_channel: Option<Arc<novarocks_worker::root_result_channel::RootResultChannel>>,
     #[cfg(test)]
-    root_session_observation: Option<Weak<RpcRootResultSession>>,
+    root_session_observation: Option<std::sync::Weak<RpcRootResultSession>>,
     /// The original registered preparation owner survives receiver removal and
     /// submit refusal until explicit runtime handoff or actual stopped drain.
-    preparation: Arc<BackendPreparationChild>,
-    /// The original Worker capability moves once into the dormant start.
-    start: Mutex<Option<novarocks_worker::TaskStartPermit>>,
-    terminal: Mutex<Option<novarocks_worker::TaskTerminalPermit>>,
+    preparation: Arc<PreparedResources>,
     final_statistics: Mutex<Option<novarocks_worker::TaskStatisticsFinalizer>>,
-    completion_exit: Mutex<Option<novarocks_worker::CompletionExitNotice>>,
+
     /// Physical ingress survives actual driver stop until the original
     /// capability owner closes its route. Taken synchronously on retirement.
     exchange_retirement: Mutex<Option<ExchangeReceiverRetirement>>,
@@ -742,14 +710,6 @@ impl TaskExecutionCounterSink {
         // Last producer destruction must occur outside this lock.
         drop(producer);
     }
-
-    fn memory_sampler(&self) -> Option<novarocks_worker::TaskMemorySampler> {
-        self.producer
-            .lock()
-            .expect("original statistics producer")
-            .as_ref()
-            .and_then(novarocks_worker::TaskStatisticsProducer::memory_sampler)
-    }
 }
 
 impl TaskEventSink for TaskExecutionCounterSink {
@@ -783,7 +743,6 @@ impl WorkerTaskExecutionHost {
         exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
         execution_runtime: Arc<ExecutionRuntime>,
         scan_stream_host: novarocks_worker::ScanStreamHost,
-        completion_supervisor: Option<Arc<TaskCompletionSupervisor>>,
     ) -> Self {
         Self {
             queries,
@@ -794,7 +753,6 @@ impl WorkerTaskExecutionHost {
             exchange_receiver_port,
             execution_runtime,
             scan_stream_host,
-            completion_supervisor,
             split_queues: Arc::new(SplitQueueRegistry::new()),
             tasks: Mutex::new(HashMap::new()),
             compiler,
@@ -835,7 +793,7 @@ impl WorkerTaskExecutionHost {
         descriptor: &TaskDescriptor,
         input: TaskCreationInput,
         preparation_scope: PreparationInputs,
-        register_child: impl FnOnce(Arc<BackendPreparationChild>) -> Result<(), HostRejection>,
+        register_child: impl FnOnce(Arc<PreparedResources>) -> Result<(), HostRejection>,
     ) -> Result<novarocks_worker::PreparedTaskInstallation, HostRejection> {
         let preparation_stop = preparation_scope.view.clone();
         let identity = descriptor.identity();
@@ -891,12 +849,7 @@ impl WorkerTaskExecutionHost {
         let observation = binding.observation();
         let mut prepared = binding
             .run_attributed(|| {
-                let preparation_child = BackendPreparationChild::new(
-                    identity,
-                    self.execution_runtime.execution_health(),
-                    preparation_scope.readiness.clone(),
-                    Some(observation.clone()),
-                );
+                let preparation_child = PreparedResources::new(identity, Some(observation.clone()));
                 register_child(preparation_child.clone())?;
                 self.prepare_compiled_receiver(
                     descriptor,
@@ -943,12 +896,11 @@ impl WorkerTaskExecutionHost {
         identity: TaskIdentity,
         sink: Option<&novarocks_local_program::StaticSinkProgram>,
         preparation: &PreparationInputs,
-        preparation_child: &Arc<BackendPreparationChild>,
+        preparation_child: &Arc<PreparedResources>,
         memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<Option<Arc<RpcRootResultSession>>, HostRejection> {
         let root_session = match sink {
             Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) => {
-                preparation_child.begin_root_birth().map_err(host_failure)?;
                 let channel =
                     novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
                         novarocks_execution::runtime::task::io::RootResultWriteSpec {
@@ -962,24 +914,12 @@ impl WorkerTaskExecutionHost {
                 let channel = match channel {
                     Ok(channel) => channel,
                     Err(error) => {
-                        preparation_child.root_birth_refused();
                         return Err(execution_rejection(error.into_execution()));
                     }
                 };
-                preparation_child.record_root_birth(&channel);
-                if preparation.admitted_work.is_some()
-                    && let Err(original) =
-                        channel.bind_preparation_exit_waker(preparation.readiness.clone())
-                {
-                    // The original birth is already retained. Its real close
-                    // precedes returning this invariant refusal to rollback.
-                    channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
-                    drop(original);
-                    return Err(internal_failure(BackendPreparationContractFailure::new(
-                        BackendPreparationReason::RootExitWakeMismatch,
-                        "Root output exit has a different original readiness source",
-                    )));
-                }
+                preparation_child
+                    .record_root_birth(&channel)
+                    .map_err(host_failure)?;
                 // The channel is already registered for rollback. A real
                 // metadata overage must retain this attempt's original cause.
                 if let Err(error) = channel.check_memory_limit() {
@@ -1027,7 +967,7 @@ impl WorkerTaskExecutionHost {
         compiler: &dyn CompiledPackageCompiler,
         memory: crate::query_resources::QueryPreparationMemory,
         preparation_scope: PreparationInputs,
-        preparation_child: Arc<BackendPreparationChild>,
+        preparation_child: Arc<PreparedResources>,
     ) -> Result<PreparedRpcReceiver<'_>, HostRejection> {
         let preparation_stop = preparation_scope.view.clone();
         let identity = descriptor.identity();
@@ -1059,10 +999,8 @@ impl WorkerTaskExecutionHost {
         #[cfg(novarocks_dev_controls)]
         let prepared_exit_readiness = preparation_scope.readiness.clone();
         let preparation = preparation_stop.borrow_control();
-        let preparation_token = match &preparation_scope.stop {
-            Some(stop) => StopToken::any_of(task_stop.view(), [stop.clone()]),
-            None => task_stop.view(),
-        };
+        let preparation_token =
+            StopToken::any_of(task_stop.view(), [preparation_scope.stop.clone()]);
         let control =
             TaskPreparationControl::new(preparation_token.clone(), preparation_stop.clone());
         let type_creation = crate::type_construction::TypeConstruction::try_new(
@@ -1284,13 +1222,9 @@ impl WorkerTaskExecutionHost {
             memory.binding(),
         )?;
         let PreparationInputs {
-            admitted_work,
-            start,
-            terminal,
             statistics,
             dynamic_filters,
             final_statistics,
-            completion_exit,
             ..
         } = preparation_scope;
         let root_channel = root_session
@@ -1422,7 +1356,6 @@ impl WorkerTaskExecutionHost {
                 event_sink,
                 identity,
                 task_control,
-                admitted_work,
             )
             .with_exchange_receiver_port(Arc::clone(&self.exchange_receiver_port))
             .with_registration_owned_exchange_receivers()
@@ -1520,9 +1453,6 @@ impl WorkerTaskExecutionHost {
         if let Some(session) = root_session {
             context = context.with_root_result_session(session);
         }
-        let kernel_construction = preparation_child
-            .reserve_local_task()
-            .map_err(|cause| HostRejection::from_failure(failure_category(&cause), cause))?;
         let prepared = match compiled.rpc_metadata_loan() {
             Some(source) => {
                 let mut host = super::project_materialization::CompiledProjectMetadataHost::new(
@@ -1557,7 +1487,7 @@ impl WorkerTaskExecutionHost {
                 Some(closes.into_boxed_slice());
             Ok(())
         });
-        kernel_construction.install(dormant, Arc::clone(&kernel_control));
+        preparation_child.install(dormant, Arc::clone(&kernel_control));
         for input in descriptor.topology().inbound() {
             let order = compiled
                 .program()
@@ -1654,10 +1584,9 @@ impl WorkerTaskExecutionHost {
                 split_observer: Default::default(),
                 sink_kind,
                 preparation: preparation_child,
-                start: Mutex::new(start),
-                terminal: Mutex::new(terminal),
+
                 final_statistics: Mutex::new(Some(final_statistics)),
-                completion_exit: Mutex::new(completion_exit),
+
                 exchange_retirement: Mutex::new(None),
                 normal_close_facts: Mutex::new(None),
                 inbound_close_facts,
@@ -2025,300 +1954,6 @@ impl WorkerTaskExecutionHost {
     }
 }
 
-impl TaskExecutionHost for WorkerTaskExecutionHost {
-    fn close_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-        self.capabilities.close_node_execution(node_execution);
-    }
-
-    fn abort_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-        self.capabilities.abort_node_execution(node_execution);
-    }
-
-    fn forget_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-        self.capabilities.forget_node_execution(node_execution);
-    }
-
-    fn retains_normal_close(&self, node_execution: NodeExecutionRef) -> bool {
-        self.capabilities.retains_normal_close(node_execution)
-    }
-
-    /// Interprets the winner's static plan and prepares the whole fragment.
-    ///
-    /// This is the only place a task's static plan is decoded, and only the
-    /// backend that won the task's creation reaches it; a create that named an
-    /// existing identity was answered by the owner without calling here, so
-    /// its body was never read. Everything the plan and the assignment must
-    /// agree on is proved before anything is published: the frozen header and
-    /// the task's parallelism against the fragment's DOP domain, the scan
-    /// nodes the assignment names against the plan's scan sources, and every
-    /// static sink branch against the outbound edge bound to it.
-    ///
-    /// Receiver registration is not separable from preparation: the kernel
-    /// registers a task's exchange receivers inside `prepare_compiled_fragment`, which
-    /// also builds the pipeline. Before the fallible installation tail, its
-    /// dormant kernel and registration enter the original registered child.
-    /// A refusal preserves them for the Worker's stopped rollback; this call
-    /// returning does not prove that their asynchronous cleanup has exited.
-    // Design: ADR-0158 (docs/adr/ADR-0158-task-creation-is-frozen-once-and-replayed-by-identity.md)
-    fn install_receiver(
-        &self,
-        descriptor: &TaskDescriptor,
-        input: TaskCreationInput,
-        preparation_scope: novarocks_worker::TaskPreparationContext<'_>,
-    ) -> Result<novarocks_worker::PreparedTaskInstallation, HostRejection> {
-        let mut preparation_scope = preparation_scope;
-        let capture = preparation_scope.take_capture().map_err(host_failure)?;
-        self.prepare_and_install(
-            descriptor,
-            input,
-            PreparationInputs {
-                view: preparation_scope.view(),
-                control: preparation_scope.runtime_control(),
-                scan_sources: preparation_scope.scan_sources(),
-                readiness: preparation_scope.readiness_waker(),
-                admitted_work: Some(capture.completion_work),
-                start: Some(capture.start),
-                terminal: Some(capture.terminal),
-                statistics: capture.statistics,
-                dynamic_filters: capture.dynamic_filters,
-                final_statistics: capture.final_statistics,
-                completion_exit: Some(capture.completion_exit),
-                stop: None,
-            },
-            |child| {
-                preparation_scope
-                    .register_child(child)
-                    .map_err(host_failure)
-            },
-        )
-    }
-
-    /// Retires the installed ingress synchronously. The original preparation
-    /// child separately drains any unadopted kernel through actual stopped;
-    /// aliases or a late submit refusal cannot turn Pending into Driver Drop.
-    fn remove_receiver(&self, descriptor: &TaskDescriptor) {
-        let removed = self
-            .tasks
-            .lock()
-            .expect(TASK_LOCK)
-            .remove(&descriptor.identity());
-        if let Some(runtime) = removed {
-            runtime.stop.request_stop();
-            // Closing the queues wakes any scan still blocked on a split that
-            // will now never arrive.
-            self.split_queues.close_attempt(runtime.attempt);
-            // The caller has already closed the capability or holds its
-            // normal-close writer gate. Do not defer this to Arc::drop.
-            if let Some(retirement) = runtime
-                .exchange_retirement
-                .lock()
-                .expect(DORMANT_LOCK)
-                .take()
-            {
-                retirement.retire();
-            }
-            drop(runtime);
-        }
-    }
-
-    fn install_inbound_capability(&self, descriptor: &TaskDescriptor) -> Result<(), HostRejection> {
-        self.capabilities.install(Arc::new(descriptor.clone()))
-    }
-
-    fn remove_inbound_capability(&self, descriptor: &TaskDescriptor) {
-        self.capabilities.remove(descriptor);
-    }
-
-    fn retire_receiver_checked(
-        &self,
-        descriptor: &TaskDescriptor,
-        retirement: novarocks_worker::TaskIngressRetirement,
-    ) -> Result<(), HostRejection> {
-        self.retire_task_receiver(descriptor, retirement)
-    }
-
-    /// Reserves the prepared fragment's terminal supervision and returns a
-    /// dormant runnable. The Worker starts it after installing the Live record.
-    ///
-    /// This is the last fallible install step, so a refusal leaves no running
-    /// worker behind.
-    fn submit_runnable(
-        &self,
-        descriptor: &TaskDescriptor,
-        reporter: TaskStatusReporter,
-    ) -> Result<Arc<dyn RunnableTask>, HostRejection> {
-        let identity = descriptor.identity();
-        if reporter.identity() != identity {
-            return Err(internal_failure(
-                novarocks_execution::runtime::task_control::TaskControlIdentityMismatch,
-            ));
-        }
-        let task_key = descriptor.task_key();
-        let runtime = self.task_runtime(identity).ok_or_else(|| {
-            internal_failure(BackendPreparationContractFailure::new(
-                BackendPreparationReason::SubmitWithoutPreparation,
-                format_args!("task {identity} was submitted without a prepared fragment"),
-            ))
-        })?;
-        if !runtime.preparation.offer_available() {
-            return Err(internal_failure(BackendPreparationContractFailure::new(
-                BackendPreparationReason::SubmitTwice,
-                format_args!("task {identity} was submitted twice"),
-            )));
-        }
-        self.bind_feedback(descriptor, &runtime);
-        #[cfg(novarocks_dev_controls)]
-        let injected_execution_failure = self.claim_execution_failure(identity, &runtime)?;
-
-        let task = Arc::new(BackendRunnableTask::new_with_stop(
-            identity,
-            task_key,
-            runtime.stop.clone(),
-            Arc::downgrade(&runtime),
-            reporter.clone(),
-        ));
-        let completion_worker = Arc::downgrade(&task);
-        let split_queues = Arc::clone(&self.split_queues);
-        let attempt = runtime.attempt;
-        let sink_kind = runtime.sink_kind;
-        let root_channel = runtime.root_channel.clone();
-        let terminal = runtime
-            .terminal
-            .lock()
-            .expect("original terminal observation permit")
-            .take()
-            .expect("the original prepared Task owns one terminal observation");
-        let completion_reporter = reporter.clone();
-        let completion_runtime = Arc::clone(&runtime);
-        let close_descriptor = descriptor.clone();
-        let capabilities = Arc::clone(&self.capabilities);
-        let mut final_statistics = runtime
-            .final_statistics
-            .lock()
-            .expect("original statistics finalizer")
-            .take();
-        assert!(
-            final_statistics.is_some(),
-            "the original prepared Task owns one statistics finalizer"
-        );
-        let exit = runtime
-            .completion_exit
-            .lock()
-            .expect("original completion exit notice")
-            .take()
-            .expect("the original prepared Task owns one completion exit notice");
-        let mut completion = self
-            .completion_supervisor
-            .as_ref()
-            .expect("legacy fixture completion supervisor")
-            .reserve_task_slot(identity, task_key, reporter.clone(), exit)
-            .map_err(|refusal| {
-                let (error, reporter, unused_exit) = refusal.into_task_parts();
-                // No action was attached. These captures remain under the
-                // original preparation invocation until their actual Drop.
-                drop(reporter);
-                drop(unused_exit);
-                host_failure(error)
-            })?;
-        let action = runtime.preparation.observe(|| {
-            novarocks_worker::TaskTerminalAction::new(
-                terminal,
-                Box::new(move |fact, observation| {
-                    let completion_worker = completion_worker
-                        .upgrade()
-                        .expect("an installed Task retains its runnable until actual completion");
-                    let close_failure = record_receiver_terminal(
-                        &capabilities,
-                        &completion_runtime,
-                        &close_descriptor,
-                        fact,
-                    )
-                    .err();
-                    let normal_close_validated = close_failure.is_none();
-                    split_queues.close_attempt(attempt);
-                    let (final_statistics, final_memory, final_split_progress) = final_statistics
-                        .take()
-                        .expect("one original terminal observation")
-                        .seal_with_profile_diagnostics(fact.profile());
-                    completion_runtime.execution_counter_sink.stop_sampling();
-                    let mut observed = observe_compiled_terminal(
-                        &completion_reporter,
-                        sink_kind,
-                        root_channel.as_deref(),
-                        fact,
-                        completion_worker.stand_down(),
-                        final_statistics,
-                    );
-                    observed.normal_close_validated = normal_close_validated;
-                    observed.final_memory = final_memory;
-                    observed.final_split_progress = final_split_progress;
-                    if let Some(error) = close_failure
-                        && matches!(
-                            observed.intent,
-                            novarocks_worker::TaskTerminalIntent::SuccessfulProduction { .. }
-                        )
-                    {
-                        completion_reporter.failing(
-                            error.into_failure(),
-                            novarocks_execution_types::TaskFailurePhase::Execution,
-                        );
-                        observed.intent =
-                            novarocks_worker::TaskTerminalIntent::FinishExistingTermination {
-                                output: None,
-                            };
-                    }
-                    observation.handoff(observed).unwrap_or_else(|_retained| {
-                        std::panic::panic_any(BackendPreparationUnresolved)
-                    });
-                    completion_worker.finish();
-                }),
-            )
-            .with_memory_observation(runtime.preparation.memory_observation())
-            .with_memory_sampler(runtime.execution_counter_sink.memory_sampler())
-        });
-        completion.bind_action(action).map_err(|(error, action)| {
-            // A refusal returns the original action without disposing it.
-            // Its actual Drop remains inside the preparation scope.
-            runtime.preparation.observe(|| drop(action));
-            host_failure(error)
-        })?;
-
-        // The Worker must make the Live record findable before any driver can
-        // start or publish completion. The runnable owns this dormant start
-        // until the registry calls commit_creation after installing Live.
-        let kernel = runtime
-            .preparation
-            .offer()
-            .map_err(|cause| HostRejection::from_failure(failure_category(&cause), cause))?;
-        let start = runtime
-            .start
-            .lock()
-            .expect("original Task start permit")
-            .take()
-            .expect("the same original prepared kernel owns one Worker start permit");
-        task.prepare_start(PreparedRpcStart {
-            task: Arc::downgrade(&task),
-            #[cfg(test)]
-            before_running: self.before_running.lock().unwrap().remove(&identity),
-            kernel,
-            completion,
-            start,
-            #[cfg(novarocks_dev_controls)]
-            injected_execution_failure,
-        });
-        Ok(task)
-    }
-
-    fn apply_task_domain(
-        &self,
-        descriptor: &TaskDescriptor,
-        domain: &TaskDomainUpdate,
-        operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
-        self.apply_domain(descriptor, domain, operation)
-    }
-}
-
 impl WorkerTaskExecutionHost {
     fn bind_feedback(&self, descriptor: &TaskDescriptor, runtime: &TaskRuntime) {
         let identity = descriptor.identity();
@@ -2513,21 +2148,6 @@ impl Drop for SplitQueueRegistration<'_> {
     }
 }
 
-/// What a stand-down actually reaches.
-///
-/// The kernel's running handle is the only production implementor. Naming it
-/// as a capability is what lets the pre-start race be exercised without
-/// building a pipeline.
-trait TaskStandDown: Send + Sync {
-    fn cancel(&self, reason: TaskCancelDetail);
-}
-
-impl TaskStandDown for RunningTaskExecution {
-    fn cancel(&self, reason: TaskCancelDetail) {
-        Self::cancel(self, reason);
-    }
-}
-
 #[derive(Debug)]
 enum RpcInboundCloseFailure {
     InvalidStream(novarocks_execution_types::ExchangeFlowContractError),
@@ -2679,472 +2299,6 @@ impl novarocks_execution_types::failure::FailureProjection for ReceiverConstruct
             domain::RPC,
             std::num::NonZeroU16::new(22).unwrap(),
         ))
-    }
-}
-
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum StandDown {
-    Cancel(CancelReason),
-    Abort(AbortCause),
-}
-
-impl StandDown {
-    /// The termination this stand-down proposes to the status owner.
-    const fn proposal(self) -> novarocks_worker::TaskStopIntent {
-        match self {
-            Self::Cancel(reason) => novarocks_worker::TaskStopIntent::Canceled(reason),
-            Self::Abort(cause) => novarocks_worker::TaskStopIntent::Aborted(cause),
-        }
-    }
-
-    fn reason(self) -> TaskCancelDetail {
-        match self {
-            Self::Cancel(reason) => TaskCancelDetail::new(reason.as_str()),
-            Self::Abort(cause) => TaskCancelDetail::new(cause.as_str()),
-        }
-    }
-}
-
-#[derive(Default)]
-struct RunnableState {
-    prepared_start: Option<PreparedRpcStart>,
-    /// Only an original StartRuntime already attempted this same dormant
-    /// start. An earlier stop must not start a never-issued action itself.
-    deferred_stop: Option<novarocks_execution::runtime::observable::ObserverSubscription>,
-    handle: Option<Arc<dyn TaskStandDown>>,
-    stand_down: Option<StandDown>,
-    finished: bool,
-}
-
-struct PreparedRpcStart {
-    task: Weak<BackendRunnableTask>,
-    #[cfg(test)]
-    before_running: Option<Box<dyn FnOnce() + Send>>,
-    kernel: PreparedLocalTaskOffer,
-    completion: novarocks_worker::TaskCompletionReservation,
-    start: novarocks_worker::TaskStartPermit,
-    #[cfg(novarocks_dev_controls)]
-    injected_execution_failure: Option<crate::test_controls::RpcFaultClaim>,
-}
-
-/// One submitted task, as the owner may address it.
-pub struct BackendRunnableTask {
-    identity: TaskIdentity,
-    task_key: UniqueId,
-    stop: StopSource,
-    receiver_runtime: Option<Weak<TaskRuntime>>,
-    // A real runnable owns a lifecycle reporter. The no-receiver constructor
-    // is an explicit test-only physical stand-down fixture, never a Task.
-    status: Option<TaskStatusReporter>,
-    state: Mutex<RunnableState>,
-}
-
-impl fmt::Debug for BackendRunnableTask {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let state = self.state.lock().expect(RUNNABLE_LOCK);
-        formatter
-            .debug_struct("BackendRunnableTask")
-            .field("identity", &self.identity)
-            .field("task_key", &self.task_key)
-            .field("started", &state.handle.is_some())
-            .field("stand_down", &state.stand_down)
-            .field("finished", &state.finished)
-            .finish()
-    }
-}
-
-const RUNNABLE_LOCK: &str = "backend runnable task lock";
-
-impl BackendRunnableTask {
-    #[cfg(test)]
-    fn new(identity: TaskIdentity, task_key: UniqueId) -> Self {
-        Self::new_without_receiver_with_stop(identity, task_key, StopSource::new())
-    }
-
-    fn new_with_stop(
-        identity: TaskIdentity,
-        task_key: UniqueId,
-        stop: StopSource,
-        receiver_runtime: Weak<TaskRuntime>,
-        status: TaskStatusReporter,
-    ) -> Self {
-        Self {
-            identity,
-            task_key,
-            stop,
-            receiver_runtime: Some(receiver_runtime),
-            status: Some(status),
-            state: Mutex::new(RunnableState::default()),
-        }
-    }
-
-    #[cfg(test)]
-    fn new_without_receiver_with_stop(
-        identity: TaskIdentity,
-        task_key: UniqueId,
-        stop: StopSource,
-    ) -> Self {
-        Self {
-            identity,
-            task_key,
-            stop,
-            receiver_runtime: None,
-            status: None,
-            state: Mutex::new(RunnableState::default()),
-        }
-    }
-
-    fn prepare_start(&self, prepared: PreparedRpcStart) {
-        let mut state = self.state.lock().expect(RUNNABLE_LOCK);
-        assert!(
-            state.prepared_start.is_none(),
-            "one dormant start per runnable"
-        );
-        state.prepared_start = Some(prepared);
-    }
-
-    fn start_committed(&self) {
-        let (prepared, latched_stop) = {
-            let mut state = self.state.lock().expect(RUNNABLE_LOCK);
-            let prepared = state
-                .prepared_start
-                .take()
-                .expect("a committed task has one dormant start");
-            (prepared, state.stand_down.is_some())
-        };
-        let stopped_before_start = latched_stop
-            || self.status.as_ref().is_some_and(|status| {
-                let current = status.current().unwrap_or_else(|_missing_owner| {
-                    std::panic::panic_any(BackendPreparationUnresolved)
-                });
-                current.termination().is_some() || current.is_terminal()
-            });
-        tracing::debug!(pid = std::process::id(), task = ?self.identity,
-            stopped_before_start, latched_stop,
-            "Original dormant backend start entered its committed physical path");
-        self.start_prepared(prepared, stopped_before_start);
-    }
-
-    fn start_prepared(&self, prepared: PreparedRpcStart, stopped_before_start: bool) {
-        let PreparedRpcStart {
-            task,
-            #[cfg(test)]
-            before_running,
-            kernel,
-            completion,
-            start,
-            #[cfg(novarocks_dev_controls)]
-            injected_execution_failure,
-        } = prepared;
-        // A stopped Task still drains the already prepared operators through
-        // their real cleanup/exit protocol. The shared Task control prevents
-        // connector activation; no synthetic stopped fact bypasses those jobs.
-        if stopped_before_start {
-            // Never started: withdraw only this unused Running input. The
-            // prepared runtime still owes its independent physical teardown.
-            drop(start);
-        } else {
-            #[cfg(test)]
-            if let Some(pause) = before_running {
-                pause();
-            }
-            match start.authorize_running() {
-                Ok(()) => {}
-                Err(novarocks_worker::TaskStartRefusal::Stopped { permit }) => {
-                    // A normal NodeExecution stop may win after the observation
-                    // above, before its ordered Task stop effect is applied.
-                    // Retain this exact dormant start until that effect can
-                    // drive real cleanup; do not activate or invent a cause.
-                    self.defer_prepared_start(PreparedRpcStart {
-                        task,
-                        #[cfg(test)]
-                        before_running: None,
-                        kernel,
-                        completion,
-                        start: permit,
-                        #[cfg(novarocks_dev_controls)]
-                        injected_execution_failure,
-                    });
-                    return;
-                }
-                Err(_original_refusal) => {
-                    // A lost owner or refused causal handoff has its original
-                    // finite custody. No kernel activation or synthetic exit
-                    // is authorized here; failure takeover retains the rest.
-                    std::panic::panic_any(BackendPreparationUnresolved)
-                }
-            }
-        }
-        let completion = completion.commit_creation();
-        #[cfg(novarocks_dev_controls)]
-        let initial_failure = if stopped_before_start {
-            None
-        } else {
-            injected_execution_failure
-                .filter(|claim| claim.cancellation().is_active())
-                .map(
-                    |claim| match fault::record_task_execution_failure(self.identity, &claim) {
-                        Ok(()) => fault::injected_task_execution_failure(),
-                        Err(error) => error,
-                    },
-                )
-        };
-        #[cfg(not(novarocks_dev_controls))]
-        let initial_failure = None;
-        let running = kernel
-            .start(initial_failure)
-            .unwrap_or_else(|_| std::panic::panic_any(BackendPreparationUnresolved));
-        // The shared Task control closes ordinary activation before this
-        // attachment. Replay a concurrent physical stop after releasing the
-        // RPC mutex; callbacks may inspect or address this same runnable.
-        self.attach(Arc::new(running.clone()));
-        // One Core publisher combines the original completion signal and the
-        // weak prepared-owner receipt. The actual runnable is already attached.
-        kernel
-            .finish_handoff(completion)
-            .unwrap_or_else(|_| std::panic::panic_any(BackendPreparationUnresolved));
-    }
-
-    fn defer_prepared_start(&self, prepared: PreparedRpcStart) {
-        // A scope stop fences Running before the Task's ordered conclusion.
-        // Worker delivers StopTask through the original control observable.
-        let control = prepared.kernel.control();
-        let task = prepared.task.clone();
-        let subscription = control.stop_observable().subscribe(Arc::new(move || {
-            if let Some(task) = task.upgrade() {
-                task.resume_stopped_start();
-            }
-        }));
-        let latched = {
-            let mut state = self.state.lock().expect(RUNNABLE_LOCK);
-            assert!(state.prepared_start.is_none() && state.deferred_stop.is_none());
-            state.prepared_start = Some(prepared);
-            state.deferred_stop = Some(subscription);
-            state.stand_down.is_some()
-        };
-        // Cover both delivery before subscription and delivery while storing
-        // this exact continuation. Only one caller can take it for cleanup.
-        if latched || control.is_stopped() {
-            self.resume_stopped_start();
-        }
-    }
-
-    fn resume_stopped_start(&self) {
-        let (subscription, prepared) = {
-            let mut state = self.state.lock().expect(RUNNABLE_LOCK);
-            let Some(subscription) = state.deferred_stop.take() else {
-                return;
-            };
-            (
-                subscription,
-                state
-                    .prepared_start
-                    .take()
-                    .expect("original deferred start"),
-            )
-        };
-        drop(subscription);
-        self.start_prepared(prepared, true);
-    }
-
-    /// Publishes the same handle and replays any latched physical stand-down.
-    fn attach(&self, handle: Arc<dyn TaskStandDown>) {
-        let (latched, replaced) = {
-            let mut state = self.state.lock().expect(RUNNABLE_LOCK);
-            let replaced = state.handle.replace(Arc::clone(&handle));
-            (state.stand_down, replaced)
-        };
-        drop(replaced);
-        if let Some(stand_down) = latched {
-            handle.cancel(stand_down.reason());
-        }
-    }
-
-    /// The stand-down this task was asked for, if any.
-    fn stand_down(&self) -> Option<StandDown> {
-        self.state.lock().expect(RUNNABLE_LOCK).stand_down
-    }
-
-    /// Releases this handle's reference to the running fragment once the
-    /// completion owner has its terminal fact, so the kernel handle's last
-    /// drop belongs to that owner rather than to a later canceller.
-    fn finish(&self) {
-        let handle = {
-            let mut state = self.state.lock().expect(RUNNABLE_LOCK);
-            state.finished = true;
-            state.handle.take()
-        };
-        // Last kernel destruction belongs to the actual completion owner,
-        // outside the runnable metadata lock. Root drain is its own original
-        // Worker role and is never inferred from a later control request.
-        drop(handle);
-    }
-
-    fn accept_control(&self, stand_down: StandDown) {
-        if let Some(status) = &self.status {
-            match stand_down {
-                StandDown::Cancel(reason) => {
-                    status.canceling(reason);
-                }
-                StandDown::Abort(cause) => {
-                    status.aborting(cause);
-                }
-            }
-        }
-    }
-
-    fn request(&self, stand_down: StandDown) {
-        self.accept_control(stand_down);
-        self.request_physical(stand_down);
-    }
-
-    fn request_physical(&self, stand_down: StandDown) {
-        let (handle, resume_start) = {
-            let mut state = self.state.lock().expect(RUNNABLE_LOCK);
-            if state.stand_down.is_some() {
-                return;
-            }
-            state.stand_down = Some(stand_down);
-            self.stop.request_stop();
-            if state.finished {
-                (None, false)
-            } else {
-                (
-                    state.handle.as_ref().map(Arc::clone),
-                    state.deferred_stop.is_some(),
-                )
-            }
-        };
-        if resume_start {
-            self.resume_stopped_start();
-        }
-        // An absent handle leaves the original stand-down latched for attach.
-        if let Some(handle) = handle {
-            handle.cancel(stand_down.reason());
-        }
-    }
-}
-
-impl RunnableTask for BackendRunnableTask {
-    fn commit_creation(&self) {
-        self.start_committed();
-    }
-
-    fn cancel(&self, reason: CancelReason) {
-        self.request(StandDown::Cancel(reason));
-    }
-
-    fn abort(&self, cause: AbortCause) {
-        self.accept_control(StandDown::Abort(cause));
-        // Receiver construction follows the registration's lifetime, not the
-        // first kernel stand-down. A later true abort must still stop it.
-        if let Some(runtime) = self.receiver_runtime.as_ref().and_then(Weak::upgrade)
-            && let Some(retirement) = runtime
-                .exchange_retirement
-                .lock()
-                .expect(DORMANT_LOCK)
-                .as_ref()
-        {
-            retirement.stop_construction(ExecutionFailure::from_domain(
-                ReceiverConstructionAborted(cause),
-            ));
-        }
-        // Release the retirement lock before reaching the original latch or
-        // kernel cancellation, which may run completion callbacks.
-        self.request_physical(StandDown::Abort(cause));
-    }
-}
-
-/// One compiled terminal callback supplies neutral observation facts; the
-/// original rich failure always transfers before the same causal fence.
-fn observe_compiled_terminal(
-    reporter: &TaskStatusReporter,
-    sink_kind: FragmentSinkKind,
-    root_channel: Option<&novarocks_worker::root_result_channel::RootResultChannel>,
-    fact: &LocalTaskTerminalFact,
-    stand_down: Option<StandDown>,
-    final_statistics: Option<novarocks_worker::TaskTerminalStatistics>,
-) -> novarocks_worker::TaskTerminalObservation {
-    use novarocks_worker::{TaskTerminalIntent, TaskTerminalObservation};
-    let stand_down = stand_down.or_else(|| {
-        if !root_channel.is_some_and(|channel| channel.is_closed()) {
-            return None;
-        }
-        match reporter
-            .current()
-            .unwrap_or_else(|_missing_owner| std::panic::panic_any(BackendPreparationUnresolved))
-            .termination()
-        {
-            Some(novarocks_execution_types::TerminationDetail::Aborted(cause)) => {
-                Some(StandDown::Abort(*cause))
-            }
-            Some(novarocks_execution_types::TerminationDetail::Canceled(reason)) => {
-                Some(StandDown::Cancel(*reason))
-            }
-            _ => None,
-        }
-    });
-    let node_execution_handoff = root_channel.is_some_and(|channel| {
-        matches!(
-            channel.producer_state(),
-            novarocks_execution::runtime::task::io::RootProducerState::NodeExecutionHeld
-        )
-    });
-    let intent = if let Some(stand_down) = stand_down {
-        let output = (!matches!(stand_down, StandDown::Abort(_))
-            && matches!(fact.outcome(), LocalTaskOutcome::Succeeded)
-            && (sink_kind != FragmentSinkKind::Result || node_execution_handoff))
-            .then_some(TaskOutputFacts::new(true));
-        match fact.outcome() {
-            LocalTaskOutcome::Failed(error) => reporter.failing(
-                ExecutionFailure::from_domain(error.clone()),
-                novarocks_execution_types::TaskFailurePhase::Execution,
-            ),
-            _ => match stand_down.proposal() {
-                novarocks_worker::TaskStopIntent::Canceled(reason) => reporter.canceling(reason),
-                novarocks_worker::TaskStopIntent::Aborted(cause) => reporter.aborting(cause),
-            },
-        }
-        TaskTerminalIntent::FinishExistingTermination { output }
-    } else {
-        match fact.outcome() {
-            LocalTaskOutcome::Succeeded
-                if sink_kind != FragmentSinkKind::Result || node_execution_handoff =>
-            {
-                TaskTerminalIntent::SuccessfulProduction {
-                    completed_output: Some(TaskOutputFacts::new(true)),
-                }
-            }
-            LocalTaskOutcome::Succeeded => {
-                reporter.failing(
-                    ExecutionFailure::from_domain(RootHandoffMissing),
-                    novarocks_execution_types::TaskFailurePhase::Execution,
-                );
-                TaskTerminalIntent::FinishExistingTermination { output: None }
-            }
-            LocalTaskOutcome::Cancelled { reason } => {
-                reporter.failing(
-                    ExecutionFailure::from_domain(reason.clone()),
-                    novarocks_execution_types::TaskFailurePhase::Execution,
-                );
-                TaskTerminalIntent::FinishExistingTermination { output: None }
-            }
-            LocalTaskOutcome::Failed(error) => {
-                reporter.failing(
-                    ExecutionFailure::from_domain(error.clone()),
-                    novarocks_execution_types::TaskFailurePhase::Execution,
-                );
-                TaskTerminalIntent::FinishExistingTermination { output: None }
-            }
-        }
-    };
-    TaskTerminalObservation {
-        intent,
-        output_released: true,
-        normal_close_validated: false,
-        final_memory: None,
-        final_split_progress: Default::default(),
-        final_statistics,
     }
 }
 
@@ -3306,8 +2460,7 @@ enum BackendPreparationReason {
     UnknownSplitRead = 9602,
     WrongSplitCarrier = 9603,
     AlreadyPrepared = 9604,
-    SubmitWithoutPreparation = 9606,
-    SubmitTwice = 9607,
+
     DomainWithoutPreparation = 9609,
     SplitIntentNodeMismatch = 9610,
     UnfrozenExchangeDestination = 9611,
@@ -3318,7 +2471,7 @@ enum BackendPreparationReason {
     ReceiverTaskInventoryPoisoned = 9623,
     ReceiverRetirementInventoryPoisoned = 9624,
     ReceiverCloseFactsMissing = 9625,
-    RootExitWakeMismatch = 9626,
+
     PreparationPanicked = 9627,
 }
 #[derive(Debug)]
@@ -3443,10 +2596,9 @@ pub(crate) mod tests {
     pub(in crate::worker_task_execution) mod receiver_probe;
     mod result;
     use super::{
-        BackendPreparationContractFailure, BackendPreparationReason, BackendRunnableTask,
-        CompositeTaskEventSink, EstablishedQueryOptions, PreparationStopGuard,
-        ReceiverConstructionAborted, RootProducerPool, StandDown, TaskCompletionSupervisor,
-        TaskNodeExecutionFacts, TaskStandDown, WorkerTaskExecutionHost, internal_failure,
+        BackendPreparationContractFailure, BackendPreparationReason, CompositeTaskEventSink,
+        EstablishedQueryOptions, PreparationStopGuard, ReceiverConstructionAborted,
+        RootProducerPool, TaskNodeExecutionFacts, WorkerTaskExecutionHost, internal_failure,
         rpc_inbound_close_facts, validate_rpc_strict_inputs,
     };
     use crate::established_query_options::query_options_fingerprint;
@@ -3455,7 +2607,7 @@ pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
     use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex, Weak};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use novarocks_cluster_types::UniqueId;
@@ -3476,7 +2628,7 @@ pub(crate) mod tests {
         UnavailableExchangeReceiverPort,
     };
     use novarocks_execution::runtime::task::{
-        ExecutionFailure, LocalTaskExecutionError, LocalTaskExecutionErrorKind, TaskCancelDetail,
+        ExecutionFailure, LocalTaskExecutionError, LocalTaskExecutionErrorKind,
     };
     use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
     use novarocks_execution_types::DataStreamPartitionType;
@@ -3508,8 +2660,8 @@ pub(crate) mod tests {
 
     use crate::query_resources::QueryResources;
     use novarocks_worker::{
-        FinalNodeExecutionEvidence, HostRejection, NodeExecutionHost, RunnableTask,
-        SharedFactsRequest, TaskExecutionHost, TaskStatusReporter,
+        FinalNodeExecutionEvidence, HostRejection, PreparedTask, SharedFactsRequest, TaskPreparer,
+        TaskStatusRead,
     };
 
     #[test]
@@ -4146,8 +3298,6 @@ pub(crate) mod tests {
             runtime.execution_health(),
         )
         .expect("finite test producer pool");
-        let data_runtime = crate::execution_test_support::test_worker_runtime();
-        let completion_supervisor = TaskCompletionSupervisor::start(data_runtime);
 
         let inbound_capabilities = TaskInboundCapabilities::new();
         WorkerTaskExecutionHost::new(
@@ -4164,147 +3314,8 @@ pub(crate) mod tests {
                 crate::execution_test_support::test_scan_stream_runtime(),
                 memory.create_service_observation(),
             ),
-            Some(completion_supervisor),
         )
         .with_test_pool(&memory)
-    }
-
-    // ---------------------------------------------- inbound capability tests
-
-    #[derive(Default)]
-    struct RecordingStandDown {
-        reasons: Mutex<Vec<String>>,
-    }
-
-    impl TaskStandDown for RecordingStandDown {
-        fn cancel(&self, reason: TaskCancelDetail) {
-            self.reasons
-                .lock()
-                .expect("reasons")
-                .push(reason.detail().to_owned());
-        }
-    }
-
-    #[test]
-    fn replacing_and_finishing_a_runnable_drop_original_handles_outside_its_metadata_lock() {
-        struct ReentrantDrop {
-            owner: Weak<BackendRunnableTask>,
-            unlocked_drops: Arc<std::sync::atomic::AtomicUsize>,
-            locked_drops: Arc<std::sync::atomic::AtomicUsize>,
-        }
-        impl TaskStandDown for ReentrantDrop {
-            fn cancel(&self, _: TaskCancelDetail) {}
-        }
-        impl Drop for ReentrantDrop {
-            fn drop(&mut self) {
-                let owner = self
-                    .owner
-                    .upgrade()
-                    .expect("the actual runnable outlives this handle");
-                let unlocked = owner.state.try_lock().is_ok();
-                let observed = if unlocked {
-                    &self.unlocked_drops
-                } else {
-                    &self.locked_drops
-                };
-                observed.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        }
-        let task = Arc::new(BackendRunnableTask::new_without_receiver_with_stop(
-            identity(14, 1, 9),
-            UniqueId::new(81, 89),
-            StopSource::new(),
-        ));
-        let unlocked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let locked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let make = || {
-            Arc::new(ReentrantDrop {
-                owner: Arc::downgrade(&task),
-                unlocked_drops: unlocked.clone(),
-                locked_drops: locked.clone(),
-            }) as Arc<dyn TaskStandDown>
-        };
-        task.attach(make());
-        task.attach(make());
-        task.finish();
-        assert_eq!(unlocked.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert_eq!(locked.load(std::sync::atomic::Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn a_stand_down_before_the_fragment_starts_is_replayed_when_it_attaches() {
-        let stop = StopSource::new();
-        let task = BackendRunnableTask::new_without_receiver_with_stop(
-            identity(14, 1, 1),
-            UniqueId::new(81, 82),
-            stop.clone(),
-        );
-        let handle = Arc::new(RecordingStandDown::default());
-
-        // The owner may cancel between `submit_runnable` returning and the
-        // worker starting the fragment. Dropping that cancel would let the
-        // task run to completion after being told to stop.
-        task.cancel(CancelReason::UpstreamNoLongerNeeded);
-        assert!(stop.is_stopped(), "connector I/O must wake before attach");
-        assert!(handle.reasons.lock().expect("reasons").is_empty());
-
-        task.attach(Arc::clone(&handle) as Arc<dyn super::TaskStandDown>);
-        assert_eq!(
-            *handle.reasons.lock().expect("reasons"),
-            vec![CancelReason::UpstreamNoLongerNeeded.as_str().to_owned()]
-        );
-        assert_eq!(
-            task.stand_down(),
-            Some(StandDown::Cancel(CancelReason::UpstreamNoLongerNeeded))
-        );
-    }
-
-    #[test]
-    fn the_first_stand_down_wins_and_a_later_one_is_not_replayed() {
-        let task = BackendRunnableTask::new(identity(15, 1, 1), UniqueId::new(91, 92));
-        let handle = Arc::new(RecordingStandDown::default());
-
-        task.cancel(CancelReason::UpstreamNoLongerNeeded);
-        task.abort(AbortCause::QueryFailed);
-        task.attach(Arc::clone(&handle) as Arc<dyn super::TaskStandDown>);
-
-        // A second reason must not rewrite the first: the terminal status is
-        // composed from this latch, so a rewrite would report the wrong cause.
-        assert_eq!(
-            *handle.reasons.lock().expect("reasons"),
-            vec![CancelReason::UpstreamNoLongerNeeded.as_str().to_owned()]
-        );
-        assert_eq!(
-            task.stand_down(),
-            Some(StandDown::Cancel(CancelReason::UpstreamNoLongerNeeded))
-        );
-    }
-
-    #[test]
-    fn a_stand_down_after_the_fragment_started_reaches_it_directly() {
-        let stop = StopSource::new();
-        let task = BackendRunnableTask::new_without_receiver_with_stop(
-            identity(16, 1, 1),
-            UniqueId::new(101, 102),
-            stop.clone(),
-        );
-        let handle = Arc::new(RecordingStandDown::default());
-        task.attach(Arc::clone(&handle) as Arc<dyn super::TaskStandDown>);
-        assert!(handle.reasons.lock().expect("reasons").is_empty());
-        assert!(!stop.is_stopped());
-
-        task.abort(AbortCause::Abandoned);
-        assert!(stop.is_stopped(), "connector I/O must wake after attach");
-        assert_eq!(
-            *handle.reasons.lock().expect("reasons"),
-            vec![AbortCause::Abandoned.as_str().to_owned()]
-        );
-
-        // Once the worker has its terminal fact a stand-down has nothing left
-        // to reach, and must not resurrect a reference to the kernel handle.
-        task.finish();
-        task.abort(AbortCause::PeerTaskFailed);
-        assert_eq!(handle.reasons.lock().expect("reasons").len(), 1);
     }
 
     #[test]
@@ -4554,7 +3565,7 @@ pub(crate) mod tests {
         // Applying a domain to an absent task would advance a token the owner
         // then believes the execution side honoured.
         let rejection = host
-            .apply_task_domain(
+            .apply_domain(
                 &descriptor,
                 &TaskDomainUpdate::OpenExchangeEdges {
                     edges: vec![ExchangeEdgeId::new(1).expect("nonzero edge")],
@@ -4626,7 +3637,7 @@ pub(crate) mod tests {
                 // The filter participant belongs to the node execution, not to this
                 // task: delivering it here would create a second owner of the same
                 // installed contract.
-                host.apply_task_domain(
+                host.apply_domain(
                     descriptor,
                     &TaskDomainUpdate::TaskDynamicFilter {
                         version: DomainVersion::new(1).expect("nonzero"),
@@ -4701,7 +3712,7 @@ pub(crate) mod tests {
             ),
         );
                 let rejection = host
-                    .apply_task_domain(
+                    .apply_domain(
                         descriptor,
                         &update,
                         novarocks_execution_types::testkit::task_operation_id(),
@@ -4744,7 +3755,7 @@ pub(crate) mod tests {
                 // instead would move a different node's queue than the one the
                 // receipt reports.
                 let rejection = host
-                    .apply_task_domain(
+                    .apply_domain(
                         descriptor,
                         &split_intent(
                             PlanNodeId::new(10).expect("nonnegative node"),
@@ -4791,7 +3802,7 @@ pub(crate) mod tests {
                 // connector read. Enqueuing the split anyway would fill a queue that
                 // no scan operator will ever drain.
                 let rejection = host
-                    .apply_task_domain(
+                    .apply_domain(
                         descriptor,
                         &split_intent(
                             PlanNodeId::new(10).expect("nonnegative node"),
@@ -5914,8 +4925,8 @@ pub(crate) mod tests {
                 .expect("the original activation callback actually entered its gate");
             assert_eq!(
                 reporter.current().unwrap().state(),
-                TaskState::Planned,
-                "actual Installed precedes the held activation callback"
+                TaskState::Running,
+                "the writer commits Running before it permits activation"
             );
             assert!(
                 !reporter.convergence().unwrap().actual_stopped(),
@@ -6306,10 +5317,10 @@ pub(crate) mod tests {
     /// This host behind the real task owner, counting how often the owner
     /// reaches its creation-time interpretation.
     struct CountingHost {
-        inner: WorkerTaskExecutionHost,
+        inner: Arc<WorkerTaskExecutionHost>,
         installs: AtomicUsize,
-        submit_refusal: Mutex<Option<TaskStatusReporter>>,
-        reads: Mutex<BTreeMap<TaskIdentity, TaskStatusReporter>>,
+        submit_refusal: Mutex<Option<TaskStatusRead>>,
+        reads: Mutex<BTreeMap<TaskIdentity, TaskStatusRead>>,
         controls: Mutex<
             BTreeMap<
                 TaskIdentity,
@@ -6327,7 +5338,7 @@ pub(crate) mod tests {
     impl CountingHost {
         fn from_rpc_host(inner: WorkerTaskExecutionHost) -> Self {
             Self {
-                inner,
+                inner: Arc::new(inner),
                 installs: AtomicUsize::new(0),
                 submit_refusal: Mutex::new(None),
                 reads: Mutex::new(BTreeMap::new()),
@@ -6351,29 +5362,57 @@ pub(crate) mod tests {
             open = gate.changed.wait(open).unwrap();
         }
     }
-    struct PausedRpcStart {
-        inner: Arc<dyn RunnableTask>,
-        gate: Arc<PausedRootWorker>,
+    struct Counted {
+        inner: Arc<dyn PreparedTask>,
+        owner: Arc<CountingHost>,
     }
-    impl std::fmt::Debug for PausedRpcStart {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.debug_struct("PausedRpcStart").finish_non_exhaustive()
+
+    impl PreparedTask for Counted {
+        fn take_installation(&self) -> novarocks_worker::PreparedTaskInstallation {
+            self.inner.take_installation()
         }
-    }
-    impl RunnableTask for PausedRpcStart {
-        fn commit_creation(&self) {
-            wait_callback_gate(&self.gate);
-            self.inner.commit_creation();
+        fn take_stopped(
+            &self,
+        ) -> tokio::sync::oneshot::Receiver<novarocks_worker::StoppedExecution> {
+            self.inner.take_stopped()
         }
-        fn cancel(&self, reason: CancelReason) {
-            self.inner.cancel(reason);
+        fn endpoints(&self) -> Arc<dyn novarocks_worker::TaskEndpoints> {
+            self.inner.endpoints()
         }
-        fn abort(&self, cause: AbortCause) {
-            self.inner.abort(cause);
+        fn start(&self) {
+            if let Some(gate) = self.owner.commit_pause.lock().unwrap().clone() {
+                wait_callback_gate(&gate);
+            }
+            self.inner.start()
+        }
+        fn recover_activation(&self) {
+            self.inner.recover_activation()
+        }
+        fn finish_without_start(&self) {
+            self.inner.finish_without_start()
+        }
+        fn notify_stop(&self, cause: novarocks_execution_types::TerminationDetail) {
+            self.inner.notify_stop(cause)
+        }
+        fn retire_execution(
+            &self,
+            stopped: novarocks_worker::StoppedExecution,
+        ) -> novarocks_worker::ExecutionOutcome {
+            self.inner.retire_execution(stopped)
+        }
+        fn retire_receiver(
+            &self,
+            mode: novarocks_worker::TaskIngressRetirement,
+        ) -> Result<(), HostRejection> {
+            *self.owner.retired_mode.lock().unwrap() = Some(mode);
+            if let Some(gate) = self.owner.retire_pause.lock().unwrap().clone() {
+                wait_callback_gate(&gate);
+            }
+            self.inner.retire_receiver(mode)
         }
     }
 
-    impl TaskExecutionHost for CountingHost {
+    impl TaskPreparer for CountingHost {
         fn abort_node_execution_admission(&self, node_execution: NodeExecutionRef) {
             self.inner.abort_node_execution_admission(node_execution);
             self.node_execution_abort_returned
@@ -6382,18 +5421,6 @@ pub(crate) mod tests {
         fn retains_normal_close(&self, node_execution: NodeExecutionRef) -> bool {
             self.inner.retains_normal_close(node_execution)
         }
-        fn retire_receiver_checked(
-            &self,
-            descriptor: &TaskDescriptor,
-            retirement: novarocks_worker::TaskIngressRetirement,
-        ) -> Result<(), HostRejection> {
-            *self.retired_mode.lock().unwrap() = Some(retirement);
-            if let Some(gate) = self.retire_pause.lock().unwrap().clone() {
-                wait_callback_gate(&gate);
-            }
-            self.inner.retire_receiver_checked(descriptor, retirement)
-        }
-
         fn close_node_execution_admission(&self, node_execution: NodeExecutionRef) {
             self.inner.close_node_execution_admission(node_execution);
         }
@@ -6402,73 +5429,50 @@ pub(crate) mod tests {
             self.inner.forget_node_execution_admission(node_execution);
         }
 
-        fn install_receiver(
-            &self,
-            descriptor: &TaskDescriptor,
-            input: TaskCreationInput,
-            _preparation_stop: novarocks_worker::TaskPreparationContext<'_>,
-        ) -> Result<novarocks_worker::PreparedTaskInstallation, HostRejection> {
+        fn prepare(
+            self: Arc<Self>,
+            work: novarocks_worker::PreparationWork,
+            stop: &novarocks_worker::StopToken,
+        ) -> Result<Arc<dyn PreparedTask>, novarocks_worker::PreparationFailure> {
+            let task = work.descriptor.identity();
             self.controls
                 .lock()
                 .unwrap()
-                .insert(descriptor.identity(), _preparation_stop.runtime_control());
+                .insert(task, work.control.clone());
             self.installs.fetch_add(1, Ordering::SeqCst);
-            self.inner
-                .install_receiver(descriptor, input, _preparation_stop)
-        }
-
-        fn remove_receiver(&self, descriptor: &TaskDescriptor) {
-            if let Some(gate) = self.remove_pause.lock().unwrap().clone() {
-                wait_callback_gate(&gate);
+            let read = work.read.clone();
+            let owner = self.clone();
+            let result = self.inner.clone().prepare_observed(
+                work,
+                stop,
+                Some(Box::new(move |installed| {
+                    if installed.is_ok() {
+                        owner.reads.lock().unwrap().insert(task, read.clone());
+                        if owner.reject_submit.swap(false, Ordering::AcqRel) {
+                            *owner.submit_refusal.lock().unwrap() = Some(read);
+                            return Err(internal_failure(BackendPreparationContractFailure::new(
+                                BackendPreparationReason::TestControl,
+                                "injected refusal after Receiver preparation",
+                            )));
+                        }
+                    }
+                    Ok(())
+                })),
+            );
+            match result {
+                Ok(inner) => Ok(Arc::new(Counted { inner, owner: self })),
+                Err(mut error) => {
+                    if let Some(gate) = self.remove_pause.lock().unwrap().clone()
+                        && let Some(cleanup) = error.cleanup.take()
+                    {
+                        error.cleanup = Some(Box::new(move || {
+                            wait_callback_gate(&gate);
+                            cleanup()
+                        }));
+                    }
+                    Err(error)
+                }
             }
-            self.inner.remove_receiver(descriptor);
-        }
-
-        fn install_inbound_capability(
-            &self,
-            descriptor: &TaskDescriptor,
-        ) -> Result<(), HostRejection> {
-            self.inner.install_inbound_capability(descriptor)
-        }
-
-        fn remove_inbound_capability(&self, descriptor: &TaskDescriptor) {
-            self.inner.remove_inbound_capability(descriptor);
-        }
-
-        fn submit_runnable(
-            &self,
-            descriptor: &TaskDescriptor,
-            reporter: TaskStatusReporter,
-        ) -> Result<Arc<dyn RunnableTask>, HostRejection> {
-            // The actual submit callback lends this read-only view; cloning
-            // it retains no Task Work, source, or lifecycle author.
-            self.reads
-                .lock()
-                .unwrap()
-                .insert(descriptor.identity(), reporter.clone());
-            if self.reject_submit.swap(false, Ordering::AcqRel) {
-                *self.submit_refusal.lock().unwrap() = Some(reporter);
-                return Err(internal_failure(BackendPreparationContractFailure::new(
-                    BackendPreparationReason::TestControl,
-                    "injected submit refusal after actual Receiver preparation",
-                )));
-            }
-            let inner = self.inner.submit_runnable(descriptor, reporter)?;
-            let inner: Arc<dyn RunnableTask> = match self.commit_pause.lock().unwrap().clone() {
-                Some(gate) => Arc::new(PausedRpcStart { inner, gate }),
-                None => inner,
-            };
-
-            Ok(inner)
-        }
-
-        fn apply_task_domain(
-            &self,
-            descriptor: &TaskDescriptor,
-            domain: &TaskDomainUpdate,
-            operation: novarocks_execution_types::TaskOperationId,
-        ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
-            self.inner.apply_task_domain(descriptor, domain, operation)
         }
     }
 
@@ -6479,7 +5483,7 @@ pub(crate) mod tests {
         facts: Arc<dyn TaskNodeExecutionFacts>,
     }
 
-    impl NodeExecutionHost for AcceptingNodeExecutionHost {
+    impl super::super::tests::node_fixture::FixtureFacts for AcceptingNodeExecutionHost {
         fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
             establish_fixture_resources(
                 &self.queries,
@@ -6525,7 +5529,7 @@ pub(crate) mod tests {
         node.establish(node_execution);
         (node, node_execution)
     }
-    fn original_installed_read(host: &CountingHost, task: TaskIdentity) -> TaskStatusReporter {
+    fn original_installed_read(host: &CountingHost, task: TaskIdentity) -> TaskStatusRead {
         let until = std::time::Instant::now() + Duration::from_secs(5);
         loop {
             if let Some(read) = host.reads.lock().unwrap().get(&task).cloned()
@@ -6587,13 +5591,13 @@ pub(crate) mod tests {
             Self::with_settings(query, 1, true)
         }
         fn with_settings(query: i64, dop: i32, profile: bool) -> Self {
-            Self::with_host(query, dop, profile, None, |_| {})
+            Self::with_host(query, dop, profile, |_| {})
         }
         fn with_host(
             query: i64,
             dop: i32,
             profile: bool,
-            history: Option<novarocks_worker::WorkerHistoryCapture>,
+
             configure: impl FnOnce(&mut WorkerTaskExecutionHost),
         ) -> Self {
             let backend = novarocks_cluster_types::testkit::worker_process_id();
@@ -6621,7 +5625,6 @@ pub(crate) mod tests {
                 counting.clone(),
                 counting.inner.execution_runtime.execution_health(),
                 1,
-                history,
                 super::super::tests::node_fixture::observation_projection(),
             );
             let node_execution = NodeExecutionRef::new(
@@ -6693,7 +5696,7 @@ pub(crate) mod tests {
             assert_eq!(frozen.key(), key);
             frozen.clone()
         }
-        fn reporter(&self, task: TaskIdentity) -> TaskStatusReporter {
+        fn reporter(&self, task: TaskIdentity) -> TaskStatusRead {
             let until = std::time::Instant::now() + Duration::from_secs(5);
             loop {
                 if let Some(original) = self.host.reads.lock().unwrap().get(&task).cloned() {
@@ -6895,102 +5898,6 @@ pub(crate) mod tests {
             );
             std::thread::sleep(Duration::from_millis(1));
         }
-    }
-
-    #[test]
-    fn an_abort_fencing_the_original_running_author_resumes_only_stopped_cleanup() {
-        let history = novarocks_worker::WorkerHistoryCapture::new(4096);
-        let fixture = OwnerFixture::with_host(61_901, 1, false, Some(history.clone()), |_| {});
-        let identity = fixture.identity(1);
-        let edge = ExchangeEdgeId::new(1).unwrap();
-        let descriptor = descriptor_with(
-            identity,
-            1,
-            outbound_topology(edge, self::identity(61_901, 2, 1)),
-        );
-        let (entered, reached) = std::sync::mpsc::sync_channel(1);
-        let gate = Arc::new(PausedRootWorker {
-            open: Mutex::new(false),
-            changed: std::sync::Condvar::new(),
-            started: Mutex::new(Some(entered)),
-        });
-        let pause = CallbackPause(gate.clone());
-        fixture
-            .host
-            .inner
-            .before_running
-            .lock()
-            .unwrap()
-            .insert(identity, Box::new(move || wait_callback_gate(&gate)));
-        let body = Body::with_sink(1, BodySink::Stream(DataStreamPartitionType::Unpartitioned));
-        assert_eq!(
-            fixture.create(&descriptor, &body).outcome(),
-            OperationOutcome::Accepted
-        );
-        reached.recv_timeout(Duration::from_secs(5)).unwrap();
-        let read = original_installed_read(&fixture.host, identity);
-        assert_eq!(read.current().unwrap().state(), TaskState::Planned);
-        assert!(history.drain(4096).complete);
-        let control = fixture.node.control.clone();
-        let node_execution = fixture.node_execution;
-        let deadline = fixture.node.deadline();
-        let abort = std::thread::spawn(move || {
-            super::super::tests::node_fixture::await_original(control.abort(
-                novarocks_execution_types::AbortNodeExecution::new(
-                    novarocks_execution_types::testkit::task_operation_id(),
-                    node_execution,
-                    AbortCause::QueryFailed,
-                ),
-                deadline,
-            ))
-            .unwrap()
-        });
-        // Observe the real actor fence. Its host close still shares the
-        // original lifecycle lane with the paused activation.
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            let observed = history.drain(4096);
-            assert!(observed.complete);
-            if observed.entries.iter().any(|entry| {
-                matches!(
-                    entry.fact,
-                    novarocks_worker::WorkerHistoryFact::ScopeStopped { .. }
-                )
-            }) {
-                break;
-            }
-            assert!(std::time::Instant::now() < until);
-            std::thread::yield_now();
-        }
-        assert!(!read.convergence().unwrap().actual_stopped());
-        drop(pause);
-        drop(abort.join().unwrap());
-        let terminal = loop {
-            let status = read.current().unwrap();
-            assert_ne!(status.state(), TaskState::Running);
-            if status.is_terminal() {
-                break status;
-            }
-            assert!(
-                std::time::Instant::now() < until,
-                "the fenced Stream must physically drain"
-            );
-            std::thread::yield_now();
-        };
-        assert_eq!(
-            terminal.termination(),
-            Some(&TerminationDetail::Aborted(AbortCause::QueryFailed))
-        );
-        // The terminal snapshot can precede the independently published
-        // physical return. Keep the same deadline and original read binding.
-        while !read.convergence().unwrap().actual_stopped() {
-            assert!(
-                std::time::Instant::now() < until,
-                "the fenced Stream must actually stop"
-            );
-            std::thread::yield_now();
-        }
-        assert_eq!(read.current().unwrap(), terminal);
     }
 
     /// Accepted preparation spends the Task identity even when the host
@@ -7454,15 +6361,7 @@ pub(crate) mod tests {
                 pause.open();
                 drop(fanout_pause);
                 let pool_exit = fixture.host.inner.root_producer_pool.shutdown();
-                let completion_exit = fixture
-                    .host
-                    .inner
-                    .completion_supervisor
-                    .as_ref()
-                    .unwrap()
-                    .shutdown();
                 assert!(pool_exit.is_ok(), "{pool_exit:?}");
-                assert!(completion_exit.is_ok(), "{completion_exit:?}");
                 panic!(
                     "the real root was not Installed and Running: {:?}",
                     source.current()
@@ -7580,18 +6479,11 @@ pub(crate) mod tests {
                 accepted
             });
             let pool_exit = fixture.host.inner.root_producer_pool.shutdown();
-            let completion_exit = fixture
-                .host
-                .inner
-                .completion_supervisor
-                .as_ref()
-                .unwrap()
-                .shutdown();
             // The Node owns the actual Stop call, report and capture joins.
             // A terminal snapshot alone does not prove any of those exits.
             drop(fixture);
             let (root_sealed, at_seal, accepted, stopped) = reached_fanout.unwrap_or_else(|error| {
-                panic!("real stop-notification gate was not reached: {error:?}; pool exit={pool_exit:?}; completion exit={completion_exit:?}")
+                panic!("real stop-notification gate was not reached: {error:?}; pool exit={pool_exit:?}")
             });
             assert!(
                 root_sealed,
@@ -7638,7 +6530,6 @@ pub(crate) mod tests {
                 Some(&TerminationDetail::Aborted(cause))
             );
             assert!(pool_exit.is_ok(), "{pool_exit:?}");
-            assert!(completion_exit.is_ok(), "{completion_exit:?}");
         }
     }
 
@@ -7791,9 +6682,6 @@ pub(crate) mod tests {
             .expect("sealed Root must refuse a new read");
         assert!(
             matches!(
-                refused.kind(),
-                novarocks_worker::WorkerRootReadErrorKind::AdmissionRefused
-            ) || matches!(
                 refused.channel_error(),
                 Some(novarocks_worker::root_result_channel::RootChannelError::Closed)
             ) || (refused.kind() == novarocks_worker::WorkerRootReadErrorKind::Channel
@@ -9419,8 +8307,6 @@ pub(crate) mod tests {
 
         /// A compiled host whose connector catalog seals fixture reads.
         fn scan_host(facts: Arc<ScanNodeExecutionFacts>) -> WorkerTaskExecutionHost {
-            let data_runtime = crate::execution_test_support::test_worker_runtime();
-            let completion_supervisor = TaskCompletionSupervisor::start(data_runtime);
             let memory = facts.0.local_memory.clone();
             let runtime = test_execution_runtime(memory.clone());
             let pool = RootProducerPool::try_new(
@@ -9446,7 +8332,6 @@ pub(crate) mod tests {
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),
                 ),
-                Some(completion_supervisor),
             )
             .with_test_pool(&memory)
             .with_compiled_package_compiler(Arc::new(CompiledPackageInterpreter::new(
@@ -9912,8 +8797,6 @@ pub(crate) mod tests {
         /// A compiled host whose connector catalog seals the test connector's
         /// writer recipes.
         fn writer_host(facts: Arc<WriteNodeExecutionFacts>) -> WorkerTaskExecutionHost {
-            let data_runtime = crate::execution_test_support::test_worker_runtime();
-            let completion_supervisor = TaskCompletionSupervisor::start(data_runtime);
             let memory = facts.stub.local_memory.clone();
             let runtime = test_execution_runtime(memory.clone());
             let pool = RootProducerPool::try_new(
@@ -9939,7 +8822,6 @@ pub(crate) mod tests {
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),
                 ),
-                Some(completion_supervisor),
             )
             .with_test_pool(&memory)
             .with_compiled_package_compiler(Arc::new(CompiledPackageInterpreter::new(

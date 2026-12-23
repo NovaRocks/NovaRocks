@@ -17,6 +17,7 @@
 
 use super::super::execution_job::Accepted;
 use super::*;
+use novarocks_execution_types::{TaskConclusion, TerminationDetail};
 use novarocks_worker_decisions::convergence::TaskConvergenceSnapshot;
 
 impl NodeTask {
@@ -119,7 +120,14 @@ impl NodeTask {
                         conclusion,
                         source,
                     } => {
-                        tracing::debug!(%task,generation,"Task conclusion committed");
+                        match &conclusion {
+                            TaskConclusion::Terminated(TerminationDetail::Failed(failure)) => {
+                                tracing::debug!(%task,generation,?source,phase=?failure.phase(), category=?failure.category(),"Task failure committed");
+                            }
+                            other => {
+                                tracing::debug!(%task,generation,?other,"Task conclusion committed")
+                            }
+                        }
                         if let Some(previous) = self.tasks[&task]
                             .execution
                             .control
@@ -224,6 +232,8 @@ impl NodeTask {
             self.ids.clone(),
             &mut self.business,
             Accepted {
+                #[cfg(novarocks_dev_controls)]
+                binding: binding.clone(),
                 descriptor,
                 input,
                 ingress,
@@ -342,7 +352,11 @@ impl NodeTask {
         let board = &self.route.published;
         let _ = board.retention.set(retention);
         let first_close = board.closed.set(close).is_ok();
+        if first_close {
+            tracing::debug!(node=?self.instance.node,?close,"Worker node execution closing");
+        }
         self.local.begin_cleanup();
+        self.observe_node_cleanup();
         match close {
             NodeExecutionClose::Release => self
                 .services
@@ -364,6 +378,23 @@ impl NodeTask {
             self.observe_lifecycle(crate::NodeExecutionLifecycleFact::LocalAbandoned);
         }
         self.business.close(tokio::time::Instant::now());
+    }
+    // A Task owns its preparation, execution and receiver cleanup. Waiting
+    // for it alone must not also detach its parent. A shared update can
+    // still be in flight, and release starts its own work after the join.
+    pub(super) fn observe_node_cleanup(&self) {
+        let board = &self.route.published;
+        let child = !board
+            .controls
+            .read()
+            .expect("execution controls")
+            .is_empty();
+        let updating = board
+            .applying
+            .lock()
+            .expect("node update times")
+            .contains_key(&NodeJob::ApplyShared);
+        self.local.set_own_activity(!child || updating, !child);
     }
     fn observe_lifecycle(&self, fact: crate::NodeExecutionLifecycleFact) {
         self.services.execution.ports.try_observe_node_execution(
@@ -416,6 +447,7 @@ impl NodeTask {
             query_high=execution.query_id().high(),
             query_low=execution.query_id().low(),
             attempt=execution.attempt_id().get(),
+            backend=%self.instance.node.worker_process_id(),
             node=?self.instance.node,
             normal_close_retained=?self.released.get().and_then(|released| released.normal_close),
             "{}", novarocks_observation_markers::NODE_RESOURCES_RETIRED

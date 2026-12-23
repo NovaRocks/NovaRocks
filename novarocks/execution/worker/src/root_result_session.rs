@@ -681,25 +681,24 @@ pub(crate) fn turn_has_published_end(turn: RootProducerTurn, end_sequence: Optio
     turn == RootProducerTurn::Complete && end_sequence.is_some()
 }
 
-struct RpcRootPreparationChild {
+pub(crate) struct RpcRootPreparation {
     authority: RootInputAuthority,
     observation: RootProducerExitObservation,
     preparation_cleared: AtomicBool,
     wake: RootProducerWake,
     readiness: std::task::Waker,
 }
-impl novarocks_worker::TaskPreparationChild for RpcRootPreparationChild {
-    fn request_rollback(&self) {
+impl RpcRootPreparation {
+    pub(crate) fn request_rollback(&self) {
         let _ = self.wake.request_cancel();
     }
-    fn poll_exit(&self) -> novarocks_worker::TaskPreparationChildExit {
-        use novarocks_worker::TaskPreparationChildExit as Exit;
+    pub(crate) fn poll_exit(&self) -> RootWorkExitProgress {
         let pool = match self
             .observation
             .poll(RootExitOwner::Preparation, &self.readiness)
         {
             Ok(status) => status,
-            Err(_) => return Exit::Unresolved,
+            Err(_) => return RootWorkExitProgress::Unresolved,
         };
         let pool = match pool {
             RootProducerExitStatus::Pending => RootWorkExitProgress::Pending,
@@ -708,22 +707,12 @@ impl novarocks_worker::TaskPreparationChild for RpcRootPreparationChild {
             }
             RootProducerExitStatus::Unresolved => RootWorkExitProgress::Unresolved,
         };
-        match join_root_exit_progress(
+        join_root_exit_progress(
             pool,
             self.authority.poll_preparation_input_exit(&self.readiness),
-        ) {
-            RootWorkExitProgress::Pending => Exit::Pending,
-            // This original producer/input observation does not include this
-            // child's own metadata or retained Root data. The outer owner
-            // observes full output only after actually dropping this child.
-            RootWorkExitProgress::Exited => Exit::Exited {
-                output: novarocks_worker::TaskPreparationOutputExit::Unknown,
-            },
-            RootWorkExitProgress::Unresolved => Exit::Unresolved,
-        }
+        )
     }
-
-    fn adopt_runtime(&self) {
+    pub(crate) fn adopt_runtime(&self) {
         if !self.preparation_cleared.swap(true, Ordering::AcqRel) {
             self.observation.clear_preparation();
         }
@@ -734,10 +723,8 @@ impl RpcRootResultSession {
     pub(crate) fn try_open_prepared(
         channel: Arc<RootResultChannel>,
         pool: &Arc<RootProducerPool>,
-        preparation: &novarocks_worker::TaskPreparationContext,
-        preparation_child: &Arc<
-            crate::worker_task_execution::prepared_owner::BackendPreparationChild,
-        >,
+        preparation: &tests::RootPreparation,
+        preparation_child: &Arc<crate::worker_task_execution::prepared_owner::PreparedResources>,
         observation: &LaneShards,
         node: Arc<NodeMemory>,
     ) -> Result<Arc<Self>, TaskIoError> {
@@ -757,9 +744,7 @@ impl RpcRootResultSession {
         pool: &Arc<RootProducerPool>,
         control: RootFailureReporter,
         readiness: std::task::Waker,
-        preparation_child: &Arc<
-            crate::worker_task_execution::prepared_owner::BackendPreparationChild,
-        >,
+        preparation_child: &Arc<crate::worker_task_execution::prepared_owner::PreparedResources>,
         observation: &LaneShards,
         node: Arc<NodeMemory>,
     ) -> Result<Arc<Self>, TaskIoError> {
@@ -786,7 +771,7 @@ impl RpcRootResultSession {
         channel: Arc<RootResultChannel>,
         pool: &Arc<RootProducerPool>,
         failure_reporter: RootFailureReporter,
-        preparation: &Arc<crate::worker_task_execution::prepared_owner::BackendPreparationChild>,
+        preparation: &Arc<crate::worker_task_execution::prepared_owner::PreparedResources>,
         readiness: std::task::Waker,
         observation: &LaneShards,
         node: Arc<NodeMemory>,
@@ -806,15 +791,14 @@ impl RpcRootResultSession {
                 Arc::clone(&metadata) as Arc<dyn std::any::Any + Send + Sync>,
             )?;
             {
-                let mut child: Option<Arc<dyn novarocks_worker::TaskPreparationChild>> =
-                    Some(Arc::new(RpcRootPreparationChild {
-                        authority: authority.clone(),
-                        observation: exit.clone(),
-                        preparation_cleared: AtomicBool::new(false),
-                        wake: wake.clone(),
-                        readiness,
-                    }));
-                preparation.install_root(&mut child).map_err(io_error)?;
+                let child = RpcRootPreparation {
+                    authority: authority.clone(),
+                    observation: exit.clone(),
+                    preparation_cleared: AtomicBool::new(false),
+                    wake: wake.clone(),
+                    readiness,
+                };
+                preparation.install_root(child).map_err(io_error)?;
             }
             let exit_observable = Arc::new(
                 Observable::try_bounded_retained(

@@ -210,7 +210,7 @@ impl WorkerLocalActivity {
     }
 
     /// A bounded turn consumes at most one deadline. The next overdue key
-    /// requests an immediate poller wake without changing protocol timers.
+    /// wakes the Worker control task without changing protocol timers.
     pub(crate) fn advance(&self, now: MonotonicInstant) -> Option<MonotonicInstant> {
         let mut schedule = self.0.schedule.lock().expect("local activity schedule");
         let &(deadline, owner) = schedule.due.first()?;
@@ -253,7 +253,7 @@ impl WorkerLocalActivity {
     }
 
     /// Advance the next due observation on a standalone pool's timeline.
-    /// A Worker Node already drives this from its original host poller.
+    /// The Worker control task advances the shared timeline.
     pub fn observe_deadline(&self) {
         self.advance(self.now());
     }

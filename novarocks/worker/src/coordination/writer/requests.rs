@@ -163,16 +163,15 @@ impl NodeTask {
     }
     pub(super) fn answer(
         &mut self,
-        settlement: novarocks_worker_decisions::node::NodeExecutionRequestSettlement,
+        settlement: novarocks_worker_decisions::node_execution::NodeExecutionRequestSettlement,
     ) -> Result<(), CoreError> {
         let token = settlement.request.token;
         if let Some(stream) = self.streams.remove(&token) {
-            if !settlement
-                .body
-                .matches(novarocks_worker_decisions::node::RequestResult::Outcome(
+            if !settlement.body.matches(
+                novarocks_worker_decisions::node_execution::RequestResult::Outcome(
                     OperationOutcome::Accepted,
-                ))
-            {
+                ),
+            ) {
                 let _ = stream.commit(Err(WorkerObservationError::IntakeRejected(settlement.body)));
             }
             return Ok(());

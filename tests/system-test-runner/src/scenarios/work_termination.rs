@@ -145,6 +145,8 @@ pub(super) fn listener_join(mut declaration: ScenarioDeclaration) -> ScenarioDec
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
+        #[cfg(unix)]
+        Box::new(SlowCleanupShutdown::default()),
         Box::new(SharedPanic {
             worker: None,
             gate: Gate::default(),
@@ -183,7 +185,7 @@ impl Scenario for SharedPanic {
             .with_fixture(ScenarioFixture::None)
             .with_heavy(EXPLICIT_DISTRIBUTED)
             .with_observation(ScenarioObservation::Prelaunch(
-                "original shared supervisor or poller panic, signal and process diagnostic",
+                "original shared supervisor or Worker control panic, signal and process diagnostic",
             ))
     }
     fn test_session_plan(
@@ -207,7 +209,7 @@ impl Scenario for SharedPanic {
         let launches = context.handle().recheck_live_process_launch_identities()?;
         let launch = &launches[self.worker.map_or(0, |i| i + 1)];
         let component = if self.worker.is_some() {
-            "control_poller"
+            "worker_control"
         } else {
             "logical_execution_supervisor"
         };
@@ -251,6 +253,178 @@ impl Scenario for SharedPanic {
         context.action(format!(
             "{component} shared_corruption observed SIGABRT on original pid={}",
             exit.pid
+        ));
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+#[derive(Default)]
+struct SlowCleanupShutdown {
+    intent: super::direct_execution_controls::DirectIntentOwner,
+}
+
+#[cfg(unix)]
+impl Scenario for SlowCleanupShutdown {
+    fn name(&self) -> &'static str {
+        "work-termination/worker-shutdown-pending-cleanup"
+    }
+
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "worker.membership",
+            secondary: &["task.lifecycle", "query.timeout"],
+        }
+    }
+
+    fn is_explicit_stage(&self) -> bool {
+        true
+    }
+
+    fn declaration(&self) -> ScenarioDeclaration {
+        let mut declaration = ScenarioDeclaration::container(file!())
+            .with_workers(3)
+            .with_heavy(EXPLICIT_DISTRIBUTED)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "hold a failed prepared kernel through SIGTERM and observe the original Worker exit",
+            ));
+        declaration
+            .owned_inputs
+            .push(crate::scenario::definition_input(
+                super::execution_failure_prepared::PREPARED_INPUT,
+                novarocks_test_functional_catalog::InputKind::Container,
+            ));
+        declaration
+    }
+
+    fn test_session_plan(
+        &self,
+        _: &ScenarioLaunchConfig,
+        _: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<ClusterTestSessionPlan>> {
+        ensure!(cluster_size == 3, "Worker shutdown requires 1FE+3BE");
+        Ok(Some(self.intent.freeze(
+            super::execution_failure_prepared::ACTION,
+            1,
+            &[(0, 0, Some(1))],
+            false,
+            cluster_size,
+            deadline,
+        )?))
+    }
+
+    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
+        use novarocks_cluster_harness::{RoleFile, RoleTarget};
+        let mut launch = ScenarioLaunchConfig::default();
+        let overlay = &mut launch.config_overlay;
+        overlay.set(
+            RoleTarget::Be(0),
+            RoleFile::Config,
+            "task.termination-timeout",
+            "1s",
+        );
+        overlay.set(
+            RoleTarget::Be(0),
+            RoleFile::Config,
+            "log.path",
+            root.join("worker-shutdown/novarocks.INFO")
+                .to_string_lossy()
+                .as_ref(),
+        );
+        overlay.set(RoleTarget::Be(0), RoleFile::Log, "", "INFO");
+        Ok(launch)
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        use super::task_creation::RawBackendSession;
+        use novarocks_observation_markers::{
+            DETACHED_WORK, DETACHED_WORK_EXITED, PREPARED_FAILURE_EXIT_RELEASED,
+            ROLE_TERMINATION_OBSERVED, WORKER_RPC_LISTENERS_CLOSED,
+        };
+        let deadline = context.deadline();
+        let intent = self.intent.get()?;
+        ensure!(
+            context.handle().be_count() == 3 && deadline == intent.deadline,
+            "Worker shutdown lost the original 1FE+3BE session"
+        );
+        let pid = context.recheck_live_process_launch_identities()?[1].pid;
+        let query = &intent.queries[0];
+        let session =
+            RawBackendSession::establish_declared(context, 0, query.query_id, query.coordinator)?;
+        intent.verify_worker(0, session.backend)?;
+        let token = intent.token(0)?;
+        let gate = super::execution_failure_prepared::hold_for_shutdown(context, &session, token)?;
+        let id = novarocks_execution_types::QueryId::new(query.query_id.hi, query.query_id.lo);
+        context.action(format!("BE {} pid={pid} retained prepared Task 1 for {id} in Failing without final counters at SIGTERM", session.backend));
+        context.handle().begin_be_drain(0)?;
+
+        // The role revokes its test grants when the local wait ends. Keep the
+        // peer alive until the monitor records the original process exit.
+        let exit = context.handle().observe_original_exit(Some(0), deadline)?;
+        drop(gate);
+        std::fs::write(
+            context.scenario_root().join("original-exit.txt"),
+            format!("{exit:?}\n"),
+        )?;
+        // Role launches monitor the original child. This launch has no
+        // additional process-group deadline or group-exit observation.
+        ensure!(
+            exit.pid == pid
+                && exit.status_raw == 0
+                && exit.signal.is_none()
+                && exit.cleanup_complete
+                && !exit.owner_lost
+                && !exit.lifetime_expired
+                && exit.errors.is_empty(),
+            "Worker did not exit cleanly after SIGTERM: {exit:?}"
+        );
+        let stderr = context.handle().be_stderr_contents(0, usize::MAX)?;
+        let released = format!(
+            "{PREPARED_FAILURE_EXIT_RELEASED} backend={} execution_id={}:{}:1 stage=1 task=1 token={token} reason=owner-ended",
+            session.backend, session.query_id.hi, session.query_id.lo
+        );
+        ensure!(
+            stderr
+                .lines()
+                .filter(|line| line.trim_end() == released)
+                .count()
+                == 1
+                && !stderr.contains(ROLE_FINAL_TIMEOUT)
+                && !stderr.contains(PROCESS_STOP),
+            "the original grant did not end cleanly before process exit"
+        );
+
+        // Only the application log orders these events. The independent
+        // monitor proves that this same process subsequently exited.
+        let log = std::fs::read_to_string(
+            context
+                .scenario_root()
+                .join("worker-shutdown/novarocks.INFO"),
+        )?;
+        let unique = |marker: &str| -> Result<usize> {
+            let mut matches = log.match_indices(marker);
+            let (at, _) = matches
+                .next()
+                .with_context(|| format!("missing {marker}"))?;
+            ensure!(matches.next().is_none(), "duplicate {marker}");
+            Ok(at)
+        };
+        let signal = unique(ROLE_TERMINATION_OBSERVED)?;
+        let detached = unique(&format!(
+            "{DETACHED_WORK} query_id={id} kind=task reason=deadline "
+        ))?;
+        let closed = unique(&format!("{WORKER_RPC_LISTENERS_CLOSED} pid={pid}"))?;
+        let exited = unique(&format!(
+            "{DETACHED_WORK_EXITED} query_id={id} kind=task outcome=physical_exit"
+        ))?;
+        ensure!(
+            signal < detached && detached < closed && detached < exited,
+            "unexpected shutdown order: signal={signal}, detach={detached}, listeners={closed}, task exit={exited}"
+        );
+        context.action(format!(
+            "Worker {pid} detached Task 1 at its deadline before both RPC listeners closed. The Task physically exited and the monitor confirmed a clean original process exit"
         ));
         Ok(())
     }

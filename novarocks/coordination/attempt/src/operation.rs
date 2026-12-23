@@ -134,13 +134,6 @@ mod tests {
             ),
             CoordinatorAction::FailAttempt
         );
-        assert_eq!(
-            coordinator_action(
-                novarocks_execution_types::OperationKind::UpdateTask,
-                OperationDispatchResult::IngressRejected(IngressRejection::HandoffBlocked,)
-            ),
-            CoordinatorAction::RetryExactRequest
-        );
         for reason in [
             IngressRejection::BodyLimit,
             IngressRejection::UnclassifiedCapacity,

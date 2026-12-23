@@ -54,7 +54,8 @@ use std::{
 
 const REQUIRED_BACKENDS: usize = 3;
 
-const ACTION: &str = "prepared-failure-exit-hold";
+pub(super) const PREPARED_INPUT: &str = file!();
+pub(super) const ACTION: &str = "prepared-failure-exit-hold";
 // Local Display is diagnostic; the boundary carries the neutral summary.
 const SAFE_DETAIL: &str = "Unexpected failure (reason 13:20)";
 const HEALTHY_SQL: &str = "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 1) t ORDER BY v";
@@ -578,7 +579,37 @@ fn observe_prepared_status(
     })
 }
 
-struct PreparedExitGate {
+/// The caller keeps the peer open until the role ends the original grant.
+/// Dropping it on an error releases the real rollback before cluster teardown.
+pub(super) fn hold_for_shutdown(
+    context: &mut ScenarioContext,
+    session: &RawBackendSession,
+    token: &str,
+) -> Result<PreparedExitGate> {
+    let mut gate = PreparedExitGate::bind(token)?;
+    let mut task = RawCreate::values(session, 1);
+    task.pipeline_dop = 1;
+    ensure_accepted(session, &task)?;
+    let marker = gate.await_entered(context, session, &task)?;
+    let before = observe_prepared_status(context, session, &task, ExitPhase::Held)?;
+    nominal_failure(&before.status)?;
+    let charged = await_snapshot_at(context, session.index, 1, 0, 0)?;
+    ensure!(
+        charged.bytes > 0,
+        "held preparation returned its input bytes"
+    );
+    write_artifact(
+        context,
+        "shutdown-prepared-task.json",
+        &json!({
+            "marker_sha256": format!("{:x}", Sha256::digest(marker.as_bytes())),
+            "covered": before.json(), "preparation_bytes": charged.bytes,
+        }),
+    )?;
+    Ok(gate)
+}
+
+pub(super) struct PreparedExitGate {
     path: PathBuf,
     listener: UnixListener,
     stream: Option<UnixStream>,
@@ -726,8 +757,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-// S8 is a separate owner oracle. The existing prepared-failure scenario above
-// remains unchanged: a typed host failure is not a Context actor panic.
+// A writer panic and a typed preparation failure have distinct outcomes.
 mod node_execution_owner_panic {
     use super::*;
     use crate::scenarios::rpc::{
@@ -737,7 +767,31 @@ mod node_execution_owner_panic {
 
     const OWNER_ACTION: &str = "node-execution-owner-panic-on-domain-advance";
     const WORK_ACTION: &str = "node-execution-work-failure-on-domain-advance";
-    const REMOVED: &str = novarocks_observation_markers::NODE_RESOURCES_RETIRED;
+    const RETIRED: &str = novarocks_observation_markers::NODE_RESOURCES_RETIRED;
+
+    fn assert_writer_panic(
+        context: &mut ScenarioContext,
+        session: &RawBackendSession,
+        operation: [u8; 16],
+    ) -> Result<()> {
+        let node = novarocks_rpc_codec::identity::decode_node_execution_ref(
+            &session.node_execution_under(session.coordinator, 1),
+            FieldPath::root("panicked_node_execution"),
+        )?;
+        let operation = novarocks_execution_types::TaskOperationId::try_from_bytes(operation)?;
+        let marker = novarocks_observation_markers::NODE_WRITER_PANIC;
+        let expected = format!("{marker} node_execution={node:?} operation={operation}");
+        let log = context.handle().be_log_contents(session.index)?;
+        let mut lines = log.lines().filter(|line| line.contains(marker));
+        ensure!(
+            lines.next().is_some_and(|line| line.contains(&expected)) && lines.next().is_none(),
+            "expected exactly one writer panic for {node:?} on operation {operation}"
+        );
+        context.action(format!(
+            "Observed writer panic for {node:?} on operation {operation}"
+        ));
+        Ok(())
+    }
 
     fn owner_launch_config(root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
@@ -777,16 +831,23 @@ mod node_execution_owner_panic {
     }
     impl Scenario for NodeExecutionOwnerPanicIsolation {
         fn features(&self) -> ScenarioFeatures {
-            ScenarioFeatures::primary("task.lifecycle")
+            ScenarioFeatures {
+                primary: "task.lifecycle",
+                secondary: &["query.recovery"],
+            }
         }
 
         fn declaration(&self) -> ScenarioDeclaration {
-            ScenarioDeclaration::container(file!())
+            let declaration = ScenarioDeclaration::container(file!())
                 .with_workers(REQUIRED_BACKENDS)
-                .with_heavy(EXPLICIT_DISTRIBUTED)
                 .with_observation(ScenarioObservation::Prelaunch(
-                    "bound Task preparation owner and the held accepted Task",
-                ))
+                    "exact writer panic on an admitted node update and continued same-Worker service",
+                ));
+            if self.held_prepared {
+                declaration.with_heavy(EXPLICIT_DISTRIBUTED)
+            } else {
+                declaration
+            }
         }
         fn name(&self) -> &'static str {
             if self.held_prepared {
@@ -796,7 +857,7 @@ mod node_execution_owner_panic {
             }
         }
         fn is_explicit_stage(&self) -> bool {
-            true
+            self.held_prepared
         }
         fn test_session_plan(
             &self,
@@ -849,6 +910,11 @@ mod node_execution_owner_panic {
             let b = &intent.queries[1];
             let sibling =
                 RawBackendSession::establish_declared(context, 0, b.query_id, b.coordinator)?;
+            intent.verify_worker(0, sibling.backend)?;
+            ensure!(
+                failed.backend == sibling.backend && failed.query_id != sibling.query_id,
+                "the healthy query must use the original Worker process"
+            );
             let mut receiver = RawCreate::values(&failed, 1);
             receiver.pipeline_dop = 1;
             receiver.exchange_input = true;
@@ -880,18 +946,20 @@ mod node_execution_owner_panic {
                     &json!({
                         "marker_sha256":format!("{:x}",Sha256::digest(marker.as_bytes())),
                         "covered":before.json(),"preparation_bytes":charged.bytes,
-                        "scope":"real prepared kernel/charges remain live; does not prove an old Stop/DisposeSource ticket is pending"
+                        "scope":"real prepared kernel and input charges still held"
                     }),
                 )?;
-                context.action("the existing exact prepared-failure-exit gate retained the real original kernel, covered Failing with no actual-stop and nonzero preparation charges before the NodeExecution actor panic; no old cleanup-ticket phase is inferred");
+                context.action("The prepared kernel was still held before the writer panic. Covered status showed Failing without final counters and preparation charges remained live");
                 Some(charged.bytes)
             } else {
                 await_installed(context, &failed, &receiver)?;
-                context.action("installed an original live receiver on BE0 with the sole paid inbound row before the declared NodeExecution failure");
+                context.action(
+                    "The original Worker installed the receiver before the selected writer panic",
+                );
                 None
             };
 
-            // A different operation on the SAME Context is not the grant.
+            // Only the selected operation on this node has permission to panic.
             let normal = advance_credential(
                 &failed,
                 raw_operation_envelope(15_000),
@@ -919,16 +987,10 @@ mod node_execution_owner_panic {
             )?;
             ensure!(
                 outcome(&receipt)? == proto::TaskOperationOutcome::OwnerFailed,
-                "actual owner panic did not return the original R OwnerFailed: {receipt:?}"
+                "writer panic did not return OwnerFailed to the original request: {receipt:?}"
             );
-            ensure!(
-                context
-                    .handle()
-                    .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
-                    == 1,
-                "the original actor turn did not report exactly one declared panic"
-            );
-            context.action("unselected same-NodeExecution domain advance remained normal; the exact declared operation panicked inside its original NodeExecution Actor turn and Common returned OwnerFailed through that same R");
+            assert_writer_panic(context, &failed, trigger)?;
+            context.action("The first credential update succeeded. The selected operation panicked the node writer and returned OwnerFailed");
 
             let mut healthy = RawCreate::values(&sibling, 2);
             healthy.pipeline_dop = 1;
@@ -952,13 +1014,13 @@ mod node_execution_owner_panic {
             );
             ensure!(
                 context.recheck_live_process_launch_identities()? == processes,
-                "owner failure replaced a role process instead of isolating its NodeExecution"
+                "a role process changed during writer isolation"
             );
             ensure!(
                 sibling.release(context)? == proto::TaskOperationOutcome::Accepted,
                 "the independent same-BE NodeExecution did not really release"
             );
-            context.action("an independent NodeExecution on the SAME BE Finished and actually stopped, public SQL returned exact rows, and its original Release completed without replacing a role");
+            context.action("A second query on the same Worker finished, stopped and released. Public SQL returned the expected rows on the original processes");
 
             if let Some(gate) = &mut prepared_gate {
                 // This is still the exact un-released physical holder. Do not
@@ -969,19 +1031,11 @@ mod node_execution_owner_panic {
                     "owner failure or sibling progress prematurely refunded the prepared holder: {charged:?}"
                 );
                 await_retained_fragment(context, &baseline)?;
-                let owner_log = fs::read_to_string(
-                    context
-                        .scenario_root()
-                        .join("owner-application-log/novarocks.INFO"),
-                )?;
                 ensure!(
-                    !owner_log.lines().any(|line| line.contains(REMOVED)
-                        && line.contains(&format!("query_high={}", a.query_id.hi))
-                        && line.contains(&format!("query_low={} ", a.query_id.lo))
-                        && line.contains("attempt=1")),
-                    "original Scope disappeared before its prepared kernel holder exited"
+                    execution_retirement_lines(context, &failed)?.is_empty(),
+                    "node resources retired while their prepared kernel was still held"
                 );
-                context.action("after actual OwnerFailed the same prepared gate remained closed with its original charges and fragment, while the independent same-BE Task/SQL/Release completed; original failed Scope has not physically disappeared");
+                context.action("The failed node retained its prepared kernel and charges while a second query completed on the same Worker");
                 let token = intent
                     .holds
                     .iter()
@@ -991,41 +1045,26 @@ mod node_execution_owner_panic {
                     .clone();
                 gate.release(context.deadline())?;
                 await_explicit_release(context, &failed, &receiver, &token)?;
-                context.action("the original scenario owner explicitly released the same prepared-holder rendezvous after OwnerFailed; real gate release is observed without signing physical exit or cleanup-ticket completion");
+                context.action("The runner released the original prepared kernel after OwnerFailed. Physical retirement is checked separately");
             }
 
-            // This original transition is emitted only AFTER actual Scope
-            // removal. No missing directory row or terminal bool proves it.
-            let path = context
-                .scenario_root()
-                .join("owner-application-log/novarocks.INFO");
-            let high = format!("query_high={}", a.query_id.hi);
-            let low = format!("query_low={} ", a.query_id.lo);
             loop {
-                let log = match fs::read_to_string(&path) {
-                    Ok(log) => log,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-                    Err(error) => {
-                        return Err(error)
-                            .context("read original NodeExecution removal writer output");
-                    }
-                };
-                if let Some(line) = log.lines().find(|line| {
-                    line.contains(REMOVED)
-                        && line.contains(&high)
-                        && line.contains(&low)
-                        && line.contains("attempt=1")
-                }) {
+                let lines = execution_retirement_lines(context, &failed)?;
+                ensure!(
+                    lines.len() <= 1,
+                    "the failed node retired its resources twice"
+                );
+                if let Some(line) = lines.first() {
                     write_artifact(
                         context,
-                        "owner-scope-removed.json",
+                        "owner-resources-retired.json",
                         &json!({"original_line":line}),
                     )?;
                     break;
                 }
                 thread::sleep(
                     context
-                        .remaining("wait original failed NodeExecution Scope removal")?
+                        .remaining("wait for failed node resource retirement")?
                         .min(Duration::from_millis(50)),
                 );
             }
@@ -1052,7 +1091,7 @@ mod node_execution_owner_panic {
                     .handle()
                     .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
                     == 1,
-                "the once-grant produced another actor panic"
+                "the one-shot grant produced another writer panic"
             );
             if !self.held_prepared {
                 check_local_work_failure(context, &intent)?;
@@ -1066,15 +1105,14 @@ mod node_execution_owner_panic {
                 context,
                 "owner-isolation-oracle.json",
                 &json!({
-                    "owner_failed_original_R":true,"same_BE_healthy_actual_stop":true,
-                    "failed_scope_physically_removed":true,"fresh_receiver_accepted_and_installed":true,
+                    "original_request_owner_failed":true,"same_BE_healthy_actual_stop":true,
+                    "failed_node_resources_retired":true,"fresh_receiver_accepted_and_installed":true,
                     "healthy_rows":rows,"role_processes_unchanged":true,
                     "prepared_holder_kept_through_owner_failure":self.held_prepared,
-                    "old_stop_or_source_ticket_pending":"NOT_PROVED; this scene covers the actual prepared holder only",
                     "final_required_audit":"original FE+3BE monitor Finals all raw0; no lifetime expiry/owner loss; actual Node joins and cluster/fixture cleanup. Scenario return alone is insufficient."
                 }),
             )?;
-            context.action("the original failed NodeExecution Scope physically disappeared, original physical resources converged, and a fresh receiver was Accepted, Installed, then normally Released; final four raw exits remain independently required");
+            context.action("The failed node retired its resources. A fresh receiver installed and released normally, and all original role identities stayed fixed");
             Ok(())
         }
     }
@@ -1092,7 +1130,7 @@ mod node_execution_owner_panic {
                 .with_workers(REQUIRED_BACKENDS)
                 .with_heavy(EXPLICIT_DISTRIBUTED)
                 .with_observation(ScenarioObservation::Prelaunch(
-                    "bound Task preparation owner and retained expiry",
+                    "writer panic during a Release replay after resource retirement",
                 ))
         }
         fn name(&self) -> &'static str {
@@ -1156,20 +1194,20 @@ mod node_execution_owner_panic {
             )?;
             ensure!(
                 retained.release(context)? == proto::TaskOperationOutcome::Accepted,
-                "the original completed NodeExecution did not normally release before its cold panic"
+                "the original completed NodeExecution did not normally release before the retained writer panic"
             );
             let retired_line = loop {
                 let lines = execution_retirement_lines(context, &retained)?;
                 ensure!(
                     lines.len() <= 1,
-                    "the original NodeExecution retired execution custody more than once"
+                    "the original NodeExecution retired its resources more than once"
                 );
                 if let Some(line) = lines.into_iter().next() {
                     break line;
                 }
                 thread::sleep(
                     context
-                        .remaining("observe original released NodeExecution execution retirement")?
+                        .remaining("observe resource retirement after Release")?
                         .min(Duration::from_millis(50)),
                 );
             };
@@ -1193,26 +1231,26 @@ mod node_execution_owner_panic {
                     .handle()
                     .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
                     == 0,
-                "an unselected operation panicked the retained actor"
+                "an unselected operation panicked the retained writer"
             );
             write_artifact(
                 context,
                 "retained-owner-before-panic.json",
                 &json!({
-                    "original_execution_scope_retirement_line":retired_line,
+                    "original_resource_retirement_line":retired_line,
                     "normal_task_finished_and_actual_stopped":true,
                     "normal_release":"Released",
                 "unselected_retained_release":"NodeExecutionTerminalReceipt",
                     "resources_returned_to_baseline":true
                 }),
             )?;
-            context.action("the original Task Finished and stopped, its NodeExecution returned Released, execution custody retired, resources converged, and the retained route answered an unselected Release with its terminal receipt");
+            context.action("The original Task finished and stopped. After resource retirement the retained route answered a regular Release with its terminal receipt");
 
             let trigger = intent
                 .holds
                 .first()
                 .and_then(|hold| hold.trigger_operation)
-                .context("original retained actor trigger operation missing")?;
+                .context("original retained writer trigger operation missing")?;
             let mut envelope = raw_operation_envelope(15_000);
             envelope.operation_id = Some(proto::TaskOperationId {
                 value: trigger.to_vec(),
@@ -1224,15 +1262,9 @@ mod node_execution_owner_panic {
             )?;
             ensure!(
                 outcome(&failed)? == proto::TaskOperationOutcome::OwnerFailed,
-                "the original cold R did not receive OwnerFailed: {failed:?}"
+                "the retained Release request did not receive OwnerFailed: {failed:?}"
             );
-            ensure!(
-                context
-                    .handle()
-                    .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
-                    == 1,
-                "the retained actor did not report exactly one declared original panic"
-            );
+            assert_writer_panic(context, &retained, trigger)?;
             let fresh = release_replay(
                 &retained,
                 raw_operation_envelope(15_000),
@@ -1266,14 +1298,14 @@ mod node_execution_owner_panic {
             )?;
             ensure!(
                 sibling.release(context)? == proto::TaskOperationOutcome::Accepted,
-                "the same-BE sibling NodeExecution did not normally release after the cold panic"
+                "the same-BE sibling NodeExecution did not normally release after the retained writer panic"
             );
             let mut connection =
                 sql::SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
             let rows = sql::integer_column(
                 &connection
                     .execute(HEALTHY_SQL)
-                    .context("healthy SQL after retained Context panic")?,
+                    .context("healthy SQL after retained writer panic")?,
             )?;
             ensure!(
                 rows == [1, 1],
@@ -1282,7 +1314,7 @@ mod node_execution_owner_panic {
             await_resource_convergence(context, &baseline)?;
             // Unlike resource counters, this original barrier also waits for
             // the actual failed-owner inventory to retire before shutdown.
-            // It does not replace the earlier exact execution-Scope event.
+            // It does not replace the exact resource retirement record.
             crate::scenarios::result_delivery_support::await_idle(
                 context,
                 "retained-owner-panic",
@@ -1291,53 +1323,51 @@ mod node_execution_owner_panic {
             )?;
             ensure!(
                 context.recheck_live_process_launch_identities()? == processes,
-                "a role process changed instead of isolating the original retained actor"
+                "a role process changed instead of isolating the original retained writer"
             );
             let after = execution_retirement_lines(context, &retained)?;
             ensure!(
                 after == [retired_line.clone()],
-                "cold cleanup published another original execution retirement: {after:?}"
+                "retained cleanup published another original execution retirement: {after:?}"
             );
             ensure!(
                 context
                     .handle()
                     .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
                     == 1,
-                "the consumed cold grant caused another actor panic"
+                "the consumed grant caused another writer panic"
             );
-            context.action("the exact retained-NodeExecution Release panicked its original actor and its original admitted R received OwnerFailed; another NodeExecution on that same BE and public SQL completed normally, resources converged, original role identities stayed fixed, and the original execution-retirement record remained unique");
+            context.action("The selected Release panicked the retained writer and returned OwnerFailed. The same Worker completed another query, public SQL returned the expected rows and resource retirement remained unique");
             // Exercise process-close cleanup on the original FE/BE processes.
             context
                 .shutdown()
-                .context("join the original FE/BE processes after retained actor failure")?;
+                .context("join the original FE/BE processes after retained writer failure")?;
             write_artifact(
                 context,
                 "retained-owner-isolation-oracle.json",
                 &json!({
-                    "original_execution_scope_retirement_line":retired_line,
-                    "cold_original_R_owner_failed":true,
-                "fresh_failed_node_execution_release_owner_failed":true,
+                    "original_resource_retirement_line":retired_line,
+                    "retained_release_owner_failed":true,
+                    "fresh_failed_node_execution_release_owner_failed":true,
                     "fresh_failed_node_execution_rich_ingress":rich_ingress,
                     "failed_owner_inventory_converged_before_shutdown":true,
                     "same_BE_sibling_finished_actual_stopped_and_released":true,
                     "healthy_rows":rows,
                     "resources_returned_to_baseline":true,
                     "role_processes_unchanged_before_shutdown":true,
-                    "original_scope_retirement_record_count":after.len(),
+                    "original_resource_retirement_record_count":after.len(),
                     "explicit_original_cluster_shutdown_joined":true,
                     "horizon_directory_expiry":null,
-                    "horizon_expiry_and_normal_close_forget":"NOT_PROVED: no exact original RetentionOrigin read surface; this scene exercises real process-close cleanup without waiting for H",
-                    "independent_new_execution_scope_allocation_census":"NOT_PROVED: the original retirement record remained unique; this is not a scope-allocation counter",
-                    "independent_cleanup_Work_profile":"NOT_PROVED: actual process cleanup is exercised through the original production path, with no synthetic Work/exit receipts",
+                    "horizon_expiry_and_normal_close_forget":"Not measured. This scenario exercises process shutdown before retention expiry",
                     "raw_long_running_role_exit_codes":"independent original process audit required; generic shutdown success does not prove every raw code is zero"
                 }),
             )?;
-            context.action("the original FE and three BE owners were explicitly stopped and joined without waiting for retained H; exact original-origin expiry, normal-close forget and raw role codes remain separately scoped verification");
+            context.action("The original FE and three BEs stopped and joined before retention expiry. Raw exit codes require the separate monitor audit");
             Ok(())
         }
     }
 
-    /// Exercise the three actual rich entrypoints after the original actor
+    /// Exercise the three actual rich entrypoints after the node writer
     /// failed. Wire legality is independent of a terminal Task's business gate.
     fn exercise_fresh_failed_rich_ingress(
         context: &mut ScenarioContext,
@@ -1463,11 +1493,10 @@ mod node_execution_owner_panic {
             write_artifact(context, &artifact, &item)?;
             evidence.push(item);
         }
-        context.action("three fresh wire/codec-legal rich requests reached Worker after the retained NodeExecution failed and each returned OwnerFailed; each original operation recorded positive disposal and retirement of the same scoped cleanup Work, before the healthy same-BE sibling");
+        context.action("Three fresh requests returned OwnerFailed after the retained writer panicked. The Worker disposed each rejected body and joined its blocking job before serving the healthy sibling");
         Ok(json!({
             "requests":evidence,"credential_shape":credential_shape,
-            "native_handler_body_frame_and_marker_exit":"NOT_PROVED by cleanup log lines; independent original role/transport exit audit required",
-            "general_R_ingress_geometry":"NOT_PROVED; these fresh failed requests use the original backed pre-R cleanup path"
+            "native_handler_body_frame_and_marker_exit":"Additionally requires the original role and transport exit audit"
         }))
     }
 
@@ -1590,14 +1619,14 @@ mod node_execution_owner_panic {
             let lines = execution_retirement_lines(context, &failed)?;
             ensure!(
                 lines.len() <= 1,
-                "NodeExecution work failure retired the Scope twice"
+                "node work failure retired its resources twice"
             );
             if let Some(line) = lines.into_iter().next() {
                 break line;
             }
             thread::sleep(
                 context
-                    .remaining("await local work failure Scope retirement")?
+                    .remaining("await resource retirement after local work failure")?
                     .min(Duration::from_millis(25)),
             );
         };
@@ -1658,7 +1687,7 @@ mod node_execution_owner_panic {
                 "termination_cause":"QUERY_FAILED", "released":true,
             }),
         )?;
-        context.action("the selected local work failure aborted and stopped its receiver, retired the original Scope with QueryFailed and left the same BE able to finish and release a fresh Task");
+        context.action("the selected local work failure aborted and stopped its receiver, retired the node resources with QueryFailed and left the same BE able to finish and release a fresh Task");
         Ok(())
     }
 
@@ -1677,15 +1706,15 @@ mod node_execution_owner_panic {
                     .context("read original retained NodeExecution retirement writer");
             }
         };
-        let high = format!("query_high={}", session.query_id.hi);
-        let low = format!("query_low={} ", session.query_id.lo);
+        let execution = format!(
+            "query_high={} query_low={} attempt=1 ",
+            session.query_id.hi, session.query_id.lo
+        );
+        let backend = format!("backend={} ", session.backend);
         Ok(log
             .lines()
             .filter(|line| {
-                line.contains(REMOVED)
-                    && line.contains(&high)
-                    && line.contains(&low)
-                    && line.contains("attempt=1")
+                line.contains(RETIRED) && line.contains(&execution) && line.contains(&backend)
             })
             .map(str::to_owned)
             .collect())

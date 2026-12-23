@@ -26,7 +26,7 @@ use novarocks_execution_types::{
 };
 pub(super) use novarocks_worker_decisions::{
     creation::{AdmissionRefusal, CreationCost, PayloadId, RequestReplyTag},
-    node::{
+    node_execution::{
         Command, CoreError, DomainRefusal, Effect, ExecutionOutcome, HeaderClaim, Input, JobPanic,
         NodeExecutionConfig, NodeExecutionCore, NodeExecutionMaterialized,
         NodeExecutionReplyBody as Body, NodeExecutionRequestSettlement, RequestResult,

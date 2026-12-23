@@ -20,52 +20,17 @@
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_execution_types::task_execution::creation::{PreparedTaskFacts, TaskCreationInput};
+use novarocks_execution_types::task_execution::creation::PreparedTaskFacts;
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
 use novarocks_execution_types::task_execution::domain::CodecOwnedContent;
 use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
-use novarocks_execution_types::task_execution::operation::{CredentialUpdate, TaskDomainUpdate};
-use novarocks_execution_types::task_execution::status::{
-    AbortCause, CancelReason, SafeDetail, TaskFailureCategory,
-};
+use novarocks_execution_types::task_execution::operation::CredentialUpdate;
+use novarocks_execution_types::task_execution::status::{SafeDetail, TaskFailureCategory};
 
 use novarocks_execution_types::failure::FailureProjection;
 
 use crate::RuntimeFilterSealObservation;
-use crate::TaskStatusReporter;
 use crate::root_result_channel::RootResultChannel;
-
-/// The actual preparation capture moves this complete original set of work and capabilities.
-/// Binding refusal returns the same set; observers cannot recreate its work or capabilities.
-pub struct TaskPreparationCapture {
-    pub completion_work: novarocks_execution_types::AdmittedWorkParts<
-        novarocks_execution::runtime::task::ExecutionFailure,
-    >,
-    pub start: crate::TaskStartPermit,
-    pub terminal: crate::TaskTerminalPermit,
-    pub statistics: crate::TaskStatisticsProducer,
-    pub dynamic_filters: crate::TaskDynamicFilterProducer,
-    pub final_statistics: crate::TaskStatisticsFinalizer,
-    pub completion_exit: crate::CompletionExitNotice,
-}
-impl TaskPreparationCapture {
-    pub(crate) fn matches(&self, identity: novarocks_execution_types::TaskIdentity) -> bool {
-        self.completion_work.identity() == Some(identity)
-            && self.start.identity() == identity
-            && self.terminal.identity() == identity
-            && self.statistics.identity() == identity
-            && self.dynamic_filters.identity() == identity
-            && self.final_statistics.identity() == identity
-            && self.completion_exit.identity() == identity
-    }
-}
-impl fmt::Debug for TaskPreparationCapture {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TaskPreparationCapture")
-            .field("identity", &self.start.identity())
-            .finish_non_exhaustive()
-    }
-}
 
 /// Immutable metadata observes one exact accepted Task without retaining its
 /// owner, reporter, runtime, input, or publication capability. A short loan
@@ -74,29 +39,15 @@ impl fmt::Debug for TaskPreparationCapture {
 pub struct TaskPreparationView {
     owner: std::sync::Weak<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
     identity: novarocks_execution_types::TaskIdentity,
-    admitted: bool,
 }
 
 impl TaskPreparationView {
-    pub(crate) fn from_execution_port(
-        owner: &Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
-        admission: Result<
-            novarocks_control_runtime::obligation::AdmissionProof,
-            novarocks_control_runtime::transaction::RuntimeError,
-        >,
-    ) -> Self {
-        Self {
-            admitted: admission.is_ok(),
-            ..Self::from_task(owner)
-        }
-    }
     pub(crate) fn from_task(
         owner: &Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
     ) -> Self {
         Self {
             owner: Arc::downgrade(owner),
             identity: owner.identity(),
-            admitted: true,
         }
     }
     pub const fn identity(&self) -> novarocks_execution_types::TaskIdentity {
@@ -113,112 +64,6 @@ impl TaskPreparationView {
     }
 }
 
-/// One actual preparation body owns one original, finite set of Task capabilities.
-/// Metadata gets only a weak stop view. Moving this context into the runtime
-/// host cannot copy the finisher or sign another settlement registration.
-pub struct TaskPreparationContext<'a> {
-    owner: Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
-    children: &'a Arc<crate::task_preparation::TaskPreparationScope>,
-    readiness_waker: std::task::Waker,
-    preparation_capture: Option<TaskPreparationCapture>,
-    admission: novarocks_control_runtime::obligation::AdmissionProof,
-    task_key: novarocks_cluster_types::UniqueId,
-}
-impl<'a> TaskPreparationContext<'a> {
-    pub(crate) fn from_admitted(
-        owner: Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
-        children: &'a Arc<crate::task_preparation::TaskPreparationScope>,
-        capture: TaskPreparationCapture,
-        readiness_waker: std::task::Waker,
-        admission: novarocks_control_runtime::obligation::AdmissionProof,
-        task_key: novarocks_cluster_types::UniqueId,
-    ) -> Result<
-        Self,
-        (
-            novarocks_execution::runtime::task_control::TaskControlIdentityMismatch,
-            TaskPreparationCapture,
-        ),
-    > {
-        if !capture.matches(owner.identity()) || children.identity() != owner.identity() {
-            return Err((
-                novarocks_execution::runtime::task_control::TaskControlIdentityMismatch,
-                capture,
-            ));
-        }
-        Ok(Self {
-            owner,
-            children,
-            readiness_waker,
-            preparation_capture: Some(capture),
-            admission,
-            task_key,
-        })
-    }
-    #[cfg(test)]
-    pub(crate) fn original_children_for_test(
-        &self,
-    ) -> &Arc<crate::task_preparation::TaskPreparationScope> {
-        self.children
-    }
-    /// The same original preparation readiness source, installed before Root
-    /// birth. Cloning its standard Waker grants no Task/output authority.
-    pub fn readiness_waker(&self) -> std::task::Waker {
-        self.readiness_waker.clone()
-    }
-    /// Registers before the connector child attaches kernel/root captures. The
-    /// original preparation owner continues to supervise rollback/adoption.
-    pub fn register_child(
-        &self,
-        child: Arc<dyn crate::TaskPreparationChild>,
-    ) -> Result<(), crate::TaskPreparationChildRegistrationFailure> {
-        self.children.register(child)
-    }
-    pub fn view(&self) -> crate::TaskPreparationView {
-        crate::TaskPreparationView::from_execution_port(&self.owner, Ok(self.admission.clone()))
-    }
-    pub fn runtime_control(
-        &self,
-    ) -> Arc<novarocks_execution::runtime::task_control::TaskExecutionControl> {
-        Arc::new(
-            novarocks_execution::runtime::task_control::TaskExecutionControl::new(
-                &self.admission,
-                self.owner.identity(),
-                self.owner.clone(),
-                novarocks_execution_types::TaskFailurePhase::Execution,
-            )
-            .expect("admitted preparation retains its exact Task port"),
-        )
-    }
-    pub fn scan_sources(&self) -> TaskScanSourceIssuer {
-        TaskScanSourceIssuer::new(self.owner.identity().query_execution_id(), self.task_key)
-    }
-    pub fn scan_source(
-        &self,
-        node_id: i32,
-    ) -> Result<
-        novarocks_connector_api::connector::ConnectorScanBinding,
-        novarocks_connector_types::ConnectorError,
-    > {
-        self.scan_sources().issue(node_id)
-    }
-    #[cfg(test)]
-    pub(crate) fn admission_for_test(
-        &self,
-    ) -> (
-        novarocks_control_runtime::obligation::AdmissionProof,
-        novarocks_cluster_types::UniqueId,
-    ) {
-        (self.admission.clone(), self.task_key)
-    }
-    /// Move the complete original capture once, before the builder
-    /// attaches any kernel or completion callback. An error returns no partial
-    /// set, and metadata views expose no capability factory.
-    pub fn take_capture(&mut self) -> Result<TaskPreparationCapture, TaskPreparationCaptureTaken> {
-        self.preparation_capture
-            .take()
-            .ok_or(TaskPreparationCaptureTaken)
-    }
-}
 /// An opaque, Task-specific source issuer. It carries signed placement facts,
 /// never general work-derivation authority or a capacity grant.
 #[derive(Clone)]
@@ -342,24 +187,6 @@ impl TaskScanSourceIssuer {
     }
 }
 
-#[derive(Debug)]
-pub struct TaskPreparationCaptureTaken;
-impl fmt::Display for TaskPreparationCaptureTaken {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the original Task preparation capture was already transferred")
-    }
-}
-impl std::error::Error for TaskPreparationCaptureTaken {}
-impl FailureProjection for TaskPreparationCaptureTaken {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        use novarocks_execution_types::failure::{FailureClass, FailureFact};
-        FailureFact::new(
-            FailureClass::Invariant,
-            crate::failure_reason::WorkerFailureReason::CompletionWorkUnresolved.reason(),
-        )
-    }
-}
-
 /// One operation's short lease on the exact accepted Task. Immutable metadata
 /// keeps only a weak observer; this loan alone pins the owner while work is in progress. It grants no account, capacity or retry right.
 pub struct PreparationControlLoan<'a> {
@@ -386,7 +213,7 @@ impl novarocks_execution_types::failure::FailureProjection for PreparationOwnerU
 }
 impl<'a> PreparationControlLoan<'a> {
     pub(crate) fn from_view(view: &'a crate::TaskPreparationView) -> Self {
-        let control = view.control().filter(|_| view.admitted).and_then(|owner| {
+        let control = view.control().and_then(|owner| {
             novarocks_execution::runtime::task_control::TaskExecutionControl::from_owner(
                 view.identity,
                 owner,
@@ -839,49 +666,6 @@ impl FinalNodeExecutionEvidence {
         self.runtime_filter_observation
     }
 }
-
-/// The node execution side of execution.
-///
-/// `materialize` runs while the node execution is `Establishing`, outside the owner's
-/// lock and already racing the sequence-zero lease. Whatever it installs must
-/// be undone by `release`, because an establish that loses that race rolls
-/// back rather than reaching `Active` late.
-pub trait NodeExecutionHost: Send + Sync {
-    fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection>;
-
-    /// Undoes everything `materialize` installed. Called for a rollback and
-    /// for a normal release, so it must be idempotent.
-    ///
-    /// Returns the terminal evidence the tear-down sealed. A release is the
-    /// only point at which the runtime-filter observation is complete -- every
-    /// local task is a terminal record and nothing further will be observed --
-    /// so the seal happens here and its result is handed back rather than left
-    /// inside the host for a later reader to go looking for.
-    fn release(&self, node_execution: NodeExecutionRef) -> FinalNodeExecutionEvidence;
-
-    /// Applies a shared-domain advance the owner already classified as
-    /// applicable.
-    fn advance_shared_domain(
-        &self,
-        node_execution: NodeExecutionRef,
-        domain: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
-    ) -> Result<(), HostRejection>;
-}
-
-/// Allocates one actual host instance inside an admitted materialization job.
-/// The caller publishes the returned capability to its NodeExecution owner before
-/// invoking materialization. Release and updates must use that same capability.
-/// Allocation does not establish the NodeExecution or publish a protocol result.
-/// The factory allocates metadata only; I/O belongs to `materialize`. An error
-/// must leave no new unpublished instance behind.
-pub trait NodeExecutionHostFactory: Send + Sync {
-    fn create_instance(
-        self: Arc<Self>,
-        node_execution: NodeExecutionRef,
-        grant: crate::NodeExecutionInstanceGrant,
-    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection>;
-}
-
 /// Read-only stop observation borrowed from the original admitted NodeExecution Scope.
 /// It grants no release, completion, or resource-retirement authority.
 pub trait NodeExecutionMaterializationControl: Sync {
@@ -916,99 +700,7 @@ pub trait NodeExecutionHostInstance: Send + Sync {
         domain: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection>;
 }
-
-/// A submitted, runnable task.
-///
-/// The handle is deliberately narrow: the owner publishes status and decides
-/// terminal outcomes. The registry opens its completion gate and starts the
-/// dormant task only after installing its Live record.
-pub trait RunnableTask: fmt::Debug + Send + Sync {
-    /// Opens completion processing and starts the prepared task after the
-    /// registry has installed the Live creation. The task may publish a
-    /// synchronous stop; its exact completion slot retains that fact.
-    fn commit_creation(&self);
-
-    fn cancel(&self, reason: CancelReason);
-
-    fn abort(&self, cause: AbortCause);
-}
-
-pub use novarocks_worker_decisions::node::TaskIngressRetirement;
-
-/// The task side of execution.
-///
-/// The three install steps are called in exactly the order the creation
-/// transaction commits them, and `submit_runnable` is last. It prepares a
-/// dormant runnable; `commit_creation` starts executable work only after the
-/// registry has installed the Live record.
-// Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
-pub trait TaskExecutionHost: Send + Sync {
-    /// Closes data-plane admission for every task of this exact query
-    /// execution. The registry calls this while it linearizes node execution
-    /// termination, before any per-task capability can be withdrawn.
-    fn close_node_execution_admission(&self, node_execution: NodeExecutionRef);
-
-    /// An abort revokes any earlier normal-close answers for this execution.
-    fn abort_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-        self.close_node_execution_admission(node_execution);
-    }
-
-    /// Reclaims the compact node execution fence after the registry has forgotten
-    /// the node execution itself. No task capability for the execution may remain.
-    fn forget_node_execution_admission(&self, node_execution: NodeExecutionRef);
-
-    /// Whether this node execution retains exact normal-close facts until its
-    /// request horizon. This observation grants no resource capacity.
-    fn retains_normal_close(&self, _node_execution: NodeExecutionRef) -> bool {
-        false
-    }
-
-    /// Prepares the task a creation winner owns, from the input its create
-    /// request carried.
-    ///
-    /// This is the only call that interprets a task's static plan. It proves
-    /// the plan and the assignment against the descriptor before anything is
-    /// published, prepares a dormant runtime, and returns what it proved.
-    /// A refusal returns only after this host has undone everything it
-    /// prepared: the owner has not yet recorded an installed receiver, so it
-    /// cannot undo anything on the host's behalf.
-    fn install_receiver(
-        &self,
-        descriptor: &TaskDescriptor,
-        input: TaskCreationInput,
-        preparation: TaskPreparationContext<'_>,
-    ) -> Result<PreparedTaskInstallation, HostRejection>;
-
-    fn remove_receiver(&self, descriptor: &TaskDescriptor);
-
-    /// Retire the exact receiver only after its owner checks the frozen mode.
-    /// A refusal preserves original Worker cleanup custody and is not success.
-    fn retire_receiver_checked(
-        &self,
-        descriptor: &TaskDescriptor,
-        retirement: TaskIngressRetirement,
-    ) -> Result<(), HostRejection>;
-
-    fn install_inbound_capability(&self, descriptor: &TaskDescriptor) -> Result<(), HostRejection>;
-
-    fn remove_inbound_capability(&self, descriptor: &TaskDescriptor);
-
-    fn submit_runnable(
-        &self,
-        descriptor: &TaskDescriptor,
-        reporter: TaskStatusReporter,
-    ) -> Result<Arc<dyn RunnableTask>, HostRejection>;
-
-    /// Apply a validated change without waiting for downstream consumption.
-    /// Split applications report the queue's actual committed prefix and seal.
-    fn apply_task_domain(
-        &self,
-        descriptor: &TaskDescriptor,
-        domain: &TaskDomainUpdate,
-        operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection>;
-}
-
+pub use novarocks_worker_decisions::node_execution::TaskIngressRetirement;
 #[cfg(test)]
 mod tests {
     use super::*;

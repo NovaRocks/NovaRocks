@@ -44,16 +44,16 @@ use novarocks_execution_types::{
 };
 use novarocks_worker_decisions::{
     control::HeaderFacts,
+    control::{Instance, Report},
     creation::{AdmissionRefusal, PayloadId, RequestReplyTag},
     domain::{CredentialInput, NodeExecutionDomainInput, TaskDomainInput},
-    node::{
+    node_execution::{
         Command, CoreError, DomainRefusal, Effect, HeaderClaim, Input, JobPanic,
         NodeExecutionClose, NodeExecutionConfig, NodeExecutionCore, NodeExecutionMaterialized,
         NodeExecutionReplyBody as Body, RootDrainVerdict, TaskUpdateRefusal,
     },
     observation::CoveredObservationFact,
     retention::RetentionOrigin,
-    worker_control::{Instance, Report},
 };
 use std::{
     collections::{BTreeMap, VecDeque},

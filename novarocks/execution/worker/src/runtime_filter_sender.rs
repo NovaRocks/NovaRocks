@@ -19,7 +19,7 @@
 
 use crate::runtime_filter_envelope::{WorkerRpcRouteIdentity, WorkerRuntimeFilterEnvelope};
 use novarocks_worker::{
-    FilterSenders, ReliableTransportPolicy, RuntimeFilterSenderWork,
+    FilterSenders, ReliableTransportPolicy,
     runtime_filter::{
         domain::{BackendAcceptStatus, BackendRemoteRoute},
         participant::RuntimeFilterMemoryDelivery,
@@ -29,29 +29,16 @@ use std::{sync::Arc, time::Duration};
 
 /// One participant starts exactly one sender. The execution job does not own
 /// its lifetime or memory, since contributions can span several Tasks.
-pub enum RuntimeFilterLaunch {
-    Admitted(RuntimeFilterSenderWork),
-    Scoped {
-        senders: FilterSenders,
-        memory: novarocks_memory::MemoryTrackingContext,
-    },
+pub struct RuntimeFilterLaunch {
+    pub senders: FilterSenders,
+    pub memory: novarocks_memory::MemoryTrackingContext,
 }
 
 impl RuntimeFilterLaunch {
-    pub fn memory_context(&self) -> Option<&novarocks_memory::MemoryTrackingContext> {
-        match self {
-            Self::Admitted(work) => work.memory_context(),
-            Self::Scoped { memory, .. } => Some(memory),
-        }
-    }
-
     pub(crate) fn delivery_failure_reporter(
         &self,
     ) -> Arc<dyn Fn(novarocks_execution_types::failure::SharedFailureCause) + Send + Sync> {
-        match self {
-            Self::Admitted(work) => work.delivery_failure_reporter(),
-            Self::Scoped { senders, .. } => senders.delivery_failure_reporter(),
-        }
+        self.senders.delivery_failure_reporter()
     }
 }
 

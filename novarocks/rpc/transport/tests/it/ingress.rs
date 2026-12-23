@@ -26,7 +26,6 @@ fn refusal_survives_a_trailers_only_response() {
         (BodyLimit, false),
         (RequestPreflight, false),
         (DataJobsFull, true),
-        (HandoffBlocked, true),
     ] {
         let status = reason.status("arbitrary detail");
         assert_eq!(IngressRejection::from_status(&status), Some(reason));

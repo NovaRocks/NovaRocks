@@ -17,10 +17,6 @@
 
 //! Metric schemas and value projections shared by the coordinator and worker.
 
-mod control_runtime;
-
-pub use control_runtime::ControlRuntimeMetrics;
-
 use novarocks_cluster_types::ClusterRole;
 use novarocks_memory::observe::{AllocatorSample, PhysicalMemoryReading};
 use prometheus::{IntGaugeVec, Opts, Registry};

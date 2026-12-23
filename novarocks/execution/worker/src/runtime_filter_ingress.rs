@@ -216,7 +216,7 @@ mod tests {
     use std::sync::Mutex;
 
     use crate::runtime_filter_test_support::participant_for_test;
-    use novarocks_worker::NodeExecutionWorkTestOwner;
+    use novarocks_worker::FilterSenders;
     use novarocks_worker::runtime_filter::domain::{BackendAcceptStatus, BackendEnvelopeKind};
 
     struct StubAuthority {
@@ -227,7 +227,7 @@ mod tests {
     impl StubAuthority {
         fn holding(
             name: &'static str,
-            owner: &mut NodeExecutionWorkTestOwner,
+            owner: &FilterSenders,
         ) -> Arc<dyn WorkerRuntimeFilterParticipantAuthority> {
             Arc::new(Self {
                 name,
@@ -262,17 +262,13 @@ mod tests {
         )
     }
 
-    fn work_owner() -> NodeExecutionWorkTestOwner {
-        NodeExecutionWorkTestOwner::new_for(novarocks_execution_types::NodeExecutionRef::new(
-            crate::runtime_filter_test_support::participant_execution_id(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        ))
+    fn work_owner() -> FilterSenders {
+        FilterSenders::for_test()
     }
 
     fn finish_ingress(
         ingress: Arc<CompositeRuntimeFilterEnvelopeIngress>,
-        owners: Vec<NodeExecutionWorkTestOwner>,
+        owners: Vec<FilterSenders>,
     ) {
         for authority in &ingress.authorities {
             if let Some(participant) = authority.claim_participant(envelope().participant()) {
@@ -284,7 +280,7 @@ mod tests {
         drop(ingress);
         crate::execution_test_support::test_worker_runtime().block_on(async move {
             for owner in owners {
-                owner.finish().await;
+                owner.join().await;
             }
         });
     }
@@ -312,11 +308,11 @@ mod tests {
     fn two_owners_claiming_one_attempt_is_a_conflict_not_a_first_answer_win() {
         // Taking either answer would let one owner run envelopes the other
         // believes it owns, and the wiring order would decide which.
-        let mut first = work_owner();
-        let mut second = work_owner();
+        let first = work_owner();
+        let second = work_owner();
         let ingress = CompositeRuntimeFilterEnvelopeIngress::new(vec![
-            StubAuthority::holding("first", &mut first),
-            StubAuthority::holding("second", &mut second),
+            StubAuthority::holding("first", &first),
+            StubAuthority::holding("second", &second),
         ]);
         let result = ingress.accept(envelope());
         finish_ingress(ingress, vec![first, second]);
@@ -333,16 +329,16 @@ mod tests {
         // own verdict is the answer, so this reaches the participant's route
         // authority instead of a composition refusal.
         for holding_first in [false, true] {
-            let mut owner = work_owner();
+            let owner = work_owner();
             let authorities = if holding_first {
                 vec![
-                    StubAuthority::holding("first", &mut owner),
+                    StubAuthority::holding("first", &owner),
                     StubAuthority::disclaiming("second"),
                 ]
             } else {
                 vec![
                     StubAuthority::disclaiming("first"),
-                    StubAuthority::holding("second", &mut owner),
+                    StubAuthority::holding("second", &owner),
                 ]
             };
             let ingress = CompositeRuntimeFilterEnvelopeIngress::new(authorities);
