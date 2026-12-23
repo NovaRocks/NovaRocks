@@ -319,11 +319,15 @@ impl Scenario for SlowCleanupShutdown {
         use novarocks_cluster_harness::{RoleFile, RoleTarget};
         let mut launch = ScenarioLaunchConfig::default();
         let overlay = &mut launch.config_overlay;
+        // The failure starts the termination clock before we can send SIGTERM.
+        // Its covered status needs a first bookmark (250..999 ms) and a
+        // metrics read. Allow those observations and the signal to precede
+        // detachment. The exit gate stays held for the full interval.
         overlay.set(
             RoleTarget::Be(0),
             RoleFile::Config,
             "task.termination-timeout",
-            "1s",
+            "3s",
         );
         overlay.set(
             RoleTarget::Be(0),
