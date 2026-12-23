@@ -34,7 +34,7 @@ impl fmt::Display for ConnectorIdentityError {
             Self::InvalidCatalogName => "invalid catalog name",
             Self::InvalidCanonicalCatalogName => "invalid canonical catalog name",
             Self::InvalidWriteTargetOrdinal => {
-                "connector write target ordinal exceeds the sealed target bound"
+                "connector write target ordinal exceeds the signed relation range"
             }
         })
     }

@@ -20,9 +20,7 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_schema::DataType;
-use novarocks_connector_types::{
-    ConnectorCodecCategory, ConnectorEncodedPayload, MAX_CONNECTOR_WRITE_TARGETS,
-};
+use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
 
 use crate::{
     AggregatePhase, ConnectorColumnReference, ConnectorReadReference, Distribution, Fragment,
@@ -1639,12 +1637,6 @@ pub(crate) fn validate_node_semantics(
                 errors.push(ValidationError::new(
                     path,
                     "table finish target ordinals must be non-empty and strictly increasing",
-                ));
-            }
-            if spec.expected_target_ordinals.len() > MAX_CONNECTOR_WRITE_TARGETS {
-                errors.push(ValidationError::resource_limit(
-                    path,
-                    "table finish target count exceeds the connector contract bound",
                 ));
             }
             validate_writer_schema(

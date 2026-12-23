@@ -93,7 +93,7 @@ pub use type_projection::{
 pub use value::{
     ConnectorValue, ConnectorValueRef, ConnectorValueType, MAX_CONNECTOR_DECIMAL_PRECISION,
 };
-pub use write::{ConnectorWriteFieldToken, MAX_CONNECTOR_WRITE_TARGETS, WriteTargetOrdinal};
+pub use write::{ConnectorWriteFieldToken, WriteTargetOrdinal};
 pub use write_input::{
     ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldRef, ConnectorWriteInput,
     ConnectorWriteInputRef, ConnectorWriteInputShape, validate_write_input_projection_observed,

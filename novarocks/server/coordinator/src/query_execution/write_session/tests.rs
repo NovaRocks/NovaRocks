@@ -3813,3 +3813,38 @@ fn begin_child_drop_panic_keeps_the_original_rejection_cause() {
     assert!(receiving.local_health_failure().is_some());
     assert_eq!(recorded.lock().unwrap().begin_future_drops, 1);
 }
+
+#[test]
+fn one_query_can_publish_only_the_last_target_of_a_large_session() {
+    let fixture = fixture_with_outcome(4097, 16, known_committed());
+    let last = WriteTargetOrdinal::try_new(4096).unwrap();
+    assert_eq!(fixture.session.targets().len(), 4097);
+    for (index, target) in fixture.session.targets().iter().enumerate() {
+        assert_eq!(target.ordinal().get() as usize, index);
+    }
+    fixture.session.writer_payload(last).unwrap();
+    let (_control, root, binding, capacity) =
+        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+    let prepared = DecodedPreparedWriteSet::for_test(7, vec![(last, commit_fragment_bytes())])
+        .with_test_capacity(&binding);
+    let result = fixture
+        .session
+        .computation_decode(&[last])
+        .unwrap()
+        .interpret(prepared)
+        .unwrap();
+    let accepted = fixture.session.receiving_port().accept(result).unwrap();
+    assert_eq!(accepted.row_count(), 7);
+    fixture.with_received_fragments(|fragments| {
+        assert_eq!(fragments.len(), 1);
+        assert_eq!(fragments[0].0, last);
+    });
+    drop(binding);
+    root.owner.complete();
+    root.business.release();
+    let outcome = fixture.session.publish_for_test(request_context()).unwrap();
+    assert!(matches!(outcome, novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }));
+    assert_eq!(fixture.recorded.lock().unwrap().finish_fragments, 1);
+    drop(fixture);
+    assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+}

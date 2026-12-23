@@ -21,10 +21,7 @@ use crate::identity::ConnectorIdentityError;
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorWriteFieldToken([u8; 32]);
 
-/// Maximum number of logical write targets one query plan may address.
-pub const MAX_CONNECTOR_WRITE_TARGETS: usize = 4_096;
-
-/// A dense, query-local logical write target index.
+/// Logical target index representable in the signed writer relation and Root records.
 ///
 /// This is an association inside one sealed plan. It is not an operation ID,
 /// writer catalog name, recovery token, or catalog authority.
@@ -33,7 +30,7 @@ pub struct WriteTargetOrdinal(u32);
 
 impl WriteTargetOrdinal {
     pub fn try_new(value: u32) -> Result<Self, ConnectorIdentityError> {
-        if usize::try_from(value).is_ok_and(|value| value < MAX_CONNECTOR_WRITE_TARGETS) {
+        if i32::try_from(value).is_ok() {
             return Ok(Self(value));
         }
         Err(ConnectorIdentityError::InvalidWriteTargetOrdinal)
@@ -51,22 +48,5 @@ impl ConnectorWriteFieldToken {
 
     pub const fn to_bytes(self) -> [u8; 32] {
         self.0
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn write_target_ordinal_is_bounded_by_the_contract_limit() {
-        assert!(WriteTargetOrdinal::try_new(0).is_ok());
-        let last = u32::try_from(MAX_CONNECTOR_WRITE_TARGETS - 1).expect("bounded");
-        assert!(WriteTargetOrdinal::try_new(last).is_ok());
-        let over = u32::try_from(MAX_CONNECTOR_WRITE_TARGETS).expect("bounded");
-        assert_eq!(
-            WriteTargetOrdinal::try_new(over),
-            Err(ConnectorIdentityError::InvalidWriteTargetOrdinal)
-        );
     }
 }
