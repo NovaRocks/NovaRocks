@@ -424,6 +424,23 @@ impl NodeTask {
         );
         self.release_started = true;
     }
+    // The sealing message and release (including supervisor recovery)
+    // can carry the same evidence. Only the first publication is observable.
+    pub(super) fn publish_final_info(&self, result: publication::FinalNodeExecutionResult) {
+        let runtime_filter = result
+            .as_ref()
+            .map(|evidence| evidence.runtime_filter_observation())
+            .unwrap_or(crate::RuntimeFilterSealObservation::Unavailable);
+        if publication::publish_final_node_execution(&self.route.published.final_info, result) {
+            publication::observe(
+                &self.services.execution.ports,
+                crate::TaskProtocolEvent::RuntimeFiltersSealed {
+                    node_execution: self.instance.node,
+                    runtime_filter,
+                },
+            );
+        }
+    }
     pub fn publish_release(&mut self) {
         let board = &self.route.published;
         let result = self
@@ -431,7 +448,7 @@ impl NodeTask {
             .get()
             .and_then(|released| released.evidence.clone())
             .ok_or(OperationOutcome::Gone);
-        publication::publish_final_node_execution(&board.final_info, result);
+        self.publish_final_info(result);
         let credential = board.credential.write().expect("node credential").take();
         // Decided Tasks answer reads from protocol snapshots. Release producers and controls now.
         let retired = std::mem::take(&mut self.tasks);

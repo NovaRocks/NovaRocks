@@ -195,10 +195,7 @@ impl NodeTask {
                 Input::Drain
             }
             NodeMessage::EvidenceSealed(evidence) => {
-                publication::publish_final_node_execution(
-                    &self.route.published.final_info,
-                    Ok(evidence),
-                );
+                self.publish_final_info(Ok(evidence));
                 return Ok(());
             }
             NodeMessage::Tick => return Ok(()),

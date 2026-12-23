@@ -367,6 +367,21 @@ async fn expect(reply: ReplyWait<RequestReply>, outcome: OperationOutcome) {
     assert!(body.matches(RequestResult::Outcome(outcome)), "{body:?}");
 }
 #[tokio::test(start_paused = true)]
+async fn seal_and_release_report_the_first_published_classification_once() {
+    let f = Fixture::active(false).await;
+    let host = f.host.clone();
+    let read = f.writer.route.published.final_info.subscribe();
+    assert!(read.borrow().is_none());
+    f.shutdown().await;
+    let snapshot = read.borrow();
+    let evidence = snapshot.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(
+        *host.seals.lock().unwrap(),
+        [(node(), evidence.runtime_filter_observation())],
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn drain_flag_fences_new_admission_while_accepted_creation_replays() {
     let mut f = Fixture::active(false).await;
     f.pool.queue.pause(true);

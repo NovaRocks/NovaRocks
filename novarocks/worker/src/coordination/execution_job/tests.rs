@@ -61,6 +61,7 @@ impl Gate {
 }
 #[derive(Default)]
 pub(crate) struct Host {
+    pub(crate) seals: Mutex<Vec<(NodeExecutionRef, crate::RuntimeFilterSealObservation)>>,
     pub(crate) pause_materialization: std::sync::atomic::AtomicBool,
     pub(crate) materializing: Notify,
     pub(crate) materialize: Gate,
@@ -107,7 +108,18 @@ impl TaskExecutionMetrics for Host {
     fn record_task_created(&self) {}
 }
 impl TaskProtocolObserver for Host {
-    fn observe(&self, _: TaskProtocolEvent) {}
+    fn observe(&self, event: TaskProtocolEvent) {
+        if let TaskProtocolEvent::RuntimeFiltersSealed {
+            node_execution,
+            runtime_filter,
+        } = event
+        {
+            self.seals
+                .lock()
+                .unwrap()
+                .push((node_execution, runtime_filter));
+        }
+    }
 }
 impl TaskPreparer for Host {
     fn prepare(
