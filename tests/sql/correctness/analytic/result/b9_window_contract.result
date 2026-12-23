@@ -70,3 +70,35 @@ i	moving	suffix_xor	digest
 3	1	2	175C550287211531
 4	2	NULL	57C2F87083AB2300
 5	NULL	NULL	87CAEB85B179379E
+
+-- query 24
+-- types	integer	double	double	double	double
+i	prefix_ordered	prefix_plain	suffix_ordered	suffix_plain
+1	NULL	NULL	1.0	1.0
+2	1.0	1.0	NULL	NULL
+
+-- query 25
+-- types	integer	double
+i	excess
+1	NULL
+2	NULL
+3	NULL
+4	-6.0
+
+-- query 26
+-- types	integer	double	double
+i	unique_mean	all_mean
+1	2.0	2.0
+2	2.0	2.0
+3	1.414213562373095	1.5874010519681994
+
+-- query 27
+-- types	double
+mean_value
+1.0
+
+-- query 28
+-- types	double
+mean_value
+1.0
+1.0

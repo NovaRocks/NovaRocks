@@ -607,6 +607,36 @@ fn aggregate_type_recipes_core<'a>(
             (scalar(DataType::Int64), scalar(DataType::Int64))
         }
         "checksum" => (binary(), scalar(DataType::Int64)),
+        "skewness" | "kurtosis" | "geometric_mean" | "regr_slope" | "regr_intercept" => {
+            let valid = match name {
+                "skewness" | "kurtosis" => {
+                    argument_count == 1 && matches!(first, DataType::Int64 | DataType::Float64)
+                }
+                "geometric_mean" => {
+                    argument_count == 1
+                        && matches!(
+                            first,
+                            DataType::Int64 | DataType::Float32 | DataType::Float64
+                        )
+                }
+                _ => {
+                    argument_count == 2
+                        && matches!(first, DataType::Float32 | DataType::Float64)
+                        && arguments.data_type(1) == Some(first)
+                }
+            };
+            if !valid {
+                return Err(format!("invalid numeric signature for {name}"));
+            }
+            (
+                scalar(if first == &DataType::Float32 {
+                    DataType::Float32
+                } else {
+                    DataType::Float64
+                }),
+                binary(),
+            )
+        }
         "sum" => match first {
             DataType::Boolean
             | DataType::Int8

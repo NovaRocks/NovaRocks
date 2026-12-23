@@ -31,3 +31,28 @@ no	k	covar_samp_window	var_samp_window
 2	20.00	55.0	50.0
 2	25.00	55.0	58.333
 2	30.00	120.0	25.0
+
+-- query 7
+-- types	double	double	double	double	double
+gm	skew	excess	slope	intercept
+NULL	NULL	NULL	NULL	NULL
+
+-- query 8
+-- types	boolean	boolean	double	double	double	boolean
+skew_nan	excess_nan	slope	intercept	zero_mean	negative_nan
+true	true	NULL	NULL	0.0	true
+
+-- query 9
+-- types	double	double	double
+slope	intercept	distinct_slope
+2.0	0.0	2.0
+
+-- query 10
+-- types	boolean	real
+real_overflow	intercept
+true	0.0
+
+-- query 11
+-- types	bigint	boolean	boolean
+n	mean_nan	skew_nan
+21	true	true

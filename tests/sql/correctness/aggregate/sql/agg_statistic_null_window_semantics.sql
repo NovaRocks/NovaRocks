@@ -102,3 +102,28 @@ SELECT
     ), 3) AS var_samp_window
 FROM ${case_db}.t_agg_statistic_null_window
 ORDER BY no, k;
+
+-- query 7
+SELECT geometric_mean(x) AS gm, skewness(x) AS skew, kurtosis(x) AS excess,
+       regr_slope(y,x) AS slope, regr_intercept(y,x) AS intercept
+FROM (VALUES (1e0, 2e0)) t(x,y) WHERE false;
+
+-- query 8
+SELECT is_nan(skewness(x)) AS skew_nan, is_nan(kurtosis(x)) AS excess_nan,
+       regr_slope(y,x) AS slope, regr_intercept(y,x) AS intercept,
+       geometric_mean(0) AS zero_mean, is_nan(geometric_mean(-1)) AS negative_nan
+FROM (VALUES (1e0,2e0),(1,3),(1,4),(1,5)) t(x,y);
+
+-- query 9
+SELECT regr_slope(y,x) AS slope, regr_intercept(y,x) AS intercept,
+       regr_slope(DISTINCT y,x) AS distinct_slope
+FROM (VALUES (1e0,2e0),(NULL,100),(3,6),(4,NULL),(1,2)) t(x,y);
+
+-- query 10
+SELECT is_infinite(regr_slope(y,x)) AS real_overflow, regr_intercept(y,x) AS intercept
+FROM (VALUES (REAL '0', REAL '0'), (REAL '1e30', REAL '1e-20')) t(y,x);
+
+-- query 11
+SELECT count(*) AS n, is_nan(geometric_mean(x)) AS mean_nan, is_nan(skewness(x)) AS skew_nan
+FROM (VALUES 3e0,7e0,2e0,3e0,2e0,1e0,1e0,2e0,DOUBLE 'NaN',4e0,6e0,0e0,
+             DOUBLE 'NaN',9e0,8e0,2e0,7e0,4e0,9e0,0e0,7e0) t(x);

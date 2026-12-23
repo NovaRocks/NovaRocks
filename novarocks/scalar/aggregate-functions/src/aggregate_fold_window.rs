@@ -14,23 +14,70 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Consume the operator's actual frame boundaries. Only final 64-bit values
-//! survive setup. DISTINCT keys and any typed hash scratch die with the fold.
+//! Fold contiguous frames in their original order. Only final values
+//! survive setup. DISTINCT keys and scratch are released with the fold.
 
-use super::*;
 use allocator_api2::vec::Vec as HostVec;
+use arrow_array::ArrayRef;
+use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
+use novarocks_functions::kernel_control::{KernelControlObservation, compile_failure, invalid};
+use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
 use novarocks_functions::position_order::scratch;
+use novarocks_functions::*;
 use novarocks_scalar_types::WindowFrameExclusion;
+use novarocks_scalar_types::{CompilePhase, PureCompileControl};
+use std::sync::Arc;
+
+pub(super) fn observed<T>(
+    original: &dyn KernelEvaluationControl,
+    f: impl FnOnce(
+        &mut EvaluationCheckpoints<'_>,
+        &dyn KernelEvaluationControl,
+    ) -> Result<T, KernelFailure>,
+) -> Result<T, KernelFailure> {
+    let control = KernelControlObservation::new(original);
+    control.checkpoint(0)?;
+    let mut work = EvaluationCheckpoints::new(&control);
+    let result = f(&mut work, &control);
+    let result = work.finish_result(result);
+    control.finish(result)
+}
+
+pub(super) trait FoldWindow: PreparedAggregateKernel {
+    type Output: Copy + Send + Sync;
+    fn reset(
+        &self,
+        state: &mut Self::State,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure>;
+    fn accumulate(
+        &self,
+        state: &mut Self::State,
+        update: &Self::PreparedUpdateBatch<'_>,
+        row: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure>;
+    fn output(&self, state: &Self::State) -> Self::Output;
+    fn binary_bytes(&self, _value: Self::Output) -> Option<usize> {
+        None
+    }
+    fn emit_window(
+        &self,
+        values: impl ExactSizeIterator<Item = Self::Output>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure>;
+}
 
 #[derive(Debug)]
-struct Window {
-    kernel: Arc<BitwiseKernel>,
+struct Window<K> {
+    kernel: Arc<K>,
     contract: Arc<WindowCallContract>,
 }
 
-pub(crate) fn prepare_window(
-    kernel: Arc<BitwiseKernel>,
+pub(super) fn prepare_window<K: FoldWindow>(
+    kernel: Arc<K>,
     contract: Arc<WindowCallContract>,
     control: &dyn PureCompileControl,
 ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
@@ -40,7 +87,7 @@ pub(crate) fn prepare_window(
     if !contract
         .aggregate()
         .is_some_and(|source| Arc::ptr_eq(source, kernel.contract()))
-        || kernel.contract.phase() != AggregateKernelPhase::Single
+        || kernel.contract().phase() != AggregateKernelPhase::Single
         || contract.options().ignore_nulls()
         || contract
             .options()
@@ -48,20 +95,20 @@ pub(crate) fn prepare_window(
             .is_some_and(|frame| frame.exclusion != WindowFrameExclusion::NoOthers)
     {
         return Err(invalid(
-            "bitwise window requires its exact Single call and contiguous frames",
+            "aggregate window requires its exact Single call and contiguous frames",
         ));
     }
     Ok(Arc::new(Window { kernel, contract }))
 }
 
-struct Partition {
-    owner: Arc<Window>,
-    values: HostVec<Option<u64>, HostAggregateAllocator>,
+struct Partition<K: FoldWindow> {
+    owner: Arc<Window<K>>,
+    values: HostVec<K::Output, HostAggregateAllocator>,
     body: OpaqueReservation,
     closed: bool,
 }
 
-impl PreparedWindowKernel for Window {
+impl<K: FoldWindow> PreparedWindowKernel for Window<K> {
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
     }
@@ -70,7 +117,7 @@ impl PreparedWindowKernel for Window {
         Ok(WindowPartitionRetention::AllocationTracked)
     }
     fn partition_retained_upper_bound(&self, _: usize) -> Result<usize, KernelFailure> {
-        Err(invalid("bitwise window requires a host allocator"))
+        Err(invalid("aggregate window requires a host allocator"))
     }
     fn supports_owned_partition(&self) -> bool {
         true
@@ -81,7 +128,7 @@ impl PreparedWindowKernel for Window {
         control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn WindowKernelPartition + 'input>, KernelFailure> {
         control.checkpoint(0)?;
-        Err(invalid("bitwise window requires a host allocator"))
+        Err(invalid("aggregate window requires a host allocator"))
     }
     fn begin_owned_partition_evaluated(
         self: Arc<Self>,
@@ -100,12 +147,12 @@ impl PreparedWindowKernel for Window {
         control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn WindowKernelPartition + 'input>, WindowEvaluationFailure> {
         let allocator =
-            allocator.ok_or_else(|| invalid("bitwise window requires a host allocator"))?;
+            allocator.ok_or_else(|| invalid("aggregate window requires a host allocator"))?;
         Ok(self.fold(input, allocator, control)?)
     }
 }
 
-impl Window {
+impl<K: FoldWindow> Window<K> {
     fn fold(
         self: Arc<Self>,
         input: WindowPartitionInput<'_>,
@@ -116,7 +163,7 @@ impl Window {
             let full = input.full_input();
             if !std::ptr::eq(full.contract(), self.contract.as_ref()) {
                 return Err(invalid(
-                    "bitwise window input differs from its checked partition",
+                    "aggregate window input differs from its checked partition",
                 ));
             }
             let rows = full.partition_rows();
@@ -128,10 +175,9 @@ impl Window {
                 control,
             )?;
             let update = self.kernel.prepare_update(update, control)?;
-            let arg = &update.input.logical_arguments()[0];
             let allocator = HostAggregateAllocator::try_new_with_journal(host.clone())?;
             let body = OpaqueRetainedCharge::try_new(host.clone())?
-                .reserve_operation(size_of::<Partition>())?;
+                .reserve_operation(size_of::<Partition<K>>())?;
             let mut values = scratch(rows, &allocator)?;
             let mut state = self
                 .kernel
@@ -141,27 +187,19 @@ impl Window {
                 // Extend cumulative and peer frames without re-reading old rows.
                 // A changed lower bound invalidates even keys previously skipped.
                 if frame.start != seen.start || frame.end < seen.end {
-                    state.value = None;
-                    if let Some(keys) = &mut state.keys {
-                        keys.clear(work)?;
-                    }
+                    self.kernel.reset(&mut state, work)?;
                     seen.end = frame.start;
                 }
                 for row in seen.end..frame.end {
-                    self.kernel.contribute(
-                        &mut state,
-                        &update,
-                        arg.value_row(row, row),
-                        work,
-                        control,
-                    )?;
+                    self.kernel
+                        .accumulate(&mut state, &update, row, work, control)?;
                 }
-                values.push(state.value);
+                values.push(self.kernel.output(&state));
                 seen = frame;
                 work.step()?;
             }
             Ok(Box::new(Partition {
-                owner: self,
+                owner: self.clone(),
                 values,
                 body,
                 closed: false,
@@ -170,7 +208,7 @@ impl Window {
     }
 }
 
-impl WindowKernelPartition for Partition {
+impl<K: FoldWindow> WindowKernelPartition for Partition<K> {
     fn visit_output_row_offsets(
         &self,
         row: usize,
@@ -181,9 +219,9 @@ impl WindowKernelPartition for Partition {
         let value = self
             .values
             .get(row)
-            .ok_or_else(|| invalid("bitwise window offset outside partition"))?;
-        if self.owner.kernel.operation.is_checksum() {
-            visit(0, if value.is_some() { 8 } else { 0 })?;
+            .ok_or_else(|| invalid("aggregate window offset outside partition"))?;
+        if let Some(bytes) = self.owner.kernel.binary_bytes(*value) {
+            visit(0, bytes)?;
         }
         Ok(())
     }
@@ -199,15 +237,13 @@ impl WindowKernelPartition for Partition {
         let result = observed(control, |work, _| {
             if selection.batch_rows() != self.values.len() || selection.len() > row_capacity {
                 return Err(invalid(
-                    "bitwise window output differs from partition or row grant",
+                    "aggregate window output differs from partition or row grant",
                 ));
             }
-            let values = self.owner.kernel.operation.emit(
-                selection.iter().map(|row| self.values[row]),
-                selection.len(),
-                true,
-                work,
-            )?;
+            let values = self
+                .owner
+                .kernel
+                .emit_window(selection.iter().map(|row| self.values[row]), work)?;
             SelectedValues::try_new_observed(
                 selection,
                 self.owner.contract.result_type().data_type(),
@@ -231,6 +267,6 @@ impl WindowKernelPartition for Partition {
     fn retained_bytes(&self) -> usize {
         self.body.remaining_bytes()
             + self.values.allocator().metadata_bytes()
-            + self.values.capacity() * size_of::<Option<u64>>()
+            + self.values.capacity() * size_of::<K::Output>()
     }
 }

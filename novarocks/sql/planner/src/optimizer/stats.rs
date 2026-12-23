@@ -1592,10 +1592,10 @@ fn values_column_statistics_scalar(
             work.step()?;
             distinct.push(value);
         }
-        // Keep the exact old comparator, including its non-total NaN behavior;
-        // substituting a sort algorithm would change that existing oracle.
+        // A NaN cannot compare equal to every finite value. Sorting needs
+        // a total order even though the NDV reduction below uses tolerance.
         control.checkpoint(CompilePhase::Validate, 0)?;
-        distinct.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        distinct.sort_by(f64::total_cmp);
         control.checkpoint(CompilePhase::Validate, 0)?;
         // Preserve Vec::dedup_by's comparison with the last retained value and
         // the exact EPSILON predicate, including NaN and signed-zero behavior.

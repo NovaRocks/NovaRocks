@@ -682,6 +682,80 @@ fn mixed_distinct_only_merges_the_declared_ordinary_extremum() {
 }
 
 #[test]
+fn mixed_distinct_preserves_both_regression_coordinates_before_merging() {
+    use crate::functions::{aggregate_result_type, test_resolved_aggregate};
+    for name in ["regr_slope", "regr_intercept"] {
+        let mut memo = Memo::new();
+        let child = scan_group(&mut memo);
+        let mut y = col("y");
+        let mut x = col("x");
+        for coordinate in [&mut y, &mut x] {
+            coordinate.value_type =
+                novarocks_scalar_types::FunctionValueType::new(DataType::Float64, true);
+        }
+        let mut count = count_distinct("y");
+        count.source = crate::binding::AggregateArgumentSource::uncertified(
+            vec![y.clone()],
+            vec![],
+            test_resolved_aggregate("count", &[DataType::Float64], true),
+        );
+        let binding = test_resolved_aggregate(name, &[DataType::Float64, DataType::Float64], false);
+        let regression = AggregateCall {
+            name: name.into(),
+            distinct: false,
+            result_type: aggregate_result_type(&binding).clone(),
+            output_column_id: ColumnId::new_for_test(203),
+            source: crate::binding::AggregateArgumentSource::uncertified(
+                vec![y, x],
+                vec![],
+                binding,
+            ),
+        };
+        let expr = MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalAggregate(single_agg(
+                &mut memo,
+                vec![col("g")],
+                vec![count, regression],
+                Vec::new(),
+            )),
+            children: vec![child],
+        };
+        let alternatives = SplitDistinctAgg
+            .apply(
+                &expr,
+                &mut memo,
+                &crate::compiler::SqlCompileControl::unbounded(),
+            )
+            .unwrap();
+        let [root] = alternatives.as_slice() else {
+            panic!("expected one grouped split")
+        };
+        let merge = &memo.groups[root.children[0]].physical_exprs[0];
+        let update = &memo.groups[merge.children[0]].physical_exprs[0];
+        let Operator::LogicalAggregate(original) = &expr.op else {
+            unreachable!()
+        };
+        let arguments = original.aggregates[1].source.arguments();
+        assert_eq!(arguments.len(), 2);
+        assert_ne!(arguments[0], arguments[1]);
+        for (node, mode, index) in [
+            (&update.op, AggMode::Local, 0),
+            (&merge.op, AggMode::DistinctGlobal, 0),
+            (&root.op, AggMode::Global, 1),
+        ] {
+            let Operator::PhysicalHashAggregate(stage) = node else {
+                panic!("expected aggregate")
+            };
+            assert_eq!(stage.mode, mode);
+            assert_eq!(stage.aggregates[index].name, name);
+            assert_eq!(stage.aggregates[index].source.arguments(), arguments);
+            assert_eq!(stage.state_inputs[index].is_some(), mode != AggMode::Local);
+        }
+    }
+}
+
+#[test]
 fn apply_skips_non_distinct_order_sensitive_aggregate() {
     let mut memo = Memo::new();
     let sg = scan_group(&mut memo);

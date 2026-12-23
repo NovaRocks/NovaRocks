@@ -415,17 +415,34 @@ fn single_only_aggregate_keeps_original_update_channels_with_a_mergeable_peer() 
 
 #[test]
 fn bitwise_and_checksum_preserve_the_installed_overload_across_filtered_stages() {
+    check_filtered_stages(
+        "SELECT bitwise_and_agg(k), bitwise_or_agg(k ORDER BY k DESC),
+                bitwise_xor_agg(k), checksum(k) FILTER (WHERE k > 0)
+         FROM fixture.source",
+        4,
+        "builtin.aggregate/checksum/v1",
+    );
+}
+
+#[test]
+fn statistical_aggregates_preserve_eleven_keys_across_filtered_stages() {
+    check_filtered_stages(
+        "SELECT geometric_mean(k ORDER BY k DESC), geometric_mean(r), geometric_mean(d),
+            skewness(k), skewness(d), kurtosis(k), kurtosis(d),
+            regr_slope(r,r) FILTER (WHERE k > 0), regr_slope(d,d) FILTER (WHERE k > 0),
+            regr_intercept(r,r), regr_intercept(d,d)
+         FROM (SELECT k, CAST(k AS REAL) AS r, CAST(k AS DOUBLE) AS d FROM fixture.source) t",
+        11,
+        "builtin.aggregate/regr_slope/v1",
+    );
+}
+
+fn check_filtered_stages(sql: &str, expected: usize, filtered: &str) {
     use novarocks_functions::AggregateKernelPhase;
     use novarocks_local_program::{ProgramCallSite, ProgramStateTemplate};
 
     let catalogue = installed_builtin_owner_catalogue();
-    let source = sql_source_in(
-        crate::fixtures::product_functions(),
-        "SELECT bitwise_and_agg(k), bitwise_or_agg(k ORDER BY k DESC),
-                bitwise_xor_agg(k), checksum(k) FILTER (WHERE k > 0)
-         FROM fixture.source",
-        DataType::Int64,
-    );
+    let source = sql_source_in(crate::fixtures::product_functions(), sql, DataType::Int64);
     let programs = programs_with_checked_catalogue(&source, &catalogue);
     let mut phases = aggregates(source.plan()).collect::<Vec<_>>();
     phases.sort_by_key(|(_, _, calls)| calls[0].binding.phase.produces_final_result());
@@ -433,8 +450,18 @@ fn bitwise_and_checksum_preserve_the_installed_overload_across_filtered_stages()
         panic!("expected Partial and Final stages after removing argument ordering");
     };
     assert_ne!(producer.id(), consumer.id());
-    assert_eq!(partial.len(), 4);
-    assert_eq!(merge.len(), 4);
+    assert_eq!(partial.len(), expected);
+    assert_eq!(merge.len(), expected);
+    let identities = partial
+        .iter()
+        .map(|call| {
+            (
+                &call.binding.function.function_id,
+                &call.binding.function.overload,
+            )
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(identities.len(), expected);
     for (fragment, node, calls) in &phases {
         let program = &programs[&fragment.id()];
         let local = local_aggregate(program, node);
@@ -475,7 +502,7 @@ fn bitwise_and_checksum_preserve_the_installed_overload_across_filtered_stages()
                 assert_eq!(contract.phase(), AggregateKernelPhase::Partial);
                 assert_eq!(
                     call.filter_root.is_some(),
-                    binding.function_id.as_str() == "builtin.aggregate/checksum/v1"
+                    binding.function_id.as_str() == filtered
                 );
             } else {
                 assert_eq!(contract.phase(), AggregateKernelPhase::Final);
