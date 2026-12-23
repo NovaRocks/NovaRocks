@@ -27,7 +27,7 @@ use novarocks_coordination_types::{
     logical_port::AttemptToLogical,
 };
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::{NodeExecutionRef, TaskIdentity, root_result::RootResultEnd};
+use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 
 /// Logical failure and the failed attempt's accepted original cause are distinct.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,7 +78,6 @@ pub enum RelayRequest {
     },
     /// The caller already owns its original consumer queue position.
     RequestVisibility,
-    DeliveryFailed(FailureReport),
     RootWithdrawn {
         root: TaskIdentity,
     },
@@ -88,9 +87,6 @@ pub enum RelayRequest {
         end: RootResultEnd,
         accepted_packets: u64,
         delivered_through: Option<u64>,
-    },
-    Stopped {
-        all_deliveries_settled: bool,
     },
 }
 
@@ -198,14 +194,6 @@ pub enum RegistryClose {
     Shutdown,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RegistryNodeExecutionConvergence {
-    NeverEstablished,
-    ClosureAcknowledged,
-    WorkerProcessReplaced,
-    RemoteTrackingEnded,
-}
-
 #[derive(Clone, Debug)]
 pub enum LogicalInput {
     Started,
@@ -230,11 +218,6 @@ pub enum LogicalInput {
         activation: AttemptActivationIdentity,
         request: InternalRequest,
     },
-    RegistryNodeExecution {
-        activation: AttemptActivationIdentity,
-        node_execution: NodeExecutionRef,
-        convergence: RegistryNodeExecutionConvergence,
-    },
     RegistryJoinReadiness {
         source: LogicalSourceId,
         token: LogicalRequestToken,
@@ -244,10 +227,6 @@ pub enum LogicalInput {
     RegistryClose(RegistryClose),
     ConsumerClosed {
         source: LogicalSourceId,
-    },
-    Snapshot {
-        source: LogicalSourceId,
-        token: LogicalRequestToken,
     },
     Timer,
 }

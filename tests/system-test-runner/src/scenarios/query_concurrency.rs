@@ -69,6 +69,10 @@ const SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 const FIXED_RUNTIME_THREAD_ALLOWANCE: u64 = 12;
 const IO_TIMEOUT_CAP: Duration = Duration::from_secs(10);
 const QUERY_TIMEOUT_SECONDS: u64 = 5;
+// Expire waiters well before the end of the holders' window. Equal relative
+// deadlines can admit a waiter with less than one wire millisecond left,
+// making an RPC failure the legitimate first cause instead of its deadline.
+const QUEUED_TIMEOUT_SECONDS: u64 = QUERY_TIMEOUT_SECONDS / 2;
 const TERMINAL_TIMEOUT_SECONDS: u64 = 1;
 const REMOTE_CLEANUP_TIMEOUT_MS: u64 = 500;
 // One bounded async runtime drives every client through its first GET and
@@ -682,7 +686,7 @@ fn run_tier(
 ) -> Result<TierWindow> {
     let timeout = bounded_io_timeout(context, "connect held query clients")?;
     let runtime = bounded_client_runtime()?;
-    let readers = runtime.block_on(start_held_query_readers(
+    let mut clients = runtime.block_on(prepare_tier_clients(
         context.sql_user(),
         context.trino_port(),
         timeout,
@@ -690,8 +694,15 @@ fn run_tier(
         context.scenario_root().join(format!("tier-{tier}-http")),
         tier,
     ))?;
+    let waiting = clients.split_off(CONCURRENCY_LIMIT);
     let start_millis = monitor.elapsed_millis();
-    let admission = await_governance(context, tier, &readers).and_then(|observed| {
+    let mut readers = runtime.block_on(start_held_query_readers(clients));
+    // Establish the owners before starting the entire queued wave. Join all
+    // readers below even if either admission observation fails.
+    let admission = (|| -> Result<()> {
+        await_governance(context, CONCURRENCY_LIMIT, &readers)?;
+        readers.extend(runtime.block_on(start_held_query_readers(waiting)));
+        let observed = await_governance(context, tier, &readers)?;
         assert_bounds(&observed, tier)?;
         context.action(format!(
             "tier {tier} reached exact root admission with execution={} waiting={} peak_waiting={} result_window_positions={:?}",
@@ -701,7 +712,7 @@ fn run_tier(
             verify_zero_timeout_with_occupied_permits(context, &runtime, &readers, tier)?;
         }
         Ok(())
-    });
+    })();
     let outcomes = runtime.block_on(read_timeout_outcomes(readers));
     let mut terminal_failures = Vec::new();
     for (index, outcome) in outcomes.iter().enumerate() {
@@ -812,14 +823,14 @@ fn bounded_client_runtime() -> Result<TokioRuntime> {
 
 type TierReader = JoinHandle<(TierClient, Result<()>)>;
 
-async fn start_held_query_readers(
+async fn prepare_tier_clients(
     user: &str,
     port: u16,
     timeout: Duration,
     deadline: Instant,
     root: std::path::PathBuf,
     tier: usize,
-) -> Result<Vec<TierReader>> {
+) -> Result<Vec<(TierClient, u64)>> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -839,27 +850,35 @@ async fn start_held_query_readers(
             deadline,
             root.join(format!("{index:03}")),
         )?;
-        let result = actor.prepare(QUERY_TIMEOUT_SECONDS).await;
+        let seconds = if index < CONCURRENCY_LIMIT {
+            QUERY_TIMEOUT_SECONDS
+        } else {
+            QUEUED_TIMEOUT_SECONDS
+        };
+        let result = actor.prepare(seconds).await;
         let result = settle_tier_actor(&mut actor, result).await;
         super::paimon::scan_statement_actor::combine(result, actor.persist())?;
-        clients.push(actor);
+        clients.push((actor, seconds));
     }
+    Ok(clients)
+}
 
-    let gate = Arc::new(Barrier::new(tier + 1));
+async fn start_held_query_readers(clients: Vec<(TierClient, u64)>) -> Vec<TierReader> {
+    let gate = Arc::new(Barrier::new(clients.len() + 1));
     let reads = clients
         .into_iter()
-        .map(|mut actor| {
+        .map(|(mut actor, seconds)| {
             let gate = Arc::clone(&gate);
             tokio::spawn(async move {
                 gate.wait().await;
-                let result = actor.run_timeout(HELD_QUERY, QUERY_TIMEOUT_SECONDS).await;
+                let result = actor.run_timeout(HELD_QUERY, seconds).await;
                 let result = settle_tier_actor(&mut actor, result).await;
                 (actor, result)
             })
         })
         .collect();
     gate.wait().await;
-    Ok(reads)
+    reads
 }
 
 async fn settle_tier_actor(actor: &mut TierClient, primary: Result<()>) -> Result<()> {
@@ -927,6 +946,8 @@ fn await_governance(
         // can briefly hold one while probing an empty job queue, so account
         // for those roots explicitly while requiring every query root.
         if state.workload.active.statement == tier
+            && state.workload.governance.execution == CONCURRENCY_LIMIT
+            && state.workload.governance.queued_queries == tier - CONCURRENCY_LIMIT
             && state.workload.governance.root_responsibilities
                 == tier + state.workload.active.background
         {

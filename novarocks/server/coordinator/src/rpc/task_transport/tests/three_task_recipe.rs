@@ -501,7 +501,6 @@ impl TaskWirePeer {
     pub(super) fn subscribe_three_task_root(
         &self,
         request: proto::SubscribeTaskStatusRequest,
-        close_after_initial: bool,
     ) -> Result<Response<StatusStream>, Status> {
         let decoded = decode_revision_status_subscription(
             &request,
@@ -571,7 +570,7 @@ impl TaskWirePeer {
         sender
             .try_send(Ok(revision_bookmark(decoded.generation, script.revision)))
             .expect("finite Bookmark snapshot fits");
-        if !script.released && !close_after_initial {
+        if !script.released {
             held.push(sender);
         }
         drop(state);

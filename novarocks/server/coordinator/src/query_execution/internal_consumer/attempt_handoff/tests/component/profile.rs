@@ -30,7 +30,6 @@ use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     sync::{Arc, Mutex},
-    task::Poll,
     time::Duration,
 };
 
@@ -99,147 +98,47 @@ impl TaskResultTransport for HeldOriginalFinalInfo {
 
 struct OriginalProfileProgressTrace<'a> {
     stage: &'static str,
-    binding: &'a crate::query_execution::logical_binding::LogicalAttemptBindingCell,
-    installed: &'a crate::task_execution::host::install::InstalledAttemptHost,
+    installed: &'a crate::task_execution::activation::ActivationSlot,
     peer: &'a crate::rpc::task_transport::tests::Loopback,
 }
 impl OriginalProfileProgressTrace<'_> {
     fn report(&self) {
-        let bound = self.binding.bound().unwrap();
         eprintln!(
-            "original independent Profile wait expired: stage={}, lp={:?}, ap={:?}, subscription={:?}, actual_ap_exit={}, peer_root_progress={:?}, peer_release={}, original_failure={}",
+            "Profile wait expired at {}, resources exited={}, root={:?}, release={}",
             self.stage,
-            bound.runtime.snapshot(bound.registration.actor()),
-            bound.runtime.snapshot(self.installed.fixture_sources.0),
-            bound.runtime.snapshot(self.installed.fixture_sources.1),
-            *self.installed.fixture_exit.observe_actual_exit().borrow(),
+            self.installed.exit.confirmed(),
             self.peer.single_root_result_progress(),
-            self.peer.single_root_release_observed(),
-            self.binding.original_failure_for_fixture(),
+            self.peer.single_root_release_observed()
         );
-        for actor in [
-            bound.registration.actor(),
-            self.installed.fixture_sources.0,
-            self.installed.fixture_sources.1,
-        ] {
-            eprintln!(
-                "original independent Profile actor inputs: actor={actor:?}, actual={:?}",
-                bound.runtime.input_inventory(actor, None, 8)
-            );
-            if let Ok(inputs) = bound.runtime.input_inventory(actor, None, 8) {
-                let standing = bound.runtime.standing_input_inventory(actor, None, 32);
-                for input in inputs {
-                    eprintln!(
-                        "original independent Profile input retirement: actor={actor:?}, input={:?}, preflight={:?}, header_authors={:?}, matching_standing={:?}",
-                        input.input,
-                        bound.runtime.input_retirement_status(actor, input.input),
-                        bound.runtime.input_header_authors(actor, input.input, 8),
-                        standing
-                            .as_ref()
-                            .ok()
-                            .and_then(|rows| rows.iter().find(|row| {
-                                Some(row.standing_input_id) == input.standing_input_id
-                            })),
-                    );
-                }
-            }
-            if let Ok(batches) = bound.runtime.committed_batches(actor, None, 8) {
-                for (ordinal, input) in batches {
-                    eprintln!(
-                        "original independent Profile batch effects: actor={actor:?}, ordinal={ordinal:?}, input={input:?}, actual={:?}",
-                        bound.runtime.committed_effects(actor, input)
-                    );
-                    for (descriptor, _) in bound
-                        .runtime
-                        .committed_effects(actor, input)
-                        .unwrap_or_default()
-                    {
-                        use crate::control_runtime::actor::CoordinatorEffect;
-                        if let Ok(Some(effect)) =
-                            bound
-                                .runtime
-                                .pending_effect_metadata(actor, input, descriptor.id)
-                        {
-                            let kind = match effect {
-                                CoordinatorEffect::Attempt(original) => {
-                                    format!("{:?}", original.protocol.body)
-                                }
-                                CoordinatorEffect::AttemptNotice(notice) => {
-                                    format!("AttemptNotice report={}", notice.requires_reporting())
-                                }
-                                _ => format!("{:?}", std::mem::discriminant(&effect)),
-                            };
-                            eprintln!(
-                                "original Profile pending: actor={actor:?} input={input:?} action={:?} metadata={kind}",
-                                descriptor.id
-                            );
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
 async fn drive_original_profile_source<F: Future>(
-    fixture: &mut crate::fixtures::CoordinatorFixture,
     clock: &crate::task_execution::clock::ManualClock,
-    advance_indexed_clock: bool,
+    advance_clock: bool,
     future: F,
 ) -> F::Output {
-    drive_original_profile_source_with_trace(fixture, clock, advance_indexed_clock, future, None)
-        .await
+    drive_original_profile_source_with_trace(clock, advance_clock, future, None).await
 }
 
 async fn drive_original_profile_source_with_trace<F: Future>(
-    fixture: &mut crate::fixtures::CoordinatorFixture,
     clock: &crate::task_execution::clock::ManualClock,
-    advance_indexed_clock: bool,
+    advance_clock: bool,
     future: F,
     trace: Option<OriginalProfileProgressTrace<'_>>,
 ) -> F::Output {
-    use crate::fixtures::{ProgressBudget, ProgressSelection};
-    use novarocks_coordination_types::MonotonicClock;
-    let mut future = Box::pin(future);
-    let result = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Poll::Ready(result) = futures::poll!(future.as_mut()) {
-                return result;
-            }
-            let actual = fixture
-                .progress(ProgressSelection::All, ProgressBudget::default())
-                .await;
-            if advance_indexed_clock
-                && actual.actors == 0
-                && actual.hosts == 0
-                && let Some(next) = fixture.runtime().next_deadline()
-                && std::time::Duration::from_nanos(next.0) > clock.now().since_origin()
-            {
-                clock.advance(Duration::from_nanos(
-                    next.0 - u64::try_from(clock.now().since_origin().as_nanos()).unwrap(),
-                ));
-            }
-            tokio::task::yield_now().await;
-        }
-    })
+    let result = crate::fixtures::drive_until_with_original_clock(
+        future,
+        std::time::Instant::now() + Duration::from_secs(10),
+        advance_clock.then_some(clock),
+    )
     .await;
-    if result.is_err() {
-        eprintln!(
-            "original Profile progress wait expired: future={}, clock={:?}, indexed_deadline={:?}, advance_indexed_clock={}, unresolved_work={:?}, ledger_empty={}",
-            std::any::type_name::<F>(),
-            clock.now(),
-            fixture.runtime().next_deadline(),
-            advance_indexed_clock,
-            fixture.ledger().unresolved_work(),
-            fixture.ledger().is_empty(),
-        );
-        if let Some(trace) = trace {
-            trace.report();
-        }
+    if result.is_none()
+        && let Some(trace) = trace
+    {
+        trace.report();
     }
-    result.unwrap_or_else(|_| {
-        panic!("Profile component watchdog: same installed Profile Source progress")
-    })
+    result.expect("original profile publication or exit timed out")
 }
 
 /// Same actual recipe/consumer/Root/Source for both original named tests.
@@ -263,7 +162,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
     let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
-    let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
     // These are the original first-two fixture budgets, not defaults and not
     // the independent pumps diagnostic case's 10ms/60s policy.
     let diagnostic_budget = Duration::from_secs(1);
@@ -276,12 +174,10 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         mut supervisor,
         client,
         capacity,
-        handle,
         descriptor,
     } = prepare_original_recipe_process_with_budgets(
         &data,
         descriptor,
-        history,
         None,
         diagnostic_budget,
         remote_budget,
@@ -302,7 +198,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
             process: &process,
             data: &data,
             clock: &clock,
-            handle,
             descriptor,
             client,
         },
@@ -326,7 +221,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         .probe
         .credentials_requested
         .store(true, Ordering::Release);
-    let installed = fixture.activate_attempt(&logical, (), false).await;
+    let installed = fixture.activate_attempt(&logical).await;
     let graph = logical.probe.graph_capture.lock().unwrap().take().unwrap();
     let observer = logical
         .probe
@@ -343,15 +238,14 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         .collect::<Vec<_>>();
     assert!(!expected.is_empty());
     peer.enable_single_root_lifecycle(root, novarocks_result_types::RootOutputKind::CountOnly);
+    // These assertions require the peer to observe the final ACK. A normal
+    // Release is otherwise free to close the stream before that last read.
+    let _release = peer.hold_single_root_release_for_final_ack().unwrap();
     logical.probe.release_activation();
-    let mut original = drive_original_profile_source(
-        &mut fixture,
-        clock.as_ref(),
-        false,
-        logical.ready.take().unwrap(),
-    )
-    .await
-    .unwrap();
+    let mut original =
+        drive_original_profile_source(clock.as_ref(), false, logical.ready.take().unwrap())
+            .await
+            .unwrap();
     let token = *original
         .ready_token()
         .expect("same actual Relay/consumer cut");
@@ -393,7 +287,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     ));
     // Final AP starts diagnostic work only AFTER original Ready. Holding this
     // same real Source job cannot revoke Ready or consume the receiving offer.
-    drive_original_profile_source(&mut fixture, clock.as_ref(), false, async {
+    drive_original_profile_source(clock.as_ref(), false, async {
         while !probe.entered.load(Ordering::SeqCst) {
             tokio::task::yield_now().await;
         }
@@ -404,7 +298,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     assert!(!probe.exited.load(Ordering::SeqCst));
     assert!(received.current_diagnostics().unwrap().is_none());
     assert!(
-        !*installed.fixture_exit.observe_actual_exit().borrow(),
+        !installed.exit.confirmed(),
         "held original diagnostic work prevents an actual AP Scope exit"
     );
     let mut release = Some(release);
@@ -422,7 +316,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     );
     assert_eq!(clock.now(), token.diagnostic_deadline());
     let first = drive_original_profile_source_with_trace(
-        &mut fixture,
         clock.as_ref(),
         false,
         async {
@@ -435,7 +328,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         },
         Some(OriginalProfileProgressTrace {
             stage: "first snapshot",
-            binding: &logical.binding,
             installed: &installed,
             peer: &peer,
         }),
@@ -462,11 +354,10 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     if let Some(release) = release {
         assert!(!probe.completed.load(Ordering::SeqCst));
         assert!(!probe.exited.load(Ordering::SeqCst));
-        assert!(!*installed.fixture_exit.observe_actual_exit().borrow());
+        assert!(!installed.exit.confirmed());
         release.send(()).unwrap();
     }
     drive_original_profile_source_with_trace(
-        &mut fixture,
         clock.as_ref(),
         false,
         async {
@@ -476,7 +367,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         },
         Some(OriginalProfileProgressTrace {
             stage: "original read exit",
-            binding: &logical.binding,
             installed: &installed,
             peer: &peer,
         }),
@@ -500,14 +390,13 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         graph,
     ));
     let receipt = drive_original_profile_source(
-        &mut fixture,
         clock.as_ref(),
         true,
         std::future::poll_fn(|cx| exit.poll_exit(cx)),
     )
     .await
     .unwrap();
-    assert!(*installed.fixture_exit.observe_actual_exit().borrow());
+    assert!(installed.exit.confirmed());
     // The Source's real result/Join/body/captures have now retired, not only
     // the test future's inner Drop probe. Its late Gone reply cannot replace
     // the immutable snapshot even after the publisher actually exits.
@@ -530,7 +419,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     assert_eq!(peer.single_root_result_progress(), (true, 1));
     drop((receipt, exit, installed, logical, window, capacity));
     drive_original_profile_source(
-        &mut fixture,
         clock.as_ref(),
         true,
         supervisor.shutdown_until(std::time::Instant::now() + Duration::from_secs(5)),
@@ -538,12 +426,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     .await
     .unwrap();
     drop(supervisor);
-    process.close_original_host_registration_for_fixture();
     fixture.finish().await;
-    let history = crate::fixtures::history::CapturedHistory::drain(&fixture.history(), usize::MAX);
-    history
-        .check_completed_runtime(fixture.runtime(), fixture.ledger())
-        .unwrap();
     drop(fixture);
     business.release();
     tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
@@ -559,7 +442,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         .await
         .unwrap();
     assert!(peer.settle().await);
-    assert!(process.original_registries_empty_for_fixture());
+    assert!(process.running.remaining().is_empty());
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -575,16 +458,17 @@ async fn fixed_profile_deadline_freezes_pending_before_the_original_rpc_returns_
 /// Explicit caller custody of one existing actual process/recipe. This groups
 /// originals only; every installation/progress/exit uses the shared fixture.
 struct IndependentProfileSource {
+    _release: crate::rpc::task_transport::tests::SingleRootReleaseGuard,
     data: crate::rpc::data_runtime::CoordinatorDataRuntime,
     peer: crate::rpc::task_transport::tests::Loopback,
     fixture: crate::fixtures::CoordinatorFixture,
-    process: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
+    process: Arc<crate::coordination::install::Process>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     workload: novarocks_workload_control::WorkloadControl,
     supervisor: novarocks_query::coordination::LogicalExecutionSupervisor,
     capacity: novarocks_workload_control::ResultCapacityHandle,
     logical: crate::fixtures::recipe::ActualLogicalCase,
-    installed: Arc<crate::task_execution::host::install::InstalledAttemptHost>,
+    installed: Arc<crate::task_execution::activation::ActivationSlot>,
     output: crate::query_execution::internal_consumer::profile::ProfileComputationOutput,
     consumer: Arc<dyn InternalComputationConsumer>,
     scope: novarocks_workload_control::WorkScope,
@@ -609,7 +493,6 @@ impl IndependentProfileSource {
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
         let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
-        let history = novarocks_control_runtime::history::HistoryCapture::new(32_768);
         let PreparedOriginalRecipeProcess {
             mut fixture,
             process,
@@ -618,12 +501,10 @@ impl IndependentProfileSource {
             supervisor,
             client,
             capacity,
-            handle,
             descriptor,
         } = prepare_original_recipe_process_with_namespace(
             &data,
             descriptor,
-            history,
             None,
             namespace,
             (Duration::from_secs(1), Duration::from_secs(5)),
@@ -643,7 +524,6 @@ impl IndependentProfileSource {
                 process: &process,
                 data: &data,
                 clock: &clock,
-                handle,
                 descriptor,
                 client,
             },
@@ -667,12 +547,13 @@ impl IndependentProfileSource {
             .probe
             .credentials_requested
             .store(true, Ordering::Release);
-        let installed = fixture.activate_attempt(&logical, (), false).await;
+        let installed = fixture.activate_attempt(&logical).await;
         let graph = logical.probe.graph_capture.lock().unwrap().take().unwrap();
         let root = graph.root;
         let expected = graph.tasks.iter().map(|task| task.identity()).collect();
         peer.enable_single_root_lifecycle(root, novarocks_result_types::RootOutputKind::CountOnly);
         Self {
+            _release: peer.hold_single_root_release_for_final_ack().unwrap(),
             data,
             peer,
             fixture,
@@ -697,13 +578,11 @@ impl IndependentProfileSource {
     ) -> Result<novarocks_query::api::ExecutionOutputObligation, QueryExecutionError> {
         let ready = self.logical.ready.take().unwrap();
         drive_original_profile_source_with_trace(
-            &mut self.fixture,
             self.clock.as_ref(),
             false,
             ready,
             Some(OriginalProfileProgressTrace {
                 stage: "independent original Ready",
-                binding: &self.logical.binding,
                 installed: &self.installed,
                 peer: &self.peer,
             }),
@@ -723,20 +602,18 @@ impl IndependentProfileSource {
             .expect("same independent original exit observer");
         drop((output, received, self.output, self.consumer));
         let receipt = drive_original_profile_source_with_trace(
-            &mut self.fixture,
             self.clock.as_ref(),
             true,
             std::future::poll_fn(|cx| exit.poll_exit(cx)),
             Some(OriginalProfileProgressTrace {
                 stage: "independent original actual exit",
-                binding: &self.logical.binding,
                 installed: &self.installed,
                 peer: &self.peer,
             }),
         )
         .await
         .unwrap();
-        assert!(*self.installed.fixture_exit.observe_actual_exit().borrow());
+        assert!(self.installed.exit.confirmed());
         if successful {
             assert_eq!(self.peer.single_root_result_progress(), (true, 1));
         }
@@ -749,7 +626,6 @@ impl IndependentProfileSource {
             self.capacity,
         ));
         drive_original_profile_source(
-            &mut self.fixture,
             self.clock.as_ref(),
             true,
             self.supervisor
@@ -758,13 +634,7 @@ impl IndependentProfileSource {
         .await
         .unwrap();
         drop(self.supervisor);
-        self.process.close_original_host_registration_for_fixture();
         self.fixture.finish().await;
-        let history =
-            crate::fixtures::history::CapturedHistory::drain(&self.fixture.history(), usize::MAX);
-        history
-            .check_completed_runtime(self.fixture.runtime(), self.fixture.ledger())
-            .unwrap();
         drop(self.fixture);
         self.business.release();
         watchdog(
@@ -784,7 +654,7 @@ impl IndependentProfileSource {
             .await
             .unwrap();
         assert!(self.peer.settle().await);
-        assert!(self.process.original_registries_empty_for_fixture());
+        assert!(self.process.running.remaining().is_empty());
     }
 }
 

@@ -15,21 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Query application contracts for the FE-owned logical actor carrier.
-//! No control-runtime types cross this interface.
+//! Query application contracts for an installed logical execution.
 
 pub use crate::coordination::LogicalRegistryCommit;
 use crate::coordination::executor::ConsumerObservationPort;
 use crate::coordination::executor::LogicalExecutors;
 use novarocks_coordination_types::{AttemptActivationIdentity, QueryExecutionError};
-use novarocks_execution_types::NodeExecutionRef;
 use novarocks_logical_execution::{
     LogicalRequestToken, LogicalSourceId,
     cancel::LogicalCancellationReason,
-    input::{
-        InternalRequest, LogicalInput, RegistryClose, RegistryNodeExecutionConvergence,
-        RelayRequest,
-    },
+    input::{InternalRequest, LogicalInput, RegistryClose, RelayRequest},
     start::{LogicalStart, StartRefusal},
 };
 use std::{
@@ -41,19 +36,17 @@ use std::{
 
 pub type LogicalFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-/// One standing source position. The variant determines its admitted input
-/// class; node execution fan-in is serialized by the original source owner.
+/// The registered source determines which inputs it can submit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalSourceKind {
     AttemptData(AttemptActivationIdentity),
     Cancellation,
     Consumer,
     Registry,
-    Snapshot,
 }
 
-/// Only continuous sources use this envelope. One-shot executor results return
-/// to their original pre-reserved action position, never through a new source.
+/// Continuous sources use this envelope. The writer handles each job
+/// result separately, together with its original action.
 #[derive(Clone, Debug)]
 pub enum LogicalHostFact {
     Relay {
@@ -67,19 +60,11 @@ pub enum LogicalHostFact {
         request: InternalRequest,
     },
     Cancelled(LogicalCancellationReason),
-    RegistryNodeExecution {
-        activation: AttemptActivationIdentity,
-        node_execution: NodeExecutionRef,
-        convergence: RegistryNodeExecutionConvergence,
-    },
     RegistryJoinReadiness {
         token: LogicalRequestToken,
         close_ingress: bool,
     },
     ConsumerClosed,
-    Snapshot {
-        token: LogicalRequestToken,
-    },
 }
 
 impl LogicalHostFact {
@@ -107,15 +92,6 @@ impl LogicalHostFact {
                 request,
             },
             Self::Cancelled(reason) => LogicalInput::Cancelled(reason),
-            Self::RegistryNodeExecution {
-                activation,
-                node_execution,
-                convergence,
-            } => LogicalInput::RegistryNodeExecution {
-                activation,
-                node_execution,
-                convergence,
-            },
             Self::RegistryJoinReadiness {
                 token,
                 close_ingress,
@@ -125,7 +101,6 @@ impl LogicalHostFact {
                 close_ingress,
             },
             Self::ConsumerClosed => LogicalInput::ConsumerClosed { source },
-            Self::Snapshot { token } => LogicalInput::Snapshot { source, token },
         }
     }
     pub fn belongs_to(&self, kind: LogicalSourceKind) -> bool {
@@ -135,11 +110,7 @@ impl LogicalHostFact {
             }
             (Self::Internal { .. } | Self::ConsumerClosed, LogicalSourceKind::Consumer)
             | (Self::Cancelled(_), LogicalSourceKind::Cancellation)
-            | (
-                Self::RegistryNodeExecution { .. } | Self::RegistryJoinReadiness { .. },
-                LogicalSourceKind::Registry,
-            )
-            | (Self::Snapshot { .. }, LogicalSourceKind::Snapshot) => true,
+            | (Self::RegistryJoinReadiness { .. }, LogicalSourceKind::Registry) => true,
             _ => false,
         }
     }
@@ -178,9 +149,8 @@ pub enum LogicalInstallRefusal {
     Resource(QueryExecutionError),
 }
 
-/// Published only after the original actor Scope and children are removed and
-/// all original work/captures have actually exited. Failure never claims a
-/// positive remote closure absent from its retained protocol facts.
+/// Result of joining the installed execution. Failure can leave work with
+/// the reaper and preserves the observed remote closure facts.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LogicalExit {
     Completed,
@@ -203,26 +173,12 @@ pub trait InstalledLogicalExecution: Send + Sync {
     ) -> Result<Box<dyn LogicalFactSource>, LogicalSourceRefusal>;
     /// Coalescing close, with Shutdown stronger than Retire.
     fn request_close(&self, close: RegistryClose);
-    /// Uses the SAME registered Registry source and its prepaid reply. Completion
-    /// means the exact core reply arrived, not merely that input was handed off.
+    /// A probe waits for its own reply. Cancelling the waiter leaves that
+    /// reply with the installed execution until the next probe collects it.
     fn join_readiness(
         &self,
         close_ingress: bool,
     ) -> LogicalFuture<'_, Result<LogicalJoinReadiness, LogicalSourceClosed>>;
-    /// Close only the SAME Registry ingress after the carrier has verified
-    /// its actual original actor failure fence. This grants no join readiness,
-    /// resource exit, actor exit or retirement. Unsupported carriers refuse.
-    fn begin_owner_failed_registry_close(&self) -> Result<(), LogicalSourceClosed> {
-        Err(LogicalSourceClosed)
-    }
-    /// Settle original accepted sends/probes without polling a failed Core.
-    /// Ready certifies ingress only; poll_exit remains independently required.
-    fn poll_owner_failed_registry_closed(
-        &self,
-        _: &mut Context<'_>,
-    ) -> Poll<Result<(), LogicalSourceClosed>> {
-        Poll::Ready(Err(LogicalSourceClosed))
-    }
     fn poll_exit(&self, cx: &mut Context<'_>) -> Poll<LogicalExit>;
 }
 
@@ -234,40 +190,11 @@ pub trait LogicalRuntimeInstall: Send + Sync {
     ) -> Result<Arc<dyn InstalledLogicalExecution>, LogicalInstallRefusal>;
 }
 
-/// The original startup observer finished without an independent Backend
-/// failure. Neither outcome proves attempt terminal state, computation Ready,
-/// resource exit or a successful query; those retain their original authors.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttemptStartupOutcome {
-    Ready,
-    /// The attempt protocol closed its startup before readiness. Its terminal
-    /// facts still arrive through the original two-core port, in either order.
-    ClosedByProtocol,
-}
-
-/// Per-request mechanical access to the SAME installed attempt sources. This
-/// port owns no active attempt, rich preparation or Scope. Protocol terminal
-/// and remote closure facts still arrive exclusively through the two-core port.
+/// Actual resource exit for the installed attempt. The execution writer
+/// drives startup, readiness and terminal events directly.
 pub trait BackendInstalledAttemptPort: Send + Sync {
-    /// Release the original initialized startup and observe that startup work.
-    /// Protocol closure is an explicit normal observation, not an independent
-    /// Backend error or invented readiness. A missing observer, failed actor or
-    /// broken binding remains an error. Returning never certifies attempt
-    /// resources, Actor or Scope exit.
-    fn start(
-        &self,
-        activation: AttemptActivationIdentity,
-    ) -> LogicalFuture<'_, Result<AttemptStartupOutcome, QueryExecutionError>>;
-
-    /// Bind the full SAME cut to the existing original publisher.
-    fn record_ready(
-        &self,
-        original: crate::api::ComputationReadyToken,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>>;
-
-    /// Wait for the original AP's committed retirement-ready fence before
-    /// requesting mechanical host closure, then require actual HostExit.
-    /// Source disappearance, a close request or a deadline is never success.
+    /// Wait for the original release job. A close request or a deadline
+    /// is not evidence that the resources have exited.
     fn resources_exited(
         &self,
         activation: AttemptActivationIdentity,

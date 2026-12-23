@@ -1098,9 +1098,7 @@ mod owner_cut_tests {
             execution.graph(),
         )
         .unwrap();
-        control
-            .request(AttemptRequestToken::new(generation(1)))
-            .unwrap();
+        control.request().unwrap();
         let finished = TaskStatus::try_new(
             root,
             TaskStatusVersion::new(3).unwrap(),
@@ -1143,9 +1141,7 @@ mod owner_cut_tests {
             execution.graph(),
         )
         .unwrap();
-        control
-            .request(AttemptRequestToken::new(generation(1)))
-            .unwrap();
+        control.request().unwrap();
         let finished = TaskStatus::try_new(
             root,
             TaskStatusVersion::new(3).unwrap(),

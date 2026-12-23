@@ -27,6 +27,9 @@ INSERT INTO ice_rest_large_writer.rwm13_${uuid0}.t
 SELECT generate_series FROM TABLE(sequence(1, 16385)) AS generate_series(generate_series);
 
 -- query 2
+-- Limit the verification scan of 16,385 tiny files per table to one driver
+-- per pipeline on each worker. The original write uses the default DOP.
+WITH SESSION novarocks_pipeline_dop = 1
 SELECT count(*) AS n, sum(p) AS partition_sum FROM ice_rest_large_writer.rwm13_${uuid0}.t;
 
 -- query 3

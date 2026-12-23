@@ -29,7 +29,22 @@ impl Progress {
         context: &mut ScenarioContext,
         session: &mut SqlSession,
     ) -> Result<()> {
-        self.with_sibling(context, session, verify_failure)
+        let before = workload(context)?;
+        let detached = context.detached_work("attempt-panic-before")?;
+        self.with_sibling(context, session, verify_failure)?;
+        loop {
+            let actual = workload(context)?;
+            if actual == before {
+                break;
+            }
+            wait(context, "restore statement and governance counts")
+                .with_context(|| format!("expected {before:?}, observed {actual:?}"))?;
+        }
+        detached.assert_unchanged(&context.detached_work("attempt-panic-after")?)?;
+        context.action(format!(
+            "Restored statement and obligation counts {before:?} with unchanged detached work"
+        ));
+        Ok(())
     }
 }
 
@@ -97,5 +112,64 @@ fn verify_failure(
             context,
             "the same Worker to apply Abort and retain the original Task",
         )?;
+    }
+}
+
+fn workload(context: &mut ScenarioContext) -> Result<(usize, usize)> {
+    #[derive(serde::Deserialize)]
+    struct Cluster {
+        schema_version: u8,
+        workload: Workload,
+    }
+    #[derive(serde::Deserialize)]
+    struct Workload {
+        active: Active,
+        governance: Governance,
+    }
+    #[derive(serde::Deserialize)]
+    struct Active {
+        statement: usize,
+    }
+    #[derive(serde::Deserialize)]
+    struct Governance {
+        obligations: usize,
+    }
+    let timeout = context
+        .remaining("read FE workload")?
+        .min(Duration::from_secs(10));
+    let response = context
+        .handle()
+        .coordinator_management_get("/novarocks/v1/cluster", timeout)?;
+    ensure!(
+        response.status == 200,
+        "FE workload returned HTTP {}",
+        response.status
+    );
+    let cluster: Cluster = serde_json::from_str(&response.body)?;
+    ensure!(
+        cluster.schema_version == 7,
+        "unexpected FE workload schema {}",
+        cluster.schema_version
+    );
+    Ok((
+        cluster.workload.active.statement,
+        cluster.workload.governance.obligations,
+    ))
+}
+
+pub(super) fn check_shutdown(context: &mut ScenarioContext) -> Result<()> {
+    #[cfg(unix)]
+    {
+        context.finish_work_audit()?;
+        let deadline = context.deadline();
+        context.handle().begin_fe_drain()?;
+        context.handle().wait_fe_exit_until(deadline)?;
+        context.action("The original FE exited successfully after SIGTERM");
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = context;
+        bail!("checking FE exit after SIGTERM requires Unix")
     }
 }

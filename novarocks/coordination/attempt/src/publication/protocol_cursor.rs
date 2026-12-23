@@ -15,14 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A charged continuation at the original protocol-publication point, before
-//! the same round's covered reconciliation, ordinary pumps and queue expiry.
-//! The original QExec remains the sole accepted-status owner. While the dirty
-//! root is borrowed, the Core must select only independent control/custody and
-//! this publication's continuation; it must not mutate primary protocol facts.
-//! Actual host apply, not effect handoff or actual job exit, releases the turn.
-//! Failed/removed Core state (including an assembled batch) stays retained for
-//! credentialed host removal off the poller; it must not be reset or cloned.
+//! The writer publishes each immutable protocol batch locally, before
+//! continuing the round's ordinary sends. The original execution owns
+//! accepted statuses. Advance the published revision only when the
+//! matching batch has been applied, preserving any failure for the core.
 
 use super::{ProtocolMembership, ProtocolPublication, ProtocolTaskChange};
 use crate::{
@@ -108,9 +104,10 @@ impl ProtocolPublicationCursor {
     pub(crate) fn has_pending_apply(&self) -> bool {
         self.cut.is_some() || self.flight.is_some()
     }
-    /// Call only at a real old publication point, including initial drive
-    /// binding. A dormant/unbound drive must not call this method. No automatic
-    /// finally/after-every-input publication is introduced here.
+    pub(crate) fn is_applying(&self, effect: AttemptActionId) -> bool {
+        self.flight.is_some_and(|flight| flight.effect == effect)
+    }
+    /// Select the initial or changed revision at the protocol publication point.
     pub(crate) fn select(
         &mut self,
         execution: &mut QueryTaskExecution,
@@ -124,10 +121,7 @@ impl ProtocolPublicationCursor {
         if self.last_applied == Some((revision, sealed)) {
             return Ok(false);
         }
-        // Reserve the exact dirty count once, before any charged push. Vec
-        // allocation does not initialize rows or copy an accumulated prefix.
-        // The original actor metadata declaration must price this one batch;
-        // this passive component grants neither bytes nor an extra wallet.
+        // Reserve the changed rows once, without copying the accumulated prefix.
         let changes = Vec::with_capacity(execution.accepted_protocol_task_changes().len());
         let selected_failure = execution.selected_task_failure().cloned();
         self.cut = Some(Cut {
@@ -187,8 +181,7 @@ impl ProtocolPublicationCursor {
         }
         Ok(PublicationProgress::Ready)
     }
-    /// Full leaves this same immutable allocation and cut in place. The host
-    /// must prepay its original result Source before taking the ready value.
+    /// The ready batch remains owned here until the writer takes it.
     pub(crate) fn ready(&self) -> Option<&ProtocolPublication> {
         self.cut
             .as_ref()

@@ -28,6 +28,7 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::{
     AttemptRequestToken, AttemptStopReason, MonotonicInstant, SelectedTaskTermination,
 };
+use novarocks_execution_types::{OperationKind, OperationOutcome};
 use std::time::Duration;
 
 /// Current SAME original owner/operation window. The Core constructs this
@@ -162,12 +163,29 @@ impl TerminalController {
     }
     /// Only the first pending failure wins, except exact pre-ready Unknown
     /// may refine to a definite original failure. No string/class inference.
-    pub(crate) fn record_original_failure(
-        &mut self,
-        failure: AttemptFailure,
-    ) -> Result<bool, TaskExecutionError> {
+    pub(crate) fn record_original_failure(&mut self, failure: AttemptFailure) -> bool {
         if self.selected.is_some() {
-            return Ok(false);
+            return false;
+        }
+        // A refused header also rejects each CreateTask in that batch.
+        // The dependent verdict cannot resolve an earlier unknown send.
+        if let Some(pending) = &self.pending
+            && let AttemptFailure::TaskProtocol(first) = &pending.failure
+            && let TaskExecutionError::PreReadyHeaderRejected {
+                node_execution: original,
+                ..
+            } = first.as_ref()
+            && let AttemptFailure::TaskProtocol(next) = &failure
+            && let TaskExecutionError::OperationFailed {
+                kind: OperationKind::CreateTask,
+                node_execution,
+                rejection,
+                ..
+            } = next.as_ref()
+            && original == node_execution
+            && rejection.outcome() == OperationOutcome::NodeExecutionNotEstablished
+        {
+            return false;
         }
         let (observation, allows_task) = match &failure {
             AttemptFailure::TaskProtocol(error) => {
@@ -179,9 +197,7 @@ impl TerminalController {
                         prior_unknown: true,
                         rejection,
                         ..
-                    } if rejection.outcome()
-                        == novarocks_execution_types::OperationOutcome::IdentityMismatch =>
-                    {
+                    } if rejection.outcome() == OperationOutcome::IdentityMismatch => {
                         Some(node_execution.worker_process_id())
                     }
                     TaskExecutionError::PreReadyHeaderTransportUnknown { backend } => {
@@ -206,7 +222,7 @@ impl TerminalController {
         let replace =
             self.pending.is_none() || (self.observation().is_some() && observation.is_none());
         if !replace {
-            return Ok(false);
+            return false;
         }
         self.phase = match observation {
             Some(_) => ObservationPhase::Process,
@@ -218,7 +234,7 @@ impl TerminalController {
             observation,
             allows_task,
         });
-        Ok(true)
+        true
     }
     fn horizon(
         &self,

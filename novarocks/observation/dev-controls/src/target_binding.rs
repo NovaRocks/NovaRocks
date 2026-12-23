@@ -66,8 +66,9 @@ fn publish_private_record(path: &Path, bytes: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    // Publish complete bytes without replacing an existing immutable record.
-    // A reader may observe the canonical path while this publisher is writing.
+    // These bindings live only for the running test session. The hard link
+    // publishes complete bytes without replacing an existing record. Waiting
+    // for crash durability here serializes unrelated FE test submissions.
     static NEXT_STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let staging = path.with_extension(format!(
         "private-record-{}-{}",
@@ -77,7 +78,6 @@ fn publish_private_record(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = options.open(&staging)?;
     let publication = file
         .write_all(bytes)
-        .and_then(|()| file.sync_all())
         .and_then(|()| std::fs::hard_link(&staging, path));
     drop(file);
     let cleanup = std::fs::remove_file(&staging);

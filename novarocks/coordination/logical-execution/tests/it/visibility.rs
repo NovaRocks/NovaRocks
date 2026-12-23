@@ -249,7 +249,15 @@ fn stop_observation_never_replaces_original_authoritative_failure() {
     )));
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().attempt().accepted_failure, Some(&original));
-    f.relay(RelayRequest::DeliveryFailed(report));
+    let effect = f.take(|b| matches!(b, LogicalEffectBody::Relay(RelayEffect::Stop { .. })));
+    f.ack(
+        effect.action,
+        ActionResult::Relay(RelayFact::Failed {
+            activation: activation(1),
+            failure: report,
+            all_deliveries_settled: true,
+        }),
+    );
     assert_eq!(f.core.facts().attempt().accepted_failure, Some(&original));
 }
 
@@ -335,11 +343,7 @@ fn root_withdrawal_waits_for_original_authoritative_terminal() {
     let LogicalEffectBody::AttemptPort(demand) = demand.body else {
         unreachable!()
     };
-    let LogicalToAttemptBody::TerminalControlDemand {
-        token,
-        root: demanded,
-    } = demand.body
-    else {
+    let LogicalToAttemptBody::TerminalControlDemand { root: demanded } = demand.body else {
         unreachable!()
     };
     assert_eq!(demanded, root(1));
@@ -350,13 +354,15 @@ fn root_withdrawal_waits_for_original_authoritative_terminal() {
         e.body,
         LogicalEffectBody::Relay(RelayEffect::Stop { activation: a }) if a == activation(1)
     )));
-    f.relay(RelayRequest::Stopped {
-        all_deliveries_settled: true,
-    });
-    f.port(AttemptToLogicalBody::TerminalControlResult {
-        token,
-        result: Ok(()),
-    });
+    let effect = f.take(|b| matches!(b, LogicalEffectBody::Relay(RelayEffect::Stop { .. })));
+    f.ack(
+        effect.action,
+        ActionResult::Relay(RelayFact::Stopped {
+            activation: activation(1),
+            all_deliveries_settled: true,
+        }),
+    );
+    f.port(AttemptToLogicalBody::TerminalControlResult { result: Ok(()) });
     assert_eq!(f.core.facts().conclusion(), None);
     assert!(f.core.facts().failure().is_none());
     let selected = selected_original_failure();
@@ -734,13 +740,13 @@ fn backend_run_failure_before_success_seal_prevents_end_authorization() {
         matches!(
             b,
             LogicalEffectBody::AttemptPort(p)
-                if matches!(p.body, LogicalToAttemptBody::SealRequest { .. })
+                if matches!(p.body, LogicalToAttemptBody::SealRequest)
         )
     });
     let LogicalEffectBody::AttemptPort(seal) = seal.body else {
         unreachable!()
     };
-    let LogicalToAttemptBody::SealRequest { token } = seal.body else {
+    let LogicalToAttemptBody::SealRequest = seal.body else {
         unreachable!()
     };
     assert_eq!(f.core.facts().conclusion(), None);
@@ -754,7 +760,6 @@ fn backend_run_failure_before_success_seal_prevents_end_authorization() {
         }),
     );
     f.port(AttemptToLogicalBody::SealResult {
-        token,
         result: Ok(std::sync::Arc::from([])),
     });
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));

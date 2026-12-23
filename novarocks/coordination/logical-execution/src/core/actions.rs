@@ -81,7 +81,6 @@ impl LogicalExecutionCore {
             }),
             LogicalEffectBody::AttemptPort(_)
             | LogicalEffectBody::AttemptLifecycleDiagnostic(_)
-            | LogicalEffectBody::SnapshotReply { .. }
             | LogicalEffectBody::RegistryJoinReply { .. }
             | LogicalEffectBody::Retirable
             | LogicalEffectBody::SupervisionFailed(_) => return None,

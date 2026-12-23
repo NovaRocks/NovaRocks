@@ -51,12 +51,13 @@ coordinator 将共享创建头随首次普通 Apply 发给本次实际使用的 
 
 | 删除的键 | 现行机制 |
 |---|---|
+| `task-dispatch-control-permits` | FE 独立推进各段执行，无需配置控制许可数。保留此键将导致预检和启动报 `unknown-key` |
 | `task-dispatch-{create,update,lifecycle}-permits`、`task-{query-worker,worker}-max-queued-{operations,bytes}` | 按目标连接实际就绪发送，等待可取消 |
 | `task-operation-{max-batch-items,batch-target-encoded-bytes,queue-residence-ms}` | 按真实请求和回复边界组批，等待计入原操作时限 |
 | `participation-lease-{min,max}-ms` | 使用当前订阅与有效访问判断失联 |
 | `coordinator-workload.logical-{participation-admission-issue-capacity,participation-establish-capacity,remote-cleanup-timeout-ms}` | 首批创建，远端清理独立计时 |
 
-保留 `task-dispatch-control-permits`，默认 4，用于宿主控制和回报存储。行投递和 split 专用设置继续生效。
+行投递和 split 专用设置继续生效。
 各键的真实拼写和角色见[配置矩阵](../configuration/config-support.md)。
 
 升级前保存原版本程序和各角色整套目录，按[升级集群](lifecycle.md#升级集群)切换。

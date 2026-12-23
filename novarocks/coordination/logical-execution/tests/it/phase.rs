@@ -290,7 +290,6 @@ fn foreign_actor_or_generation_failure_cannot_install_a_local_canonical_cause() 
             f.now,
             LogicalInput::AttemptPort(Box::new(AttemptToLogical {
                 activation: foreign,
-                action: AttemptActionId::new(std::num::NonZeroU64::MIN),
                 body: AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(
                     original_failure("foreign author cannot set local cause"),
                 )),
@@ -449,7 +448,6 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
     // This supplied AP fact does not claim an actual Backend/AP Scope exited.
     f.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
         activation,
-        action: AttemptActionId::new(std::num::NonZeroU64::new(9_036).unwrap()),
         body: AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
             closure: Some(std::sync::Arc::new(

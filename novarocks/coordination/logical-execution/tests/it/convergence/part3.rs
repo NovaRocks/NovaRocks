@@ -186,13 +186,18 @@ fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_node_execution
     );
     assert!(f.core.facts().supervision_failure().is_none());
     assert!(f.core.facts().attempt().all_node_executions_closed);
-    for (_, request) in held {
-        f.send(LogicalInput::RegistryNodeExecution {
-            activation: activation(1),
-            node_execution: request.node_execution(),
-            convergence: RegistryNodeExecutionConvergence::ClosureAcknowledged,
-        });
-    }
+    let rows =
+        held.iter()
+            .map(|(_, request)| {
+                (request.node_execution(),
+        novarocks_coordination_types::AttemptNodeExecutionConvergence::ClosureAcknowledged)
+            })
+            .collect();
+    f.port(AttemptToLogicalBody::ConvergenceProgress {
+        local_exited: false,
+        lifecycle_runtime_filters: None,
+        closure: Some(AttemptConvergenceClosure::Evidence(rows).into()),
+    });
     assert!(f.effects.iter().any(|e| matches!(
         e.body,
         LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
@@ -316,11 +321,6 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
                 },
             );
         }
-        f.send(LogicalInput::RegistryNodeExecution {
-            activation: activation(1),
-            node_execution: participants[0],
-            convergence: RegistryNodeExecutionConvergence::ClosureAcknowledged,
-        });
         no_finish(&f);
         f.now = MonotonicInstant::from_origin(Duration::from_millis(100));
         f.send(LogicalInput::Timer);
@@ -370,10 +370,17 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         });
         // Positive evidence arriving later refines the physical fact, but it
         // cannot replay or rewrite the already selected original cleanup path.
-        f.send(LogicalInput::RegistryNodeExecution {
-            activation: activation(1),
-            node_execution: participants[1],
-            convergence: RegistryNodeExecutionConvergence::WorkerProcessReplaced,
+        use novarocks_coordination_types::AttemptNodeExecutionConvergence as C;
+        f.port(AttemptToLogicalBody::ConvergenceProgress {
+            local_exited: false,
+            lifecycle_runtime_filters: None,
+            closure: Some(
+                AttemptConvergenceClosure::Evidence(vec![
+                    (participants[0], C::ClosureAcknowledged),
+                    (participants[1], C::WorkerProcessReplaced),
+                ])
+                .into(),
+            ),
         });
         assert!(f.core.facts().attempt().all_node_executions_closed);
         assert_eq!(
@@ -411,7 +418,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
 }
 
 #[test]
-fn original_activation_is_checked_before_unknown_registry_node_execution_without_mutation() {
+fn original_activation_is_checked_before_unknown_closure_members_without_mutation() {
     let (mut f, participants) = contacted_two();
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
@@ -439,7 +446,15 @@ fn original_activation_is_checked_before_unknown_registry_node_execution_without
             novarocks_logical_execution::CoreFault::ForeignActivation,
         ),
         (
-            activation(1),
+            AttemptActivationIdentity::from_parts(
+                activation(1).actor().get(),
+                novarocks_execution_types::QueryExecutionId::new(
+                    novarocks_execution_types::QueryId::new(900, 901),
+                    novarocks_execution_types::AttemptId::new(1).unwrap(),
+                )
+                .unwrap(),
+                activation(1).generation(),
+            ),
             novarocks_logical_execution::CoreFault::ForeignExecution,
         ),
     ] {
@@ -447,11 +462,14 @@ fn original_activation_is_checked_before_unknown_registry_node_execution_without
         assert_eq!(
             f.core.handle(
                 f.now,
-                LogicalInput::RegistryNodeExecution {
+                LogicalInput::AttemptPort(Box::new(AttemptToLogical {
                     activation,
-                    node_execution: unknown,
-                    convergence: RegistryNodeExecutionConvergence::WorkerProcessReplaced
-                },
+                    body: AttemptToLogicalBody::ConvergenceProgress {
+                        local_exited: false,
+                        lifecycle_runtime_filters: None,
+                        closure: Some(AttemptConvergenceClosure::Evidence(vec![(unknown, novarocks_coordination_types::AttemptNodeExecutionConvergence::WorkerProcessReplaced)]).into()),
+                    },
+                })),
                 &mut sink
             ),
             Err(expected)
@@ -493,7 +511,6 @@ fn nonempty_convergence_closure_rejects_missing_duplicate_and_foreign_members() 
             f.now,
             LogicalInput::AttemptPort(Box::new(AttemptToLogical {
                 activation: activation(1),
-                action: AttemptActionId::new(std::num::NonZeroU64::new(9000).unwrap()),
                 body: AttemptToLogicalBody::ConvergenceProgress {
                     local_exited: false,
                     closure: Some(Arc::new(AttemptConvergenceClosure::Evidence(rows))),

@@ -435,13 +435,7 @@ pub(crate) async fn run(
         ),
     };
     let pending = *commands.borrow();
-    let original_failure_disposition =
-        if matches!(&produced, Err(DriverFailure::OriginalCancellation(_))) {
-            Disposition::Cancelled
-        } else {
-            Disposition::Fail
-        };
-    let produced = match produced {
+    let (error, disposition) = match produced {
         Err(DriverFailure::ProtocolCommand(disposition)) => {
             finish_command(
                 &entry,
@@ -466,30 +460,29 @@ pub(crate) async fn run(
             );
             return;
         }
-        Ok(()) => Ok(()),
-        Err(DriverFailure::Originating(error)) => Err(error),
-        Err(DriverFailure::OriginalCancellation(reason)) => Err(error_for_entry(
-            TrinoErrorSource::OriginalCancellation(reason),
-        )),
-    };
-    let produced = produced.and_then(|()| {
-        let production = entry.production.lock().expect("query pipeline");
-        if production
-            .pipeline
-            .as_ref()
-            .is_some_and(|pipe| !pipe.at_row_boundary())
-        {
-            Err(internal(
-                entry.id.as_str(),
-                "client row stream ended inside a row",
-            ))
-        } else {
-            Ok(())
+        Err(DriverFailure::Originating(error)) => (Some(error), Disposition::Fail),
+        Err(DriverFailure::OriginalCancellation(reason)) => {
+            let (error, disposition) = original_stop(&entry, reason, sql, external_effect);
+            (Some(error), disposition)
         }
-    });
-    let (error, disposition) = match produced {
-        Err(error) => (Some(error), original_failure_disposition),
-        Ok(()) => (None, Disposition::Complete),
+        Ok(()) => {
+            let production = entry.production.lock().expect("query pipeline");
+            if production
+                .pipeline
+                .as_ref()
+                .is_some_and(|pipe| !pipe.at_row_boundary())
+            {
+                (
+                    Some(internal(
+                        entry.id.as_str(),
+                        "client row stream ended inside a row",
+                    )),
+                    Disposition::Fail,
+                )
+            } else {
+                (None, Disposition::Complete)
+            }
+        }
     };
     let delivery_failed =
         !application_failure && error.is_some() && matches!(disposition, Disposition::Fail);
@@ -509,6 +502,39 @@ pub(crate) async fn run(
         delivery_failed,
     );
 }
+// A statement failure records its cause before waking cancellation
+// observers. That wake can beat delivery of the same error on the stream.
+fn original_stop(
+    entry: &QueryEntry,
+    reason: QueryCancellationReason,
+    sql: &str,
+    effect: Option<StatementExternalEffectDisposition>,
+) -> (TrinoQueryError, Disposition) {
+    if reason == QueryCancellationReason::ExecutionCancellationRequested
+        && let Some(decision) = entry.registration.as_ref().and_then(|r| r.decision())
+        && let Some(novarocks_query::cancellation::StatementFailure::Error(_)) =
+            decision.first().map(|first| first.cause)
+    {
+        let error = decision.terminal_error();
+        return (
+            query_error_for_entry(
+                entry,
+                TrinoErrorSource::Service { error: &error, sql },
+                effect,
+            ),
+            Disposition::Fail,
+        );
+    }
+    (
+        query_error_for_entry(
+            entry,
+            TrinoErrorSource::OriginalCancellation(reason),
+            effect,
+        ),
+        Disposition::Cancelled,
+    )
+}
+
 /// Until the last data page is published a completed producer can still
 /// be cancelled. Preserve an earlier business visibility seal on the owner.
 pub(crate) fn seal_outcome(entry: &QueryEntry, outcome: &mut Outcome) {
@@ -523,17 +549,13 @@ pub(crate) fn seal_outcome(entry: &QueryEntry, outcome: &mut Outcome) {
     let internal = |message| internal_with_effect(entry.id.as_str(), message, effect);
     let (error, disposition) = match owner.seal() {
         GovernedStatementVisibilitySealOutcome::Sealed => return,
-        GovernedStatementVisibilitySealOutcome::Cancelled(_) => {
-            let error = match owner.cancellation_reason() {
-                Some(reason) => query_error_for_entry(
-                    entry,
-                    TrinoErrorSource::OriginalCancellation(reason),
-                    effect,
-                ),
-                None => internal("sealed cancellation has no original cause"),
-            };
-            (error, Disposition::Cancelled)
-        }
+        GovernedStatementVisibilitySealOutcome::Cancelled(_) => match owner.cancellation_reason() {
+            Some(reason) => original_stop(entry, reason, "", effect),
+            None => (
+                internal("sealed cancellation has no original cause"),
+                Disposition::Cancelled,
+            ),
+        },
         GovernedStatementVisibilitySealOutcome::Failed
         | GovernedStatementVisibilitySealOutcome::Stale => (
             internal("statement could not seal success visibility"),

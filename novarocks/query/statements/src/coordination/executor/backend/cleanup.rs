@@ -79,6 +79,39 @@ impl LogicalOwnerFailureObserver {
         }
     }
 
+    /// Register only the physical exit wait. The original role continues
+    /// polling cleanup independently of the data runtime and this observer.
+    pub fn register_cleanup_wait(&self, joined: impl Future<Output = bool> + Send + 'static) {
+        use crate::reclaim::QueryWorkKind;
+        if let Some(source) = self.original.upgrade()
+            && let Some(port) = self.registry.recovery().port.get()
+            && source.detach_cleanup()
+        {
+            let query = source.detached_query(QueryWorkKind::LogicalCleanup);
+            port.continue_cleanup(
+                query,
+                Box::pin(async move {
+                    let exited = joined.await;
+                    if source.finish_cleanup() && exited {
+                        Ok("logical_cleanup_finished")
+                    } else {
+                        Err(Box::new(source) as Box<dyn Send>)
+                    }
+                }),
+            );
+        }
+    }
+
+    /// Transfer the original that did not prove exit before removing this registration.
+    pub fn retain_unproven(&self, original: Box<dyn Send>) {
+        if let Some(source) = self.original.upgrade() {
+            self.registry.retain_failed_registration(&source, original);
+        } else {
+            // No source remains to prove that destruction is safe.
+            std::mem::forget(original);
+        }
+    }
+
     /// The original role runtime is already polling the only cleanup future.
     /// At the deadline transfer that future, including partially polled jobs,
     /// without recreating the operation or reporting its physical exit.
@@ -171,11 +204,8 @@ pub struct BackendCleanupInventory {
     pub active: Option<BackendCleanupActive>,
 }
 impl BackendExecutor {
-    /// Called only by the original credentialed failure job after its Source
-    /// has observed OTHER original jobs/captures exiting. This closes the same
-    /// RPC body, not the App aliases, current job, actor or Registry Join.
-    /// All local markers below belong to real original cleanup operations;
-    /// absent resource Options alone never grant this close.
+    /// The original recovery job closes its backend after the other work
+    /// has exited. Body cleanup does not consume the execution join.
     pub fn close_original_body_for_cleanup(
         &self,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
@@ -188,9 +218,8 @@ impl BackendExecutor {
             if !Arc::ptr_eq(&original.backend, &self.body) {
                 return Err(protocol(Refusal::ForeignSource.detail()));
             }
-            // This existing operation verifies the SAME Registry entry,
-            // typed owner failure and actual FA receiver failure fence. It
-            // closes ingress without waiting for this caller's own HostExit.
+            // Recheck the original registration and its failure, including
+            // retirement of the registry's last outstanding readiness probe.
             self.registry
                 .close_runtime_ingress_after_owner_failure(&self.registration, &original)
                 .await
@@ -356,8 +385,7 @@ impl BackendExecutor {
         })
     }
 
-    /// Request and settle the SAME Registry ingress after original owner
-    /// failure. This does not join/retire the Registry or report a local exit.
+    /// Collect the registry's pending requests after supervision takes over.
     pub fn close_registry_ingress_after_owner_failure(
         &self,
     ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {

@@ -34,24 +34,6 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorSplitSource,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_control_runtime::{
-    actor::{Actor, ActorConfig, ActorStep},
-    actor_turn::ActorRuntime,
-    causal_input::CausalInputObligation,
-    completion::ReportSlot,
-    exit_custody::{ExitCustody, ExitCustodyPhase},
-    exit_work::{PanicSink, run_future},
-    reported_work::ReportedWork,
-    transaction::{RuntimeLedger, ScopeHandle},
-};
-use novarocks_control_runtime_core::{
-    capacity::{ReservationResources, ResourceVector},
-    completion::ConsumerKind,
-    identity::{ActorId, ConsumerId, Generation, InputId, ScopeId, Tick},
-    mailbox::{InputClass, InputEnvelope},
-    owned_storage::OwnedSlotNeed,
-    scope::{WorkAdmission, WorkKind},
-};
 use novarocks_execution_types::{AttemptId, QueryId};
 use std::{
     num::NonZeroU64,
@@ -204,46 +186,6 @@ impl Drop for Release {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-enum Seen {
-    Failure(Box<AttemptFailure>),
-    Profile(SplitDiagnosticObservation),
-    Finished,
-}
-#[derive(Debug)]
-struct Recorder(Arc<Mutex<Vec<Seen>>>);
-impl Actor for Recorder {
-    type Input = AttemptInput;
-    type Effect = ();
-    fn timer_input(_: Tick) -> AttemptInput {
-        unreachable!()
-    }
-    fn handle(
-        &mut self,
-        _: Tick,
-        _: InputEnvelope,
-        value: AttemptInput,
-        _: &mut ActorStep<'_, ()>,
-    ) {
-        let value = match value {
-            AttemptInput::Executor(ExecutorFact::PumpFailed { failure, .. }) => {
-                Seen::Failure(Box::new(failure))
-            }
-            AttemptInput::Executor(ExecutorFact::SplitProfile { observation, .. }) => {
-                Seen::Profile(observation)
-            }
-            AttemptInput::Executor(ExecutorFact::PumpFinished { .. }) => Seen::Finished,
-            _ => unreachable!("fixture received unrelated protocol input"),
-        };
-        self.0.lock().unwrap().push(value);
-    }
-    fn next_deadline(&self) -> Option<Tick> {
-        None
-    }
-    fn owner_failed(_: ScopeId, _: Generation, _: InputEnvelope, _: &mut ActorStep<'_, ()>) {
-        unreachable!()
-    }
-}
 fn project(error: &SplitAssignmentSchedulerError) -> AttemptFailure {
     let fact = TaskExecutionError::SplitAssignment(error.clone()).preparation_input();
     AttemptFailure::Protocol(ProtocolFailure {
@@ -252,35 +194,20 @@ fn project(error: &SplitAssignmentSchedulerError) -> AttemptFailure {
         site: AttemptFailureSite::Attempt,
     })
 }
-/// Actual original test Source: distinct admitted causal inputs, canonical
-/// typed failure custody and actor receipts. It is not a production author.
-struct PaidPublisher {
-    failure: Mutex<CausalInputObligation<Recorder>>,
-    profile: Mutex<CausalInputObligation<Recorder>>,
-    finished: Mutex<CausalInputObligation<Recorder>>,
+struct Publisher {
+    inbox: tokio::sync::mpsc::UnboundedSender<AttemptInput>,
     cause: Mutex<Option<SplitAssignmentSchedulerError>>,
     result: Mutex<Option<TaskExecutionError>>,
-    filled: Mutex<Vec<InputId>>,
     failure_calls: AtomicUsize,
     profile_calls: AtomicUsize,
     refuse_failure: bool,
     changed: Notify,
 }
-impl PaidPublisher {
-    fn fill(
-        &self,
-        source: &Mutex<CausalInputObligation<Recorder>>,
-        input: AttemptInput,
-    ) -> Result<(), TaskExecutionError> {
-        let (_, input) = source
-            .lock()
-            .unwrap()
-            .fill_with_receipt(None, input)
-            .map_err(|_| {
-                TaskExecutionError::Schedule("original prepaid fixture input refused".into())
-            })?;
-        self.filled.lock().unwrap().push(input);
-        Ok(())
+impl Publisher {
+    fn fill(&self, input: AttemptInput) -> Result<(), TaskExecutionError> {
+        self.inbox
+            .send(input)
+            .map_err(|_| TaskExecutionError::Schedule("split inbox closed".into()))
     }
     fn finish(&self, original: TaskExecutionError) {
         let projection = original.preparation_input();
@@ -290,17 +217,14 @@ impl PaidPublisher {
             site: AttemptFailureSite::Attempt,
         });
         assert!(self.result.lock().unwrap().replace(original).is_none());
-        self.fill(
-            &self.finished,
-            AttemptInput::Executor(ExecutorFact::PumpFinished {
-                pump: PayloadRef(NonZeroU64::new(1).unwrap()),
-                result: Err(failure),
-            }),
-        )
+        self.fill(AttemptInput::Executor(ExecutorFact::PumpFinished {
+            pump: PayloadRef(NonZeroU64::new(1).unwrap()),
+            result: Err(failure),
+        }))
         .unwrap();
     }
 }
-impl OriginalSplitPublisher for PaidPublisher {
+impl OriginalSplitPublisher for Publisher {
     fn publish_original_failure(
         &self,
         failure: SplitAssignmentSchedulerError,
@@ -318,13 +242,10 @@ impl OriginalSplitPublisher for PaidPublisher {
                 "original failure publication refused".into(),
             ));
         }
-        let result = self.fill(
-            &self.failure,
-            AttemptInput::Executor(ExecutorFact::PumpFailed {
-                pump: PayloadRef(NonZeroU64::new(1).unwrap()),
-                failure: projected,
-            }),
-        );
+        let result = self.fill(AttemptInput::Executor(ExecutorFact::PumpFailed {
+            pump: PayloadRef(NonZeroU64::new(1).unwrap()),
+            failure: projected,
+        }));
         // Wake the observer only after the original input has been filled.
         self.changed.notify_one();
         result
@@ -335,13 +256,10 @@ impl OriginalSplitPublisher for PaidPublisher {
     ) -> Result<(), TaskExecutionError> {
         self.profile_calls.fetch_add(1, Ordering::SeqCst);
         assert!(matches!(observation, SplitAssignmentProfileRead::Failed));
-        self.fill(
-            &self.profile,
-            AttemptInput::Executor(ExecutorFact::SplitProfile {
-                pump: PayloadRef(NonZeroU64::new(1).unwrap()),
-                observation: SplitDiagnosticObservation::Failed,
-            }),
-        )
+        self.fill(AttemptInput::Executor(ExecutorFact::SplitProfile {
+            pump: PayloadRef(NonZeroU64::new(1).unwrap()),
+            observation: SplitDiagnosticObservation::Failed,
+        }))
     }
 }
 
@@ -418,115 +336,25 @@ async fn run_case(point: FailurePoint, refuse_failure: bool, check_idle_timer: b
             .await
             .expect("the original timer wakes the executor without another pump turn");
     }
-    let ledger = RuntimeLedger::new(ResourceVector::default());
-    let scope: ScopeHandle = ledger
-        .open_scope_next(None, Generation::new(1).unwrap())
-        .unwrap();
-    let (mut source_work, mut source_capacity) = scope
-        .reserve_next(
-            Generation::new(1).unwrap(),
-            ReservationResources::new(
-                ResourceVector::default(),
-                OwnedSlotNeed {
-                    work_headers: 1,
-                    ..Default::default()
-                },
-            ),
-            WorkKind::Cleanup,
-            WorkAdmission::External,
-        )
-        .unwrap()
-        .bind(WorkKind::Cleanup)
-        .unwrap();
-    source_work.start().unwrap();
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let runtime = ActorRuntime::new();
-    let actor = ActorId::new(1).unwrap();
-    let registration = runtime
-        .register_bound(
-            actor,
-            scope.clone(),
-            Recorder(seen.clone()),
-            ActorConfig {
-                mailbox: [8; 4],
-                max_batches: 8,
-                max_effects_per_step: 1,
-                max_dependencies_per_effect: 0,
-                turn_budget: 8,
-                max_step_work: 1,
-            },
-        )
-        .unwrap();
-    let input = |id, class| {
-        Mutex::new(
-            CausalInputObligation::reserve_admitted(
-                &runtime,
-                &registration,
-                ActorId::new(id).unwrap(),
-                class,
-                &source_work,
-            )
-            .unwrap(),
-        )
-    };
-    let publisher = Arc::new(PaidPublisher {
-        failure: input(2, InputClass::Lifecycle),
-        profile: input(3, InputClass::Ordinary),
-        finished: input(4, InputClass::Lifecycle),
+    let (inbox, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let publisher = Arc::new(Publisher {
+        inbox,
         cause: Mutex::new(None),
         result: Mutex::new(None),
-        filled: Mutex::new(Vec::new()),
         failure_calls: AtomicUsize::new(0),
         profile_calls: AtomicUsize::new(0),
         refuse_failure,
         changed: Notify::new(),
     });
-    let (work, mut parcel) = scope
-        .reserve_next(
-            Generation::new(1).unwrap(),
-            ReservationResources::new(
-                ResourceVector::default(),
-                OwnedSlotNeed {
-                    work_headers: 1,
-                    completions: 1,
-                    captures: 1,
-                    ..Default::default()
-                },
-            ),
-            WorkKind::Cleanup,
-            WorkAdmission::Derived(source_work.id()),
-        )
-        .unwrap()
-        .bind(WorkKind::Cleanup)
-        .unwrap();
-    let consumer = ConsumerId::new(1).unwrap();
-    let report = ReportSlot::reserve_next(
-        &mut parcel,
-        Generation::new(1).unwrap(),
-        1,
-        [(consumer, ConsumerKind::Observer)],
-    )
-    .unwrap();
-    let (custody, exit) =
-        ExitCustody::from_admitted(ReportedWork::try_new(work, parcel, report.clone()).unwrap());
     let runner = executor.clone();
     let publishing = publisher.clone();
-    let job = tokio::spawn(run_future(
-        exit,
-        async move { runner.run_admitted(publishing.as_ref()).await },
-        PanicSink::new(),
-    ));
+    let job = tokio::spawn(async move { runner.run_admitted(publishing.as_ref()).await });
     tokio::time::timeout(Duration::from_secs(2), publisher.changed.notified())
         .await
         .expect("original failure must be published before close joins");
     until(|| closes.load(Ordering::SeqCst) == 1);
     assert_eq!(enumerations.load(Ordering::SeqCst), 1);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        custody.phase(),
-        ExitCustodyPhase::Started,
-        "failure handoff is not physical runner exit"
-    );
     assert!(!job.is_finished());
     assert!(matches!(
         executor.profile_source().current(),
@@ -546,15 +374,16 @@ async fn run_case(point: FailurePoint, refuse_failure: bool, check_idle_timer: b
             SplitAssignmentSchedulerError::SourceClose { scan: failed, .. } if failed == scan)),
     }
     assert!(executor.outcome.lock().unwrap().is_none());
-    runtime.poll_one(Tick(1)).unwrap();
-    if refuse_failure {
-        assert!(seen.lock().unwrap().is_empty());
-    } else {
-        assert_eq!(
-            seen.lock().unwrap().as_slice(),
-            &[Seen::Failure(Box::new(project(&original)))]
-        );
+    if !refuse_failure {
+        let AttemptInput::Executor(ExecutorFact::PumpFailed { pump, failure }) =
+            events.try_recv().unwrap()
+        else {
+            panic!("failure before close")
+        };
+        assert_eq!(pump, PayloadRef(NonZeroU64::MIN));
+        assert_eq!(failure, project(&original));
     }
+    assert!(events.try_recv().is_err());
     // Extra real progress notifications while the physical close is parked
     // must not republish the same primary, including a refused first handoff.
     for _ in 0..3 {
@@ -568,8 +397,7 @@ async fn run_case(point: FailurePoint, refuse_failure: bool, check_idle_timer: b
     let outcome = tokio::time::timeout(Duration::from_secs(2), job)
         .await
         .expect("same close really exits")
-        .unwrap()
-        .expect("original credentialed future exits normally");
+        .unwrap();
     let primary = match outcome {
         Err(error) => error,
         Ok(_) => panic!("failing original source became successful"),
@@ -583,45 +411,28 @@ async fn run_case(point: FailurePoint, refuse_failure: bool, check_idle_timer: b
         }
         _ => panic!("original primary result was replaced"),
     }
-    assert_eq!(custody.phase(), ExitCustodyPhase::Exited);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(publisher.failure_calls.load(Ordering::SeqCst), 1);
     assert_eq!(publisher.profile_calls.load(Ordering::SeqCst), 1);
     assert_eq!(*publisher.cause.lock().unwrap(), Some(original));
     publisher.finish(primary);
-    while runtime.poll_one(Tick(1)).unwrap() {}
-    for input in std::mem::take(&mut *publisher.filled.lock().unwrap()) {
-        runtime.retire_input(actor, input).unwrap();
-    }
-    for input in [&publisher.failure, &publisher.profile, &publisher.finished] {
-        input.lock().unwrap().close_after_exit().unwrap();
-    }
-    assert!(
-        seen.lock()
-            .unwrap()
-            .contains(&Seen::Profile(SplitDiagnosticObservation::Failed))
-    );
-    assert!(seen.lock().unwrap().contains(&Seen::Finished));
-    report.consume(consumer).unwrap();
-    assert!(custody.try_retire().unwrap());
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        AttemptInput::Executor(ExecutorFact::SplitProfile {
+            observation: SplitDiagnosticObservation::Failed,
+            ..
+        })
+    ));
+    assert!(matches!(
+        events.try_recv().unwrap(),
+        AttemptInput::Executor(ExecutorFact::PumpFinished { result: Err(_), .. })
+    ));
     drop(publisher);
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+    ));
     drop(executor);
-    // The same genuinely exited derived runner/causal headers must reap before
-    // their original parent Source can retire. A report is not header reaping.
-    ledger.reap_scope_ready(scope.id(), 32).unwrap();
-    source_work.body_exited().unwrap();
-    source_work.captures_exited().unwrap();
-    source_capacity.finish().unwrap();
-    ledger.reap_scope_ready(scope.id(), 32).unwrap();
-    runtime.close_actor_admission(actor).unwrap();
-    while let Some(turn) = runtime.claim_host_actor() {
-        turn.release(false).unwrap();
-    }
-    runtime.seal_actor(actor).unwrap();
-    scope.close_external().unwrap();
-    runtime.remove_actor(actor).unwrap();
-    ledger.remove_scope(scope.id()).unwrap();
-    assert!(ledger.is_empty());
     root.owner.complete();
     root.business.release();
     drop(window);

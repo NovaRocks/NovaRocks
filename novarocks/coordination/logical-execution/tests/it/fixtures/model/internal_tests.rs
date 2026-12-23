@@ -54,7 +54,7 @@ pub(super) fn accepted_verification(seed: u64) -> (Fixture, InternalPort, Accept
     assert!(f.core.facts().ready_cut().is_none());
     f.finished_root();
     assert!(f.core.facts().ready_cut().is_none());
-    world_success_seal(&mut f, |token| port.observe_success_seal(token));
+    world_success_seal(&mut f, || port.observe_success_seal());
     let original = port.accept_ready(&mut f);
     assert_eq!(f.core.facts().ready_cut(), Some(original.cut()));
     port.history().check();
@@ -145,7 +145,7 @@ fn seeded_ready_proposal_keeps_original_plan_receipt_and_end_correlation() {
             // A foreign proposal cannot consume the original complete result.
             port.propose(&mut f);
             f.finished_root();
-            world_success_seal(&mut f, |token| port.observe_success_seal(token));
+            world_success_seal(&mut f, || port.observe_success_seal());
             let accepted = port.accept_ready(&mut f);
             assert_eq!(accepted.cut().end, original_end);
         } else {
@@ -163,7 +163,7 @@ fn seeded_source_drop_waits_supervised_verdict_including_success_without_ready()
         port.propose(&mut f);
         port.close_source(&mut f);
         f.finished_root();
-        world_success_seal(&mut f, |token| port.observe_success_seal(token));
+        world_success_seal(&mut f, || port.observe_success_seal());
         assert!(f.core.facts().ready_cut().is_none());
         assert_eq!(f.core.facts().conclusion(), None);
         let verdict = query_failure(

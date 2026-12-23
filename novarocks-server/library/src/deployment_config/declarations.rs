@@ -808,8 +808,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Count";
     Sidecar, "novarocks.runtime.scan-range-source-window", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Count";
-    Sidecar, "novarocks.runtime.task-dispatch-control-permits", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
     Sidecar, "novarocks.runtime.task-operation-create-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.task-operation-update-wait-cap-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),

@@ -24,8 +24,6 @@ use novarocks_query::cpu::ElasticExecutorObservation;
 use once_cell::sync::Lazy;
 use prometheus::{Histogram, HistogramOpts, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry};
 
-use crate::control_runtime::{CoordinatorAttemptRuntime, metrics::CoordinatorRuntimeMetrics};
-
 pub(crate) mod dml_publication;
 
 mod executors;
@@ -134,7 +132,6 @@ pub(crate) struct CoordinatorMetricsRegistry {
     registry: Registry,
     scrape: Mutex<()>,
     process_memory: Option<process_memory::ProcessMemoryGauges>,
-    control_runtime: Option<CoordinatorRuntimeMetrics>,
     query_history: std::sync::OnceLock<query_history::QueryHistoryGauges>,
     cluster_memory: std::sync::OnceLock<crate::cluster_memory::Metrics>,
     mv_reconciliation: std::sync::OnceLock<Arc<mv_reconciliation::Metrics>>,
@@ -150,7 +147,7 @@ impl CoordinatorMetricsRegistry {
     /// Each scrape refreshes these observations before gathering.
     pub(crate) fn with_role_observations(
         observation: Option<CoordinatorProcessMemoryObservation>,
-        attempt_runtime: Option<&CoordinatorAttemptRuntime>,
+        termination: Option<&novarocks_execution::runtime::termination::Termination>,
     ) -> Result<Arc<Self>, String> {
         refresh_coordinator_gauges();
         let registry = Registry::new();
@@ -178,17 +175,13 @@ impl CoordinatorMetricsRegistry {
                 process_memory::ProcessMemoryGauges::register(&registry, observation)
             })
             .transpose()?;
-        if let Some(runtime) = attempt_runtime {
-            runtime.termination.register(&registry)?;
+        if let Some(termination) = termination {
+            termination.register(&registry)?;
         }
-        let control_runtime = attempt_runtime
-            .map(|runtime| runtime.metrics(&registry))
-            .transpose()?;
         Ok(Arc::new(Self {
             registry,
             scrape: Mutex::new(()),
             process_memory,
-            control_runtime,
             query_history: std::sync::OnceLock::new(),
             cluster_memory: std::sync::OnceLock::new(),
             mv_reconciliation: std::sync::OnceLock::new(),
@@ -254,9 +247,6 @@ impl CoordinatorMetricsRegistry {
         let _scrape = self.scrape.lock().expect("coordinator metrics scrape lock");
         if let Some(memory) = &self.process_memory {
             memory.publish();
-        }
-        if let Some(runtime) = &self.control_runtime {
-            runtime.sample();
         }
         if let Some(metrics) = self.query_history.get() {
             metrics.sample();

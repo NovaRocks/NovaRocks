@@ -18,7 +18,7 @@
 //! Update order follows accepted installation and the original publication result.
 
 use super::fixtures::*;
-use novarocks_attempt::{InputSelection, effect::*, input::*};
+use novarocks_attempt::{effect::*, input::*};
 use novarocks_execution_types::{
     OperationOutcome, TaskDomainReceipt, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
     UpdateTaskReceipt,
@@ -39,7 +39,7 @@ fn updates(effects: &[AttemptEffect]) -> Vec<OperationIntent> {
         .collect()
 }
 #[test]
-fn only_the_actual_protocol_publication_result_releases_the_common_source() {
+fn only_the_original_publication_result_applies_the_protocol_batch() {
     let mut run = Run::start();
     let (send, batch) = run.first[1].clone();
     run.confirm(1);
@@ -52,49 +52,31 @@ fn only_the_actual_protocol_publication_result_releases_the_common_source() {
             TaskStatus::created(identity).with_installed(),
         ))),
     );
-    let step = run.turn(
-        run.sources.backend_source,
-        AttemptInput::Executor(ExecutorFact::Operation(OperationObservation {
+    let step = run.turn(AttemptInput::Executor(ExecutorFact::Operation(
+        OperationObservation {
             reply_contract_violation: false,
             generation: send,
             reply,
-        })),
-    );
-    assert_eq!(
-        step.selection,
-        InputSelection::Prefer(run.sources.publication)
-    );
+        },
+    )));
     let cut = step
         .effects
         .iter()
         .find(|e| matches!(e.body, EffectBody::Publish(Publication::ProtocolBatch(_))))
         .unwrap();
-    let before = run.turn(
-        run.sources.publication,
-        AttemptInput::Executor(ExecutorFact::PublicationApplied {
-            effect: send,
-            result: Ok(PublicationApplied::ProtocolBatch { published: true }),
-        }),
-    );
-    assert_eq!(
-        before.selection,
-        InputSelection::Prefer(run.sources.publication)
-    );
+    let before = run.turn(AttemptInput::Executor(ExecutorFact::PublicationApplied {
+        effect: send,
+        result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+    }));
     assert!(
         before.effects.is_empty(),
         "a foreign ACK cannot advance the cut"
     );
-    let applied = run.turn(
-        run.sources.publication,
-        AttemptInput::Executor(ExecutorFact::PublicationApplied {
-            effect: cut.id,
-            result: Ok(PublicationApplied::ProtocolBatch { published: true }),
-        }),
-    );
-    assert_eq!(
-        applied.selection,
-        InputSelection::Prefer(run.sources.backend_source)
-    );
+    let applied = run.turn(AttemptInput::Executor(ExecutorFact::PublicationApplied {
+        effect: cut.id,
+        result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+    }));
+    assert!(matches!(applied.round_result, Some(Ok(()))));
 }
 #[test]
 fn original_edge_open_waits_for_its_own_producer_create_receipt() {

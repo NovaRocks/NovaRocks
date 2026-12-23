@@ -25,4 +25,6 @@ mod split_receipts;
 
 mod domain_receipts;
 
+mod batched_inputs;
 mod coordinator_action;
+mod protocol_close;

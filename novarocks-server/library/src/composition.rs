@@ -927,7 +927,6 @@ fn compose_task_execution_budgets(
             .ok_or_else(|| anyhow::anyhow!("Invalid RPC message limits"))?;
     Ok(ComposedTaskExecutionBudgets {
         coordination: CoordinationBudgets {
-            control_permits: runtime.task_dispatch_control_permits,
             status_subscription_error_budget: runtime.task_status_subscription_error_budget,
         },
         transport,

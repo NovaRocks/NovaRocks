@@ -27,13 +27,33 @@ impl AttemptCore for Core {
     ) -> Result<Self, AttemptFailure> {
         Self::from_start(start, price).map_err(protocol)
     }
-    fn handle(
-        &mut self,
-        now: Time,
-        claim: AttemptInputClaim,
-        input: AttemptInput,
-    ) -> Result<AttemptStep, Error> {
-        self.verify_source(claim.source, &input)?;
+    fn next_deadline(&self) -> Option<Time> {
+        if self.terminal.waiting_for_process() {
+            return None;
+        }
+        [
+            self.dispatch.next_deadline(),
+            self.subscriptions.next_deadline(),
+            self.execution.diagnostics().deadline(),
+            self.convergence.end.filter(|_| {
+                !self.convergence.reported || self.lifecycle_diagnostics || self.failure_counters
+            }),
+            self.terminal.next_deadline(),
+            self.execution
+                .result_terminal_control_recovery_deadline()
+                .filter(|_| !self.closed_business),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+}
+impl Core {
+    /// Apply one fact in receive order without scheduling new work.
+    pub fn apply(&mut self, now: Time, input: AttemptInput) -> Result<(), Error> {
+        if matches!(&input, AttemptInput::Port(msg) if msg.activation != self.activation) {
+            return Err(schedule("foreign logical activation"));
+        }
         self.execution.set_now(now)?;
         self.now = now;
         if self.lifecycle_diagnostics
@@ -47,8 +67,6 @@ impl AttemptCore for Core {
             || matches!(&input,AttemptInput::Port(msg) if matches!(msg.body,Command::Stop{..}));
         self.execution
             .with_diagnostics(|c, s| c.before_input(now, cancelling, s));
-        let mut root_control_processed = None;
-        let mut wake = TerminalWake::Round;
         if matches!(
             &input,
             AttemptInput::Executor(
@@ -60,22 +78,14 @@ impl AttemptCore for Core {
         ) {
             self.execution.signal_dynamic_feedback_progress();
         }
-        // A timer or owner input may win its own class while earlier
-        // Backend receipts are already waiting. Drain that finite cut
-        // before deciding convergence, without waiting for later arrivals.
-        if self.backend_tail.is_none()
-            && (claim.source == self.sources.backend_source
-                || self.convergence.end.is_some_and(|end| now >= end)
-                || matches!(&input,AttemptInput::Port(msg) if matches!(msg.body, Command::BeginConvergence{remote_deadline,..} if now>=remote_deadline)))
-        {
-            self.backend_tail = claim
-                .backend_cut
-                .filter(|c| c.source == self.sources.backend_source)
-                .and_then(|c| c.tail);
-        }
-        if claim.source == self.sources.backend_source && self.backend_tail == Some(claim.input) {
-            self.backend_tail = None;
-        }
+        self.wake = match (&input, self.wake) {
+            (AttemptInput::Port(msg), _) if matches!(msg.body, Command::Stop { .. }) => {
+                TerminalWake::Cancellation
+            }
+            (_, TerminalWake::Cancellation) => TerminalWake::Cancellation,
+            (AttemptInput::Executor(ExecutorFact::ProcessSnapshot { .. }), previous) => previous,
+            _ => TerminalWake::Round,
+        };
         match input {
             AttemptInput::Bootstrap => {}
             AttemptInput::StartProtocol => {
@@ -86,16 +96,19 @@ impl AttemptCore for Core {
             }
             AttemptInput::Timer => {}
             AttemptInput::Port(msg) => {
-                if matches!(
-                    msg.body,
-                    Command::SealRequest { .. } | Command::TerminalControlDemand { .. }
-                ) {
-                    root_control_processed = Some(claim.input);
-                }
-                if matches!(msg.body, Command::Stop { .. }) {
-                    wake = TerminalWake::Cancellation;
+                let seal = matches!(msg.body, Command::SealRequest);
+                if seal || matches!(msg.body, Command::TerminalControlDemand { .. }) {
+                    self.flush_observation_losses();
                 }
                 self.command(msg)?;
+                // A later sibling may abort in this very prefix. Decide the
+                // seal against exactly the facts preceding its request.
+                if seal {
+                    if !self.closed_business {
+                        self.execution.propagate_demand()?;
+                    }
+                    self.evaluate_root()?;
+                }
             }
             AttemptInput::Membership(view) => {
                 for (p, observation) in view.processes {
@@ -124,134 +137,65 @@ impl AttemptCore for Core {
                 }
             }
             AttemptInput::Executor(fact) => {
-                if matches!(fact, ExecutorFact::ProcessSnapshot { .. }) {
-                    wake = TerminalWake::Continuation;
-                }
                 if let Err(err) = self.executor(fact) {
                     self.fail(protocol(err));
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Decide once after all currently available facts have been applied.
+    pub fn drive(&mut self, now: Time) -> Result<AttemptStep, Error> {
+        if self.next_deadline().is_some_and(|deadline| now >= deadline) {
+            self.apply(now, AttemptInput::Timer)?;
+        } else {
+            self.execution.set_now(now)?;
+            self.now = now;
+        }
+
+        let wake = self.wake;
+        // Publishing a protocol batch can split a decision across two drives.
+        // Only selection can consume a pending cancellation.
+        if wake != TerminalWake::Cancellation {
+            self.wake = TerminalWake::Continuation;
+        }
         let mut round_result = None;
-        if self.started && self.backend_tail.is_none() {
-            if let Err(err) = self.settle_observation_losses() {
-                self.fail(protocol(err));
-            }
+        if self.started && !self.publication.has_pending_apply() {
+            self.flush_observation_losses();
             if let Err(err) = self.advance(wake) {
                 self.fail(protocol(err));
             }
             if let Some(failure) = self.failure.take() {
-                self.terminal.record_original_failure(failure.clone())?;
                 round_result = Some(Err(failure));
-                if self.publishing.is_none() {
+                if !self.publication.has_pending_apply() {
                     self.select_terminal(wake)?;
                 }
             } else {
                 round_result = Some(Ok(()));
             }
         } else if !self.started && self.closed_business && self.convergence.end.is_some() {
-            // Activation may fail after binding the actor but before sending
+            // Activation may fail after binding the core but before sending
             // StartProtocol. Settle only the original observers and local
             // resources. No protocol publication or business work can start.
             self.drive_observation()?;
             self.drive_diagnostics()?;
             self.drive_convergence()?;
         }
-        let selection = if self.publishing.is_some() {
-            // Older publication inputs can still own both result positions
-            // until their read confirmations or process samples are handled.
-            // Prefer the receipt, but let those inputs return their positions.
-            // Only the matching receipt clears the publication in applied().
-            InputSelection::Prefer(self.sources.publication)
-        } else if self.terminal.waiting_for_process() {
-            InputSelection::Only(self.sources.process)
-        } else if self.backend_tail.is_some() {
-            InputSelection::Only(self.sources.backend_source)
-        } else {
-            InputSelection::Prefer(self.sources.backend_source)
-        };
-        let root_control_processed = root_control_processed
-            .map(|input| self.issue().map(|(action, _)| (action, input)))
-            .transpose()?;
-        let notice_action = if self.diagnostic_failure.is_some()
-            || round_result
-                .as_ref()
-                .is_some_and(|result| result.is_err() || root_control_processed.is_none())
-        {
-            Some(self.issue()?.0)
-        } else {
-            None
-        };
         Ok(AttemptStep {
-            selection,
             stop_producing: self.closed_business,
             effects: std::mem::take(&mut self.effects),
-            notice_action,
-            root_control_processed,
             diagnostic_failure: self.diagnostic_failure.take(),
             round_result,
         })
     }
-    fn next_deadline(&self) -> Option<Time> {
-        if self.publishing.is_some()
-            || self.backend_tail.is_some()
-            || self.terminal.waiting_for_process()
-        {
-            return None;
+
+    fn flush_observation_losses(&mut self) {
+        if let Err(err) = self.settle_observation_losses() {
+            self.fail(protocol(err));
         }
-        [
-            self.dispatch.next_deadline(),
-            self.subscriptions.next_deadline(),
-            self.execution.diagnostics().deadline(),
-            self.convergence.end.filter(|_| {
-                !self.convergence.reported || self.lifecycle_diagnostics || self.failure_counters
-            }),
-            self.terminal.next_deadline(),
-            self.execution
-                .result_terminal_control_recovery_deadline()
-                .filter(|_| !self.closed_business),
-        ]
-        .into_iter()
-        .flatten()
-        .min()
     }
-}
-impl Core {
-    fn verify_source(&self, actual: AttemptSourceId, input: &AttemptInput) -> Result<(), Error> {
-        use ExecutorFact as F;
-        let s = self.sources;
-        let expected = match input {
-            AttemptInput::Bootstrap | AttemptInput::StartProtocol | AttemptInput::Timer => s.actor,
-            AttemptInput::Membership(_) => s.membership,
-            AttemptInput::Port(msg) => {
-                if msg.activation != self.activation {
-                    return Err(schedule("foreign logical activation"));
-                }
-                match msg.body {
-                    Command::SealRequest { .. } | Command::TerminalControlDemand { .. } => {
-                        s.observation
-                    }
-                    _ => s.owner,
-                }
-            }
-            AttemptInput::Executor(f) => match f {
-                F::Operation(_) | F::LateClosure { .. } => s.backend_source,
-                F::Observations(_) => s.observation,
-                F::PublicationApplied { .. } => s.publication,
-                F::SubscriptionProgress(_)
-                | F::SubscriptionExited { .. }
-                | F::ReadState(_)
-                | F::ReadProgress(_) => s.subscription,
-                F::ProcessSnapshot { .. } => s.process,
-                F::SendStarted { .. } | F::Withdrawn { .. } => s.transport,
-                _ => return Ok(()),
-            },
-        };
-        if actual != expected {
-            return Err(schedule("attempt input arrived on another source"));
-        }
-        Ok(())
-    }
+
     fn command(&mut self, msg: LogicalToAttempt) -> Result<(), Error> {
         match msg.body {
             Command::Stop { reason, failure } => {
@@ -260,13 +204,13 @@ impl Core {
                 self.stop_business(false)?;
             }
             Command::Abort { action, request } => self.actor_abort(action, request)?,
-            Command::SealRequest { token } => self.root.request(token)?,
-            Command::TerminalControlDemand { token, root } => {
+            Command::SealRequest => self.root.request()?,
+            Command::TerminalControlDemand { root } => {
                 let result = self
                     .execution
                     .require_result_terminal_control(root)
                     .map_err(protocol);
-                self.port(Output::TerminalControlResult { token, result })?;
+                self.port(Output::TerminalControlResult { result })?;
                 if let Some(p) = self
                     .execution
                     .graph()
@@ -309,10 +253,6 @@ impl Core {
                         self.allow_normal_release();
                     }
                     Mode::Cleanup => self.stop_business(false)?,
-                    Mode::LogicalOwnerFailed => {
-                        self.stop_business(false)?;
-                        self.close_node_executions(true);
-                    }
                 }
             }
         }
@@ -495,38 +435,23 @@ impl Core {
             }
             return Ok(());
         }
-        let Some((expected, kind)) = self.publishing else {
+        // Only the protocol batch can fail the current round. Other
+        // publications report diagnostic failures independently.
+        if !self.publication.is_applying(effect) {
             if let Err(failure) = result {
                 self.diagnostic_failure.get_or_insert(failure);
             }
             return Ok(());
+        }
+        let applied = match result {
+            Ok(PublicationApplied::ProtocolBatch { published }) => Ok(published),
+            Ok(_) => return Err(schedule("publication result has another kind")),
+            Err(failure) => Err(failure),
         };
-        if expected != effect {
-            return Ok(());
-        }
-        match (kind, &result) {
-            (
-                PublicationApplied::ProtocolBatch { .. },
-                Ok(PublicationApplied::ProtocolBatch { .. }),
-            ) => {}
-            (_, Ok(actual)) if *actual != kind => {
-                return Err(schedule("publication result has another kind"));
-            }
-            _ => {}
-        }
-        self.publishing = None;
-        if matches!(kind, PublicationApplied::ProtocolBatch { .. }) {
-            let value =
-                result.map(|r| matches!(r, PublicationApplied::ProtocolBatch { published: true }));
-            if let PublicationApplyDisposition::Failed(failure) =
-                self.publication.applied(effect, value)
-            {
-                self.fail(failure);
-            }
-        } else if let Err(failure) = result {
+        if let PublicationApplyDisposition::Failed(failure) =
+            self.publication.applied(effect, applied)
+        {
             self.fail(failure);
-        } else if kind == PublicationApplied::SealResult {
-            self.seal_applied = self.root.sealed();
         }
         Ok(())
     }
@@ -556,34 +481,18 @@ impl Core {
                 )?;
             }
             self.last_root = Some(projection.clone());
-            self.root_messages
-                .push_back(Output::RootStatus(Box::new(projection)));
+            self.port(Output::RootStatus(Box::new(projection)))?;
         }
         if let Some(seal) = seal {
             if seal.result.is_ok() {
                 self.execution.begin_normal_drain();
             }
             let result = seal.result.map_err(|err| protocol(schedule(err.message())));
-            self.root_messages.push_back(Output::SealResult {
-                token: seal.token,
-                result,
-            });
+            self.port(Output::SealResult { result })?;
         }
         Ok(())
     }
     fn publish(&mut self) -> Result<bool, Error> {
-        if self.publishing.is_some() {
-            return Ok(true);
-        }
-        if let Some(message) = self.root_messages.pop_front() {
-            let kind = if matches!(message, Output::RootStatus(_)) {
-                PublicationApplied::RootStatus
-            } else {
-                PublicationApplied::SealResult
-            };
-            self.publishing = Some((self.port(message)?, kind));
-            return Ok(true);
-        }
         if self.publication.permits_protocol_turn()
             && self
                 .publication
@@ -595,7 +504,6 @@ impl Core {
                 .publication
                 .take_ready(id)
                 .ok_or(Error::UnknownOperation)?;
-            self.publishing = Some((id, PublicationApplied::ProtocolBatch { published: false }));
             self.effects.push(AttemptEffect {
                 id,
                 class: EffectClass::Publication,
@@ -611,7 +519,7 @@ impl Core {
         }
         let (_, token) = self.issue()?;
         let facts = TerminalFacts {
-            success_ready: self.seal_applied && self.execution.normal_drain_started(),
+            success_ready: self.root.sealed() && self.execution.normal_drain_started(),
 
             wake,
             selected_task: self.execution.selected_task_failure(),
@@ -620,6 +528,7 @@ impl Core {
                 .observation()
                 .map(|original| self.original_horizon(original)),
         };
+        self.wake = TerminalWake::Continuation;
         match self.terminal.poll(self.now, facts, Some(token))? {
             TerminalDirective::Selected(terminal) => {
                 self.stop_business(matches!(terminal, AttemptTerminal::Completed))?;
@@ -646,9 +555,6 @@ impl Core {
     }
     fn advance(&mut self, wake: TerminalWake) -> Result<(), Error> {
         self.tick_sends()?;
-        if self.publishing.is_some() {
-            return Ok(());
-        }
         if !self.closed_business {
             self.execution.propagate_demand()?;
             self.execution.try_begin_normal_drain();
@@ -665,9 +571,6 @@ impl Core {
         self.evaluate_root()?;
         if self.publish()? {
             return Ok(());
-        }
-        if let Some(failure) = self.failure.as_ref() {
-            self.terminal.record_original_failure(failure.clone())?;
         }
         self.select_terminal(wake)?;
         if self.execution.normal_drain_started()
