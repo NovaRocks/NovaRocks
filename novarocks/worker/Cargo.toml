@@ -13,6 +13,7 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-coordination-runtime.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
@@ -38,6 +39,7 @@ tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync
 tracing.workspace = true
 
 [dev-dependencies]
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
 loom.workspace = true
 novarocks-numeric-functions.workspace = true

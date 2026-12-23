@@ -26,10 +26,12 @@ pub mod creation;
 pub mod domain;
 pub mod inbound_cost;
 pub mod lifecycle;
+pub mod node;
 pub mod node_execution;
 pub mod observation;
 pub mod proposal_summary;
 pub mod retention;
 pub mod task;
+pub mod worker_control;
 
 pub mod convergence;

@@ -46,3 +46,9 @@ pub(crate) fn structural_bytes(request: &CreateTask) -> usize {
     }
     bytes
 }
+
+/// Frozen before routing the original create item.
+pub struct TaskCreationProjection {
+    pub(crate) cost: CreationCost,
+    pub(crate) shape: novarocks_worker_decisions::node_execution::TaskShape,
+}

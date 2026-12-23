@@ -922,21 +922,14 @@ pub trait RunnableTask: fmt::Debug + Send + Sync {
     fn abort(&self, cause: AbortCause);
 }
 
+pub use novarocks_worker_decisions::node::TaskIngressRetirement;
+
 /// The task side of execution.
 ///
 /// The three install steps are called in exactly the order the creation
 /// transaction commits them, and `submit_runnable` is last. It prepares a
 /// dormant runnable; `commit_creation` starts executable work only after the
 /// registry has installed the Live record.
-/// The original Core's receiver retirement decision. Preserving normal close
-/// requires the receiver owner's checked facts; it is never a removal fallback.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TaskIngressRetirement {
-    Remove,
-    PreserveFailureStop,
-    PreserveNormalClose,
-}
-
 // Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
 pub trait TaskExecutionHost: Send + Sync {
     /// Closes data-plane admission for every task of this exact query

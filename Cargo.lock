@@ -4987,6 +4987,7 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-control-runtime",
  "novarocks-control-runtime-core",
+ "novarocks-coordination-runtime",
  "novarocks-execution",
  "novarocks-execution-types",
  "novarocks-functions",

@@ -50,6 +50,19 @@ mod control_admission;
 mod control_runtime;
 pub mod control_runtime_policy;
 mod convergence;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "The node writer and its ports are assembled before the production switch."
+    )
+)]
+mod coordination;
+pub use coordination::ports::{
+    ExecutionOutcome, PreparationFailure, PreparationWork, PreparedTask, StoppedExecution,
+    TaskEndpoints, TaskPreparer,
+};
+pub use task_creation_cost::TaskCreationProjection;
 mod credential_slot;
 mod domain;
 mod drain;
