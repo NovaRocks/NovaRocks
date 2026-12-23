@@ -1037,7 +1037,7 @@ impl WorkerMetricsRegistry {
         let worker_node_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_worker_node_resources",
-                "Actual charged units independently sampled from the original Worker Node ledger. Includes retained/exiting holders; not coherent cross-dimension totals, queue/running counts or exit receipts.",
+                "Worker Task, preparation, request and node execution counts, preparation bytes, and queued messages and body bytes. Oldest message and in-flight update ages are in milliseconds. Each owner is sampled independently.",
             ),
             &["resource"],
         ).map_err(|error| format!("construct Worker Node resource metrics: {error}"))?;
@@ -1046,7 +1046,7 @@ impl WorkerMetricsRegistry {
             .map_err(|error| format!("register Worker Node resource metrics: {error}"))?;
         let worker_node_snapshot_available = IntGauge::with_opts(Opts::new(
             "novarocks_worker_node_snapshot_available",
-            "Whether this scrape has the actual Worker Node charged-resource observation owner. Unavailable resource observations are omitted, never reported as zero usage.",
+            "Whether this scrape has a Worker node snapshot. Unavailable resource observations are omitted.",
         )).map_err(|error| format!("construct Worker Node snapshot availability: {error}"))?;
         registry
             .register(Box::new(worker_node_snapshot_available.clone()))
@@ -1071,7 +1071,7 @@ impl WorkerMetricsRegistry {
         let execution_quiescence_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_execution_quiescence",
-                "Original execution custody and physical Root borrows over a bounded interval; node_execution_records/root_channels/root_watermark_bytes are cold diagnostic inventory, not an exit receipt or a release of their original fees.",
+                "Worker execution and Root activity. Node records and Root channels can outlive execution. These samples do not establish job exit.",
             ), &["resource"],
         ).map_err(|error| format!("construct execution quiescence metrics: {error}"))?;
         registry
@@ -1087,7 +1087,7 @@ impl WorkerMetricsRegistry {
         let protocol_retention_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_protocol_retention",
-                "Original retained-owner records and metadata_bytes_estimate over independent nonblocking samples. Estimates cover documented inline fields/container elements only; indirect Arc backing, tree/hash nodes and allocator overhead are unmeasured, never actual allocation/RSS or capacity. Compact node executions and failed custodians may overlap after cold owner failure.",
+                "Retained protocol records and estimated inline metadata bytes. Estimates exclude indirect storage, container nodes and allocator overhead. Failed writers and retired node records can overlap.",
             ), &["owner", "resource"],
         ).map_err(|error| format!("construct protocol retention metrics: {error}"))?;
         registry

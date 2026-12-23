@@ -15,7 +15,7 @@ code-anchors:
   - "novarocks/execution/kernel/src/exec/pipeline/driver_step.rs (wait_for_growth)"
   - "novarocks/execution/kernel/src/exec/operators/compiled_aggregate.rs (grow_states)"
   - "novarocks/execution/kernel/src/runtime/node_memory/pool.rs (PoolNotificationPump)"
-  - "novarocks/worker/src/control_runtime/node.rs (protect_process_memory)"
+  - "novarocks/worker/src/coordination/process_memory.rs (WorkerTaskControl::protect_process_memory)"
   - "novarocks-server/library/src/roles/worker/memory_pressure.rs (Controller::tick)"
 ---
 

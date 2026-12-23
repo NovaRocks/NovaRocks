@@ -9,6 +9,9 @@ partially-supersedes-scope:
   ADR-0187: "Only rule 5's implicit synchronous receipt contract in runtime/completion caching and notification; the single Task acceptance owner, refinement rules and every other rule remain effective."
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0376
+    scope: "Replace settlement barriers and causal handoff with ordered proposals and stop acknowledgement. Keep the single decision owner, original failure and refinement before sealing."
+    link: "ADR-0376-run-worker-node-executions-with-one-writer.md"
   - id: ADR-0211
     scope: "Synchronous Worker implementation and inline settlement/notification choices, and settlement registration without an admitted single-use role capability; proposal handoff, causal order, adjudication, latest-at-retirement reads and original-source rules remain active"
     link: "ADR-0211-deterministic-control-runtime-and-task-ownership.md"
@@ -16,12 +19,12 @@ date: 2026-10-22
 provenance:
   - "discussion: 2026-10-22 task conclusion proposals, settled barriers and owner-driven termination"
 code-anchors:
-  - "novarocks/execution-contract/src/conclusion.rs (TaskConclusionPort, SettledContinuation)"
-  - "novarocks/execution/src/runtime/task_control.rs (TaskExecutionControl)"
-  - "novarocks/execution/src/runtime/fragment/handle.rs (RunningFragmentLifecycle::settle_after_stop, outcome_from_result)"
-  - "novarocks/worker-protocol/src/context.rs (LiveContextCore, ContextEffect::PublishTask)"
-  - "novarocks/worker/src/task_port.rs (TaskRuntimePort, TaskProjection)"
-  - "novarocks/worker/src/settlement.rs (SettlementRole)"
+  - "novarocks/execution/types/src/conclusion.rs (TaskConclusionPort)"
+  - "novarocks/execution/kernel/src/runtime/task_control.rs (TaskExecutionControl)"
+  - "novarocks/execution/kernel/src/runtime/task/handle.rs (JobTaskExecution::retire)"
+  - "novarocks/coordination/worker-decisions/src/node_execution.rs (NodeExecutionCore)"
+  - "novarocks/worker/src/coordination/execution_job/control.rs (Control::submit, Control::publish)"
+  - "novarocks/worker/src/coordination/execution_job.rs (Job::run)"
 ---
 
 ## 问题

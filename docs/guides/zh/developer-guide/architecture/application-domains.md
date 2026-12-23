@@ -72,7 +72,10 @@ Statistics 的 Action 与只读入口在 Frontend 的
 | Coordination Contract | `novarocks-coordination-types` | FE owner 之间实际共用的身份、时间、消息与中立事实 | Tokio、运行资源、领域载荷、任意 callback 或恢复算法 |
 | Query Application | `novarocks-query` | request-local 观察/准备，各分布式意图的逻辑执行、attempt 恢复、可见性与计算就绪 | 产品业务结果、publication/GC 策略、角色实现、wire codec 或 Server 配置 |
 | Frontend Application | `novarocks-coordinator` | FE 装配、prepare 前语句监督、BE attempt 驱动、领域就绪证明与 SQL/Trino 结果接线 | BE Task registry、第二套逻辑执行 policy 或第二份 Connector 提交真相 |
-| Worker | `novarocks-worker` | BE 本地 Task/NodeExecution 准入、租约、入站围栏、实际停止与收敛 | FE 观察、编译、逻辑恢复政策或产品状态 |
+| Worker 决策 | `novarocks-worker-decisions` | 按显式时间和输入决定节点执行与 Task 的接管、重放、结论和保留 | 运行时、线程、资源与 RPC 应答发送 |
+| Worker | `novarocks-worker` | BE 的路由目录、节点写者、入站围栏、准备队列、执行作业与退出监督 | FE 的恢复策略、编译或产品状态 |
+| Worker 执行 | `novarocks-worker-execution` | 安装共享材料，编译并绑定各 Task 的本地程序，衔接执行内核 | Task 协议裁决、FE 调度或 RPC 监听 |
+| 协调运行时 | `novarocks-coordination-runtime` | 角色的协调线程、作业调度与退出收取 | 查询语义、协议状态与失败裁决 |
 | Workload Control | `novarocks-workload-control` | 语句资源组、进程内 scope、责任及实际结果保留观察 | MV/Statistics/Maintenance 的业务锁、外部提交或 durable truth |
 | Catalog Application | `novarocks-catalog` | 长期 Catalog generation 与退休 | 查询局部 compiler 映射或 Connector execution instance |
 | 产品应用 | MV、Maintenance 产品与 Frontend statistics 模块 | 业务状态、外部效果、发布与业务恢复决定 | Query Application 的通用协调 policy |
@@ -144,15 +147,26 @@ Data 接收普通 Apply、状态、结果和对等数据等其余请求。共享
 管理 HTTP 与停机报告见 `novarocks/server/node-management`。服务端、客户端和路径探针须同版更新。
 见 [ADR-0353](../../../../adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)。
 
-Worker 的 `Accepted` 只证明接管，昂贵准备在有界公平 FIFO 中继续；`Installed` 是本地
-运行资源安装完成的独立历史事实。准备失败保留已接管实体，不能伪造 Installed。
+Worker 在 `novarocks/worker/src/coordination/` 分两级决定请求的先后。
+`worker_control.rs` 管理实例的创建、排空和移除。每份节点执行有一个 Tokio 任务，
+其中的写者在 `writer.rs` 按同一条队列的次序处理请求、结论提议和作业回报。
+写者就地更新状态和发布回复，把耗时的更新应用与清理交给作业。即使 Split 还在应用，
+写者也能先处理目的端撤回。写者失效时，`supervision.rs` 保留已提交的回复，
+为该节点执行接续清理。共享控制任务损坏才触发进程停止。
+见 [ADR-0376](../../../../adr/ADR-0376-run-worker-node-executions-with-one-writer.md)。
+
+每个 `Accepted` 的 Task 由 `execution_job.rs` 中的一个执行作业负责到实际退出。
+`preparation.rs` 让空闲线程按全进程入队次序取工作，同一份节点执行的多个 Task 可以并行准备。
+取消尚在排队的准备会立即归还位置和字节。已经开始的准备仍要等它返回并清理。
+写者先接手 Root 通道，再发布 `Installed`，准备失败只保留已接管的事实。
+执行作业按写者许可启动，等 Driver 组停止，退休资源并清理接收端。
+Root Task 成功退出后，节点仍能保管已发布的末页，供 FE 读取和确认。
+
 Exchange 只有在冻结 destination 已 Installed 或准确正常撤回输入需求后才可开放；
 失败不能伪装成正常撤回。每个 NodeExecution 使用一条服务端覆盖观察流。订阅携带非零
 generation 与源续接修订号，跨代沿用原协调者已应用的覆盖前缀。
 见 [ADR-0315](../../../../adr/ADR-0315-resume-task-observation-by-source-revision.md)。
 
-`novarocks/worker/src/control_runtime/preparation.rs` 按实际准备线程排队，接管一次并允许撤回。
-任务已安装或终止时，仍须按原工作观察输入和临时数据的实际释放。
 FE 以 Create 许可决定部署窗口，Accepted 或 RPC 结果未知时保留原位置。
 安装、终止证据或永久放弃才归还。成员登记不再携带准备位置。
 见 [ADR-0335](../../../../adr/ADR-0335-admit-statements-once-and-release-on-consumption.md)。

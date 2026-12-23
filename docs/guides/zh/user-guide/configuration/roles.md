@@ -49,8 +49,9 @@ NovaRocks worker  +  NovaRocks worker  +  ...
 两个角色分别从自己的 `novarocks.properties` 读取
 `novarocks.runtime.coordination-runtime-worker-threads`。省略或填 `0` 时，按本进程可用的
 CPU 并行度设置线程数，系统无法报告并行度时使用 1 个线程。填正整数可指定该角色的线程数。
-coordinator 的成员管理、心跳、清单读取、控制连接与查询回收监督使用这个独立运行时，
-worker 用它向各个发现地址发送公告。两端的线程数可以不同。
+coordinator 用这个运行时管理成员、心跳、清单读取和控制连接，协调每段分布式执行并监督查询回收。
+worker 用它发送公告、管理节点执行的创建与排空，并为每份节点执行处理请求和作业回报。
+两端的线程数可以不同。
 
 ## 前提条件
 
@@ -119,8 +120,8 @@ RPC ingress 的 worker 容量按 listener 生效。worker 的 `config.properties
 的发送留存软阈值，两项默认均为 `32MB`。空窗口可为首个完整 Unit 授信，即使该 Unit 大于配置窗口。
 发送留存达到阈值时，生产者等留存释放后再开始下一次编码。Exchange 数据消息受接收端的 [消息上限](query-keys.md#exchangehttp-clientmax-response-content-length) 约束。
 Control 监听使用独立的 Tokio 运行时。`novarocks.runtime.internal-communication-ingress.control-worker-threads`
-同时设置 Control 监听和四类 worker 执行器各自的线程数，分别用于节点执行物化、节点执行清理、
-建立清理和生命周期处理。该配置与协调线程数相互独立。数据面提交的阻塞工作由 max-blocking-threads 限制，异步请求不占用该线程额度。
+只设置 Control 监听线程数。协调和 Task 准备各有独立的线程配置。
+数据面提交的阻塞工作由 max-blocking-threads 限制，异步请求不占用该线程额度。
 
 RPC endpoint 由唯一的 RPC method manifest 决定，认证后在读取 request body 和调用
 handler 前拒绝错误域，不转发到另一条 listener：
@@ -138,7 +139,9 @@ handler 前拒绝错误域，不转发到另一条 listener：
 
 worker 在 coordinator 主 HTTP 公告 Control 地址。coordinator 每个已准入 attempt 冻结完整 worker descriptor，再按具体 RPC method
 选择其中的 Data 或 Control endpoint，不重新查询 membership，也不在 Control 缺失时拨 Data。
-消息尺寸检查在构造 protobuf 对象之前执行。数据作业满或 Worker 原件交接受阻时，可在派发前向发端明确回忙。
+消息尺寸检查在构造 protobuf 对象之前执行。数据作业已满时，`DeliverExchangeUnit`、
+`TransmitRuntimeFilterEnvelope` 和 `PruneCatalogs` 可在派发前向发端明确回忙。
+Task 创建和更新按原期限等待处理。worker 进入排空后，新到的创建头得到 `Gone`。
 控制与 Root 请求各自使用原方法期限和报文限制。
 四个 `*_request_max_bytes` / `*_response_max_bytes` 按具体 RPC 方法生效；示例中的 64 MiB 是默认值，
 不是配置天花板。coordinator 客户端与 worker 入口应部署相同的消息上限；提高上限时同步调整两侧，并核对原请求
@@ -225,8 +228,10 @@ NOVAROCKS_READY role=coordinator pid=<pid> http_port=8040 node_id=analytics-coor
 
 在 coordinator 的 `config.properties` 中用 `query.max-concurrent-queries` 和
 `query.max-queued-queries` 分别设置并发与排队上限。worker 的 `novarocks.properties`
-使用 `novarocks.runtime.task-preparation-max-workers` 和
-`novarocks.runtime.internal-communication-ingress.control-worker-threads` 设置准备及控制线程数。
+使用 [`novarocks.runtime.task-preparation-max-workers`](runtime-keys.md#novarocksruntimetask-preparation-max-workers)
+设置进程内并行准备 Task 的线程数。同一查询的多个 Task 可以同时准备。
+[`novarocks.runtime.internal-communication-ingress.control-worker-threads`](runtime-keys.md#novarocksruntimeinternal-communication-ingresscontrol-worker-threads)
+单独设置 Control 监听线程数。
 未声明的 NovaRocks 角色属性按未知键报告。按来源文件和行号核对
 [配置支持矩阵](config-support.md)，也可用部署版本的 `--config-support` 查看声明。
 Trino 属性按外部版本、别名及支持分类诊断，见 [ADR-0346](../../../../adr/ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md)。
