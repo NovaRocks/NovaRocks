@@ -125,7 +125,7 @@ fn burst(count: u32, fanout: bool, bytes: usize) -> (Dispatch, Vec<DispatchBatch
                         AttemptActionId::new(NonZeroU64::new(send).unwrap()),
                         std::mem::take(&mut chunk),
                         None,
-                        |_, _, first| Ok(first.deadline),
+                        |_, first| Ok(first.deadline),
                     )
                     .unwrap(),
                 );
@@ -142,7 +142,7 @@ fn burst(count: u32, fanout: bool, bytes: usize) -> (Dispatch, Vec<DispatchBatch
                 AttemptActionId::new(NonZeroU64::new(send).unwrap()),
                 chunk,
                 None,
-                |_, _, first| Ok(first.deadline),
+                |_, first| Ok(first.deadline),
             )
             .unwrap(),
         );
@@ -208,7 +208,7 @@ fn original_sixty_six_create_burst_preserves_lifecycle_in_the_same_rotation() {
             AttemptActionId::new(NonZeroU64::new(100).unwrap()),
             vec![control],
             Some(Time::from_origin(Duration::from_secs(5))),
-            |_, _, _| unreachable!(),
+            |_, _| unreachable!(),
         )
         .unwrap();
     assert!(batch.control_progress);

@@ -215,6 +215,7 @@ pub(super) struct Run {
     pub activation: AttemptActivationIdentity,
     pub now: Time,
     pub first: Vec<(Action, DispatchBatch)>,
+    tasks: Vec<TaskIdentity>,
 }
 impl Run {
     pub fn start() -> Self {
@@ -224,6 +225,13 @@ impl Run {
         let now = input.initial_now;
         let activation = input.activation.identity;
         let mut run = Self {
+            tasks: input
+                .plan
+                .graph
+                .tasks
+                .values()
+                .map(|t| t.identity)
+                .collect(),
             core: Core::new(input, |_| {
                 Ok(novarocks_attempt::start::OperationSize {
                     request: 256,
@@ -244,10 +252,7 @@ impl Run {
                 _ => None,
             })
             .collect();
-        run.first.sort_by_key(|(_, batch)| match batch.items()[0] {
-            OperationIntent::CreateTask { identity, .. } => identity.task_id(),
-            _ => unreachable!(),
-        });
+        run.first.sort_by_key(|(_, batch)| batch.backend);
         assert_eq!(run.first.len(), 3);
         run
     }
@@ -289,10 +294,7 @@ impl Run {
         self.send(send, confirmed(batch.header().unwrap()))
     }
     pub fn task(&self, n: usize) -> TaskIdentity {
-        let OperationIntent::CreateTask { identity, .. } = self.first[n].1.items()[0] else {
-            unreachable!()
-        };
-        identity
+        self.tasks[n]
     }
     pub fn create(&mut self, n: usize, status: TaskStatus) -> Vec<AttemptEffect> {
         let (send, batch) = self.first[n].clone();

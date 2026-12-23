@@ -179,14 +179,6 @@ impl Dispatch {
         }
     }
 
-    pub(crate) fn remaining(&self, id: TaskOperationId, now: Time) -> Option<Duration> {
-        self.nodes
-            .get(&id)?
-            .state
-            .replay
-            .as_ref()
-            .map(|p| p.deadline.saturating_duration_since(now))
-    }
     pub(crate) fn next_deadline(&self) -> Option<Time> {
         self.deadlines
             .first()
@@ -202,11 +194,7 @@ impl Dispatch {
         generation: AttemptActionId,
         operations: Vec<OperationIntent>,
         cleanup: Option<Time>,
-        mut dispatch_task: impl FnMut(
-            TaskIdentity,
-            TaskSlot,
-            Replay,
-        ) -> Result<Time, TaskExecutionError>,
+        mut dispatch: impl FnMut(OperationKey, Replay) -> Result<Time, TaskExecutionError>,
     ) -> Result<DispatchBatch, TaskExecutionError> {
         let first = operations
             .first()
@@ -245,7 +233,7 @@ impl Dispatch {
             let key = items[&id];
             let replay = Replay::new(now, end, self.retry);
             let until = match key {
-                OperationKey::Task(task, slot) => dispatch_task(task, slot, replay)?,
+                OperationKey::Header(_) | OperationKey::Task(..) => dispatch(key, replay)?,
                 _ => self
                     .nodes
                     .entry(id)
@@ -314,6 +302,29 @@ impl Dispatch {
             self.sends.remove(&send);
         }
         Some(key)
+    }
+
+    // Header membership cannot be decided until every item in this send
+    // has reported. The original deadline stays armed while we wait.
+    pub(crate) fn header_retry(
+        &mut self,
+        send: AttemptActionId,
+        node: NodeExecutionRef,
+        id: TaskOperationId,
+        state: &mut crate::remote_operation::SendState,
+        reported_at: Option<Time>,
+    ) {
+        let Some(timer) = &mut state.replay else {
+            return;
+        };
+        if let Some(now) = reported_at {
+            timer.backoff(now, self.retry);
+        }
+        if !self.sends.contains_key(&send)
+            && let Some(at) = timer.retry_at
+        {
+            self.retries.insert((at, id, OperationKey::Header(node)));
+        }
     }
 
     pub(crate) fn backoff(

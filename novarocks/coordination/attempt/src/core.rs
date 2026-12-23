@@ -42,9 +42,7 @@ use crate::{
     },
     root_control::{RootControl, RootSealRefusal},
     start::*,
-    terminal::{
-        OriginalHorizon, TerminalController, TerminalDirective, TerminalFacts, TerminalWake,
-    },
+    terminal::{TerminalController, TerminalDirective, TerminalFacts, TerminalWake},
 };
 use novarocks_coordination_types::{
     AttemptActionId as Action, AttemptActivationIdentity, AttemptConvergenceMode as Mode,
@@ -82,9 +80,7 @@ pub struct AttemptStep {
 #[derive(Debug)]
 struct Header {
     material: FrozenHeader,
-    operation: Op,
     pending: BTreeSet<Task>,
-    replay: Option<Vec<Task>>,
 }
 #[derive(Debug)]
 pub struct Core {
@@ -249,15 +245,7 @@ impl Core {
             if !material.has_runtime_filter {
                 execution.diagnostic_sources.observe_info(p, true, None)?;
             }
-            projected.insert(
-                p,
-                Header {
-                    material,
-                    operation: execution.issue_operation_id(),
-                    pending,
-                    replay: None,
-                },
-            );
+            projected.insert(p, Header { material, pending });
         }
         Ok(Self {
             activation: activation.identity,
@@ -336,12 +324,16 @@ impl Core {
     }
 
     fn fail(&mut self, failure: AttemptFailure) {
+        self.fail_until(failure, None)
+    }
+    fn fail_until(&mut self, failure: AttemptFailure, header_deadline: Option<Time>) {
         if self.closed_business {
             self.diagnostic_failure.get_or_insert(failure);
         } else {
             // Preserve every decision in arrival order. A later definite
             // result can settle an earlier, still uncertain creation.
-            self.terminal.record_original_failure(failure.clone());
+            self.terminal
+                .record_original_failure(failure.clone(), header_deadline);
             self.failure.get_or_insert(failure);
         }
     }

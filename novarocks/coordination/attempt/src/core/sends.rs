@@ -20,6 +20,7 @@ use super::*;
 use crate::dispatch::{OperationKey, TaskSlot};
 use crate::operation::{CoordinatorAction, OperationDispatchResult as D, coordinator_action};
 use crate::port_projection::worker_closure;
+use crate::{remote_node_execution::HeaderRequest, remote_operation::RemoteOperation};
 
 impl Core {
     // Run on the installed attempt before issuing any sends. A request or
@@ -60,29 +61,37 @@ impl Core {
             send,
             operations,
             cleanup,
-            |identity, slot, first| {
-                self.execution
+            |key, first| match key {
+                OperationKey::Task(identity, slot) => self
+                    .execution
                     .task_by_identity(identity)
                     .and_then(|mut t| {
                         t.operation(slot)
                             .map(|(_, state)| state.dispatch(send, first))
                     })
+                    .ok_or(Error::UnknownOperation)?,
+                OperationKey::Header(p) => self
+                    .execution
+                    .remote_node_execution_mut(p)
+                    .and_then(|node| node.header.as_mut())
                     .ok_or(Error::UnknownOperation)?
+                    .state
+                    .dispatch(send, first),
+                OperationKey::Close(_) => unreachable!(),
             },
         )?;
-        if let Some(OperationIntent::CreationHeader { node_execution, .. }) = batch.header() {
-            let p = *node_execution;
-            let id = self.headers[&p].operation;
-            self.execution
-                .remote_node_execution_mut(p)
-                .ok_or(Error::UnknownOperation)?
-                .dispatch(id, send)?;
+        if let Some(OperationIntent::CreationHeader {
+            node_execution,
+            envelope,
+            ..
+        }) = batch.header()
+        {
             self.push_port(
                 publication.expect("header batch has a publication").0,
                 Output::HeaderDispatch {
                     send,
-                    node_execution: p,
-                    operation_id: id,
+                    node_execution: *node_execution,
+                    operation_id: envelope.operation_id(),
                     settlement: Settlement::TransportOwned,
                 },
             );
@@ -137,45 +146,61 @@ impl Core {
         let mut pending = std::mem::take(&mut header.pending);
         let mut batches = Vec::new();
         if !confirmed {
-            let id = header.operation;
             let mut size = Geometry::ordinary(self.limits);
             size.add(header.material.size)?;
-            let replay = header.replay.is_some();
-            let candidates = header
-                .replay
-                .take()
-                .unwrap_or_else(|| pending.iter().copied().collect());
-            let mut chosen = Vec::new();
-            let mut eligible = false;
-            for task in candidates {
-                let row = self
-                    .execution
-                    .task(task.task_id())
-                    .ok_or(Error::UnknownOperation)?;
-                if let Some(cost) = row.creation_size() {
-                    eligible = true;
-                    if size.add(cost).is_ok() {
-                        chosen.push(task);
-                        pending.remove(&task);
+            let original = self
+                .execution
+                .remote_node_execution_mut(p)
+                .unwrap()
+                .header
+                .take();
+            let operation = if let Some(mut original) = original {
+                // Reuse the same roster, dropping only Tasks whose owner has
+                // already retired creation (e.g. withdrawn and proven unsent).
+                original.request.members.retain(|task| {
+                    self.execution
+                        .task(task.task_id())
+                        .unwrap()
+                        .creation_size()
+                        .is_some()
+                });
+                original
+            } else {
+                let mut chosen = Vec::new();
+                let mut eligible = false;
+                for &task in &pending {
+                    let row = self
+                        .execution
+                        .task(task.task_id())
+                        .ok_or(Error::UnknownOperation)?;
+                    if let Some(cost) = row.creation_size() {
+                        eligible = true;
+                        if size.add(cost).is_ok() {
+                            chosen.push(task);
+                        }
                     }
                 }
-            }
-            if !eligible && !replay {
-                return Ok(());
-            }
-            if !eligible && pending.is_empty() && !self.execution.requires_task_observation(p) {
-                return Ok(());
-            }
+                if !eligible {
+                    return Ok(());
+                }
+                for task in &chosen {
+                    pending.remove(task);
+                }
+                RemoteOperation::new(HeaderRequest {
+                    id: self.execution.issue_operation_id(),
+                    members: chosen,
+                })
+            };
             let mut members = vec![OperationIntent::CreationHeader {
                 envelope: OperationEnvelope::new(
-                    id,
+                    operation.request.id,
                     Kind::CreationHeader,
                     self.caps.for_kind(Kind::CreationHeader),
                 ),
                 node_execution: p,
                 material: header.material.material,
             }];
-            for &task in &chosen {
+            for &task in &operation.request.members {
                 members.push(
                     self.execution
                         .task_by_identity(task)
@@ -183,12 +208,11 @@ impl Core {
                         .release_create()?,
                 );
             }
-            header.replay = Some(chosen);
+            self.execution.remote_node_execution_mut(p).unwrap().header = Some(operation);
             header.pending = pending;
             batches.push(members);
         } else {
             // Reconsider only members that still owe a send after confirmation.
-            pending.extend(header.replay.take().into_iter().flatten());
             let mut size = Geometry::ordinary(self.limits);
             let mut members = Vec::new();
             for identity in pending {
@@ -416,8 +440,18 @@ impl Core {
         }
     }
 
+    fn stop_header(&mut self, p: Part) {
+        if let Some((id, replay)) = self
+            .execution
+            .remote_node_execution_mut(p)
+            .unwrap()
+            .stop_header()
+        {
+            self.dispatch.retire(id, OperationKey::Header(p), replay);
+        }
+    }
     fn stop_node_business(&mut self, p: Part) -> Result<(), Error> {
-        self.dispatch.finish_node(self.headers[&p].operation);
+        self.stop_header(p);
         for task in self.execution.tasks_for_node_execution(p).to_vec() {
             let mut row = self.execution.task_by_identity(task).unwrap();
             row.stop_business();
@@ -452,7 +486,21 @@ impl Core {
                     drop(row);
                     self.fail(protocol(err));
                 }
-                OperationKey::Header(p) | OperationKey::Close(p) => {
+                OperationKey::Header(p) => {
+                    let node = self.execution.remote_node_execution(p).unwrap();
+                    let replay = node.header.as_ref().unwrap().state.replay.as_ref().unwrap();
+                    let err = if node.may_have_started() {
+                        Error::PreReadyHeaderTransportUnknown {
+                            backend: p.worker_process_id(),
+                        }
+                    } else {
+                        replay.expired(self.now, id, Kind::CreationHeader)
+                    };
+                    let deadline = replay.deadline;
+                    self.stop_header(p);
+                    self.fail_until(protocol(err), Some(deadline));
+                }
+                OperationKey::Close(_) => {
                     let op = &self.dispatch.nodes[&id];
                     let err =
                         op.state
@@ -462,23 +510,10 @@ impl Core {
                             .expired(self.now, id, op.request.kind());
                     let send = op.state.in_flight;
                     self.dispatch.finish_node(id);
-                    if matches!(key, OperationKey::Close(_)) {
-                        if let Some(effect) = send {
-                            self.emit(EffectClass::Cleanup, EffectBody::Withdraw { effect })?;
-                        }
-                        self.diagnostic_failure.get_or_insert(protocol(err));
-                    } else if self
-                        .execution
-                        .remote_node_execution(p)
-                        .unwrap()
-                        .may_have_started()
-                    {
-                        self.fail(protocol(Error::PreReadyHeaderTransportUnknown {
-                            backend: p.worker_process_id(),
-                        }));
-                    } else {
-                        self.fail(protocol(err));
+                    if let Some(effect) = send {
+                        self.emit(EffectClass::Cleanup, EffectBody::Withdraw { effect })?;
                     }
+                    self.diagnostic_failure.get_or_insert(protocol(err));
                 }
             }
         }
@@ -493,7 +528,8 @@ impl Core {
                             self.dispatch.retire(id, key, replay);
                         }
                     }
-                    _ => self.dispatch.finish_node(id),
+                    OperationKey::Header(p) => self.stop_header(p),
+                    OperationKey::Close(_) => unreachable!(),
                 }
                 continue;
             }
@@ -563,6 +599,9 @@ impl Core {
             .dispatch
             .take(send, id)
             .ok_or(Error::UnknownOperation)?;
+        if let OperationKey::Header(p) = key {
+            return self.receive_header(send, id, p, reply.as_ref());
+        }
         if let OperationKey::Task(task, slot) = key {
             return self.receive_task(send, id, task, slot, reply);
         }
@@ -586,52 +625,6 @@ impl Core {
             coordinator_action(r.kind, r.dispatch_result()) == CoordinatorAction::RetryExactRequest
         });
         match op {
-            OperationIntent::CreationHeader {
-                node_execution: p, ..
-            } => {
-                let remote_node_execution = self.execution.remote_node_execution(*p).unwrap();
-                let already = remote_node_execution.acknowledged();
-                let prior_unknown = remote_node_execution.has_unknown_dispatch();
-                let settlement = self
-                    .execution
-                    .remote_node_execution_mut(*p)
-                    .unwrap()
-                    .settle(send, reply.as_ref());
-                self.port(Output::HeaderDispatch {
-                    send,
-                    node_execution: *p,
-                    operation_id: id,
-                    settlement: settlement.clone().unwrap_or(Settlement::TransportUnknown),
-                })?;
-                let _ = settlement?;
-                if self.convergence.end.is_some()
-                    && !self
-                        .execution
-                        .remote_node_execution(*p)
-                        .unwrap()
-                        .may_have_started()
-                {
-                    self.convergence.observe(*p, Evidence::NeverEstablished);
-                }
-                if already {
-                    retry = false;
-                } else if let Some(r) = &reply
-                    && !retry
-                {
-                    if r.is_applied() {
-                        self.activate_node_execution(*p)?;
-                    } else if let Some(rejection) = r.worker_header() {
-                        return Err(Error::PreReadyHeaderRejected {
-                            prior_unknown,
-                            node_execution: *p,
-                            operation_id: id,
-                            rejection,
-                        });
-                    } else {
-                        return Err(crate::error::dispatch_rejection(r, r.kind));
-                    }
-                }
-            }
             OperationIntent::AbortNodeExecution(_) | OperationIntent::ReleaseNodeExecution(_) => {
                 let p = self
                     .execution
@@ -708,6 +701,85 @@ impl Core {
         Ok(())
     }
 
+    fn receive_header(
+        &mut self,
+        send: Action,
+        id: Op,
+        p: Part,
+        reply: Option<&OperationReply>,
+    ) -> Result<(), Error> {
+        let node = self.execution.remote_node_execution_mut(p).unwrap();
+        let prior_unknown = node.has_unknown_dispatch();
+        let settlement = node.settle(send, reply);
+        let replay = node.header.as_mut().unwrap().state.replay.take();
+        let retry = settlement.is_ok()
+            && reply.is_none_or(|r| {
+                coordinator_action(r.kind, r.dispatch_result())
+                    == CoordinatorAction::RetryExactRequest
+            });
+        let deadline = replay.as_ref().map(|r| r.deadline);
+        let mut confirmed_members = Vec::new();
+        if retry && replay.is_some() {
+            let state = &mut node.header.as_mut().unwrap().state;
+            state.replay = replay;
+            self.dispatch
+                .header_retry(send, p, id, state, Some(self.now));
+        } else {
+            let header = node.header.take().unwrap();
+            if let Some(timer) = replay {
+                self.dispatch.retire(id, OperationKey::Header(p), timer);
+            }
+            if node.acknowledged() && deadline.is_some() {
+                confirmed_members = header.request.members;
+            }
+        }
+        if self.convergence.end.is_some() && !node.may_have_started() {
+            self.convergence.observe(p, Evidence::NeverEstablished);
+        }
+        // A member that reported first was waiting for the header. Other
+        // creates will schedule their own retry when their reply arrives.
+        for task in confirmed_members {
+            let mut row = self.execution.task_by_identity(task).unwrap();
+            if let Some((op, state)) = row.operation(TaskSlot::Create)
+                && state.in_flight.is_none()
+                && let Some(timer) = &mut state.replay
+            {
+                self.dispatch.backoff(
+                    self.now,
+                    op,
+                    OperationKey::Task(task, TaskSlot::Create),
+                    timer,
+                );
+            }
+        }
+        self.port(Output::HeaderDispatch {
+            send,
+            node_execution: p,
+            operation_id: id,
+            settlement: settlement.clone().unwrap_or(Settlement::TransportUnknown),
+        })?;
+        settlement?;
+        if let Some(r) = reply
+            && !retry
+        {
+            if r.is_applied() {
+                self.activate_node_execution(p)?;
+            } else if let Some(rejection) = r.worker_header() {
+                self.fail_until(
+                    protocol(Error::PreReadyHeaderRejected {
+                        prior_unknown,
+                        node_execution: p,
+                        operation_id: id,
+                        rejection,
+                    }),
+                    deadline,
+                );
+            } else {
+                return Err(crate::error::dispatch_rejection(r, r.kind));
+            }
+        }
+        Ok(())
+    }
     fn receive_task(
         &mut self,
         send: Action,
@@ -768,6 +840,16 @@ impl Core {
         }
         drop(row);
         if slot == TaskSlot::Create {
+            if retry {
+                self.execution.retire_unneeded_creation(task)?;
+            }
+            if with_header
+                && let Some(header) =
+                    &mut self.execution.remote_node_execution_mut(p).unwrap().header
+            {
+                self.dispatch
+                    .header_retry(send, p, header.request.id, &mut header.state, None);
+            }
             self.reconcile_contributor(task, p)?;
         }
         if slot == TaskSlot::Update

@@ -300,11 +300,18 @@ impl RemoteTask {
     pub(crate) fn begin_normal_stand_down(&mut self) {
         self.normal_stand_down = true;
         self.discard_pending(self.create_ownership_proven);
-        if !self.create_ownership_proven && !self.creating() && !self.create_remote_unknown {
-            self.fenced_out = true;
-            self.enter_terminal();
-        }
+        self.retire_unneeded_creation();
         self.stop(TaskSlot::Update);
+    }
+
+    // Demand can disappear before the send is proven unsent, or after it.
+    pub(crate) fn retire_unneeded_creation(&mut self) -> bool {
+        if !self.normal_stand_down || self.may_contribute() || self.fenced_out {
+            return false;
+        }
+        self.fenced_out = true;
+        self.enter_terminal();
+        true
     }
 
     pub(crate) fn stop_business(&mut self) {

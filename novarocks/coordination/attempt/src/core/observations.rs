@@ -343,23 +343,6 @@ impl Core {
         }
         Ok(())
     }
-    // The refusal of a replay does not answer the earlier, possibly sent
-    // header. Membership changes may prompt another sample, but never extend
-    // that header's original deadline. Expiration removes its progress row.
-    pub(super) fn original_horizon(
-        &self,
-        original: novarocks_cluster_types::WorkerProcessId,
-    ) -> OriginalHorizon {
-        let remaining = self
-            .execution
-            .graph()
-            .node_execution_on_backend(original)
-            .and_then(|p| {
-                self.dispatch
-                    .remaining(self.headers[&p].operation, self.now)
-            });
-        OriginalHorizon::new(original, remaining)
-    }
     pub(super) fn process(
         &mut self,
         request: Token,
@@ -382,14 +365,8 @@ impl Core {
             }
         } else {
             let original = p.worker_process_id();
-            self.terminal.process_reply(
-                self.now,
-                request,
-                original,
-                at,
-                observation,
-                self.original_horizon(original),
-            )?;
+            self.terminal
+                .process_reply(self.now, request, original, at, observation)?;
         }
         Ok(())
     }

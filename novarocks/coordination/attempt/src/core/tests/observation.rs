@@ -451,7 +451,6 @@ fn completed_attempt_keeps_task_stops_until_the_requested_profile_cut() {
                     success_ready: true,
                     wake: TerminalWake::Round,
                     selected_task: None,
-                    horizon: None,
                 },
                 None,
             )

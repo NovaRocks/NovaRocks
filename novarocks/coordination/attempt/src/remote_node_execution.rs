@@ -20,6 +20,7 @@ use crate::{
     error::TaskExecutionError,
     input::{AckPayload, OperationReply},
     operation::OperationDispatchResult as D,
+    remote_operation::{RemoteOperation, Replay},
 };
 use novarocks_coordination_types::logical_port::WorkerClosure;
 use novarocks_coordination_types::{AttemptActionId, AttemptIssueSettlement as S};
@@ -28,10 +29,15 @@ use novarocks_execution_types::{
 };
 use std::collections::BTreeSet;
 #[derive(Debug)]
+pub(crate) struct HeaderRequest {
+    pub id: TaskOperationId,
+    pub members: Vec<TaskIdentity>,
+}
+
+#[derive(Debug)]
 pub struct RemoteNodeExecution {
     identity: NodeExecutionRef,
-    header: Option<TaskOperationId>,
-    in_flight: Option<AttemptActionId>,
+    pub(crate) header: Option<RemoteOperation<HeaderRequest>>,
     uncertain: bool,
     confirmed: bool,
     closure: Option<WorkerClosure>,
@@ -43,7 +49,6 @@ impl RemoteNodeExecution {
         Self {
             identity,
             header: None,
-            in_flight: None,
             uncertain: false,
             confirmed: false,
             closure: None,
@@ -61,23 +66,21 @@ impl RemoteNodeExecution {
         self.uncertain
     }
     pub fn may_have_started(&self) -> bool {
-        self.confirmed || self.uncertain || self.in_flight.is_some()
+        self.confirmed
+            || self.uncertain
+            || self
+                .header
+                .as_ref()
+                .is_some_and(|op| op.state.in_flight.is_some())
     }
-    pub(crate) fn dispatch(
-        &mut self,
-        id: TaskOperationId,
-        send: AttemptActionId,
-    ) -> Result<(), TaskExecutionError> {
-        if self.closure.is_some()
-            || self.confirmed
-            || self.in_flight.is_some()
-            || self.header.is_some_and(|op| op != id)
-        {
-            return Err(TaskExecutionError::UnknownOperation);
+    pub(crate) fn stop_header(&mut self) -> Option<(TaskOperationId, Replay)> {
+        let header = self.header.as_mut()?;
+        let id = header.request.id;
+        let timer = header.state.replay.take();
+        if header.state.in_flight.is_none() {
+            self.header = None;
         }
-        self.header = Some(id);
-        self.in_flight = Some(send);
-        Ok(())
+        timer.map(|timer| (id, timer))
     }
     pub fn closure(&self) -> Option<WorkerClosure> {
         self.closure
@@ -107,24 +110,16 @@ impl RemoteNodeExecution {
         send: AttemptActionId,
         reply: Option<&OperationReply>,
     ) -> Result<S, TaskExecutionError> {
-        if self.in_flight != Some(send)
-            || reply.is_some_and(|r| {
-                Some(r.operation_id) != self.header || r.kind != OperationKind::CreationHeader
-            })
-        {
-            return Err(TaskExecutionError::UnknownOperation);
-        }
-        self.in_flight = None;
+        let header = self
+            .header
+            .as_mut()
+            .ok_or(TaskExecutionError::UnknownOperation)?;
+        header.state.receive(send)?;
         let Some(r) = reply else {
             return Ok(S::DefinitelyUnsent);
         };
-        self.record_reply(r)
-    }
-
-    /// A late acknowledgement belongs to the original dispatch. In particular,
-    /// it cannot consume an intervening retry still owned by the transport.
-    pub(crate) fn record_reply(&mut self, r: &OperationReply) -> Result<S, TaskExecutionError> {
-        if Some(r.operation_id) != self.header || r.kind != OperationKind::CreationHeader {
+        if r.operation_id != header.request.id || r.kind != OperationKind::CreationHeader {
+            self.uncertain = true;
             return Err(TaskExecutionError::UnknownOperation);
         }
         Ok(match r.dispatch_result() {

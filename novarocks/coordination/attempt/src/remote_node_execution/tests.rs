@@ -28,7 +28,20 @@ fn local_refusal_keeps_abort_for_unclosed_or_uncertain_establish() {
     let op = execution.issue_operation_id();
     let a = AttemptActionId::new(NonZeroU64::new(1).unwrap());
     let b = AttemptActionId::new(NonZeroU64::new(2).unwrap());
-    remote_node_execution.dispatch(op, a).unwrap();
+    use novarocks_coordination_types::MonotonicInstant as Time;
+    let timer = || {
+        Replay::new(
+            Time::ORIGIN,
+            Time::from_origin(std::time::Duration::from_secs(5)),
+            Default::default(),
+        )
+    };
+    let mut header = RemoteOperation::new(HeaderRequest {
+        id: op,
+        members: vec![],
+    });
+    header.state.dispatch(a, timer()).unwrap();
+    remote_node_execution.header = Some(header);
     let reply = OperationReply {
         kind: OperationKind::CreationHeader,
         operation_id: op,
@@ -43,7 +56,13 @@ fn local_refusal_keeps_abort_for_unclosed_or_uncertain_establish() {
         remote_node_execution.settle(a, Some(&reply)).unwrap(),
         S::TransportUnknown
     );
-    remote_node_execution.dispatch(op, b).unwrap();
+    remote_node_execution
+        .header
+        .as_mut()
+        .unwrap()
+        .state
+        .dispatch(b, timer())
+        .unwrap();
     assert!(remote_node_execution.settle(a, None).is_err());
     assert_eq!(
         remote_node_execution.settle(b, None).unwrap(),

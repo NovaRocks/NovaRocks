@@ -599,6 +599,21 @@ impl QueryTaskExecution {
         self.settle_task_drain(identity.stage_id(), identity.task_id());
         Ok(())
     }
+    pub(crate) fn retire_unneeded_creation(
+        &mut self,
+        task: TaskIdentity,
+    ) -> Result<(), TaskExecutionError> {
+        if self
+            .task_by_identity(task)
+            .ok_or(TaskExecutionError::UnknownOperation)?
+            .retire_unneeded_creation()
+        {
+            self.note_accepted_protocol_observation(task)?;
+            self.settle_task_drain(task.stage_id(), task.task_id());
+        }
+        Ok(())
+    }
+
     fn close_destination_normally(
         &mut self,
         destination: TaskIdentity,

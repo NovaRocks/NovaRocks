@@ -520,10 +520,6 @@ impl Core {
 
             wake,
             selected_task: self.execution.selected_task_failure(),
-            horizon: self
-                .terminal
-                .observation()
-                .map(|original| self.original_horizon(original)),
         };
         self.wake = TerminalWake::Continuation;
         match self.terminal.poll(self.now, facts, Some(token))? {

@@ -27,7 +27,7 @@ use novarocks_execution_types::{AbortCause, TerminationDetail, operation::Operat
 use novarocks_execution_types::{
     NodeExecutionRef, OperationKind, OperationOutcome, TaskOperationId,
 };
-use std::num::NonZeroU64;
+use std::{num::NonZeroU64, time::Duration};
 fn now(ms: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_millis(ms))
 }
@@ -95,44 +95,19 @@ fn header_or_create_refusal(create: bool, prior_unknown: bool) -> AttemptFailure
         }
     }))
 }
-fn window(observation: WorkerProcessId, remaining: Option<u64>) -> OriginalHorizon {
-    OriginalHorizon {
-        observation,
-        remaining: remaining.map(Duration::from_millis),
-    }
-}
-fn current_window(
-    controller: &TerminalController,
-    remaining: Option<u64>,
-) -> Option<OriginalHorizon> {
-    controller
-        .observation()
-        .map(|observation| window(observation, remaining))
-}
-fn facts<'a>(
-    controller: &TerminalController,
-    success: bool,
-    task: Option<&'a SelectedTaskTermination>,
-    remaining: Option<u64>,
-    wake: TerminalWake,
-) -> TerminalFacts<'a> {
-    TerminalFacts {
-        success_ready: success,
-        selected_task: task,
-        horizon: current_window(controller, remaining),
-        wake,
-    }
-}
 fn poll(
     controller: &mut TerminalController,
     at: u64,
     success: bool,
     selected: Option<&SelectedTaskTermination>,
-    remaining: Option<u64>,
     wake: TerminalWake,
     request: Option<u64>,
 ) -> TerminalDirective {
-    let facts = facts(controller, success, selected, remaining, wake);
+    let facts = TerminalFacts {
+        success_ready: success,
+        selected_task: selected,
+        wake,
+    };
     controller.poll(now(at), facts, request.map(token)).unwrap()
 }
 fn selected_failure(directive: TerminalDirective) -> AttemptFailure {
@@ -146,7 +121,7 @@ fn accepted_root_and_normal_drain_win_before_failure_task_cancel_but_wait_for_re
     let mut controller = TerminalController::new();
     let pending = host(1);
     let selected = task(false);
-    controller.record_original_failure(pending.clone());
+    controller.record_original_failure(pending.clone(), None);
     controller.observe_stop(AttemptStopReason::Client, host(2));
     assert!(matches!(
         poll(
@@ -154,7 +129,6 @@ fn accepted_root_and_normal_drain_win_before_failure_task_cancel_but_wait_for_re
             0,
             true,
             Some(&selected),
-            None,
             TerminalWake::Round,
             None
         ),
@@ -167,18 +141,17 @@ fn accepted_root_and_normal_drain_win_before_failure_task_cancel_but_wait_for_re
         controller.terminal(),
         Some(AttemptTerminal::Completed)
     ));
-    assert!(!controller.record_original_failure(host(4)));
+    assert!(!controller.record_original_failure(host(4), None));
 }
 #[test]
 fn sealed_root_without_completed_strict_tail_does_not_mask_original_failure() {
     let mut controller = TerminalController::new();
-    controller.record_original_failure(host(1));
+    controller.record_original_failure(host(1), None);
     assert_eq!(
         selected_failure(poll(
             &mut controller,
             0,
             false,
-            None,
             None,
             TerminalWake::Round,
             None
@@ -189,13 +162,12 @@ fn sealed_root_without_completed_strict_tail_does_not_mask_original_failure() {
 #[test]
 fn forced_failure_still_requires_actual_gate_preparation_before_publication() {
     let mut controller = TerminalController::new();
-    controller.record_original_failure(host(1));
+    controller.record_original_failure(host(1), None);
     assert_eq!(
         selected_failure(poll(
             &mut controller,
             0,
             false,
-            None,
             None,
             TerminalWake::Continuation,
             None
@@ -211,19 +183,19 @@ fn only_typed_ordinary_observation_loss_yields_to_original_task_cause_even_when_
     ] {
         let mut controller = TerminalController::new();
         let selected = task(false);
-        controller.record_original_failure(AttemptFailure::TaskProtocol(Box::new(
-            TaskExecutionError::NodeExecutionUnobservable {
+        controller.record_original_failure(
+            AttemptFailure::TaskProtocol(Box::new(TaskExecutionError::NodeExecutionUnobservable {
                 backend: backend(1),
                 state,
-            },
-        )));
+            })),
+            None,
+        );
         assert_eq!(
             selected_failure(poll(
                 &mut controller,
                 0,
                 false,
                 Some(&selected),
-                None,
                 TerminalWake::Round,
                 None
             )),
@@ -237,14 +209,13 @@ fn only_typed_ordinary_observation_loss_yields_to_original_task_cause_even_when_
             backend: backend(1),
             state: NodeExecutionObservationFailure::IdentityViolation("connection_lost"),
         }));
-    controller.record_original_failure(original.clone());
+    controller.record_original_failure(original.clone(), None);
     assert_eq!(
         selected_failure(poll(
             &mut controller,
             0,
             false,
             Some(&selected),
-            None,
             TerminalWake::Round,
             None
         )),
@@ -262,7 +233,6 @@ fn selected_task_is_memoized_but_unselected_task_waiting_for_gate_does_not_overr
             1,
             false,
             Some(&selected),
-            None,
             TerminalWake::Cancellation,
             None
         )),
@@ -275,13 +245,12 @@ fn selected_task_is_memoized_but_unselected_task_waiting_for_gate_does_not_overr
             0,
             false,
             Some(&selected),
-            None,
             TerminalWake::Round,
             None
         )),
         AttemptFailure::SelectedTask(selected.clone())
     );
-    first.record_original_failure(host(1));
+    first.record_original_failure(host(1), None);
     assert_eq!(
         first.terminal(),
         Some(&AttemptTerminal::Failed(AttemptFailure::SelectedTask(
@@ -299,7 +268,6 @@ fn peer_placeholder_is_not_selected_as_an_originating_task_failure() {
             0,
             false,
             Some(&peer),
-            None,
             TerminalWake::Round,
             None
         ),
@@ -311,18 +279,17 @@ fn peer_placeholder_is_not_selected_as_an_originating_task_failure() {
 fn unknown_refines_only_once_to_definite_original_failure_and_duplicate_unknown_cannot_replace_it()
 {
     let mut controller = TerminalController::new();
-    controller.record_original_failure(unknown(1));
-    assert!(!controller.record_original_failure(unknown(2)));
+    controller.record_original_failure(unknown(1), None);
+    assert!(!controller.record_original_failure(unknown(2), None));
     assert_eq!(controller.observation(), Some(backend(1)));
-    assert!(controller.record_original_failure(host(3)));
-    assert!(!controller.record_original_failure(host(4)));
-    assert!(!controller.record_original_failure(unknown(1)));
+    assert!(controller.record_original_failure(host(3), None));
+    assert!(!controller.record_original_failure(host(4), None));
+    assert!(!controller.record_original_failure(unknown(1), None));
     assert_eq!(
         selected_failure(poll(
             &mut controller,
             0,
             false,
-            None,
             None,
             TerminalWake::Round,
             None
@@ -335,9 +302,9 @@ fn unknown_positive_replacement_precedes_expired_or_absent_horizon_while_unobser
  {
     for remaining in [None, Some(0)] {
         let mut controller = TerminalController::new();
-        controller.record_original_failure(unknown(1));
+        controller.record_original_failure(unknown(1), remaining.map(|ms| now(10 + ms)));
         assert!(
-            matches!(poll(&mut controller,10,false,None,remaining,TerminalWake::Round,Some(1)),TerminalDirective::ObserveProcess {original,..} if original==backend(1))
+            matches!(poll(&mut controller,10,false,None, TerminalWake::Round,Some(1)),TerminalDirective::ObserveProcess {original,..} if original==backend(1))
         );
         controller
             .process_reply(
@@ -346,7 +313,6 @@ fn unknown_positive_replacement_precedes_expired_or_absent_horizon_while_unobser
                 backend(1),
                 now(10),
                 MembershipObservation::ExactReplacement(backend(2)),
-                current_window(&controller, remaining).unwrap(),
             )
             .unwrap();
         assert_eq!(
@@ -354,7 +320,6 @@ fn unknown_positive_replacement_precedes_expired_or_absent_horizon_while_unobser
                 &mut controller,
                 11,
                 false,
-                None,
                 None,
                 TerminalWake::Continuation,
                 None
@@ -365,13 +330,12 @@ fn unknown_positive_replacement_precedes_expired_or_absent_horizon_while_unobser
             }
         );
         let mut unknown_controller = TerminalController::new();
-        unknown_controller.record_original_failure(unknown(1));
+        unknown_controller.record_original_failure(unknown(1), remaining.map(|ms| now(10 + ms)));
         poll(
             &mut unknown_controller,
             10,
             false,
             None,
-            remaining,
             TerminalWake::Round,
             Some(1),
         );
@@ -382,7 +346,6 @@ fn unknown_positive_replacement_precedes_expired_or_absent_horizon_while_unobser
                 backend(1),
                 now(10),
                 MembershipObservation::Unobserved,
-                current_window(&unknown_controller, remaining).unwrap(),
             )
             .unwrap();
         assert_eq!(
@@ -390,7 +353,6 @@ fn unknown_positive_replacement_precedes_expired_or_absent_horizon_while_unobser
                 &mut unknown_controller,
                 11,
                 false,
-                None,
                 None,
                 TerminalWake::Continuation,
                 None
@@ -417,17 +379,16 @@ fn dependent_create_refusal_preserves_the_replayed_header_only_on_its_own_node()
         }))
     };
     let mut controller = TerminalController::new();
-    assert!(controller.record_original_failure(header_or_create_refusal(false, true)));
-    assert!(!controller.record_original_failure(rejected(1)));
+    assert!(controller.record_original_failure(header_or_create_refusal(false, true), None));
+    assert!(!controller.record_original_failure(rejected(1), None));
     assert_eq!(controller.observation(), Some(part().worker_process_id()));
-    assert!(controller.record_original_failure(rejected(2)));
+    assert!(controller.record_original_failure(rejected(2), None));
     assert_eq!(controller.observation(), None);
     assert_eq!(
         selected_failure(poll(
             &mut controller,
             10,
             false,
-            None,
             None,
             TerminalWake::Round,
             None,
@@ -451,27 +412,19 @@ fn replay_identity_refusal_requires_separate_replacement_evidence() {
         ),
     ] {
         let mut controller = TerminalController::new();
-        controller.record_original_failure(original.clone());
+        controller.record_original_failure(original.clone(), None);
         assert!(
-            matches!(poll(&mut controller, 10, false, None, None, TerminalWake::Round, Some(1)),
+            matches!(poll(&mut controller, 10, false, None, TerminalWake::Round, Some(1)),
             TerminalDirective::ObserveProcess { original, .. } if original == process)
         );
         controller
-            .process_reply(
-                now(11),
-                token(1),
-                process,
-                now(10),
-                sample,
-                window(process, None),
-            )
+            .process_reply(now(11), token(1), process, now(10), sample)
             .unwrap();
         assert_eq!(
             selected_failure(poll(
                 &mut controller,
                 11,
                 false,
-                None,
                 None,
                 TerminalWake::Continuation,
                 None
@@ -486,14 +439,13 @@ fn identity_refusal_never_waits_for_a_successor_process() {
     for create in [true, false] {
         let mut controller = TerminalController::new();
         let original = refusal(create);
-        controller.record_original_failure(original.clone());
+        controller.record_original_failure(original.clone(), None);
         assert_eq!(controller.observation(), None);
         assert_eq!(
             selected_failure(poll(
                 &mut controller,
                 0,
                 false,
-                None,
                 None,
                 TerminalWake::Round,
                 None
@@ -508,7 +460,7 @@ fn forced_original_cut_survives_async_prepare_gap_but_never_claims_actual_exit()
     for accepted_task in [false, true] {
         let mut controller = TerminalController::new();
         let original = if accepted_task { unknown(1) } else { host(8) };
-        controller.record_original_failure(original.clone());
+        controller.record_original_failure(original.clone(), None);
         let task = task(false);
         let selected = accepted_task.then_some(&task);
         let failure = selected_failure(poll(
@@ -516,13 +468,12 @@ fn forced_original_cut_survives_async_prepare_gap_but_never_claims_actual_exit()
             0,
             false,
             selected,
-            Some(100),
             TerminalWake::Round,
             None,
         ));
         controller.observe_stop(AttemptStopReason::Client, host(9));
         assert_eq!(controller.stop_reason(), Some(AttemptStopReason::Client));
-        assert!(!controller.record_original_failure(host(10)));
+        assert!(!controller.record_original_failure(host(10), None));
         assert_eq!(
             controller.terminal(),
             Some(&AttemptTerminal::Failed(failure.clone()))
@@ -541,17 +492,9 @@ fn forced_original_cut_survives_async_prepare_gap_but_never_claims_actual_exit()
 fn original_turn_holds_across_request_credit_full_without_busy_deadline_or_later_seal() {
     let mut controller = TerminalController::new();
     let original = unknown(1);
-    controller.record_original_failure(original.clone());
+    controller.record_original_failure(original.clone(), Some(now(100)));
     assert!(matches!(
-        poll(
-            &mut controller,
-            0,
-            false,
-            None,
-            Some(100),
-            TerminalWake::Round,
-            None
-        ),
+        poll(&mut controller, 0, false, None, TerminalWake::Round, None),
         TerminalDirective::NeedRequestCredit
     ));
     assert!(!controller.permits_protocol_turn());
@@ -562,7 +505,6 @@ fn original_turn_holds_across_request_credit_full_without_busy_deadline_or_later
             1,
             true,
             None,
-            Some(99),
             TerminalWake::Continuation,
             None
         ),
@@ -573,7 +515,6 @@ fn original_turn_holds_across_request_credit_full_without_busy_deadline_or_later
         1,
         true,
         None,
-        Some(99),
         TerminalWake::Continuation,
         Some(1),
     );
@@ -588,7 +529,6 @@ fn original_turn_holds_across_request_credit_full_without_busy_deadline_or_later
             backend(1),
             now(100),
             MembershipObservation::ExactOriginal,
-            current_window(&controller, Some(0)).unwrap(),
         )
         .unwrap();
     assert_eq!(
@@ -596,7 +536,6 @@ fn original_turn_holds_across_request_credit_full_without_busy_deadline_or_later
             &mut controller,
             100,
             true,
-            None,
             None,
             TerminalWake::Continuation,
             None
@@ -607,13 +546,12 @@ fn original_turn_holds_across_request_credit_full_without_busy_deadline_or_later
 #[test]
 fn no_positive_process_turn_releases_short_barrier_for_later_legal_success() {
     let mut controller = TerminalController::new();
-    controller.record_original_failure(unknown(1));
+    controller.record_original_failure(unknown(1), Some(now(100)));
     poll(
         &mut controller,
         0,
         false,
         None,
-        Some(100),
         TerminalWake::Round,
         Some(1),
     );
@@ -624,7 +562,6 @@ fn no_positive_process_turn_releases_short_barrier_for_later_legal_success() {
             backend(1),
             now(1),
             MembershipObservation::ExactOriginal,
-            current_window(&controller, Some(99)).unwrap(),
         )
         .unwrap();
     assert!(!controller.permits_protocol_turn());
@@ -634,7 +571,6 @@ fn no_positive_process_turn_releases_short_barrier_for_later_legal_success() {
             1,
             true,
             None,
-            Some(99),
             TerminalWake::Continuation,
             None
         ),
@@ -642,15 +578,7 @@ fn no_positive_process_turn_releases_short_barrier_for_later_legal_success() {
     ));
     assert!(controller.permits_protocol_turn());
     assert!(matches!(
-        poll(
-            &mut controller,
-            2,
-            true,
-            None,
-            Some(98),
-            TerminalWake::Round,
-            None
-        ),
+        poll(&mut controller, 2, true, None, TerminalWake::Round, None),
         TerminalDirective::Selected(AttemptTerminal::Completed)
     ));
     assert_eq!(controller.residual(), Some(&unknown(1)));
@@ -658,7 +586,7 @@ fn no_positive_process_turn_releases_short_barrier_for_later_legal_success() {
 #[test]
 fn forced_task_cut_during_existing_gate_application_cannot_fall_through_to_stop() {
     let mut controller = TerminalController::new();
-    controller.record_original_failure(unknown(1));
+    controller.record_original_failure(unknown(1), None);
     controller.observe_stop(AttemptStopReason::Client, host(9));
     let original = task(false);
     assert_eq!(
@@ -667,7 +595,6 @@ fn forced_task_cut_during_existing_gate_application_cannot_fall_through_to_stop(
             0,
             false,
             Some(&original),
-            Some(100),
             TerminalWake::Round,
             None
         )),
@@ -678,7 +605,7 @@ fn forced_task_cut_during_existing_gate_application_cannot_fall_through_to_stop(
 fn original_horizon_wakes_waiting_without_expired_timer_spin() {
     let mut controller = TerminalController::new();
     let original = unknown(1);
-    controller.record_original_failure(original.clone());
+    controller.record_original_failure(original.clone(), Some(now(2)));
     let request = 1;
     assert!(matches!(
         poll(
@@ -686,7 +613,6 @@ fn original_horizon_wakes_waiting_without_expired_timer_spin() {
             0,
             false,
             None,
-            Some(2),
             TerminalWake::Continuation,
             Some(request)
         ),
@@ -699,7 +625,6 @@ fn original_horizon_wakes_waiting_without_expired_timer_spin() {
             backend(1),
             now(1),
             MembershipObservation::ExactOriginal,
-            current_window(&controller, Some(1)).unwrap(),
         )
         .unwrap();
     assert_eq!(controller.next_deadline(), Some(now(2)));
@@ -710,7 +635,6 @@ fn original_horizon_wakes_waiting_without_expired_timer_spin() {
             1,
             false,
             None,
-            Some(1),
             TerminalWake::Continuation,
             None
         ),
@@ -722,7 +646,6 @@ fn original_horizon_wakes_waiting_without_expired_timer_spin() {
         2,
         false,
         None,
-        Some(0),
         TerminalWake::Continuation,
         Some(3),
     );
@@ -739,7 +662,6 @@ fn original_horizon_wakes_waiting_without_expired_timer_spin() {
             backend(1),
             now(2),
             MembershipObservation::ExactOriginal,
-            current_window(&controller, Some(0)).unwrap(),
         )
         .unwrap();
     assert_eq!(
@@ -747,7 +669,6 @@ fn original_horizon_wakes_waiting_without_expired_timer_spin() {
             &mut controller,
             2,
             false,
-            None,
             None,
             TerminalWake::Continuation,
             None
@@ -759,13 +680,12 @@ fn original_horizon_wakes_waiting_without_expired_timer_spin() {
 #[test]
 fn sample_predating_its_actual_request_cannot_reuse_cached_positive_replacement() {
     let mut controller = TerminalController::new();
-    controller.record_original_failure(unknown(1));
+    controller.record_original_failure(unknown(1), Some(now(100)));
     poll(
         &mut controller,
         20,
         false,
         None,
-        Some(80),
         TerminalWake::Continuation,
         Some(2),
     );
@@ -777,7 +697,6 @@ fn sample_predating_its_actual_request_cannot_reuse_cached_positive_replacement(
                 backend(1),
                 now(19),
                 MembershipObservation::ExactReplacement(backend(2)),
-                current_window(&controller, Some(79)).unwrap()
             )
             .is_err()
     );
@@ -793,7 +712,6 @@ fn sample_predating_its_actual_request_cannot_reuse_cached_positive_replacement(
             backend(1),
             now(20),
             MembershipObservation::ExactOriginal,
-            current_window(&controller, Some(79)).unwrap(),
         )
         .unwrap();
     assert_eq!(controller.next_deadline(), Some(now(100)));
@@ -804,10 +722,10 @@ fn cancellation_preserves_rejection_but_unknown_uses_original_typed_stop_even_wh
     for rejected in [false, true] {
         let mut controller = TerminalController::new();
         let original = if rejected {
-            controller.record_original_failure(refusal(true));
+            controller.record_original_failure(refusal(true), None);
             refusal(true)
         } else {
-            controller.record_original_failure(unknown(1));
+            controller.record_original_failure(unknown(1), None);
             unknown(1)
         };
         let stop = host(25);
@@ -817,7 +735,6 @@ fn cancellation_preserves_rejection_but_unknown_uses_original_typed_stop_even_wh
             0,
             false,
             None,
-            Some(100),
             TerminalWake::Cancellation,
             None,
         ));
@@ -833,14 +750,13 @@ fn unrelated_host_kind_class_and_text_never_create_a_pre_ready_unknown_policy() 
         class: AttemptFailureClass::ExecutionFailure,
         site: AttemptFailureSite::Attempt,
     };
-    controller.record_original_failure(AttemptFailure::Host(original));
+    controller.record_original_failure(AttemptFailure::Host(original), None);
     assert_eq!(controller.observation(), None);
     assert_eq!(
         selected_failure(poll(
             &mut controller,
             0,
             false,
-            None,
             None,
             TerminalWake::Round,
             None
@@ -852,18 +768,17 @@ fn unrelated_host_kind_class_and_text_never_create_a_pre_ready_unknown_policy() 
 fn old_unknown_sample_after_definite_refinement_cannot_attach_to_new_refusal_or_resurrect_terminal()
 {
     let mut controller = TerminalController::new();
-    controller.record_original_failure(unknown(1));
+    controller.record_original_failure(unknown(1), Some(now(100)));
     poll(
         &mut controller,
         0,
         false,
         None,
-        Some(100),
         TerminalWake::Round,
         Some(1),
     );
-    let old = window(backend(1), Some(100));
-    controller.record_original_failure(refusal(true));
+
+    controller.record_original_failure(refusal(true), None);
     assert_eq!(
         controller
             .process_reply(
@@ -872,7 +787,6 @@ fn old_unknown_sample_after_definite_refinement_cannot_attach_to_new_refusal_or_
                 backend(1),
                 now(1),
                 MembershipObservation::ExactReplacement(backend(2)),
-                old
             )
             .unwrap(),
         ReplyDisposition::Stale
@@ -883,7 +797,6 @@ fn old_unknown_sample_after_definite_refinement_cannot_attach_to_new_refusal_or_
         1,
         false,
         None,
-        Some(99),
         TerminalWake::Cancellation,
         None,
     ));

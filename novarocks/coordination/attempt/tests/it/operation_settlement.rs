@@ -21,9 +21,9 @@ use novarocks_attempt::{
 };
 use novarocks_coordination_types::{AttemptActionId as Action, MonotonicInstant as Time};
 use novarocks_execution_types::{
-    ExchangeDeliveryRequirement, ExchangeEdgeId, OperationKind, OperationOutcome,
-    TaskDomainReceipt, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
-    UpdateTaskReceipt,
+    ExchangeDeliveryRequirement, ExchangeEdgeId, OperationKind, OperationOutcome, StageId,
+    TaskDomainReceipt, TaskId, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
+    TaskStatusVersion, UpdateTaskReceipt,
 };
 use std::time::Duration;
 
@@ -242,21 +242,18 @@ fn report(send: Action, reply: OperationReply) -> AttemptInput {
     }))
 }
 fn creating() -> (Run, SubscriptionRequest, Action, OperationIntent) {
-    let mut run = Run::start();
-    for n in 0..2 {
-        run.confirm(n);
-        run.create(n, TaskStatus::created(run.task(n)));
-    }
-    let stream = run
-        .confirm(2)
-        .into_iter()
-        .find_map(|e| match e.body {
-            EffectBody::OpenSubscription(s) => Some(*s),
+    let (mut run, header_send, _) = pending_header();
+    let effects = run.confirm(2);
+    let stream = effects
+        .iter()
+        .find_map(|e| match &e.body {
+            EffectBody::OpenSubscription(s) => Some(**s),
             _ => None,
         })
         .unwrap();
-    let (send, batch) = run.first[2].clone();
-    (run, stream, send, batch.items()[0].clone())
+    let (send, item) = sends(&effects).next().unwrap();
+    assert_ne!(send, header_send);
+    (run, stream, send, item.clone())
 }
 
 #[derive(Clone, Copy)]
@@ -366,6 +363,29 @@ fn create_ack(item: &OperationIntent, status: TaskStatus) -> OperationReply {
 
 #[test]
 fn each_operation_settles_once_after_two_unknown_results() {
+    let (mut run, mut send, header) = pending_header();
+    for _ in 0..2 {
+        run.send(send, lost(&header));
+        let (next, batch) = replay_header(&mut run, &header);
+        assert!(batch.items().is_empty());
+        assert_ne!(send, next);
+        send = next;
+    }
+    let step = run.turn(report(send, confirmed(&header)));
+    let effects = success(&mut run, step);
+    let (create_send, item) = sends(&effects).next().unwrap();
+    let step = run.turn(report(
+        create_send,
+        create_ack(item, TaskStatus::created(run.task(2))),
+    ));
+    success(&mut run, step);
+    let end = run.first[2].1.deadline;
+    past_deadline(&mut run, end, &header);
+    let step = run.turn(report(send, confirmed(&header)));
+    assert!(
+        matches!(step.round_result,Some(Err(novarocks_attempt::failure::AttemptFailure::TaskProtocol(ref e))) if matches!(e.as_ref(),novarocks_attempt::error::TaskExecutionError::UnknownOperation))
+    );
+
     for request in REQUESTS {
         let (mut run, mut send, op) = dispatched(request);
         let end = run.first[2].1.deadline;
@@ -437,6 +457,19 @@ fn a_create_reply_after_the_status_still_applies_its_newer_state() {
 
 #[test]
 fn an_already_terminated_answer_follows_the_operation() {
+    let (mut run, send, header) = pending_header();
+    let step = run.turn(report(
+        send,
+        worker(
+            &header,
+            OperationOutcome::NodeExecutionTerminalReceipt,
+            AckPayload::None,
+        ),
+    ));
+    assert!(
+        matches!(step.round_result,Some(Err(novarocks_attempt::failure::AttemptFailure::TaskProtocol(ref e))) if matches!(e.as_ref(),novarocks_attempt::error::TaskExecutionError::PreReadyHeaderRejected{..}))
+    );
+
     for proven in [true, false] {
         let (mut run, stream, send, op) = creating();
         if proven {
@@ -539,6 +572,48 @@ fn a_business_stop_settles_every_waiting_operation() {
 
 #[test]
 fn a_reply_after_the_deadline_is_accepted_once() {
+    for outcome in 0..3 {
+        let (mut run, send, header) = pending_header();
+        run.now = run.first[2].1.deadline;
+        let expired = run.turn(AttemptInput::Timer);
+        let (request, node_execution) = expired
+            .effects
+            .iter()
+            .find_map(|e| match e.body {
+                EffectBody::ObserveProcess {
+                    request,
+                    node_execution,
+                } => Some((request, node_execution)),
+                _ => None,
+            })
+            .unwrap();
+        run.apply(expired);
+        let stop = run.turn(AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
+            request,
+            node_execution,
+            sampled_at: run.now,
+            observation: MembershipObservation::ExactOriginal,
+        }));
+        assert!(stop.stop_producing, "{stop:?}");
+        run.apply(stop);
+        let input = match outcome {
+            0 => AttemptInput::Executor(ExecutorFact::Withdrawn {
+                effect: send,
+                outcome: WithdrawalOutcome::DefinitelyUnsent,
+            }),
+            1 => report(send, lost(&header)),
+            _ => report(send, confirmed(&header)),
+        };
+        let step = run.turn(input);
+        assert!(step.diagnostic_failure.is_none(), "{step:?}");
+        run.apply(step);
+        let duplicate = run.turn(report(send, lost(&header)));
+        assert!(
+            matches!(duplicate.diagnostic_failure,Some(novarocks_attempt::failure::AttemptFailure::TaskProtocol(ref e)) if matches!(e.as_ref(),novarocks_attempt::error::TaskExecutionError::UnknownOperation)),
+            "{duplicate:?}"
+        );
+    }
+
     for request in REQUESTS {
         for outcome in 0..3 {
             let (mut run, send, op) = dispatched(request);
@@ -580,6 +655,32 @@ fn a_reply_after_the_deadline_is_accepted_once() {
 #[test]
 fn an_unsent_retry_preserves_the_prior_unknown() {
     for batch in [true, false] {
+        let (mut run, send, header) = pending_header();
+        run.send(send, lost(&header));
+        let (next, _) = replay_header(&mut run, &header);
+        if batch {
+            let step = run.turn(AttemptInput::Executor(ExecutorFact::Withdrawn {
+                effect: next,
+                outcome: WithdrawalOutcome::DefinitelyUnsent,
+            }));
+            success(&mut run, step);
+            let (next, _) = replay_header(&mut run, &header);
+            run.send(
+                next,
+                worker(&header, OperationOutcome::DomainConflict, AckPayload::None),
+            );
+        } else {
+            let step = run.turn(report(
+                next,
+                local(&header, LocalDispatchResult::DefinitelyUnsent),
+            ));
+            assert!(matches!(step.round_result, Some(Err(_))), "{step:?}");
+            run.apply(step);
+        }
+        require_cleanup(&mut run, &header);
+    }
+
+    for batch in [true, false] {
         let (mut run, _, send, op) = creating();
         let end = run.first[2].1.deadline;
         run.send(send, lost(&op));
@@ -603,5 +704,318 @@ fn an_unsent_retry_preserves_the_prior_unknown() {
                 "{step:?}"
             );
         }
+    }
+}
+
+fn pending_header() -> (Run, Action, OperationIntent) {
+    let mut input = start();
+    // The last Task fits alone, but not beside its header.
+    input
+        .plan
+        .graph
+        .tasks
+        .get_mut(&TaskId::new(3).unwrap())
+        .unwrap()
+        .creation
+        .size
+        .reply = input.plan.transport.ordinary_response_max_bytes;
+    let mut run = Run::from_start(input);
+    for i in 0..2 {
+        run.confirm(i);
+        run.create(i, TaskStatus::created(run.task(i)));
+    }
+    let (send, batch) = run.first[2].clone();
+    assert!(batch.items().is_empty());
+    (run, send, batch.header().unwrap().clone())
+}
+
+fn replay_header(run: &mut Run, original: &OperationIntent) -> (Action, DispatchBatch) {
+    run.now = run.core.next_deadline().unwrap();
+    let step = run.turn(AttemptInput::Timer);
+    let effects = success(run, step);
+    let mut batches = effects.into_iter().filter_map(|e| match e.body {
+        EffectBody::SendBatch { batch } if batch.header().is_some() => Some((e.id, batch)),
+        _ => None,
+    });
+    let (send, batch) = batches.next().expect("header must be replayed");
+    assert!(batches.next().is_none());
+    assert_eq!(batch.deadline, run.first[2].1.deadline);
+    let OperationIntent::CreationHeader {
+        node_execution,
+        material,
+        ..
+    } = original
+    else {
+        unreachable!()
+    };
+    assert!(
+        matches!(batch.header(),Some(OperationIntent::CreationHeader{envelope,node_execution:p,material:m})
+        if p==node_execution && material==m && envelope.operation_id()==original.operation_id())
+    );
+    (send, batch)
+}
+
+fn require_cleanup(run: &mut Run, header: &OperationIntent) {
+    use novarocks_attempt::port_output::AttemptToLogicalBody;
+    use novarocks_coordination_types::{
+        AttemptConvergenceClosure, AttemptConvergenceMode, LogicalToAttempt, LogicalToAttemptBody,
+    };
+    let OperationIntent::CreationHeader { node_execution, .. } = header else {
+        unreachable!()
+    };
+    let deadline = run.now.saturating_add(Duration::from_secs(1));
+    let step = run.turn(AttemptInput::Port(LogicalToAttempt {
+        activation: run.activation,
+        body: LogicalToAttemptBody::BeginConvergence {
+            mode: AttemptConvergenceMode::Cleanup,
+            remote_deadline: deadline,
+            computation_ready: None,
+            retain_diagnostics: false,
+        },
+    }));
+    let mut effects = run.apply(step);
+    run.now = deadline;
+    let step = run.turn(AttemptInput::Timer);
+    effects.extend(run.apply(step));
+    assert!(effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(&m.body,AttemptToLogicalBody::ConvergenceProgress{closure:Some(c),..}
+        if matches!(c.as_ref(),AttemptConvergenceClosure::RemoteTrackingEnded{resolved,..} if !resolved.contains_key(node_execution))
+    ))),"{effects:?}");
+}
+
+#[test]
+fn an_unknown_history_survives_every_later_refusal() {
+    use OperationOutcome::*;
+    for outcome in [
+        OwnerFailed,
+        OperationTimedOut,
+        IdentityMismatch,
+        NodeExecutionNotEstablished,
+        NodeExecutionConflict,
+        DomainConflict,
+        NodeExecutionTerminalReceipt,
+        InvalidStateOrRequest,
+        TerminalRejected,
+        Gone,
+        ResourceExhausted,
+        NotReady,
+        ReplyCapacityExceeded,
+    ] {
+        let (mut run, send, header) = pending_header();
+        run.send(send, lost(&header));
+        let (next, _) = replay_header(&mut run, &header);
+        let step = run.turn(report(next, worker(&header, outcome, AckPayload::None)));
+        if outcome == IdentityMismatch {
+            // A process sample is independent of the refusal.
+            let (request, node_execution) = step
+                .effects
+                .iter()
+                .find_map(|e| match e.body {
+                    EffectBody::ObserveProcess {
+                        request,
+                        node_execution,
+                    } => Some((request, node_execution)),
+                    _ => None,
+                })
+                .unwrap();
+            run.now = run.first[2].1.deadline;
+            let reply = run.turn(AttemptInput::Executor(ExecutorFact::ProcessSnapshot {
+                request,
+                node_execution,
+                sampled_at: run.now,
+                observation: MembershipObservation::ExactOriginal,
+            }));
+            assert!(reply.stop_producing, "{reply:?}");
+            run.apply(reply);
+        } else {
+            assert!(
+                matches!(step.round_result, Some(Err(_))),
+                "{outcome:?} {step:?}"
+            );
+            run.apply(step);
+        }
+        require_cleanup(&mut run, &header);
+    }
+}
+
+#[test]
+fn a_first_reply_that_proves_nothing_still_aborts_the_node() {
+    for case in 0..3 {
+        let (mut run, send, header) = pending_header();
+        let reply = match case {
+            0 => worker(&header, OperationOutcome::OwnerFailed, AckPayload::None),
+            1 => worker(
+                &header,
+                OperationOutcome::Accepted,
+                confirmed(run.first[0].1.header().unwrap())
+                    .payload()
+                    .clone(),
+            ),
+            _ => local(&header, LocalDispatchResult::UnclassifiedRejection),
+        };
+        let step = run.turn(report(send, reply));
+        assert!(matches!(step.round_result, Some(Err(_))), "{step:?}");
+        run.apply(step);
+        require_cleanup(&mut run, &header);
+    }
+}
+
+pub(super) fn withdrawable_source(sibling: bool) -> (Run, SubscriptionRequest) {
+    let mut input = start();
+    let graph = &mut input.plan.graph;
+    graph
+        .edges
+        .get_mut(&ExchangeEdgeId::new(2).unwrap())
+        .unwrap()
+        .delivery = ExchangeDeliveryRequirement::DemandDriven;
+    if sibling {
+        let mut extra = graph.tasks[&TaskId::new(3).unwrap()].clone();
+        let task = TaskIdentity::new(
+            graph.root.query_execution_id(),
+            StageId::new(4).unwrap(),
+            TaskId::new(4).unwrap(),
+            extra.node_execution.worker_process_id(),
+        );
+        extra.identity = task;
+        extra.fragment_id = 4;
+        extra.creation.resource = novarocks_attempt::start::PayloadRef(id(45));
+        graph.tasks.insert(task.task_id(), extra);
+        graph.stages.insert(task.stage_id(), Box::new([task]));
+        let mut edge = graph.edges[&ExchangeEdgeId::new(1).unwrap()].clone();
+        edge.edge = ExchangeEdgeId::new(3).unwrap();
+        edge.producer_stage = task.stage_id();
+        edge.producers = Box::new([task]);
+        edge.destination_node = novarocks_execution_types::descriptor::FragmentNodeId::new(3);
+        edge.delivery = ExchangeDeliveryRequirement::MustDrain;
+        graph.edges.insert(edge.edge, edge);
+    }
+    let mut run = Run::from_start(input);
+    run.confirm(0);
+    let stream = run
+        .confirm(1)
+        .into_iter()
+        .find_map(|e| match e.body {
+            EffectBody::OpenSubscription(s) => Some(*s),
+            _ => None,
+        })
+        .unwrap();
+    for i in 0..2 {
+        for (send, item) in sends(&run.create(i, TaskStatus::created(run.task(i)).with_installed()))
+        {
+            run.send(send, accepted(item));
+        }
+    }
+    (run, stream)
+}
+
+fn stand_down(run: &mut Run, stream: &SubscriptionRequest) -> Vec<AttemptEffect> {
+    let step = run.turn(observe(run, stream, 1, TaskState::Flushing));
+    success(run, step)
+}
+
+#[test]
+fn a_header_replay_drops_only_definitely_unsent_tasks() {
+    let (mut run, _) = withdrawable_source(true);
+    let (send, batch) = run.first[2].clone();
+    run.send(send, lost(batch.header().unwrap()));
+    run.now = run.now.saturating_add(Duration::from_millis(200));
+    let step = run.turn(AttemptInput::Timer);
+    let effects = success(&mut run, step);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(&e.body, EffectBody::SendBatch{batch} if batch.header().is_some()))
+    );
+    run.send(send, lost(&batch.items()[0]));
+    let effects = run.send(send, lost(&batch.items()[1]));
+    assert!(effects.iter().any(|e| matches!(&e.body,EffectBody::SendBatch{batch:again} if again.header().is_some() && again.operations.iter().map(OperationIntent::operation_id).eq(batch.operations.iter().map(OperationIntent::operation_id)))));
+
+    for withdrawn_first in [false, true] {
+        for unknown in [false, true] {
+            let (mut run, stream) = withdrawable_source(true);
+            let (send, batch) = run.first[2].clone();
+            assert_eq!(batch.items().len(), 2);
+            if withdrawn_first {
+                stand_down(&mut run, &stream);
+            }
+            if unknown {
+                for op in &batch.operations {
+                    run.send(send, lost(op));
+                }
+            } else {
+                let step = run.turn(AttemptInput::Executor(ExecutorFact::Withdrawn {
+                    effect: send,
+                    outcome: WithdrawalOutcome::DefinitelyUnsent,
+                }));
+                success(&mut run, step);
+            }
+            if !withdrawn_first {
+                stand_down(&mut run, &stream);
+            }
+            let (_, retry) = replay_header(&mut run, batch.header().unwrap());
+            let ids = |items: &[OperationIntent]| {
+                items
+                    .iter()
+                    .map(OperationIntent::operation_id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                ids(retry.items()),
+                ids(&batch.items()[usize::from(!unknown)..]),
+                "withdrawn_first={withdrawn_first} unknown={unknown}"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_unneeded_create_is_proven_before_its_cancel_while_a_sibling_runs() {
+    for status_first in [true, false] {
+        let (mut run, stream) = withdrawable_source(true);
+        let (send, batch) = run.first[2].clone();
+        for op in &batch.operations {
+            run.send(send, lost(op));
+        }
+        let no_cancel = |effects: &[AttemptEffect]| {
+            assert!(sends(effects).all(|(_, op)| op.kind() != OperationKind::CancelTask))
+        };
+        no_cancel(&stand_down(&mut run, &stream));
+        let (send, retry) = replay_header(&mut run, batch.header().unwrap());
+        let effects = run.send(send, confirmed(retry.header().unwrap()));
+        no_cancel(&effects);
+        let stream = effects
+            .into_iter()
+            .find_map(|e| match e.body {
+                EffectBody::OpenSubscription(s) => Some(*s),
+                _ => None,
+            })
+            .unwrap();
+        let task = run.task(2);
+        let ack = create_ack(&retry.items()[0], TaskStatus::created(task));
+        let proof = if status_first {
+            observe(&run, &stream, 2, TaskState::Running)
+        } else {
+            report(send, ack.clone())
+        };
+        let step = run.turn(proof);
+        let effects = success(&mut run, step);
+        assert!(
+            sends(&effects)
+                .any(|(_, op)| matches!(op,OperationIntent::CancelTask(c) if c.identity()==task)),
+            "{effects:?}"
+        );
+        if status_first {
+            no_cancel(&run.send(send, ack));
+        }
+        let OperationIntent::CreateTask { identity, .. } = retry.items()[1] else {
+            unreachable!()
+        };
+        let step = run.turn(report(
+            send,
+            create_ack(
+                &retry.items()[1],
+                TaskStatus::created(identity).with_installed(),
+            ),
+        ));
+        no_cancel(&success(&mut run, step));
     }
 }

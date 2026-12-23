@@ -565,13 +565,9 @@ fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
             sends += 1;
             let generation = AttemptActionId::new(NonZeroU64::new(sends).unwrap());
             let batch = dispatch
-                .batch(
-                    now,
-                    generation,
-                    vec![original.clone()],
-                    None,
-                    |_, _, first| state.dispatch(generation, first),
-                )
+                .batch(now, generation, vec![original.clone()], None, |_, first| {
+                    state.dispatch(generation, first)
+                })
                 .unwrap();
             let [
                 OperationIntent::UpdateTask {
