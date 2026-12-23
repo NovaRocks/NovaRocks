@@ -101,6 +101,10 @@ impl Confidence {
 /// Per-column distinct-value metadata with explicit missing state.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DistinctValueCount {
+    /// The layout gives an expression a width, but no value distribution
+    /// was estimated. A base column with a missing metric still has an
+    /// estimate and uses the ordinary unknown-NDV join formula.
+    Unestimated,
     Known {
         value: f64,
         confidence: Confidence,
@@ -127,7 +131,7 @@ impl DistinctValueCount {
     pub(crate) fn known_value(&self) -> Option<f64> {
         match self {
             Self::Known { value, .. } => Some(*value),
-            Self::Unknown { .. } => None,
+            Self::Unknown { .. } | Self::Unestimated => None,
         }
     }
 
@@ -145,7 +149,7 @@ impl DistinctValueCount {
     pub(crate) fn source(&self) -> Option<StatsSource> {
         match self {
             Self::Known { source, .. } => Some(*source),
-            Self::Unknown { .. } => None,
+            Self::Unknown { .. } | Self::Unestimated => None,
         }
     }
 }
@@ -254,6 +258,16 @@ pub struct ColumnStatistic {
 }
 
 impl ColumnStatistic {
+    pub(crate) fn width_only(ty: &DataType) -> Self {
+        Self {
+            ndv: DistinctValueCount::Unestimated,
+            ..Self::for_type(ty)
+        }
+    }
+    pub(crate) fn has_distribution_estimate(&self) -> bool {
+        !matches!(self.ndv, DistinctValueCount::Unestimated)
+    }
+
     pub(crate) fn for_type(ty: &DataType) -> Self {
         Self {
             width: ColumnWidth::for_type(ty),

@@ -422,7 +422,7 @@ fn projected_column(arena: &ScalarArena, expr: ScalarId, child: &Statistics) -> 
     let mut stat = extract_column_id_scalar(arena, expr)
         .and_then(|id| child.column_statistics.get(&id))
         .cloned()
-        .unwrap_or_else(|| ColumnStatistic::for_type(ty));
+        .unwrap_or_else(|| ColumnStatistic::width_only(ty));
     if grounded_column_id(arena, expr).is_none() {
         stat.grounded = Default::default();
         stat.width = ColumnWidth::for_type(ty);
@@ -575,7 +575,9 @@ impl ScalarJoinConditionEstimate {
             _ => {}
         }
         let residual = self.grounded_residual.unwrap_or(1.);
-        if kind == Cross || (kind == Inner && self.eq_key_ndvs.is_empty()) {
+        if kind == Cross
+            || (kind == Inner && self.eq_key_ndvs.is_empty() && self.eq_key_pairs.is_empty())
+        {
             return a.combine(b, |l, r| l * r).map(|n| (n * residual).max(1.));
         }
         if !usable {
@@ -2507,6 +2509,14 @@ fn try_collect_equi_key_scalar(
         op == BinOp::EqForNull,
     );
     estimate.eq_key_pairs.push((left_key, right_key));
+    // An expression with only a type has no distribution to use for
+    // cardinality. Cost this comparison as a residual while retaining the
+    // key pair so a missing NDV cannot qualify it as a cross product.
+    if !left_stats[&left_key].has_distribution_estimate()
+        || !right_stats[&right_key].has_distribution_estimate()
+    {
+        return false;
+    }
     let (left_ndv, left_confidence) =
         get_join_key_ndv_with_confidence_scalar(arena, left_expr, left_stats);
     let (right_ndv, right_confidence) =

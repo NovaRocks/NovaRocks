@@ -26,7 +26,7 @@ use crate::optimizer::operator::{Operator, PhysicalDistributionOp};
 use crate::optimizer::optimized_tree::{JoinExecutionDistribution, OptimizedOperatorNode};
 use crate::optimizer::property::DistributionSpec;
 use crate::optimizer::scalar::ScalarArena;
-use crate::optimizer::statistics::{ColumnStatistic, Confidence, DistinctValueCount};
+use crate::optimizer::statistics::{ColumnStatistic, Confidence};
 use crate::planner::payload::*;
 use crate::planner::physical::{
     AggMode, AggregateOutputLayout, HashSource, JoinDistribution, JoinExecutionMode,
@@ -974,10 +974,7 @@ fn planner_column_statistic(stat: &ColumnStatistic) -> PlannerColumnStatistic {
         nulls_fraction: stat.nulls_fraction,
         average_row_size: stat.row_size(),
         reported_width_source: stat.reported_width_source,
-        ndv: match &stat.ndv {
-            DistinctValueCount::Known { value, .. } => Some(*value),
-            DistinctValueCount::Unknown { .. } => None,
-        },
+        ndv: stat.ndv_value(),
         confidence: planner_confidence(stat.confidence),
     }
 }

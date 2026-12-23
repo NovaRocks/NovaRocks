@@ -582,3 +582,24 @@ fn topn_discards_null_distribution_and_keeps_the_payload_width() {
     );
     check(result, 1000., 2165.);
 }
+
+#[test]
+fn projected_expression_width_does_not_supply_a_join_distribution_estimate() {
+    let expression = crate::common::binary_operator::test_operator(
+        BinOp::Add,
+        col("source"),
+        int_lit(0),
+        DecimalOverflowPolicy::OutputNull,
+    );
+    let right = project(scan("b", &["source"]), &[("r_key", expression)]);
+    let stats = derive(
+        join(scan("a", &["l_key"]), right, JoinKind::Inner, BinOp::Eq),
+        [
+            make_table_stats("a", 1_000_000, &[("l_key", 1_000_000.)]),
+            make_table_stats("b", 50_000_000, &[("source", 50_000_000.)]),
+        ],
+    );
+    assert_eq!(stats.avg_row_size(), 18.);
+    assert_eq!(stats.output_row_count, 12_500_000_000_000.);
+    assert_eq!(stats.grounded_rows, GroundedRows::Unbounded);
+}
