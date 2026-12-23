@@ -54,6 +54,7 @@ fn original_input(memo: &Memo, group: GroupId, private: bool) -> GroupId {
     memo.groups[group].physical_exprs[0].children[0]
 }
 
+// Design: ADR-0376 (docs/adr/ADR-0376-qualify-broadcast-by-grounded-build-size.md)
 pub(super) fn candidates(
     ctx: &SearchContext<'_>,
     memo: &Memo,
