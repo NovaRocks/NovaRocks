@@ -21,6 +21,8 @@
 //! Memo operators (`MExpr`) and reads child statistics from group logical
 //! properties instead of recursing the `LogicalPlanNode` tree.
 
+mod filter;
+
 use crate::compiler::SqlCompileError;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::collections::HashMap;
@@ -1107,7 +1109,10 @@ fn flatten_and_scalar(
     while let Some(expr) = pending.pop() {
         match arena.node(expr) {
             ScalarNode::BooleanConnective {
-                op: crate::common::BooleanOp::And,
+                op:
+                    crate::common::BooleanOp::And
+                    | crate::common::BooleanOp::ExpandedConjunction
+                    | crate::common::BooleanOp::ExpandedNegatedConjunction,
                 left,
                 right,
                 ..
@@ -1798,6 +1803,29 @@ fn values_literal_f64_observed(
     }
 }
 
+fn validate_constant(
+    arena: &ScalarArena,
+    expr: ScalarId,
+    value: &novarocks_functions::ConstantValue,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), SqlCompileError> {
+    use novarocks_functions::ConstantError;
+    if !arena
+        .value_type(expr)
+        .exactly_equals_observed(value.value_type(), || {
+            work.step().map_err(ConstantError::from)
+        })?
+    {
+        return Err(SqlCompileError::InvalidRequest(
+            "Selected constant source differs from its frozen scalar type".into(),
+        ));
+    }
+    // Flush completed parent work before borrowing the sole logical-NULL
+    // author. This observes only the checked selected value, not other rows.
+    work.flush()?;
+    Ok(())
+}
+
 fn values_constant_f64_observed(
     arena: &ScalarArena,
     expr: ScalarId,
@@ -1806,21 +1834,8 @@ fn values_constant_f64_observed(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ValuesLiteral, SqlCompileError> {
     use arrow::datatypes::DataType;
-    use novarocks_functions::ConstantError;
     use novarocks_scalar_types::ValueLogicalType;
-    if !arena
-        .value_type(expr)
-        .exactly_equals_observed(value.value_type(), || {
-            work.step().map_err(ConstantError::from)
-        })?
-    {
-        return Err(SqlCompileError::InvalidRequest(
-            "VALUES constant source differs from its frozen scalar type".into(),
-        ));
-    }
-    // Flush completed parent work before borrowing the sole logical-NULL
-    // author. This observes only the checked selected value, not other rows.
-    work.flush()?;
+    validate_constant(arena, expr, value, work)?;
     if value.is_null_observed(CompilePhase::Validate, control)? {
         return Ok(ValuesLiteral::Null);
     }
