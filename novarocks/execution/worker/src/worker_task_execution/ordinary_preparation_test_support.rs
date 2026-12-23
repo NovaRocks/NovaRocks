@@ -238,7 +238,7 @@ pub fn observe_original_worker_preparation(
         ),
         completion,
     );
-    let observed_program = Arc::new(std::sync::OnceLock::new());
+    let observed_program = Arc::new(Mutex::new(HashMap::new()));
     host.test_prepared_program = Some(observed_program.clone());
     let host = Arc::new(host);
     let identity = TaskIdentity::new(
@@ -277,7 +277,7 @@ pub fn observe_original_worker_preparation(
     );
     let (installed, refusal, accounted_at_return) =
         observed_outcome.lock().unwrap().take().unwrap();
-    let program = observed_program.get().cloned();
+    let program = observed_program.lock().unwrap().remove(&identity);
     WorkerPreparationMemoryObservation {
         installed,
         program,

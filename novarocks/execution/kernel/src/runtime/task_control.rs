@@ -188,7 +188,9 @@ impl TaskExecutionControl {
     ) -> Result<Self, TaskControlIdentityMismatch> {
         Self::from_owner(identity, owner, phase)
     }
-    fn from_owner(
+    /// Bind the phase to its exact Task owner. The execution job already
+    /// owns the admitted Task before it issues a control to preparation.
+    pub fn from_owner(
         identity: TaskIdentity,
         owner: Arc<dyn TaskExecutionPort>,
         phase: TaskFailurePhase,

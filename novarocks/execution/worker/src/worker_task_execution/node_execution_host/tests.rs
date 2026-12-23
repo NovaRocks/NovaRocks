@@ -239,7 +239,7 @@ impl RecordingFilterFactory {
         &self,
         execution_id: QueryExecutionId,
         contribution: DecodedRuntimeFilterContribution,
-        work: novarocks_worker::RuntimeFilterSenderWork,
+        work: crate::runtime_filter_sender::RuntimeFilterLaunch,
     ) -> Result<Arc<RuntimeFilterParticipant>, RuntimeFilterContractError> {
         self.ledger.installs.fetch_add(1, Ordering::SeqCst);
         #[cfg(novarocks_dev_controls)]
@@ -975,7 +975,7 @@ fn an_admitted_node_execution_has_its_original_resources_before_its_first_task()
         .validate_type_construction(&context, None)
         .expect("the first task uses the established limit");
     let installed = fixture.host.active_node_execution(node_execution).unwrap();
-    let control = super::NodeExecutionTypeConstructionControl(&installed);
+    let control = super::NodeExecutionTypeConstructionControl(&installed, &|| false);
     let creator = crate::type_construction::TypeConstruction::try_with_control(&control).unwrap();
     let backing = memory
         .run(|| {
@@ -2252,4 +2252,117 @@ fn a_credential_domain_carries_no_material_to_render() {
             );
         }
     }
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn stopped_materialization_retains_installed_facts_until_sender_join_and_release() {
+    struct StopAfterInstall(Arc<FilterLedger>);
+    impl NodeExecutionMaterializationControl for StopAfterInstall {
+        fn is_stopped(&self) -> bool {
+            self.0.installs.load(Ordering::SeqCst) != 0
+        }
+    }
+
+    let fixture = Fixture::new();
+    let attempt = 91_010;
+    let node = node_execution(attempt);
+    let senders = novarocks_worker::FilterSenders::for_test();
+    let instance =
+        novarocks_worker::SharedHostFactory::create(fixture.host.clone(), node, senders.clone())
+            .unwrap();
+    let ledger = &fixture.filter_factory.ledger;
+    let result = instance.materialize(
+        SharedFactsRequest::new(
+            node,
+            &catalog_payload(Vec::new()),
+            &filter_payload(participant_contribution(attempt)),
+            &query_options_payload(),
+            &credential(1, ANNOUNCED_SCOPE, live_until()),
+            &crate::connector_scan_test_support::test_support::operation_identity(),
+        ),
+        &StopAfterInstall(ledger.clone()),
+    );
+    assert!(result.is_err());
+    assert_eq!(ledger.installs.load(Ordering::SeqCst), 1);
+    assert_eq!(ledger.closes.load(Ordering::SeqCst), 0);
+    assert!(
+        fixture
+            .host
+            .participant_for_execution(node.query_execution_id())
+            .is_some()
+    );
+
+    let sealed = instance.seal_runtime_filter_evidence();
+    let fingerprint = sealed.runtime_filter().unwrap().fingerprint();
+    test_worker_runtime().block_on(senders.join());
+    assert_eq!(ledger.closes.load(Ordering::SeqCst), 0);
+    let released = instance.release();
+    assert_eq!(
+        released.runtime_filter().unwrap().fingerprint(),
+        fingerprint
+    );
+    assert_eq!(ledger.closes.load(Ordering::SeqCst), 1);
+    assert!(
+        fixture
+            .host
+            .participant_for_execution(node.query_execution_id())
+            .is_none()
+    );
+    assert!(instance.release().runtime_filter().is_none());
+    assert_eq!(ledger.closes.load(Ordering::SeqCst), 1);
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn scoped_shared_updates_rotate_the_original_credential_lease_in_order() {
+    let fixture = Fixture::new();
+    let node = node_execution(91_011);
+    let senders = novarocks_worker::FilterSenders::for_test();
+    let instance =
+        novarocks_worker::SharedHostFactory::create(fixture.host.clone(), node, senders.clone())
+            .unwrap();
+    materialize_instance(
+        &instance,
+        node,
+        vec![catalog_properties()],
+        &credential(1, ANNOUNCED_SCOPE, live_until()),
+    )
+    .unwrap();
+    let original = fixture.host.active_node_execution(node).unwrap();
+    let resolver = fixture
+        .host
+        .storage_resolver_for_node_execution(node)
+        .unwrap();
+    for (epoch, scope) in [(2, ROTATED_SCOPE), (3, ANNOUNCED_SCOPE)] {
+        instance
+            .advance_shared_domain(&NodeExecutionDomainUpdate::Credential(credential(
+                epoch,
+                scope,
+                live_until(),
+            )))
+            .unwrap();
+        assert_eq!(
+            original.credentials.installed_epoch(lease_id(1)),
+            Some(epoch)
+        );
+        for requested in [ANNOUNCED_SCOPE, ROTATED_SCOPE] {
+            let storage = storage_request(&format!("{requested}/file.parquet"));
+            assert_eq!(
+                resolver.resolve_vended_s3(&storage).is_ok(),
+                requested == scope
+            );
+        }
+    }
+    assert!(
+        instance
+            .seal_runtime_filter_evidence()
+            .runtime_filter()
+            .is_none()
+    );
+    test_worker_runtime().block_on(senders.join());
+    assert_eq!(fixture.query_leases(), 1);
+    drop(instance.release());
+    assert_eq!(fixture.query_leases(), 0);
+    assert_eq!(original.credentials.installed_lease_count(), 0);
 }

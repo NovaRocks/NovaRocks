@@ -74,7 +74,7 @@ impl fmt::Debug for TaskPreparationCapture {
 pub struct TaskPreparationView {
     owner: std::sync::Weak<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
     identity: novarocks_execution_types::TaskIdentity,
-    admission: Option<novarocks_control_runtime::obligation::AdmissionProof>,
+    admitted: bool,
 }
 
 impl TaskPreparationView {
@@ -86,9 +86,17 @@ impl TaskPreparationView {
         >,
     ) -> Self {
         Self {
+            admitted: admission.is_ok(),
+            ..Self::from_task(owner)
+        }
+    }
+    pub(crate) fn from_task(
+        owner: &Arc<dyn novarocks_execution::runtime::task_control::TaskExecutionPort>,
+    ) -> Self {
+        Self {
             owner: Arc::downgrade(owner),
             identity: owner.identity(),
-            admission: admission.ok(),
+            admitted: true,
         }
     }
     pub const fn identity(&self) -> novarocks_execution_types::TaskIdentity {
@@ -182,12 +190,7 @@ impl<'a> TaskPreparationContext<'a> {
         )
     }
     pub fn scan_sources(&self) -> TaskScanSourceIssuer {
-        TaskScanSourceIssuer {
-            execution: self.owner.identity().query_execution_id(),
-            task_key: self.task_key,
-            memory_observation: None,
-            memory_context: None,
-        }
+        TaskScanSourceIssuer::new(self.owner.identity().query_execution_id(), self.task_key)
     }
     pub fn scan_source(
         &self,
@@ -257,6 +260,18 @@ pub(crate) fn check_connector_memory(
 }
 
 impl TaskScanSourceIssuer {
+    pub(crate) fn new(
+        execution: novarocks_execution_types::QueryExecutionId,
+        task_key: novarocks_cluster_types::UniqueId,
+    ) -> Self {
+        Self {
+            execution,
+            task_key,
+            memory_observation: None,
+            memory_context: None,
+        }
+    }
+
     pub fn with_task_memory(
         mut self,
         binding: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
@@ -371,18 +386,14 @@ impl novarocks_execution_types::failure::FailureProjection for PreparationOwnerU
 }
 impl<'a> PreparationControlLoan<'a> {
     pub(crate) fn from_view(view: &'a crate::TaskPreparationView) -> Self {
-        let control = view
-            .control()
-            .zip(view.admission.as_ref())
-            .and_then(|(owner, admission)| {
-                novarocks_execution::runtime::task_control::TaskExecutionControl::new(
-                    admission,
-                    view.identity,
-                    owner,
-                    novarocks_execution_types::TaskFailurePhase::Preparation,
-                )
-                .ok()
-            });
+        let control = view.control().filter(|_| view.admitted).and_then(|owner| {
+            novarocks_execution::runtime::task_control::TaskExecutionControl::from_owner(
+                view.identity,
+                owner,
+                novarocks_execution_types::TaskFailurePhase::Preparation,
+            )
+            .ok()
+        });
         Self {
             control,
             _borrow: std::marker::PhantomData,

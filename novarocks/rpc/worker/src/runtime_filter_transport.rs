@@ -46,7 +46,7 @@ use novarocks_worker_execution::runtime_filter_envelope::{
 };
 use novarocks_worker_execution::runtime_filter_sender::WorkerRuntimeFilterRetryPolicy;
 use novarocks_worker_execution::runtime_filter_sender::{
-    BackendRpcRuntimeFilterTransportEnvelope, PreparedRuntimeFilterSender,
+    BackendRpcRuntimeFilterTransportEnvelope, PreparedRuntimeFilterSender, RuntimeFilterLaunch,
     RuntimeFilterSenderFactory, WorkerRuntimeFilterEnvelopeSink, WorkerRuntimeFilterSinkCompletion,
     WorkerRuntimeFilterSinkSubmitOutcome, WorkerRuntimeFilterTransportFailureReason,
     WorkerRuntimeFilterUnaryError,
@@ -258,11 +258,11 @@ impl PreparedRuntimeFilterSender for PreparedGrpcSender {
 
     fn start_with_memory(
         self: Box<Self>,
-        work: novarocks_worker::RuntimeFilterSenderWork,
+        launch: RuntimeFilterLaunch,
         delivery: novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
     ) {
         self.transport
-            .start_with_memory(self.runtime, work, Some(delivery));
+            .start_with_memory(self.runtime, launch, Some(delivery));
     }
 }
 
@@ -277,20 +277,20 @@ impl PreparedRuntimeFilterTransport {
         runtime: WorkerDataRuntime,
         work: novarocks_worker::RuntimeFilterSenderWork,
     ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
-        self.start_with_memory(runtime, work, None)
+        self.start_with_memory(runtime, RuntimeFilterLaunch::Admitted(work), None)
     }
 
     pub(crate) fn start_with_memory(
         self,
         runtime: WorkerDataRuntime,
-        work: novarocks_worker::RuntimeFilterSenderWork,
+        launch: RuntimeFilterLaunch,
         delivery: Option<
             novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
         >,
     ) -> Arc<GrpcRuntimeFilterEnvelopeSink> {
-        let memory = work.memory_context().cloned().zip(delivery);
+        let memory = launch.memory_context().cloned().zip(delivery);
         let sender = self.sender;
-        let worker = runtime.spawn_with_obligation(work, async move {
+        let send = async move {
             let Some((scope, delivery)) = memory else {
                 sender.await;
                 return;
@@ -322,12 +322,22 @@ impl PreparedRuntimeFilterTransport {
                 }
             })
             .await;
-        });
-        *self
-            .sink
-            .worker
-            .lock()
-            .unwrap_or_else(|error| error.into_inner()) = Some(worker);
+        };
+        match launch {
+            RuntimeFilterLaunch::Admitted(work) => {
+                let worker = runtime.spawn_with_obligation(work, send);
+                *self
+                    .sink
+                    .worker
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(worker);
+            }
+            RuntimeFilterLaunch::Scoped { senders, .. } => {
+                // The node retains this job and awaits its actual exit. The
+                // transport only needs its shutdown signal and reply queue.
+                senders.start(runtime.handle().clone(), send);
+            }
+        }
         self.sink
     }
 }

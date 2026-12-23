@@ -1417,12 +1417,20 @@ impl WorkerNodeHost {
         establish.bind_control(node_executions.clone());
         tasks.control = Some(node_executions.clone());
         let runtime = root.runtime().clone();
+        let local_clock = clock.clone();
         tasks
             .protocol_events
             .as_ref()
             .expect("validated Task ports")
             .local_activity()
-            .bind_node(clock.clone(), move || runtime.notify_pollers());
+            .bind_node(
+                move || {
+                    MonotonicInstant::from_origin(std::time::Duration::from_nanos(
+                        local_clock.now().0,
+                    ))
+                },
+                move || runtime.notify_pollers(),
+            );
         Ok(Self {
             clock,
             runtime: root.runtime().clone(),
@@ -2014,7 +2022,11 @@ impl WorkerNodeHost {
                 {
                     panic!("injected shared control poller panic");
                 }
-                activity.advance(now)
+                activity
+                    .advance(MonotonicInstant::from_origin(
+                        std::time::Duration::from_nanos(now.0),
+                    ))
+                    .map(|at| Tick(at.since_origin().as_nanos().try_into().unwrap_or(u64::MAX)))
             },
         )
     }

@@ -14,3 +14,30 @@
 // KIND, either express or implied. See the License for the
 // specific language governing permissions and limitations
 // under the License.
+
+//! The writer reads this one clock at abandonment checks. Arrival at an
+//! authorized ingress is the access, including while its request is queued.
+
+use crate::MonotonicInstant;
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
+};
+
+#[derive(Default)]
+pub(crate) struct LastAccess(AtomicU64);
+
+impl LastAccess {
+    pub fn record(&self, arrival: MonotonicInstant) {
+        let millis = u64::try_from(arrival.since_origin().as_millis()).unwrap_or(u64::MAX);
+        // There is no associated payload to publish.
+        self.0.fetch_max(millis, Ordering::Relaxed);
+    }
+
+    pub fn load(&self) -> MonotonicInstant {
+        MonotonicInstant::from_origin(Duration::from_millis(self.0.load(Ordering::Relaxed)))
+    }
+}
+
+#[cfg(test)]
+mod tests;

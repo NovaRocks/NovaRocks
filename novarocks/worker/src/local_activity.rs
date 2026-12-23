@@ -17,8 +17,7 @@
 
 //! Local drain and deadline observations. No observation retires protocol work.
 
-use novarocks_control_runtime::actor_turn::Clock;
-use novarocks_control_runtime_core::identity::Tick;
+use crate::MonotonicInstant;
 use novarocks_execution::runtime::termination::{
     DetachReason, DetachedWork, Termination, WorkKind,
 };
@@ -26,7 +25,6 @@ use novarocks_execution_types::{NodeExecutionRef, TaskIdentity};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
-    time::Duration,
 };
 use tokio::sync::Notify;
 
@@ -54,10 +52,10 @@ impl Owner {
 }
 
 struct Observation {
-    first: Option<Tick>,
+    first: Option<MonotonicInstant>,
     // Only time newly runnable cleanup separately after a late child.
     // The original deadline remains authoritative for process drain.
-    after_child: Option<Tick>,
+    after_child: Option<MonotonicInstant>,
     own: bool,
     exit_unknown: bool,
     detached: Option<DetachedWork>,
@@ -67,11 +65,11 @@ struct Observation {
 #[derive(Default)]
 struct Schedule {
     live: BTreeMap<Owner, Arc<Mutex<Observation>>>,
-    due: BTreeSet<(Tick, Owner)>,
+    due: BTreeSet<(MonotonicInstant, Owner)>,
 }
 struct Role {
     termination: Termination,
-    now: OnceLock<Arc<dyn Fn() -> Tick + Send + Sync>>,
+    now: OnceLock<Arc<dyn Fn() -> MonotonicInstant + Send + Sync>>,
     wake: OnceLock<Box<dyn Fn() + Send + Sync>>,
     service: OnceLock<novarocks_memory::LaneShards>,
     schedule: Mutex<Schedule>,
@@ -111,14 +109,7 @@ impl WorkerLocalActivity {
         clock: Arc<dyn crate::WorkerMonotonicClock>,
     ) -> Self {
         let role = Self::new(termination);
-        role.0.now.get_or_init(|| {
-            Arc::new(move || {
-                Tick(
-                    u64::try_from(clock.now().since_origin().as_nanos())
-                        .expect("Worker clock range"),
-                )
-            })
-        });
+        role.0.now.get_or_init(|| Arc::new(move || clock.now()));
         role
     }
 
@@ -143,22 +134,26 @@ impl WorkerLocalActivity {
         }
     }
 
-    fn arm(&self, schedule: &mut Schedule, key: (Tick, Owner)) {
+    fn arm(&self, schedule: &mut Schedule, key: (MonotonicInstant, Owner)) {
         self.grow_index(|| schedule.due.insert(key));
     }
 
-    pub(crate) fn bind_node(&self, clock: Arc<dyn Clock>, wake: impl Fn() + Send + Sync + 'static) {
+    pub(crate) fn bind_node(
+        &self,
+        now: impl Fn() -> MonotonicInstant + Send + Sync + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) {
         assert!(
-            self.0.now.set(Arc::new(move || clock.now())).is_ok(),
+            self.0.now.set(Arc::new(now)).is_ok(),
             "one original Worker clock"
         );
         assert!(
             self.0.wake.set(Box::new(wake)).is_ok(),
-            "one original Node poller wake"
+            "one Worker timer wake"
         );
     }
 
-    fn now(&self) -> Tick {
+    fn now(&self) -> MonotonicInstant {
         self.0.now.get().expect("original Worker clock")()
     }
 
@@ -169,10 +164,8 @@ impl WorkerLocalActivity {
         self.0.changed.notify_waiters();
     }
 
-    fn deadline(&self, first: Tick) -> Tick {
-        Tick(first.0.saturating_add(
-            u64::try_from(self.termination().timeout().as_nanos()).unwrap_or(u64::MAX),
-        ))
+    fn deadline(&self, first: MonotonicInstant) -> MonotonicInstant {
+        first.saturating_add(self.termination().timeout())
     }
 
     fn register(&self, owner: Owner) -> WorkerLocalWork {
@@ -218,7 +211,7 @@ impl WorkerLocalActivity {
 
     /// A bounded turn consumes at most one deadline. The next overdue key
     /// requests an immediate poller wake without changing protocol timers.
-    pub(crate) fn advance(&self, now: Tick) -> Option<Tick> {
+    pub(crate) fn advance(&self, now: MonotonicInstant) -> Option<MonotonicInstant> {
         let mut schedule = self.0.schedule.lock().expect("local activity schedule");
         let &(deadline, owner) = schedule.due.first()?;
         if deadline > now {
@@ -250,7 +243,7 @@ impl WorkerLocalActivity {
                 owner.execution().query_id(),
                 owner.kind(),
                 reason,
-                Duration::from_nanos(now.0.saturating_sub(first.0)),
+                now.saturating_duration_since(first),
                 None,
             ));
             drop(row);
@@ -283,7 +276,7 @@ impl WorkerLocalActivity {
                     owner.execution().query_id(),
                     owner.kind(),
                     DetachReason::Shutdown,
-                    Duration::from_nanos(now.0.saturating_sub(first.0)),
+                    now.saturating_duration_since(first),
                     None,
                 ));
             }

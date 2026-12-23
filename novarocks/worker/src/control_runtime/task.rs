@@ -1693,7 +1693,7 @@ impl TaskHostRecord {
             },
         );
         self.resources.statistics = Some(inbox);
-        Ok((producer, finalizer))
+        Ok((producer.into(), finalizer.into()))
     }
     #[cfg(test)]
     pub(crate) fn statistics(&mut self) -> Option<&mut TaskStatisticsInbox> {
@@ -3673,7 +3673,7 @@ impl TaskHostRecord {
             },
         );
         self.resources.dynamic_filters = Some(inbox);
-        Ok(producer)
+        Ok(producer.into())
     }
     pub(crate) fn dynamic_filters(
         &mut self,

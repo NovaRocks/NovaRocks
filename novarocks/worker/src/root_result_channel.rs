@@ -24,7 +24,6 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
 
-use novarocks_control_runtime::notify::Notify as RuntimeNotify;
 use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
 use novarocks_execution::runtime::observable::{BoundedNotification, Observable};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
@@ -65,25 +64,6 @@ pub struct RootOwnershipSnapshot {
     pub watermark_bytes: usize,
     pub output_blocked: usize,
     pub pool_blocked: usize,
-}
-
-/// Readiness for rechecking a root's physical owners after a notification
-/// batch retires. The borrow cannot outlive the original root's fixed
-/// metadata. It grants no rich source, capacity or physical-exit receipt.
-pub struct RootNotificationExitNotice<'a> {
-    ready: &'a RuntimeNotify,
-}
-impl RootNotificationExitNotice<'_> {
-    /// Sample before checking the complete physical-idle predicate. Sampling
-    /// after that check can miss the last notification batch's exit.
-    pub fn version(&self) -> u64 {
-        self.ready.version()
-    }
-    /// Wait only after sampling the version and rechecking physical owners.
-    /// A wake means recheck; another real batch may already hold the root.
-    pub fn wait_after(&self, observed: u64) {
-        self.ready.wait_after(observed);
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -548,7 +528,6 @@ struct PhysicalOwners {
     health: Arc<ExecutionHealth>,
     notification: Mutex<RootWritableNotification>,
     metadata_notification_held: AtomicBool,
-    notification_exited: RuntimeNotify,
     // One fixed driver I/O wake; it owns no Root read or physical-exit proof.
     exit_waker: OnceLock<std::task::Waker>,
     // Canonical producer facts live with the original physical exit record,
@@ -701,9 +680,6 @@ impl PhysicalOwners {
             // This method still strongly owns PhysicalOwners, so releasing
             // its healthy pin cannot run its final destructor under the gate.
             drop(pin);
-            // This is revision-only, not a foreign readiness callback. Publish
-            // it after the final physical notification position has exited.
-            self.notification_exited.notify();
             if let Some(waker) = self.exit_waker.get() {
                 waker.wake_by_ref();
             }
@@ -938,7 +914,6 @@ impl RootResultChannel {
                 health,
                 notification: Mutex::new(RootWritableNotification::default()),
                 metadata_notification_held: AtomicBool::new(false),
-                notification_exited: RuntimeNotify::default(),
                 exit_waker: OnceLock::new(),
                 producer_started: AtomicBool::new(false),
                 producer_exited: AtomicBool::new(false),
@@ -960,10 +935,6 @@ impl RootResultChannel {
             });
 
             drop(physical.notification.lock().unwrap());
-            // Realize the common version mutex and its platform condvar before
-            // publication. A readiness version carries no physical-exit proof.
-            physical.notification_exited.notify();
-
             let channel = Arc::new(Self {
                 #[cfg(novarocks_dev_controls)]
                 progress: OnceLock::new(),
@@ -1406,9 +1377,6 @@ impl RootResultChannel {
                 .metadata_notification_held
                 .load(Ordering::Acquire)
     }
-    /// The host reaper must multiplex this readiness source with its other
-    /// admitted duties, including after Core failure. Obtain the version,
-    /// check physical_idle, then wait only if the predicate is still false.
     /// Bind once to the original metadata driver. Registration precedes its
     /// physical-idle observation, so a last-alias exit cannot be lost. Waking
     /// is an I/O primitive and is performed after all Root locks/callbacks.
@@ -1425,11 +1393,6 @@ impl RootResultChannel {
                 Ok(())
             }
             Err(waker) => Err(waker),
-        }
-    }
-    pub fn notification_exit_notice(&self) -> RootNotificationExitNotice<'_> {
-        RootNotificationExitNotice {
-            ready: &self.physical.notification_exited,
         }
     }
     /// Close notification admission only after the sealed root's actual

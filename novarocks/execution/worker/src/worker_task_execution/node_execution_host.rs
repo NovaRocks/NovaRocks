@@ -45,10 +45,13 @@
 //! `active` predicate of an in-flight install, so holding both would invert the
 //! order and deadlock.
 
+use crate::runtime_filter_sender::RuntimeFilterLaunch;
 use novarocks_control_runtime::exit_custody::ExitObligation;
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntime;
 use novarocks_execution::runtime::node_execution_resources::NodeExecutionResources;
-use novarocks_worker::{InstanceWorkIssuer, NodeExecutionInstanceGrant, RuntimeFilterSenderWork};
+use novarocks_worker::{
+    FilterSenders, InstanceWorkIssuer, NodeExecutionInstanceGrant, SharedHostFactory,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::mem::ManuallyDrop;
@@ -108,7 +111,7 @@ pub trait CatalogReachabilityAuthority: Send + Sync + 'static {
 type RuntimeFilterParticipantInstaller = dyn Fn(
         QueryExecutionId,
         DecodedRuntimeFilterContribution,
-        RuntimeFilterSenderWork,
+        RuntimeFilterLaunch,
     ) -> Result<Arc<RuntimeFilterParticipant>, RuntimeFilterContractError>
     + Send
     + Sync;
@@ -152,14 +155,17 @@ struct InstalledNodeExecution {
 
 /// Observe the same release decision as in-flight shared-fact installation.
 /// Only the decode frame borrows this node execution; returned type storage does not.
-struct NodeExecutionTypeConstructionControl<'a>(&'a InstalledNodeExecution);
+struct NodeExecutionTypeConstructionControl<'a>(
+    &'a InstalledNodeExecution,
+    &'a (dyn Fn() -> bool + Sync),
+);
 impl novarocks_scalar_types::PureCompileControl for NodeExecutionTypeConstructionControl<'_> {
     fn checkpoint(
         &self,
         _: novarocks_scalar_types::CompilePhase,
         _: u32,
     ) -> Result<(), novarocks_scalar_types::CompileControlError> {
-        if self.0.is_released() {
+        if self.0.is_released() || (self.1)() {
             Err(novarocks_scalar_types::CompileControlError::Cancelled)
         } else {
             Ok(())
@@ -715,14 +721,13 @@ impl WorkerNodeExecutionHost {
         contribution: &proto::RuntimeFilterContribution,
         options: EstablishedQueryOptions,
         material: &WireCredential,
-        stopped: &dyn Fn() -> bool,
+        stopped: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), HostRejection> {
         if stopped() {
             return Err(cancelled_establish());
         }
         let node_execution = instance.node_execution;
         let installed: &InstalledNodeExecution = &instance.installed;
-        let issuer: &InstanceWorkIssuer = &instance.issuer;
         let execution_id = node_execution.query_execution_id();
         let catalog_authority = catalogs.authority();
         if let Some(authority) = catalog_authority.as_ref() {
@@ -740,6 +745,9 @@ impl WorkerNodeExecutionHost {
         // scoped storage access, so the authority has to exist before the
         // binding that may reach for it.
         installed.credentials.install(material.leases())?;
+        if stopped() {
+            return Err(cancelled_establish());
+        }
         self.still_establishing(installed)?;
 
         let context = self
@@ -786,11 +794,16 @@ impl WorkerNodeExecutionHost {
             facts.query_options = Some(options);
         }
 
-        if let Some(decoded) = self.decode_contribution(node_execution, installed, contribution)? {
-            let sender = issuer
-                .runtime_filter_sender()
-                .map_err(node_execution_work_rejection)?
-                .with_memory_context(Some(context.memory_binding().memory_context()));
+        if stopped() {
+            return Err(cancelled_establish());
+        }
+        if let Some(decoded) =
+            self.decode_contribution(node_execution, installed, contribution, stopped)?
+        {
+            if stopped() {
+                return Err(cancelled_establish());
+            }
+            let sender = instance.senders.launch(&context)?;
             let participant = (self.runtime_filter_installer)(execution_id, decoded, sender)
                 .map_err(runtime_filter_rejection)?;
             self.adopt_participant(node_execution, installed, participant)?;
@@ -824,6 +837,7 @@ impl WorkerNodeExecutionHost {
         node_execution: NodeExecutionRef,
         installed: &InstalledNodeExecution,
         contribution: &proto::RuntimeFilterContribution,
+        stopped: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<DecodedRuntimeFilterContribution>, HostRejection> {
         if contribution.participant_id == 0 {
             if contribution.lifecycle.is_some() || contribution.install.is_some() {
@@ -833,7 +847,7 @@ impl WorkerNodeExecutionHost {
             }
             return Ok(None);
         }
-        let control = NodeExecutionTypeConstructionControl(installed);
+        let control = NodeExecutionTypeConstructionControl(installed, stopped);
         novarocks_scalar_types::PureCompileControl::checkpoint(
             &control,
             novarocks_scalar_types::CompilePhase::LowerProgram,
@@ -1093,13 +1107,39 @@ impl WorkerNodeExecutionHost {
     }
 }
 
+enum InstanceSenders {
+    Admitted(InstanceWorkIssuer),
+    Scoped(FilterSenders),
+}
+
+impl InstanceSenders {
+    fn launch(
+        &self,
+        context: &NodeExecutionResources,
+    ) -> Result<RuntimeFilterLaunch, HostRejection> {
+        let memory = context.memory_binding().memory_context();
+        Ok(match self {
+            Self::Admitted(issuer) => RuntimeFilterLaunch::Admitted(
+                issuer
+                    .runtime_filter_sender()
+                    .map_err(node_execution_work_rejection)?
+                    .with_memory_context(Some(memory)),
+            ),
+            Self::Scoped(senders) => RuntimeFilterLaunch::Scoped {
+                senders: senders.clone(),
+                memory: memory.clone(),
+            },
+        })
+    }
+}
+
 /// The one admitted NodeExecution incarnation. Directory retention follows this
 /// capability, including every actual in-flight call clone held by its owner.
 struct RpcNodeExecutionInstance {
     host: ManuallyDrop<Arc<WorkerNodeExecutionHost>>,
     node_execution: NodeExecutionRef,
     installed: ManuallyDrop<Arc<InstalledNodeExecution>>,
-    issuer: ManuallyDrop<InstanceWorkIssuer>,
+    senders: ManuallyDrop<InstanceSenders>,
     work: Option<ExitObligation>,
     materialization_started: AtomicBool,
     release_started: AtomicBool,
@@ -1117,7 +1157,37 @@ impl NodeExecutionHostFactory for WorkerNodeExecutionHost {
                 NodeExecutionFactsFailure::InstanceCapabilityRequired,
             ));
         }
-        let (installed, work, issuer) = {
+        self.register_instance(node_execution, || {
+            let (mut work, issuer) = grant.into_parts();
+            if let Err(error) = work.start() {
+                work.revoke_unused_and_exit()
+                    .expect("refused original instance was never started");
+                return Err(node_execution_work_rejection(
+                    novarocks_worker::NodeExecutionWorkError::Exit(error),
+                ));
+            }
+            Ok((Some(work), InstanceSenders::Admitted(issuer)))
+        })
+    }
+}
+
+impl SharedHostFactory for WorkerNodeExecutionHost {
+    fn create(
+        self: Arc<Self>,
+        node: NodeExecutionRef,
+        senders: FilterSenders,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+        self.register_instance(node, || Ok((None, InstanceSenders::Scoped(senders))))
+    }
+}
+
+impl WorkerNodeExecutionHost {
+    fn register_instance(
+        self: Arc<Self>,
+        node_execution: NodeExecutionRef,
+        owner: impl FnOnce() -> Result<(Option<ExitObligation>, InstanceSenders), HostRejection>,
+    ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
+        let (installed, work, senders) = {
             let mut node_executions = self
                 .node_executions
                 .lock()
@@ -1137,24 +1207,17 @@ impl NodeExecutionHostFactory for WorkerNodeExecutionHost {
                     ),
                 ));
             }
-            let (mut work, issuer) = grant.into_parts();
-            if let Err(error) = work.start() {
-                work.revoke_unused_and_exit()
-                    .expect("refused original instance was never started");
-                return Err(node_execution_work_rejection(
-                    novarocks_worker::NodeExecutionWorkError::Exit(error),
-                ));
-            }
+            let (work, senders) = owner()?;
             let installed = Arc::new(InstalledNodeExecution::instance_owned());
             node_executions.insert(node_execution, Arc::clone(&installed));
-            (installed, work, issuer)
+            (installed, work, senders)
         };
         Ok(Arc::new(RpcNodeExecutionInstance {
             host: ManuallyDrop::new(self),
             node_execution,
             installed: ManuallyDrop::new(installed),
-            issuer: ManuallyDrop::new(issuer),
-            work: Some(work),
+            senders: ManuallyDrop::new(senders),
+            work,
             materialization_started: AtomicBool::new(false),
             release_started: AtomicBool::new(false),
             release_completed: AtomicBool::new(false),
@@ -1187,6 +1250,9 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
             ));
         }
         let result = (|| {
+            if control.is_stopped() {
+                return Err(cancelled_establish());
+            }
             let options_fingerprint = request.query_options().fingerprint();
             let catalogs = CatalogInstallation::decode(
                 request.catalog_binding().as_ref(),
@@ -1212,7 +1278,9 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
                 &|| control.is_stopped(),
             )
         })();
-        if result.is_err() {
+        // The scoped owner retains partially installed resources through
+        // sender join and Root drain, even when materialization failed.
+        if result.is_err() && matches!(&*self.senders, InstanceSenders::Admitted(_)) {
             // R may already have run while M was installing. Repeat only this
             // same instance's rollback; no successor can occupy its directory
             // until the last actual capability owner has exited.
@@ -1247,7 +1315,20 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
                 participant.begin_runtime_filter_seal();
             }
         }
-        self.installed.seal(self.node_execution)
+        let evidence = self.installed.seal(self.node_execution);
+        if matches!(&*self.senders, InstanceSenders::Scoped(_)) {
+            let participant = self
+                .installed
+                .facts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .participant
+                .clone();
+            if let Some(participant) = participant {
+                participant.shutdown_sender();
+            }
+        }
+        evidence
     }
     fn release(&self) -> FinalNodeExecutionEvidence {
         if self.release_started.swap(true, Ordering::AcqRel) {
@@ -1278,7 +1359,7 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
         domain: &NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         self.host
-            .apply_shared_domain(self.node_execution, &self.installed, &self.issuer, domain)
+            .apply_shared_domain(self.node_execution, &self.installed, &self.senders, domain)
     }
 }
 
@@ -1292,24 +1373,19 @@ impl Drop for RpcNodeExecutionInstance {
                 .unwrap_or_else(|error| error.into_inner())
                 .remove_if_same(self.node_execution, &self.installed);
         }
-        let work = self
-            .work
-            .take()
-            .expect("one original instance exit obligation");
+        let work = self.work.take();
         // SAFETY: these fields are initialized once and destroyed only here.
         // ManuallyDrop prevents a second automatic Drop after the exit fact.
         unsafe {
             ManuallyDrop::drop(&mut self.installed);
-            ManuallyDrop::drop(&mut self.issuer);
+            ManuallyDrop::drop(&mut self.senders);
             ManuallyDrop::drop(&mut self.host);
         }
-        if released {
+        if let Some(work) = work
+            && released
+        {
             work.exited()
                 .expect("original instance exits after its real resources");
-        } else {
-            // A lost unreleased instance is a real defect. Its retained row
-            // and original custody cannot be turned into successful teardown.
-            drop(work);
         }
     }
 }
@@ -1443,7 +1519,7 @@ impl WorkerNodeExecutionHost {
         &self,
         node_execution: NodeExecutionRef,
         installed: &InstalledNodeExecution,
-        issuer: &InstanceWorkIssuer,
+        senders: &InstanceSenders,
         domain: &NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         self.still_establishing(installed)?;
@@ -1461,7 +1537,7 @@ impl WorkerNodeExecutionHost {
             NodeExecutionDomainUpdate::SharedDynamicFilter { payload, .. } => {
                 let contribution = runtime_filter_install(payload.as_ref())?;
                 let Some(decoded) =
-                    self.decode_contribution(node_execution, installed, contribution)?
+                    self.decode_contribution(node_execution, installed, contribution, &|| false)?
                 else {
                     // An advance exists to carry a change. "Install nothing"
                     // either says the participant should be removed, which a
@@ -1493,10 +1569,7 @@ impl WorkerNodeExecutionHost {
                             node_execution,
                         ))
                     })?;
-                let sender = issuer
-                    .runtime_filter_sender()
-                    .map_err(node_execution_work_rejection)?
-                    .with_memory_context(Some(context.memory_binding().memory_context()));
+                let sender = senders.launch(&context)?;
                 let participant = (self.runtime_filter_installer)(
                     node_execution.query_execution_id(),
                     decoded,

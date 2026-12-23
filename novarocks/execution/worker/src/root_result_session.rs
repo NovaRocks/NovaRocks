@@ -730,6 +730,7 @@ impl novarocks_worker::TaskPreparationChild for RpcRootPreparationChild {
     }
 }
 impl RpcRootResultSession {
+    #[cfg(test)]
     pub(crate) fn try_open_prepared(
         channel: Arc<RootResultChannel>,
         pool: &Arc<RootProducerPool>,
@@ -740,7 +741,28 @@ impl RpcRootResultSession {
         observation: &LaneShards,
         node: Arc<NodeMemory>,
     ) -> Result<Arc<Self>, TaskIoError> {
-        let control = preparation.runtime_control();
+        Self::open_for_task(
+            channel,
+            pool,
+            preparation.runtime_control(),
+            preparation.readiness_waker(),
+            preparation_child,
+            observation,
+            node,
+        )
+    }
+
+    pub(crate) fn open_for_task(
+        channel: Arc<RootResultChannel>,
+        pool: &Arc<RootProducerPool>,
+        control: RootFailureReporter,
+        readiness: std::task::Waker,
+        preparation_child: &Arc<
+            crate::worker_task_execution::prepared_owner::BackendPreparationChild,
+        >,
+        observation: &LaneShards,
+        node: Arc<NodeMemory>,
+    ) -> Result<Arc<Self>, TaskIoError> {
         if control.identity() != channel.spec().task
             || preparation_child.identity() != channel.spec().task
             || !preparation_child.root_birth_matches(&channel)
@@ -754,7 +776,7 @@ impl RpcRootResultSession {
             pool,
             control,
             preparation_child,
-            preparation.readiness_waker(),
+            readiness,
             observation,
             node,
         )

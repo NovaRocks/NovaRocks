@@ -114,6 +114,13 @@ pub(crate) struct PreparedPipelineExecution {
 
 impl PreparedPipelineExecution {
     #[cfg(test)]
+    pub(crate) fn use_empty_group(&mut self) {
+        (self.tasks, self.completion) =
+            DriverBatch::from_drivers(Vec::new(), &self.task_ctx, std::time::Duration::ZERO)
+                .unwrap();
+    }
+
+    #[cfg(test)]
     pub(crate) fn refuse_ready_reservation(&mut self) {
         self.tasks.test_reserve = Some(|_, queue, _| queue.try_reserve(usize::MAX));
     }
@@ -161,6 +168,18 @@ impl PreparedPipelineExecution {
 
     pub const fn submitted_driver_count(&self) -> usize {
         0
+    }
+
+    /// Release the original prepared group without putting any runner on
+    /// the ready queue. Pending finish work still owns its real exit.
+    pub(crate) fn finish_without_start(self) {
+        self.tasks.defer_activation();
+        if self.tasks.len() == 0 {
+            self.completion.activate();
+        } else {
+            self.tasks.activate();
+        }
+        self.tasks.drain(false);
     }
 
     /// Submit this execution exactly once by consuming its dormant task collection.

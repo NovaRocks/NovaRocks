@@ -2244,3 +2244,148 @@ fn refused_ready_storage_drains_transferred_stopped_preparation_once() {
     assert!(failure.cause().same_occurrence(&original));
     assert!(PreparedTaskExecution::try_drain_stopped(&mut slot).is_err());
 }
+
+fn prepared_execution_job(id: i64) -> PreparedTaskExecution {
+    prepare_compiled_task(
+        empty_submission(UniqueId::new(84200, id)),
+        LocalTaskPrepareContext {
+            execution_job: true,
+            ..LocalTaskPrepareContext::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn empty_group_sends_stop_before_start_returns_and_validation_precedes_it() {
+    let mut prepared = prepared_execution_job(1);
+    prepared.prepared.use_empty_group();
+    let original: super::super::ExecutionFailure =
+        novarocks_functions::KernelFailure::DeadlineExceeded.into();
+    let cause = original.clone();
+    let prepared = prepared.with_success_validator(move || Err(cause));
+    let control = prepared.prepared.failure_control();
+    let (send, mut receive) = tokio::sync::oneshot::channel();
+    let mut job = prepared.into_execution_job(send);
+    job.start(None);
+    let result = receive.try_recv().expect("empty group stops inline");
+    assert!(result.as_ref().unwrap_err().same_occurrence(&original));
+    assert!(control.error().unwrap().same_occurrence(&original));
+    let fact = job.retire(result);
+    let LocalTaskOutcome::Failed(failure) = fact.outcome() else {
+        panic!("validation failure disappeared at retirement")
+    };
+    assert!(failure.cause().same_occurrence(&original));
+}
+
+#[test]
+fn stopped_dormant_group_drains_without_submitting_or_validating_success() {
+    for (id, explicit) in [(2, false), (3, true)] {
+        let prepared = prepared_execution_job(id).with_success_validator(|| {
+            panic!("a discarded dormant group cannot produce a successful result")
+        });
+        assert!(prepared.prepared.driver_count() > 0);
+        let original: super::super::ExecutionFailure =
+            novarocks_functions::KernelFailure::DeadlineExceeded.into();
+        prepared
+            .prepared
+            .failure_control()
+            .set_error(original.clone());
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let mut job = prepared.into_execution_job(send);
+        if explicit {
+            job.finish_without_start();
+        } else {
+            job.start(None);
+        }
+        assert!(job.running.is_none());
+        let result = receive.blocking_recv().expect("dormant runners drained");
+        assert!(result.as_ref().unwrap_err().same_occurrence(&original));
+        assert!(matches!(
+            job.retire(result).outcome(),
+            LocalTaskOutcome::Failed(_)
+        ));
+    }
+}
+
+#[test]
+fn refused_and_closed_executor_drain_original_group_once() {
+    for closed in [false, true] {
+        let runtime = crate::runtime::execution_runtime::test_execution_runtime();
+        let mut prepared = prepare_compiled_task(
+            empty_submission(UniqueId::new(84200, 4 + i64::from(closed))),
+            LocalTaskPrepareContext {
+                execution_job: true,
+                ..LocalTaskPrepareContext::default().with_execution_runtime(runtime.clone())
+            },
+        )
+        .unwrap();
+        assert!(prepared.prepared.driver_count() > 0);
+        if closed {
+            runtime.shutdown_driver_execution().unwrap();
+        } else {
+            prepared.prepared.refuse_ready_reservation();
+        }
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let mut job = prepared.into_execution_job(send);
+        job.start(None);
+        assert_eq!(job.running.as_ref().unwrap().submitted_driver_count(), 0);
+        let result = receive.blocking_recv().expect("refused runner retirement");
+        assert!(result.is_err());
+        assert!(matches!(
+            job.retire(result).outcome(),
+            LocalTaskOutcome::Failed(_)
+        ));
+    }
+}
+
+#[test]
+fn failed_start_keeps_the_original_error_through_driver_retirement() {
+    let prepared = prepared_execution_job(6);
+    let original: super::super::ExecutionFailure =
+        novarocks_functions::KernelFailure::DeadlineExceeded.into();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let mut job = prepared.into_execution_job(send);
+    job.start(Some(original.clone()));
+    assert!(job.running.as_ref().unwrap().submitted_driver_count() > 0);
+    let result = receive
+        .blocking_recv()
+        .expect("all submitted runners exited");
+    assert!(result.as_ref().unwrap_err().same_occurrence(&original));
+    let fact = job.retire(result);
+    let LocalTaskOutcome::Failed(failure) = fact.outcome() else {
+        panic!("the original start failure was lost")
+    };
+    assert!(failure.cause().same_occurrence(&original));
+}
+
+#[test]
+fn execution_job_reads_accepted_cancellation_after_group_stop() {
+    use novarocks_execution_types::{
+        CancelReason, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
+    };
+    let owner = crate::runtime::task_control::test_support::Owner::new_measured();
+    let control = Arc::new(owner.view(TaskFailurePhase::Execution));
+    let prepared = prepare_compiled_task(
+        empty_submission(UniqueId::new(84200, 7)),
+        LocalTaskPrepareContext {
+            execution_job: true,
+            ..LocalTaskPrepareContext::default()
+                .with_result_identity(control.identity())
+                .with_task_control(control)
+        },
+    )
+    .unwrap();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let mut job = prepared.into_execution_job(send);
+    job.start(None);
+    let result = receive.blocking_recv().unwrap();
+    assert!(result.is_ok());
+    owner.submit(TaskConclusionProposal::Canceled(
+        CancelReason::UpstreamNoLongerNeeded,
+    ));
+    assert!(matches!(
+        job.retire(result).outcome(),
+        LocalTaskOutcome::Cancelled { .. }
+    ));
+}

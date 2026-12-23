@@ -31,10 +31,7 @@ use novarocks_execution_types::{
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
 use novarocks_worker::root_result_channel::{RootPhysicalExitObservation, RootResultChannel};
-use novarocks_worker::{
-    TaskPreparationChild, TaskPreparationChildExit, TaskPreparationContext,
-    TaskPreparationOutputExit,
-};
+use novarocks_worker::{TaskPreparationChild, TaskPreparationChildExit, TaskPreparationOutputExit};
 use std::{
     any::Any,
     mem::ManuallyDrop,
@@ -173,14 +170,15 @@ pub(crate) struct BackendPreparationChild {
 impl BackendPreparationChild {
     #[cfg(test)]
     pub(crate) fn register(
-        scope: &TaskPreparationContext<'_>,
+        scope: &novarocks_worker::TaskPreparationContext<'_>,
         health: Arc<ExecutionHealth>,
     ) -> ExecutionResult<Arc<Self>> {
         Self::register_observed(scope, health, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn register_observed(
-        scope: &TaskPreparationContext<'_>,
+        scope: &novarocks_worker::TaskPreparationContext<'_>,
         health: Arc<ExecutionHealth>,
         observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> ExecutionResult<Arc<Self>> {
@@ -195,7 +193,7 @@ impl BackendPreparationChild {
             .map_err(ExecutionFailure::from_domain)?;
         Ok(child)
     }
-    fn new(
+    pub(super) fn new(
         identity: TaskIdentity,
         health: Arc<ExecutionHealth>,
         readiness_waker: std::task::Waker,
@@ -385,6 +383,80 @@ impl BackendPreparationChild {
             .expect("installed prepared kernel")
             .take_exchange_retirement()
     }
+    /// Transfer both original publications to the execution job. The Root
+    /// producer will now be drained by its sink operator on this very group.
+    pub(super) fn take_for_job(&self) -> ExecutionResult<PreparedTaskExecution> {
+        if !self.root_action(Phase::RootAdopt, |root| root.adopt_runtime()) || !self.drop_root() {
+            return Err(RpcPreparedOwnerFailure::AdoptWithoutOffer.into());
+        }
+        let mut state = self.state.lock().unwrap();
+        state.root_transferred = true;
+        state.local_task = LocalTaskPhase::Transferred;
+        state.control.take();
+        Ok(ManuallyDrop::into_inner(
+            state.dormant.take().expect("installed kernel"),
+        ))
+    }
+
+    /// The preparation thread may have failed at any point after opening a
+    /// Root or constructing a dormant kernel. Only the execution job waits for
+    /// these objects. Nothing is submitted to the ordinary execution queue.
+    pub(super) fn rollback_job(&self, wait: impl Fn()) {
+        self.root_action(Phase::RootRollback, |root| root.request_rollback());
+        #[cfg(novarocks_dev_controls)]
+        if let Some(mut gate) = self.prepared_exit_gate.lock().unwrap().take() {
+            let control = self
+                .state
+                .lock()
+                .unwrap()
+                .control
+                .clone()
+                .expect("prepared Task control");
+            // The writer may still be processing the failure proposal. Let
+            // its cancellation or an earlier winning failure skip the hold.
+            while control.accepted().is_none_or(|decision| {
+                decision
+                    .originating_failure()
+                    .is_some_and(|source| std::ptr::eq(source.cause(), gate.cause().cause()))
+            }) && !gate.poll_open()
+            {
+                wait();
+            }
+        }
+        let dormant = {
+            let mut state = self.state.lock().unwrap();
+            state.local_task = LocalTaskPhase::Exited;
+            state.control.take();
+            state.dormant.take().map(ManuallyDrop::into_inner)
+        };
+        if let Some(dormant) = dormant {
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let mut kernel = dormant.into_execution_job(send);
+            kernel.finish_without_start();
+            let _stopped = receive
+                .blocking_recv()
+                .expect("the failed preparation retains its group");
+            kernel.rollback();
+        }
+        loop {
+            match self.poll_root() {
+                TaskPreparationChildExit::Pending => wait(),
+                TaskPreparationChildExit::Exited { .. } => {
+                    self.drop_root();
+                    break;
+                }
+                TaskPreparationChildExit::Unresolved => {
+                    self.fault(
+                        Phase::RootPoll,
+                        None,
+                        Some(RpcPreparedOwnerFailure::Panicked(Phase::RootPoll).into()),
+                    );
+                    break;
+                }
+            }
+        }
+    }
+
     pub(crate) fn offer(self: &Arc<Self>) -> ExecutionResult<PreparedLocalTaskOffer> {
         let mut state = self.state.lock().unwrap();
         if state.rollback {

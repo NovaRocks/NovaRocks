@@ -21,5 +21,12 @@ mod fixtures;
 mod observation;
 mod preparation;
 
+mod completion;
 mod node_execution_liveness;
+mod node_liveness;
+mod node_preparation;
+mod node_statistics;
+mod node_support;
 mod task_statistics;
+mod updates;
+mod worker_control;

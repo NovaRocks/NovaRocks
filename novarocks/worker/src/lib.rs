@@ -165,13 +165,15 @@ pub use control_runtime::node_metrics::{
     WorkerProtocolRetentionSnapshot, WorkerRuntimeInputClass, WorkerRuntimeInventory,
     WorkerRuntimeInventoryPage, WorkerRuntimeObservationError, WorkerRuntimeObservationSnapshot,
 };
-pub use control_runtime::operator_stats::{
-    StatisticsSubmission, TaskMemorySampler, TaskStatisticsFinalizer, TaskStatisticsProducer,
-};
+pub use control_runtime::operator_stats::StatisticsSubmission;
 /// Fixed Work labels used only for low-cardinality diagnostics.
 pub use control_runtime::work_labels::WORK_DIAGNOSTIC_LABELS;
 pub use convergence::{
     TaskConvergence, TaskConvergenceAdvance, TaskConvergenceRejection, TaskConvergenceSnapshot,
+};
+pub use coordination::ports::{
+    TaskDynamicFilterProducer, TaskDynamicFilterWriter, TaskMemorySampler, TaskStatisticsFinalizer,
+    TaskStatisticsProducer,
 };
 pub use credential_slot::NodeExecutionCredentialSlot;
 pub use domain::NodeExecutionDomains;
@@ -270,6 +272,6 @@ pub use novarocks_worker_decisions::observation::CoveredSubscriptionError as Nod
 pub use control_runtime::node_api::WorkerTaskReadDelivery;
 
 pub use control_runtime::dynamic_filters::{
-    DynamicFilterSubmission, TaskDynamicFilterCommittedNotice, TaskDynamicFilterProducer,
-    TaskDynamicFilterWriter,
+    DynamicFilterSubmission, TaskDynamicFilterCommittedNotice,
 };
+pub use coordination::shared::{FilterSenders, SharedHostFactory};

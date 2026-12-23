@@ -455,6 +455,38 @@ impl LocalTaskResources {
             })
     }
 
+    pub(crate) fn interrupt(&mut self, reason: &str) {
+        if let Some(root) = self.root_result.as_mut() {
+            root.abort(ResultAbort::Cancelled(reason.to_owned()));
+        }
+    }
+
+    /// The execution job owns every remaining registration. A receiver
+    /// transferred to the inbound gate is absent here until that gate retires.
+    pub(crate) fn retire(&mut self, outcome: &super::LocalTaskOutcome) {
+        use super::LocalTaskOutcome;
+        if let Some(mut root) = self.root_result.take() {
+            match outcome {
+                LocalTaskOutcome::Succeeded => root.active = false,
+                LocalTaskOutcome::Failed(error) => {
+                    root.abort(ResultAbort::Failed(error.to_string()))
+                }
+                LocalTaskOutcome::Cancelled { reason } => {
+                    root.abort(ResultAbort::Cancelled(reason.detail().to_owned()))
+                }
+            }
+        }
+        if let Some(mut exchange) = self.exchange.take() {
+            match outcome {
+                LocalTaskOutcome::Succeeded => exchange.finish_success(),
+                LocalTaskOutcome::Failed(_) => exchange.finish_cancelled(true),
+                LocalTaskOutcome::Cancelled { .. } => exchange.finish_cancelled(false),
+            }
+        }
+        drop(self.exchange_receiver_port.take());
+        drop(self.query_task.take());
+    }
+
     pub(crate) fn rollback(&mut self) -> Vec<super::ExecutionFailure> {
         let mut diagnostics = Vec::new();
         if let Some(mut root) = self.root_result.take()

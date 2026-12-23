@@ -58,6 +58,7 @@ pub struct LocalTaskPrepareContext {
     event_sink: Arc<dyn TaskEventSink>,
     result_identity: Option<novarocks_execution_types::TaskIdentity>,
     task_control: Option<Arc<crate::runtime::task_control::TaskExecutionControl>>,
+    execution_job: bool,
     completion_work: Option<novarocks_execution_types::AdmittedWorkParts<super::ExecutionFailure>>,
     root_sink_dop: Option<i32>,
     execution_runtime: Option<Arc<ExecutionRuntime>>,
@@ -117,6 +118,7 @@ impl Default for LocalTaskPrepareContext {
             root_result_session: None,
             result_identity: None,
             task_control: None,
+            execution_job: false,
             completion_work: None,
             root_sink_dop: None,
             execution_runtime: Some(crate::runtime::execution_runtime::test_execution_runtime()),
@@ -150,9 +152,27 @@ impl LocalTaskPrepareContext {
         control: Arc<crate::runtime::task_control::TaskExecutionControl>,
         completion: novarocks_execution_types::AdmittedWorkParts<super::ExecutionFailure>,
     ) -> Self {
+        Self::for_execution_job(
+            profiler,
+            runtime_filter,
+            exchange_transmitter,
+            event_sink,
+            identity,
+            control,
+        )
+        .with_completion_work(completion)
+    }
+
+    pub fn for_execution_job(
+        profiler: Option<Profiler>,
+        runtime_filter: Option<RuntimeFilterSessionRef>,
+        exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
+        event_sink: Arc<dyn TaskEventSink>,
+        identity: novarocks_execution_types::TaskIdentity,
+        control: Arc<crate::runtime::task_control::TaskExecutionControl>,
+    ) -> Self {
         Self {
             profiler,
-
             runtime_filter,
             exchange_transmitter,
             #[cfg(novarocks_dev_controls)]
@@ -168,7 +188,8 @@ impl LocalTaskPrepareContext {
             root_result_session: None,
             result_identity: Some(identity),
             task_control: Some(control),
-            completion_work: Some(completion),
+            execution_job: true,
+            completion_work: None,
             root_sink_dop: None,
             execution_runtime: None,
             query_memory: None,
@@ -217,6 +238,7 @@ impl LocalTaskPrepareContext {
             self.completion_work.is_none(),
             "one original completion role set"
         );
+        self.execution_job = false;
         self.completion_work = Some(admitted_work);
         self
     }
@@ -455,8 +477,10 @@ pub struct PreparedTaskExecution {
     /// This fragment's memory tracker, carried so the terminal profile can
     /// report the hierarchy the fragment actually charged against.
     start_failure: Option<StartFailurePoint>,
-    settlement: novarocks_execution_types::SettlementPermit<super::ExecutionFailure>,
-    publisher_work: novarocks_execution_types::CompletionWork,
+    admitted_completion: Option<(
+        novarocks_execution_types::SettlementPermit<super::ExecutionFailure>,
+        novarocks_execution_types::CompletionWork,
+    )>,
     success_validator: Option<LocalTaskSuccessValidator>,
 }
 
@@ -537,6 +561,26 @@ impl PreparedTaskExecution {
         self.prepared.submitted_driver_count()
     }
 
+    /// Move every resource into the execution job before invoking any
+    /// driver code. The sender is installed even for an empty group.
+    pub fn into_execution_job(
+        self,
+        stopped: tokio::sync::oneshot::Sender<super::ExecutionResult<()>>,
+    ) -> JobTaskExecution {
+        debug_assert!(self.admitted_completion.is_none());
+        JobTaskExecution {
+            control: self.prepared.failure_control(),
+            dormant: Some(self.prepared),
+            running: None,
+            resources: self.resources,
+            query_id: self.query_id,
+            task_key: self.task_key,
+            profiler: self.profiler,
+            validator: self.success_validator,
+            stopped: Some(stopped),
+        }
+    }
+
     pub fn start(self) -> RunningTaskExecution {
         #[cfg(test)]
         let initial_failure = self.start_failure.map(|failure| {
@@ -567,11 +611,11 @@ impl PreparedTaskExecution {
             task_key,
             profiler,
 
-            settlement,
-            publisher_work,
-            mut success_validator,
+            admitted_completion,
+            success_validator,
             ..
         } = self;
+        let (settlement, publisher_work) = admitted_completion.expect("admitted completion owner");
         let control = prepared.failure_control();
         let finisher = prepared.resources_finisher();
         let lifecycle = Arc::new(RunningTaskLifecycle {
@@ -596,32 +640,9 @@ impl PreparedTaskExecution {
 
         });
         let lifecycle_on_stop = Arc::clone(&lifecycle);
-        let mut role: Option<
-            crate::exec::pipeline::global_driver_executor::completion_custody::Callback<
-                crate::exec::pipeline::global_driver_executor::DriverGroupStoppedFact,
-            >,
-        > = Some(Box::new(move |stopped| {
-            let mut result = stopped.conclusion();
-            // An observed original cancellation/failure keeps its source and
-            // does not acquire a synthetic strict-input failure. A not-yet-
-            // visible proposal still competes in the same owner order below.
-            if result.is_ok()
-                && !lifecycle_on_stop.control.is_stopped()
-                && let Some(validator) = success_validator.take()
-                && let Err(cause) = validator()
-            {
-                lifecycle_on_stop.control.set_error(cause.clone());
-                result = Err(cause);
-            }
-            // Handoff has no verdict. The existing barrier settles the new
-            // proposal before resources read the current owner at retirement.
+        bind_group_stop(&prepared, success_validator, move |result| {
             lifecycle_on_stop.settle_after_stop(result)
-        }));
-        // The original lifecycle and its mandatory finisher exist before any
-        // driver can finish, including a zero-driver execution.
-        prepared
-            .bind_resources_finisher(&mut role)
-            .expect("one resource owner per dormant fragment");
+        });
         let pipeline = match initial_failure {
             Some(error) => prepared.start_failed(error),
             None => prepared.start(),
@@ -632,6 +653,107 @@ impl PreparedTaskExecution {
                 lifecycle,
             }),
         }
+    }
+}
+
+fn bind_group_stop(
+    prepared: &PreparedPipelineExecution,
+    mut validator: Option<LocalTaskSuccessValidator>,
+    mut notify: impl FnMut(super::ExecutionResult<()>) -> bool + Send + 'static,
+) {
+    use crate::exec::pipeline::global_driver_executor::{
+        DriverGroupStoppedFact, completion_custody::Callback,
+    };
+    let control = prepared.failure_control();
+    let mut callback: Option<Callback<DriverGroupStoppedFact>> = Some(Box::new(move |stopped| {
+        let mut result = stopped.conclusion();
+        // An existing termination keeps its source. An originating validation
+        // failure must reach the writer before it receives the stopped fact.
+        if result.is_ok()
+            && !control.is_stopped()
+            && let Some(validate) = validator.take()
+            && let Err(cause) = validate()
+        {
+            control.set_error(cause.clone());
+            result = Err(cause);
+        }
+        notify(result)
+    }));
+    prepared
+        .bind_resources_finisher(&mut callback)
+        .expect("one resource owner per dormant fragment");
+}
+
+/// Owned exclusively by one execution job. The driver callback never touches
+/// these resources and cannot race cancellation or resource retirement.
+pub struct JobTaskExecution {
+    control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
+    dormant: Option<PreparedPipelineExecution>,
+    running: Option<crate::exec::pipeline::executor::RunningPipelineExecution>,
+    resources: LocalTaskResources,
+    query_id: QueryId,
+    task_key: novarocks_cluster_types::UniqueId,
+    profiler: Option<Profiler>,
+    validator: Option<LocalTaskSuccessValidator>,
+    stopped: Option<tokio::sync::oneshot::Sender<super::ExecutionResult<()>>>,
+}
+
+impl JobTaskExecution {
+    fn bind(&mut self, validate: bool) -> PreparedPipelineExecution {
+        let prepared = self.dormant.take().expect("one activation per Task");
+        let mut stopped = self.stopped.take();
+        let validator = if validate {
+            self.validator.take()
+        } else {
+            None
+        };
+        bind_group_stop(&prepared, validator, move |result| {
+            let _ = stopped.take().expect("one group stop").send(result);
+            true
+        });
+        prepared
+    }
+
+    pub fn start(&mut self, initial_failure: Option<super::ExecutionFailure>) {
+        if self.control.is_stopped() {
+            self.finish_without_start();
+            return;
+        }
+        let prepared = self.bind(true);
+        self.running = Some(match initial_failure {
+            Some(error) => prepared.start_failed(error),
+            None => prepared.start(),
+        });
+    }
+
+    pub fn finish_without_start(&mut self) {
+        self.bind(false).finish_without_start();
+    }
+
+    pub fn interrupt(&mut self, reason: &str) {
+        self.resources.interrupt(reason);
+    }
+
+    /// After a failed preparation the dormant group was never installed.
+    /// Its resource disposition is rollback even if the writer has not
+    /// processed the failure proposal yet.
+    pub fn rollback(mut self) {
+        for error in self.resources.rollback() {
+            self.control.report_cleanup(&error);
+        }
+    }
+
+    /// The writer has consumed every preceding proposal. Consult its current
+    /// published decision here, including a stop after the group went idle.
+    pub fn retire(mut self, stopped: super::ExecutionResult<()>) -> LocalTaskTerminalFact {
+        let outcome = outcome_from_result(stopped, &self.control);
+        self.resources.retire(&outcome);
+        LocalTaskTerminalFact::new(
+            self.query_id,
+            self.task_key,
+            outcome,
+            self.profiler.as_ref().map(Profiler::to_tree),
+        )
     }
 }
 

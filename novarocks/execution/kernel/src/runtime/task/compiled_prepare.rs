@@ -444,7 +444,10 @@ fn prepare_compiled_task_in(
             error,
         ));
     }
-    if context.result_identity.is_some() && context.completion_work.is_none() {
+    if !context.execution_job
+        && context.result_identity.is_some()
+        && context.completion_work.is_none()
+    {
         return Err(LocalTaskLaunchError::from_failure(
             LocalTaskLaunchStage::ValidateSubmission,
             LocalTaskLaunchErrorKind::Binding,
@@ -682,7 +685,10 @@ fn prepare_compiled_task_in(
     match prepare_result {
         Ok(prepared) => {
             #[cfg(test)]
-            if context.completion_work.is_none() && context.result_identity.is_none() {
+            if !context.execution_job
+                && context.completion_work.is_none()
+                && context.result_identity.is_none()
+            {
                 let (roles, poller) =
                     crate::runtime::local_completion::LocalCompletionPoller::admit(
                         prepared.failure_control().exit_health_reporter(),
@@ -690,14 +696,12 @@ fn prepare_compiled_task_in(
                 context.completion_work = Some(roles);
                 prepared.admit_local_completion_poller(poller);
             }
-            let roles = context
-                .completion_work
-                .take()
-                .expect("validated Task roles or the original taskless admission");
-            let (finisher, wall_time, publisher) = roles.into_parts();
-            let (permit, work) = finisher.into_parts();
-            prepared.admit_completion_work(work, wall_time);
-            let (settlement, publisher_work) = (permit, publisher);
+            let admitted_completion = context.completion_work.take().map(|roles| {
+                let (finisher, wall_time, publisher) = roles.into_parts();
+                let (permit, work) = finisher.into_parts();
+                prepared.admit_completion_work(work, wall_time);
+                (permit, publisher)
+            });
             Ok(PreparedTaskExecution {
                 prepared,
                 resources,
@@ -706,8 +710,7 @@ fn prepare_compiled_task_in(
                 profiler: context.profiler.clone(),
 
                 start_failure: context.start_failure(),
-                settlement,
-                publisher_work,
+                admitted_completion,
                 success_validator: None,
             })
         }

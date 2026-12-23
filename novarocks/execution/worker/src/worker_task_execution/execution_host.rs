@@ -87,7 +87,7 @@ use novarocks_execution_types::task_execution::status::{
     AbortCause, CancelReason, SafeDetail, TaskFailureCategory, TaskOutputFacts,
 };
 use novarocks_proto::connector_read as connector_dto;
-use novarocks_resource_api::stop::StopSource;
+use novarocks_resource_api::stop::{StopSource, StopToken};
 use novarocks_rpc_codec::connector_read::{
     ConnectorReadDecoder, SPLIT_QUEUE_WINDOW_BYTES, SplitAssignment,
 };
@@ -253,6 +253,23 @@ pub trait TaskNodeExecutionFacts: Send + Sync {
     ) -> Result<Arc<dyn ConnectorStorageResolver>, HostRejection>;
 }
 
+mod execution_job;
+
+struct PreparationInputs {
+    view: novarocks_worker::TaskPreparationView,
+    control: Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>,
+    scan_sources: novarocks_worker::TaskScanSourceIssuer,
+    readiness: std::task::Waker,
+    admitted_work: Option<novarocks_execution_types::AdmittedWorkParts<ExecutionFailure>>,
+    start: Option<novarocks_worker::TaskStartPermit>,
+    terminal: Option<novarocks_worker::TaskTerminalPermit>,
+    statistics: novarocks_worker::TaskStatisticsProducer,
+    dynamic_filters: novarocks_worker::TaskDynamicFilterProducer,
+    final_statistics: novarocks_worker::TaskStatisticsFinalizer,
+    completion_exit: Option<novarocks_worker::CompletionExitNotice>,
+    stop: Option<StopToken>,
+}
+
 /// The production [`TaskExecutionHost`].
 pub struct WorkerTaskExecutionHost {
     queries: QueryResources,
@@ -270,12 +287,14 @@ pub struct WorkerTaskExecutionHost {
     tasks: Mutex<HashMap<TaskIdentity, Arc<TaskRuntime>>>,
     /// The process's exact compiled interpreter. A task cannot select another path.
     compiler: Arc<dyn CompiledPackageCompiler>,
+    #[cfg(all(test, novarocks_dev_controls))]
+    before_lowering: Mutex<HashMap<TaskIdentity, Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
-    before_running: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    before_running: Mutex<HashMap<TaskIdentity, Box<dyn FnOnce() + Send>>>,
     #[cfg(test)]
     test_pool_pump: Option<novarocks_execution::runtime::node_memory::PoolNotificationPump>,
     #[cfg(novarocks_dev_controls)]
-    test_prepared_program: Option<Arc<std::sync::OnceLock<Arc<LocalProgram>>>>,
+    test_prepared_program: Option<Arc<Mutex<HashMap<TaskIdentity, Arc<LocalProgram>>>>>,
     #[cfg(novarocks_dev_controls)]
     test_controls: Option<Arc<crate::test_controls::RpcTestControls>>,
 }
@@ -563,6 +582,32 @@ impl novarocks_execution_types::failure::FailureProjection for ReceiverCaptureLo
     }
 }
 
+fn record_receiver_terminal(
+    capabilities: &TaskInboundCapabilities,
+    runtime: &TaskRuntime,
+    descriptor: &TaskDescriptor,
+    fact: &LocalTaskTerminalFact,
+) -> Result<(), HostRejection> {
+    if matches!(fact.outcome(), LocalTaskOutcome::Failed(_)) {
+        capabilities.stop_failed_task(descriptor);
+    }
+    if let Some(retirement) = runtime
+        .exchange_retirement
+        .lock()
+        .expect(DORMANT_LOCK)
+        .as_mut()
+    {
+        retirement.record_terminal(fact);
+    }
+    let closes = receiver_close_facts(runtime, descriptor)?;
+    TaskInboundCapabilities::validate_normal_close_facts(descriptor, &closes)?;
+    *runtime
+        .normal_close_facts
+        .lock()
+        .expect("original receiver close facts") = Some(closes);
+    Ok(())
+}
+
 fn receiver_close_facts(
     runtime: &TaskRuntime,
     descriptor: &TaskDescriptor,
@@ -753,8 +798,10 @@ impl WorkerTaskExecutionHost {
             split_queues: Arc::new(SplitQueueRegistry::new()),
             tasks: Mutex::new(HashMap::new()),
             compiler,
+            #[cfg(all(test, novarocks_dev_controls))]
+            before_lowering: Mutex::new(HashMap::new()),
             #[cfg(test)]
-            before_running: Mutex::new(None),
+            before_running: Mutex::new(HashMap::new()),
             #[cfg(test)]
             test_pool_pump: None,
             #[cfg(novarocks_dev_controls)]
@@ -783,11 +830,119 @@ impl WorkerTaskExecutionHost {
         self
     }
 
+    fn prepare_and_install(
+        &self,
+        descriptor: &TaskDescriptor,
+        input: TaskCreationInput,
+        preparation_scope: PreparationInputs,
+        register_child: impl FnOnce(Arc<BackendPreparationChild>) -> Result<(), HostRejection>,
+    ) -> Result<novarocks_worker::PreparedTaskInstallation, HostRejection> {
+        let preparation_stop = preparation_scope.view.clone();
+        let identity = descriptor.identity();
+        if preparation_stop.identity() != identity {
+            return Err(internal_failure(BackendPreparationContractFailure::new(
+                BackendPreparationReason::PreparationTaskMismatch,
+                format_args!(
+                    "preparation Task {} does not match descriptor {identity}",
+                    preparation_stop.identity()
+                ),
+            )));
+        }
+        preparation_stop
+            .borrow_control()
+            .checkpoint()
+            .map_err(|error| HostRejection::from_failure(failure_category(&error), error))?;
+        if self.task_runtime(identity).is_some() {
+            return Err(internal_failure(BackendPreparationContractFailure::new(
+                BackendPreparationReason::AlreadyPrepared,
+                format_args!("task {identity} already has a prepared fragment"),
+            )));
+        }
+
+        #[cfg(novarocks_dev_controls)]
+        if let Some(controls) = self.test_controls.as_ref() {
+            crate::execution_fault::hold_task_preparation(controls, identity).map_err(
+                |detail| {
+                    internal_failure(BackendPreparationContractFailure::new(
+                        BackendPreparationReason::TestControl,
+                        detail,
+                    ))
+                },
+            )?;
+        }
+        let node_execution_resources = self
+            .node_execution_facts
+            .node_execution_resources(identity.query_execution_id())?;
+        let options = self
+            .node_execution_facts
+            .query_options(identity.query_execution_id())?;
+        let memory = self
+            .queries
+            .prepare_task_memory(
+                &node_execution_resources,
+                identity,
+                options.runtime().as_ref(),
+            )
+            .map_err(|error| memory_admission_failure_to_host(identity, error))?;
+        let binding = memory.binding().clone();
+        binding
+            .validate_task_runtime(identity, &self.execution_runtime)
+            .map_err(host_failure)?;
+        let observation = binding.observation();
+        let mut prepared = binding
+            .run_attributed(|| {
+                let preparation_child = BackendPreparationChild::new(
+                    identity,
+                    self.execution_runtime.execution_health(),
+                    preparation_scope.readiness.clone(),
+                    Some(observation.clone()),
+                );
+                register_child(preparation_child.clone())?;
+                self.prepare_compiled_receiver(
+                    descriptor,
+                    input,
+                    self.compiler.as_ref(),
+                    memory,
+                    preparation_scope,
+                    preparation_child,
+                )
+            })
+            .map_err(execution_rejection)??;
+        preparation_stop
+            .borrow_control()
+            .checkpoint()
+            .map_err(|error| HostRejection::from_failure(failure_category(&error), error))?;
+        binding.check_publication().map_err(execution_rejection)?;
+        *prepared
+            .runtime
+            .exchange_retirement
+            .lock()
+            .expect("exchange retirement lock") =
+            prepared.runtime.preparation.take_exchange_retirement();
+        // Worker applies Create's initial split assignments to the dormant
+        // receiver before submit_runnable. Publish the complete binding set
+        // after the final preparation checks and before exposing the Task.
+        prepared.runtime.read_context.publish();
+        self.tasks
+            .lock()
+            .expect(TASK_LOCK)
+            .insert(identity, prepared.runtime);
+        #[cfg(novarocks_dev_controls)]
+        if let (Some(observation), Some(program)) =
+            (&self.test_prepared_program, prepared.test_program.take())
+        {
+            observation.lock().unwrap().insert(identity, program);
+        }
+        prepared.splits.retain();
+        prepared.stop.transfer_to_task();
+        Ok(prepared.installation)
+    }
+
     fn open_root_result_session(
         &self,
         identity: TaskIdentity,
         sink: Option<&novarocks_local_program::StaticSinkProgram>,
-        preparation: &novarocks_worker::TaskPreparationContext,
+        preparation: &PreparationInputs,
         preparation_child: &Arc<BackendPreparationChild>,
         memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
     ) -> Result<Option<Arc<RpcRootResultSession>>, HostRejection> {
@@ -812,8 +967,10 @@ impl WorkerTaskExecutionHost {
                     }
                 };
                 preparation_child.record_root_birth(&channel);
-                let waker = preparation.readiness_waker();
-                if let Err(original) = channel.bind_preparation_exit_waker(waker) {
+                if preparation.admitted_work.is_some()
+                    && let Err(original) =
+                        channel.bind_preparation_exit_waker(preparation.readiness.clone())
+                {
                     // The original birth is already retained. Its real close
                     // precedes returning this invariant refusal to rollback.
                     channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
@@ -829,10 +986,11 @@ impl WorkerTaskExecutionHost {
                     channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
                     return Err(execution_rejection(error.into_execution()));
                 }
-                match RpcRootResultSession::try_open_prepared(
+                match RpcRootResultSession::open_for_task(
                     channel.clone(),
                     &self.root_producer_pool,
-                    preparation,
+                    preparation.control.clone(),
+                    preparation.readiness.clone(),
                     preparation_child,
                     memory.observation(),
                     Arc::clone(self.execution_runtime.node_memory()),
@@ -868,10 +1026,10 @@ impl WorkerTaskExecutionHost {
         input: TaskCreationInput,
         compiler: &dyn CompiledPackageCompiler,
         memory: crate::query_resources::QueryPreparationMemory,
-        mut preparation_scope: novarocks_worker::TaskPreparationContext<'_>,
+        preparation_scope: PreparationInputs,
         preparation_child: Arc<BackendPreparationChild>,
     ) -> Result<PreparedRpcReceiver<'_>, HostRejection> {
-        let preparation_stop = preparation_scope.view();
+        let preparation_stop = preparation_scope.view.clone();
         let identity = descriptor.identity();
         let execution = identity.query_execution_id();
         let descriptor_task_key = descriptor.task_key();
@@ -879,7 +1037,7 @@ impl WorkerTaskExecutionHost {
         let established_query_options = self.node_execution_facts.query_options(execution)?;
         let attempt = SplitQueueKey::new(execution, descriptor_task_key);
         let task_stop = StopSource::new();
-        let task_control = preparation_scope.runtime_control();
+        let task_control = preparation_scope.control.clone();
         // Worker publishes the original conclusion before notifying the
         // execution port. Wake connector calls at that cut. Receiver removal
         // can itself be waiting for an in-flight append to return.
@@ -899,11 +1057,16 @@ impl WorkerTaskExecutionHost {
         let read_context = Arc::new(TaskReadBindingRegistry::new());
 
         #[cfg(novarocks_dev_controls)]
-        let prepared_exit_readiness = preparation_scope.readiness_waker();
+        let prepared_exit_readiness = preparation_scope.readiness.clone();
         let preparation = preparation_stop.borrow_control();
-        let control = TaskPreparationControl::new(task_stop.view(), preparation_stop.clone());
+        let preparation_token = match &preparation_scope.stop {
+            Some(stop) => StopToken::any_of(task_stop.view(), [stop.clone()]),
+            None => task_stop.view(),
+        };
+        let control =
+            TaskPreparationControl::new(preparation_token.clone(), preparation_stop.clone());
         let type_creation = crate::type_construction::TypeConstruction::try_new(
-            task_stop.view(),
+            preparation_token.clone(),
             preparation_stop.clone(),
         )
         .map_err(|error| type_construction_failure_to_host(&error))?;
@@ -927,17 +1090,24 @@ impl WorkerTaskExecutionHost {
             super::TypeMaterializationHost::new(&preparation, &mut metadata_journal);
         let mut project_journal = super::ProjectMetadataJournal::default();
         let mut project_host = super::ProjectMetadataHost::new(&preparation, &mut project_journal);
-        let compiled = compiler.compile_with_metadata_hosts(
-            package.bytes(),
-            CompiledTaskOptions {
-                pipeline_dop: descriptor.pipeline_dop(),
-            },
-            &mut creation,
-            &type_scopes,
-            &control,
-            &mut type_host,
-            &mut project_host,
-        );
+        let compiled = {
+            #[cfg(all(test, novarocks_dev_controls))]
+            let control = tests::parallel_preparation::pause_lowering(
+                &control,
+                self.before_lowering.lock().unwrap().remove(&identity),
+            );
+            compiler.compile_with_metadata_hosts(
+                package.bytes(),
+                CompiledTaskOptions {
+                    pipeline_dop: descriptor.pipeline_dop(),
+                },
+                &mut creation,
+                &type_scopes,
+                &control,
+                &mut type_host,
+                &mut project_host,
+            )
+        };
         // Fixed local facts only: no metadata text or query-id metric labels.
         tracing::debug!(resource_scope = "be-type-materialization", receipt = ?metadata_journal, "type materialization resource receipt");
         tracing::debug!(resource_scope = "project-compile-metadata", receipt = ?project_journal, "Project compilation resource receipt");
@@ -1051,7 +1221,8 @@ impl WorkerTaskExecutionHost {
                 physical_input_bytes: task_control.physical_input_bytes(),
                 runtime: &scan_runtime,
                 scan_sources: preparation_scope
-                    .scan_sources()
+                    .scan_sources
+                    .clone()
                     .with_task_memory(memory.binding())
                     .map_err(|error| {
                         memory_admission_failure_to_host(
@@ -1061,7 +1232,7 @@ impl WorkerTaskExecutionHost {
                     })?,
                 query_options: &instance_input.query_options,
                 identity: established_query_options.identity(),
-                stop: task_stop.view(),
+                stop: preparation_token.clone(),
                 #[cfg(novarocks_dev_controls)]
                 observation_controls: self.queries.observation_controls(),
                 #[cfg(novarocks_dev_controls)]
@@ -1087,7 +1258,7 @@ impl WorkerTaskExecutionHost {
                 task_key: descriptor_task_key,
                 query_options: &instance_input.query_options,
                 identity: established_query_options.identity(),
-                stop: task_stop.view(),
+                stop: preparation_token.clone(),
             },
             descriptor.topology(),
         )
@@ -1104,15 +1275,6 @@ impl WorkerTaskExecutionHost {
             TaskRuntimeOptions::new(instance_input.query_options),
             instance_input.pipeline_dop,
         );
-        let novarocks_worker::TaskPreparationCapture {
-            completion_work: admitted_work,
-            start,
-            terminal,
-            statistics,
-            dynamic_filters,
-            final_statistics,
-            completion_exit,
-        } = preparation_scope.take_capture().map_err(host_failure)?;
         let kernel_control = Arc::clone(&task_control);
         let root_session = self.open_root_result_session(
             identity,
@@ -1121,6 +1283,16 @@ impl WorkerTaskExecutionHost {
             &preparation_child,
             memory.binding(),
         )?;
+        let PreparationInputs {
+            admitted_work,
+            start,
+            terminal,
+            statistics,
+            dynamic_filters,
+            final_statistics,
+            completion_exit,
+            ..
+        } = preparation_scope;
         let root_channel = root_session
             .as_ref()
             .map(|session| Arc::clone(session.channel()));
@@ -1482,10 +1654,10 @@ impl WorkerTaskExecutionHost {
                 split_observer: Default::default(),
                 sink_kind,
                 preparation: preparation_child,
-                start: Mutex::new(Some(start)),
-                terminal: Mutex::new(Some(terminal)),
+                start: Mutex::new(start),
+                terminal: Mutex::new(terminal),
                 final_statistics: Mutex::new(Some(final_statistics)),
-                completion_exit: Mutex::new(Some(completion_exit)),
+                completion_exit: Mutex::new(completion_exit),
                 exchange_retirement: Mutex::new(None),
                 normal_close_facts: Mutex::new(None),
                 inbound_close_facts,
@@ -1894,106 +2066,31 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
         input: TaskCreationInput,
         preparation_scope: novarocks_worker::TaskPreparationContext<'_>,
     ) -> Result<novarocks_worker::PreparedTaskInstallation, HostRejection> {
-        let preparation_stop = preparation_scope.view();
-        let identity = descriptor.identity();
-        if preparation_stop.identity() != identity {
-            return Err(internal_failure(BackendPreparationContractFailure::new(
-                BackendPreparationReason::PreparationTaskMismatch,
-                format_args!(
-                    "preparation Task {} does not match descriptor {identity}",
-                    preparation_stop.identity()
-                ),
-            )));
-        }
-        preparation_stop
-            .borrow_control()
-            .checkpoint()
-            .map_err(|error| HostRejection::from_failure(failure_category(&error), error))?;
-        if self.task_runtime(identity).is_some() {
-            return Err(internal_failure(BackendPreparationContractFailure::new(
-                BackendPreparationReason::AlreadyPrepared,
-                format_args!("task {identity} already has a prepared fragment"),
-            )));
-        }
-
-        #[cfg(novarocks_dev_controls)]
-        if let Some(controls) = self.test_controls.as_ref() {
-            crate::execution_fault::hold_task_preparation(controls, identity).map_err(
-                |detail| {
-                    internal_failure(BackendPreparationContractFailure::new(
-                        BackendPreparationReason::TestControl,
-                        detail,
-                    ))
-                },
-            )?;
-        }
-        let node_execution_resources = self
-            .node_execution_facts
-            .node_execution_resources(identity.query_execution_id())?;
-        let options = self
-            .node_execution_facts
-            .query_options(identity.query_execution_id())?;
-        let memory = self
-            .queries
-            .prepare_task_memory(
-                &node_execution_resources,
-                identity,
-                options.runtime().as_ref(),
-            )
-            .map_err(|error| memory_admission_failure_to_host(identity, error))?;
-        let binding = memory.binding().clone();
-        binding
-            .validate_task_runtime(identity, &self.execution_runtime)
-            .map_err(host_failure)?;
-        let observation = binding.observation();
-        let mut prepared = binding
-            .run_attributed(|| {
-                let preparation_child = BackendPreparationChild::register_observed(
-                    &preparation_scope,
-                    self.execution_runtime.execution_health(),
-                    Some(observation.clone()),
-                )
-                .map_err(|cause| HostRejection::from_failure(failure_category(&cause), cause))?;
-                self.prepare_compiled_receiver(
-                    descriptor,
-                    input,
-                    self.compiler.as_ref(),
-                    memory,
-                    preparation_scope,
-                    preparation_child,
-                )
-            })
-            .map_err(execution_rejection)??;
-        preparation_stop
-            .borrow_control()
-            .checkpoint()
-            .map_err(|error| HostRejection::from_failure(failure_category(&error), error))?;
-        binding.check_publication().map_err(execution_rejection)?;
-        *prepared
-            .runtime
-            .exchange_retirement
-            .lock()
-            .expect("exchange retirement lock") =
-            prepared.runtime.preparation.take_exchange_retirement();
-        // Worker applies Create's initial split assignments to the dormant
-        // receiver before submit_runnable. Publish the complete binding set
-        // after the final preparation checks and before exposing the Task.
-        prepared.runtime.read_context.publish();
-        self.tasks
-            .lock()
-            .expect(TASK_LOCK)
-            .insert(identity, prepared.runtime);
-        #[cfg(novarocks_dev_controls)]
-        if let (Some(observation), Some(program)) =
-            (&self.test_prepared_program, prepared.test_program.take())
-        {
-            observation
-                .set(program)
-                .expect("one installed fixture program");
-        }
-        prepared.splits.retain();
-        prepared.stop.transfer_to_task();
-        Ok(prepared.installation)
+        let mut preparation_scope = preparation_scope;
+        let capture = preparation_scope.take_capture().map_err(host_failure)?;
+        self.prepare_and_install(
+            descriptor,
+            input,
+            PreparationInputs {
+                view: preparation_scope.view(),
+                control: preparation_scope.runtime_control(),
+                scan_sources: preparation_scope.scan_sources(),
+                readiness: preparation_scope.readiness_waker(),
+                admitted_work: Some(capture.completion_work),
+                start: Some(capture.start),
+                terminal: Some(capture.terminal),
+                statistics: capture.statistics,
+                dynamic_filters: capture.dynamic_filters,
+                final_statistics: capture.final_statistics,
+                completion_exit: Some(capture.completion_exit),
+                stop: None,
+            },
+            |child| {
+                preparation_scope
+                    .register_child(child)
+                    .map_err(host_failure)
+            },
+        )
     }
 
     /// Retires the installed ingress synchronously. The original preparation
@@ -2037,33 +2134,7 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
         descriptor: &TaskDescriptor,
         retirement: novarocks_worker::TaskIngressRetirement,
     ) -> Result<(), HostRejection> {
-        if retirement != novarocks_worker::TaskIngressRetirement::PreserveNormalClose {
-            if retirement == novarocks_worker::TaskIngressRetirement::PreserveFailureStop {
-                self.capabilities.stop_failed_task(descriptor);
-            }
-            let captured = self.capture_receiver_after_removal(descriptor)?;
-            dispose_receiver_capture(captured);
-            return Ok(());
-        }
-        let runtime = self.task_runtime(descriptor.identity()).ok_or_else(|| {
-            host_failure(RpcInboundCloseFailure::MissingRuntime(
-                descriptor.identity(),
-            ))
-        })?;
-        let closes = runtime
-            .normal_close_facts
-            .lock()
-            .expect("original terminal receiver facts")
-            .take()
-            .ok_or_else(|| {
-                internal_failure(BackendPreparationContractFailure::new(
-                    BackendPreparationReason::ReceiverCloseFactsMissing,
-                    "checked normal retirement has no original terminal close facts",
-                ))
-            })?;
-        let captured = self.capture_receiver_after_normal_close(descriptor, closes)?;
-        dispose_receiver_capture(captured);
-        Ok(())
+        self.retire_task_receiver(descriptor, retirement)
     }
 
     /// Reserves the prepared fragment's terminal supervision and returns a
@@ -2082,7 +2153,6 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
                 novarocks_execution::runtime::task_control::TaskControlIdentityMismatch,
             ));
         }
-        let execution = identity.query_execution_id();
         let task_key = descriptor.task_key();
         let runtime = self.task_runtime(identity).ok_or_else(|| {
             internal_failure(BackendPreparationContractFailure::new(
@@ -2096,40 +2166,9 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
                 format_args!("task {identity} was submitted twice"),
             )));
         }
-        // The filter feedback carrier exposes a domain that a channel
-        // reduces is advertised through a task's status, and a task has a
-        // status owner only once it is being submitted. Before the worker
-        // starts, because a producer can close its channel almost immediately
-        // after the drivers begin.
-        if self.node_execution_facts.bind_runtime_filter_feedback(
-            execution,
-            task_key,
-            identity,
-            runtime.dynamic_filters.writer(),
-        ) {
-            debug!("task {identity} carries its node execution's dynamic filter feedback");
-        }
-
-        // Claimed here rather than in the worker: a malformed arming is still
-        // reportable as a typed rejection on this path, and the worker has no
-        // way to report one. The failure itself is applied after the task
-        // publishes RUNNING, so the subject is a task that started.
+        self.bind_feedback(descriptor, &runtime);
         #[cfg(novarocks_dev_controls)]
-        let injected_execution_failure = if let Some(controls) = self.test_controls.as_ref() {
-            fault::task_execution_failure_injected(
-                controls,
-                identity,
-                runtime.root_channel.is_some(),
-            )
-            .map_err(|detail| {
-                internal_failure(BackendPreparationContractFailure::new(
-                    BackendPreparationReason::TestControl,
-                    detail,
-                ))
-            })?
-        } else {
-            None
-        };
+        let injected_execution_failure = self.claim_execution_failure(identity, &runtime)?;
 
         let task = Arc::new(BackendRunnableTask::new_with_stop(
             identity,
@@ -2186,37 +2225,13 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
                     let completion_worker = completion_worker
                         .upgrade()
                         .expect("an installed Task retains its runnable until actual completion");
-                    if matches!(fact.outcome(), LocalTaskOutcome::Failed(_)) {
-                        capabilities.stop_failed_task(&close_descriptor);
-                    }
-                    // Preserve the kernel's original removal/cancellation
-                    // disposition before any fact can make the task retire.
-                    // Only the inbound-close owner performs physical cleanup.
-                    if let Some(retirement) = completion_runtime
-                        .exchange_retirement
-                        .lock()
-                        .expect(DORMANT_LOCK)
-                        .as_mut()
-                    {
-                        retirement.record_terminal(fact);
-                    }
-                    let close_facts = receiver_close_facts(&completion_runtime, &close_descriptor);
-                    let close_failure = match close_facts {
-                        Ok(closes) => {
-                            let checked = novarocks_worker::TaskInboundCapabilities::validate_normal_close_facts(
-                                &close_descriptor, &closes,
-                            );
-                            match checked {
-                                Ok(()) => {
-                                    *completion_runtime.normal_close_facts.lock()
-                                        .expect("original receiver close facts") = Some(closes);
-                                    None
-                                }
-                                Err(error) => Some(error),
-                            }
-                        }
-                        Err(error) => Some(error),
-                    };
+                    let close_failure = record_receiver_terminal(
+                        &capabilities,
+                        &completion_runtime,
+                        &close_descriptor,
+                        fact,
+                    )
+                    .err();
                     let normal_close_validated = close_failure.is_none();
                     split_queues.close_attempt(attempt);
                     let (final_statistics, final_memory, final_split_progress) = final_statistics
@@ -2236,11 +2251,19 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
                     observed.final_memory = final_memory;
                     observed.final_split_progress = final_split_progress;
                     if let Some(error) = close_failure
-                        && matches!(observed.intent, novarocks_worker::TaskTerminalIntent::SuccessfulProduction { .. })
+                        && matches!(
+                            observed.intent,
+                            novarocks_worker::TaskTerminalIntent::SuccessfulProduction { .. }
+                        )
                     {
-                        completion_reporter.failing(error.into_failure(),
-                            novarocks_execution_types::TaskFailurePhase::Execution);
-                        observed.intent = novarocks_worker::TaskTerminalIntent::FinishExistingTermination { output: None };
+                        completion_reporter.failing(
+                            error.into_failure(),
+                            novarocks_execution_types::TaskFailurePhase::Execution,
+                        );
+                        observed.intent =
+                            novarocks_worker::TaskTerminalIntent::FinishExistingTermination {
+                                output: None,
+                            };
                     }
                     observation.handoff(observed).unwrap_or_else(|_retained| {
                         std::panic::panic_any(BackendPreparationUnresolved)
@@ -2274,7 +2297,7 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
         task.prepare_start(PreparedRpcStart {
             task: Arc::downgrade(&task),
             #[cfg(test)]
-            before_running: self.before_running.lock().unwrap().take(),
+            before_running: self.before_running.lock().unwrap().remove(&identity),
             kernel,
             completion,
             start,
@@ -2285,6 +2308,83 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
     }
 
     fn apply_task_domain(
+        &self,
+        descriptor: &TaskDescriptor,
+        domain: &TaskDomainUpdate,
+        operation: novarocks_execution_types::TaskOperationId,
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
+        self.apply_domain(descriptor, domain, operation)
+    }
+}
+
+impl WorkerTaskExecutionHost {
+    fn bind_feedback(&self, descriptor: &TaskDescriptor, runtime: &TaskRuntime) {
+        let identity = descriptor.identity();
+        if self.node_execution_facts.bind_runtime_filter_feedback(
+            identity.query_execution_id(),
+            descriptor.task_key(),
+            identity,
+            runtime.dynamic_filters.writer(),
+        ) {
+            debug!("task {identity} carries its node execution's dynamic filter feedback");
+        }
+    }
+
+    /// Claim the control before installation. Apply it only once Running has
+    /// been published and ordinary driver activation is permitted.
+    #[cfg(novarocks_dev_controls)]
+    fn claim_execution_failure(
+        &self,
+        identity: TaskIdentity,
+        runtime: &TaskRuntime,
+    ) -> Result<Option<crate::test_controls::RpcFaultClaim>, HostRejection> {
+        let Some(controls) = self.test_controls.as_ref() else {
+            return Ok(None);
+        };
+        fault::task_execution_failure_injected(controls, identity, runtime.root_channel.is_some())
+            .map_err(|detail| {
+                internal_failure(BackendPreparationContractFailure::new(
+                    BackendPreparationReason::TestControl,
+                    detail,
+                ))
+            })
+    }
+
+    fn retire_task_receiver(
+        &self,
+        descriptor: &TaskDescriptor,
+        retirement: novarocks_worker::TaskIngressRetirement,
+    ) -> Result<(), HostRejection> {
+        if retirement != novarocks_worker::TaskIngressRetirement::PreserveNormalClose {
+            if retirement == novarocks_worker::TaskIngressRetirement::PreserveFailureStop {
+                self.capabilities.stop_failed_task(descriptor);
+            }
+            let captured = self.capture_receiver_after_removal(descriptor)?;
+            dispose_receiver_capture(captured);
+            return Ok(());
+        }
+        let runtime = self.task_runtime(descriptor.identity()).ok_or_else(|| {
+            host_failure(RpcInboundCloseFailure::MissingRuntime(
+                descriptor.identity(),
+            ))
+        })?;
+        let closes = runtime
+            .normal_close_facts
+            .lock()
+            .expect("original terminal receiver facts")
+            .take()
+            .ok_or_else(|| {
+                internal_failure(BackendPreparationContractFailure::new(
+                    BackendPreparationReason::ReceiverCloseFactsMissing,
+                    "checked normal retirement has no original terminal close facts",
+                ))
+            })?;
+        let captured = self.capture_receiver_after_normal_close(descriptor, closes)?;
+        dispose_receiver_capture(captured);
+        Ok(())
+    }
+
+    fn apply_domain(
         &self,
         descriptor: &TaskDescriptor,
         domain: &TaskDomainUpdate,
@@ -2331,14 +2431,17 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
                     })
                 })
                 .map_err(execution_rejection)?,
-            TaskDomainUpdate::TaskDynamicFilter { version, payload } => self
-                .node_execution_facts
-                .deliver_task_dynamic_filter(
-                    identity.query_execution_id(),
-                    descriptor.task_key(),
-                    *version,
-                    payload,
-                )
+            TaskDomainUpdate::TaskDynamicFilter { version, payload } => runtime
+                .memory
+                .run_attributed(|| {
+                    self.node_execution_facts.deliver_task_dynamic_filter(
+                        identity.query_execution_id(),
+                        descriptor.task_key(),
+                        *version,
+                        payload,
+                    )
+                })
+                .map_err(execution_rejection)?
                 .map(|()| novarocks_execution_types::TaskDomainApplication::Applied),
             TaskDomainUpdate::OpenExchangeEdges { edges } => {
                 tracing::debug!(task=%identity,edges=?edges,"opening this task's frozen exchange edges");
@@ -3214,6 +3317,7 @@ enum BackendPreparationReason {
     ReceiverRetirementInventoryPoisoned = 9624,
     ReceiverCloseFactsMissing = 9625,
     RootExitWakeMismatch = 9626,
+    PreparationPanicked = 9627,
 }
 #[derive(Debug)]
 struct BackendPreparationContractFailure {
@@ -3238,7 +3342,11 @@ impl novarocks_execution_types::failure::FailureProjection for BackendPreparatio
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use novarocks_execution_types::failure::*;
         FailureFact::new(
-            if matches!(self.reason, BackendPreparationReason::TestControl) {
+            if matches!(
+                self.reason,
+                BackendPreparationReason::TestControl
+                    | BackendPreparationReason::PreparationPanicked
+            ) {
                 FailureClass::Unexpected
             } else {
                 FailureClass::Invariant
@@ -3328,6 +3436,8 @@ pub(super) mod ordinary_preparation_test_support;
 #[cfg(test)]
 pub(crate) mod tests {
     mod compiled_aggregate;
+    #[cfg(novarocks_dev_controls)]
+    pub(super) mod parallel_preparation;
     pub(in crate::worker_task_execution) mod receiver_probe;
     mod result;
     use super::{
@@ -3759,6 +3869,8 @@ pub(crate) mod tests {
         /// filter loop: it records the offer, so a submission path that stopped
         /// making one is visible from here.
         feedback_carriers: Mutex<Vec<TaskIdentity>>,
+        #[cfg(novarocks_dev_controls)]
+        before_feedback: Mutex<BTreeMap<TaskIdentity, Box<dyn FnOnce() + Send>>>,
     }
 
     impl Default for StubNodeExecutionFacts {
@@ -3779,6 +3891,8 @@ pub(crate) mod tests {
                 compiled_filter_bindings: Mutex::new(Vec::new()),
                 dynamic_filters_delivered: AtomicUsize::new(0),
                 feedback_carriers: Mutex::new(Vec::new()),
+                #[cfg(novarocks_dev_controls)]
+                before_feedback: Mutex::new(BTreeMap::new()),
             }
         }
     }
@@ -3903,6 +4017,13 @@ pub(crate) mod tests {
             carrier: TaskIdentity,
             _producer: novarocks_worker::TaskDynamicFilterWriter,
         ) -> bool {
+            #[cfg(novarocks_dev_controls)]
+            {
+                let hook = self.before_feedback.lock().unwrap().remove(&carrier);
+                if let Some(hook) = hook {
+                    hook();
+                }
+            }
             self.feedback_carriers
                 .lock()
                 .expect("stub feedback carriers")
@@ -6792,8 +6913,13 @@ pub(crate) mod tests {
             started: Mutex::new(Some(entered)),
         });
         let pause = CallbackPause(gate.clone());
-        *fixture.host.inner.before_running.lock().unwrap() =
-            Some(Box::new(move || wait_callback_gate(&gate)));
+        fixture
+            .host
+            .inner
+            .before_running
+            .lock()
+            .unwrap()
+            .insert(identity, Box::new(move || wait_callback_gate(&gate)));
         let body = Body::with_sink(1, BodySink::Stream(DataStreamPartitionType::Unpartitioned));
         assert_eq!(
             fixture.create(&descriptor, &body).outcome(),

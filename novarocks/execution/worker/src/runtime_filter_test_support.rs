@@ -57,9 +57,11 @@ pub fn participant_for_test(
         .install(
             participant_execution_id(),
             decoded,
-            owner
-                .runtime_filter_sender()
-                .with_memory_context(Some(&scope)),
+            crate::runtime_filter_sender::RuntimeFilterLaunch::Admitted(
+                owner
+                    .runtime_filter_sender()
+                    .with_memory_context(Some(&scope)),
+            ),
         )
         .expect("a channel-less participant installs")
 }
@@ -124,7 +126,7 @@ pub(crate) fn local_sender()
         }
         fn start_with_memory(
             self: Box<Self>,
-            work: novarocks_worker::RuntimeFilterSenderWork,
+            work: RuntimeFilterLaunch,
             _: novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery,
         ) {
             drop(work);
