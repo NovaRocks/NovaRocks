@@ -220,6 +220,8 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0371](ADR-0371-share-scan-payloads-and-freeze-predicates-by-use.md) — 同一扫描共享表和视图载荷，按裁剪证明的需要保留公开域，Iceberg 单点只编码一个值（active）
+
 - [ADR-0358](ADR-0358-separate-iceberg-column-declarations-from-distinct-state.md) — Iceberg 窄整数声明、读取绑定与去重状态怎样独立演进（active，部分替代 ADR-0182、ADR-0346、ADR-0249）
 
 - [ADR-0348](ADR-0348-prune-iceberg-files-with-typed-domains.md) — Iceberg 如何按源字段和完整列域排除文件，并区分静态与动态裁剪（active，部分替代 ADR-0018）

@@ -113,6 +113,7 @@ fn author_all(
     Ok(reads)
 }
 
+// Design: ADR-0371 (docs/adr/ADR-0371-share-scan-payloads-and-freeze-predicates-by-use.md)
 /// One scan's complete frozen read.
 fn author_read(
     plan: &PhysicalPlan,
