@@ -71,8 +71,7 @@ PY
 )" || return $?
   [ "$needs_reset" = True ] || return 0
 
-  compose_env="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["exclusive"]["compose_env"])' "$binding")" || return $?
-  ci_reset_exclusive_project "$root" "$compose_env"
+  ci_reset_exclusive_project "$root" "$root/docker/iceberg-rest/runtime/local/compose-exclusive.env"
 }
 
 # --reset-exclusive-fixture asserts that the caller holds the dedicated window.
@@ -88,7 +87,7 @@ ci_preflight_exclusive_reset() {
 
 ci_reset_exclusive_project() {
   local fixture_dir="$1/docker/iceberg-rest"
-  local -a compose=(docker compose --env-file "${2:-$fixture_dir/runtime/local/compose-exclusive.env}"
+  local -a compose=(docker compose --env-file "$2"
     -p nr-fixture-exclusive -f "$fixture_dir/compose-exclusive.yml")
   "${compose[@]}" down -v && "${compose[@]}" up -d --wait
 }
