@@ -9,9 +9,10 @@ pub(super) fn declaration() -> ScenarioDeclaration {
 }
 // At 60 MiB the leading gather could exhaust its input before the
 // second parked for an 8 MiB directory replacement. Reserve that step
-// as headroom, leaving a 52 MiB pool. Keep the 60 MiB node limit and
-// the 135 MiB process bound so FE arbitration still follows a purge.
-pub(super) const LAYOUT: Layout = Layout(150, 83, 60);
+// as headroom. The pool and per-query limit stay equal, above either
+// individual build (32-35 MB). Keep the 135 MiB process bound so FE
+// arbitration still follows a purge.
+pub(super) const LAYOUT: Layout = Layout(150, 83, 52);
 pub(super) fn loads() -> Vec<Load> {
     vec![Load {
         name: "arbitration",
