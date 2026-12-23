@@ -33,7 +33,7 @@ CREATE TABLE ${case_db}.cities (city VARCHAR) WITH (format_version = 3);
 -- query 4
 -- @skip_result_check=true
 INSERT INTO ${case_db}.cities VALUES 'Brighton Marina', 'Oslo';
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 -- query 5
 -- @statement_stats=nodes>=1,processedRows>0
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER

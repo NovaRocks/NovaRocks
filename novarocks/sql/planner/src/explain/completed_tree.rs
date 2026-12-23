@@ -787,6 +787,16 @@ impl<'a> TreeContext<'a> {
             if let Some(confidence) = confidence {
                 write!(f, " conf={confidence}")?;
             }
+            if matches!(self.level, ExplainLevel::Costs) {
+                for field in statistics.split(", ") {
+                    if field.starts_with("cpu=")
+                        || field.starts_with("memory=")
+                        || field.starts_with("network=")
+                    {
+                        write!(f, " {field}")?;
+                    }
+                }
+            }
             f.write_str("}")
         })
     }

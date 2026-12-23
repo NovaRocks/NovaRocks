@@ -58,7 +58,7 @@ JOIN ${case_db}.rf_x_build b ON p.k = b.k;
 -- Exercise the aligned hash exchange with the same keys as the broadcast
 -- case above. Only keys 1, 2 and 3 match, contributing 10 + 20 + 30.
 SET SESSION enable_dynamic_filtering = true;
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 
 -- @explain_contains=HASH JOIN (PARTITIONED
 -- @explain_contains=HASH_PARTITIONED (p.k)
@@ -83,7 +83,7 @@ FROM ${case_db}.rf_x_probe p
 JOIN ${case_db}.rf_x_build b ON p.k = b.k;
 
 -- @skip_result_check=true
-RESET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes;
+RESET SESSION join_distribution_type;
 
 -- The two largest probe keys are 100000 and 99999. Filtering the scan
 -- before choosing those rows would incorrectly let matching keys through.

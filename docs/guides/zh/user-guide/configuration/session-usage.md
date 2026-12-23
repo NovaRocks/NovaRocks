@@ -113,21 +113,49 @@ DROP TABLE sales;
 
 ## 连接顺序与代价
 
-### `novarocks_cbo_broadcast_backend_count`
+### `join_distribution_type`
 
 <!-- doc:session 系统 -->
 
-`double`，双精度数，估算节点数。没有固定公开值，来源为内置。省略覆盖时使用规划时的集群拓扑。对照广播计划时使用真实正节点数，修改估算不会增减执行节点。
+`varchar`，取值不区分大小写。默认值来自 FE 的 [`join-distribution-type`](#join-distribution-type)。在普通等值连接上，可用以下三种策略。
 
-`SET SESSION novarocks_cbo_broadcast_backend_count = 3e0` · `RESET SESSION novarocks_cbo_broadcast_backend_count`
+| 取值 | 规划行为 |
+| --- | --- |
+| `AUTOMATIC` | 先按[单份大小上限](#join_max_broadcast_table_size)判断构建侧能否广播，再比较可用方案的代价。 |
+| `PARTITIONED` | 按连接键分区。已有分区满足要求时可直接复用。 |
+| `BROADCAST` | 将构建侧复制到各接收端，跳过自动广播的大小和统计要求。 |
 
-### `novarocks_cbo_broadcast_node_mem_budget_bytes`
+策略不固定连接顺序，也不能改变连接本身支持的分布。全外连接不能广播。保留 NULL 语义的 `NULL AWARE LEFT ANTI` 必须广播。`NULL AWARE LEFT MARK` 没有分区实现，指定 `PARTITIONED` 后仍按自动规则选择单点或广播。
+
+`SET SESSION join_distribution_type = 'PARTITIONED'` · `RESET SESSION join_distribution_type`
+
+要对照同一查询的分区与广播计划，参见[连接键热点示例](../performance/skew.md)。在 `VERBOSE` 计划中，`bcast_verdict` 的 `feasible` 表示自动选择了广播，`forced` 表示由设置指定，`required` 表示该连接必须广播。
+
+### `join_max_broadcast_table_size`
 
 <!-- doc:session 系统 -->
 
-`double`，双精度数，字节。没有固定公开值，来源为内置。省略时采用本次资源信息。用合理正值比较广播选择，不能据此改变实际节点内存限制。
+`varchar`，带单位的非负数据量，默认值来自 FE 的 [`join-max-broadcast-table-size`](#join-max-broadcast-table-size)。自动选择时，优化器按有统计依据的行数乘以实际输出列的估算行宽，计算单份构建输入的大小。缺少行数依据或大小超过上限时，该方向不能自动广播。等于上限时仍可参与比较。`0B` 排除正大小的可选自动广播。
 
-`SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 67108864e0` · `RESET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes`
+`SET SESSION join_max_broadcast_table_size = '32MB'` · `RESET SESSION join_max_broadcast_table_size`
+
+在 `COSTS` 计划中对照 `grounded_bytes` 和 `limit_bytes`。`none` 表示缺少统计依据。该上限不计副本数和哈希表开销，也不改变执行时的内存限制。压缩率很高的字符串列可能被低估，遇到这种情况可以对该查询指定 `PARTITIONED`。
+
+### `cost_estimation_worker_count`
+
+`integer`，最小值为 1。这个隐藏属性不在 `SHOW SESSION` 中列出。未设置时，优化器按本次查询准入时的实际 BE 数量计价。要观察更多副本对计划的影响，可执行 `SET SESSION cost_estimation_worker_count = 16`，在广播连接的 `COSTS` 计划中核对 `costing_workers`，随后执行 `RESET SESSION cost_estimation_worker_count`。该设置只影响代价估算，不改变单份大小上限或实际调度的节点。
+
+### `join-distribution-type`
+
+<!-- doc:config config.properties -->
+
+在 FE 的 `config.properties` 中设置 [`join_distribution_type`](#join_distribution_type) 的默认值。默认 `AUTOMATIC`，也可配置为 `BROADCAST` 或 `PARTITIONED`。例如，配置 `join-distribution-type=PARTITIONED` 并重启 FE 后，在新连接中执行 `SHOW SESSION LIKE 'join_distribution_type'`，确认 Default 为 `PARTITIONED`。
+
+### `join-max-broadcast-table-size`
+
+<!-- doc:config config.properties -->
+
+在 FE 的 `config.properties` 中设置 [`join_max_broadcast_table_size`](#join_max_broadcast_table_size) 的默认值。默认 `100MB`，即 104,857,600 字节。例如，配置 `join-max-broadcast-table-size=32MB` 并重启 FE 后，若会话覆盖了上限，执行 `RESET SESSION join_max_broadcast_table_size` 会恢复到 `32MB`。
 
 ### `novarocks_cbo_enable_dp_join_reorder`
 

@@ -2633,7 +2633,7 @@ fn join_statistics(
             right_stats.output_row_count,
             right_stats.row_count_confidence,
         ),
-        kind: kind,
+        kind,
         eq_key_ndvs: join_condition.eq_key_ndvs,
         non_equi_selectivity: join_condition.residual_selectivity,
     });

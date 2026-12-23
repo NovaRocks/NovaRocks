@@ -22,9 +22,8 @@
 --    (`hash_partition_carries_probe_key` in planner/runtime_filter_placement.rs). Under a
 --    real 1FE+3BE cross-process cluster this places the probe RF on the BE
 --    fragment that scans the probe table, upstream of its own shuffle send.
--- 2. Force a PARTITIONED join (not BROADCAST) via
---    cbo_broadcast_node_mem_budget_bytes = 0, with the join key equal to the
---    shuffle key, so the RF must cross the exchange to reach the scan.
+-- 2. Force a PARTITIONED join on the shuffle key so the runtime filter
+--    must cross the exchange to reach the scan.
 -- 3. Prove the crossing does NOT drop rows: RF-on and RF-off must return the
 --    same fingerprint end-to-end under real cross-process BE execution.
 
@@ -65,13 +64,11 @@ FROM TABLE(sequence(135, 200)) AS generate_series(generate_series);
 ANALYZE ${case_db}.rf_dist_part_probe;
 ANALYZE ${case_db}.rf_dist_part_build;
 
--- Force a Shuffle (PARTITIONED) hash join: make broadcast prohibitively
--- expensive, and relax the RF build-size/selectivity gates so the M2 probe
--- placement is exercised deterministically regardless of ANALYZE stats
--- shape (mirrors tests/sql/correctness/runtime-filter/sql/runtime_filter_cross_fragment_shuffle.sql).
+-- Fix the distribution and relax the RF build-size and selectivity
+-- thresholds to exercise probe placement across different ANALYZE results.
 SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
 SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 
 SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'partitioned_probe' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum

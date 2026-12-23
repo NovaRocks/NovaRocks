@@ -45,6 +45,10 @@ session = { pipeline_dop = 5 }
 [case_conditions.baseline_inner_join]
 session = { pipeline_dop = 5 }
 
+[case_conditions.broadcast_grounded_build_dist]
+real_backends = 3
+query_timeout_secs = 300
+
 [case_conditions.broadcast_risk_backend_count_flip]
 session = { pipeline_dop = 5 }
 
@@ -74,9 +78,6 @@ session = { pipeline_dop = 5 }
 [case_conditions.broadcast_risk_small_build_kept_dist]
 real_backends = 3
 query_timeout_secs = 300
-
-[case_conditions.broadcast_risk_wide_build_uncertain_rejected]
-session = { pipeline_dop = 5 }
 
 [case_conditions.broadcast_risk_zero_stats]
 session = { pipeline_dop = 5 }
@@ -157,6 +158,10 @@ session = { pipeline_dop = 5 }
 
 [case_conditions.g7_equivalence_outer_join_guard]
 session = { pipeline_dop = 5 }
+
+[case_conditions.join_distribution_policy_dist]
+real_backends = 3
+query_timeout_secs = 300
 
 [case_conditions.join_equivalent_partition_reuse_dist]
 real_backends = 3
@@ -292,6 +297,9 @@ primary = "optimizer.aggregate"
 [case_functions.aggregate_pushdown_left_outer_preserved]
 primary = "optimizer.aggregate"
 
+[case_functions.broadcast_grounded_build_dist]
+primary = "optimizer.distribution"
+
 [case_functions.broadcast_risk_backend_count_flip]
 primary = "optimizer.distribution"
 
@@ -317,9 +325,6 @@ primary = "optimizer.distribution"
 primary = "optimizer.distribution"
 
 [case_functions.broadcast_risk_small_build_kept_dist]
-primary = "optimizer.distribution"
-
-[case_functions.broadcast_risk_wide_build_uncertain_rejected]
 primary = "optimizer.distribution"
 
 [case_functions.broadcast_risk_zero_stats]
@@ -383,6 +388,9 @@ primary = "optimizer.distribution"
 primary = "optimizer.distribution"
 
 [case_functions.g7_equivalence_outer_join_guard]
+primary = "optimizer.distribution"
+
+[case_functions.join_distribution_policy_dist]
 primary = "optimizer.distribution"
 
 [case_functions.join_equivalent_partition_reuse_dist]
@@ -491,6 +499,8 @@ primary = "optimizer.expression"
 primary = "optimizer.aggregate"
 
 [case_selection_groups]
+broadcast_grounded_build_dist = ["targeted"]
+join_distribution_policy_dist = ["targeted"]
 aggregate_filter_left_outer_join = ["smoke", "targeted"]
 aggregate_pushdown_count_star_rejected = ["smoke", "targeted"]
 aggregate_pushdown_disabled = ["smoke", "targeted"]
@@ -504,7 +514,6 @@ broadcast_risk_narrow_build_medium_rows_kept = ["smoke", "targeted"]
 broadcast_risk_scale_invariance = ["smoke", "targeted"]
 broadcast_risk_single_node = ["smoke", "targeted"]
 broadcast_risk_small_build_kept = ["smoke", "targeted"]
-broadcast_risk_wide_build_uncertain_rejected = ["smoke", "targeted"]
 broadcast_risk_zero_stats = ["smoke", "targeted"]
 column_id_binding_repeat_using = ["smoke", "targeted"]
 constant_folding = ["smoke", "targeted"]

@@ -15,13 +15,10 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Golden derivation: identity projections reuse each GENERATE_SERIES ValueId.
--- Its first frozen name is generate_series; append_exchange preserves it,
--- replacing old k imports on both sides without changing the partitioned
--- join, source/project nodes, 1M/100M inputs, or 1M join estimate.
+-- A hundred million BIGINT keys exceed 100 MB. Keep the original build direction.
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
-SET SESSION novarocks_cbo_broadcast_backend_count = 3;
+SET SESSION cost_estimation_worker_count = 3;
 SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
 EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
 WITH probe_1m AS (

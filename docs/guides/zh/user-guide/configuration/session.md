@@ -40,8 +40,8 @@
 | `incremental_hash_array_load_factor_enabled` | boolean | 无执行效果 | — | 内置 | Use smaller load factor for small hash arrays in order to improve performance. Accepted without execution effect |
 | `initial_splits_per_node` | integer | 无执行效果 | — | 内置 | The number of splits each node will run per task, initially. Accepted without execution effect |
 | `iterative_optimizer_timeout` | varchar | 不支持 | — | 内置 | Timeout for plan optimization in iterative optimizer. Unsupported: this Trino resource limit or admission policy is unavailable |
-| `join_distribution_type` | varchar | 无执行效果 | — | 内置 | Join distribution type. Possible values: [BROADCAST, PARTITIONED, AUTOMATIC]. Accepted without execution effect |
-| `join_max_broadcast_table_size` | varchar | 无执行效果 | — | 内置 | Maximum estimated size of a table that can be broadcast when using automatic join type selection. Accepted without execution effect |
+| [`join_distribution_type`](session-usage.md#join_distribution_type) | varchar | 生效 | `AUTOMATIC` | 部署 `join-distribution-type` | Join distribution type. Possible values: [BROADCAST, PARTITIONED, AUTOMATIC] |
+| [`join_max_broadcast_table_size`](session-usage.md#join_max_broadcast_table_size) | varchar | 生效 | `100MB` | 部署 `join-max-broadcast-table-size` | Maximum estimated size of a table that can be broadcast when using automatic join type selection |
 | `join_multi_clause_independence_factor` | double | 无执行效果 | — | 内置 | Scales the strength of independence assumption for selectivity estimates of multi-clause joins. Accepted without execution effect |
 | `join_partitioned_build_min_row_count` | bigint | 无执行效果 | — | 内置 | Minimum number of join build side rows required to use partitioned join lookup. Accepted without execution effect |
 | `join_reordering_strategy` | varchar | 无执行效果 | — | 内置 | Join reordering strategy. Possible values: [NONE, ELIMINATE_CROSS_JOINS, AUTOMATIC]. Accepted without execution effect |
@@ -61,8 +61,6 @@
 | `min_input_rows_per_task` | bigint | 无执行效果 | — | 内置 | Minimum input rows required per task. This will help optimizer determine hash partition count for joins and aggregations. Accepted without execution effect |
 | `min_input_size_per_task` | varchar | 无执行效果 | — | 内置 | Minimum input data size required per task. This will help optimizer determine hash partition count for joins and aggregations. Accepted without execution effect |
 | `non_estimatable_predicate_approximation_enabled` | boolean | 无执行效果 | — | 内置 | Approximate the cost of filters which cannot be accurately estimated even with complete statistics. Accepted without execution effect |
-| [`novarocks_cbo_broadcast_backend_count`](session-usage.md#novarocks_cbo_broadcast_backend_count) | double | 生效 | — | 内置 | Override broadcast backend count; absent uses the frozen topology |
-| [`novarocks_cbo_broadcast_node_mem_budget_bytes`](session-usage.md#novarocks_cbo_broadcast_node_mem_budget_bytes) | double | 生效 | — | 内置 | Override per-node broadcast memory; absent uses the original resource profile |
 | [`novarocks_cbo_enable_dp_join_reorder`](session-usage.md#novarocks_cbo_enable_dp_join_reorder) | boolean | 生效 | `true` | 内置 | Enable dynamic programming join reordering |
 | [`novarocks_cbo_enable_greedy_join_reorder`](session-usage.md#novarocks_cbo_enable_greedy_join_reorder) | boolean | 生效 | `true` | 内置 | Enable greedy join reordering |
 | [`novarocks_cbo_max_reorder_node`](session-usage.md#novarocks_cbo_max_reorder_node) | bigint | 生效 | `50` | 内置 | Maximum join count to reorder |

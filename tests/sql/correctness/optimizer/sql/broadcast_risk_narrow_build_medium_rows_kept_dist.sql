@@ -33,8 +33,9 @@ SET SESSION join_max_broadcast_table_size = '100MB';
 SELECT COUNT(p.pad1) AS cnt
 FROM probe_5m_wide p JOIN build_500k b ON p.k = b.k;
 
--- The 500,000 INT keys occupy five bytes each including the null flag.
--- @query_stats_contract={"tables":[{"table_suffix":".${case_db}.probe_5m_wide","rows":5000000,"confidence":"Exact","source":"IcebergManifest"},{"table_suffix":".${case_db}.build_500k","rows":500000,"confidence":"Exact","source":"IcebergManifest"}],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":2500000,"grounded_bytes":2500000,"limit_bytes":104857600,"costing_workers":3}}
+-- IS NOT NULL estimates 450,000 rows for cost. With no measured
+-- reduction the limit still applies to all 500,000 five-byte keys.
+-- @query_stats_contract={"tables":[{"table_suffix":".${case_db}.probe_5m_wide","rows":5000000,"confidence":"Exact","source":"IcebergManifest"},{"table_suffix":".${case_db}.build_500k","rows":500000,"confidence":"Exact","source":"IcebergManifest"}],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":2250000,"grounded_bytes":2500000,"limit_bytes":104857600,"costing_workers":3}}
 -- @result_contains=HASH JOIN (BROADCAST, INNER
 -- @result_contains=BROADCAST EXCHANGE
 -- @result_contains=PARTITION: BROADCAST

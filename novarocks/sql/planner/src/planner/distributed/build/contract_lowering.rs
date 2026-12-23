@@ -5702,7 +5702,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                     (PhysicalPlanKind::Redistribute(redistribute), Some(scheme))
                         if matches!(redistribute.mode, RedistributeMode::Hash { .. }) =>
                     {
-                        self.lower_redistribute(child, redistribute, Some(scheme.clone()))?
+                        self.begin_lower_node(child)?;
+                        let input =
+                            self.lower_redistribute(child, redistribute, Some(scheme.clone()))?;
+                        self.finish_lower_node(child, &input)?;
+                        input
                     }
                     _ => self.lower_node(child)?,
                 },

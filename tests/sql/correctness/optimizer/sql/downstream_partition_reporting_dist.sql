@@ -106,7 +106,7 @@ FROM (
 -- query 5
 SET SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder,JoinAssociativity,JoinCommutativity';
 -- query 6
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 
 -- query 7
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [k = k, count(*) = n])
