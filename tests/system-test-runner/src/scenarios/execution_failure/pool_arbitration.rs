@@ -7,12 +7,11 @@ use super::{probe::*, *};
 pub(super) fn declaration() -> ScenarioDeclaration {
     ScenarioDeclaration::member(file!())
 }
-// At 60 MiB the leading gather could exhaust its input before the
-// second parked for an 8 MiB directory replacement. Reserve that step
-// as headroom. The pool and per-query limit stay equal, above either
-// individual build (32-35 MB). Keep the 135 MiB process bound so FE
-// arbitration still follows a purge.
-pub(super) const LAYOUT: Layout = Layout(150, 83, 52);
+// The two local builds reach 37-40 MB before the first large resize,
+// then 45-46 MB with one outstanding reservation. Put the pool and the
+// node limit between these readings and above either build (32-35 MB).
+// The corresponding post-purge plateau is about 120-125 MB.
+pub(super) const LAYOUT: Layout = Layout(140, 84, 42);
 pub(super) const HOLD: &str =
     novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
 
