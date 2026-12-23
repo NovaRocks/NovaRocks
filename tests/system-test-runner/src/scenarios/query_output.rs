@@ -1701,8 +1701,18 @@ fn deep_wide_pages(
         context.deadline(),
         &root,
     )?;
+    // Broadcasting the scan can put the only joined stream on the Root
+    // worker. Exercise a cross-worker transfer of the full nested values.
+    let (client, distribution) = if selected.is_some() {
+        (
+            client.with_session(&[("x-trino-session", "join_distribution_type=PARTITIONED")]),
+            ", join_distribution_type = 'PARTITIONED'",
+        )
+    } else {
+        (client, "")
+    };
     let explain = session.execute(format!(
-        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' {query}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'{distribution} {query}"
     ))?;
     let mut plan_text = String::new();
     for row in &explain.rows {
