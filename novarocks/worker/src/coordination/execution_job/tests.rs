@@ -42,7 +42,7 @@ use std::{
 use tokio::sync::Notify;
 
 #[derive(Default)]
-struct Gate {
+pub(crate) struct Gate {
     released: Mutex<bool>,
     changed: Condvar,
 }
@@ -54,29 +54,35 @@ impl Gate {
                 .unwrap(),
         )
     }
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         *self.released.lock().unwrap() = true;
         self.changed.notify_all()
     }
 }
 #[derive(Default)]
-struct Host {
-    entered: Notify,
-    prepare: Gate,
-    started: Notify,
-    launch: Gate,
-    panic: Option<Stage>,
-    stops: Mutex<Option<oneshot::Sender<StoppedExecution>>>,
-    history: Mutex<Vec<Stage>>,
-    retired: Mutex<Option<TaskIngressRetirement>>,
-    drops: AtomicUsize,
+pub(crate) struct Host {
+    pub(crate) entered: Notify,
+    pub(crate) prepare: Gate,
+    pub(crate) started: Notify,
+    pub(crate) launch: Gate,
+    pub(crate) apply: Gate,
+    pub(crate) applying: Notify,
+    pub(crate) withdrawn: AtomicUsize,
+    pub(crate) aborted: AtomicUsize,
+    pub(crate) releases: AtomicUsize,
+    pub(crate) root: Option<Arc<crate::root_result_channel::RootResultChannel>>,
+    pub(crate) panic: Option<Stage>,
+    pub(crate) stops: Mutex<Option<oneshot::Sender<StoppedExecution>>>,
+    pub(crate) history: Mutex<Vec<Stage>>,
+    pub(crate) retired: Mutex<Option<TaskIngressRetirement>>,
+    pub(crate) drops: AtomicUsize,
 }
 impl Host {
     fn record(&self, stage: Stage) {
         self.history.lock().unwrap().push(stage);
         assert_ne!(self.panic, Some(stage), "injected failure");
     }
-    fn finish(&self) {
+    pub(crate) fn finish(&self) {
         if let Some(stop) = self.stops.lock().unwrap().take() {
             let _ = stop.send(Ok(()));
         }
@@ -98,16 +104,30 @@ impl TaskProtocolObserver for Host {
 impl TaskPreparer for Host {
     fn prepare(
         self: Arc<Self>,
-        _: PreparationWork,
+        work: PreparationWork,
         _: &StopToken,
     ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
+        work.statistics.bind_split_sampler(|| {
+            vec![novarocks_execution_types::SplitProgress {
+                plan_node_id: novarocks_execution_types::PlanNodeId::new(3).unwrap(),
+                received_through: None,
+                dequeued_through: None,
+                queued_items: 0,
+                queued_bytes: 0,
+                window_bytes: 128,
+                closed: false,
+            }]
+            .into()
+        });
         self.entered.notify_one();
         self.prepare.block();
         self.record(Stage::Preparing);
         Ok(Arc::new(Fake(self)))
     }
     fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {}
+    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {
+        self.aborted.fetch_add(1, Ordering::SeqCst);
+    }
     fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
     fn retains_normal_close(&self, _: NodeExecutionRef) -> bool {
         false
@@ -126,14 +146,24 @@ impl TaskEndpoints for Host {
         _: &TaskDomainUpdate,
         _: TaskOperationId,
     ) -> Result<TaskDomainApplication, HostRejection> {
-        unreachable!()
+        self.withdrawn.fetch_add(1, Ordering::SeqCst);
+        Ok(TaskDomainApplication::Applied)
     }
     fn apply_splits(
         &self,
-        _: &TaskDomainUpdate,
+        domain: &TaskDomainUpdate,
         _: TaskOperationId,
     ) -> Result<TaskDomainApplication, HostRejection> {
-        unreachable!()
+        let TaskDomainUpdate::SplitAssignment(input) = domain else {
+            unreachable!()
+        };
+        self.applying.notify_one();
+        self.apply.block();
+        Ok(TaskDomainApplication::Split {
+            watermark: novarocks_execution_types::SplitWatermark::empty()
+                .apply_offer(input.offer()),
+            no_demand: true,
+        })
     }
     fn apply_filter(
         &self,
@@ -145,8 +175,14 @@ impl TaskEndpoints for Host {
 }
 impl PreparedTask for Fake {
     fn take_installation(&self) -> PreparedTaskInstallation {
-        PreparedTaskInstallation::new(PreparedTaskFacts::new(FragmentSinkKind::Result), None)
-            .unwrap()
+        PreparedTaskInstallation::new(
+            PreparedTaskFacts::new(FragmentSinkKind::Result),
+            self.0.root.clone(),
+        )
+        .unwrap()
+        .with_withdrawable_edges(
+            [novarocks_execution_types::ExchangeEdgeId::from_physical_ordinal(1).unwrap()].into(),
+        )
     }
     fn take_stopped(&self) -> oneshot::Receiver<StoppedExecution> {
         let (tx, rx) = oneshot::channel();
@@ -175,7 +211,13 @@ impl PreparedTask for Fake {
     fn retire_execution(&self, _: StoppedExecution) -> ExecutionOutcome {
         self.0.record(Stage::Retiring);
         ExecutionOutcome {
-            intent: TerminalIntent::FinishExistingTermination { output: None },
+            intent: if self.0.root.is_some() {
+                TerminalIntent::SuccessfulProduction {
+                    completed_output: Some(novarocks_execution_types::TaskOutputFacts::new(true)),
+                }
+            } else {
+                TerminalIntent::FinishExistingTermination { output: None }
+            },
             normal_close_validated: false,
             output_released: true,
             final_memory: None,

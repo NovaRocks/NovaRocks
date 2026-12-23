@@ -1,0 +1,378 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::super::execution_job::Accepted;
+use super::*;
+use novarocks_worker_decisions::convergence::TaskConvergenceSnapshot;
+
+impl NodeTask {
+    pub(super) fn perform(&mut self) -> Result<(), CoreError> {
+        while !self.effects.is_empty() {
+            for effect in std::mem::take(&mut self.effects) {
+                match effect {
+                    Effect::HeaderDecided { decision } => {
+                        self.report(Report::HeaderDecided);
+                        let body = match decision.outcome {
+                            Ok(_) => WorkerControlReplyBody::NodeExecution(
+                                decision.acknowledgement.ok_or(CoreError::IllegalFact)?,
+                            ),
+                            Err(refusal) => WorkerControlReplyBody::Domain(refusal),
+                        };
+                        let reply = Reply::Control(Arc::new(body));
+                        let slot = self.initial.as_ref().ok_or(CoreError::IllegalFact)?.clone();
+                        self.answer_slot(
+                            self.route.published.header.operation,
+                            OperationKind::CreationHeader,
+                            slot,
+                            reply,
+                        );
+                        self.initial = None;
+                    }
+                    Effect::Reply(settlement) => self.answer(settlement)?,
+                    Effect::Subscribe {
+                        request,
+                        generation,
+                        resume_revision,
+                    } => {
+                        let result = self.subscriptions.open(generation, resume_revision);
+                        if let Ok(stream) = &result {
+                            self.decide(Input::SubscriptionOpened {
+                                generation,
+                                id: stream.id(),
+                            })?;
+                        }
+                        if let Err(unobserved) = self.streams[&request].commit(result) {
+                            drop(unobserved)
+                        }
+                    }
+                    Effect::Accept {
+                        task,
+                        payload,
+                        measured_bytes,
+                    } => self.accept(task, payload, measured_bytes)?,
+                    Effect::PermitStart { task } => {
+                        tracing::debug!(%task,"Task start permitted");
+                        if let Some(start) = self
+                            .tasks
+                            .get_mut(&task)
+                            .unwrap()
+                            .execution
+                            .waits
+                            .start
+                            .take()
+                        {
+                            let _ = start.send(());
+                        }
+                    }
+                    Effect::AcknowledgeStopped { task } => {
+                        if let Some(ack) = self
+                            .tasks
+                            .get_mut(&task)
+                            .unwrap()
+                            .execution
+                            .waits
+                            .stopped
+                            .take()
+                        {
+                            let _ = ack.send(());
+                        }
+                    }
+                    Effect::PermitRetirement { task, mode } => {
+                        if let Some(tx) = self
+                            .tasks
+                            .get_mut(&task)
+                            .unwrap()
+                            .execution
+                            .waits
+                            .retirement
+                            .take()
+                        {
+                            let _ = tx.send(mode);
+                        }
+                    }
+                    Effect::PublishTask {
+                        task,
+                        snapshot,
+                        convergence,
+                    } => self.status(task, snapshot, convergence)?,
+                    Effect::PublishMetrics { task, snapshot } => {
+                        let previous = self.snapshot(task)?;
+                        self.status(task, snapshot, previous.convergence)?;
+                    }
+                    Effect::PublishConclusion {
+                        task,
+                        generation,
+                        conclusion,
+                        source,
+                    } => {
+                        tracing::debug!(%task,generation,"Task conclusion committed");
+                        if let Some(previous) = self.tasks[&task]
+                            .execution
+                            .control
+                            .publish(generation, conclusion, source)
+                        {
+                            self.dispose(previous);
+                        }
+                    }
+                    Effect::PublishDiagnostics { task, diagnostics } => {
+                        let mut snapshot = self.snapshot(task)?;
+                        snapshot.diagnostics =
+                            TaskSecondaryDiagnosticsSnapshot::from_protocol(&diagnostics)
+                                .ok_or(CoreError::IllegalFact)?;
+                        self.tasks[&task].binding.commit(snapshot);
+                    }
+                    Effect::PublishFinalCounters(counters) => {
+                        let task = counters.identity();
+                        let mut snapshot = self.snapshot(task)?;
+                        snapshot.counters = Some(counters);
+                        self.tasks[&task].binding.commit(snapshot);
+                        self.publish(CoveredObservationFact::FinalCounters(counters))?;
+                    }
+                    Effect::LocalTaskProgress {
+                        task,
+                        snapshot: progress,
+                        ..
+                    } => {
+                        let mut snapshot = self.snapshot(task)?;
+                        snapshot.convergence = progress;
+                        self.tasks[&task].binding.commit(snapshot);
+                    }
+                    Effect::DisposeSource { task, source } => {
+                        self.dispose(self.tasks[&task].execution.control.take(source))
+                    }
+                    Effect::StopTask { task } => self.tasks[&task].execution.control.signal(),
+                    Effect::ApplyTaskDomain {
+                        request,
+                        task,
+                        change,
+                        ..
+                    } => self.apply(request, task, change)?,
+                    Effect::ApplyNodeExecutionDomain {
+                        request,
+                        progression,
+                        ..
+                    } => self.apply_shared(request, progression)?,
+                    Effect::CompareCredential { request, .. } => {
+                        let Some(RequestKind::Advance(update, ..)) =
+                            self.replies[&request].body.as_deref()
+                        else {
+                            return Err(CoreError::IllegalFact);
+                        };
+                        let NodeExecutionDomainUpdate::Credential(credential) = update.domain()
+                        else {
+                            return Err(CoreError::IllegalFact);
+                        };
+                        self.decide(Input::CredentialCompared {
+                            operation: request,
+                            same_material: self.matches_credential(credential),
+                        })?;
+                    }
+                    Effect::RootAcknowledged { verdict, .. } => {
+                        let _ = self
+                            .acks
+                            .pop_front()
+                            .ok_or(CoreError::IllegalFact)?
+                            .commit(verdict);
+                    }
+                    Effect::CloseExternalAdmission { close, retention } => {
+                        self.close_admission(close, retention);
+                    }
+                    Effect::SealRoot { reason } => self.seal_all(reason),
+                    Effect::ReleaseHost => self.release(),
+                    Effect::Expired => self.report(Report::RetentionExpired),
+                    Effect::Remove => self.removing = true,
+                }
+            }
+        }
+        Ok(())
+    }
+    fn accept(
+        &mut self,
+        task: TaskIdentity,
+        payload: PayloadId,
+        bytes: u64,
+    ) -> Result<(), CoreError> {
+        let token = NonZeroU64::new(payload.0).ok_or(CoreError::IllegalFact)?;
+        let waiting = self.replies.get_mut(&token).ok_or(CoreError::IllegalFact)?;
+        let RequestKind::Create {
+            request,
+            input,
+            ingress,
+            ..
+        } = *waiting.body.take().ok_or(CoreError::IllegalFact)?
+        else {
+            return Err(CoreError::IllegalFact);
+        };
+        let descriptor = Arc::new(request.descriptor().clone());
+        let binding = Arc::new(TaskReadBinding::new(task));
+        let execution = self.services.execution.accept(
+            &self.inbox.sender,
+            self.ids.clone(),
+            &mut self.business,
+            Accepted {
+                descriptor,
+                input,
+                ingress,
+                bytes,
+            },
+        );
+        self.tasks.insert(
+            task,
+            Task {
+                execution,
+                binding: binding.clone(),
+                endpoints: None,
+                exited: false,
+            },
+        );
+        self.route
+            .published
+            .tasks
+            .write()
+            .expect("published Tasks")
+            .insert(task, binding);
+        tracing::debug!(%task,bytes,"Task accepted for preparation");
+        Ok(())
+    }
+    pub(super) fn snapshot(&self, task: TaskIdentity) -> Result<TaskReadSnapshot, CoreError> {
+        self.tasks[&task]
+            .binding
+            .snapshot()
+            .map(|s| (*s).clone())
+            .map_err(|_| CoreError::IllegalFact)
+    }
+    fn status(
+        &mut self,
+        task: TaskIdentity,
+        status: TaskStatus,
+        convergence: TaskConvergenceSnapshot,
+    ) -> Result<(), CoreError> {
+        let row = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
+        let mut snapshot = TaskReadSnapshot::new(status.clone(), convergence);
+        if let Ok(previous) = row.binding.snapshot() {
+            snapshot.counters = previous.counters;
+            snapshot.diagnostics = previous.diagnostics.clone();
+        }
+        let commit = status
+            .dynamic_filters()
+            .and_then(|filter| row.execution.filters.commit(filter.version()));
+        if status.is_terminal() {
+            row.execution.filters.seal();
+        }
+        let event = row.binding.commit(snapshot);
+        self.publish(CoveredObservationFact::Status(status))?;
+        if let Some(commit) = commit {
+            self.cleanup_job(move || commit.finish())
+        }
+        if let Some(event) = event {
+            publication::observe(&self.services.execution.ports, event)
+        }
+        Ok(())
+    }
+    fn publish(&mut self, fact: CoveredObservationFact) -> Result<(), CoreError> {
+        self.subscriptions.publish(fact).map(drop).map_err(|error| {
+            tracing::error!(node=?self.instance.node,%error,"Task observation publication failed");
+            CoreError::IllegalFact
+        })
+    }
+    pub(super) fn blocking(&mut self, key: NodeJob, step: impl FnOnce() + Send + 'static) {
+        assert!(
+            self.business
+                .spawn_blocking(&self.services.execution.executor, key, step)
+                .is_ok(),
+            "node accepts work before close"
+        )
+    }
+    pub fn dispose<T: Send + 'static>(&mut self, value: T) {
+        self.cleanup_job(move || drop(value))
+    }
+    fn cleanup_job(&mut self, step: impl FnOnce() + Send + 'static) {
+        let key = NodeJob::Dispose(self.next_id().get());
+        assert!(
+            self.cleanup
+                .spawn_blocking(&self.services.execution.executor, key, step)
+                .is_ok()
+        );
+    }
+    pub fn seal(&mut self, seal: RootSeal) {
+        assert!(
+            self.cleanup
+                .spawn_blocking(
+                    &self.services.execution.executor,
+                    NodeJob::SealRoot(seal.task()),
+                    move || seal.finish()
+                )
+                .is_ok()
+        );
+    }
+    pub fn seal_all(&mut self, reason: RootRetentionClose) {
+        for seal in self.route.published.roots.seal(reason) {
+            self.seal(seal)
+        }
+    }
+    pub fn close_admission(&mut self, close: NodeExecutionClose, retention: RetentionOrigin) {
+        let board = &self.route.published;
+        let _ = board.retention.set(retention);
+        let _ = board.closed.set(close);
+        self.local.begin_cleanup();
+        match close {
+            NodeExecutionClose::Release => self
+                .services
+                .execution
+                .preparer
+                .close_node_execution_admission(self.instance.node),
+            NodeExecutionClose::Abort(_) => self
+                .services
+                .execution
+                .preparer
+                .abort_node_execution_admission(self.instance.node),
+        }
+        self.business.close(tokio::time::Instant::now());
+    }
+    pub fn release(&mut self) {
+        if self.release_started {
+            return;
+        }
+        let host = self.shared.clone();
+        let roots = self.route.published.roots.clone();
+        let executor = self.services.execution.executor.clone();
+        let preparer = self.services.execution.preparer.clone();
+        let released = self.released.clone();
+        self.local.set_own_activity(true, true);
+        assert!(
+            self.cleanup
+                .spawn(&self.services.coordinator, NodeJob::Release, async move {
+                    let _ = released.set(host.release(executor, roots, preparer).await);
+                })
+                .is_ok()
+        );
+        self.release_started = true;
+    }
+    pub fn publish_release(&mut self) {
+        let board = &self.route.published;
+        let result = self
+            .released
+            .get()
+            .and_then(|released| released.evidence.clone())
+            .ok_or(OperationOutcome::Gone);
+        publication::publish_final_node_execution(&board.final_info, result);
+        let credential = board.credential.write().expect("node credential").take();
+        self.dispose(credential);
+        self.local.exited();
+        tracing::debug!(node=?self.instance.node,"Node execution resources retired");
+    }
+}
