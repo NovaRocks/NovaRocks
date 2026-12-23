@@ -10,6 +10,10 @@ heavy = { reason = "fixture", detail = "Exercises publication decisions with con
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "derived" }
 
+[case_conditions.branch_delete_lost_reply]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
 [case_conditions.ctas_contracts]
 catalogs = ["ice_rest", "ice_rest_no_warehouse"]
 

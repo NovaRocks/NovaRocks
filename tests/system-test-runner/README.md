@@ -69,6 +69,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 Iceberg 大读载荷使用独立的 1FE+3BE 和私有 REST、Spark。变更读取、投递、队列或生产夹具时，以及每周的领域验证中，显式选择下列三组和 `scan/multi-split-dop`。先按下面的 `--check-run-inputs` 核对本轮程序和权限，执行时使用 `--cluster-size 3 --timeout-secs 900`。每次使用独占材料目录。
 
+- `connector/iceberg-large-schema-statements` 用 Spark 建立带大字段说明的表，核对默认配置下的 SQL 写入、独立读回与窄投影。宽投影触及默认请求上限后，在调大上限的另一组角色中读取同一表。结果见 `large-schema-statements.json`。
 - `connector/iceberg-large-read-default` 依次核对静态大包的消息边界拒绝、单个约 49 MiB split 的读回，以及超过 1,024 个删除文件时暂停、出队与续发。按每步的 `large-read-steps.json` 和清理结果判读。
 - `connector/iceberg-static-read-expanded` 使用相同的字段说明、列序和内容，按本次真实表版本核对 `static-read.json` 中的摘要、完整请求、角色配置和行袋。
 - `connector/iceberg-split-replay` 在 40 MiB 上限下核对同一目标的两项首段和非空末段。比对丢 ACK 前后的操作、指纹和序号，并核对只入队一次、只封口一次。

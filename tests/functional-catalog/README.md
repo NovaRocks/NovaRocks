@@ -661,6 +661,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 **System primary**
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
 
 **System secondary**
 
@@ -773,6 +774,7 @@ Iceberg commit validation, conflict handling, and snapshot publication
 **SQL primary**
 
 - `sql-case:iceberg-publication/append_reprepare`
+- `sql-case:iceberg-publication/branch_delete_lost_reply`
 - `sql-case:iceberg-publication/ctas_contracts`
 - `sql-case:iceberg-publication/ctas_publication_failures`
 - `sql-case:iceberg-publication/dangling_dv`
@@ -834,6 +836,7 @@ Iceberg scan results, lineage, and data decoding
 
 - `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
 
 ### `iceberg.refs`
 
@@ -1372,12 +1375,15 @@ Distribution choices, reuse, and broadcast admission in optimized plans
 - `sql-case:optimizer/distribution_join_broadcast_gate`
 - `sql-case:optimizer/distribution_join_downstream_reuse`
 - `sql-case:optimizer/distribution_join_shuffle_reuse`
+- `sql-case:optimizer/downstream_partition_reporting_dist`
 - `sql-case:optimizer/g3_broadcast_join_output_inherits_left_hash`
 - `sql-case:optimizer/g3_broadcast_right_outer_does_not_inherit`
 - `sql-case:optimizer/g3_passthrough_chain_output_inherits_child`
 - `sql-case:optimizer/g4_hash_distribution_source`
 - `sql-case:optimizer/g7_equivalence_inner_join`
 - `sql-case:optimizer/g7_equivalence_outer_join_guard`
+- `sql-case:optimizer/join_equivalent_partition_reuse_dist`
+- `sql-case:optimizer/join_multi_key_partition_order_dist`
 - `sql-case:optimizer/materialized_output_layout_dist`
 
 ### `optimizer.expression`
@@ -2062,6 +2068,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 
 - `sql-case:statistics/analyze_admission_errors`
 - `sql-case:statistics/analyze_ndv_join`
+- `sql-case:statistics/analyze_reordered_columns`
 - `sql-case:statistics/analyze_synchronous_terminal`
 - `sql-case:statistics/analyze_target_replaced`
 - `sql-case:statistics/ancestor_ndv_survives_table_advance`

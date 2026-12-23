@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0376
+    scope: "Ruling 4 only. The optional partition hint has its own shared budget across additions and removals."
+    link: "ADR-0376-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md"
   - id: ADR-0278
     scope: "Ruling 7 non-aggregate write-mode selection uses evidence, cost, and admission for multiple strategies."
     link: "ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md"
@@ -83,7 +86,7 @@ MV 怎样用同一份冻结的源窗口事实判断刷新方式，并证明活�
    刷新拒绝仍归原准入及资源作者。 [Iceberg 删除格式与 DV](https://iceberg.apache.org/spec/#delete-formats) · [manifest 文件字段](https://iceberg.apache.org/spec/#data-file-fields)
 
 4. **可选分区影响按保留量计费。** 分区 spec 身份、源字段身份、变换和值共同确定规范身份。
-   新增侧与移除侧各自逐项去重，共用原请求 `max_total_payload_bytes`。按实际保留的结构、身份、列名和值先计费再收录。
+   新增侧与移除侧各自逐项去重，按 [ADR-0376](ADR-0376-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md) 共用一次提示的 64 MiB 预算。按实际保留的结构、身份、列名和值先计费再收录。
    超预算、计费溢出或提示无法表达时，释放精确集合并给出 `Unavailable`。窗口事实的计算和源元数据校验继续进行。
    固定大小的准备结论、原因、依据、负权重及体量均在可选提示预算之外。整个窗口回执仅在 FE 进程内传递和使用。
 
