@@ -371,11 +371,14 @@ def sql_records(path):
     return records, errors
 
 
-def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None):
+def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None, parsed=None):
     """Return (observations, errors), preserving selected but unexecuted cases."""
     declarations = scope_index(declarations)
     path = Path(path)
-    records, errors = sql_records(path)
+    records, errors = parsed if parsed is not None else sql_records(path)
+    if not records and errors and not path.is_file():
+        return [], errors
+    errors = list(errors)
     run = records[0] if records and records[0].get("kind") == "run" else {}
     schema_ok = run.get("schema") in {2, 3}
     if invocation is not None and run:

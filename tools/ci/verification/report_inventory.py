@@ -82,6 +82,28 @@ def stages(data):
     return rows
 
 
+def test_sources(binding, entry, repo):
+    """Use the linked integration test's own rustc dep-info, not its library dependencies."""
+    if binding['kind'] != 'test' or not entry or not binding.get('binary-path'):
+        return []
+    dep = Path(binding['binary-path']).with_suffix('.d')
+    try:
+        lines = dep.read_text().splitlines()
+    except (OSError, UnicodeError):
+        return []
+    if not lines or not lines[0].startswith(str(dep) + ': ') or any(
+            line.startswith('# env-dep:') for line in lines):
+        return []
+    # Unsupported make escaping and generated sources are evidence gaps.
+    files = []
+    for token in lines[0][len(str(dep)) + 2:].split():
+        path = Path(repo) / token
+        if not path.is_relative_to(repo) or '..' in path.parts or chr(92) in token:
+            return []
+        files.append(str(path.relative_to(repo)))
+    return sorted(set(files)) if entry in files else []
+
+
 def rust(data, inputs, metadata):
     bindings = json.loads((inputs / 'test-artifacts.json').read_text())['binaries']
     prepared = json.loads((inputs / 'prepared.json').read_text())
@@ -107,10 +129,10 @@ def rust(data, inputs, metadata):
             if src.is_relative_to(prepared['cwd']):
                 definition = str(src.relative_to(prepared['cwd']))
                 paths.add(definition)
-        # A lib entry point alone does not locate its tests in other modules.
-        dedicated = binding['kind'] == 'test' and definition is not None
-        programs[binary] = dict(package=pkg['name'], definition=definition,
-                                definition_known=dedicated, inputs=concrete,
+        definitions = test_sources(binding, definition, prepared.get('cwd'))
+        paths.update(definitions)
+        programs[binary] = dict(package=pkg['name'], entry=definition, definitions=definitions,
+                                definition_known=bool(definitions), inputs=concrete,
                                 input_state=('undeclared' if not known else
                                              'unresolved' if env or files != concrete else
                                              'files' if files else 'empty'))

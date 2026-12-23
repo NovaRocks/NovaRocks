@@ -25,7 +25,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from verification import cli
-from verification.report_inventory import Inventory, rust, versions
+from verification.report_inventory import Inventory, rust, test_sources, versions
 
 
 class InventoryTests(unittest.TestCase):
@@ -80,6 +80,17 @@ class InventoryTests(unittest.TestCase):
         saved = json.loads((self.output / 'system.json').read_text())
         self.assertEqual(len(saved['files']), 1)
         self.assertEqual(saved['members'][1]['paused'], 'paused')
+
+    def test_integration_target_includes_its_assertion_modules(self):
+        path = self.root / 'it-123'
+        dep = path.with_suffix('.d')
+        binding = {'kind': 'test', 'binary-path': str(path)}
+        self.assertFalse(test_sources(binding, 'it/main.rs', self.root))
+        dep.write_text(f'{dep}: it/main.rs it/assertions.rs input.txt\n')
+        self.assertEqual(test_sources(binding, 'it/main.rs', self.root),
+                         ['input.txt', 'it/assertions.rs', 'it/main.rs'])
+        self.assertFalse(test_sources(binding, 'other/main.rs', self.root))
+        self.assertFalse(test_sources(dict(binding, kind='lib'), 'it/main.rs', self.root))
 
     def test_rust_empty_declaration_does_not_prove_definition(self):
         prepared = dict.fromkeys(('profile', 'platform', 'host', 'cargo_profile', 'config_sha256',

@@ -97,7 +97,7 @@ def sql_conditions(run, plan, selection, suite, case, obs):
     topology = pick(run.get('topology', {}), 'cluster_mode', 'cluster_size')
     batch = pick(plan, 'fixture', 'storage', 'profile')
     fixture = pick(selection.get('fixture', {}), 'datasets', 'env_file_sha256', 'ready_schema')
-    policy = [{**pick(item, 'step', 'kind', 'policy')}
+    policy = [pick(item, 'step', 'kind', 'policy')
               for item in (obs.detail.get('oracle') or {}).get('executed', [])]
     inputs = pick(suite, 'init_sha256', 'cleanup_sha256', 'manifest_sha256')
     inputs.update(pick(case, 'source_sha256', 'expected_sha256'))
@@ -117,13 +117,13 @@ def sql_conditions(run, plan, selection, suite, case, obs):
                 unknown=None if complete else 'missing SQL input or condition')
 
 
-def sql_details(root, path, invocation=None):
+def sql_details(root, path, invocation=None, *, locate=True):
     """Also usable by an independent SQL reader without inventing a manual run."""
     rows, problems = materials.sql_records(path)
     run = rows[0] if rows and rows[0].get('kind') == 'run' else {}
     end = rows[-1] if rows and rows[-1].get('kind') == 'end' else {}
     observations, errors = materials.read_sql(path, invocation['attempt_id'] if invocation else path.stem,
-                                             invocation=invocation)
+                                             invocation=invocation, parsed=(rows, problems))
     batches, inputs = [], {}
     for plan in run.get('selection', {}).get('batches', []):
         index = plan['index']
@@ -145,7 +145,8 @@ def sql_details(root, path, invocation=None):
         key = obs.detail.get('batch'), str(obs.unit)
         if key in inputs:
             obs.detail['conditions'] = sql_conditions(run, *inputs[key], obs)
-        obs.detail['attachments'] = list(attachments(root, raw))
+        if locate:
+            obs.detail['attachments'] = list(attachments(root, raw))
     terminal = (end.get('completed') is True and end.get('exit_code') in (0, 1)
                 and sum(r.get('kind') == 'end' for r in rows) == 1 and not problems
                 and (not invocation or end['exit_code'] == invocation.get('exit', {}).get('code')))
@@ -195,16 +196,22 @@ def inventory(root, request):
             unit = row.pop('unit')
             if unit in members:
                 raise ValueError('duplicate native member')
-            members[unit] = dict(row, domain=domain, required=requested(domain, dict(row, unit=unit), request),
+            group = 'doctest' if unit == 'rust-doctest:workspace' else domain
+            members[unit] = dict(row, domain=group, required=requested(domain, dict(row, unit=unit), request),
                                  selected=False, observations=[])
+    domains['doctest'] = {'status': domains['rust']['status']}
+    if domains['stages']['status'] == 'listed':
+        members['stage:native declarations'] = dict(domain='stages', category='declaration',
+            selected=False, required=not request.get('skip_cargo_test'), observations=[])
     return domains, members, versions
 
 
 def rust_conditions(row, domain, versions):
     program = domain.get('programs', {}).get(row.get('program'), {})
-    inputs = [versions.get(ref) for ref in program.get('inputs', [])]
-    definition = versions.get(program.get('definition'))
-    known = (program.get('definition_known') and definition and all(inputs)
+    inputs = {name: versions.get(name) for name in program.get('inputs', [])}
+    files = {name: versions.get(name) for name in program.get('definitions', [])}
+    definition = fingerprint(files) if files and all(files.values()) else None
+    known = (program.get('definition_known') and definition and all(inputs.values())
              and program.get('input_state') in ('empty', 'files') and domain.get('build'))
     return dict(definition=definition, inputs=fingerprint(inputs), build=fingerprint(domain.get('build')),
                 package=program.get('package'), unknown=None if known else 'unconfirmed Rust definition or inputs')
@@ -240,6 +247,10 @@ def fact(obs, call, decision):
         result['preparation'] = 'suite_init' if reason == 'suite_init_failed' else 'load'
     if primary:
         result['failure'] = pick(primary, 'class', 'error_code', 'statement_index')
+        if primary.get('class') == 'mismatch' and not any(
+                a['status'] in ('external', 'difference', 'partial', 'outside', 'missing')
+                for a in result.get('attachments', [])):
+            result.setdefault('attachments', []).append({'status': 'missing'})
     if isinstance(raw, dict) and 'lifecycle_id' in raw:
         result['lifecycle'] = raw['lifecycle_id']
     if decision:
@@ -317,6 +328,12 @@ def read_call(root, path, call, inv, report):
     refs = inv.get('materials', {})
     decisions, collection = {}, None
     members = report['members']
+    if kind in ('system-scenario', 'sql-suite'):
+        call['selection'] = inv['units']
+        if any(unit not in members for unit in inv['units']):
+            domain = 'sql' if kind == 'sql-suite' else 'system'
+            if report['domains'][domain]['status'] == 'listed':
+                call['issues'].append('invocation outside inventory')
     for unit in inv.get('units', []):
         if unit in members:
             members[unit]['selected'] = True
@@ -358,7 +375,7 @@ def read_call(root, path, call, inv, report):
         observations, errors = materials.read_invocation(path, inv['attempt_id'], run_id=inv['run_id'])
     if errors:
         call['issues'].append('incomplete or inconsistent native evidence')
-    if 'log' not in call['refs']:
+    if 'log' not in call['refs'] and kind != 'sql-suite':
         reference(root, call, 'log', inv.get('log'), False)
     if collection and reference(root, call, 'collection', collection, False):
         original = materials.read_json(collection)
@@ -415,6 +432,8 @@ def summarize(report):
                             else 'cancelled' if obs['result'] == 'cancelled' else 'stage')
                 faults[key].append(dict(category=category, unit=unit, **pick(obs, 'batch', 'failure')))
         row['conflict'] = {'fail', 'pass'} <= {o['result'] for o in observations if o['terminated']}
+        if row['conflict']:
+            report['issues'].append('conflicting results for ' + unit)
         if row.get('explicit') and not row.get('paused'):
             count['increment'] += 1
         if row.get('paused'):
@@ -449,7 +468,8 @@ def summarize(report):
     report['first_blocker'] = None
     earliest_end = None
     for key, call in sorted(calls.items(), key=lambda pair: pair[1].get('started_at', '')):
-        if not (call.get('exit') or call['issues'] or faults[key] or not call['complete']):
+        if not (call.get('exit') or call['issues'] or faults[key] or not call['complete']
+                or call.get('safe_to_continue') is False or call.get('classification') in ('FAIL', 'UNEXPECTED_PASS')):
             continue
         if not faults[key]:
             faults[key].append(dict(category='invocation'))
@@ -469,7 +489,8 @@ def summarize(report):
         report['first_blocker'] = outcome.get('stop')
     if not report['first_faults'] and outcome.get('status'):
         report['first_faults'] = [dict(category=outcome.get('first_error') or outcome.get('stop'))]
-    if outcome.get('status') == 0 and any(d['counts']['gaps'] for d in report['domains'].values()):
+    if outcome.get('status') == 0 and (any(d['counts']['gaps'] for d in report['domains'].values())
+                                       or report['first_blocker']):
         report['issues'].append('original success with evidence gaps')
 
 
@@ -489,6 +510,22 @@ def build(root):
     report = dict(schema=1, run_id=root.name, attempt_id=root.name, request=request, outcome=outcome,
                   source_start=sources[0], source_end=sources[1], domains=domains, members=members,
                   calls=calls, files=versions, preparation=prep, issues=[])
+    report['inventory_digests'] = {}
+    for name in ('preparation', 'rust', 'stages', 'system', 'sql'):
+        ref = 'inventory/' + name + '.json'
+        path = local_file(root, ref)
+        if path.is_file():
+            report['inventory_digests'][ref] = digest(path)
+    if outcome.get('report_issue'):
+        report['issues'].append(outcome['report_issue'])
+    selection = local_file(root, 'sql/selected.txt')
+    if selection.is_file():
+        suites = selection.read_text().splitlines()
+        report['selected_suites'] = suites
+        selected = set(suites)
+        for unit, row in members.items():
+            if row['domain'] == 'sql':
+                row['suite_selected'] = UnitKey.parse(unit).id.split('/')[0] in selected
     for item in optional(root, 'selection.json').get('units', []):
         unit = str(UnitKey.parse(item))
         if unit in members:
@@ -511,7 +548,19 @@ def build(root):
         except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
             call['complete'] = False
             conflict = 'another verification invocation' in str(error)
+            if conflict:
+                ref = call['refs'].pop('sql', None)
+                call['digests'].pop(ref, None)
             call['issues'].append('ownership conflict' if conflict else 'invalid native record')
+    # Unknown differs from a successfully enumerated empty registry.
+    for domain, data in domains.items():
+        if data['status'] != 'listed':
+            data['reason'] = ('enumeration failed' if data['status'] == 'failed' else
+                              'preparation failed' if prep.get('status') == 'failed' else
+                              'declarations not reached or not retained')
+    if any(call.get('name') == 'native declarations' and call.get('exit') == 0
+           for call in calls.values()) and any(d['status'] != 'listed' for d in domains.values()):
+        report['issues'].append('declarations passed but inventory is incomplete')
     summarize(report)
     return report
 
@@ -525,7 +574,11 @@ def summary(report):
         refs = call.get('refs', {})
         path = refs.get('sql') or refs.get('junit') or refs.get('log') or refs.get('invocation')
         link = f'[{key}](<{path}>)' if path else ''
-        lines.append(f"- First fault: {fault['category']} {fault.get('unit', '')} {link}")
+        failure = fault.get('failure', {})
+        statement = failure.get('statement_index')
+        location = f' statement {statement}' if statement is not None else ''
+        code = failure.get('error_code') or ''
+        lines.append(f"- First fault: {fault['category']} {fault.get('unit', '')}{location} {code} {link}")
     lines += ['', '| Domain | Required | Started | Failed | Complete | Gaps | Not started | Cleanup pending | Outside | Paused | Full increment |',
               '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
     for name, domain in report['domains'].items():
@@ -534,16 +587,29 @@ def summary(report):
             for k in ('required', 'started', 'failed', 'completed', 'gaps', 'unstarted',
                       'cleanup_pending', 'outside', 'paused', 'increment')) + ' |')
     lines += ['', f"Preparation failures: {report['preparation_failures']}"]
+    for name, domain in report['domains'].items():
+        if domain.get('reason'):
+            lines.append(f"- {name}: {domain['reason']}")
     for key, call in report['calls'].items():
         if call['issues']:
             lines.append(f"- {key}: " + ', '.join(call['issues']))
     lines.extend('- ' + issue for issue in report['issues'])
+    examples = defaultdict(list)
+    for unit, row in report['members'].items():
+        if row['required'] and row['state'] != 'covered':
+            samples = examples[row['domain'], row['state']]
+            if len(samples) < 2:
+                samples.append(unit)
+    for (domain, state), units in examples.items():
+        lines.append(f"- {domain} ({state}): " + ', '.join(units))
     return '\n'.join(lines) + '\n'
 
 
 def main(root):
     report = build(root)
     write_record(Path(root) / 'coverage.json', report)
+    for issue in report['issues']:
+        print('Coverage warning: ' + issue, file=sys.stderr)
     print(summary(report))
 
 
