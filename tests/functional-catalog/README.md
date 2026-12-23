@@ -2086,6 +2086,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 - `sql-case:statistics/stats_outer_semi_anti_card`
 - `sql-case:statistics/stats_overflow_saturation`
 - `sql-case:statistics/stats_setop_rowcount`
+- `sql-case:statistics/stats_temporal_range`
 - `sql-case:trino-reference/trino_rest_puffin_show_stats`
 
 **SQL secondary**
