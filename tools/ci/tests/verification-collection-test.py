@@ -151,6 +151,12 @@ class Collection(unittest.TestCase):
                     code = int(first_failed or fault != "none")
                     end = dict(kind="end", completed=True, exit_code=code, scratch_cleanup=dict(status="ok"))
                     path = value.sql_file([run, *launch(1, first_failed), *second, end])
+                    from verification.regression_report import sql_details
+                    observed, batches, terminal, _ = sql_details(value.root, path)
+                    self.assertTrue(terminal)
+                    self.assertEqual(observed[0].result, 'fail' if first_failed else 'pass')
+                    self.assertTrue(batches[0]['complete'])
+                    self.assertEqual(batches[1]['complete'], fault == "none")
                     facts = check("sql", path, code)
                     self.assertEqual(facts["safe_to_continue"], fault == "none", facts)
                     policy = known if first_failed else None

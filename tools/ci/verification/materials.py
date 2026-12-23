@@ -349,10 +349,7 @@ def sql_batch_errors(run, records):
     return errors
 
 
-def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None):
-    """Return (observations, errors), preserving selected but unexecuted cases."""
-    declarations = scope_index(declarations)
-    path = Path(path)
+def sql_records(path):
     records, errors = [], []
     try:
         raw = path.read_bytes()
@@ -371,6 +368,17 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
         except (UnicodeError, ValueError) as error:
             errors.append("invalid SQL record {}:{}: {}".format(path, number, error))
             break
+    return records, errors
+
+
+def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None, parsed=None):
+    """Return (observations, errors), preserving selected but unexecuted cases."""
+    declarations = scope_index(declarations)
+    path = Path(path)
+    records, errors = parsed if parsed is not None else sql_records(path)
+    if not records and errors and not path.is_file():
+        return [], errors
+    errors = list(errors)
     run = records[0] if records and records[0].get("kind") == "run" else {}
     schema_ok = run.get("schema") in {2, 3}
     if invocation is not None and run:
@@ -458,6 +466,7 @@ def read_sql(path, attempt_id, declarations=(), invocation=None, *, run_id=None)
                     and sql_obligation(run, value, suite) else "diagnostic",
                     value.get("failure"), str(path) + "#" + name + "/" + selected["case"],
                     {"oracle": value.get("oracle"), "reason": value.get("reason"), "raw": value,
+                     "batch": selection.get("batch"),
                      "inputs_observed": stable, "native_lifecycle": lifecycle}))
     if not selections and invocation is not None:
         cleanup = "violation" if historical_cleanup == "failed" else sql_cleanup(records)

@@ -86,12 +86,15 @@ def stage_declarations(repo):
     return json_command(['bash', str(Path(repo) / 'tools/ci/local-full-ci.sh'), '--list-stages'], repo)
 
 
-def inventory(repo, inputs):
+def inventory(repo, inputs, observer=None):
     native = prepared_inventory(repo, inputs)
+    if observer:
+        observer.metadata = native.get('metadata')
+    read = observer.read if observer else lambda domain, reader, *args: reader(*args)
     return dict(native,
-        sql=runner_declarations(repo, native['receipt'], 'novarocks-sql-test'),
-        system=runner_declarations(repo, native['receipt'], 'novarocks-system-tests'),
-        stages=stage_declarations(repo))
+        sql=read('sql', runner_declarations, repo, native['receipt'], 'novarocks-sql-test'),
+        system=read('system', runner_declarations, repo, native['receipt'], 'novarocks-system-tests'),
+        stages=read('stages', stage_declarations, repo))
 
 
 def selection(repo, base, native, declaration):

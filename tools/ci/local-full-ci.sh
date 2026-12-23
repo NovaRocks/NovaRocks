@@ -388,6 +388,10 @@ init_run_dir() {
     "$REPO_ROOT" \
     "$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD || echo HEAD)" \
     "$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || echo unknown)"
+  ci_record_request || {
+    CI_REPORT_ISSUE=request
+    echo "warning: manual report request unavailable" >&2
+  }
   ci_render_summary "RUNNING"
   python3 "$SCRIPT_DIR/lib/identity_snapshot.py" source --repo "$REPO_ROOT" --output "$NOVA_VERIFY_SOURCE_START" || return $?
 
@@ -454,6 +458,10 @@ COLLECTION
     if [ "$collection_code" -ne 0 ] || [ "$summary_code" -ne 0 ]; then
       [ "$summary_code" -eq 0 ] || ci_record_stage "summary persistence" "FAIL" "0" "$CI_SUMMARY"
       ci_render_summary "FAIL" || true
+    fi
+    if ! ci_publish_coverage "$status" "$source_code" "$stop_code" "$summary_code" "$collection_code"; then
+      echo "warning: coverage report unavailable or incomplete" >&2
+      printf '\nCoverage report unavailable or incomplete. See the original logs.\n' >>"$CI_SUMMARY" || true
     fi
     if [ "$status" -eq 0 ]; then
       echo "PASS: $CI_SUMMARY"
@@ -522,7 +530,7 @@ prepare_runtime() {
 
   if [ "$code" -ne 0 ]; then
     ci_record_stage "prepare runtime" "FAIL" "$duration" "$log_path"
-    ci_mark_failure_tail "prepare runtime failed" "$log_path"
+    ci_mark_failure runtime-preparation "$log_path"
     ci_render_summary "FAIL"
     exit "$code"
   fi
@@ -553,6 +561,7 @@ run_fail_fast_stage() {
     ci_stage_native_command "$name" "$@"
     exit $?
   fi
+  CI_REPORT_STEP="$name"
   local log_path="$CI_RUN_DIR/$log_name"
   local start
   local code
@@ -565,7 +574,7 @@ run_fail_fast_stage() {
 
   if [ "$code" -ne 0 ]; then
     ci_record_stage "$name" "FAIL" "$duration" "$log_path"
-    ci_mark_failure_tail "$name failed" "$log_path"
+    ci_mark_failure engineering-stage "$log_path"
     ci_render_summary "FAIL"
     exit "$code"
   fi
@@ -575,20 +584,22 @@ run_fail_fast_stage() {
 }
 
 ci_check_declarations() {
-  local command=("$SCRIPT_DIR/dev-verify.sh" check-declarations --prepared "$1")
+  CI_REPORT_STEP=declarations
+  local command=("$SCRIPT_DIR/dev-verify.sh" check-declarations --prepared "$1" --inventory-dir "$CI_RUN_DIR/inventory")
   local record code=0 output="$CI_RUN_DIR/declarations.json" log="$CI_RUN_DIR/declarations.log"
   record="$(ci_invocation_start stage "native declarations" "${command[@]}")" || return $?
   "${command[@]}" >"$output" 2>"$log" || code=$?
   ci_invocation_finish "$record" "$code" "$log" '{}' || return $?
   if [ "$code" -ne 0 ]; then
     ci_record_stage "native declarations" FAIL 0 "$output"
-    ci_mark_failure_tail "declaration check failed" "$log"
+    ci_mark_failure declarations "$log"
     return "$code"
   fi
   ci_record_stage "native declarations" PASS 0 "$output"
 }
 
 run_rust_batch_stage() {
+  CI_REPORT_STEP=rust
   local log_path="$CI_RUN_DIR/rust-batch.log" start code duration
   start="$(ci_epoch)"
   printf '%s\n' "execution_index=$CI_RUN_DIR/rust/execution-index.json" >"$log_path"
@@ -614,7 +625,7 @@ MATERIALS
   if ! (cd "$SCRIPT_DIR" && python3 -B -m verification.collection rust "$CI_RUN_DIR/rust" "$code" \
       --scope "$CI_SCOPE" --dispositions "$DISPOSITIONS_FILE" --run-id "${CI_RUN_DIR##*/}") >"$facts"; then
     ci_record_stage "workspace nextest and doctests" "FAIL" "$duration" "$log_path"
-    ci_mark_failure_tail "Rust batch incomplete or unsafe (exit $code)" "$facts"
+    ci_mark_failure rust-incomplete "$facts"
     return 1
   fi
   local allowance
@@ -623,11 +634,12 @@ MATERIALS
     code=0
   elif [ "$code" -ne 0 ]; then
     ci_record_stage "workspace nextest and doctests" "FAIL" "$duration" "$log_path"
-    ci_mark_failure_tail "workspace Rust batch failed; inspect its execution index" "$log_path"
+    ci_mark_failure rust-exit "$log_path"
   else
     ci_record_stage "workspace nextest and doctests" "PASS" "$duration" "$log_path"
   fi
   ci_check_declarations "$CI_RUN_DIR/rust/inputs" || return $?
+  CI_REPORT_STEP=rust
   if [ "$code" -ne 0 ]; then
     [ "$CI_COLLECT_ALL" = true ] || return "$code"
     CI_COLLECTION_RESULT=1
@@ -824,7 +836,7 @@ validate_explicit_suites_early() {
       log_path="$CI_RUN_DIR/validation.log"
       echo "error: correctness SQL suite does not exist: $suite; benchmark workloads use tools/benchmark/run-sql-benchmark.sh" | tee "$log_path" >&2
       ci_record_stage "validate SQL suites" "FAIL" "0" "$log_path"
-      ci_mark_failure_tail "SQL suite validation failed" "$log_path"
+      ci_mark_failure sql-validation "$log_path"
       ci_render_summary "FAIL"
       exit 2
     fi
@@ -854,13 +866,14 @@ ci_classify_sql_results() {
   CI_SQL_RECORDED_EXIT_CODE=unknown
   if [ -n "${CI_RUN_DIR:-}" ] && [ -n "$output" ]; then
     printf '%s\n' "$output" >"$CI_RUN_DIR/$suite.classification.json" || return 2
+    CI_CLASSIFICATION_WRITTEN=true
   fi
   [ -n "$output" ] || return 2
-  local rows row_suite row_case row_status row_code row_reason
-  rows="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join("|".join([r["suite"],r["case"],r["status"],str((r.get("failure") or {}).get("error_code") or ""),(r.get("disposition") or {}).get("reason","").replace("|","/")]) for r in d["rows"]))' <<<"$output")"
-  while IFS='|' read -r row_suite row_case row_status row_code row_reason; do
+  local rows row_suite row_case row_status row_code
+  rows="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print("\n".join("|".join([r["suite"],r["case"],r["status"],str((r.get("failure") or {}).get("error_code") or "")]) for r in d["rows"]))' <<<"$output")"
+  while IFS='|' read -r row_suite row_case row_status row_code; do
     [ -n "$row_suite" ] || continue
-    [ "$row_status" = PASS ] || ci_record_sql_classification "$row_suite" "$row_case" "$row_status" "$row_code" "$row_reason"
+    [ "$row_status" = PASS ] || ci_record_sql_classification "$row_suite" "$row_case" "$row_status" "$row_code"
   done <<<"$rows"
   CI_SQL_RESULT_STATUS="$(python3 -c 'import json,sys; print(json.load(sys.stdin)["status"])' <<<"$output")"
   CI_SQL_ACCEPTS_CASE_FAILURE="$(python3 -c 'import json,sys; d=json.load(sys.stdin); print("true" if d["status"]=="KNOWN_FAIL" or (d["status"]=="PASS" and d["excluded"]) else "false")' <<<"$output")"
@@ -888,6 +901,25 @@ ci_run_recorded_external_sql() {
   CI_LAST_INVOCATION_RECORD="${record%.started.json}.json"
   if [ "$code" -eq 0 ]; then code="$cleanup_code"; fi
   return "$code"
+}
+
+# V1 reuses suite log and decision paths on a repeated --suite. Keep the
+# original result exclusive, and retain the mutable files before the next call.
+ci_archive_sql() {
+  local suite="$1" log="$2" classified="$3"
+  local id="${CI_LAST_INVOCATION_RECORD:-}"
+  id="${id##*/}"
+  CI_SQL_ARCHIVE_LOG=""
+  [ -n "$id" ] || return 0
+  local directory="$CI_RUN_DIR/sql/by-invocation/${id%.json}"
+  mkdir -p "$CI_RUN_DIR/sql/by-invocation" && mkdir "$directory" || return 1
+  cp "$log" "$directory/run.log" || return 1
+  CI_SQL_ARCHIVE_LOG="$directory/run.log"
+  [ "$classified" = true ] || return 0
+  cp "$CI_RUN_DIR/collection/sql/$suite.json" "$directory/collection.json" || return 1
+  if [ "$CI_CLASSIFICATION_WRITTEN" = true ]; then
+    cp "$CI_RUN_DIR/$suite.classification.json" "$directory/classification.json" || return 1
+  fi
 }
 
 run_sql_suites() {
@@ -918,7 +950,10 @@ run_sql_suites() {
     exit 2
   fi
 
+  printf '%s\n' "${SUITES[@]}" >"$CI_RUN_DIR/sql/selected.txt" || CI_REPORT_ISSUE=sql-selection
   for suite in "${SUITES[@]}"; do
+    CI_REPORT_STEP=sql-preparation
+    CI_REPORT_MEMBER="$suite"
     log_path="$CI_RUN_DIR/sql/${suite}.log"
     start="$(ci_epoch)"
     runner_command=(env)
@@ -957,10 +992,13 @@ run_sql_suites() {
           ;;
         *)
           ci_record_stage "all-in-one $suite" "FAIL" "$(($(ci_epoch) - start))" "$external_dir/prepare.log"
-          ci_mark_failure_tail "external SQL fixture launch failed: $suite ($external_dir)" "$external_dir/prepare.log"
+          ci_mark_failure sql-fixture-launch "$external_dir/prepare.log"
           return "$code"
           ;;
       esac
+    fi
+    if [ -z "${NOVAROCKS_SQL_TEST_FAILURE_ARTIFACT_DIR:-}" ]; then
+      suite_args+=(--failure-artifact-dir "$CI_RUN_DIR/sql/failures")
     fi
     suite_args+=(--results-file "$results_file" --cluster-mode "$suite_cluster_mode" --cluster-size "$suite_cluster_size")
     sql_materials="$(python3 - "$results_file" "$external_dir" <<'MATERIALS'
@@ -977,11 +1015,13 @@ MATERIALS
       NOVAROCKS_WORKSPACE_ROOT="$REPO_ROOT" \
       "$sql_runner" "${suite_args[@]}")
     code=0
+    CI_REPORT_STEP=sql
     if [ "$suite_cluster_mode" = "all-in-one" ]; then
       ci_run_recorded_external_sql "$log_path" "$suite" "$sql_materials" "${runner_command[@]}" || code=$?
       if [ "$CI_EXTERNAL_STOP_FAILED" -ne 0 ]; then
+        ci_archive_sql "$suite" "$log_path" false || CI_REPORT_ISSUE=sql-archive
         ci_record_stage "all-in-one $suite cleanup" "FAIL" "$(($(ci_epoch) - start))" "$log_path"
-        ci_mark_failure_tail "external SQL fixture cleanup failed: $suite ($external_dir)" "$log_path"
+        ci_mark_failure sql-fixture-cleanup "$log_path"
         return "$code"
       fi
     else
@@ -995,6 +1035,7 @@ MATERIALS
       safe=false
     fi
     local status classification_code=0
+    CI_CLASSIFICATION_WRITTEN=false
     ci_classify_sql_results "$suite" "$results_file" || classification_code=$?
     status="$CI_SQL_RESULT_STATUS"
     # Preserve a raw invocation failure even if its selected case records pass.
@@ -1002,19 +1043,22 @@ MATERIALS
       status=FAIL
       [ "$classification_code" -ne 0 ] || classification_code=1
     fi
+    ci_archive_sql "$suite" "$log_path" true || CI_REPORT_ISSUE=sql-archive
+    if [ -n "${CI_SQL_ARCHIVE_LOG:-}" ]; then log_path="$CI_SQL_ARCHIVE_LOG"; fi
     if [ "$safe" != true ]; then
-      ci_record_sql_suite "$suite" "FAIL" "$duration" "$log_path"
-      ci_mark_failure_tail "SQL batch incomplete or unsafe: $suite" "$CI_RUN_DIR/collection/sql/$suite.json"
+      ci_record_sql_suite "$suite" "FAIL" "$duration" "$log_path" "$code"
+      ci_mark_failure sql-incomplete "$CI_RUN_DIR/collection/sql/$suite.json"
       return 1
     fi
     ci_record_sql_suite "$suite" "$status" "$duration" "$log_path" "$code"
     if [ "$classification_code" -ne 0 ]; then
-      if [ -z "$CI_FAILURE_TAIL" ]; then ci_mark_failure_tail "SQL suite requires attention: $suite" "$log_path"; fi
+      ci_mark_failure sql-classification "$log_path"
       if [ "$CI_COLLECT_ALL" != true ] || [ "$classification_code" -ne 1 ] || [ "$code" -ne 1 ]; then return 1; fi
       CI_COLLECTION_RESULT=1
     fi
     ci_render_summary "RUNNING" || return 1
   done
+  CI_REPORT_MEMBER=""
 }
 
 reclassify_existing_run() {
@@ -1041,14 +1085,7 @@ reclassify_existing_run() {
 
   if [ "$any_logs" -eq 0 ]; then
     failed=1
-    CI_FAILURE_TAIL="$(cat <<EOF
-### reclassification failed
-
-\`\`\`text
-no sql/*.results.jsonl files found under $CI_FROM_RUN_DIR
-\`\`\`
-EOF
-)"
+    ci_mark_failure missing-sql-results ""
   fi
 
   if [ "$failed" -ne 0 ]; then
@@ -1113,23 +1150,28 @@ main() {
 
   trap cleanup EXIT
   init_run_dir || return $?
+  CI_REPORT_STEP=sql-validation
   validate_explicit_suites_early
 
   if [ "$CARGO_ONLY" = "true" ]; then
+    CI_REPORT_STEP=engineering
     run_cargo_gates || return $?
     CI_RUN_REACHED_END=true
     ci_render_summary "RUNNING"
     return 0
   fi
 
+  CI_REPORT_STEP=runtime-preparation
   prepare_runtime || return $?
+  CI_REPORT_STEP=engineering
   run_cargo_gates || return $?
   if [ "$CI_SCOPE" = full ]; then
+    CI_REPORT_STEP=models
     local model_exit=0
     (cd "$SCRIPT_DIR" && python3 -B -m verification.models "$CI_RUN_DIR" "$CI_COLLECT_ALL") >"$CI_RUN_DIR/models.log" 2>&1 || model_exit=$?
     if [ "$model_exit" -ne 0 ]; then
       ci_record_stage "full regression models" FAIL 0 "$CI_RUN_DIR/models.log"
-      ci_mark_failure_tail "model verification incomplete or failed" "$CI_RUN_DIR/models.log"
+      ci_mark_failure models "$CI_RUN_DIR/models.log"
       if [ "$model_exit" != 10 ] || [ "$CI_COLLECT_ALL" != true ]; then return "$model_exit"; fi
       CI_COLLECTION_RESULT=1
     else
@@ -1140,12 +1182,15 @@ main() {
   # restart, fault or cleanup break surfaces before the much longer SQL tier.
   # Most default scenarios use local warehouses. Target replacement owns an
   # isolated REST/S3 fixture through its original fixture owner.
+  CI_REPORT_STEP=system-selection
   run_system_scenario_selection_stage || return $?
+  CI_REPORT_STEP=system
   run_system_scenarios_stage || return $?
   if [ "$SQL_CLUSTER_MODE" = "cross-process" ]; then
     ci_record_stage "standalone" "SKIP" "0" ""
     ci_render_summary "RUNNING"
   fi
+  CI_REPORT_STEP=sql-selection
   run_sql_suites || return $?
   if [ "$CI_SCOPE" = full ]; then
     ci_record_stage "explicit SQL coverage" "INCOMPLETE" 0 ""

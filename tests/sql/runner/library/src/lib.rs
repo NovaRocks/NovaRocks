@@ -4914,16 +4914,23 @@ fn run_case_observed(
                             root.as_ref(),
                             bound_expected.golden.as_ref(),
                             results::execution_golden(step, execution),
-                        ) && let Err(exc) = write_mismatch_artifacts(MismatchArtifacts {
-                            root_dir: root,
-                            suite_name: &ctx.suite_name,
-                            artifact_id: &artifact_id,
-                            expected: &expected_golden.expanded,
-                            actual: &actual_golden.expanded,
-                            reason: &reason,
-                        }) {
-                            let _ =
-                                writeln!(log, "    ⚠️ failed to write mismatch artifacts: {}", exc);
+                        ) {
+                            match write_mismatch_artifacts(MismatchArtifacts {
+                                root_dir: root,
+                                suite_name: &ctx.suite_name,
+                                artifact_id: &artifact_id,
+                                expected: &expected_golden.expanded,
+                                actual: &actual_golden.expanded,
+                                reason: &reason,
+                            }) {
+                                Ok(path) => evidence.artifacts.push(path),
+                                Err(exc) => {
+                                    let _ = writeln!(
+                                        log,
+                                        "    ⚠️ failed to write mismatch artifacts: {exc}"
+                                    );
+                                }
+                            }
                         }
                     }
                 }

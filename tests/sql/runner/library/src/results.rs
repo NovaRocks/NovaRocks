@@ -755,7 +755,7 @@ pub struct MismatchArtifacts<'a> {
     pub actual: &'a crate::golden::Section,
     pub reason: &'a str,
 }
-pub fn write_mismatch_artifacts(request: MismatchArtifacts<'_>) -> Result<()> {
+pub fn write_mismatch_artifacts(request: MismatchArtifacts<'_>) -> Result<PathBuf> {
     let suite_dir = request.root_dir.join(request.suite_name);
     fs::create_dir_all(&suite_dir)?;
     let out_dir = tempfile::Builder::new()
@@ -771,7 +771,7 @@ pub fn write_mismatch_artifacts(request: MismatchArtifacts<'_>) -> Result<()> {
     }
     .write(&out_dir.join("actual.result"))?;
     fs::write(out_dir.join("diff.txt"), format!("{}\n", request.reason))?;
-    Ok(())
+    Ok(out_dir)
 }
 pub fn golden_actual_digest(
     section: &crate::golden::Section,
@@ -1144,8 +1144,9 @@ mod mismatch_artifact_tests {
     #[test]
     fn mismatch_artifacts_retain_distinct_attempts() {
         let temp = tempfile::tempdir().unwrap();
+        let mut attempts = Vec::new();
         for actual in ["wrong-one", "wrong-two"] {
-            super::write_mismatch_artifacts(super::MismatchArtifacts {
+            let path = super::write_mismatch_artifacts(super::MismatchArtifacts {
                 root_dir: temp.path(),
                 suite_name: "suite",
                 artifact_id: "case-query1",
@@ -1168,18 +1169,14 @@ mod mismatch_artifact_tests {
                 reason: "different rows",
             })
             .unwrap();
+            attempts.push((path, actual));
         }
-        let mut outputs = std::fs::read_dir(temp.path().join("suite"))
-            .unwrap()
-            .map(|e| std::fs::read_to_string(e.unwrap().path().join("actual.result")).unwrap())
-            .collect::<Vec<_>>();
-        outputs.sort();
-        assert_eq!(
-            outputs,
-            vec![
-                "-- query 1\n-- types\tvarchar\nanswer\nwrong-one\n",
-                "-- query 1\n-- types\tvarchar\nanswer\nwrong-two\n"
-            ]
-        );
+        assert_ne!(attempts[0].0, attempts[1].0);
+        for (path, actual) in attempts {
+            assert_eq!(
+                std::fs::read_to_string(path.join("actual.result")).unwrap(),
+                format!("-- query 1\n-- types\tvarchar\nanswer\n{actual}\n")
+            );
+        }
     }
 }
