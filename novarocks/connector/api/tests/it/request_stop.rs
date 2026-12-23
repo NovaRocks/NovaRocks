@@ -16,9 +16,7 @@
 // under the License.
 
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_types::{
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+
 use novarocks_resource_api::stop::StopSource;
 use std::time::{Duration, Instant};
 
@@ -28,8 +26,6 @@ fn file_and_post_effect_tokens_keep_their_source_after_request_release() {
     let request = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         source.view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

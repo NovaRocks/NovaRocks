@@ -37,8 +37,7 @@ use novarocks_connector_types::{
     ConnectorReadRelationVersion, ConnectorReadSelector, ConnectorReadSplitPayload,
     ConnectorReadStaticFacts, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
     ConnectorTableObjectId, ConnectorTablePlanningFacts, ConnectorValueType, Constraint,
-    LocalConnectorBindingEpoch, LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 use novarocks_connector_types::{
     ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
@@ -868,8 +867,6 @@ fn original_connector_completion_fixture(
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

@@ -2842,8 +2842,6 @@ mod tests {
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(60),
                     stop.view(),
-                    64 * 1024,
-                    1024 * 1024,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
@@ -3113,8 +3111,6 @@ mod tests {
         let preparation = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             StopSource::new().view(),
-            64,
-            128,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

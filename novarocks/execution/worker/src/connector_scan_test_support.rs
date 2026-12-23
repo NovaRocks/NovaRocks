@@ -898,8 +898,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             cancellation,
-            1 << 20,
-            1 << 22,
             crate::connector_scan_test_support::test_support::operation_identity(),
         )
         .expect("request context")

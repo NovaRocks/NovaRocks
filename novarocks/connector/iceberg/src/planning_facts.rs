@@ -319,7 +319,6 @@ pub(crate) fn table_planning_facts_with_write_inputs(
         unique_constraints,
         foreign_key_constraints,
         partition_source_column_ordinals,
-        input.context.max_total_payload_bytes(),
     )
 }
 
@@ -335,7 +334,6 @@ pub(crate) fn snapshot_source_planning_facts(
         facts.column_facts,
         facts.unique_constraints,
         facts.foreign_key_constraints,
-        input.context.max_total_payload_bytes(),
     )
 }
 
@@ -551,10 +549,7 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_connector_types::{
-        ConnectorTableColumnRole, ConnectorTableColumnVisibility,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
 
     use super::*;
     use crate::scan_model::{
@@ -566,8 +561,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid request context")

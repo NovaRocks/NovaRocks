@@ -38,8 +38,7 @@ use super::{
     ConnectorTableObjectId, ConnectorWrite, ConnectorWriteReceipt, CreatePolicy,
     DdlPropertyDeclaration, DdlPropertyValue, ExternalMutationEffect, ExternalMutationEvidence,
     ExternalMutationFinalization, LakePublicationId, LocalConnectorBindingEpoch,
-    LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MvExactPartitionField,
-    MvExactPartitionTransform,
+    LocalConnectorBindingKey, MvExactPartitionField, MvExactPartitionTransform,
 };
 
 pub const CONNECTOR_STAGED_CREATE_CONTRACT_VERSION: u32 = 1;
@@ -130,14 +129,6 @@ impl ConnectorPreparedCreateFieldBinding {
         self.storage_declaration.as_ref()
     }
 
-    fn retained_type_bytes(&self) -> usize {
-        self.source_type.retained_bytes().saturating_add(
-            self.storage_declaration
-                .as_ref()
-                .map_or(0, MvStorageColumnDeclaration::retained_identity_bytes),
-        )
-    }
-
     pub const fn nullable(&self) -> bool {
         self.nullable
     }
@@ -210,45 +201,9 @@ impl ConnectorPreparedCreateDocumentTarget {
             || fields.len() > MAX_PREPARED_CREATE_DOCUMENT_FIELDS
             || partition_fields.len() > MAX_PREPARED_CREATE_PARTITION_FIELDS
             || connector_token.is_empty()
-            || connector_token.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES
         {
             return Err(invalid(
                 "prepared create document target has an invalid owner, field set, or token",
-            ));
-        }
-        let aggregate_bytes = 64usize
-            .checked_add(owner.catalog_name.as_str().len())
-            .and_then(|bytes| bytes.checked_add(catalog_handle.catalog_name().as_str().len()))
-            .and_then(|bytes| bytes.checked_add(target.catalog_name.as_str().len()))
-            .and_then(|bytes| bytes.checked_add(target.namespace.len()))
-            .and_then(|bytes| bytes.checked_add(target.table.len()))
-            .and_then(|bytes| bytes.checked_add(object_id.as_bytes().len()))
-            .and_then(|bytes| bytes.checked_add(schema_version.len()))
-            .and_then(|bytes| bytes.checked_add(partition_spec_version.len()))
-            .and_then(|bytes| bytes.checked_add(sort_order_version.len()))
-            .and_then(|bytes| {
-                fields.iter().try_fold(bytes, |bytes, field| {
-                    bytes
-                        .checked_add(std::mem::size_of::<u32>())
-                        .and_then(|bytes| bytes.checked_add(field.connector_field_id().len()))
-                        .and_then(|bytes| bytes.checked_add(field.name().len()))
-                        .and_then(|bytes| bytes.checked_add(field.retained_type_bytes()))
-                })
-            })
-            .and_then(|bytes| {
-                partition_fields.iter().try_fold(bytes, |bytes, field| {
-                    bytes
-                        .checked_add(16)
-                        .and_then(|bytes| bytes.checked_add(field.partition_field_id().len()))
-                        .and_then(|bytes| bytes.checked_add(field.source_target_field_id().len()))
-                })
-            })
-            .and_then(|bytes| bytes.checked_add(connector_token.len()))
-            .ok_or_else(|| invalid("prepared create document target byte accounting overflowed"))?;
-        if aggregate_bytes > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "prepared create document target exceeds the aggregate handle byte limit",
             ));
         }
         fields.sort_by_key(ConnectorPreparedCreateFieldBinding::request_ordinal);
@@ -431,12 +386,10 @@ impl ConnectorStagedTableHandle {
         connector_payload: Bytes,
         document_target: Option<ConnectorPreparedCreateDocumentTarget>,
     ) -> Result<Self, ConnectorError> {
-        if connector_payload.is_empty()
-            || connector_payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES
-        {
+        if connector_payload.is_empty() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "staged table handle payload must fit the connector handle limit",
+                "staged table handle payload must not be empty",
             ));
         }
         let mut hasher = Sha256::new();
@@ -513,11 +466,6 @@ impl ConnectorStagedWritePlanningBinding {
         connector_payload: Bytes,
         context: ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
-        if connector_payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
-            return Err(invalid(
-                "staged writer connector payload exceeds the handle limit",
-            ));
-        }
         if table.owner() != &handle.owner().catalog_name {
             return Err(invalid(
                 "staged writer table handle does not match the exact target owner",
@@ -3579,13 +3527,14 @@ mod tests {
     }
 
     #[test]
-    fn prepared_document_target_enforces_one_aggregate_carrier_limit() {
+    fn prepared_document_target_preserves_its_complete_token() {
+        let token = Bytes::from(vec![7; 20 << 20]);
         let catalog_name = CatalogName::parse("ice").unwrap();
         let owner = LocalConnectorBindingKey {
             catalog_name: catalog_name.clone(),
             incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         };
-        let error = ConnectorPreparedCreateDocumentTarget::try_new(
+        let target = ConnectorPreparedCreateDocumentTarget::try_new(
             owner,
             CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([7; 32])),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
@@ -3609,10 +3558,10 @@ mod tests {
                 .unwrap(),
             ],
             vec![],
-            Bytes::from(vec![7; MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES]),
+            token.clone(),
         )
-        .unwrap_err();
-        assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+        .unwrap();
+        assert!(target.connector_token() == &token);
     }
 
     #[test]
@@ -4030,8 +3979,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
             novarocks_resource_api::stop::StopSource::new().view(),
-            super::super::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            super::super::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -4251,6 +4198,36 @@ mod tests {
         assert_eq!(capability.binds.load(Ordering::SeqCst), 1);
         assert_eq!(capability.publishes.load(Ordering::SeqCst), 0);
         assert_eq!(capability.aborts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn writer_binding_keeps_the_original_stage_and_complete_payloads() {
+        let (descriptor, incarnation) = owner();
+        let owner = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name,
+            incarnation,
+        };
+        let stage = Bytes::from(vec![3; 20 << 20]);
+        let writer = Bytes::from(vec![4; 20 << 20]);
+        let handle = ConnectorStagedTableHandle::try_new(
+            owner.clone(),
+            novarocks_connector_types::testkit::connector_mutation_operation_id(),
+            stage.clone(),
+        )
+        .unwrap();
+        let binding = ConnectorStagedWritePlanningBinding::try_new(
+            &handle,
+            ConnectorTableHandle::try_new(owner.catalog_name.clone(), Bytes::from_static(b"table"))
+                .unwrap(),
+            writer.clone(),
+            context(),
+        )
+        .unwrap();
+        assert!(handle.connector_payload() == &stage);
+        assert!(binding.connector_payload() == &writer);
+        assert_eq!(binding.owner(), &owner);
+        assert_eq!(binding.target_operation_id(), handle.operation_id());
+        assert_eq!(binding.target_handle_digest(), handle.digest());
     }
 
     #[test]
@@ -5357,8 +5334,6 @@ mod tests {
             let cancelled = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(60),
                 stop.view(),
-                crate::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                crate::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();

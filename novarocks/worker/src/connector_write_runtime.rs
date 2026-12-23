@@ -473,8 +473,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             StopSource::new().view(),
-            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::OperationIdentity::Statement(
                 novarocks_connector_types::ConnectorIdentity::new(
                     "alice",

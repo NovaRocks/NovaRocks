@@ -509,8 +509,6 @@ pub(crate) async fn publish_ref_change(
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         StopSource::new().view(),
-        64 * 1024,
-        1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -744,8 +742,6 @@ pub(crate) async fn publish_catalog_fixture_with_owner(
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         StopSource::new().view(),
-        2 * 1024 * 1024,
-        4 * 1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -778,8 +774,6 @@ pub(crate) async fn load_static_fixture_table_with_owner(
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         StopSource::new().view(),
-        2 * 1024 * 1024,
-        4 * 1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

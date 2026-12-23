@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
 use novarocks_connector_api::connector::{
-    ConnectorRequestContext, DiscoveryTableColumnsStage, DiscoveryTableColumnsUnavailable,
+    DiscoveryTableColumnsStage, DiscoveryTableColumnsUnavailable,
 };
 use novarocks_connector_types::{
     ConnectorError, ConnectorTableColumnVisibility, ConnectorTableDefinitionColumn,
@@ -39,7 +39,6 @@ pub fn table_definition_facts(
     arrow_schema: &SchemaRef,
     planning_facts: &ConnectorTablePlanningFacts,
     table_comment: Option<&str>,
-    context: &ConnectorRequestContext,
 ) -> Result<ConnectorTableDefinitionFacts, ConnectorError> {
     let sql_ordinals = (!planning_facts.column_facts().is_empty()).then(|| {
         planning_facts
@@ -80,7 +79,6 @@ pub fn table_definition_facts(
         planning_facts,
         columns,
         table_comment.map(Arc::from),
-        context.max_total_payload_bytes(),
     )
 }
 

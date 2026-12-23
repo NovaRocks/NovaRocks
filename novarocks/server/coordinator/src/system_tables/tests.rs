@@ -28,10 +28,7 @@ use novarocks_connector_api::connector::{
     ConnectorRequestContext, DiscoveredColumn, DiscoveredRelation, DiscoveryProjection,
     DiscoveryRelationKind,
 };
-use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_mv::freshness::{MvSourceObservation, MvSourceState};
 use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
 use novarocks_mv::persistence::identity::{NativeDataVersion, ObjectIdentity};
@@ -420,8 +417,6 @@ fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -1124,8 +1119,6 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
     let cancelled = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -1133,8 +1126,6 @@ async fn request_stop_and_deadline_fail_before_any_listing() {
     let deadline = ConnectorRequestContext::try_new(
         Instant::now() - Duration::from_secs(1),
         StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -1166,8 +1157,6 @@ async fn original_view_connector_failure_precedes_a_concurrent_stop() {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

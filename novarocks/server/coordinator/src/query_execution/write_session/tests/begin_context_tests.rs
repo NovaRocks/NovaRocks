@@ -61,8 +61,6 @@ fn attempt_context(
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(60),
         stop.view(),
-        4096,
-        65536,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()

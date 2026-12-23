@@ -2013,8 +2013,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2175,8 +2173,6 @@ mod tests {
         let cleanup = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -2674,8 +2670,6 @@ mod tests {
             context: crate::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                1024,
-                4096,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),

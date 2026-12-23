@@ -1287,7 +1287,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(8_192).max_total_payload_bytes(),
         )
         .unwrap();
 
@@ -1425,19 +1424,17 @@ mod tests {
                         table: Arc::from("table"),
                     },
                     job,
-                    context: context(4_096),
+                    context: context(),
                 })
                 .expect_err("default admission must fail closed");
             assert_eq!(error.kind(), super::super::ConnectorErrorKind::Unsupported);
         }
     }
 
-    fn context(total_payload_bytes: usize) -> ConnectorRequestContext {
+    fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            total_payload_bytes,
-            total_payload_bytes,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid connector request context")
@@ -1500,7 +1497,7 @@ mod tests {
                 table: table.clone(),
                 resolution: ConnectorTableResolution::StrictBaseTable,
                 selector: ConnectorTableObjectSelector::Current,
-                context: context(1024),
+                context: context(),
             }) {
                 Ok(_) => panic!("default capture must remain explicitly unsupported"),
                 Err(error) => error,
@@ -1516,7 +1513,7 @@ mod tests {
                 .expect("bounded object ID"),
             resolution: ConnectorTableResolution::StrictBaseTable,
             selector: ConnectorTableObjectSelector::Current,
-            context: context(1024),
+            context: context(),
         }) {
             Ok(_) => panic!("default rebind must remain explicitly unsupported"),
             Err(error) => error,
@@ -1552,7 +1549,6 @@ mod tests {
     /// first column.
     fn facts_with_write_default(
         write_default: ConnectorColumnDefault,
-        total_payload_bytes: usize,
     ) -> Result<ConnectorTablePlanningFacts, ConnectorError> {
         ConnectorTablePlanningFacts::try_new(
             &planning_schema(),
@@ -1564,7 +1560,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(total_payload_bytes).max_total_payload_bytes(),
         )
     }
 
@@ -1622,7 +1617,7 @@ mod tests {
         ];
 
         for variant in variants {
-            let facts = facts_with_write_default(variant.clone(), 8_192)
+            let facts = facts_with_write_default(variant.clone())
                 .unwrap_or_else(|error| panic!("variant {variant:?} rejected: {error}"));
             assert_eq!(facts.column_facts()[0].write_default(), Some(&variant));
             assert_eq!(facts.column_facts()[1].write_default(), None);
@@ -1631,66 +1626,54 @@ mod tests {
 
     #[test]
     fn spi5g_write_default_rejects_top_level_null() {
-        let error = facts_with_write_default(ConnectorColumnDefault::Null, 4_096)
+        let error = facts_with_write_default(ConnectorColumnDefault::Null)
             .expect_err("top-level NULL default is rejected");
         assert_eq!(error.kind(), super::super::ConnectorErrorKind::CorruptData);
     }
 
     #[test]
     fn spi5g_write_default_rejects_fixed_size_mismatch() {
-        let error = facts_with_write_default(
-            ConnectorColumnDefault::Fixed {
-                size: 4,
-                bytes: Bytes::from_static(b"abc"),
-            },
-            4_096,
-        )
+        let error = facts_with_write_default(ConnectorColumnDefault::Fixed {
+            size: 4,
+            bytes: Bytes::from_static(b"abc"),
+        })
         .expect_err("FIXED size must match its byte length");
         assert_eq!(error.kind(), super::super::ConnectorErrorKind::CorruptData);
     }
 
     #[test]
     fn spi5g_write_default_rejects_invalid_decimal() {
-        let error = facts_with_write_default(
-            ConnectorColumnDefault::Decimal {
-                unscaled: 1,
-                precision: 2,
-                scale: 5,
-            },
-            4_096,
-        )
+        let error = facts_with_write_default(ConnectorColumnDefault::Decimal {
+            unscaled: 1,
+            precision: 2,
+            scale: 5,
+        })
         .expect_err("decimal scale cannot exceed its precision");
         assert_eq!(error.kind(), super::super::ConnectorErrorKind::CorruptData);
     }
 
     #[test]
     fn spi5g_write_default_rejects_null_and_duplicate_map_keys() {
-        let null_key = facts_with_write_default(
-            ConnectorColumnDefault::Map(vec![(
-                ConnectorColumnDefault::Null,
-                ConnectorColumnDefault::Int32(1),
-            )]),
-            4_096,
-        )
+        let null_key = facts_with_write_default(ConnectorColumnDefault::Map(vec![(
+            ConnectorColumnDefault::Null,
+            ConnectorColumnDefault::Int32(1),
+        )]))
         .expect_err("map key cannot be NULL");
         assert_eq!(
             null_key.kind(),
             super::super::ConnectorErrorKind::CorruptData
         );
 
-        let duplicate_key = facts_with_write_default(
-            ConnectorColumnDefault::Map(vec![
-                (
-                    ConnectorColumnDefault::Int32(1),
-                    ConnectorColumnDefault::Int32(1),
-                ),
-                (
-                    ConnectorColumnDefault::Int32(1),
-                    ConnectorColumnDefault::Int32(2),
-                ),
-            ]),
-            4_096,
-        )
+        let duplicate_key = facts_with_write_default(ConnectorColumnDefault::Map(vec![
+            (
+                ConnectorColumnDefault::Int32(1),
+                ConnectorColumnDefault::Int32(1),
+            ),
+            (
+                ConnectorColumnDefault::Int32(1),
+                ConnectorColumnDefault::Int32(2),
+            ),
+        ]))
         .expect_err("duplicate map keys are rejected");
         assert_eq!(
             duplicate_key.kind(),
@@ -1704,38 +1687,17 @@ mod tests {
         for _ in 0..novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             nested = ConnectorColumnDefault::Array(vec![nested]);
         }
-        let error = facts_with_write_default(nested, 1 << 20)
-            .expect_err("value depth beyond the limit is rejected");
+        let error =
+            facts_with_write_default(nested).expect_err("value depth beyond the limit is rejected");
         assert_eq!(error.kind(), super::super::ConnectorErrorKind::CorruptData);
     }
 
     #[test]
-    fn spi5g_write_default_wide_tree_uses_original_payload_budget() {
+    fn wide_write_default_preserves_order() {
         let wide =
             ConnectorColumnDefault::Array((0..=16384).map(ConnectorColumnDefault::Int32).collect());
-        facts_with_write_default(wide.clone(), 1 << 20)
-            .expect("wide value fits the original payload budget");
-        let error = facts_with_write_default(wide, 4096).expect_err("payload budget exceeded");
-        assert_eq!(
-            error.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
-        );
-    }
-
-    #[test]
-    fn spi5g_write_default_bytes_are_charged_to_the_request_budget() {
-        // The same default is accepted under a generous budget and rejected
-        // once the budget only covers the fixed per-column cost.
-        let long_text = ConnectorColumnDefault::String(Arc::from("x".repeat(4_096).as_str()));
-        facts_with_write_default(long_text.clone(), 1 << 20)
-            .expect("accepted under a large budget");
-
-        let error = facts_with_write_default(long_text, 256)
-            .expect_err("write-default bytes count toward the request budget");
-        assert_eq!(
-            error.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
-        );
+        let facts = facts_with_write_default(wide.clone()).unwrap();
+        assert_eq!(facts.column_facts()[0].write_default(), Some(&wide));
     }
 
     #[test]
@@ -1775,7 +1737,6 @@ mod tests {
                 vec![Arc::from("CUSTOMER_SKETCH"), Arc::from("CUSTOMER_ID")],
             )],
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("valid facts");
 
@@ -1815,7 +1776,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("duplicate ordinal must be rejected");
 
@@ -1830,7 +1790,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec![2, 0],
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("partition source ordinals must be accepted");
 
@@ -1839,13 +1798,12 @@ mod tests {
 
     #[test]
     fn snapshot_source_preserves_column_facts_without_claiming_current_partition_membership() {
-        let current = facts_with_write_default(ConnectorColumnDefault::Int64(7), 8_192).unwrap();
+        let current = facts_with_write_default(ConnectorColumnDefault::Int64(7)).unwrap();
         let snapshot = ConnectorTablePlanningFacts::try_new_snapshot_source(
             &planning_schema(),
             current.column_facts().to_vec(),
             current.unique_constraints().to_vec(),
             current.foreign_key_constraints().to_vec(),
-            context(8_192).max_total_payload_bytes(),
         )
         .unwrap();
         assert_eq!(snapshot.column_facts(), current.column_facts());
@@ -1863,8 +1821,8 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_source_still_validates_defaults_and_charges_the_original_payload_budget() {
-        let facts = |value, budget| {
+    fn snapshot_source_validates_and_preserves_defaults() {
+        let facts = |value| {
             ConnectorTablePlanningFacts::try_new_snapshot_source(
                 &planning_schema(),
                 vec![
@@ -1874,23 +1832,16 @@ mod tests {
                 ],
                 Vec::new(),
                 Vec::new(),
-                context(budget).max_total_payload_bytes(),
             )
         };
         assert_eq!(
-            facts(ConnectorColumnDefault::Null, 8_192)
-                .unwrap_err()
-                .kind(),
+            facts(ConnectorColumnDefault::Null).unwrap_err().kind(),
             super::super::ConnectorErrorKind::CorruptData
         );
+        let value = ConnectorColumnDefault::String(Arc::from("x".repeat(4096)));
         assert_eq!(
-            facts(
-                ConnectorColumnDefault::String(Arc::from("x".repeat(4_096))),
-                256
-            )
-            .unwrap_err()
-            .kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
+            facts(value.clone()).unwrap().column_facts()[0].write_default(),
+            Some(&value)
         );
     }
 
@@ -1902,7 +1853,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec![1, 1],
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("duplicate partition source ordinal must be rejected");
         assert_eq!(
@@ -1916,7 +1866,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec![3],
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("out-of-range partition source ordinal must be rejected");
         assert_eq!(
@@ -1930,7 +1879,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             (0..=MAX_CONNECTOR_TABLE_PLANNING_FACT_PARTITION_SOURCE_COLUMNS as u32).collect(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("partition source ordinal count must be bounded");
         assert_eq!(
@@ -1953,7 +1901,7 @@ mod tests {
     }
 
     #[test]
-    fn spi5h_complete_write_input_round_trips_and_is_charged_to_the_budget() {
+    fn spi5h_complete_write_input_round_trips() {
         let facts = ConnectorTablePlanningFacts::try_new(
             &planning_schema(),
             vec![
@@ -1964,7 +1912,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("write-target type override must be accepted");
 
@@ -1973,66 +1920,21 @@ mod tests {
             facts.column_facts()[1].write_input(),
             Some(&test_write_input())
         );
-
-        // Same facts, but a budget that only covers the three plain column
-        // facts: the override must be what pushes the request over.
-        let plain_bytes = planning_facts_bytes(
-            &[ordinary_fact(0), ordinary_fact(1), ordinary_fact(2)],
-            &[],
-            &[],
-            &[],
-        );
-        let budget = ConnectorTablePlanningFacts::try_new(
-            &planning_schema(),
-            vec![
-                ordinary_fact(0),
-                ordinary_fact(1).with_write_input(Some(test_write_input())),
-                ordinary_fact(2),
-            ],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            context(plain_bytes).max_total_payload_bytes(),
-        )
-        .expect_err("write-target type override must count toward the payload budget");
-        assert_eq!(
-            budget.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
-        );
     }
 
     #[test]
-    fn spi5ef_table_planning_facts_reject_unknown_constraint_columns_and_budget_overflow() {
+    fn spi5ef_table_planning_facts_reject_unknown_constraint_columns() {
         let unknown_column = ConnectorTablePlanningFacts::try_new(
             &planning_schema(),
             Vec::new(),
             vec![ConnectorTableUniqueConstraint::new(vec![3])],
             Vec::new(),
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("unique constraint must reference a schema field");
         assert_eq!(
             unknown_column.kind(),
             super::super::ConnectorErrorKind::CorruptData
-        );
-
-        let budget = ConnectorTablePlanningFacts::try_new(
-            &planning_schema(),
-            Vec::new(),
-            Vec::new(),
-            vec![ConnectorTableForeignKeyConstraint::new(
-                vec![0],
-                referenced_table(),
-                vec![Arc::from("customer_id")],
-            )],
-            Vec::new(),
-            context(16).max_total_payload_bytes(),
-        )
-        .expect_err("facts must respect request budget");
-        assert_eq!(
-            budget.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
         );
     }
 
@@ -2073,7 +1975,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("planning facts")
     }
@@ -2107,7 +2008,6 @@ mod tests {
                 ),
             ],
             Some(Arc::from("table comment")),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("valid definition facts");
 
@@ -2137,7 +2037,6 @@ mod tests {
                 ),
             ],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("hidden or misaligned ordinal must fail");
         assert_eq!(
@@ -2158,7 +2057,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("invalid decimal must fail");
         assert_eq!(
@@ -2168,7 +2066,7 @@ mod tests {
     }
 
     #[test]
-    fn spi5ef_table_definition_facts_enforce_depth_and_payload_budget() {
+    fn spi5ef_table_definition_facts_enforce_depth_and_preserve_comments() {
         let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, true)]));
         let mut nested = ConnectorTableDefinitionType::String;
         for _ in 0..novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
@@ -2179,28 +2077,25 @@ mod tests {
             &ConnectorTablePlanningFacts::empty(),
             vec![ConnectorTableDefinitionColumn::new(0, nested, true, None)],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("excessive type depth must fail");
         assert_eq!(depth.kind(), super::super::ConnectorErrorKind::CorruptData);
 
-        let budget = ConnectorTableDefinitionFacts::try_new(
+        let text: Arc<str> = "metadata".repeat(9 << 20).into();
+        let facts = ConnectorTableDefinitionFacts::try_new(
             &schema,
             &ConnectorTablePlanningFacts::empty(),
             vec![ConnectorTableDefinitionColumn::new(
                 0,
                 ConnectorTableDefinitionType::String,
                 true,
-                Some(Arc::from("a comment larger than the budget")),
+                Some(text.clone()),
             )],
-            None,
-            context(32).max_total_payload_bytes(),
+            Some("table".into()),
         )
-        .expect_err("definition facts must respect the request budget");
-        assert_eq!(
-            budget.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
-        );
+        .unwrap();
+        assert_eq!(facts.columns()[0].comment(), Some(text.as_ref()));
+        assert_eq!(facts.table_comment(), Some("table"));
     }
 
     #[test]
@@ -2219,7 +2114,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("missing ordinal must fail");
         assert_eq!(
@@ -2241,7 +2135,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("nullability mismatch must fail");
         assert_eq!(
@@ -2268,7 +2161,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("case-insensitive duplicate struct fields must fail");
         assert_eq!(
@@ -2292,7 +2184,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("zero fixed-binary length must fail");
         assert_eq!(fixed.kind(), super::super::ConnectorErrorKind::CorruptData);
@@ -2315,9 +2206,8 @@ mod tests {
                 None,
             )],
             None,
-            context(1 << 22).max_total_payload_bytes(),
         )
-        .expect("wide definition fits the original payload budget");
+        .expect("valid wide definition");
         assert_eq!(wide.columns().len(), 1);
     }
 }

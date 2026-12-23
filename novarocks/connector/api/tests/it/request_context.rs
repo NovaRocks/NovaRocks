@@ -16,46 +16,31 @@
 // under the License.
 
 use bytes::Bytes;
-use novarocks_connector_api::connector::{ConnectorRequestContext, ExternalMutationEvidence};
+use novarocks_connector_api::connector::{
+    ConnectorOperationControl, ConnectorRequestContext, ExternalMutationEvidence,
+};
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogName, ConnectorErrorKind, ConnectorMutationOperationId,
-    ConnectorName, LocalConnectorBindingEpoch, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
+    ConnectorName, LocalConnectorBindingEpoch, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
 };
 use std::time::{Duration, Instant};
 
 #[test]
-fn request_context_rejects_an_unbounded_payload_budget() {
-    let deadline = Instant::now() + Duration::from_secs(1);
-    assert_eq!(
-        ConnectorRequestContext::try_new(
-            deadline,
-            novarocks_resource_api::stop::StopSource::new().view(),
-            0,
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .err()
-        .expect("a zero handle budget would make admission ambiguous")
-        .kind(),
-        ConnectorErrorKind::InvalidRequest
-    );
-}
-
-#[test]
-fn request_context_allows_a_query_budget_for_multiple_handles() {
+fn request_context_preserves_the_operation_deadline_and_stop_signal() {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
-        Instant::now() + Duration::from_secs(1),
-        novarocks_resource_api::stop::StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES * 2,
+        deadline,
+        stop.view(),
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
-    .expect("a query budget may cover more than one bounded handle");
-
+    .unwrap();
+    assert_eq!(context.deadline(), deadline);
+    context.check_active().unwrap();
+    stop.request_stop();
     assert_eq!(
-        context.max_total_payload_bytes(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES * 2
+        context.check_active().unwrap_err().kind(),
+        ConnectorErrorKind::Cancelled
     );
 }
 

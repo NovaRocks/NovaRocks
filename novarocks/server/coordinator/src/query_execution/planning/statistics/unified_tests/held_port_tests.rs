@@ -304,8 +304,6 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

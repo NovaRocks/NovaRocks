@@ -3818,8 +3818,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            64 * 1024,
-            256 * 1024,
             identity,
         )
         .expect("context")
@@ -4590,8 +4588,6 @@ mod tests {
             request.context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stop.view(),
-                65536,
-                262144,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -5604,8 +5600,6 @@ mod tests {
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stop.view(),
-                65536,
-                262144,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -5740,8 +5734,6 @@ mod tests {
                             Duration::from_secs(1)
                         },
                     stop.view(),
-                    65536,
-                    262144,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
@@ -6264,8 +6256,6 @@ mod tests {
                         Duration::from_millis(100)
                     },
                 stop.view(),
-                65536,
-                131072,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -6585,8 +6575,6 @@ mod tests {
                         Instant::now() + Duration::from_secs(30)
                     },
                     stop.view(),
-                    65536,
-                    131072,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
@@ -6620,8 +6608,6 @@ mod tests {
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stop.view(),
-                65536,
-                131072,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -6768,8 +6754,6 @@ mod tests {
             let stopped = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stop.view(),
-                65536,
-                131072,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -6893,8 +6877,6 @@ mod tests {
                             Duration::from_millis(100)
                         },
                     stop.view(),
-                    65536,
-                    131072,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
@@ -8081,8 +8063,6 @@ mod tests {
                 request.context = ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(if timed_out { 2 } else { 20 }),
                     stop.view(),
-                    64 * 1024,
-                    256 * 1024,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
@@ -8329,8 +8309,6 @@ mod tests {
         request.context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(20),
             stop.view(),
-            64 * 1024,
-            256 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -9500,8 +9478,6 @@ mod tests {
         cancelled.context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             stopped.view(),
-            64 * 1024,
-            256 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -9515,8 +9491,6 @@ mod tests {
         expired.context = ConnectorRequestContext::try_new(
             Instant::now() - Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            64 * 1024,
-            256 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -12745,8 +12719,6 @@ mod tests {
         request.context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
             stop.view(),
-            65536,
-            131072,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

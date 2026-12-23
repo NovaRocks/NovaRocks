@@ -552,8 +552,6 @@ fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort()
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

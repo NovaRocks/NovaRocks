@@ -75,7 +75,7 @@ impl IcebergMetadata {
         let observation = self.statement_observation(original, context)?;
         let complete = observation.snapshots == SnapshotLoading::All;
         Ok((
-            read_reference_facts_with_coverage(observation.access.metadata(), context, complete)?,
+            read_reference_facts_with_coverage(observation.access.metadata(), complete)?,
             complete,
         ))
     }

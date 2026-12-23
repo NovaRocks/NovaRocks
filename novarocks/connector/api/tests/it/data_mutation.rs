@@ -45,8 +45,6 @@ fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        16 * 1024 * 1024,
-        64 * 1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
@@ -445,8 +443,6 @@ fn plan(
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            2048,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context"),

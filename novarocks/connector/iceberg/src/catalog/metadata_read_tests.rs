@@ -32,8 +32,6 @@ fn request_context(budget: Duration, stop: &StopSource) -> ConnectorRequestConte
     ConnectorRequestContext::try_new(
         Instant::now() + budget,
         stop.view(),
-        65536,
-        262144,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()

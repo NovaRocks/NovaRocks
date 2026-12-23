@@ -1810,8 +1810,6 @@ pub(crate) mod tests {
         novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(2),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -2005,8 +2003,6 @@ pub(crate) mod tests {
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + budget,
                 stop.view(),
-                1024,
-                4096,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();

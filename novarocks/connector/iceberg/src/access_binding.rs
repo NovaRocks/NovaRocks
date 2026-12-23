@@ -1896,8 +1896,6 @@ mod tests {
         let request = ConnectorRequestContext::try_new(
             deadline,
             novarocks_resource_api::stop::StopSource::new().view(),
-            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("connector request");
@@ -2059,8 +2057,6 @@ mod tests {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(1),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                1024,
-                2048,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
@@ -2123,8 +2119,6 @@ mod tests {
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(1),
                     novarocks_resource_api::stop::StopSource::new().view(),
-                    1024,
-                    2048,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap()
@@ -2161,8 +2155,6 @@ mod tests {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(1),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                1024,
-                2048,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
@@ -2676,8 +2668,6 @@ mod tests {
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            2048,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")

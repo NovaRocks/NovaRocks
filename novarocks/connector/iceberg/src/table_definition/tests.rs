@@ -15,28 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::time::{Duration, Instant};
-
 use arrow::datatypes::{DataType, Field as ArrowField, Schema as ArrowSchema};
-use novarocks_connector_types::{
-    ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+use novarocks_connector_types::{ConnectorTableColumnPlanningFact, ConnectorTableColumnRole};
 
 use crate::iceberg::spec::{NestedField, StructType};
 
 use super::*;
-
-fn context() -> ConnectorRequestContext {
-    ConnectorRequestContext::try_new(
-        Instant::now() + Duration::from_secs(10),
-        novarocks_resource_api::stop::StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-        novarocks_connector_types::testkit::statement_operation_identity(),
-    )
-    .expect("context")
-}
 
 #[test]
 fn projects_fixed_nested_uuid_and_timestamp_types() {
@@ -146,18 +130,11 @@ fn definition_facts_exclude_hidden_system_columns() {
         Vec::new(),
         Vec::new(),
         Vec::new(),
-        context().max_total_payload_bytes(),
     )
     .expect("planning facts");
 
-    let facts = table_definition_facts(
-        &iceberg_schema,
-        &arrow_schema,
-        &planning_facts,
-        None,
-        &context(),
-    )
-    .expect("definition facts");
+    let facts = table_definition_facts(&iceberg_schema, &arrow_schema, &planning_facts, None)
+        .expect("definition facts");
 
     assert_eq!(facts.columns().len(), 2);
     assert_eq!(facts.columns()[0].field_ordinal(), 0);

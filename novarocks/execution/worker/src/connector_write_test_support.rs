@@ -277,8 +277,6 @@ pub fn test_request_context() -> novarocks_connector_api::connector::ConnectorRe
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         never_cancelled(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         crate::connector_scan_test_support::test_support::operation_identity(),
     )
     .expect("request context")

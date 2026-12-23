@@ -349,7 +349,6 @@ mod tests {
             vec![],
             vec![],
             vec![],
-            crate::connector::test_request_context().max_total_payload_bytes(),
         )
         .expect("valid planning facts");
 
@@ -380,7 +379,6 @@ mod tests {
             )],
             vec![],
             vec![],
-            crate::connector::test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
         assert!(

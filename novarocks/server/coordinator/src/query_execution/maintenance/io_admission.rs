@@ -1696,8 +1696,6 @@ mod original_governor_tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             stop.view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -1968,8 +1966,6 @@ mod original_governor_tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             business_stop.view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -2096,8 +2092,6 @@ mod original_governor_tests {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 stopped.view(),
-                novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
@@ -2694,8 +2688,6 @@ mod original_governor_tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             stop.view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()

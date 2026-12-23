@@ -186,15 +186,10 @@ impl EvidenceContext {
         } else {
             // Keep the original no-MIO capability boundary: do not copy an
             // attempt source, credential collector or request-scope extension.
-            let mut request = ConnectorRequestContext::try_new(
-                deadline,
-                stop,
-                original.max_handle_payload_bytes(),
-                original.max_total_payload_bytes(),
-                original.identity().clone(),
-            )?
-            .with_publication_from(original)?
-            .after_external_effect();
+            let mut request =
+                ConnectorRequestContext::try_new(deadline, stop, original.identity().clone())?
+                    .with_publication_from(original)?
+                    .after_external_effect();
             if let Some(resolver) = original.storage_resolver() {
                 request = request.with_storage_resolver(std::sync::Arc::clone(resolver));
             }
@@ -360,8 +355,6 @@ pub(crate) mod tests {
         let original = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             business_stop.view(),
-            64,
-            128,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -389,9 +382,6 @@ pub(crate) mod tests {
             necessary.necessary_finalization_deadline_cap(),
             Some(grant.deadline())
         );
-
-        assert_eq!(necessary.max_handle_payload_bytes(), 64);
-        assert_eq!(necessary.max_total_payload_bytes(), 128);
 
         // The original phase may carry a host-owned stop. Only this stop,
         // never the already-cancelled business stop, survives nesting.

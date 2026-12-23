@@ -257,8 +257,6 @@ fn test_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        1024,
-        4096,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
@@ -268,8 +266,6 @@ pub(super) fn table_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        64 * 1024,
-        256 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("table context")
@@ -894,8 +890,6 @@ fn unknown_outcome_reconciliation_uses_a_fresh_owner_after_client_cancellation()
     let original_context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         original_cancellation.view(),
-        1024,
-        4096,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("original context");
@@ -1076,8 +1070,6 @@ fn admission_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        1024,
-        4096,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")

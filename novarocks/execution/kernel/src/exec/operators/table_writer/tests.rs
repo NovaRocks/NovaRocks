@@ -31,7 +31,6 @@ use novarocks_connector_api::connector::write_stack::{
 };
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogVersion, ConnectorError, ConnectorErrorKind, ConnectorName,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
 };
 use novarocks_local_program::SlotId;
 use novarocks_resource_api::stop::StopSource;
@@ -646,8 +645,6 @@ pub(crate) fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(60),
         StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request context")

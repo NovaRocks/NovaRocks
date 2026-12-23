@@ -28,7 +28,6 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{
     CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
     CatalogName, CatalogProperties, CatalogVersion, ConnectorName, CredentialConsumerRole,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
     StorageCredentialScopePrefix,
 };
 use novarocks_execution_types::{AttemptId, QueryId};
@@ -981,8 +980,6 @@ fn connector_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(5),
         novarocks_resource_api::stop::StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("valid test Connector context")

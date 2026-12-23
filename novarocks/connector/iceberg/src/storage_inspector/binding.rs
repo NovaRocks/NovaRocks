@@ -18,7 +18,6 @@
 //! Resolves MV source paths against the table observation that authored SQL's schema.
 
 use std::collections::BTreeMap;
-use std::mem::size_of;
 
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
@@ -46,7 +45,6 @@ use crate::source_type::project_source_type;
 
 use super::{
     IcebergStorageInspector, corrupt, exact_schema_version, iceberg_object_id_from_uuid, invalid,
-    reserve_bytes,
 };
 
 impl IcebergStorageInspector {
@@ -134,9 +132,7 @@ fn project_source_binding(
 ) -> Result<MvSourceBindingObservation, ConnectorError> {
     let control = context.original_operation_control();
     control.check_active()?;
-    let mut budget = 0;
     let object_id = iceberg_object_id_from_uuid(table.uuid().to_string())?;
-    reserve_bytes(context, &mut budget, object_id.as_bytes().len())?;
     let binding = crate::document_storage::keyed::view::mv_binding_root(table)
         .map_err(crate::document_storage::observation::keyed_read_error)?;
     let object_kind = if binding.is_some() {
@@ -157,7 +153,6 @@ fn project_source_binding(
         .get(TableProperties::PROPERTY_DEFAULT_NAME_MAPPING)
         .map(|raw| {
             control.check_active()?;
-            reserve_bytes(context, &mut budget, raw.len())?;
             parse_name_mapping(raw).map_err(corrupt)
         })
         .transpose()?;
@@ -166,10 +161,8 @@ fn project_source_binding(
         .map(encode_name_mapping)
         .transpose()
         .map_err(corrupt)?;
-    let read_mapping = ReadNameMapping::new(mapping.as_ref(), schema, &mut |bytes| {
-        control.check_active()?;
-        reserve_bytes(context, &mut budget, bytes)
-    })?;
+    let read_mapping =
+        ReadNameMapping::new(mapping.as_ref(), schema, &mut |_| control.check_active())?;
     let nominal = if paths.is_empty() {
         ScalarIntegerDomains::default()
     } else {
@@ -179,7 +172,7 @@ fn project_source_binding(
     let mut bindings = Vec::new();
     let mut by_ids = BTreeMap::new();
     for path in paths {
-        let selected = resolve_path(schema.as_struct(), path, &control, context, &mut budget)?;
+        let selected = resolve_path(schema.as_struct(), path, &control)?;
         let leaf = selected.leaf();
         let leaf_kind = field_kind(&leaf.field_type);
         if leaf_kind != MvSourceFieldKind::Scalar && !path.whole_subtree {
@@ -187,9 +180,7 @@ fn project_source_binding(
                 "MV source container access must name a whole subtree",
             ));
         }
-        let leaf_type = project_source_type(&leaf.field_type, &control, |bytes| {
-            reserve_bytes(context, &mut budget, bytes)
-        })?;
+        let leaf_type = project_source_type(&leaf.field_type, &control)?;
         let fields = selected
             .fields
             .iter()
@@ -209,20 +200,15 @@ fn project_source_binding(
                 std::iter::once(&selected),
                 &control,
                 context,
-                &mut budget,
             )?;
             write_ids(&mut fact, &selected.ids);
             fact.boolean(leaf_kind != MvSourceFieldKind::Scalar);
             read_mapping.write_for_fields(
                 &mut fact,
                 selected.ids.iter().copied().chain(consumed.keys().copied()),
-                &mut |bytes| {
-                    control.check_active()?;
-                    reserve_bytes(context, &mut budget, bytes)
-                },
+                &mut |_| control.check_active(),
             )?;
             let bytes = fact.finish();
-            reserve_bytes(context, &mut budget, bytes.len())?;
             MvSourceBindingFact::from_canonical_bytes(bytes)
         };
         by_ids.insert(selected.ids.clone(), resolved.len());
@@ -256,7 +242,6 @@ fn project_source_binding(
             });
         }
         let bytes = binding.leaf_type.canonical_bytes();
-        reserve_bytes(context, &mut budget, bytes.len())?;
         source_types.bytes(&bytes);
     }
 
@@ -271,30 +256,24 @@ fn project_source_binding(
         by_ids.values().map(|index| &resolved[*index]),
         &control,
         context,
-        &mut budget,
     )?;
-    let mut finish = |writer: CanonicalFactWriter| {
-        let bytes = writer.finish();
-        reserve_bytes(context, &mut budget, bytes.len())?;
-        Ok::<_, ConnectorError>(MvSourceBindingFact::from_canonical_bytes(bytes))
-    };
+    let finish =
+        |writer: CanonicalFactWriter| MvSourceBindingFact::from_canonical_bytes(writer.finish());
 
     Ok(MvSourceBindingObservation {
         catalog_instance,
         object_id,
         object_kind,
         paths: bindings,
-        object_fact: finish(object)?,
-        path_fact: finish(field_paths)?,
-        type_fact: finish(source_types)?,
-        read_declarations_fact: finish(declarations)?,
-        complete_name_mapping: canonical_mapping
-            .map(|mapping| {
-                let mut fact = writer("novarocks.iceberg.mv-source-complete-name-mapping");
-                fact.text(&mapping);
-                finish(fact)
-            })
-            .transpose()?,
+        object_fact: finish(object),
+        path_fact: finish(field_paths),
+        type_fact: finish(source_types),
+        read_declarations_fact: finish(declarations),
+        complete_name_mapping: canonical_mapping.map(|mapping| {
+            let mut fact = writer("novarocks.iceberg.mv-source-complete-name-mapping");
+            fact.text(&mapping);
+            finish(fact)
+        }),
         endpoint_visibility: snapshot
             .map_or(MvSourceEndpointVisibility::NoSnapshot, |snapshot_id| {
                 MvSourceEndpointVisibility::Unproven { snapshot_id }
@@ -306,24 +285,16 @@ fn resolve_path<'a>(
     root: &'a StructType,
     path: &MvSourceFieldPath,
     control: &dyn ConnectorOperationControl,
-    context: &ConnectorRequestContext,
-    budget: &mut usize,
 ) -> Result<ResolvedPath<'a>, ConnectorError> {
     let Some((leaf, ancestors)) = path.fields.split_last() else {
         return Err(invalid("MV source field path is empty"));
     };
-    reserve_bytes(context, budget, size_of::<MvSourcePathBinding>())?;
     let mut fields = Vec::new();
     let mut ids = Vec::new();
     let mut structure = root;
     for coordinate in ancestors.iter().chain(std::iter::once(leaf)) {
         control.check_active()?;
         // One retained header and its encoded ID, plus the private lookup IDs.
-        reserve_bytes(
-            context,
-            budget,
-            size_of::<MvSourceFieldBinding>() + size_of::<i32>() * 3,
-        )?;
         let ordinal = usize::try_from(coordinate.ordinal)
             .map_err(|_| invalid("MV source field ordinal cannot index the observed schema"))?;
         let field = structure
@@ -375,11 +346,10 @@ fn read_declarations<'a>(
     paths: impl Iterator<Item = &'a ResolvedPath<'a>> + Clone,
     control: &dyn ConnectorOperationControl,
     context: &ConnectorRequestContext,
-    budget: &mut usize,
 ) -> Result<(CanonicalFactWriter, BTreeMap<i32, &'a NestedField>), ConnectorError> {
     let mut consumed = BTreeMap::new();
     for path in paths.clone() {
-        add_consumed_subtree(path.leaf(), &mut consumed, control, context, budget)?;
+        add_consumed_subtree(path.leaf(), &mut consumed, control)?;
     }
 
     let fields = consumed
@@ -403,7 +373,6 @@ fn read_declarations<'a>(
             &field.field_type,
             field.initial_default.as_ref(),
             context,
-            budget,
         )?;
     }
 
@@ -423,7 +392,7 @@ fn read_declarations<'a>(
         write_ids(&mut fact, &path.ids);
         fact.i32(field.id);
         let literal = project_ancestor_default(field, &path.fields[index + 1..], control)?;
-        write_typed_default(&mut fact, &path.leaf().field_type, literal, context, budget)?;
+        write_typed_default(&mut fact, &path.leaf().field_type, literal, context)?;
     }
     Ok((fact, consumed))
 }
@@ -432,26 +401,23 @@ fn add_consumed_subtree<'a>(
     field: &'a NestedField,
     consumed: &mut BTreeMap<i32, &'a NestedField>,
     control: &dyn ConnectorOperationControl,
-    context: &ConnectorRequestContext,
-    budget: &mut usize,
 ) -> Result<(), ConnectorError> {
     control.check_active()?;
     if consumed.insert(field.id, field).is_some() {
         return Ok(());
     }
-    reserve_bytes(context, budget, size_of::<(i32, &NestedField)>())?;
     match field.field_type.as_ref() {
         Type::Struct(children) => {
             for child in children.fields() {
-                add_consumed_subtree(child, consumed, control, context, budget)?;
+                add_consumed_subtree(child, consumed, control)?;
             }
         }
         Type::List(list) => {
-            add_consumed_subtree(&list.element_field, consumed, control, context, budget)?;
+            add_consumed_subtree(&list.element_field, consumed, control)?;
         }
         Type::Map(map) => {
-            add_consumed_subtree(&map.key_field, consumed, control, context, budget)?;
-            add_consumed_subtree(&map.value_field, consumed, control, context, budget)?;
+            add_consumed_subtree(&map.key_field, consumed, control)?;
+            add_consumed_subtree(&map.value_field, consumed, control)?;
         }
         Type::Primitive(_) | Type::Variant(_) => {}
     }
@@ -497,7 +463,6 @@ fn write_typed_default(
     field_type: &Type,
     literal: Option<&Literal>,
     context: &ConnectorRequestContext,
-    budget: &mut usize,
 ) -> Result<(), ConnectorError> {
     // The actual field type is independently sealed in A3. Use Iceberg's
     // typed literal encoder for A4, with field IDs and JSON values only.
@@ -516,7 +481,6 @@ fn write_typed_default(
         }
         let encoded = serde_json::to_vec(&value)
             .map_err(|cause| corrupt(format!("encode MV source initial default JSON: {cause}")))?;
-        reserve_bytes(context, budget, encoded.len())?;
         fact.bytes(&encoded);
     }
     Ok(())

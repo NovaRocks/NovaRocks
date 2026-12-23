@@ -130,7 +130,7 @@ pub(crate) fn finish_change_window(
         .partition_specs_iter()
         .all(|spec| spec.is_unpartitioned());
     let mut impact =
-        (!unpartitioned).then(|| ConnectorChangeWindowPartitionImpactBuilder::new(false, context));
+        (!unpartitioned).then(|| ConnectorChangeWindowPartitionImpactBuilder::new(false));
     let mut has_difference = false;
     let mut negative_weight = ConnectorChangeWindowNegativeWeight::Absent;
     let mut volume = ConnectorChangeWindowVolume {

@@ -586,7 +586,6 @@ impl SourceFixture {
             })
             .collect();
         let schema = Arc::new(Schema::new(fields));
-        let context = crate::connector::test_request_context();
         let column_facts = schema
             .fields()
             .iter()
@@ -609,17 +608,9 @@ impl SourceFixture {
                 column_facts,
                 vec![],
                 vec![],
-                context.max_total_payload_bytes(),
             )
         } else {
-            ConnectorTablePlanningFacts::try_new(
-                &schema,
-                column_facts,
-                vec![],
-                vec![],
-                vec![],
-                context.max_total_payload_bytes(),
-            )
+            ConnectorTablePlanningFacts::try_new(&schema, column_facts, vec![], vec![], vec![])
         }
         .unwrap();
         let result = crate::connector::schema_creation::declared_test_metadata_with_creation(
@@ -841,7 +832,7 @@ impl ConnectorMetadata for SourceFixture {
     fn observed_read_references(
         &self,
         original: &ConnectorTableMetadata,
-        context: &ConnectorRequestContext,
+        _context: &ConnectorRequestContext,
     ) -> Result<(ConnectorReadReferenceFacts, bool), ConnectorError> {
         assert_eq!(original.identity, self.current.view.table);
         assert_eq!(original.table.payload().as_ref(), b"original-target-11");
@@ -859,7 +850,6 @@ impl ConnectorMetadata for SourceFixture {
                 snapshot_id: snapshot,
             }],
             Some(snapshot),
-            context.max_total_payload_bytes(),
         )?;
         Ok((facts, true))
     }

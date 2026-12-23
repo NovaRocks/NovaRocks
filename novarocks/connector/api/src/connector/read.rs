@@ -35,6 +35,9 @@ use super::{
 };
 
 const CHANGE_PARTITION_IMPACT_BYTES: usize = 16;
+// This bound only controls collection of an optional hint. Exhaustion discards
+// both sets; the caller still validates the complete change window.
+const PARTITION_HINT_BYTES: usize = 64 << 20;
 const CHANGE_PARTITION_BYTES: usize = 16;
 const CHANGE_PARTITION_FIELD_BYTES: usize = 24;
 
@@ -243,10 +246,9 @@ impl ConnectorChangeWindowExactPartitionImpact {
     }
 }
 
-/// Retains only the canonical entries that fit the request's optional impact budget.
+/// Retains only the canonical entries that fit the optional partition hint budget.
 pub struct ConnectorChangeWindowPartitionImpactBuilder {
     has_row_deletes: bool,
-    max_bytes: usize,
     partitions: Option<RetainedChangePartitions>,
 }
 
@@ -257,17 +259,13 @@ struct RetainedChangePartitions {
 }
 
 impl ConnectorChangeWindowPartitionImpactBuilder {
-    pub fn new(has_row_deletes: bool, context: &ConnectorRequestContext) -> Self {
-        let max_bytes = context.max_total_payload_bytes();
+    pub fn new(has_row_deletes: bool) -> Self {
         Self {
             has_row_deletes,
-            max_bytes,
-            partitions: (CHANGE_PARTITION_IMPACT_BYTES <= max_bytes).then(|| {
-                RetainedChangePartitions {
-                    bytes: CHANGE_PARTITION_IMPACT_BYTES,
-                    added: BTreeSet::new(),
-                    removed: BTreeSet::new(),
-                }
+            partitions: Some(RetainedChangePartitions {
+                bytes: CHANGE_PARTITION_IMPACT_BYTES,
+                added: BTreeSet::new(),
+                removed: BTreeSet::new(),
             }),
         }
     }
@@ -314,7 +312,7 @@ impl ConnectorChangeWindowPartitionImpactBuilder {
             .0
             .payload_bytes()
             .and_then(|candidate_bytes| (bytes - previous_bytes).checked_add(candidate_bytes));
-        if let Some(new_bytes) = new_bytes.filter(|bytes| *bytes <= self.max_bytes) {
+        if let Some(new_bytes) = new_bytes.filter(|bytes| *bytes <= PARTITION_HINT_BYTES) {
             side.replace(candidate);
             partitions.bytes = new_bytes;
         } else {

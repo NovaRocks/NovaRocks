@@ -534,7 +534,7 @@ fn statistics_request(
     >,
 ) -> novarocks_connector_api::connector::StatisticsReadRequest {
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_connector_types::{ConnectorTableHandle, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES};
+    use novarocks_connector_types::ConnectorTableHandle;
     use novarocks_connector_types::{
         StatisticsDataVersion, StatisticsMetric, StatisticsMetricRequest,
     };
@@ -554,8 +554,6 @@ fn statistics_request(
         context: ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context"),

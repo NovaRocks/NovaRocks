@@ -1534,8 +1534,6 @@ mod tests {
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_millis(10),
                 stop.view(),
-                1024,
-                4096,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -1598,8 +1596,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + Duration::from_secs(5),
             stop.view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -1761,8 +1757,6 @@ mod tests {
             context: ConnectorRequestContext::try_new(
                 std::time::Instant::now() + Duration::from_secs(30),
                 StopSource::new().view(),
-                64 * 1024,
-                1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .expect("request context"),
@@ -1975,8 +1969,6 @@ mod tests {
             let context = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + Duration::from_secs(30),
                 stop.view(),
-                64 * 1024,
-                256 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -2088,8 +2080,6 @@ mod evidence_tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            64 * 1024,
-            1024 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2187,8 +2177,6 @@ mod evidence_tests {
             let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                64 * 1024,
-                1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -2689,8 +2677,6 @@ mod evidence_tests {
             let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                64 * 1024,
-                1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();

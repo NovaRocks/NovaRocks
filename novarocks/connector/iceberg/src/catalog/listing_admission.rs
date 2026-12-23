@@ -167,8 +167,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -657,8 +655,6 @@ mod original_outcome_tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()

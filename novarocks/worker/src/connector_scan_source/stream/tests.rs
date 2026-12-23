@@ -32,8 +32,6 @@ fn runtime_stream_requires_the_actual_task_source_before_construction() {
     let request = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         StopSource::new().view(),
-        1 << 20,
-        1 << 22,
         novarocks_connector_types::OperationIdentity::Statement(
             novarocks_connector_types::ConnectorIdentity::new(
                 "alice",
@@ -465,8 +463,6 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             StopSource::new().view(),
-            1 << 20,
-            1 << 22,
             novarocks_connector_types::OperationIdentity::Statement(
                 novarocks_connector_types::ConnectorIdentity::new(
                     "alice",

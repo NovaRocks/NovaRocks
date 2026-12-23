@@ -230,8 +230,6 @@ async fn real_writer_fragment(
             context: ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(60),
                 stop.view(),
-                64 * 1024,
-                1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),

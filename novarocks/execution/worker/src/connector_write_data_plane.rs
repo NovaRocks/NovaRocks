@@ -720,8 +720,6 @@ mod tests {
                     context: ConnectorRequestContext::try_new(
                         deadline,
                         stop.view(),
-                        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                         crate::connector_scan_test_support::test_support::operation_identity(),
                     )
                     .unwrap(),

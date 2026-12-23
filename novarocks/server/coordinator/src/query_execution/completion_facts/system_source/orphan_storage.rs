@@ -313,8 +313,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
             StopSource::new().view(),
-            65536,
-            262144,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

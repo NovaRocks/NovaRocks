@@ -21,7 +21,6 @@ mod data_mutation;
 mod maintenance_values;
 mod page_stream_cooperation;
 mod read_negotiation;
-mod reference_budget;
 mod request_context;
 mod request_stop;
 mod scan_output_policy;

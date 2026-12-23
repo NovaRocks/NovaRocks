@@ -233,8 +233,6 @@ async fn catalog_requests_send_raw_json_and_bind_the_exact_encoded_target() {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            64 * 1024,
-            1024 * 1024,
             statement_operation_identity(),
         )
         .unwrap();
