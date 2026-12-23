@@ -13,6 +13,9 @@ pub(super) fn declaration() -> ScenarioDeclaration {
 // individual build (32-35 MB). Keep the 135 MiB process bound so FE
 // arbitration still follows a purge.
 pub(super) const LAYOUT: Layout = Layout(150, 83, 52);
+pub(super) const HOLD: &str =
+    novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
+
 pub(super) fn loads() -> Vec<Load> {
     vec![Load {
         name: "arbitration",
