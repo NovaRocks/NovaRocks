@@ -636,6 +636,7 @@ impl RpcTrustFixtureMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcTrustFixture {
     deployment_id: String,
+    generated_environment: bool,
     mode: RpcTrustFixtureMode,
     advertise_host: String,
     announcement_proxy: bool,
@@ -656,12 +657,14 @@ impl RpcTrustFixture {
             .map_err(anyhow::Error::msg)
             .context("configure explicit RPC trust environment")?;
         self.deployment_id = id.to_owned();
+        self.generated_environment = false;
         Ok(self)
     }
 
     pub fn plaintext_ip() -> Self {
         Self {
             deployment_id: fixture_environment(),
+            generated_environment: true,
             announcement_proxy: false,
             primary: PrimaryFixture::default(),
             mode: RpcTrustFixtureMode::Plaintext,
@@ -672,6 +675,7 @@ impl RpcTrustFixture {
     pub fn automatic_dns() -> Self {
         Self {
             deployment_id: fixture_environment(),
+            generated_environment: true,
             announcement_proxy: false,
             primary: PrimaryFixture::default(),
             mode: RpcTrustFixtureMode::Automatic,
@@ -689,6 +693,7 @@ impl RpcTrustFixture {
     pub fn pem_ip() -> Self {
         Self {
             deployment_id: fixture_environment(),
+            generated_environment: true,
             announcement_proxy: false,
             primary: PrimaryFixture::default(),
             mode: RpcTrustFixtureMode::Pem,
@@ -3981,6 +3986,18 @@ impl CrossProcessCluster {
         let effective_launch_config_evidence =
             effective_launch_config::build_effective_launch_config_evidence(
                 effective_launch_config::EffectiveLaunchConfigInput {
+                    allocations: reserved.as_ref().map(|_| {
+                        effective_launch_config::LaunchAllocations {
+                            runtime: &runtime,
+                            advertised_data: &be_grpc_ports,
+                            advertised_control: &be_control_grpc_ports,
+                            proxy_discovery: discovery_uri.as_deref(),
+                            generated_environment: rpc_trust_fixture
+                                .fixture
+                                .generated_environment
+                                .then_some(rpc_trust_fixture.fixture.deployment_id.as_str()),
+                        }
+                    }),
                     binary: &binary,
                     launch_profile,
                     runtime_dir: runtime_dir.path(),

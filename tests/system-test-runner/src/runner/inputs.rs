@@ -95,10 +95,22 @@ impl Checks {
         for scenario in members(batches) {
             let declaration = scenario.declaration();
             self.select(scenario, "scenario inputs");
-            // Rust sources have already been compiled. Check the declared
-            // auxiliary scripts, client sources and data files before launch.
+            // Only check external assets here. The MV Scala bodies and
+            // native JSON templates are compiled into the runner.
             for file in &declaration.owned_inputs {
-                if !file.path.ends_with(".rs") && self.files.insert(file.path.clone()) {
+                let external = match Path::new(&file.path)
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                {
+                    Some("scala") => {
+                        file.path.starts_with("tests/sql/fixtures/")
+                            || file.path.contains("/trino_interop/")
+                    }
+                    Some("json") => file.path.ends_with("/inputs/cl-listing-freeze-v3.json"),
+                    Some("py" | "sh" | "java" | "xml" | "properties" | "toml") => true,
+                    _ => false,
+                };
+                if external && self.files.insert(file.path.clone()) {
                     self.input.clone_from(&file.path);
                     let path = repository.join(&file.path);
                     ensure!(path.is_file(), "missing System input {}", file.path);

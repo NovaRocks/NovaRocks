@@ -149,7 +149,7 @@ pub struct ScenarioDeclaration {
     pub heavy: Option<ScenarioHeavyReason>,
     #[serde(skip)]
     pub paused_reason: Option<&'static str>,
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) programs: Vec<&'static str>,
     pub fixture: ScenarioFixture,
     pub conditions: ScenarioConditions,
@@ -253,9 +253,7 @@ pub enum ScenarioFixture {
     PrivateRest,
     PrivateLocalWarehouseRest,
     PrivateRestWithSpark,
-    #[serde(rename = "private-rest")]
     PublicationRest,
-    #[serde(rename = "private-local-warehouse-rest")]
     PrivateLocalMvRest,
     PublishedRest,
     PublishedDataset,

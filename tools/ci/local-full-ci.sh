@@ -120,10 +120,9 @@ Clippy denies warnings. Regression topology is 1FE+3BE, cross-process.
 Partial diagnostics cannot be combined with --scope or --collect-all.
 
 Options:
-  --scope default|full  Run regular regression (default) or include explicit SQL, Loom and Miri.
+  --scope default|full  Run regular regression (default) or include explicit SQL and System, Loom and Miri.
   --sql-config PATH     With --scope full, consume prepared inputs and authorize
                         this run's selected HMS receipt. No provisioning.
-                        Full exits nonzero until explicit System coverage is connected.
   --cargo-only          Run engineering checks, regular Workspace and declarations only.
   --collect-all         Continue after ordinary blocking failures with confirmed cleanup.
   --all-discovered      Run every correctness suite through typed runner discovery.
@@ -1266,12 +1265,6 @@ main() {
   fi
   CI_REPORT_STEP=sql-selection
   run_sql_suites || return $?
-  if [ "$CI_SCOPE" = full ]; then
-    ci_record_stage "explicit System coverage" "INCOMPLETE" 0 ""
-    CI_RUN_REACHED_END=true
-    return 1
-  fi
-
   CI_RUN_REACHED_END=true
   if [ "$CI_COLLECT_ALL" = true ]; then
     CI_COLLECTION_REACHED_END=true

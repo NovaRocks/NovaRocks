@@ -79,7 +79,106 @@ impl EffectiveLaunchConfigEvidence {
     }
 }
 
+// Only values assigned by this launch have an equivalent in another launch.
+// Published role directories and caller-specified deployment IDs stay literal.
+pub(crate) struct LaunchAllocations<'a> {
+    pub runtime: &'a crate::CrossProcessRuntime,
+    pub advertised_data: &'a [u16],
+    pub advertised_control: &'a [u16],
+    pub proxy_discovery: Option<&'a str>,
+    pub generated_environment: Option<&'a str>,
+}
+
+impl LaunchAllocations<'_> {
+    fn normalize(&self, role: &mut Value, root: &Path, index: Option<usize>) {
+        let relative = |value: &mut Value| {
+            if let Some(text) = value.as_str()
+                && let Ok(suffix) = Path::new(text).strip_prefix(root)
+            {
+                *value = serde_json::json!({"runtime": suffix});
+            }
+        };
+        relative(&mut role["etc_dir"]);
+        if role["pid_file_origin"] == "launcher-default" {
+            relative(&mut role["pid_file"]);
+        }
+        let Some(properties) = role["properties"].as_array_mut() else {
+            return;
+        };
+        for item in properties {
+            if !item["catalog"].is_null() {
+                continue;
+            }
+            let Some(text) = item["value"]["text"].as_str() else {
+                continue;
+            };
+            let endpoint = |port: u16, purpose: &str| {
+                (port != 0 && text == port.to_string())
+                    .then(|| serde_json::json!({"role":index,"port":purpose}))
+            };
+            let key = item["key"].as_str().unwrap_or_default();
+            let replacement = match key {
+                "node.data-dir"
+                | "log.path"
+                | "novarocks.internal-communication.tls.certificate-chain-path"
+                | "novarocks.internal-communication.tls.private-key-path"
+                | "novarocks.internal-communication.tls.trust-roots-path" => {
+                    relative(&mut item["value"]["text"]);
+                    continue;
+                }
+                "node.environment" if Some(text) == self.generated_environment => {
+                    Some(serde_json::json!({"deployment": "generated"}))
+                }
+                "novarocks.effective.internal-communication-domain"
+                    if self.generated_environment.is_some_and(|env| {
+                        crate::DeploymentId::from_node_environment(env)
+                            .is_ok_and(|id| id.as_str() == text)
+                    }) =>
+                {
+                    Some(serde_json::json!({"domain":"generated"}))
+                }
+                "discovery.uri" if index.is_some() => {
+                    // The product reports the effective announcement target,
+                    // including the path appended to the configured base URI.
+                    let suffix = "/novarocks/v1/announce";
+                    let base = text.strip_suffix(suffix).unwrap_or(text);
+                    let path = &text[base.len()..];
+                    if Some(base) == self.proxy_discovery {
+                        Some(serde_json::json!({"discovery":"announcement-proxy","path":path}))
+                    } else {
+                        ["http","https"].into_iter().find_map(|scheme| {
+                            (base == format!("{scheme}://127.0.0.1:{}", self.runtime.fe_trino_port))
+                                .then(|| serde_json::json!({"discovery":"coordinator","scheme":scheme,"path":path}))
+                        })
+                    }
+                }
+                "http-server.http.port" | "http-server.https.port" => endpoint(
+                    index.map_or(self.runtime.fe_trino_port, |i| self.runtime.be[i].http),
+                    "http",
+                ),
+                "novarocks.internal-communication.port" => {
+                    index.and_then(|i| endpoint(self.runtime.be[i].grpc, "data"))
+                }
+                "novarocks.internal-communication.control-port" => {
+                    index.and_then(|i| endpoint(self.runtime.be[i].control_grpc, "control"))
+                }
+                "novarocks.internal-communication.advertise-port" => {
+                    index.and_then(|i| endpoint(self.advertised_data[i], "advertised-data"))
+                }
+                "novarocks.internal-communication.advertise-control-port" => {
+                    index.and_then(|i| endpoint(self.advertised_control[i], "advertised-control"))
+                }
+                _ => None,
+            };
+            if let Some(value) = replacement {
+                item["value"]["text"] = value;
+            }
+        }
+    }
+}
+
 pub(crate) struct EffectiveLaunchConfigInput<'a> {
+    pub allocations: Option<LaunchAllocations<'a>>,
     pub binary: &'a Path,
     pub launch_profile: LaunchProfile,
     pub runtime_dir: &'a Path,
@@ -95,6 +194,7 @@ pub(crate) struct EffectiveLaunchConfigInput<'a> {
 
 #[derive(Serialize)]
 struct Artifact {
+    history_sha256: String,
     schema_version: u8,
     semantics: EffectiveLaunchConfigSemantics,
 }
@@ -214,19 +314,32 @@ pub(crate) fn build_effective_launch_config_evidence(
             environment,
         )?);
     }
+    let semantics = EffectiveLaunchConfigSemantics {
+        launch_profile: match input.launch_profile {
+            LaunchProfile::FaultScenario => "fault-scenario",
+            LaunchProfile::Performance => "performance",
+        },
+        cluster_size: input.worker_configs.len(),
+        fixed_environment: [("NO_PROXY", FIXED_NO_PROXY)].into(),
+        child_environment,
+        native_proxy,
+        roles,
+    };
+    // The entire unmodified product report remains in the authenticated attachment.
+    let mut comparison = serde_json::to_value(&semantics)?;
+    if let Some(allocations) = &input.allocations {
+        for (position, role) in semantics.roles.iter().enumerate() {
+            allocations.normalize(
+                &mut comparison["roles"][position]["effective_config"]["roles"][0],
+                input.runtime_dir,
+                role.backend_index,
+            );
+        }
+    }
     let artifact = Artifact {
         schema_version: ARTIFACT_SCHEMA_VERSION,
-        semantics: EffectiveLaunchConfigSemantics {
-            launch_profile: match input.launch_profile {
-                LaunchProfile::FaultScenario => "fault-scenario",
-                LaunchProfile::Performance => "performance",
-            },
-            cluster_size: input.worker_configs.len(),
-            fixed_environment: [("NO_PROXY", FIXED_NO_PROXY)].into(),
-            child_environment,
-            native_proxy,
-            roles,
-        },
+        history_sha256: sha256_bytes(&serde_json::to_vec(&comparison)?),
+        semantics,
     };
     let artifact_bytes = serde_json::to_vec_pretty(&artifact)?;
     Ok(EffectiveLaunchConfigEvidence {
@@ -395,5 +508,49 @@ mod tests {
             error.to_string(),
             r#"product rejected configuration: [{"code":"unsupported","key":"plugin.dir"}]"#
         );
+    }
+    #[test]
+    fn history_only_removes_the_assigned_launch_values() {
+        fn normalized(
+            port: u16,
+            discovery: u16,
+            external: u16,
+            environment: Option<&str>,
+        ) -> Value {
+            let runtime = crate::CrossProcessRuntime {
+                fe_http_port: port,
+                fe_trino_port: port,
+                be: vec![crate::BePorts {
+                    http: port + 1,
+                    grpc: port + 2,
+                    control_grpc: port + 3,
+                }],
+            };
+            let input = LaunchAllocations {
+                runtime: &runtime,
+                advertised_data: &[],
+                advertised_control: &[],
+                proxy_discovery: None,
+                generated_environment: environment,
+            };
+            let mut role = serde_json::json!({
+                "etc_dir": format!("/run/{port}/roles/be-0"),
+                "properties":[
+                    {"key":"http-server.http.port","value":{"text":(port+1).to_string()}},
+                    {"key":"node.environment","value":{"text":environment.unwrap_or("fixed")}},
+                    {"key":"novarocks.effective.internal-communication-domain","value":{"text":
+                        crate::DeploymentId::from_node_environment(environment.unwrap_or("fixed")).unwrap().as_str()}},
+                    {"key":"discovery.uri","value":{"text":format!("http://127.0.0.1:{discovery}/novarocks/v1/announce")}},
+                    {"key":"http-server.http.port","catalog":"external","value":{"text":external.to_string()}}
+                ]
+            });
+            input.normalize(&mut role, Path::new(&format!("/run/{port}")), Some(0));
+            role
+        }
+        let a = normalized(2000, 2000, 2001, Some("a"));
+        assert_eq!(a, normalized(3000, 3000, 2001, Some("b")));
+        assert_ne!(a, normalized(3000, 3001, 2001, Some("b")));
+        assert_ne!(a, normalized(3000, 3000, 3001, Some("b")));
+        assert_ne!(a, normalized(3000, 3000, 2001, None));
     }
 }

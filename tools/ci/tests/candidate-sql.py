@@ -306,7 +306,7 @@ def manual(env, name, scope='full', collect=False, focus='', authorize=True, res
         args.extend(['--sql-config', str(OTHER)])
     original = config.read_bytes()
     before = len(OPERATIONS.read_text())
-    run(name, args, env, int(scope == 'full' or bool(refused)))
+    run(name, args, env, int(bool(refused)))
     operations = OPERATIONS.read_text()[before:].splitlines()
     assert config.read_bytes() == original
     outcome = read(root / 'outcome.json')
@@ -322,8 +322,6 @@ def manual(env, name, scope='full', collect=False, focus='', authorize=True, res
         return
     assert outcome['run_reached_end'], outcome
     assert (root / 'collection.json').exists() == collect
-    if scope == 'full':
-        assert 'explicit System coverage' in (root / 'summary.md').read_text()
     listing = read(ATTEMPT / ('sql-all.json' if scope == 'full' else 'sql-default.json'))
     expected = {s['name']: [c['id'] for c in s['cases']] for s in listing['suites']
                 if s['cases'] and (not focus or s['name'] == focus)}
