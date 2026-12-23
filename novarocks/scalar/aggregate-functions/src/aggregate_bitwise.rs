@@ -25,9 +25,7 @@ use arrow_schema::DataType;
 use novarocks_functions::aggregate_host_allocator::HostAggregateAllocator;
 use novarocks_functions::aggregate_scalar::ScalarWork;
 use novarocks_functions::aggregate_values::ChecksumHash;
-use novarocks_functions::kernel_control::{
-    KernelControlObservation, compile_failure, internal, invalid,
-};
+use novarocks_functions::kernel_control::{compile_failure, internal, invalid};
 use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::selected_copy::checked_utf8_output_offset;
 use novarocks_functions::*;
@@ -38,9 +36,7 @@ use std::sync::Arc;
 mod distinct;
 #[cfg(test)]
 mod tests;
-mod window;
-
-pub(crate) use window::prepare_window;
+use super::aggregate_fold_window::{FoldWindow, observed};
 
 const PRIME: u64 = 0x9E37_79B1_85EB_CA87;
 
@@ -118,21 +114,6 @@ pub(crate) struct BitwiseState {
     value: Option<u64>,
     scratch: Option<HostAggregateAllocator>,
     keys: Option<distinct::Keys>,
-}
-
-fn observed<T>(
-    original: &dyn KernelEvaluationControl,
-    f: impl FnOnce(
-        &mut EvaluationCheckpoints<'_>,
-        &dyn KernelEvaluationControl,
-    ) -> Result<T, KernelFailure>,
-) -> Result<T, KernelFailure> {
-    let control = KernelControlObservation::new(original);
-    control.checkpoint(0)?;
-    let mut work = EvaluationCheckpoints::new(&control);
-    let result = f(&mut work, &control);
-    let result = work.finish_result(result);
-    control.finish(result)
 }
 
 impl BitwiseKernel {
@@ -443,5 +424,52 @@ impl PreparedAggregateKernel for BitwiseKernel {
             self.operation
                 .emit(states.map(|state| state.value), rows, true, work)
         })
+    }
+}
+
+impl FoldWindow for BitwiseKernel {
+    type Output = Option<u64>;
+
+    fn reset(
+        &self,
+        state: &mut Self::State,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        state.value = None;
+        if let Some(keys) = &mut state.keys {
+            keys.clear(work)?;
+        }
+        Ok(())
+    }
+
+    fn accumulate(
+        &self,
+        state: &mut Self::State,
+        update: &Update<'_>,
+        row: usize,
+        work: &mut EvaluationCheckpoints<'_>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        let arg = &update.input.logical_arguments()[0];
+        self.contribute(state, update, arg.value_row(row, row), work, control)
+    }
+
+    fn output(&self, state: &Self::State) -> Self::Output {
+        state.value
+    }
+
+    fn binary_bytes(&self, value: Self::Output) -> Option<usize> {
+        self.operation
+            .is_checksum()
+            .then_some(if value.is_some() { 8 } else { 0 })
+    }
+
+    fn emit_window(
+        &self,
+        values: impl ExactSizeIterator<Item = Self::Output>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        let rows = values.len();
+        self.operation.emit(values, rows, true, work)
     }
 }

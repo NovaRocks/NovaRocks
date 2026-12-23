@@ -1296,3 +1296,54 @@ fn bitwise_grouped_order_compares_original_column_before_bigint_widening() {
         assert!(order_by.is_empty());
     }
 }
+
+#[test]
+fn statistical_windows_preserve_frame_direction_and_null_placement_after_pruning() {
+    for (start, end, bounds) in [
+        (
+            WindowBound::UnboundedPreceding,
+            WindowBound::CurrentRow,
+            "UNBOUNDED PRECEDING AND CURRENT ROW",
+        ),
+        (
+            WindowBound::CurrentRow,
+            WindowBound::UnboundedFollowing,
+            "CURRENT ROW AND UNBOUNDED FOLLOWING",
+        ),
+    ] {
+        let sql = format!(
+            "SELECT regr_slope(v,off ORDER BY off DESC) OVER (
+          ORDER BY v ASC NULLS LAST ROWS BETWEEN {bounds}) FROM source"
+        );
+        let query = analyze(
+            &sql,
+            &SourceCatalog {
+                offset_nullable: true,
+            },
+            sql_catalog![Aggregate, Conversion],
+        )
+        .unwrap();
+        let ExprKind::WindowCall {
+            args,
+            binding,
+            order_by,
+            window_frame,
+            ..
+        } = &projection(&query, 0).kind
+        else {
+            panic!()
+        };
+        assert_eq!(args.len(), 2);
+        assert!(
+            args.iter()
+                .all(|x| x.value_type.data_type() == &DataType::Float32)
+        );
+        assert_eq!(binding.selected.argument_types.len(), 2);
+        assert_eq!(order_by.len(), 1);
+        assert!(order_by[0].asc);
+        assert!(!order_by[0].nulls_first);
+        let frame = window_frame.as_ref().unwrap();
+        assert_eq!(frame.start, start);
+        assert_eq!(frame.end, end);
+    }
+}

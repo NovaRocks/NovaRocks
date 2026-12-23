@@ -17,79 +17,13 @@
 //! Exercise the actual installed Single and its derived local stages.
 
 use super::*;
+use crate::aggregate_fold_tests::{self, Compile};
 use crate::aggregate_n_largeint_resources::tests::{Host, clean, control};
 use arrow_array::BinaryArray;
-use novarocks_scalar_types::{
-    CallProofScope, CompileControlError, DecimalOverflowPolicy, ExpressionUseId, RelationCallId,
-    RelationEffectContext, SemanticParameters, ValueLogicalType,
-};
-use std::mem::MaybeUninit;
-
-struct Compile;
-impl PureCompileControl for Compile {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
+use novarocks_scalar_types::ValueLogicalType;
 
 fn prepare(name: &str, ty: FunctionValueType, distinct: bool, window: bool) -> PreparedPureKernel {
-    let catalog = crate::catalogue::builtin_engine_function_catalog();
-    let args = [FunctionArgument::Value {
-        value_type: ty,
-        constant: None,
-    }];
-    let request = FunctionBindingRequest {
-        arguments: &args,
-        logical_argument_count: 1,
-        expected_result_type: None,
-    };
-    let bound = catalog
-        .resolve_bound_trusted(name, FunctionKind::Aggregate, request, &Compile)
-        .unwrap();
-    let selected = Arc::new(bound.selected);
-    let context = RelationEffectContext::call(RelationCallId::new(1));
-    let arguments = ScopedRelationalEffects::pure_value(context);
-    let options = AggregatePreparationOptions {
-        state_interpretation: None,
-        phase: AggregateKernelPhase::Single,
-        distinct,
-        order_keys: Arc::from([]),
-        state_input_type: None,
-    };
-    let preparation = if window {
-        PureCallPreparation::AggregateWindow {
-            arguments,
-            options: AggregateWindowPreparationOptions {
-                aggregate: options,
-                window: WindowCallOptions::try_new(None, false, &Compile).unwrap(),
-            },
-        }
-    } else {
-        PureCallPreparation::Aggregate { arguments, options }
-    };
-    let mut prepared = catalog
-        .prepare_fresh_selected(
-            CallEffectInput {
-                function_id: &bound.function_id,
-                kind: FunctionKind::Aggregate,
-                selected: &selected,
-                request,
-                argument_uses: CallArgumentUses::SelectedChannels(&[Some(ExpressionUseId::new(1))]),
-                context: context.into(),
-                parameters: &SemanticParameters::try_new([]).unwrap(),
-                environment: &[],
-                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                proof_scope: CallProofScope::Relation(context.identity),
-            },
-            selected.clone(),
-            preparation,
-            &Compile,
-        )
-        .unwrap();
-    if !window {
-        prepared.prepare_local_aggregate_stages(&Compile).unwrap();
-    }
-    prepared.into_prepared()
+    aggregate_fold_tests::prepare(name, &[ty], distinct, window)
 }
 
 fn bigint() -> FunctionValueType {
@@ -101,55 +35,7 @@ fn run(kernel: &PreparedAggregateHandle, input: &[Option<i64>]) -> ArrayRef {
 }
 
 fn run_array(kernel: &PreparedAggregateHandle, values: ArrayRef) -> ArrayRef {
-    #[repr(align(16))]
-    struct Storage([MaybeUninit<u8>; size_of::<BitwiseState>()]);
-    let mut storage = Storage([MaybeUninit::uninit(); size_of::<BitwiseState>()]);
-    let host = Arc::new(Host::default());
-    let control = control(&host, None);
-    let mut states = [kernel
-        .initialize_in_with_allocator(&mut storage.0, Some(host.clone()), &control)
-        .unwrap()];
-    let mapping = vec![0; values.len()];
-    let argument = EvaluatedArgument::Column(&values);
-    let selection = Selection::all(values.len());
-    if kernel.contract().phase().consumes_logical_arguments() {
-        let arguments = [argument];
-        let batch = SelectedAggregateUpdateInput::try_new(
-            kernel.contract(),
-            selection,
-            &arguments,
-            &[],
-            &control,
-        )
-        .unwrap();
-        kernel
-            .prepare_update_batch(&mut states, &mapping, batch, &control)
-            .unwrap()
-            .run(&control)
-            .unwrap();
-    } else {
-        let batch =
-            SelectedAggregateMergeInput::try_new(kernel.contract(), selection, argument, &control)
-                .unwrap();
-        kernel
-            .prepare_merge_batch(&mut states, &mapping, batch, &control)
-            .unwrap()
-            .run(&control)
-            .unwrap();
-    }
-    let allocated = host
-        .ledger
-        .lock()
-        .unwrap()
-        .blocks
-        .iter()
-        .map(|(_, layout)| layout.size())
-        .sum::<usize>();
-    assert_eq!(states[0].retained_heap_bytes(), allocated);
-    let result = kernel.emit(&states, &[0], 1, &control).unwrap();
-    drop(states);
-    clean(&host);
-    result
+    aggregate_fold_tests::run_columns(kernel, &[values])
 }
 
 fn int_result(output: &ArrayRef) -> Option<i64> {
