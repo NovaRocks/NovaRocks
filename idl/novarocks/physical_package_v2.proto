@@ -1559,14 +1559,31 @@ message ConnectorReadRecipe {
 }
 message ConnectorScanFacts {
   repeated StaticScanAssignment assignments = 1;
-  ScanTupleDomain enforced_predicate = 2;
-  ScanTupleDomain unenforced_predicate = 3;
+  reserved 2, 3;
+  reserved "enforced_predicate", "unenforced_predicate";
+  ScanPredicate enforced = 9;
+  ScanPredicate unenforced = 10;
   optional uint32 remaining_connector_expression_id = 4;
   repeated StaticScanDynamicFilter dynamic_filters = 5;
   reserved 6, 7;
   reserved "max_batch_rows", "max_batch_bytes";
   reserved 8;
   reserved "work_source";
+}
+// A pruning witness requires the full domain of its target side.
+// The other variants describe bindings only, never proof of any value.
+message ScanPredicate {
+  oneof kind {
+    novarocks.physical_control_v2.Empty all = 1;
+    novarocks.physical_control_v2.Empty none = 2;
+    ScanColumnBindings columns = 3;
+    ScanTupleDomain full = 4;
+  }
+}
+message ScanColumnBindings { repeated ScanColumnBinding entries = 1; }
+message ScanColumnBinding {
+  uint32 column_ordinal = 1;
+  novarocks.connector_read.ValueType value_type = 2;
 }
 message StaticScanAssignment {
   string variable = 1;

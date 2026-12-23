@@ -213,7 +213,9 @@ impl<'package, 'witness> PruningDomainStructure<'package, 'witness> {
         let domain = match witness.target.field {
             PruningDomainField::Enforced => read.scan().enforced_predicate(),
             PruningDomainField::Unenforced => read.scan().unenforced_predicate(),
-        };
+        }
+        .full_domain()
+        .ok_or(PruningStructureError::MissingDomainColumn)?;
         let mut sources = Vec::with_capacity(witness.sources.len());
         let mut source_sites = BTreeSet::new();
         let mut expected_inputs = BTreeMap::new();

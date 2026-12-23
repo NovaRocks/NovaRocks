@@ -559,10 +559,8 @@ fn require_first_ordinal_facts(
             scan.unenforced_predicate(),
         ),
     ] {
-        if let Some(domains) = domain.domains() {
-            for ordinal in domains.keys() {
-                check(fact, *ordinal)?;
-            }
+        for (ordinal, _) in domain.column_types() {
+            check(fact, ordinal)?;
         }
     }
     let properties = frozen.public_facts().source().properties();

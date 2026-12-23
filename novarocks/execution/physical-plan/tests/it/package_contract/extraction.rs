@@ -275,8 +275,18 @@ fn explicit_empty_pruning_table_keeps_actual_scan_and_connector_domains() {
     assert_eq!(package.scans().len(), 1);
     let retained = &package.scans()[&fragment.root()];
     assert_eq!(retained, &read);
-    assert_eq!(retained.scan().enforced_predicate(), &enforced);
-    assert_eq!(retained.scan().unenforced_predicate(), &unenforced);
+    assert_eq!(
+        retained.scan().enforced_predicate().full_domain().unwrap(),
+        &enforced
+    );
+    assert_eq!(
+        retained
+            .scan()
+            .unenforced_predicate()
+            .full_domain()
+            .unwrap(),
+        &unenforced
+    );
     // Empty structural declarations retain these actual owner-frozen facts;
     // they establish neither implication nor runtime pruning permission.
     let mut builder = PlanBuilder::new(version());
@@ -294,13 +304,17 @@ fn explicit_empty_pruning_table_keeps_actual_scan_and_connector_domains() {
     assert_eq!(
         extracted.scans()[&fragment.root()]
             .scan()
-            .enforced_predicate(),
+            .enforced_predicate()
+            .full_domain()
+            .unwrap(),
         &enforced
     );
     assert_eq!(
         extracted.scans()[&fragment.root()]
             .scan()
-            .unenforced_predicate(),
+            .unenforced_predicate()
+            .full_domain()
+            .unwrap(),
         &unenforced
     );
 }

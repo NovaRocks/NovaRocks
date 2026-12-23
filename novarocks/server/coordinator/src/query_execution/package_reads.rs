@@ -38,8 +38,8 @@ use novarocks_connector_types::{
     Bound, ConnectorReadDistribution, ConnectorReadMetadataKind, ConnectorReadOrderingKey,
     ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationRecipeDraft,
     ConnectorReadStaticFacts, ConnectorValue, ConnectorValueType, Domain, FrozenConnectorRead,
-    FrozenConnectorScan, Range, ScanColumnId, StaticScanAssignment, StaticScanDynamicFilter,
-    TupleDomain, ValueSet,
+    FrozenConnectorScan, Range, ScanColumnId, ScanPredicate, StaticScanAssignment,
+    StaticScanDynamicFilter, TupleDomain, ValueSet,
 };
 use novarocks_physical_plan::{
     ConnectorReadOccurrenceId, Fragment, NodeKind, PhysicalNode, PhysicalPlan, Relation,
@@ -197,8 +197,10 @@ fn author_read(
     let frozen_scan = FrozenConnectorScan::try_new(
         recipe,
         assignments,
-        enforced,
-        unenforced,
+        // This path authors no pruning witnesses. The original domains stay
+        // in FrozenReadEncoding for planning and split enumeration.
+        ScanPredicate::bindings(&enforced),
+        ScanPredicate::bindings(&unenforced),
         encoding.remaining_expression.clone(),
         dynamic_filters,
     )

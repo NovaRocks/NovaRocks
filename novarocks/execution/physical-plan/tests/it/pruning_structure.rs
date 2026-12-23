@@ -48,7 +48,10 @@ fn actual_enforced_and_unenforced_domain_fields_borrow_exact_read_and_keep_origi
             PruningDomainField::Enforced => read.scan().enforced_predicate(),
             PruningDomainField::Unenforced => read.scan().unenforced_predicate(),
         };
-        assert!(std::ptr::eq(checked.domain(), expected));
+        assert!(std::ptr::eq(
+            checked.domain(),
+            expected.full_domain().unwrap()
+        ));
         let NodeKind::Filter { predicates } =
             &package.fragment().nodes()[&witness.sources[0].responsibility.site.node].kind
         else {
@@ -938,4 +941,36 @@ fn frozen_pruning_and_mandatory_package_preserve_typed_entry_and_first_positive_
             }
         }
     }
+}
+
+#[test]
+fn binding_only_side_cannot_supply_a_pruning_witness() {
+    use novarocks_connector_types::{FrozenConnectorScan, ScanPredicate};
+    use novarocks_physical_plan::testkit::pruning::public_read;
+    let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
+    let (original, mut witness) = fixture(false, 1, &mut constants);
+    let mut input = original.into_input();
+    let id = witness.target.scan;
+    let read = input.scans.remove(&id).unwrap();
+    let scan = read.scan();
+    let projected = FrozenConnectorScan::try_new(
+        scan.recipe().clone(),
+        scan.assignments().to_vec(),
+        ScanPredicate::bindings(scan.enforced_predicate().full_domain().unwrap()),
+        scan.unenforced_predicate().clone(),
+        None,
+        vec![],
+    )
+    .unwrap();
+    input
+        .scans
+        .insert(id, public_read(&input.fragment, id, projected).unwrap());
+    let package =
+        FragmentPackage::try_new(input, package_admission(), &Control::default()).unwrap();
+    assert_eq!(
+        PruningDomainStructure::try_new(&package, &witness, &Control::default()).unwrap_err(),
+        PruningStructureError::MissingDomainColumn
+    );
+    witness.target.field = PruningDomainField::Unenforced;
+    PruningDomainStructure::try_new(&package, &witness, &Control::default()).unwrap();
 }

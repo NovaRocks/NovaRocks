@@ -633,8 +633,9 @@ fn complete_data_and_metadata_scans_have_independent_sparse_wire_oracles() {
                 .collect::<Vec<_>>(),
             [Some(0), Some(u32::MAX)]
         );
-        let Some(w::scan_tuple_domain::Kind::Columns(columns)) =
-            &f.enforced_predicate.as_ref().unwrap().kind
+        let Some(w::scan_predicate::Kind::Full(w::ScanTupleDomain {
+            kind: Some(w::scan_tuple_domain::Kind::Columns(columns)),
+        })) = &f.enforced.as_ref().unwrap().kind
         else {
             panic!("typed column predicate")
         };
@@ -656,8 +657,10 @@ fn complete_data_and_metadata_scans_have_independent_sparse_wire_oracles() {
             cv::BoundKind::Unbounded as i32
         );
         assert!(matches!(
-            f.unenforced_predicate.as_ref().unwrap().kind,
-            Some(w::scan_tuple_domain::Kind::None(_))
+            f.unenforced.as_ref().unwrap().kind,
+            Some(w::scan_predicate::Kind::Full(w::ScanTupleDomain {
+                kind: Some(w::scan_tuple_domain::Kind::None(_)),
+            }))
         ));
         assert_eq!(
             raw.expressions.iter().map(|d| d.id).collect::<Vec<_>>(),
@@ -937,11 +940,13 @@ fn mandatory_presence_order_and_original_constructor_laws_fail_closed() {
     x.scans[0].recipe.as_mut().unwrap().connector_binding_id = Some(7);
     cases.push(x);
     let mut x = raw.clone();
-    let Some(w::scan_tuple_domain::Kind::Columns(c)) = &mut x.scans[0]
+    let Some(w::scan_predicate::Kind::Full(w::ScanTupleDomain {
+        kind: Some(w::scan_tuple_domain::Kind::Columns(c)),
+    })) = &mut x.scans[0]
         .facts
         .as_mut()
         .unwrap()
-        .enforced_predicate
+        .enforced
         .as_mut()
         .unwrap()
         .kind
@@ -1358,4 +1363,98 @@ fn read_public_execution_and_source_namespaces_accept_zero_ids_without_changing_
             if metadata { 12288 } else { 3 }
         );
     }
+}
+
+#[test]
+fn compact_scan_predicates_keep_ordinal_type_and_state_independently() {
+    use w::scan_predicate::Kind;
+    let original = read(2, false, true);
+    let mut packet = raw(&original);
+    let column = w::ScanColumnBinding {
+        column_ordinal: 0,
+        value_type: Some(codec::encode_value_type(c::ConnectorValueType::BigInt)),
+    };
+    for kind in [
+        Kind::All(Default::default()),
+        Kind::None(Default::default()),
+        Kind::Columns(w::ScanColumnBindings {
+            entries: vec![column.clone()],
+        }),
+    ] {
+        packet.scans[0].facts.as_mut().unwrap().unenforced =
+            Some(w::ScanPredicate { kind: Some(kind) });
+        let (scans, _) = decode_run(&packet, limits(), None).0.unwrap();
+        let scan = scans[0].1.scan();
+        assert!(scan.enforced_predicate().full_domain().is_some());
+        assert!(scan.unenforced_predicate().full_domain().is_none());
+        let encoded = raw(&scans[0].1);
+        assert_eq!(encoded.scans, packet.scans);
+    }
+    for entries in [
+        vec![],
+        vec![
+            w::ScanColumnBinding {
+                column_ordinal: 1,
+                ..column.clone()
+            },
+            column.clone(),
+        ],
+        vec![column.clone(), column.clone()],
+        vec![w::ScanColumnBinding {
+            column_ordinal: 2,
+            ..column.clone()
+        }],
+        vec![w::ScanColumnBinding {
+            value_type: None,
+            ..column.clone()
+        }],
+        vec![w::ScanColumnBinding {
+            value_type: Some(codec::encode_value_type(c::ConnectorValueType::Boolean)),
+            ..column
+        }],
+    ] {
+        packet.scans[0].facts.as_mut().unwrap().enforced = Some(w::ScanPredicate {
+            kind: Some(Kind::Columns(w::ScanColumnBindings { entries })),
+        });
+        ordinary(decode_run(&packet, limits(), None).0);
+    }
+    packet.scans[0].facts.as_mut().unwrap().enforced = Some(w::ScanPredicate::default());
+    ordinary(decode_run(&packet, limits(), None).0);
+    packet.scans[0].facts.as_mut().unwrap().enforced = None;
+    ordinary(decode_run(&packet, limits(), None).0);
+}
+
+#[test]
+fn binding_columns_observe_resource_limits_and_cancellation_on_both_paths() {
+    let mut packet = raw(&read(1, false, true));
+    let facts = packet.scans[0].facts.as_mut().unwrap();
+    facts.unenforced = facts.enforced.take();
+    facts.enforced = Some(w::ScanPredicate {
+        kind: Some(w::scan_predicate::Kind::Columns(w::ScanColumnBindings {
+            entries: vec![w::ScanColumnBinding {
+                column_ordinal: 0,
+                value_type: Some(codec::encode_value_type(c::ConnectorValueType::BigInt)),
+            }],
+        })),
+    });
+    let (scans, decoded) = decode_run(&packet, limits(), None).0.unwrap();
+    let read = &scans[0].1;
+    assert!(read.scan().enforced_predicate().full_domain().is_none());
+    assert!(read.scan().unenforced_predicate().full_domain().is_some());
+    let ids = &[u32::MAX, 0, 17];
+    let (encoded, _, sent) = encode_run(read, ids, limits(), None).0.unwrap();
+    assert_eq!(encoded, packet.scans);
+    let mut limit = limits();
+    limit.max_items = sent.item_count - 1;
+    assert!(matches!(
+        encode_run(read, ids, limit, None).0,
+        Err(E::Control(CompileControlError::ResourceExhausted))
+    ));
+    limit.max_items = decoded.item_count - 1;
+    assert!(matches!(
+        decode_run(&packet, limit, None).0,
+        Err(E::Control(CompileControlError::ResourceExhausted))
+    ));
+    prefixes(|stop| decode_run(&packet, limits(), stop), true);
+    prefixes(|stop| encode_run(read, ids, limits(), stop), true);
 }

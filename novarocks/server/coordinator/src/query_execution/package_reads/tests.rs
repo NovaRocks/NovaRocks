@@ -366,3 +366,31 @@ fn a_frozen_read_without_a_scan_is_refused() {
         Err(PackageFreezeError::Facts(reason)) if reason.contains("scanned by no node")
     ));
 }
+
+#[test]
+fn ordinary_read_freezes_only_column_bindings_and_keeps_the_planning_values() {
+    use novarocks_connector_types::{ConnectorValue, Domain, ScanColumnId, ScanPredicate};
+    let (plan, mut encodings) = fixture();
+    let encoding = encodings.values_mut().next().unwrap();
+    let column = encoding.assignments[0].column().clone();
+    let domain = Domain::single_value(ConnectorValue::Integer(17)).unwrap();
+    encoding.unenforced_predicate =
+        TupleDomain::with_column_domains(BTreeMap::from([(column.clone(), domain.clone())]))
+            .unwrap();
+    let authored = author_frozen_reads(&plan, &encodings, &SqlCompileControl::unbounded()).unwrap();
+    let scan = authored.values().next().unwrap().scan();
+    assert_eq!(scan.enforced_predicate(), &ScanPredicate::All);
+    assert_eq!(
+        scan.unenforced_predicate(),
+        &ScanPredicate::Columns(vec![(ScanColumnId::new(0), ConnectorValueType::Integer)])
+    );
+    assert_eq!(
+        encodings
+            .values()
+            .next()
+            .unwrap()
+            .unenforced_predicate
+            .domain_for(&column),
+        Some(&domain)
+    );
+}
