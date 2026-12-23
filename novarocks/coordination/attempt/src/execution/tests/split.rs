@@ -82,7 +82,7 @@ fn a_terminal_marker_after_the_original_task_took_its_splits_is_admitted() {
             }),
         };
         execution
-            .acknowledge_task_reply(task.stage_id(), task.task_id(), &reply, false)
+            .acknowledge_task_reply(task.stage_id(), task.task_id(), &reply)
             .unwrap();
         assert!(execution.next_intents(task).unwrap().is_empty());
         assert_eq!(execution.task(task.task_id()).unwrap().pending_updates(), 0);
@@ -353,7 +353,7 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
                     },
                 };
                 execution
-                    .acknowledge_task_reply(task.stage_id(), task.task_id(), &failure, false)
+                    .acknowledge_task_reply(task.stage_id(), task.task_id(), &failure)
                     .unwrap();
                 if result == D::TransportUnknown {
                     assert!(matches!(
@@ -414,8 +414,7 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
                 ))),
             }),
         };
-        let result =
-            execution.acknowledge_task_reply(task.stage_id(), task.task_id(), &reply, false);
+        let result = execution.acknowledge_task_reply(task.stage_id(), task.task_id(), &reply);
         if reply_node != 7 {
             assert!(matches!(result, Err(TaskExecutionError::DomainReceipt(_))));
             assert!(matches!(

@@ -34,61 +34,6 @@ fn admission_epochs_must_cover_every_original_process() {
     assert!(Core::new(input, crate::test_support::test_budget().price).is_err());
 }
 #[test]
-fn older_header_confirmation_survives_newer_unsent_without_a_second_activation() {
-    let mut input = start();
-    input.plan.transport.ordinary_request_max_bytes = 261;
-    let (mut core, step) = boot(input);
-    let (first, batch) = batches(&step).next().unwrap();
-    let header = batch.header().unwrap();
-    let p = core
-        .execution
-        .graph()
-        .node_execution_on_backend(batch.backend)
-        .unwrap();
-    assert!(batch.items().is_empty());
-    submit(&mut core, first, lost(header));
-    let due = core.next_deadline().unwrap();
-    let step2 = core.turn(due, AttemptInput::Timer).unwrap();
-    let (second, replay) = batches(&step2).next().unwrap();
-    assert_ne!(first, second);
-    assert_eq!(
-        replay.header().unwrap().operation_id(),
-        header.operation_id()
-    );
-    let step3 = submit(&mut core, first, confirmed(header));
-    assert!(step3.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::HeaderDispatch{send,settlement:Settlement::Worker(OperationOutcome::Accepted),..} if send==first))));
-    assert_eq!(
-        step3
-            .effects
-            .iter()
-            .filter(|e| matches!(e.body, EffectBody::OpenSubscription(_)))
-            .count(),
-        1
-    );
-    assert_eq!(batches(&step3).count(), 1);
-    let step4 = core
-        .turn(
-            due,
-            AttemptInput::Executor(ExecutorFact::Withdrawn {
-                effect: second,
-                outcome: WithdrawalOutcome::DefinitelyUnsent,
-            }),
-        )
-        .unwrap();
-    assert!(
-        core.execution
-            .remote_node_execution(p)
-            .unwrap()
-            .acknowledged()
-    );
-    assert!(step4.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::HeaderDispatch{send,settlement:Settlement::DefinitelyUnsent,..} if send==second))));
-    assert!(!step4.effects.iter().any(|e| matches!(
-        e.body,
-        EffectBody::OpenSubscription(_) | EffectBody::SendBatch { .. }
-    )));
-    assert!(!core.retries.contains_key(&header.operation_id()));
-}
-#[test]
 fn creation_replay_after_confirmed_replacement_does_not_reopen_counter_observation() {
     let (mut core, initial) = boot(start());
     let (send, batch) = batches(&initial).next().unwrap();
@@ -291,13 +236,26 @@ fn original_create_unknown_keeps_the_same_tasks_admitted_split_out_of_dispatch()
     let item = &batch.items()[0];
     submit(&mut core, first, lost(header));
     submit(&mut core, first, lost(item));
-    let step = submit(&mut core, first, confirmed(header));
+    let step = core
+        .turn(core.next_deadline().unwrap(), AttemptInput::Timer)
+        .unwrap();
     let (retry, items) = batches(&step).next().unwrap();
     assert_ne!(retry, first);
-    assert!(items.header().is_none());
+    assert_eq!(
+        items.header().unwrap().operation_id(),
+        header.operation_id()
+    );
     assert_eq!(items.items().len(), 1);
     assert_eq!(items.items()[0].operation_id(), item.operation_id());
     assert_eq!(items.deadline, batch.deadline);
+    let ready = submit(&mut core, retry, confirmed(items.header().unwrap()));
+    assert!(
+        ready
+            .effects
+            .iter()
+            .any(|e| matches!(e.body, EffectBody::OpenSubscription(_)))
+    );
+    assert!(batches(&ready).next().is_none());
 }
 #[test]
 fn delayed_original_start_after_stop_never_reopens_business_or_replaces_its_failure() {
@@ -333,48 +291,6 @@ fn delayed_original_start_after_stop_never_reopens_business_or_replaces_its_fail
     assert_eq!(crate::test_support::passive_failure(actual), failure);
 }
 
-use novarocks_execution_types::{NodeExecutionReceipt, NodeExecutionState};
-#[test]
-fn definitive_older_abort_withdraws_pending_replay_without_reusing_grant() {
-    let (mut core, initial) = boot(start());
-    let (_, batch) = batches(&initial).next().unwrap();
-    let p = core
-        .execution
-        .graph()
-        .node_execution_on_backend(batch.backend)
-        .unwrap();
-    let op = core.execution.issue_operation_id();
-    let request = AbortNodeExecution::new(op, p, AbortCause::QueryFailed);
-    let first = Action::new(id(900));
-    let second = Action::new(id(901));
-    core.actor_abort(first, request).unwrap();
-    let flight = &core.dispatch.active[&op];
-    let send = flight.generation;
-    let item = flight.operation.clone();
-    core.receive(send, op, Some(lost(&item))).unwrap();
-    assert!(!core.execution.remote_node_execution(p).unwrap().closed());
-    core.actor_abort(second, request).unwrap();
-    let newer = core.dispatch.active[&op].generation;
-    let success = worker(
-        &item,
-        OperationOutcome::Accepted,
-        AckPayload::NodeExecution(
-            NodeExecutionReceipt::new(p, NodeExecutionState::Aborting)
-                .with_termination_cause(Some(request.cause())),
-        ),
-    );
-    core.receive(send, op, Some(success)).unwrap();
-    assert!(core.execution.remote_node_execution(p).unwrap().closed());
-    assert!(
-        core.effects
-            .iter()
-            .any(|e| matches!(e.body,EffectBody::Withdraw{effect} if effect==newer))
-    );
-    assert!(core.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::AbortSettlement{abort_action,receipt_generation:Some(old),settlement:AbortIssueSettlement::Worker(_),..} if abort_action==first && old==send))));
-    core.receive(newer, op, None).unwrap();
-    assert!(core.execution.remote_node_execution(p).unwrap().closed());
-    assert!(!core.convergence.local_exited);
-}
 #[test]
 fn actor_abort_uses_measured_control_input_and_owner_failed_never_closes_node_execution() {
     let (mut core, _) = boot(start());

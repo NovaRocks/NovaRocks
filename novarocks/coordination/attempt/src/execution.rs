@@ -633,9 +633,8 @@ impl QueryTaskExecution {
         stage_id: StageId,
         task_id: TaskId,
         ack: &OperationAcknowledgement,
-        prior_create: bool,
     ) -> Result<(), TaskExecutionError> {
-        let result = self.acknowledge_task_inner(stage_id, task_id, ack, prior_create);
+        let result = self.acknowledge_task_inner(stage_id, task_id, ack);
         if ack.kind() == OperationKind::UpdateTask {
             // A terminal can overtake its final split reply. The checked
             // reply consumes the released update, so settle its delivery
@@ -654,7 +653,6 @@ impl QueryTaskExecution {
         stage_id: StageId,
         task_id: TaskId,
         ack: &OperationAcknowledgement,
-        prior_create: bool,
     ) -> Result<(), TaskExecutionError> {
         let stage = self
             .stages
@@ -671,11 +669,7 @@ impl QueryTaskExecution {
                 let was_owned = task.create_ownership_proven();
                 let was_rejected = task.create_rejected();
                 let previous_status = task.status().map(TaskStatus::version);
-                let result = if prior_create {
-                    task.on_prior_create_ack(ack)
-                } else {
-                    task.on_create_ack(ack)
-                };
+                let result = task.on_create_ack(ack);
                 let became_owned = !was_owned && task.create_ownership_proven();
                 let create_rejected_without_custody = task.create_rejected();
                 let became_rejected = !was_rejected && create_rejected_without_custody;

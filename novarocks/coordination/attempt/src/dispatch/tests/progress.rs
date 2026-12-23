@@ -242,14 +242,8 @@ fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
         Success,
         Cancel,
         Expire,
-        Late,
     }
-    for outcome in [
-        Outcome::Success,
-        Outcome::Cancel,
-        Outcome::Expire,
-        Outcome::Late,
-    ] {
+    for outcome in [Outcome::Success, Outcome::Cancel, Outcome::Expire] {
         let mut dispatch = Dispatch::new(OperationWaitCaps::DEFAULT, budget, retry, None);
         let mut now = Time::ORIGIN;
         let mut sends = 0;
@@ -281,25 +275,12 @@ fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
                 dispatch.finish(id);
                 break;
             }
-            let unknown = matches!(outcome, Outcome::Late) && sends == 1;
-            dispatch.backoff(now, flight, unknown);
+            dispatch.backoff(now, flight);
             assert_eq!(dispatch.retries.len(), 1);
             assert!(dispatch.retry_due(now).is_none());
-            if now > Time::from_origin(retry.rpc_timeout()) {
-                match outcome {
-                    Outcome::Cancel => {
-                        dispatch.stop_business();
-                        break;
-                    }
-                    Outcome::Late => {
-                        let first_send = AttemptActionId::new(NonZeroU64::MIN);
-                        assert_eq!(dispatch.late(first_send, id).unwrap().operation_id(), id);
-                        assert!(dispatch.late(first_send, id).is_none());
-                        dispatch.finish(id);
-                        break;
-                    }
-                    _ => {}
-                }
+            if now > Time::from_origin(retry.rpc_timeout()) && matches!(outcome, Outcome::Cancel) {
+                dispatch.stop_business();
+                break;
             }
             let due = dispatch.next_deadline().unwrap();
             assert!(due > now && due <= end);
@@ -316,6 +297,6 @@ fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
             assert!(dispatch.retry_due(now).is_none());
         }
         assert!(sends > 1 && dispatch.next_deadline().is_none());
-        assert!(dispatch.active.is_empty() && dispatch.late.is_empty());
+        assert!(dispatch.active.is_empty());
     }
 }

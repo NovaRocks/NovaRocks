@@ -307,10 +307,6 @@ impl RemoteTask {
         self.create_envelope.operation_id()
     }
 
-    pub(crate) const fn create_result_is_unresolved(&self) -> bool {
-        self.create_remote_unknown && !self.create_ownership_proven
-    }
-
     pub const fn state(&self) -> RemoteTaskState {
         self.state
     }
@@ -848,24 +844,6 @@ impl RemoteTask {
     ) -> Result<CreateSettlement, TaskExecutionError> {
         if ack.kind() != OperationKind::CreateTask
             || self.create_in_flight != Some(ack.operation_id())
-        {
-            return Err(TaskExecutionError::UnknownOperation);
-        }
-        self.apply_create_ack(ack)
-    }
-
-    /// Fold a Source-correlated definitive reply while the newer replay is
-    /// still waiting for input admission. The original remote-unknown marker
-    /// belongs to the operation and survives the gap between sends.
-    pub(crate) fn on_prior_create_ack(
-        &mut self,
-        ack: &OperationAcknowledgement,
-    ) -> Result<CreateSettlement, TaskExecutionError> {
-        if ack.kind() != OperationKind::CreateTask
-            || ack.operation_id() != self.create_envelope.operation_id()
-            || ack.dispatch_result() == OperationDispatchResult::TransportUnknown
-            || !self.create_remote_unknown
-            || self.create_in_flight.is_some()
         {
             return Err(TaskExecutionError::UnknownOperation);
         }

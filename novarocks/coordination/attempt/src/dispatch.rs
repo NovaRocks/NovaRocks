@@ -119,7 +119,6 @@ pub(crate) struct Dispatch {
     retries: BTreeSet<(Time, TaskOperationId)>,
     pub(crate) active: BTreeMap<TaskOperationId, Flight>,
     batches: BTreeMap<AttemptActionId, BTreeSet<TaskOperationId>>,
-    late: BTreeMap<(AttemptActionId, TaskOperationId), OperationIntent>,
 }
 impl Dispatch {
     pub(crate) fn new(
@@ -138,7 +137,6 @@ impl Dispatch {
             retries: BTreeSet::new(),
             active: BTreeMap::new(),
             batches: BTreeMap::new(),
-            late: BTreeMap::new(),
         }
     }
     pub(crate) fn remaining(&self, id: TaskOperationId, now: Time) -> Option<Duration> {
@@ -284,27 +282,11 @@ impl Dispatch {
         }
         self.active.remove(&id)
     }
-    pub(crate) fn late(
-        &mut self,
-        send: AttemptActionId,
-        id: TaskOperationId,
-    ) -> Option<OperationIntent> {
-        self.late.remove(&(send, id))
-    }
-    pub(crate) fn remember_unknown(&mut self, flight: Flight) {
-        self.late.insert(
-            (flight.generation, flight.operation.operation_id()),
-            flight.operation,
-        );
-    }
-    pub(crate) fn backoff(&mut self, now: Time, flight: Flight, unknown: bool) {
+    pub(crate) fn backoff(&mut self, now: Time, flight: Flight) {
         let id = flight.operation.operation_id();
         let Some(p) = self.progress.get_mut(&id) else {
             return;
         };
-        if unknown {
-            self.late.insert((flight.generation, id), flight.operation);
-        }
         let due = now.saturating_add(p.backoff).min(p.deadline);
         p.backoff = p.backoff.saturating_mul(2).min(self.retry.max_backoff());
         p.retry = Some(due);

@@ -65,7 +65,7 @@ fn original_late_create_receipt_settles_without_regressing_a_newer_running_snaps
     assert_eq!(report.accepted, 1);
     let receipt = create_receipt(operation, TaskStatus::created(task));
     execution
-        .acknowledge_task_reply(task.stage_id(), task.task_id(), &receipt, false)
+        .acknowledge_task_reply(task.stage_id(), task.task_id(), &receipt)
         .unwrap();
     let held = execution.task(task.task_id()).unwrap();
     assert_eq!(held.state(), crate::remote_task::RemoteTaskState::Created);
@@ -230,7 +230,6 @@ fn original_owner_revision_changes_for_create_status_but_not_send_replay_or_idle
             task.stage_id(),
             task.task_id(),
             &create_receipt(operation, status.clone()),
-            false,
         )
         .unwrap();
     let revision = execution.accepted_protocol_revision();
