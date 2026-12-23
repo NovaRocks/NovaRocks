@@ -33,8 +33,8 @@ PLAN FRAGMENT 2
     PARTITION: HASH_PARTITIONED (a.k)
 4:HASH AGGREGATE (LOCAL, group by: [a.k]) stats={rows=2}
   aggregations: sum(a.v + b.w)
-  5:HASH JOIN (BROADCAST, INNER, eq: [b.k = a.k]) bcast_verdict=feasible stats={rows=2}
-    6:SCAN ${case_db}.g3_pt_b (alias=b) stats={rows=2}
+  5:HASH JOIN (BROADCAST, INNER, eq: [b.k = a.k]) bcast_verdict=feasible stats={rows=8021}
+    6:SCAN ${case_db}.g3_pt_b (alias=b) stats={rows=9002}
          TABLE: ${case_db}.g3_pt_b
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only

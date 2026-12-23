@@ -86,7 +86,8 @@ class History(unittest.TestCase):
             if hour is not None:
                 inv.update(started_at=f'2026-01-01T{hour:02}:00:00+00:00',
                            ended_at=f'2026-01-01T{hour:02}:15:00+00:00')
-            inv['argv'] = ['secret-command', 'secret-credential', 'secret-result-row']
+            if inv['kind'] != 'system-scenario':
+                inv['argv'] = ['secret-command', 'secret-credential', 'secret-result-row']
             file.write_text(json.dumps(inv))
         fixture.put('coverage.json', report.build(fixture.root))
         return fixture.root
@@ -132,13 +133,13 @@ class History(unittest.TestCase):
 
     def system(self, name, hour, fail=False, shared='stable', member='stable'):
         f = self.create(name, int(fail))
-        f.fixture.system(code=int(fail), outcome='failed' if fail else 'passed')
+        f.fixture.system(code=int(fail), outcome='failed' if fail else 'passed', run_id=name, attempt_id=name)
         inv = json.loads((f.root / 'invocations/0001-test.json').read_text())
         f.put('invocations/0001-test.json', dict(inv, env={}))
         f.put('inventory/system.json', dict(schema=1, status='listed',
               files={'shared.rs': shared, 'probe.java': member, 'other.rs': name},
               members=[dict(unit='system-scenario:test', default=True, launch_profile='fault-scenario',
-                            inputs=['shared.rs', 'probe.java'])]))
+                            inputs=['shared.rs', 'probe.java'], requirements=report.fingerprint(inv['declaration']))]))
         return self.publish(f, hour)
 
     def rust(self, name, hour, fail=False, assertion='same', runtime='same'):
@@ -367,6 +368,39 @@ class History(unittest.TestCase):
         self.assertIn('0001-rust/junit', readback['missing_or_changed'])
         self.assertEqual(readback['coverage']['rust']['completed'], 1)
         self.assertIsNone(self.compare(e, '--history', a)['comparisons'][0]['interval'])
+
+    def test_system_requires_confirmed_reference_and_process_owner_after_relocation(self):
+        original = self.system('A', 1)
+        target = self.system('B', 2, True)
+        moved = self.root / 'portable'
+        original.rename(moved)
+        result = self.compare(target, '--history', moved)['comparisons'][0]
+        self.assertEqual(result['interval']['passing_run'], 'A')
+        (moved / 'process-owner/cleanup-summary.json').unlink()
+        result = self.compare(target, '--history', moved)['comparisons'][0]
+        self.assertIsNone(result['interval'])
+        self.assertTrue(any('process_cleanup' in row.get('missing', []) for row in result['observations']))
+
+    def test_system_compare_preserves_references_and_authorization(self):
+        from types import SimpleNamespace
+        def conditions(image, abi, permission, launch):
+            observation = SimpleNamespace(detail=dict(inputs=dict(
+                image_id=image, platform='linux/amd64', jdbc_sha256='e' * 64, abi=abi),
+                evidence=dict(effective_launch_config=dict(history_sha256=launch),
+                              role_template_sha256='a' * 64, launch_profile='fault-scenario')))
+            return report.system_conditions(
+                dict(inputs=['case.rs'], requirements=report.fingerprint({}), launch_profile='fault-scenario'), {'case.rs': 'v1'}, observation,
+                dict(declaration={}, env={'permission': permission}, platform=dict(system='Linux', machine='x86_64')))
+        args = ['image1', 'cpython-314', 'read-only', 'f' * 64]
+        expected = conditions(*args)
+        self.assertIsNone(expected['unknown'])
+        for i, change in enumerate(['image2', 'cpython-313', 'read-write', '1' * 64]):
+            other = args.copy()
+            other[i] = change
+            actual = conditions(*other)
+            self.assertNotEqual(actual, expected)
+            self.assertIsNone(actual['unknown'])
+        self.assertIsNotNone(conditions(*args[:3], None)['unknown'])
 
     def test_system_owned_files(self):
         a = self.system('A', 1)

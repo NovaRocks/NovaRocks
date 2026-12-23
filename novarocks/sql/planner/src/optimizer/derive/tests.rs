@@ -19,7 +19,6 @@
 
 use super::*;
 use crate::column_id::ColumnId;
-use crate::optimizer::cost::NETWORK_COST;
 
 #[test]
 fn needed_enforcers_distribution_mismatch() {
@@ -72,7 +71,7 @@ fn distribution_enforcer_cost_includes_startup_overhead() {
     );
 
     assert!(
-        cost > stats.compute_size() * NETWORK_COST,
+        cost > CostOptions::default().exchange_startup_cost * CostOptions::default().cpu_weight,
         "distribution enforcers must model startup overhead for tiny exchanges"
     );
 }

@@ -109,6 +109,7 @@ pub(crate) fn aggregate_node(
                     input: ProgramNodeId::new(0),
                     group_by: vec![crate::fixtures::root(0, 0); group_roots],
                     functions: vec![StaticAggregateCall {
+                        callbacks: vec![],
                         filter_root: None,
                         frozen: Some(frozen_selection(owner)),
                         state_interpretation: None,
@@ -208,6 +209,7 @@ pub(crate) fn window_program(
                     partition_exprs: vec![],
                     order_by_exprs: vec![],
                     functions: vec![StaticWindowFunction {
+                        callbacks: vec![],
                         frozen_aggregate: aggregate.then(|| frozen_selection(owner)),
                         kind: if aggregate {
                             WindowFunctionKind::Sum

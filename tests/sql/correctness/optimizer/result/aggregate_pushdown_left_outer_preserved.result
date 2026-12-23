@@ -23,7 +23,7 @@ PLAN FRAGMENT 1
   5:HASH AGGREGATE (GLOBAL, group by: [a.k]) stats={rows=100}
     aggregations: sum(a.v)
     6:HASH EXCHANGE stats={rows=100}
-  7:HASH EXCHANGE
+  7:HASH EXCHANGE stats={rows=50}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work

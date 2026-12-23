@@ -58,20 +58,18 @@ pub(crate) struct PlannerCostEstimate {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlannerBroadcastDecision {
-    pub feasible: bool,
-    pub forced: bool,
+    pub verdict: &'static str,
+    pub policy: &'static str,
+    pub build_side: &'static str,
     pub build_bytes: f64,
-    pub hash_table_bytes: f64,
-    pub effective_backend_count: f64,
-    pub risk_adj_fanout_bytes: f64,
-    pub per_node_budget_bytes: f64,
-    pub cluster_network_budget_bytes: f64,
-    pub risk_multiplier: f64,
-    pub reject_reason: Option<String>,
+    pub grounded_bytes: Option<f64>,
+    pub limit_bytes: u64,
+    pub costing_workers: u32,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicalPlanStats {
+    pub row_layout: Vec<ColumnId>,
     pub output_row_count: f64,
     pub row_count_confidence: PlannerConfidence,
     pub column_statistics: HashMap<ColumnId, PlannerColumnStatistic>,

@@ -44,7 +44,12 @@ python3 tests/system-test-runner/fixtures/mem-1-m07/scripts/observe_real_rest_cl
 ```
 
 场景从已启动的私有 fixture 读取 Compose 项目、实际 REST 端点、warehouse 和镜像 ID，
-将这些事实写入本次准备凭据。生产者与观测器在执行前核对冻结输入、脚本和凭据的哈希。
+以运行中容器的镜像 ID 取得实际平台，分别支持 `linux/arm64`、`linux/amd64`。
+生产者、发布和观察器核对本轮镜像、平台、项目、端点及冻结负载与脚本摘要。禁止混用两次运行的凭据。
+在 900 秒场景期限内发布 32 × (512 张表 + 512 个视图)，执行分页和 CASCADE。
+等待写入收敛后，原 FE 退出前核对 `verify-after-drop/VERIFICATION_PASS.json` 与功能证据。
+退出后另查 `native-after-fe-drain.json`、分段计时和 `scenario-teardown.json`。
+未执行的阶段单列，不延长总期限。
 
 ## 验证与产物
 

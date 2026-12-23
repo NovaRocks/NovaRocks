@@ -503,6 +503,24 @@ class ReferenceInputTests(unittest.TestCase):
         with self.assertRaisesRegex(probe.ProbeFailure, "unsupported cluster resource schema.*6"):
             value.wait_jdbc_workload((2, 1, 1))
 
+    def test_original_probe_and_cleanup_are_independent(self):
+        args = ["official-cli", "--trino-image", "selected", "--env-file", "fixture.env",
+                "--remaining", "90", "--nova", "http://localhost", "--nova-catalog", "preset",
+                "--handoff", "/handoff", "--output", "/probe"]
+        for error, source, code in [(probe.ProbeBlocked("input"), "preparation", 75),
+                                     (probe.ProbeMismatch("row"), "assertion", 1),
+                                     (ConnectionError("closed"), "service", 1)]:
+            value = self.probe()
+            value.preflight = Mock(side_effect=error if code == 75 else None)
+            value.cli = Mock(side_effect=error)
+            value.cleanup = Mock(side_effect=probe.ProbeFailure("cleanup failed"))
+            with patch.object(probe, "Probe", return_value=value), patch.object(
+                    probe.runtime, "install_signal_handlers"), patch.object(probe, "write_json") as write:
+                self.assertEqual(probe.main(args), 1)
+            result = write.call_args.args[1]
+            self.assertEqual(result["original"]["exit"], code)
+            self.assertEqual([f["source"] for f in result["failures"]], [source, "cleanup"])
+
     def test_entry_image_argument_is_forwarded_unchanged(self):
         value = self.probe()
         value.preflight = Mock()

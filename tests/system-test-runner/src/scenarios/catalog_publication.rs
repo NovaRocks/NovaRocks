@@ -118,7 +118,7 @@ impl Scenario for PublicationScenario {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PublicationRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)

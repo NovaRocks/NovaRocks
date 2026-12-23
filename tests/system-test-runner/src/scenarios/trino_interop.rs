@@ -5,6 +5,7 @@
 //! Declared Trino reference oracle and official clients: explicit, fixture-heavy G1 assets.
 //! Same-signature values have no divergence allowance. The independent producer
 //! is Spark SQL plus Iceberg Java records inside the same original Spark JVM.
+use crate::failures::{self, Failure, Failures, Source};
 use crate::scenario::{
     PUBLISHED_ROLE_DIRECTORIES, SUPPLIED_REST_PUBLICATION, Scenario, ScenarioContext,
     ScenarioDeclaration, ScenarioEnv, ScenarioEnvRequirement, ScenarioFeatures, ScenarioFixture,
@@ -316,6 +317,7 @@ impl Scenario for TrinoInterop {
         if self.mode.uses_rest() {
             declaration = declaration
                 .with_fixture(ScenarioFixture::PublishedRest)
+                .with_programs(&["python3", "bash"])
                 .with_references(&[ReferenceInput::TrinoImage])
                 .with_environment(&[SUPPLIED_REST_PUBLICATION])
                 .with_environment(PUBLISHED_ROLE_DIRECTORIES)
@@ -433,92 +435,64 @@ impl Scenario for TrinoInterop {
         let outcome = run_client(self.mode, prepared, owner, context);
         let convergence =
             super::result_delivery_support::await_idle(context, "trino", "interop-after", epoch);
-        let outcome = outcome?;
-        let code = outcome.output.status.code();
-        let clean = read_cleanup(&root).is_ok();
-        let primary =
-            if code == Some(75) && !outcome.timed_out && outcome.failures.is_empty() && clean {
-                Err(anyhow::anyhow!(
-                    "{} missing a declared fixture prerequisite; retained raw result at {}",
-                    self.mode.name(),
-                    root.display()
-                ))
-            } else {
-                (|| -> Result<()> {
+        let result = outcome.and_then(|outcome| {
+            let result: Value = serde_json::from_slice(&fs::read(root.join("result.json"))?)?;
+            ensure!(
+                result["status"] == "PASS",
+                "released-client probe did not record PASS: {result}"
+            );
+            if matches!(self.mode, Mode::Cli) {
+                let report: Value =
+                    serde_json::from_slice(&fs::read(root.join("official-cli.json"))?)?;
+                let terminal: Value =
+                    serde_json::from_slice(&fs::read(root.join("cli-execution-terminal.json"))?)?;
+                let id = report["execution"]["query_id"]
+                    .as_str()
+                    .context("official CLI execution statistics omitted the query id")?;
+                ensure!(
+                    terminal["id"].as_str() == Some(id),
+                    "the retained terminal page belongs to another query"
+                );
+                context.action(format!(
+                    "retained official CLI scan summary and terminal page for query {id}"
+                ));
+            }
+            if matches!(self.mode, Mode::Encoding) {
+                let negotiation: Value = serde_json::from_slice(
+                    &fs::read(root.join("variant-sql-negotiation.json"))
+                        .context("read SQL Variant negotiation receipt")?,
+                )?;
+                ensure!(
+                    negotiation["status"] == "PASS"
+                        && negotiation["comparisons"]
+                            .as_object()
+                            .is_some_and(|modes| modes.len() == 4),
+                    "incomplete SQL Variant negotiation: {negotiation}",
+                );
+                for (subcase, rows) in [("unshredded", 24), ("shredded", 3)] {
+                    let path = root.join(format!("java-variant-{subcase}/result.json"));
+                    let receipt: Value =
+                        serde_json::from_slice(&fs::read(&path).with_context(|| {
+                            format!("missing Java Variant subcase receipt at {}", path.display())
+                        })?)?;
                     ensure!(
-                        outcome.group_exit_observed(),
-                        "official-client local payload group has not actually exited"
+                        receipt["status"] == "PASS"
+                            && receipt["rows"].as_u64() == Some(rows)
+                            && receipt["binary_pages"]
+                                .as_u64()
+                                .is_some_and(|pages| pages > 1),
+                        "incomplete Java Variant subcase {subcase}: {receipt}",
                     );
-                    ensure!(
-                        !outcome.timed_out && outcome.failures.is_empty(),
-                        "released-client process lifecycle failed: {:?}",
-                        outcome.failures
-                    );
-                    ensure!(
-                        outcome.output.status.success(),
-                        "released-client probe exited {code:?}; retained raw responses at {}",
-                        root.display()
-                    );
-                    let result: Value =
-                        serde_json::from_slice(&fs::read(root.join("result.json"))?)?;
-                    ensure!(
-                        result["status"] == "PASS",
-                        "released-client probe did not record PASS: {result}"
-                    );
-                    if matches!(self.mode, Mode::Cli) {
-                        let report: Value =
-                            serde_json::from_slice(&fs::read(root.join("official-cli.json"))?)?;
-                        let terminal: Value = serde_json::from_slice(&fs::read(
-                            root.join("cli-execution-terminal.json"),
-                        )?)?;
-                        let id = report["execution"]["query_id"]
-                            .as_str()
-                            .context("official CLI execution statistics omitted the query id")?;
-                        ensure!(
-                            terminal["id"].as_str() == Some(id),
-                            "the retained terminal page belongs to another query"
-                        );
-                        context.action(format!(
-                            "retained official CLI scan summary and terminal page for query {id}"
-                        ));
-                    }
-                    if matches!(self.mode, Mode::Encoding) {
-                        let negotiation: Value = serde_json::from_slice(
-                            &fs::read(root.join("variant-sql-negotiation.json"))
-                                .context("read SQL Variant negotiation receipt")?,
-                        )?;
-                        ensure!(
-                            negotiation["status"] == "PASS"
-                                && negotiation["comparisons"]
-                                    .as_object()
-                                    .is_some_and(|modes| modes.len() == 4),
-                            "incomplete SQL Variant negotiation: {negotiation}",
-                        );
-                        for (subcase, rows) in [("unshredded", 24), ("shredded", 3)] {
-                            let path = root.join(format!("java-variant-{subcase}/result.json"));
-                            let receipt: Value =
-                                serde_json::from_slice(&fs::read(&path).with_context(|| {
-                                    format!(
-                                        "missing Java Variant subcase receipt at {}",
-                                        path.display()
-                                    )
-                                })?)?;
-                            ensure!(
-                                receipt["status"] == "PASS"
-                                    && receipt["rows"].as_u64() == Some(rows)
-                                    && receipt["binary_pages"]
-                                        .as_u64()
-                                        .is_some_and(|pages| pages > 1),
-                                "incomplete Java Variant subcase {subcase}: {receipt}",
-                            );
-                        }
-                    }
-                    Ok(())
-                })()
-            };
+                }
+            }
+            Ok(outcome)
+        });
         drop(slot);
-        primary?;
-        convergence?;
+        let outcome = failures::combine(
+            result,
+            convergence,
+            Source::Cleanup.at("client convergence"),
+        )?;
         context.action(format!(
             "{} passed the declared client assertions and independent convergence observation",
             self.mode.name()
@@ -592,6 +566,57 @@ fn read_cleanup(root: &Path) -> Result<()> {
     Ok(())
 }
 
+fn client_result(root: &Path, code: Option<i32>) -> Result<()> {
+    let primary = client_status(root, code);
+    if primary.as_ref().is_err_and(|error| {
+        failures::causes(error)
+            .iter()
+            .any(|f| f.source == Source::Cleanup)
+    }) {
+        return primary;
+    }
+    let cleanup = || -> Result<()> {
+        let receipt: Value = serde_json::from_slice(&fs::read(root.join("cleanup.json"))?)?;
+        let deferred = receipt["awaiting_original_cluster_exit"] == true;
+        ensure!(
+            receipt["errors"] == json!([]) && receipt["complete"] == !deferred,
+            "original client cleanup is unconfirmed"
+        );
+        Ok(())
+    };
+    failures::combine(
+        primary,
+        cleanup(),
+        Source::Cleanup.at("original client cleanup"),
+    )
+}
+
+fn client_status(root: &Path, code: Option<i32>) -> Result<()> {
+    let result: Value = serde_json::from_slice(&fs::read(root.join("result.json"))?)?;
+    let failures: Vec<Failure> = serde_json::from_value(result["failures"].clone())?;
+    if matches!(code, Some(1 | 75)) && !failures.is_empty() {
+        anyhow::ensure!(
+            result["status"] == "FAIL" || result["status"] == "BLOCKED",
+            "client failure contradicts original result"
+        );
+        anyhow::ensure!(
+            result["exit"].as_i64() == code.map(i64::from),
+            "client exit contradicts original result"
+        );
+        return Err(anyhow::anyhow!(
+            "released-client probe exited {code:?} at {}",
+            root.display()
+        )
+        .context(Failures(failures)));
+    }
+    ensure!(
+        code == Some(0) && result["exit"] == 0 && result["status"] == "PASS" && failures.is_empty(),
+        "unconfirmed released-client result at {}",
+        root.display()
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 fn run_client(
     mode: Mode,
@@ -610,7 +635,21 @@ fn run_client(
             &artifacts,
             deadline,
             handoff,
-        )
+        ).and_then(|outcome| {
+            let code = outcome.output.status.code();
+            let retained = fs::write(owner.root.join("original-process.json"), serde_json::to_vec(
+                &json!({"exit": code, "timed_out": outcome.timed_out, "group_exited": outcome.group_exit_observed(),
+                        "capture_failures": outcome.failures.len()}))?);
+            let result = client_result(&owner.root, code);
+            let lifecycle = || -> Result<()> {
+                ensure!(outcome.group_exit_observed() && !outcome.timed_out && outcome.failures.is_empty(),
+                        "released-client lifecycle failed: {:?}", outcome.failures);
+                Ok(())
+            };
+            let result = failures::combine(result, lifecycle(), Source::Observation.at("client lifecycle"));
+            failures::combine(result, retained.map_err(Into::into), Source::Observation.at("client receipt"))?;
+            Ok(outcome)
+        })
     };
     match mode {
         Mode::Cli | Mode::Python => {
@@ -697,6 +736,10 @@ fn invoke(
                     environment.version.clone(),
                     "--platform".into(),
                     environment.platform.clone(),
+                    "--python-version".into(),
+                    novarocks_cluster_harness::reference_inputs::python_client_version(
+                        &repository,
+                    )?,
                     "--abi".into(),
                     environment.abi.clone(),
                     "--interpreter".into(),
@@ -724,7 +767,7 @@ fn invoke(
                     .trino_image
                     .as_ref()
                     .context("run entry omitted the declared Trino image")?;
-                arguments.extend(["--trino-image".into(), image.alias.clone()]);
+                arguments.extend(["--trino-image".into(), image.bound_id()?.to_owned()]);
                 if matches!(scenario, Mode::Jdbc) {
                     let driver = owner
                         .reference
@@ -759,6 +802,7 @@ fn invoke(
     let mut recorded_arguments = Vec::new();
     if matches!(scenario, Mode::Python) {
         recorded_arguments.push("-I".into());
+        recorded_arguments.push("-B".into());
     }
     recorded_arguments.push(program.display().to_string());
     recorded_arguments.extend(arguments.clone());

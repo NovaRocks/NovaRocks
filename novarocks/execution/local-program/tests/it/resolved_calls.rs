@@ -47,6 +47,7 @@ fn prepared_window_graph(frame: Option<WindowFrame>) -> Result<Fixture, LocalPro
                 partition_exprs: vec![],
                 order_by_exprs: vec![],
                 functions: vec![StaticWindowFunction {
+                    callbacks: vec![],
                     // This fixture declares a window-only prepared call.
                     frozen_aggregate: None,
                     kind: WindowFunctionKind::Prepared {
@@ -585,6 +586,7 @@ fn resolved_relational_entry_and_positive_quantum_keep_all_three_typed_controls(
                     group_by: vec![],
                     functions: (0..count)
                         .map(|_| StaticAggregateCall {
+                            callbacks: vec![],
                             filter_root: None,
                             frozen: Some(frozen_selection(&owner)),
                             state_interpretation: None,

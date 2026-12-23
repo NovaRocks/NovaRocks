@@ -287,6 +287,46 @@ SELECT multimap_agg(1,x) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
 SELECT histogram(x ORDER BY JSON '1') OVER () FROM (VALUES 1,2) t(x);
 
 -- query 38
+SELECT seq,
+       reduce_agg(seq,0,(s,v)->10*s+v,(a,b)->a+b ORDER BY seq DESC)
+           OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) AS digits,
+       reduce_agg(seq,0,(s,v)->10*s+v,(a,b)->a+b)
+           OVER (ORDER BY seq ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS suffix,
+       reduce_agg(seq,CAST('init' AS VARCHAR),
+           (s,v)->IF(v=1,CAST(NULL AS VARCHAR),IF(s IS NULL,'ok',s)),(a,b)->a)
+           OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS restored
+FROM ${case_db}.b9_mixed WHERE part_id=1 AND subpart=1 ORDER BY seq;
+
+-- query 39
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT reduce_agg(seq,CAST('init' AS VARCHAR),
+           (s,v)->IF(v=1,CAST(NULL AS VARCHAR),IF(s IS NULL,'ok','reset')),(a,b)->a)
+           OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING)
+FROM ${case_db}.b9_mixed WHERE part_id=1 AND subpart=1 AND seq<=2;
+
+-- query 40
+SELECT k,x,reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) OVER(PARTITION BY k) AS total FROM (VALUES (1,2),(1,3),(2,7)) t(k,x) ORDER BY k,x;
+
+-- query 41
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) FILTER (WHERE x=1) OVER () FROM (VALUES 1,2) t(x);
+
+-- query 42
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 43
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) RESPECT NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 44
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b ORDER BY JSON '1') OVER () FROM (VALUES 1) t(x);
+
+-- query 45
+SELECT reduce_agg(1,0,(s,v)->s+v,(a,b)->a+b ORDER BY sum(x)) OVER () AS grouped FROM (VALUES 1,2) t(x);
+
+-- query 46
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

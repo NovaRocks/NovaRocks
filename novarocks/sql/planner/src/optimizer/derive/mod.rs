@@ -335,7 +335,9 @@ pub(crate) fn estimate_enforcer_cost_estimate(
     options: &CostOptions,
 ) -> CostEstimate {
     match enforcer {
-        EnforcerKind::Distribution(_) => estimate_distribution_cost_estimate(stats, options),
+        EnforcerKind::Distribution(target) => {
+            estimate_distribution_cost_estimate(target, stats, options)
+        }
         EnforcerKind::Sort(_) => estimate_sort_cost_estimate(stats, options),
     }
 }

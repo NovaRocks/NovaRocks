@@ -257,6 +257,9 @@ fn set_group_logical_rows_for_test(
     confidence: crate::optimizer::statistics::Confidence,
 ) {
     memo.groups[group].logical_props = Some(crate::optimizer::memo::LogicalProperties {
+        grounded_rows: crate::optimizer::statistics::GroundedRows::known(rows),
+        row_layout: vec![],
+        filter: None,
         output_columns: vec![],
         row_count: rows,
         row_count_confidence: confidence,
@@ -279,9 +282,10 @@ fn set_group_logical_stats_for_test(
         .as_mut()
         .expect("logical props should have been installed");
     let mut column = crate::optimizer::statistics::ColumnStatistic::unknown();
-    column.average_row_size = row_width;
+    column.width = crate::optimizer::statistics::ColumnWidth::fixture(row_width);
     column.reported_width_source = None;
     column.confidence = confidence;
+    props.row_layout.push(ColumnId(10_000));
     props.column_statistics.insert(ColumnId(10_000), column);
 }
 
@@ -472,14 +476,11 @@ fn search_records_cumulative_cost_estimate_for_scan_with_gather_enforcer() {
         .expect("winner expression");
     let own_stats =
         stats_for_group(&memo.groups[gid], &memo, &ctx.stats_input, ctx.control).unwrap();
-    let child_outputs: Vec<&PhysicalPropertySet> = Vec::new();
     let child_stats: Vec<&crate::optimizer::statistics::Statistics> = Vec::new();
     let scan_input = CostInput {
         op: &expr.op,
         own_stats: &own_stats,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &winner.alt_kind,
         scalars: Some(&memo.scalars),
         stats_input: None,
@@ -523,14 +524,11 @@ fn search_records_operator_and_enforcer_explain_costs_separately() {
         .expect("winner expression");
     let own_stats =
         stats_for_group(&memo.groups[gid], &memo, &ctx.stats_input, ctx.control).unwrap();
-    let child_outputs: Vec<&PhysicalPropertySet> = Vec::new();
     let child_stats: Vec<&crate::optimizer::statistics::Statistics> = Vec::new();
     let scan_input = CostInput {
         op: &expr.op,
         own_stats: &own_stats,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &winner.alt_kind,
         scalars: Some(&memo.scalars),
         stats_input: None,
@@ -646,13 +644,10 @@ fn search_parent_cost_estimate_includes_child_winner_estimate() {
     let child_stats =
         stats_for_group(&memo.groups[child], &memo, &ctx.stats_input, ctx.control).unwrap();
     let child_stats_refs = vec![&child_stats];
-    let child_output_refs = vec![&child_winner.output];
     let parent_input = CostInput {
         op: &expr.op,
         own_stats: &own_stats,
         child_stats: &child_stats_refs,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &parent_winner.alt_kind,
         scalars: Some(&memo.scalars),
         stats_input: None,
@@ -941,129 +936,6 @@ fn malformed_unknown_hash_join_is_infeasible_without_panic() {
 }
 
 #[test]
-fn search_rejects_broadcast_for_fallback_large_build() {
-    let (memo, root, table_stats) = make_large_build_inner_join_memo_for_test(
-        10_000_000.0,
-        500_001.0,
-        crate::optimizer::statistics::Confidence::Fallback,
-    );
-    let mut ctx = SearchContext::new_for_test(legacy_stats_input(table_stats));
-    let required = PhysicalPropertySet::gather();
-
-    ctx.optimize_group(&memo, root, &required).expect("search");
-    let winner = ctx.winners.get(&(root, required.clone())).expect("winner");
-
-    // Fallback stats without column statistics are uninformative, so the
-    // feasibility predicate prunes broadcast even when it could be cheaper.
-    assert_eq!(
-        winner.alt_kind,
-        crate::optimizer::derive::PropertyAlternativeKind::ShuffleJoin
-    );
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn search_broadcast_feasibility_uses_context_cost_options() {
-    let (mut memo, root) = make_two_table_inner_join_memo_for_test();
-    let (probe_group, build_group) = inner_join_child_groups_for_test(&memo, root);
-    set_group_logical_stats_for_test(
-        &mut memo,
-        probe_group,
-        10_000_000.0,
-        8.0,
-        crate::optimizer::statistics::Confidence::Exact,
-    );
-    set_group_logical_stats_for_test(
-        &mut memo,
-        build_group,
-        100_000.0,
-        8.0,
-        crate::optimizer::statistics::Confidence::Exact,
-    );
-
-    let required = PhysicalPropertySet::gather();
-    let mut low_budget_profile = crate::optimizer::cost::ClusterResourceProfile::default();
-    low_budget_profile.per_node_build_memory_budget_bytes = 1.0 * 1024.0 * 1024.0;
-    let mut low_budget_options = CostOptions::default();
-    low_budget_options.apply_profile(low_budget_profile);
-    let mut low_budget_ctx =
-        SearchContext::new_with_options_for_test(empty_stats_input(), low_budget_options);
-    low_budget_ctx
-        .optimize_group(&memo, root, &required)
-        .expect("low-budget search");
-    let low_budget_winner = low_budget_ctx
-        .winners
-        .get(&(root, required.clone()))
-        .expect("low-budget winner");
-
-    let mut high_budget_profile = crate::optimizer::cost::ClusterResourceProfile::default();
-    high_budget_profile.per_node_build_memory_budget_bytes = 8.0 * 1024.0 * 1024.0;
-    let mut high_budget_options = CostOptions::default();
-    high_budget_options.apply_profile(high_budget_profile);
-    let mut high_budget_ctx =
-        SearchContext::new_with_options_for_test(empty_stats_input(), high_budget_options);
-    high_budget_ctx
-        .optimize_group(&memo, root, &required)
-        .expect("high-budget search");
-    let high_budget_winner = high_budget_ctx
-        .winners
-        .get(&(root, required.clone()))
-        .expect("high-budget winner");
-
-    assert_eq!(
-        low_budget_winner.alt_kind,
-        crate::optimizer::derive::PropertyAlternativeKind::ShuffleJoin
-    );
-    assert_eq!(
-        high_budget_winner.alt_kind,
-        crate::optimizer::derive::PropertyAlternativeKind::BroadcastJoin
-    );
-    assert_ne!(low_budget_winner.alt_kind, high_budget_winner.alt_kind);
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn search_prunes_broadcast_when_hash_table_exceeds_node_budget() {
-    let (mut memo, root) = make_two_table_inner_join_memo_for_test();
-    let (probe_group, build_group) = inner_join_child_groups_for_test(&memo, root);
-    set_group_logical_stats_for_test(
-        &mut memo,
-        probe_group,
-        10_000_000.0,
-        8.0,
-        crate::optimizer::statistics::Confidence::Exact,
-    );
-    set_group_logical_stats_for_test(
-        &mut memo,
-        build_group,
-        100_000.0,
-        8.0,
-        crate::optimizer::statistics::Confidence::Exact,
-    );
-
-    let mut profile = crate::optimizer::cost::ClusterResourceProfile::default();
-    profile.per_node_build_memory_budget_bytes = 1.0 * 1024.0 * 1024.0;
-    let mut options = CostOptions::default();
-    options.apply_profile(profile);
-    let mut ctx = SearchContext::new_with_options_for_test(empty_stats_input(), options);
-    let required = PhysicalPropertySet::gather();
-
-    ctx.optimize_group(&memo, root, &required).expect("search");
-    let winner = ctx.winners.get(&(root, required.clone())).expect("winner");
-
-    assert_eq!(
-        winner.alt_kind,
-        crate::optimizer::derive::PropertyAlternativeKind::ShuffleJoin
-    );
-}
-
-#[test]
 fn search_prefers_shuffle_when_exact_build_exceeds_probe_side() {
     let (memo, root, table_stats) = make_large_build_inner_join_memo_for_test(
         325_847.0,
@@ -1086,7 +958,7 @@ fn search_prefers_shuffle_when_exact_build_exceeds_probe_side() {
 fn search_rejects_broadcast_for_estimated_large_build() {
     let (memo, root, table_stats) = make_large_build_inner_join_memo_for_test(
         3_543_657.0,
-        648_000.0,
+        20_000_000.,
         crate::optimizer::statistics::Confidence::Estimated,
     );
     let mut ctx = SearchContext::new_for_test(legacy_stats_input(table_stats));
@@ -1105,6 +977,7 @@ fn search_rejects_broadcast_for_estimated_large_build() {
 fn search_uses_singleton_when_expression_key_broadcast_is_infeasible() {
     let (memo, root) = make_expression_key_large_estimated_build_join_memo_for_test();
     let mut ctx = SearchContext::new_for_test(empty_stats_input());
+    ctx.cost_options.join_max_broadcast_table_size_bytes = 0;
     let required = PhysicalPropertySet::gather();
 
     let cost = ctx.optimize_group(&memo, root, &required).expect("search");
@@ -1444,3 +1317,5 @@ fn reversed_join_key_positions_need_an_exchange() {
     ctx.optimize_group(&memo, left, &required).unwrap();
     assert!(ctx.winners[&(left, required)].enforcer.is_some());
 }
+
+mod distribution_policy;

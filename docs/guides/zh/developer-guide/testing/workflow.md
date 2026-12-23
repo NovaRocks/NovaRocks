@@ -89,13 +89,13 @@ tools/ci/local-full-ci.sh --scope full --sql-config "$NOVAROCKS_SQL_TEST_CONFIG"
 
 全量命令会消费本轮 HMS 授权。先加载准备好的角色目录、服务环境和 [HMS 环境](../../../../../tests/sql/fixtures/iceberg-hms/README.md)，使用独有名称对和指向本轮回执的 TOML。显式传入 `--sql-config` 时跳过本地供给、启动和配置生成。SQL 按文件所在目录解析相对引用，System 保持原环境。省略该参数仍走常规准备路径，即使环境中有旧回执，整轮到达 HMS 时也会拒绝。
 
-省略 `--scope default` 也可发起默认回归。工程检查、常规 nextest 和 doctest 后，脚本用同一份 `rust/inputs` 核对 ignored 归属、选择器及 SQL 和 System 声明，结果在 `declarations.json`。默认回归接着跑默认 System 和 SQL。全量在声明检查后追加模型，再执行当前接入的 System 和 SQL。
+省略 `--scope default` 也可发起默认回归。工程检查、常规 nextest 和 doctest 后，脚本用同一份 `rust/inputs` 核对 ignored 归属、选择器及 SQL 和 System 声明，结果在 `declarations.json`。默认回归接着跑默认 System 和 SQL。全量在声明检查后追加模型，再执行全部未暂停的 System 和 SQL。
 
 `--collect-all` 只改变遇到普通断言失败后是否继续收集。选集和通过条件不变。范围、拓扑与实际执行见 `summary.md`。例如：
 
 - 有效登记精确匹配 SQL 错误码，且没有其他失败、缺批和清理问题时，默认可通过。核对分类依据和原始非零退出。全量仍判失败。
 - 场景退出 0 却缺少 shutdown 记录，两个策略都停止。先核实资源归属与清理情况，再考虑复验。
-- 全量按原生声明逐套派发全部活动 SQL 成员。只有同一轮内每个成员有一次有效执行并完成必要收尾，才能确认 SQL 覆盖完整。显式 System 仍未接通，联合命令非零退出。
+- 全量按原生声明逐套派发全部活动 SQL 成员。只有同一轮内每个成员有一次有效执行并完成必要收尾，才能确认 SQL 覆盖完整。System 先对整组选集执行原生预检，再按注册顺序逐项监督。查看 `system/dispatch.json`、`system/input-issues.json` 和各项的进程与资源收尾。收集模式只在确认单纯断言失败且退出与清理完整时继续。
 - 缺输入时查看 `sql/input-issues/` 和对应套件日志。预检拒绝、传输故障或必要清理未确认都会阻断续收。按原始名称确认清理后，用新的输入和目录复验，另记结果。
 
 局部诊断单独调用。`--cargo-only` 运行工程和常规 Rust 批次及声明检查，不启动产品集群。指定 `--suite`、`--all-discovered`、非默认 `--tier`、跳过项、单阶段、重分类或改变拓扑与 profile 时，不能再请求整轮范围或收集。检查 `SQL_CLUSTER_MODE`、`SQL_CLUSTER_SIZE`、`NOVA_CI_SYSTEM_CLUSTER_SIZE` 和命令行最终生效值。`--tier full` 仍是普通 SQL 默认档位。
@@ -120,7 +120,7 @@ tools/ci/local-full-ci.sh --scope full --sql-config "$NOVAROCKS_SQL_TEST_CONFIG"
 
 例如 [`analytic` 套件](../../../../../tests/sql/correctness/analytic/suite.toml)同时包含常规窗口用例和两个显式穷举矩阵。`analytic_test_basic_window_function` 与 `analytic_test_basic_window_function_2` 标有 `explicit_only = true`，需要三个真实 BE。默认回归成功时，这两个矩阵仍可能没有运行。具备相应环境后，`tools/ci/local-full-ci.sh --suite analytic` 会在 SQL 阶段包含它们。该命令仍会执行前面的准备和检查。另一次专项复验应独立记录，原轮次的范围保持不变。
 
-例如 `sql-case:analytic/analytic_test_basic_multi_window_function` 返回错误行，默认轮次的有效登记允许继续，下一套件初始化失败。先在 `first_faults` 找到原始错误及调用，再读 `decision` 核对当时的处置。下一套件的多条 `suite_init_failed` 只对应一次初始化故障，未运行的成员没有执行失败。分别查看 `first_blocker` 和 `outcome.stop`，收集模式下两处可能不同。切换到全量后，上述两项显式矩阵目前会显示为 `unconnected`。
+例如 `sql-case:analytic/analytic_test_basic_multi_window_function` 返回错误行，默认轮次的有效登记允许继续，下一套件初始化失败。先在 `first_faults` 找到原始错误及调用，再读 `decision` 核对当时的处置。下一套件的多条 `suite_init_failed` 只对应一次初始化故障，未运行的成员没有执行失败。分别查看 `first_blocker` 和 `outcome.stop`，收集模式下两处可能不同。全量若提前停止，后续矩阵仍有覆盖缺口。只有旧轮次尚未接入的显式成员会显示为 `unconnected`。
 
 ## 记录和复验
 

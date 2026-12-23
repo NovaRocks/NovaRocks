@@ -266,13 +266,23 @@ def rust_conditions(row, domain, versions):
 def system_conditions(row, versions, obs, invocation):
     evidence = obs.detail.get('evidence') or {}
     files = {name: versions.get(name) for name in row.get('inputs', [])}
-    config = evidence.get('effective_launch_config_semantics_sha256')
-    known = (files and all(files.values()) and config and 'env' in invocation
+    config = evidence.get('effective_launch_config', {}).get('history_sha256')
+    inputs = obs.detail.get('inputs')
+    requirements = row.get('requirements')
+    known = (requirements and requirements == fingerprint(invocation.get('declaration'))
+             and files and all(files.values()) and re.fullmatch('[0-9a-f]{64}', config or '')
+             and 'env' in invocation and materials.platform_recorded(invocation.get('platform'))
+             and isinstance(inputs, dict) and evidence.get('role_template_sha256')
              and row.get('launch_profile') == evidence.get('launch_profile'))
-    return dict(definition=fingerprint(files), execution=config,
-                environment=fingerprint([invocation.get('env'), invocation.get('platform'),
-                                         evidence.get('role_template_sha256')]),
+    return dict(definition=fingerprint(files), requirements=requirements, execution=config,
+                references=fingerprint(inputs),
+                template=evidence.get('role_template_sha256'),
+                environment=fingerprint([invocation.get('env'), invocation.get('platform')]),
                 unknown=None if known else 'unconfirmed System inputs or launch')
+
+
+def system_assertion_only(sources):
+    return bool(sources) and set(sources) == {'assertion'}
 
 
 def failure_locations(failure):
@@ -293,16 +303,20 @@ def fact(obs, call, decision):
     setup = reason in ('load_failed', 'suite_init_failed') or primary.get('class') == 'load'
     sources = obs.detail.get('failure_sources', [])
     actual_failure = (obs.result == 'fail' and obs.terminated and not setup and not primary.get('cleanup')
-                      and obs.unit.kind in ('rust-test', 'system-scenario'))
+                      and obs.unit.kind == 'rust-test')
     if obs.unit.kind == 'sql-case':
         actual_failure = obs.result == 'fail' and 'assertion' in sources
     if obs.unit.kind == 'system-scenario':
-        actual_failure &= (obs.detail.get('evidence') or {}).get('outcome') == 'failed'
+        actual_failure = 'assertion' in sources
     result = dict(invocation_id=call['invocation_id'], result=obs.result,
                   record_complete=obs.record_complete, terminated=obs.terminated,
                   cleanup=obs.cleanup, applicability=obs.applicability, native_failure=actual_failure,
                   **pick(obs.detail, 'batch', 'attachments', 'conditions', 'raw_result',
                          'failure_sources', 'sql_evidence_version'))
+    if obs.unit.kind == 'system-scenario':
+        result['process_cleanup'] = obs.detail.get('process_cleanup')
+        result['failures'] = [pick(f, 'source', 'phase') for f in obs.detail.get('failures', [])
+                              if isinstance(f, dict)]
     if setup:
         result['preparation'] = 'suite_init' if reason == 'suite_init_failed' else 'load'
     elif 'preparation' in sources:
@@ -447,7 +461,9 @@ def read_call(root, path, call, inv, report):
     else:
         if kind == 'system-scenario':
             collection = root / 'collection/system' / (name.replace('/', '-') + '.json')
-            for key in ('evidence', 'effective_launch_config', 'teardown'):
+            call['wrapper_exit'] = inv.get('wrapper_exit')
+            for key in ('evidence', 'effective_launch_config', 'teardown', 'system_invocation',
+                        'process_exit', 'process_cleanup', 'input_bindings'):
                 reference(root, call, key, refs.get(key))
             for i, ref in enumerate(refs.get('monitors', [])):
                 reference(root, call, f'monitor-{i}', ref)
@@ -476,6 +492,8 @@ def read_call(root, path, call, inv, report):
         if obs.unit.kind == 'rust-test':
             item['conditions'] = rust_conditions(row, report['domains']['rust'], report['files'])
         if obs.unit.kind == 'system-scenario':
+            for i, monitor in enumerate(obs.detail.get('monitor_refs', [])):
+                reference(root, call, f'process-monitor-{i}', monitor)
             item['conditions'] = system_conditions(row, report['files'], obs, inv)
             if (obs.detail.get('evidence') or {}).get('outcome') != ('passed' if code == 0 else 'failed'):
                 call['issues'].append('inconsistent System result')
@@ -544,11 +562,33 @@ def sql_preparation(root, report):
                 row['start_blocked'] = True
 
 
+def system_preparation(root, report):
+    failures = report['system_input_failures'] = []
+    path = local_file(root, 'system/input-issues.json')
+    if not path.is_file():
+        return
+    issue = materials.read_json(path)['issue']
+    unit, label = issue['unit'], issue['input']
+    row = report['members'].get(unit)
+    if not row or row['domain'] != 'system':
+        report['issues'].append('unbound System preflight issue')
+        return
+    # Never copy diagnostics or environment values to the published report.
+    if not re.fullmatch(r'[A-Za-z0-9_. -]+', label):
+        label = 'unconfirmed input'
+    failure = dict(category='preparation', unit=unit, input=label)
+    if issue.get('reason') in ('missing local image', 'cannot inspect local image'):
+        failure['reason'] = issue['reason']
+    failures.append(failure)
+    row['input_issues'] = [failure]
+
+
 def summarize(report):
     counts = defaultdict(Counter)
     faults = defaultdict(list)
     setup = set()
     calls = report['calls']
+    faults[None].extend(report['system_input_failures'])
     for failure in report['sql_input_failures']:
         faults[failure.get('invocation_id')].extend(failure['issues'] or [dict(category='preparation')])
     for key, call in calls.items():
@@ -572,6 +612,8 @@ def summarize(report):
             service |= 'service' in sources
             if sql and obs['result'] == 'fail':
                 valid &= sources == ['assertion']
+            if row['domain'] == 'system' and obs['result'] == 'fail':
+                valid &= system_assertion_only(sources)
             obs['covered'] = (valid and call['complete'] and not call['issues']
                               and batch.get('complete', row['domain'] != 'sql'))
             completed |= obs['covered']
@@ -593,6 +635,14 @@ def summarize(report):
                     faults[key].append(dict(category='cleanup', unit=unit, **pick(obs, 'batch')))
                 if obs['result'] == 'cancelled':
                     faults[key].append(dict(category='cancelled', unit=unit, **pick(obs, 'batch')))
+            elif row['domain'] == 'system':
+                for source in dict.fromkeys(sources):
+                    if source != 'preparation':
+                        faults[key].append(dict(category=source, unit=unit))
+                if obs['cleanup'] != 'ok' and 'cleanup' not in sources:
+                    faults[key].append(dict(category='cleanup', unit=unit))
+                if obs['result'] == 'cancelled':
+                    faults[key].append(dict(category='cancelled', unit=unit))
             elif 'preparation' not in obs and (obs['result'] in ('cancelled', 'fail') or obs['cleanup'] != 'ok'):
                 category = ('execution' if obs['native_failure'] else 'cleanup' if obs['cleanup'] != 'ok'
                             else 'cancelled' if obs['result'] == 'cancelled' else 'stage')
@@ -609,7 +659,7 @@ def summarize(report):
         else:
             count.update(required=1, started=int(started), failed=int(failed), completed=int(completed),
                          unstarted=int(not started), cleanup_pending=int(unsettled), gaps=int(not completed))
-            if sql:
+            if row['domain'] in ('system', 'sql'):
                 count.update(raw_failures=int(any(o['result'] == 'fail' for o in observations)),
                              service_failures=int(service))
             if completed:
@@ -624,13 +674,13 @@ def summarize(report):
                 state = row['input_issues'][0]['category']
             elif row.get('start_blocked'):
                 state = 'not_started'
-            elif sql and (row.get('batch_preparation_failed') or any(o.get('preparation') for o in observations)):
+            elif (row.get('batch_preparation_failed') or any(o.get('preparation') for o in observations)):
                 state = 'preparation'
             elif row.get('probe_failed'):
                 state = 'missing_input'
             elif row.get('interrupted') or any(o['result'] == 'cancelled' for o in observations):
                 state = 'cancelled'
-            elif sql and unsettled:
+            elif row['domain'] in ('sql', 'system') and unsettled:
                 state = 'cleanup_unresolved'
             elif not row['selected']:
                 state = 'undispatched'
@@ -645,7 +695,7 @@ def summarize(report):
                     'outside', 'paused', 'gaps', 'increment'):
             data['counts'][key] = count[key] if data['status'] == 'listed' else None
     runtime_failed = report['outcome'].get('first_error') == 'runtime-preparation'
-    report['preparation_failures'] = len(setup) + len(report['sql_input_failures']) + int(runtime_failed)
+    report['preparation_failures'] = len(setup) + len(report['sql_input_failures']) + len(report['system_input_failures']) + int(runtime_failed)
     report['first_faults'] = []
     report['first_blocker'] = None
     earliest_end = None
@@ -750,6 +800,7 @@ def build(root):
            for call in calls.values()) and any(d['status'] != 'listed' for d in domains.values()):
         report['issues'].append('declarations passed but inventory is incomplete')
     sql_preparation(root, report)
+    system_preparation(root, report)
     summarize(report)
     return report
 
@@ -777,6 +828,12 @@ def summary(report):
             for k in ('required', 'started', 'failed', 'completed', 'gaps', 'unstarted',
                       'cleanup_pending', 'outside', 'paused', 'increment')) + ' |')
     lines += ['', f"Preparation failures: {report['preparation_failures']}"]
+    system = report['domains']['system']['counts']
+    if 'raw_failures' in system:
+        lines.append(f"System raw failures: {system['raw_failures']}, assertion failures: {system['failed']}, "
+                     f"service faults: {system['service_failures']}")
+    for item in report['system_input_failures']:
+        lines.append(f"- System preparation: {item['unit']} ({item['input']})")
     sql = report['domains']['sql']['counts']
     if 'raw_failures' in sql:
         lines.append(f"SQL raw failures: {sql['raw_failures']}, assertion failures: {sql['failed']}, "

@@ -259,6 +259,7 @@ impl Scenario for RangeFunctional {
         let declaration = crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_programs(&["python3"])
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(PRIVATE_REST_SPARK)
             .with_observation(ScenarioObservation::AfterSetup(

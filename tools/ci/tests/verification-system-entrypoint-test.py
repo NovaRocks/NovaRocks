@@ -45,10 +45,21 @@ class SystemIdentity(unittest.TestCase):
         self.server.chmod(0o700)
         self.declaration = {'env_inputs': [], 'heavy': None}
         self.runner = self.root / 'runner'
-        self.runner.write_text('#!' + sys.executable + '\nimport json,sys\n'
-            'if "--list-declarations" in sys.argv:\n'
-            ' print(json.dumps({"schema":1,"scenarios":[{"name":"fixture/one",'
-            '"declaration":' + repr(self.declaration) + '}]}))\n')
+        (self.repo / 'tools/ci/test-run.py').symlink_to(OWNER / 'tools/ci/test-run.py')
+        self.runner.write_text('#!' + sys.executable + "\n" + """
+import json, sys
+unit = 'system-scenario:fixture/one'
+selection = dict(explicit_members=[unit], paused=[], empty=[], members=[dict(id=unit)])
+if '--list-declarations' in sys.argv:
+    row = dict(id=unit, name='fixture/one', launch_profile='performance', paused=False,
+               declaration=dict(env_inputs=[], heavy=None))
+    print(json.dumps(dict(schema=1, scenarios=[row], selection=selection,
+          batch_requirements=[dict(launch_profile='performance', members=[unit])])))
+elif '--check-run-inputs' in sys.argv:
+    print(json.dumps(dict(selection=selection, bindings={unit:{}})))
+else:
+    sys.exit(1)
+""")
         self.runner.chmod(0o700)
         self.native = {'repo': str(self.repo), 'receipt': {
             'novarocks': {'path': str(self.server)},
@@ -59,36 +70,28 @@ class SystemIdentity(unittest.TestCase):
         self.item = {'name': 'fixture/one', 'declaration': self.declaration}
         self.chosen = {'system_scenarios': [self.item], 'functional_verification': {
             'system': {'arguments': ['--member', 'system-scenario:fixture/one'], 'batch_requirements': []}}}
-        self.capture = self.root / 'capture.py'
-        self.capture.write_text('import json,sys\n'
-            'json.dump({"argv":sys.argv[5:],"spec":json.load(open(sys.argv[2]))},open(sys.argv[1],"w"))\n')
         self.selection = self.root / 'selected'
         self.selection.write_text('fixture/one\n')
     def shell_facts(self):
         output = self.root / 'shell'
         output.mkdir()
-        capture = output / 'facts.json'
         script = r'''source "$OWNER/tools/ci/lib/system_scenarios.sh"
-ci_invocation_start() {
-  "$PYTHON" "$CAPTURE_SCRIPT" "$CAPTURE" "$CI_INVOCATION_SPEC" "$@"
-  echo captured
-}
-ci_invocation_finish() { :; }
-ci_check_system_result() { :; }
+ci_mark_failure() { :; }
 ci_epoch() { echo 1; }
-ci_bound_binary() { case "$1" in novarocks) echo "$PRIMARY" ;; novarocks-system-tests) echo "$RUNNER" ;; esac; }
-ci_run_logged() { : >"$1"; }
 ci_record_system_scenario() { :; }
 ci_render_summary() { :; }
 ci_run_system_scenarios "$RUNNER" "$PRIMARY" "$ROLE_TEMPLATE" "$OUTPUT/artifacts" 3 900 "$SELECTION"
 '''
-        env = dict(os.environ, OWNER=str(OWNER), PYTHON=sys.executable,
-            CAPTURE_SCRIPT=str(self.capture), CAPTURE=str(capture), CI_RUN_DIR=str(output),
+        env = dict(os.environ, OWNER=str(OWNER), CI_RUN_DIR=str(output),
             REPO_ROOT=str(self.repo), RUNNER=str(self.runner), PRIMARY=str(self.server),
             ROLE_TEMPLATE=str(self.template),
             OUTPUT=str(output), SELECTION=str(self.selection))
-        subprocess.run(['bash', '-c', script], env=env, check=True, capture_output=True, text=True)
-        return json.loads(capture.read_text())
+        result = subprocess.run(['bash', '-c', script], env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        record = json.loads(next((output/'invocations').glob('*.started.json')).read_text())
+        self.assertEqual(record['argv'][6:], record['native_argv'])
+        self.assertIn('process_exit', record['materials'])
+        return dict(argv=record['native_argv'], spec=json.loads((output/'system/fixture-one.inputs.json').read_text()))
 
     def test_native_owner_and_development_share_the_same_single_server(self):
         native = self.shell_facts()

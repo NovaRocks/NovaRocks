@@ -65,20 +65,8 @@ impl RuntimeFilterPlacementConfig {
 
 const MAX_FINITE_SIZE: f64 = 1.0e300;
 
-fn avg_row_size(stats: &PhysicalPlanStats) -> f64 {
-    if stats.column_statistics.is_empty() {
-        8.0
-    } else {
-        stats
-            .column_statistics
-            .values()
-            .map(|c| c.average_row_size)
-            .sum()
-    }
-}
-
 fn stats_compute_size(stats: &PhysicalPlanStats) -> f64 {
-    stats.output_row_count * avg_row_size(stats)
+    stats.output_row_count * safe_width_for_all_columns(stats)
 }
 
 fn safe_output_row_count(stats: &PhysicalPlanStats) -> f64 {
@@ -106,12 +94,15 @@ fn add_safe_width(total: f64, width: Option<f64>) -> f64 {
 }
 
 fn safe_width_for_all_columns(stats: &PhysicalPlanStats) -> f64 {
-    if stats.column_statistics.is_empty() {
+    if stats.row_layout.is_empty() {
         return 8.0;
     }
     let mut row_width = 0.0;
-    for column in stats.column_statistics.values() {
-        row_width = add_safe_width(row_width, Some(column.average_row_size));
+    for id in &stats.row_layout {
+        row_width = add_safe_width(
+            row_width,
+            stats.column_statistics.get(id).map(|c| c.average_row_size),
+        );
         if row_width >= MAX_FINITE_SIZE {
             return MAX_FINITE_SIZE;
         }

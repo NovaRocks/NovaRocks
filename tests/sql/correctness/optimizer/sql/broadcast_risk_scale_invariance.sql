@@ -33,8 +33,9 @@ ANALYZE probe_1x;
 ANALYZE build_1x;
 ANALYZE probe_10x;
 ANALYZE build_10x;
-SET SESSION novarocks_cbo_broadcast_backend_count = 3;
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 268435456;
+-- At these two scales the lower total cost belongs to broadcast.
+SET SESSION cost_estimation_worker_count = 3;
+SET SESSION join_max_broadcast_table_size = '100MB';
 -- @explain_contains=HASH JOIN (BROADCAST
 SELECT COUNT() AS cnt FROM probe_1x p JOIN build_1x b ON p.k = b.k;
 

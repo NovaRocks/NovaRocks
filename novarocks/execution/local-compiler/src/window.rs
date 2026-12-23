@@ -123,6 +123,7 @@ pub(crate) fn admit_window(
             work.step()?;
             match argument {
                 FunctionArgumentType::Value(_) => {}
+                FunctionArgumentType::Lambda { .. } if aggregate_binding.is_some() => {}
                 FunctionArgumentType::Lambda { .. } => {
                     return Err(unsupported("window call with a lambda argument"));
                 }
@@ -410,8 +411,20 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
         }
         let mut inputs = Vec::new();
         reserve_vec(&mut inputs, args.len(), work)?;
-        for argument in args.iter() {
-            inputs.push(lowered(argument, "missing lowered window argument")?);
+        let mut callbacks = Vec::new();
+        if let Some(binding) = aggregate_binding.as_deref() {
+            reserve_vec(&mut callbacks, binding.callbacks().len(), work)?;
+        }
+        for (index, argument) in args.iter().enumerate() {
+            let root = lowered(argument, "missing lowered window argument")?;
+            if matches!(
+                item.binding.argument_types.get(index),
+                Some(FunctionArgumentType::Lambda { .. })
+            ) {
+                callbacks.push(root);
+            } else {
+                inputs.push(root);
+            }
             work.step()?;
         }
         let mut function_order_by = Vec::new();
@@ -457,6 +470,7 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
         };
         work.flush()?;
         functions.push(StaticWindowFunction {
+            callbacks,
             frozen_aggregate,
             kind: WindowFunctionKind::Prepared { aggregate_order },
             args: inputs,
@@ -590,6 +604,10 @@ fn aggregate_signature(
     let mut argument_types = Vec::new();
     reserve_vec(&mut argument_types, function.argument_types.len(), work)?;
     for argument in function.argument_types.iter() {
+        if matches!(argument, FunctionArgumentType::Lambda { .. }) {
+            work.step()?;
+            continue;
+        }
         let FunctionArgumentType::Value(value) = argument else {
             return Err(FragmentCompileError::Invalid(
                 "aggregate window channel is not a value",

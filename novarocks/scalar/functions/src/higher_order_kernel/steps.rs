@@ -64,25 +64,20 @@ impl LambdaBodyBatch {
         Some(self.positions[row * self.parameters.len() + parameter])
     }
 
-    fn validate(
+    pub fn validate_parameters(
         &self,
-        body: &LambdaBodyContract,
+        parameters: &[crate::FunctionValueType],
         outer: Selection<'_>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure> {
-        if self.parents.is_empty() || self.parameters.len() != body.parameter_types().len() {
+        if self.parents.is_empty() || self.parameters.len() != parameters.len() {
             return Err(invalid(
                 "lambda batch does not have its required element domain",
             ));
         }
         LambdaElementRowMap::try_new(outer, &self.parents, control)?;
         let mut work = EvaluationCheckpoints::new(control);
-        for (position, (source, ty)) in self
-            .parameters
-            .iter()
-            .zip(body.parameter_types())
-            .enumerate()
-        {
+        for (position, (source, ty)) in self.parameters.iter().zip(parameters).enumerate() {
             let rows = self
                 .positions
                 .chunks_exact(self.parameters.len())
@@ -416,7 +411,7 @@ impl<'input> HigherOrderInvocation<'_, 'input> {
                     .iter()
                     .find(|body| body.ordinal() == ordinal)
                     .ok_or_else(|| internal("request does not identify a selected lambda"))?;
-                batch.validate(body, self.selection, control)?;
+                batch.validate_parameters(body.parameter_types(), self.selection, control)?;
                 Ok(HigherOrderEvaluationStep::Request(
                     LambdaBodyRequestObligation {
                         continuation: &mut self.continuation,

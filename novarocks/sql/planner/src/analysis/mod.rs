@@ -418,6 +418,65 @@ pub(crate) fn window_group_inputs<'a>(
     )
 }
 
+#[recursive::recursive]
+pub(crate) fn any_expression(expr: &TypedExpr, matches_expr: &dyn Fn(&TypedExpr) -> bool) -> bool {
+    if matches_expr(expr) {
+        return true;
+    }
+    let contains = |child: &TypedExpr| any_expression(child, matches_expr);
+    match &expr.kind {
+        ExprKind::AggregateCall {
+            args,
+            order_by,
+            filter,
+            ..
+        } => args
+            .iter()
+            .chain(order_by.iter().map(|item| &item.expr))
+            .chain(filter.as_deref())
+            .any(contains),
+        ExprKind::BooleanConnective { left, right, .. }
+        | ExprKind::Let {
+            initializer: left,
+            body: right,
+            ..
+        } => contains(left) || contains(right),
+        ExprKind::Cast { expr, .. }
+        | ExprKind::IsNull { expr, .. }
+        | ExprKind::Nested(expr)
+        | ExprKind::LambdaFunction { body: expr, .. }
+        | ExprKind::Lambda { body: expr, .. } => contains(expr),
+        ExprKind::FunctionCall { args, .. } => args.iter().any(contains),
+        ExprKind::Case {
+            operand,
+            when_then,
+            else_expr,
+            ..
+        } => {
+            operand.as_deref().is_some_and(contains)
+                || when_then
+                    .iter()
+                    .any(|(when, then)| contains(when) || contains(then))
+                || else_expr.as_deref().is_some_and(contains)
+        }
+        ExprKind::WindowCall {
+            args,
+            function_order_by,
+            partition_by,
+            order_by,
+            ..
+        } => crate::analysis::window_group_inputs(args, function_order_by, partition_by, order_by)
+            .any(contains),
+        ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
+        | ExprKind::LocalValue(_)
+        | ExprKind::LambdaParamRef { .. }
+        | ExprKind::Literal(_)
+        | ExprKind::Constant(_)
+        | ExprKind::SubqueryPlaceholder { .. } => false,
+    }
+}
+
 fn converse_window_bound(bound: &WindowBound) -> WindowBound {
     match bound {
         WindowBound::UnboundedPreceding => WindowBound::UnboundedFollowing,

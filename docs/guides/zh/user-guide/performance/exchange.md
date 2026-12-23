@@ -21,7 +21,9 @@ under the License.
 
 [案例与实测环境](README.md)
 
-在[两表 Join](join-order.md)上单独制造两种等待。每个键两端都只出现一次，无需先制造倾斜。对一条哈希交换边，分别让构建端晚提供一个键，让接收端拿到匹配行后慢处理一秒。`sleep` 占用执行资源，只在下面四行的隔离示例中使用。
+在[两表 Join](join-order.md)上单独制造两种等待。每个键两端都只出现一次，无需先制造倾斜。对一条哈希交换边，分别让探测端晚提供一个键，让接收端拿到匹配行后慢处理一秒。`sleep` 占用执行资源，只在下面四行的隔离示例中使用。
+
+本页使用 `b3d03aafe9` 的 dev 构建（优化级别 1，保留行号表）。本机 1 个 FE 和 3 个 BE 各用独立进程。下文记录单次运行，客户端通过 HTTP 取完全部结果页。
 
 ## 建立基线
 
@@ -34,10 +36,10 @@ SELECT snapshot_id FROM "sales$refs" WHERE name='main';
 SELECT snapshot_id FROM "sales_copy$refs" WHERE name='main';
 ```
 
-本次两表 main 快照分别为 7816584919937266858、8850498900142541394。试验结束前不再写表。每轮执行原句一次，再在 `WITH SESSION` 前加 `EXPLAIN ANALYZE` 重跑一次。语句级预算只用来固定按键分区。两个等待参数起初都为零。
+本次两表 main 快照分别为 6345259951751012814、607537747904024965。试验结束前不再写表。每轮执行原句一次，再在 `WITH SESSION` 前加 `EXPLAIN ANALYZE` 重跑一次。三组查询都用语句级的[连接分布策略](../configuration/session-usage.md#join_distribution_type)固定按键分区。两个等待参数起初都为零。
 
 ```sql
-WITH SESSION novarocks_cbo_broadcast_node_mem_budget_bytes=1
+WITH SESSION join_distribution_type = 'PARTITIONED'
 SELECT l.k,l.v,r.v
 FROM (SELECT IF(v=10,IF(sleep(0),k,-1),k) AS k,v FROM sales) l
 JOIN sales_copy r ON l.k=r.k
@@ -50,14 +52,14 @@ ORDER BY l.k,l.v,r.v;
 第一组只改生成连接键时的参数。`sleep(1)` 返回 true，键 1 仍为 1。第二组从基线出发，只改同时依赖两侧金额的过滤条件。两个条件各自只命中第一行。
 
 ```sql
-WITH SESSION novarocks_cbo_broadcast_node_mem_budget_bytes=1
+WITH SESSION join_distribution_type = 'PARTITIONED'
 SELECT l.k,l.v,r.v
 FROM (SELECT IF(v=10,IF(sleep(1),k,-1),k) AS k,v FROM sales) l
 JOIN sales_copy r ON l.k=r.k
 WHERE IF(l.v+r.v=110,sleep(0),true)
 ORDER BY l.k,l.v,r.v;
 
-WITH SESSION novarocks_cbo_broadcast_node_mem_budget_bytes=1
+WITH SESSION join_distribution_type = 'PARTITIONED'
 SELECT l.k,l.v,r.v
 FROM (SELECT IF(v=10,IF(sleep(0),k,-1),k) AS k,v FROM sales) l
 JOIN sales_copy r ON l.k=r.k
@@ -72,20 +74,20 @@ ORDER BY l.k,l.v,r.v;
 本轮 `EDGE GRAPH` 和分析计划摘录省略了类型、哈希空间标识和估计值。
 
 ```text
-f3  PROJECT (node=1) … builtin.scalar/sleep … → PROJECT (node=3)
-edge1  f3 → f1 n1  hash(k)
-f1  HASH EXCHANGE (EXCHANGE ID: 1) → HASH JOIN (PARTITIONED, INNER)
+f2  PROJECT (node=1) … builtin.scalar/sleep … → PROJECT (node=3)
+edge0  f2 → f1 n0  hash(k)
+f1  HASH EXCHANGE (EXCHANGE ID: 0) → HASH JOIN (PARTITIONED, INNER)
 f1  FILTER (node=3) … builtin.scalar/sleep … → PROJECT
 edge2  f1 → f0  singleton
 f0  SORT
 ```
 
-先核位置。第一个调用生成哈希键，必须在发送前求值。第二个依赖两端列，在接收并匹配后求值。实测若把两个调用都放进同一个 WHERE，哪怕一个只读左表，也可能都留在 f1 的 FILTER。仅看 SQL 文本会把下游停顿误认为上游供给变慢。
+先核位置。第一个调用生成哈希键，必须在发送前求值。第二个依赖两端列，在接收并匹配后求值。若把两个调用都放进同一个 WHERE，要重新核对它们是否都留在 f1 的 FILTER。仅看 SQL 文本会把下游停顿误认为上游供给变慢。
 
 | 本次采集点 | 四轮一致的行数 | 如何配对 |
 | --- | --- | --- |
-| f3，stage 4 的 Task 8、9、10 | 4 / 0 / 0 | `ExchangeSink to 1 (plan_node_id=3)`。Task 8 发布 3 个单元、4 行，不能把单元数当行数 |
-| f2，stage 3 的 Task 5、6、7 | 4 / 0 / 0 | 另一条 edge0 送入 f1 n0，探测输入 |
+| f2，stage 3 的 Task 5、6、7 | 4 / 0 / 0 | `ExchangeSink to 0 (plan_node_id=3)`。Task 5 发布 3 个单元、4 行，不能把单元数当行数 |
+| f3，stage 4 的 Task 8、9、10 | 4 / 0 / 0 | 另一条 edge1 送入 f1 n1，构建输入 |
 | f1，stage 2 的 Task 2、3、4 | 2 / 1 / 1 | 两个 HASH EXCHANGE 的 `act.rows` 各 4，连接和过滤各留 4，三个任务向根发布共 4 |
 | f0，根片段 | 4 | 单接收端取齐并排序，业务行数按原查询和顶端 Rows 核对 |
 
@@ -93,10 +95,10 @@ f0  SORT
 
 | 等待放在哪里 | 客户端 ms | Planning ms | Execution | 片段 Profile 中突出的 active |
 | --- | ---: | ---: | ---: | --- |
-| 两端均 0 | 60.23 | 15.8 | 45.3 ms | 汇总显示 0 |
-| f3 生成键 | 1,076.09 | 27.5 | 1.06 s | f3 为 1,001,000,000 ns |
-| f1 过滤 | 1,091.93 | 23.8 | 1.06 s | f1 为 1,010,000,000 ns |
-| 两端恢复 0 | 97.91 | 23.9 | 305.9 ms | 汇总显示 0 |
+| 两端均 0 | 77.06 | 22.8 | 39.2 ms | 汇总显示 0 |
+| f2 生成键 | 1,089.37 | 33.0 | 1.05 s | f2 为 1,010,000,000 ns |
+| f1 过滤 | 1,076.76 | 22.2 | 1.05 s | f1 为 1,010,000,000 ns |
+| 两端恢复 0 | 72.51 | 20.2 | 40.6 ms | 汇总显示 0 |
 
 等待被记进对应片段的算子活动时间，不能当作 CPU 用时。四轮 `exchange_wait`、`exchange_process`、`network` 都显示 0.000 ms。可以定位本次加时发生的片段，无法据此量出这条边具体等了多久。复原后另一次分析仍有波动。
 

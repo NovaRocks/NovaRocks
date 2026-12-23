@@ -593,7 +593,8 @@ impl ChannelValidation<'_> {
                                 .logical_argument_types()
                                 .chain(contract.order_argument_types());
                             if source.inputs.len()
-                                != contract.call().selected().argument_types.len()
+                                != contract.logical_argument_types().len()
+                                    + contract.order_argument_types().len()
                             {
                                 return Err(ProgramChannelTypeError::WrongShape);
                             }

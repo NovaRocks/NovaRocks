@@ -438,6 +438,9 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
         } else {
             for argument in &input.selected.argument_types {
                 if declaration.argument_control != novarocks_scalar_types::ArgumentControl::TypeOnly
+                    && !(input.kind == FunctionKind::Aggregate
+                        && declaration.argument_control
+                            == novarocks_scalar_types::ArgumentControl::Aggregate)
                     && matches!(argument, crate::FunctionArgumentType::Lambda { .. })
                 {
                     return Err(CallEffectRefinementError::InvalidInput(

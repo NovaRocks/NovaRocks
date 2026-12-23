@@ -22,7 +22,6 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::{Buf, BytesMut};
 use ldap3::asn1::{PL, StructureTag, TagClass, parse_tag, write};
-use serde_json::Value;
 use std::{
     collections::BTreeMap,
     fmt::Write,
@@ -73,20 +72,10 @@ pub(crate) struct Directory {
 impl Directory {
     pub(crate) fn start(
         root: &Path,
-        receipt: &Path,
+        image: &str,
         password: &str,
         deadline: Instant,
     ) -> Result<Self> {
-        let input: Value = serde_json::from_slice(&fs::read(receipt)?)?;
-        let image = input["images"]["ldap"]["image_id"]
-            .as_str()
-            .context("Missing directory image receipt")?;
-        ensure!(
-            image
-                .strip_prefix("sha256:")
-                .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())),
-            "Invalid directory image identity"
-        );
         let files = tempfile::tempdir()?;
         fs::write(files.path().join("slapd.conf"), CONFIG)?;
         fs::write(files.path().join("password"), password)?;

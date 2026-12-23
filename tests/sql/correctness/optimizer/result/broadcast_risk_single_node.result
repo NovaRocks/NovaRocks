@@ -10,10 +10,10 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [count(*)] stats={rows=1}
-  1:HASH AGGREGATE (GLOBAL) stats={rows=1}
+0:PROJECT [count(*)] stats={rows=1 cpu=0.01 memory=0 network=0}
+  1:HASH AGGREGATE (GLOBAL) stats={rows=1 cpu=2.6999999999999997 memory=9 network=0}
     aggregations: count(*)
-    2:GATHER stats={rows=1}
+    2:GATHER stats={rows=1 cpu=16777216 memory=0.45 network=9}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -22,13 +22,13 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:HASH AGGREGATE (LOCAL) stats={rows=1}
+3:HASH AGGREGATE (LOCAL) stats={rows=1 cpu=90000 memory=9 network=0}
   aggregations: count()
-  4:HASH JOIN (BROADCAST, INNER, eq: [generate_series = generate_series]) bcast_verdict=feasible bcast[verdict=feasible, forced=false, build_bytes=80000, hash_table_bytes=266666.6666666667, backends=1, fanout_bytes=160000, per_node_budget_bytes=1073741824, risk_multiplier=2] stats={rows=10000}
-    5:PROJECT [generate_series] stats={rows=1000000}
-      6:PROJECT [generate_series] stats={rows=1000000}
-        7:GENERATE_SERIES(1, 1000000, 1) stats={rows=1000000}
-    8:BROADCAST EXCHANGE stats={rows=10000}
+  4:HASH JOIN (BROADCAST, INNER, eq: [generate_series = generate_series]) bcast_verdict=feasible bcast[verdict=feasible, policy=AUTOMATIC, build_side=right, build_bytes=90000, grounded_bytes=90000, limit_bytes=104857600, costing_workers=1] stats={rows=10000 cpu=1190000 memory=280000 network=0}
+    5:PROJECT [generate_series] stats={rows=1000000 cpu=10000 memory=0 network=0}
+      6:PROJECT [generate_series] stats={rows=1000000 cpu=10000 memory=0 network=0}
+        7:GENERATE_SERIES(1, 1000000, 1) stats={rows=1000000 cpu=20000 memory=0 network=0}
+    8:BROADCAST EXCHANGE stats={rows=10000 cpu=16777216 memory=4500 network=90000}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -37,6 +37,6 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 8
     PARTITION: BROADCAST
-9:PROJECT [generate_series] stats={rows=10000}
-  10:PROJECT [generate_series] stats={rows=10000}
-    11:GENERATE_SERIES(1, 10000, 1) stats={rows=10000}
+9:PROJECT [generate_series] stats={rows=10000 cpu=100 memory=0 network=0}
+  10:PROJECT [generate_series] stats={rows=10000 cpu=100 memory=0 network=0}
+    11:GENERATE_SERIES(1, 10000, 1) stats={rows=10000 cpu=200 memory=0 network=0}

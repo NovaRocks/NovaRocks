@@ -15,16 +15,10 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Golden derivation: the probe's identity projects reuse generate_series,
--- while generate_series + 0 creates the build's separately named k value.
--- Thus the join/import names become generate_series = k, not k = k.
--- The selected BIGINT addition has two non-null inputs, so k needs no derived
--- IS NOT NULL filter. Removing its default 10% reduction increases the join
--- estimate from 11250000000000 to 12500000000000. The partitioned join and
--- both hash exchanges remain the broadcast risk assertions.
+-- The predicate cannot establish a smaller build. The full BIGINT input exceeds 100 MB.
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
-SET SESSION novarocks_cbo_broadcast_backend_count = 3;
+SET SESSION cost_estimation_worker_count = 3;
 SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH big_probe AS (

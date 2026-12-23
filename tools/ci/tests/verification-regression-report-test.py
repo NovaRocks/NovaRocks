@@ -192,9 +192,35 @@ class Coverage(unittest.TestCase):
         self.assertEqual(value['members'][self.units[0]]['state'], 'covered')
         self.assertIn('sql-preparation tail', report.summary(value))
 
+    def test_system_mixed_failure_and_unstarted_input_are_independent(self):
+        self.fixture.root = self.root
+        self.fixture.system(code=1, outcome='failed', run_id=self.root.name, attempt_id=self.root.name,
+                            sources=['assertion', 'service', 'cleanup'])
+        unit = 'system-scenario:test'
+        self.put('inventory/system.json', dict(schema=1, status='listed',
+                 members=[dict(unit=unit, default=True)]))
+        value = report.build(self.root)
+        row = value['members'][unit]['observations'][0]
+        self.assertTrue(row['native_failure'])
+        self.assertFalse(row['covered'])
+        self.assertEqual(row['failure_sources'], ['assertion', 'service', 'cleanup'])
+        self.assertEqual(value['domains']['system']['counts']['service_failures'], 1)
+
+    def test_system_preflight_reports_the_consumer_without_raw_errors(self):
+        unit = 'system-scenario:test'
+        self.put('inventory/system.json', dict(schema=1, status='listed',
+                 members=[dict(unit=unit, default=True)]))
+        self.put('system/input-issues.json', dict(schema=1, issue=dict(
+            unit=unit, input='TrinoImage', reason='secret-preparation-diagnostic')))
+        value = report.build(self.root)
+        self.assertEqual(value['members'][unit]['state'], 'preparation')
+        self.assertEqual(value['domains']['system']['counts']['started'], 0)
+        self.assertNotIn('secret-preparation-diagnostic', json.dumps(value))
+        self.assertIn('TrinoImage', report.summary(value))
+
     def test_system_exit_does_not_settle_teardown(self):
         self.fixture.root = self.root
-        path = self.fixture.system(teardown=dict(schema=1))
+        path = self.fixture.system(teardown=dict(schema=1), run_id=self.root.name, attempt_id=self.root.name)
         inv = json.loads(path.read_text())
         inv.update(run_id=self.root.name, attempt_id=self.root.name)
         self.put('invocations/0001-test.json', inv)

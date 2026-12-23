@@ -22,9 +22,10 @@
 //! physical properties, recursively optimizing children and inserting enforcers
 //! (PhysicalDistribution, PhysicalSort) when needed.
 
+mod distribution;
 use std::collections::{HashMap, HashSet};
 
-use super::cost::{CostInput, CostOptions, broadcast_decision, compute_cost_estimate};
+use super::cost::{CostInput, CostOptions, compute_cost_estimate};
 use super::derive::PropertyAlternativeKind;
 use super::memo::{GroupId, Memo, TotalCost};
 #[cfg(test)]
@@ -300,14 +301,8 @@ impl<'a> SearchContext<'a> {
         let mut best_child_props = Vec::new();
         let mut best_child_outputs = Vec::new();
 
-        // own_stats is the operator's own output statistic. All physical
-        // members of a group are logically equivalent, and the operators whose
-        // cost reads own_stats (scan/filter/project/sort/distribution/union,
-        // and NestLoopJoin via avg_row_size) get value-identical own_stats
-        // across members; the operators whose own_stats can vary among members
-        // (hash join reorder shapes, aggregate) are costed from child_stats and
-        // do not read own_stats. So the single per-group collapsed statistic is
-        // the correct, value-identical input — read it once per group.
+        // All equivalent forms share the group's output statistics. Join
+        // cost also depends on the actual child groups of each form.
         let own_stats = stats_for_group(
             &memo.groups[group_id],
             memo,
@@ -315,7 +310,8 @@ impl<'a> SearchContext<'a> {
             self.control,
         )?;
 
-        for expr_idx in 0..num_physical {
+        let candidates = distribution::candidates(self, memo, group_id, required, work)?;
+        for (expr_idx, alternatives) in candidates.into_iter().enumerate() {
             work.step()?;
             let expr = &memo.groups[group_id].physical_exprs[expr_idx];
             if let Some(restrictions) = self.scan_restrictions
@@ -325,61 +321,34 @@ impl<'a> SearchContext<'a> {
                 continue;
             }
 
-            let alternatives = super::derive::derive_required_alternatives(
-                &expr.op,
-                &memo.scalars,
-                required,
-                expr.children.len(),
-            );
-            let feasibility_is_advisory =
-                super::cost::feasibility_is_advisory_only(&expr.op, &alternatives);
-            for alt in alternatives {
+            if alternatives.is_empty() {
+                continue;
+            }
+            let mut child_stats_vec = Vec::with_capacity(expr.children.len());
+            for &cg in &expr.children {
+                work.step()?;
+                child_stats_vec.push(stats_for_group(
+                    &memo.groups[cg],
+                    memo,
+                    &self.stats_input,
+                    self.control,
+                )?);
+            }
+            let mut child_stats_refs = Vec::with_capacity(child_stats_vec.len());
+            for stats in &child_stats_vec {
+                work.step()?;
+                child_stats_refs.push(stats);
+            }
+
+            for distribution::Candidate {
+                requirement: alt,
+                decision: operator_broadcast_decision,
+            } in alternatives
+            {
                 work.step()?;
                 let child_reqs = alt.child_props.clone();
                 if child_reqs.len() != expr.children.len() {
                     continue;
-                }
-
-                if alt.kind == PropertyAlternativeKind::BroadcastJoin
-                    && let (Some(&probe_group_id), Some(&build_group_id)) =
-                        (expr.children.first(), expr.children.get(1))
-                {
-                    let probe_stats = stats_for_group(
-                        &memo.groups[probe_group_id],
-                        memo,
-                        &self.stats_input,
-                        self.control,
-                    )?;
-                    let build_stats = stats_for_group(
-                        &memo.groups[build_group_id],
-                        memo,
-                        &self.stats_input,
-                        self.control,
-                    )?;
-                    let feas = super::cost::broadcast_is_feasible(
-                        &probe_stats,
-                        &build_stats,
-                        &self.cost_options,
-                    );
-                    if !feasibility_is_advisory && !feas.feasible {
-                        continue;
-                    }
-                }
-
-                let mut child_stats_vec = Vec::with_capacity(expr.children.len());
-                for &cg in &expr.children {
-                    work.step()?;
-                    child_stats_vec.push(stats_for_group(
-                        &memo.groups[cg],
-                        memo,
-                        &self.stats_input,
-                        self.control,
-                    )?);
-                }
-                let mut child_stats_refs = Vec::with_capacity(child_stats_vec.len());
-                for stats in &child_stats_vec {
-                    work.step()?;
-                    child_stats_refs.push(stats);
                 }
 
                 let mut child_outputs: Vec<PhysicalPropertySet> =
@@ -413,15 +382,12 @@ impl<'a> SearchContext<'a> {
                     op: &expr.op,
                     own_stats: &own_stats,
                     child_stats: &child_stats_refs,
-                    child_outputs: &child_output_refs,
-                    required_output: required,
                     alt_kind: &alt.kind,
                     scalars: Some(&memo.scalars),
                     stats_input: Some(&self.stats_input),
                     options: &self.cost_options,
                 };
                 let operator_estimate = compute_cost_estimate(&cost_input).sanitized();
-                let operator_broadcast_decision = broadcast_decision(&cost_input);
                 let mut candidate_estimate = child_cost_estimate.add_sanitized(&operator_estimate);
                 let provided = super::derive::derive_output_for_alternative(
                     &expr.op,
@@ -619,11 +585,7 @@ fn stats_for_group(
     // (derive_group_statistics_for) is argmax-correct, this cache already holds
     // the lexicographic-argmax representative's stats.
     if let Some(ref lp) = group.logical_props {
-        let result = crate::optimizer::statistics::Statistics {
-            output_row_count: lp.row_count,
-            row_count_confidence: lp.row_count_confidence,
-            column_statistics: lp.column_statistics.clone(),
-        };
+        let result = lp.statistics();
         control.checkpoint(CompilePhase::Validate, 0)?;
         return Ok(result);
     }
@@ -641,6 +603,7 @@ fn stats_for_group(
                     output_row_count: 1.0,
                     row_count_confidence: crate::optimizer::statistics::Confidence::Fallback,
                     column_statistics: HashMap::new(),
+                    ..Default::default()
                 }
             });
     control.checkpoint(CompilePhase::Validate, 0)?;

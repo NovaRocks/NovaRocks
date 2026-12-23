@@ -1293,7 +1293,7 @@ fn create_pruning_tables(
 fn configure_broadcast_runtime_filter(control: &mut SqlSession, deadline: Instant) -> Result<()> {
     configure_runtime_filter(
         control,
-        "SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 10737418240",
+        "SET SESSION join_distribution_type = 'BROADCAST'",
         deadline,
     )
 }
@@ -1301,7 +1301,7 @@ fn configure_broadcast_runtime_filter(control: &mut SqlSession, deadline: Instan
 fn configure_partitioned_runtime_filter(control: &mut SqlSession, deadline: Instant) -> Result<()> {
     configure_runtime_filter(
         control,
-        "SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0",
+        "SET SESSION join_distribution_type = 'PARTITIONED'",
         deadline,
     )
 }

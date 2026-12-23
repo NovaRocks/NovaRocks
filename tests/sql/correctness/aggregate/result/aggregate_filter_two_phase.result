@@ -93,12 +93,42 @@ g	kinds	items
 g	num_count	nested_count	row_count	json_count	variant_count	json_nested	variant_nested	items	val
 7	12	12	12	12	12	12	12	12	7
 
+-- query 24
+-- types	integer	integer	integer	boolean	integer
+g	squares	total	seen	absent
+7	91	642	true	NULL
+
+-- query 25
+-- types	integer	integer
+g	squares
+7	91
+
 -- query 26
+-- types	integer	bigint	integer
+g	parts	total
+7	6	642
+
+-- query 28
+-- types	integer	integer	decimal(18, 0)	bigint
+squares	absent	short_state	wide
+13	NULL	0	5
+
+-- query 29
+-- types	varchar	integer
+text_state	singleton
+1	1
+
+-- query 36
+-- types	integer
+empty_state
+NULL
+
+-- query 41
 -- types	integer	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
 g	crossing_low	sparse_default	crossing_default	crossing_explicit	sparse_high	dense_low	dense_default	crossing_high
 7	5	251	247	247	8191	6342	8237	8238
 
--- query 27
+-- query 42
 -- types	integer	bigint	bigint	bigint	bigint	bigint	bigint	bigint	bigint
 g	crossing_low	sparse_default	crossing_default	crossing_explicit	sparse_high	dense_low	dense_default	crossing_high
 7	5	251	247	247	8191	6342	8237	8238

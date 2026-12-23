@@ -805,6 +805,7 @@ fn project_join_side(
             expr_display: None,
         });
     }
+    let input_stats = props.statistics();
     let mut outputs = props.output_columns;
     for (ordinal, key) in keys.iter_mut().enumerate() {
         control.checkpoint(CompilePhase::Validate, 1)?;
@@ -847,6 +848,8 @@ fn project_join_side(
         });
         outputs.push(column);
     }
+    let mut stats = crate::optimizer::stats::project_statistics(&memo.scalars, input_stats, &items);
+    stats.row_count_confidence = props.row_count_confidence;
     let projected = memo.new_group(MExpr {
         id: memo.next_expr_id(),
         op: Operator::PhysicalProject(ProjectOp {
@@ -855,14 +858,7 @@ fn project_join_side(
         }),
         children: vec![group],
     });
-    memo.groups[projected].logical_props = Some(derive_for_group(
-        memo,
-        projected,
-        outputs,
-        props.row_count,
-        props.row_count_confidence,
-        props.column_statistics,
-    ));
+    memo.groups[projected].logical_props = Some(derive_for_group(memo, projected, outputs, stats));
     Ok(projected)
 }
 

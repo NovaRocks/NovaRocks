@@ -77,6 +77,7 @@ enum Mode {
 struct Sources {
     mode: Mode,
     state: Mutex<Option<State>>,
+    ldap_image: Mutex<Option<String>>,
 }
 
 struct State {
@@ -96,6 +97,7 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
             Box::new(Sources {
                 mode,
                 state: Mutex::default(),
+                ldap_image: Mutex::default(),
             }) as Box<dyn Scenario>
         })
         .collect()
@@ -176,6 +178,33 @@ impl Scenario for Sources {
         }
         d
     }
+    fn bind_run_inputs(
+        &self,
+        inspect: &mut dyn FnMut(&str) -> Result<(String, String)>,
+    ) -> Result<serde_json::Value> {
+        if self.mode == Mode::Keys {
+            return Ok(json!({}));
+        }
+        let receipt: serde_json::Value = serde_json::from_slice(&fs::read(LDAP.read()?)?)
+            .context("decode LDAP image receipt")?;
+        let image = receipt["images"]["ldap"]["image_id"]
+            .as_str()
+            .context("missing LDAP image ID")?;
+        ensure!(
+            image
+                .strip_prefix("sha256:")
+                .is_some_and(|id| id.len() == 64
+                    && id
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())),
+            "invalid LDAP image identity"
+        );
+        let (id, platform) = inspect(image).context("LDAP image")?;
+        ensure!(id == image, "prepared LDAP image identity changed");
+        *self.ldap_image.lock().unwrap() = Some(id.clone());
+        Ok(json!({"ldap_image":{"image_id":id,"platform":platform}}))
+    }
+
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
         let mut slot = self.state.lock().unwrap();
         ensure!(slot.is_none());
@@ -189,7 +218,13 @@ impl Scenario for Sources {
         let mut proxies = vec![];
         if self.mode != Mode::Keys {
             fs::write(dir.join("password"), PASSWORD)?;
-            let db = Directory::start(root, Path::new(&LDAP.read()?), PASSWORD, deadline)?;
+            let image = self
+                .ldap_image
+                .lock()
+                .unwrap()
+                .take()
+                .context("missing selected LDAP image")?;
+            let db = Directory::start(root, &image, PASSWORD, deadline)?;
             for (encrypted, client) in [(true, true), (true, false), (false, false)] {
                 proxies.push(db.proxy(encrypted.then_some(&tls), client)?);
             }

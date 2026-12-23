@@ -151,7 +151,6 @@ ci_render_summary() {
       fi
       if [ "${CI_SCOPE:-}" = full ]; then
         printf -- "- SQL config explicitly supplied: %s\n" "${SQL_CONFIG_EXPLICIT:-false}"
-        printf -- "- INCOMPLETE: explicit System selection\n"
       fi
     fi
     printf -- "- Status: %s\n" "$status"
@@ -222,7 +221,7 @@ from verification.record import write_record
  tier, mode, size, profile, system_size, reset, sql_config, *suites) = sys.argv[1:]
 write_record(Path(root) / 'request.json', dict(
     schema=1, started_at=start, scope=scope, collect_all=collect == 'true',
-    connected=dict(sql=True, system=False), sql_config_explicit=sql_config == 'true',
+    connected=dict(sql=True, system=True), sql_config_explicit=sql_config == 'true',
     cargo_only=cargo_only == 'true', skip_system=skip_system == 'true',
     skip_cargo_test=skip_tests == 'true', all_discovered=all_suites == 'true',
     tier=tier, reset_exclusive_fixture=reset == 'true',
@@ -250,8 +249,7 @@ if int(collection) or int(summary):
 elif int(stop) or int(source):
     reason = 'finalization'
 elif reached == 'true':
-    reason = ('explicit-coverage-unconnected' if scope == 'full' else
-              'collection-finished' if collect == 'true' else 'finished')
+    reason = 'collection-finished' if collect == 'true' else 'finished'
 write_record(Path(root) / 'outcome.json', dict(
     schema=1, ended_at=end, status=int(status), stop=reason, last_step=step,
     member=member or None, first_error=first or None, first_log=log or None,

@@ -57,14 +57,16 @@ fn atom_stats(col_id: u32, rows: f64, ndv: f64) -> Statistics {
             min_value: 0.0,
             max_value: ndv,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Estimated)
         },
     );
     Statistics {
         output_row_count: rows,
         row_count_confidence: Confidence::Estimated,
+        row_layout: cs.keys().copied().collect(),
         column_statistics: cs,
+        ..Default::default()
     }
 }
 

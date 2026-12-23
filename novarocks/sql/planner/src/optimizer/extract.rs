@@ -35,7 +35,6 @@ use super::search::{EnforcerKind, Winner};
 use crate::common::OutputColumn;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::scalar::{ScalarArena, ScalarNode, SortKey};
-use crate::optimizer::statistics::Statistics;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 
 /// Extract the best optimizer physical operator tree from the Memo.
@@ -88,11 +87,7 @@ fn extract_group(
                 root_group
             )
         })?;
-        let group_stats = Statistics {
-            output_row_count: logical_props.row_count,
-            row_count_confidence: logical_props.row_count_confidence,
-            column_statistics: logical_props.column_statistics.clone(),
-        };
+        let group_stats = logical_props.statistics();
         let output_columns = logical_props.output_columns.clone();
 
         // Extract the underlying physical expression (the winner's expr_index).
@@ -275,7 +270,7 @@ fn output_columns_for_physical_expr(
     children: &[OptimizedOperatorNode],
 ) -> Result<Vec<OutputColumn>, String> {
     match op {
-        Operator::PhysicalScan(scan) => scan_output_columns(scan),
+        Operator::PhysicalScan(scan) => scan.output_columns(),
         Operator::PhysicalProject(project) => {
             project_output_columns(project, scalars, &group_output_columns, children)
         }
@@ -440,33 +435,6 @@ fn same_value_metadata(left: &OutputColumn, right: &OutputColumn) -> bool {
     left.value_type.data_type() == right.value_type.data_type()
         && left.value_type.nullable() == right.value_type.nullable()
         && left.is_internal == right.is_internal
-}
-
-fn scan_output_columns(scan: &super::operator::ScanOp) -> Result<Vec<OutputColumn>, String> {
-    let Some(required_columns) = &scan.required_columns else {
-        return Ok(scan.columns.clone());
-    };
-    let mut output = Vec::with_capacity(required_columns.len());
-    for (ordinal, required) in required_columns.iter().enumerate() {
-        let mut matches = scan
-            .columns
-            .iter()
-            .filter(|column| column.column_id == *required);
-        let column = matches.next().ok_or_else(|| {
-            format!(
-                "optimizer extraction scan required-column occurrence {ordinal} ColumnId({}) has no exact source occurrence",
-                required.0
-            )
-        })?;
-        if matches.next().is_some() {
-            return Err(format!(
-                "optimizer extraction scan required-column occurrence {ordinal} ColumnId({}) is ambiguous",
-                required.0
-            ));
-        }
-        output.push(column.clone());
-    }
-    Ok(output)
 }
 
 /// Match whole comparisons in request order, then bind them to the layouts

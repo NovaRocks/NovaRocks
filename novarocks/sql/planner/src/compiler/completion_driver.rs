@@ -1636,5 +1636,7 @@ pub(crate) fn compile_authored_aggregate_for_test(
     authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
 ) -> super::SqlAuthoredPhysicalPlan {
-    tests::complete_with_exact_statistics(authors, sql, SqlCompileIntent::Query, 13).into_plan()
+    // Give Partial aggregation room to reduce the input even when every
+    // intermediate aggregate column contributes to the exchanged width.
+    tests::complete_with_exact_statistics(authors, sql, SqlCompileIntent::Query, 13_000).into_plan()
 }

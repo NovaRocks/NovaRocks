@@ -20,7 +20,9 @@
 use anyhow::{Context, Result, bail, ensure};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -86,6 +88,7 @@ pub struct FixtureObjectRead {
 pub struct IsolatedIcebergRestImageIdentity {
     pub image_id: String,
     pub image_reference: String,
+    pub platform: String,
 }
 
 /// Provider facts that are safe to place in a benchmark artifact.
@@ -191,7 +194,9 @@ pub struct IsolatedIcebergRestFixture {
 
 impl IsolatedIcebergRestFixture {
     pub fn check_private_inputs() -> Result<()> {
-        private_image_inputs(&repository_root()?).map(drop)
+        PrivateRestInputs::Compose
+            .references(&repository_root()?)
+            .map(drop)
     }
 
     pub fn start_until(scenario_root: impl AsRef<Path>, deadline: Instant) -> Result<Self> {
@@ -235,23 +240,57 @@ impl IsolatedIcebergRestFixture {
     ) -> Result<Self> {
         remaining_command_timeout(FIXTURE_SCRIPT_TIMEOUT, deadline)?;
         let repo_root = repository_root()?;
-        let mut images = private_image_inputs(&repo_root)?;
-        if let Some(service) = hook_service {
-            if service == "rest-mv" {
-                let input = fixture_input_directory(&repo_root).join("compose-exclusive.env");
-                images.insert(
-                    "REST_MV_IMAGE",
-                    read_compose_image(&input, "REST_MV_IMAGE")?,
-                );
-            } else {
-                images.insert(
-                    "REST_IMAGE",
-                    build_publication_hook_image_until(&repo_root, deadline)?,
-                );
+        let profile = match hook_service {
+            Some("rest") => PrivateRestInputs::Publication,
+            _ => PrivateRestInputs::Compose,
+        };
+        let mut images = profile.references(&repo_root)?;
+        if hook_service == Some("rest-mv") {
+            let input = fixture_input_directory(&repo_root).join("compose-exclusive.env");
+            images.insert(
+                "REST_MV_IMAGE",
+                read_compose_image(&input, "REST_MV_IMAGE")?,
+            );
+        }
+        let bound = PRIVATE_IMAGES.with_borrow(Option::is_some);
+        if bound {
+            for (key, reference) in &images {
+                resolve_start_image(&repo_root, key, reference, deadline)?;
             }
         }
         let scenario_root = ensure_absolute_directory(scenario_root)?;
         let fixture_id = unique_fixture_id(&scenario_root);
+        // The hook is a fixture output. Freeze its source and build inputs,
+        // then retain the actual build ID independently of the mutable tag.
+        let mut built_hook = None;
+        if profile == PrivateRestInputs::Publication {
+            let digest = publication_hook_digest(&repo_root)?;
+            let target = format!(
+                "novarocks/iceberg-rest-publication-fixture:uea7-{}",
+                &digest[..16]
+            );
+            let output = bound.then(|| scenario_root.join(format!("{fixture_id}-hook.iid")));
+            check_selected("hook_sources_sha256", &digest)?;
+            build_publication_hook_image_until(
+                &repo_root,
+                &target,
+                &images,
+                output.as_deref(),
+                deadline,
+            )?;
+            if let Some(path) = output {
+                let id = fs::read_to_string(path)?;
+                let (alias_id, _) = inspect_image_until(&repo_root, &target, deadline)?;
+                ensure!(
+                    id.trim() == alias_id,
+                    "publication hook tag differs from its build"
+                );
+                built_hook = Some(alias_id);
+            }
+            images.remove("HOOK_REST_IMAGE");
+            images.remove("HOOK_BUILDER_IMAGE");
+            images.insert("REST_IMAGE", target);
+        }
         let compose_project = format!("nr-{fixture_id}");
         let fixture_root = scenario_root.join(&fixture_id);
         let compose_env = fixture_root.join("compose.env");
@@ -286,7 +325,7 @@ impl IsolatedIcebergRestFixture {
             active: true,
             work_limit: deadline,
         };
-        if let Err(error) = fixture.open(images) {
+        if let Err(error) = fixture.open(images, built_hook.as_deref()) {
             return Err(fixture.cleanup_after_failure(error));
         }
         Ok(fixture)
@@ -306,7 +345,7 @@ impl IsolatedIcebergRestFixture {
         Ok(name)
     }
 
-    fn open(&mut self, mut images: BTreeMap<&str, String>) -> Result<()> {
+    fn open(&mut self, mut images: BTreeMap<&str, String>, built_hook: Option<&str>) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new()
             .mode(0o700)
@@ -395,7 +434,14 @@ impl IsolatedIcebergRestFixture {
         self.endpoints.rest_uri = format!("http://127.0.0.1:{}", ports[2]);
         self.endpoints.rest_mv_uri = format!("http://127.0.0.1:{}", ports[3]);
         self.write_spark_env(&ports)?;
-        self.runtime_identity = Some(self.observe_runtime_identity()?);
+        let runtime = self.observe_runtime_identity(built_hook)?;
+        if PRIVATE_IMAGES.with_borrow(Option::is_some) {
+            write_private_file(
+                &self.fixture_root.join("private-images.json"),
+                serde_json::to_vec_pretty(&runtime.images)?,
+            )?;
+        }
+        self.runtime_identity = Some(runtime);
         Ok(())
     }
 
@@ -418,7 +464,7 @@ impl IsolatedIcebergRestFixture {
     }
 
     fn live_port(&self, service: &str, binding: &str) -> Result<u16> {
-        let container = live_service_container_until(
+        let container = service_container_until(
             &self.repo_root,
             &self.endpoints.compose_project,
             service,
@@ -505,10 +551,22 @@ impl IsolatedIcebergRestFixture {
             .context("isolated fixture runtime was not observed")
     }
 
-    fn observe_runtime_identity(&self) -> Result<IsolatedIcebergRestRuntimeIdentity> {
+    fn observe_runtime_identity(
+        &self,
+        built_hook: Option<&str>,
+    ) -> Result<IsolatedIcebergRestRuntimeIdentity> {
         let mut images = BTreeMap::new();
-        for service in ["minio", "rest", "rest-mv", "spark"] {
-            let container = live_service_container_until(
+        for (service, key) in [
+            ("minio", "MINIO_IMAGE"),
+            ("mc-init", "MC_IMAGE"),
+            ("rest", "REST_IMAGE"),
+            ("rest-mv", "REST_MV_IMAGE"),
+            ("spark", "SPARK_IMAGE"),
+        ] {
+            if service == "mc-init" && !PRIVATE_IMAGES.with_borrow(Option::is_some) {
+                continue;
+            }
+            let container = service_container_until(
                 &self.repo_root,
                 &self.endpoints.compose_project,
                 service,
@@ -533,17 +591,25 @@ impl IsolatedIcebergRestFixture {
                 .trim()
                 .split_once(' ')
                 .context("missing private fixture image identity")?;
+            let (image_id, platform) = inspect_image_until(&self.repo_root, id, self.work_limit)?;
             ensure!(
-                id.starts_with("sha256:") && !reference.is_empty(),
+                id == image_id && !reference.is_empty(),
                 "invalid private {service} image identity"
             );
-            images.insert(
-                service.to_owned(),
-                IsolatedIcebergRestImageIdentity {
-                    image_id: id.into(),
-                    image_reference: reference.into(),
-                },
-            );
+            let observed = IsolatedIcebergRestImageIdentity {
+                image_id,
+                image_reference: reference.into(),
+                platform,
+            };
+            if let Some(expected) = built_hook.filter(|_| service == "rest") {
+                ensure!(
+                    observed.image_id == expected,
+                    "running publication hook differs from its build"
+                );
+            } else {
+                check_selected(key, &observed)?;
+            }
+            images.insert(service.to_owned(), observed);
         }
         let compose_sha256 = hash_named_files(&self.repo_root, &[self.compose_file()])?;
         let rust_source = self
@@ -971,6 +1037,10 @@ impl IsolatedIcebergRestFixture {
             // unbounded unique compose-project name.
             secret_access_key: secret_key(prefix, &self.endpoints.compose_project),
         };
+        if PRIVATE_IMAGES.with_borrow(Option::is_some) {
+            let reference = read_compose_image(&self.compose_env, "MC_IMAGE")?;
+            resolve_start_image(&self.repo_root, "MC_IMAGE", &reference, self.work_limit)?;
+        }
         let mut command = self.compose_command();
         command
             .args(["run", "--rm", "--no-deps", "-T"])
@@ -1039,12 +1109,12 @@ pub struct LocalWarehouseRestFixture {
 
 impl LocalWarehouseRestFixture {
     pub fn start(root: &Path, name: &str, deadline: Instant) -> Result<Self> {
-        Self::start_profile(root, name, "images", deadline, None)
+        Self::start_profile(root, name, PrivateRestInputs::Local, deadline, None)
     }
 
     /// Use the prepared storage-table-capable image with the same local FileIO.
     pub fn start_mv(root: &Path, deadline: Instant) -> Result<Self> {
-        Self::start_profile(root, "w6", "derived_images", deadline, None)
+        Self::start_profile(root, "w6", PrivateRestInputs::LocalMv, deadline, None)
     }
 
     pub fn start_loopback_s3(
@@ -1053,13 +1123,19 @@ impl LocalWarehouseRestFixture {
         deadline: Instant,
         storage: LoopbackS3RestStorage<'_>,
     ) -> Result<Self> {
-        Self::start_profile(root, name, "images", deadline, Some(storage))
+        Self::start_profile(
+            root,
+            name,
+            PrivateRestInputs::Local,
+            deadline,
+            Some(storage),
+        )
     }
 
     fn start_profile(
         root: &Path,
         name: &str,
-        image_group: &str,
+        profile: PrivateRestInputs,
         deadline: Instant,
         s3: Option<LoopbackS3RestStorage<'_>>,
     ) -> Result<Self> {
@@ -1073,33 +1149,15 @@ impl LocalWarehouseRestFixture {
         remaining_command_timeout(FIXTURE_DOCKER_TIMEOUT, Some(deadline))?;
         let root = root.canonicalize()?;
         let repository = repository_root()?;
-        let images = private_image_inputs(&repository)?;
-        let image_key = if image_group == "images" {
-            "REST_IMAGE"
-        } else {
-            "REST_MV_IMAGE"
-        };
-        let image_reference = &images[image_key];
-        let inspected = run_docker_until(
-            &repository,
-            &["image", "inspect", "--format", "{{.Id}}", image_reference],
-            Some(deadline),
-        )?;
-        ensure!(
-            inspected.status.success(),
-            "inspect prepared local REST image {image_reference}"
-        );
-        let observed = String::from_utf8(inspected.stdout)?;
-        let image = observed.trim();
-        ensure!(
-            image.strip_prefix("sha256:").is_some_and(
-                |hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-            ),
-            "REST fixture did not resolve an immutable image"
-        );
+        let (key, reference) = profile
+            .references(&repository)?
+            .into_iter()
+            .next()
+            .context("local REST requires one private image")?;
+        let image = resolve_start_image(&repository, key, &reference, Some(deadline))?;
         fs::write(
             root.join(format!("{name}-local-rest-image.json")),
-            serde_json::to_vec_pretty(&serde_json::json!({"image_id": image}))?,
+            serde_json::to_vec_pretty(&image)?,
         )?;
 
         let warehouse = root.join(format!("{name}-local-warehouse"));
@@ -1148,7 +1206,7 @@ impl LocalWarehouseRestFixture {
             registration,
             closed: false,
         };
-        let start = fixture.open(image, deadline, s3);
+        let start = fixture.open(&image.image_id, deadline, s3);
         if let Err(error) = start {
             return match fixture.shutdown() {
                 Ok(()) => Err(error),
@@ -1598,7 +1656,7 @@ fn confirm_fixture_project_cleanup(
     }
 }
 
-fn live_service_container_until(
+fn service_container_until(
     repo_root: &Path,
     compose_project: &str,
     service: &str,
@@ -1606,11 +1664,13 @@ fn live_service_container_until(
 ) -> Result<String> {
     let project_label = format!("label=com.docker.compose.project={compose_project}");
     let service_label = format!("label=com.docker.compose.service={service}");
+    // mc-init completes before the REST containers start.
+    let ps = if service == "mc-init" { "-aq" } else { "-q" };
     let containers = docker_ids_until(
         repo_root,
         &[
             "ps",
-            "-q",
+            ps,
             "--filter",
             &project_label,
             "--filter",
@@ -1620,16 +1680,32 @@ fn live_service_container_until(
     )?;
     ensure!(
         containers.len() == 1,
-        "isolated fixture service {service} has {} live containers",
+        "isolated fixture service {service} has {} containers",
         containers.len()
     );
     Ok(containers[0].clone())
 }
 
-fn build_publication_hook_image_until(
-    repo_root: &Path,
-    deadline: Option<Instant>,
-) -> Result<String> {
+fn publication_hook_digest(repo_root: &Path) -> Result<String> {
+    let hook_root = repo_root.join("tests/fixtures/iceberg-rest-publication");
+    let mut inputs = vec![
+        hook_root.join("Dockerfile"),
+        repo_root.join("docker/fixture-inputs/versions.json"),
+    ];
+    let source_root = hook_root.join("src/main/java/org/apache/iceberg/rest/fixture");
+    for entry in fs::read_dir(&source_root).context("read publication hook sources")? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "java")
+        {
+            inputs.push(path);
+        }
+    }
+    hash_named_files(repo_root, &inputs)
+}
+
+fn publication_bases(repo_root: &Path) -> Result<[(&'static str, String); 2]> {
     let recommendation: serde_json::Value = serde_json::from_slice(&fs::read(
         repo_root.join("docker/fixture-inputs/versions.json"),
     )?)
@@ -1646,54 +1722,48 @@ fn build_publication_hook_image_until(
                 .context("hook image version is absent")?
         ))
     };
-    let rest_image = base("iceberg-rest")?;
-    let builder_image = base("iceberg-spark-base")?;
+    Ok([
+        ("HOOK_REST_IMAGE", base("iceberg-rest")?),
+        ("HOOK_BUILDER_IMAGE", base("iceberg-spark-base")?),
+    ])
+}
+
+fn build_publication_hook_image_until(
+    repo_root: &Path,
+    image: &str,
+    bases: &BTreeMap<&str, String>,
+    output_id: Option<&Path>,
+    deadline: Option<Instant>,
+) -> Result<()> {
     let hook_root = repo_root.join("tests/fixtures/iceberg-rest-publication");
-    let mut inputs = vec![
-        hook_root.join("Dockerfile"),
-        repo_root.join("docker/fixture-inputs/versions.json"),
-    ];
-    let source_root = hook_root.join("src/main/java/org/apache/iceberg/rest/fixture");
-    for entry in fs::read_dir(&source_root).context("read publication hook sources")? {
-        let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "java")
-        {
-            inputs.push(path);
+    // Preserve the standalone fixture's existing cached image behavior.
+    if output_id.is_none() {
+        let existing = run_docker_until(repo_root, &["image", "inspect", image], deadline)?;
+        if existing.status.success() {
+            return Ok(());
         }
+        ensure!(
+            inspection_failure(&existing.stderr) == ImageIssue::Missing,
+            "cannot inspect hook build target: {}",
+            safe_diagnostics(&existing, &[])
+        );
     }
-    let source_hash = hash_named_files(repo_root, &inputs)?;
-    let image = format!(
-        "novarocks/iceberg-rest-publication-fixture:uea7-{}",
-        &source_hash[..16]
-    );
-    let existing = run_docker_until(repo_root, &["image", "inspect", &image], deadline)?;
-    if existing.status.success() {
-        return Ok(image);
-    }
-    let error = String::from_utf8_lossy(&existing.stderr).to_ascii_lowercase();
-    ensure!(
-        error
-            .trim_start()
-            .starts_with("error response from daemon: no such image:")
-            || error.trim_start().starts_with("error: no such image:"),
-        "cannot inspect hook build target: {}",
-        safe_diagnostics(&existing, &[])
-    );
+    let rest_image = &bases["HOOK_REST_IMAGE"];
+    let builder_image = &bases["HOOK_BUILDER_IMAGE"];
     let mut command = controlled_command("docker");
-    command
-        .current_dir(repo_root)
-        .args([
-            "build",
-            "-t",
-            &image,
-            "--build-arg",
-            &format!("REST_IMAGE={rest_image}"),
-            "--build-arg",
-            &format!("BUILDER_IMAGE={builder_image}"),
-        ])
-        .arg(&hook_root);
+    command.current_dir(repo_root).args([
+        "build",
+        "-t",
+        image,
+        "--build-arg",
+        &format!("REST_IMAGE={rest_image}"),
+        "--build-arg",
+        &format!("BUILDER_IMAGE={builder_image}"),
+    ]);
+    if let Some(path) = output_id {
+        command.arg("--iidfile").arg(path);
+    }
+    command.arg(&hook_root);
     let output = run_bounded_command(
         command,
         remaining_command_timeout(FIXTURE_SCRIPT_TIMEOUT, deadline)?,
@@ -1705,7 +1775,7 @@ fn build_publication_hook_image_until(
         "build publication hook image {image}: {}",
         safe_diagnostics(&output, &[])
     );
-    Ok(image)
+    Ok(())
 }
 
 fn hash_named_files(repo_root: &Path, paths: &[PathBuf]) -> Result<String> {
@@ -2253,18 +2323,187 @@ fn read_compose_image(path: &Path, key: &str) -> Result<String> {
     Ok(image.to_owned())
 }
 
-fn private_image_inputs(repository: &Path) -> Result<BTreeMap<&'static str, String>> {
-    let path = fixture_input_directory(repository).join("compose.env");
-    [
-        "MINIO_IMAGE",
-        "MC_IMAGE",
-        "REST_IMAGE",
-        "REST_MV_IMAGE",
-        "SPARK_IMAGE",
-    ]
-    .into_iter()
-    .map(|name| Ok((name, read_compose_image(&path, name)?)))
-    .collect()
+/// Supply follows the fixture startup path, independent of scenario labels.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum PrivateRestInputs {
+    Local,
+    LocalMv,
+    Compose,
+    Publication,
+}
+
+impl PrivateRestInputs {
+    fn references(self, repository: &Path) -> Result<BTreeMap<&'static str, String>> {
+        let path = fixture_input_directory(repository).join("compose.env");
+        let keys: &[&str] = match self {
+            Self::Local => &["REST_IMAGE"],
+            Self::LocalMv => &["REST_MV_IMAGE"],
+            Self::Publication => &["MINIO_IMAGE", "MC_IMAGE", "REST_MV_IMAGE", "SPARK_IMAGE"],
+            Self::Compose => &[
+                "MINIO_IMAGE",
+                "MC_IMAGE",
+                "REST_IMAGE",
+                "REST_MV_IMAGE",
+                "SPARK_IMAGE",
+            ],
+        };
+        let mut images = BTreeMap::new();
+        for &key in keys {
+            images.insert(key, read_compose_image(&path, key)?);
+        }
+        if self == Self::Publication {
+            images.extend(publication_bases(repository)?);
+        }
+        Ok(images)
+    }
+
+    /// Read-only. The caller may share an inspection cache across members.
+    pub fn resolve_with(
+        self,
+        mut inspect: impl FnMut(&str) -> Result<(String, String)>,
+    ) -> Result<Value> {
+        let mut images = serde_json::Map::new();
+        let repository = repository_root()?;
+        if self == Self::Publication {
+            images.insert(
+                "hook_sources_sha256".into(),
+                Value::String(publication_hook_digest(&repository)?),
+            );
+        }
+        for (key, image_reference) in self.references(&repository)? {
+            let (image_id, platform) = inspect(&image_reference)
+                .with_context(|| format!("private fixture image {key}"))?;
+            images.insert(
+                key.into(),
+                serde_json::to_value(IsolatedIcebergRestImageIdentity {
+                    image_reference,
+                    image_id,
+                    platform,
+                })?,
+            );
+        }
+        Ok(Value::Object(images))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageIssue {
+    Missing,
+    Unavailable,
+}
+
+impl fmt::Display for ImageIssue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Missing => "missing local image",
+            Self::Unavailable => "cannot inspect local image",
+        })
+    }
+}
+
+fn inspection_failure(stderr: &[u8]) -> ImageIssue {
+    let diagnostic = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if diagnostic
+        .trim_start()
+        .starts_with("error response from daemon: no such image:")
+        || diagnostic.trim_start().starts_with("error: no such image:")
+    {
+        ImageIssue::Missing
+    } else {
+        ImageIssue::Unavailable
+    }
+}
+
+pub fn inspect_local_image(reference: &str) -> Result<(String, String)> {
+    inspect_image_until(&repository_root()?, reference, None)
+}
+
+fn inspect_image_until(
+    repository: &Path,
+    reference: &str,
+    deadline: Option<Instant>,
+) -> Result<(String, String)> {
+    let result = run_docker_until(
+        repository,
+        &[
+            "image",
+            "inspect",
+            "--format",
+            "{{.Id}} {{.Os}}/{{.Architecture}}",
+            reference,
+        ],
+        deadline,
+    )
+    .context(ImageIssue::Unavailable)?;
+    if !result.status.success() {
+        return Err(anyhow::Error::msg(inspection_failure(&result.stderr)));
+    }
+    parse_image_identity(std::str::from_utf8(&result.stdout).context(ImageIssue::Unavailable)?)
+        .context(ImageIssue::Unavailable)
+}
+
+fn parse_image_identity(output: &str) -> Result<(String, String)> {
+    let (id, platform) = output
+        .trim()
+        .split_once(' ')
+        .context("missing local image ID or platform")?;
+    ensure!(
+        id.strip_prefix("sha256:").is_some_and(|hex| hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()))
+            && platform
+                .split_once('/')
+                .is_some_and(|(os, arch)| !os.is_empty() && !arch.is_empty())
+            && !platform.contains(char::is_whitespace),
+        "invalid local image ID or platform"
+    );
+    Ok((id.into(), platform.into()))
+}
+
+// System starts private fixtures synchronously inside one member. Keep the
+// selection local to that scope, including on panic and nested invocations.
+thread_local! {
+    static PRIVATE_IMAGES: RefCell<Option<Value>> = const { RefCell::new(None) };
+}
+
+pub fn with_private_images<T>(images: Option<&Value>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Value>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRIVATE_IMAGES.set(self.0.take());
+        }
+    }
+    let _restore = Restore(PRIVATE_IMAGES.replace(images.cloned()));
+    run()
+}
+
+fn check_selected(key: &str, observed: &impl Serialize) -> Result<()> {
+    PRIVATE_IMAGES.with_borrow(|images| {
+        if let Some(images) = images {
+            ensure!(
+                images[key] == serde_json::to_value(observed)?,
+                "private fixture {key} differs from selected input"
+            );
+        }
+        Ok(())
+    })
+}
+
+fn resolve_start_image(
+    repository: &Path,
+    key: &str,
+    reference: &str,
+    deadline: Option<Instant>,
+) -> Result<IsolatedIcebergRestImageIdentity> {
+    let (image_id, platform) = inspect_image_until(repository, reference, deadline)?;
+    let observed = IsolatedIcebergRestImageIdentity {
+        image_id,
+        platform,
+        image_reference: reference.into(),
+    };
+    check_selected(key, &observed)?;
+    Ok(observed)
 }
 
 fn shell_literal(value: &str) -> String {
@@ -2546,6 +2785,96 @@ mod tests {
     }
 
     #[test]
+    fn local_supply_does_not_require_spark_or_the_other_catalog() -> Result<()> {
+        let repository = tempfile::tempdir()?;
+        let directory = fixture_input_directory(repository.path());
+        fs::create_dir_all(&directory)?;
+        let env = directory.join("compose.env");
+        for (profile, key) in [
+            (PrivateRestInputs::Local, "REST_IMAGE"),
+            (PrivateRestInputs::LocalMv, "REST_MV_IMAGE"),
+        ] {
+            fs::write(&env, format!("{key}='local:test'\n"))?;
+            assert_eq!(
+                profile.references(repository.path())?,
+                BTreeMap::from([(key, "local:test".into())])
+            );
+        }
+        let complete = "REST_IMAGE=rest\nREST_MV_IMAGE=mv\nMC_IMAGE=mc\nMINIO_IMAGE=minio\nSPARK_IMAGE=spark\n";
+        fs::write(&env, complete)?;
+        assert_eq!(
+            PrivateRestInputs::Compose
+                .references(repository.path())?
+                .len(),
+            5
+        );
+        fs::write(&env, complete.trim_end_matches("SPARK_IMAGE=spark\n"))?;
+        assert!(
+            PrivateRestInputs::Compose
+                .references(repository.path())
+                .unwrap_err()
+                .to_string()
+                .contains("SPARK_IMAGE")
+        );
+        assert!(
+            PrivateRestInputs::Local
+                .references(repository.path())
+                .is_ok()
+        );
+        assert!(
+            PrivateRestInputs::LocalMv
+                .references(repository.path())
+                .is_ok()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn image_inspection_distinguishes_missing_supply_from_daemon_failure() {
+        for (stderr, expected) in [
+            (
+                "Error response from daemon: No such image: example",
+                ImageIssue::Missing,
+            ),
+            ("Error: No such image: example", ImageIssue::Missing),
+            (
+                "Cannot connect to the Docker daemon",
+                ImageIssue::Unavailable,
+            ),
+        ] {
+            let error =
+                anyhow::Error::msg(inspection_failure(stderr.as_bytes())).context("REST_IMAGE");
+            assert_eq!(error.downcast_ref::<ImageIssue>(), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn private_selection_rejects_retargeted_images_and_keeps_runtime_platform() -> Result<()> {
+        let id = format!("sha256:{}", "b".repeat(64));
+        for arch in ["amd64", "arm64"] {
+            let (image_id, platform) = parse_image_identity(&format!("{id} linux/{arch}\n"))?;
+            assert_eq!(platform, format!("linux/{arch}"));
+            let selected = IsolatedIcebergRestImageIdentity {
+                image_reference: "private/rest:local".into(),
+                image_id,
+                platform,
+            };
+            let inputs = serde_json::json!({"REST_IMAGE": selected});
+            let mut changed = selected.clone();
+            changed.image_id = format!("sha256:{}", "a".repeat(64));
+            with_private_images(Some(&inputs), || {
+                assert!(check_selected("REST_IMAGE", &selected).is_ok());
+                assert!(check_selected("REST_IMAGE", &changed).is_err());
+                assert!(check_selected("REST_MV_IMAGE", &selected).is_err());
+            });
+            assert!(check_selected("REST_IMAGE", &changed).is_ok());
+        }
+        assert!(parse_image_identity(&id).is_err());
+        assert!(parse_image_identity("sha256:1 linux/amd64").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn provider_runtime_identity_serialization_is_safe_and_exact() {
         let identity = IsolatedIcebergRestRuntimeIdentity {
             schema_version: 1,
@@ -2554,6 +2883,7 @@ mod tests {
                 IsolatedIcebergRestImageIdentity {
                     image_id: format!("sha256:{}", "a".repeat(64)),
                     image_reference: "apache/iceberg-rest-fixture:1.10.1".to_string(),
+                    platform: "linux/amd64".into(),
                 },
             )]),
             compose_sha256: "b".repeat(64),

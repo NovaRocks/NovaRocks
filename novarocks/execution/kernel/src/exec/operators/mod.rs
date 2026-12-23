@@ -28,6 +28,7 @@ mod aggregate;
 pub(crate) use aggregate::persistent_group_hash::PersistentGroupingHashOperatorFactory;
 pub use aggregate::topn_boundary::AggregateTopNBoundaryError;
 pub(crate) use aggregate::topn_boundary::OwnedTopNBoundaryError;
+mod aggregate_callbacks;
 #[cfg(test)]
 #[path = "../pipeline/builder/compiled_aggregate_fixture.rs"]
 pub(crate) mod aggregate_fixture;

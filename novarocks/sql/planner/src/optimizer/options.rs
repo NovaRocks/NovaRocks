@@ -23,6 +23,38 @@ use std::time::Duration;
 use crate::optimizer::cascades_rules::multi_join_reorder::ReorderOptions;
 use crate::optimizer::cost::CostOptions;
 
+/// User preference for the distribution of eligible joins.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum JoinDistributionType {
+    #[default]
+    Automatic,
+    Broadcast,
+    Partitioned,
+}
+
+impl JoinDistributionType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Automatic => "AUTOMATIC",
+            Self::Broadcast => "BROADCAST",
+            Self::Partitioned => "PARTITIONED",
+        }
+    }
+}
+
+impl std::str::FromStr for JoinDistributionType {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_uppercase().as_str() {
+            "AUTOMATIC" => Ok(Self::Automatic),
+            "BROADCAST" => Ok(Self::Broadcast),
+            "PARTITIONED" => Ok(Self::Partitioned),
+            _ => Err("Expected BROADCAST, PARTITIONED, or AUTOMATIC"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionOptimizerSettings {
     pub enable_ukfk_opt: bool,
@@ -68,12 +100,11 @@ pub struct SessionOptimizerSettings {
     pub max_reorder_node_use_greedy: Option<usize>,
     /// Session override for `cbo_max_reorder_node` (None = default 50).
     pub max_reorder_node: Option<usize>,
-    /// Session override for the broadcast fanout backend count (`cbo_broadcast_backend_count`).
-    /// `None` means use the statement-admission estimate, then the profile default.
-    pub cbo_broadcast_backend_count: Option<f64>,
-    /// Session override for the per-node broadcast build memory budget in bytes
-    /// (`cbo_broadcast_node_mem_budget_bytes`). `None` means the profile default (1 GiB).
-    pub cbo_broadcast_node_mem_budget_bytes: Option<f64>,
+    pub join_distribution_type: Option<JoinDistributionType>,
+    /// Limit on the estimated size of one build copy for automatic broadcasts.
+    pub join_max_broadcast_table_size_bytes: Option<u64>,
+    /// Costing only. The real worker count stays frozen separately at admission.
+    pub cost_estimation_worker_count: Option<i32>,
     /// Statement-admission snapshot of the first non-empty BE topology count.
     /// It stays fixed across later execution attempts. `None` means admission
     /// had no topology estimate, so costing falls back to the profile default.
@@ -89,6 +120,8 @@ pub struct SessionOptimizerSettings {
 }
 
 impl SessionOptimizerSettings {
+    pub const DEFAULT_JOIN_MAX_BROADCAST_TABLE_SIZE_BYTES: u64 = 100 << 20;
+
     /// Declaration metadata from the original optimizer defaults. This is not
     /// a session initializer: live topology and resource overrides stay absent.
     pub fn declaration_defaults() -> Self {
@@ -109,6 +142,10 @@ impl SessionOptimizerSettings {
             max_reorder_node_use_dp: Some(original.reorder.max_reorder_node_use_dp),
             max_reorder_node_use_greedy: Some(original.reorder.max_reorder_node_use_greedy),
             max_reorder_node: Some(original.reorder.max_reorder_node),
+            join_distribution_type: Some(original.cost_options.join_distribution_type),
+            join_max_broadcast_table_size_bytes: Some(
+                original.cost_options.join_max_broadcast_table_size_bytes,
+            ),
             enable_global_runtime_filter: Some(empty.global_runtime_filter_enabled()),
             enable_materialized_view_rewrite: Some(empty.mv_rewrite_enabled()),
             enable_connector_static_predicate_pushdown: Some(
@@ -123,7 +160,7 @@ impl SessionOptimizerSettings {
         disabled_rules.sort();
         disabled_rules.dedup();
         format!(
-            "ukfk={};rewrite_prune={};cbo_prune={};update_prune={};elim_agg={};rules={:?};cse={:?};rf_max={:?};rf_min={:?};probe_min={:?};probe_sel={:?};global_rf={:?};mv={:?};static_pd={:?};dp={:?};greedy={:?};exhaustive={:?};dp_n={:?};greedy_n={:?};max_n={:?};broadcast_n={:?};broadcast_mem={:?};effective_n={:?};query_mem={:?};cross_rf={:?}",
+            "ukfk={};rewrite_prune={};cbo_prune={};update_prune={};elim_agg={};rules={:?};cse={:?};rf_max={:?};rf_min={:?};probe_min={:?};probe_sel={:?};global_rf={:?};mv={:?};static_pd={:?};dp={:?};greedy={:?};exhaustive={:?};dp_n={:?};greedy_n={:?};max_n={:?};join_distribution={:?};broadcast_bytes={:?};cost_workers={:?};effective_n={:?};query_mem={:?};cross_rf={:?}",
             self.enable_ukfk_opt,
             self.enable_query_rewrite_table_prune,
             self.enable_cbo_table_prune,
@@ -144,8 +181,9 @@ impl SessionOptimizerSettings {
             self.max_reorder_node_use_dp,
             self.max_reorder_node_use_greedy,
             self.max_reorder_node,
-            self.cbo_broadcast_backend_count.map(f64::to_bits),
-            self.cbo_broadcast_node_mem_budget_bytes.map(f64::to_bits),
+            self.join_distribution_type.map(JoinDistributionType::as_str),
+            self.join_max_broadcast_table_size_bytes,
+            self.cost_estimation_worker_count,
             self.effective_backend_count.map(f64::to_bits),
             self.optimizer_query_mem_limit_bytes.map(f64::to_bits),
             self.allow_cross_exchange_rf,
@@ -163,10 +201,6 @@ impl SessionOptimizerSettings {
 
     pub fn set_enable_ukfk_opt(&mut self, enabled: bool) {
         self.enable_ukfk_opt = enabled;
-    }
-
-    pub fn set_broadcast_backend_count(&mut self, count: f64) {
-        self.cbo_broadcast_backend_count = Some(count);
     }
 
     pub(crate) fn global_runtime_filter_enabled(&self) -> bool {
@@ -314,20 +348,22 @@ impl OptimizerOptions {
         if let Some(v) = settings.max_reorder_node {
             opts.reorder.max_reorder_node = v;
         }
-        // BC-1: cluster/resource profile overrides. Precedence: explicit
-        // session SET > admission-frozen environment > profile default.
+        if let Some(mode) = settings.join_distribution_type {
+            opts.cost_options.join_distribution_type = mode;
+        }
+        if let Some(bytes) = settings.join_max_broadcast_table_size_bytes {
+            opts.cost_options.join_max_broadcast_table_size_bytes = bytes;
+        }
         let mut profile = opts.cost_options.profile.clone();
         if let Some(query_mem_limit_bytes) = settings.optimizer_query_mem_limit_bytes {
-            profile.apply_query_mem_limit_bytes(query_mem_limit_bytes);
+            profile.query_mem_limit_bytes = query_mem_limit_bytes;
         }
         if let Some(v) = settings
-            .cbo_broadcast_backend_count
+            .cost_estimation_worker_count
+            .map(f64::from)
             .or(settings.effective_backend_count)
         {
             profile.effective_backend_count = v;
-        }
-        if let Some(v) = settings.cbo_broadcast_node_mem_budget_bytes {
-            profile.per_node_build_memory_budget_bytes = v;
         }
         opts.cost_options.apply_profile(profile);
         opts

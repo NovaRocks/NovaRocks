@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::operator::{LogicalJoinOp, Operator};
 use super::property::{ColumnIdSet, EquivalenceClasses};
-use super::statistics::{ColumnStatistic, Confidence};
+use super::statistics::{ColumnStatistic, Confidence, GroundedRows, Statistics};
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::common::CteId;
 use crate::common::OutputColumn;
@@ -175,6 +175,9 @@ pub(crate) struct Group {
 #[derive(Clone, Debug)]
 pub(crate) struct LogicalProperties {
     pub(crate) output_columns: Vec<OutputColumn>,
+    pub(crate) grounded_rows: GroundedRows,
+    pub(crate) row_layout: Vec<ColumnId>,
+    pub(crate) filter: Option<Arc<super::stats::FilterEvidence>>,
     pub(crate) row_count: f64,
     pub(crate) row_count_confidence: Confidence,
     pub(crate) column_statistics: HashMap<ColumnId, ColumnStatistic>,
@@ -183,8 +186,35 @@ pub(crate) struct LogicalProperties {
 }
 
 impl LogicalProperties {
+    pub(crate) fn statistics(&self) -> Statistics {
+        Statistics {
+            grounded_rows: self.grounded_rows,
+            row_layout: self.row_layout.clone(),
+            filter: self.filter.clone(),
+            column_statistics: self.column_statistics.clone(),
+            output_row_count: self.row_count,
+            row_count_confidence: self.row_count_confidence,
+        }
+    }
+    pub(crate) fn from_statistics(output_columns: Vec<OutputColumn>, stats: Statistics) -> Self {
+        Self {
+            output_columns,
+            row_count: stats.output_row_count,
+            grounded_rows: stats.grounded_rows,
+            row_layout: stats.row_layout,
+            filter: stats.filter,
+            row_count_confidence: stats.row_count_confidence,
+            column_statistics: stats.column_statistics,
+            equivalence_classes: Default::default(),
+            unique_columns: Vec::new(),
+        }
+    }
+    #[cfg(test)]
     pub(crate) fn new(output_columns: Vec<OutputColumn>, row_count: f64) -> Self {
         Self {
+            row_layout: output_columns.iter().map(|c| c.column_id).collect(),
+            grounded_rows: GroundedRows::known(row_count),
+            filter: None,
             output_columns,
             row_count,
             row_count_confidence: Confidence::Fallback,
