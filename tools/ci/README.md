@@ -318,6 +318,39 @@ nonzero for missing explicit SQL and System coverage even after passing all
 connected stages. `--from <run-directory>` writes only a fresh SQL report under
 `logs/ci-reclassify/`. Preserve the original directory for triage.
 
+### Reading a manual run
+
+Start with the printed `summary.md` and its link to `coverage.json`. The latter
+joins `inventory/`, `declarations.json`, native invocation records and the
+original decisions. For a unit in `members`, check `required`, `selected`,
+`state` and each observation. Follow its `invocation_id` into `calls` for the
+exit, batch plan, completion and relative `refs`. An unknown count means
+enumeration was unavailable. A failed assertion can have complete evidence.
+Setup failures can leave many failed rows without executing any of those tests.
+The workspace doctest is one batch. Missing coverage output is reported
+separately and leaves the manual exit unchanged.
+
+Keep the complete directory and its access restrictions. SQL row differences
+are registered under the failing observation's `attachments`. Explicit external
+directories need separate handling. Logs, queries and actual rows can contain
+sensitive data. Never publish the raw tree just because the summary is safe.
+
+```bash
+# Supply paths to retained runs. The output directory must be new.
+tools/ci/regression-report.sh --run "$original" --output "$new_directory"
+tools/ci/regression-report.sh --run "$original" --history "$earlier" \
+  --history "$archive" --retest "$rerun" --fix "$fix_commit"
+```
+
+Read the independent `summary.md` and `comparison.json`. Only supply histories
+you intend to inspect. The command checks same-name observations against
+recorded definitions, inputs, effective conditions and native evidence. Run
+from a checkout containing the commits for ancestry checks. Without local
+Git objects it can still display observations. The interval excludes the last
+comparable passing commit and includes the first visible failing commit on
+the target ancestry. A retest preserves the original failure. A successful
+report command only confirms reading and writing the report.
+
 ## Dependency and lint policy
 
 Dependency direction belongs to crate structure and review, following the

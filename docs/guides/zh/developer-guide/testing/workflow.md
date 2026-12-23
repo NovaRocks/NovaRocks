@@ -99,6 +99,10 @@ tools/ci/local-full-ci.sh --scope full --collect-all
 
 ## 核对全量覆盖
 
+打开手动入口打印的 `summary.md`，从 Coverage 表进入同目录的 `coverage.json`。`Full increment` 表示全量比默认多出的活动成员。某域未列举成功时数量为 `unknown`，可以继续查看已经取得的调用。局部 `--cargo-only` 即使列举了 SQL 和 System，也没有要求执行它们。
+
+在 `members` 中按完整身份查看 `required`、`selected` 和 `state`。用 `observations` 里的 `invocation_id` 找到 `calls` 中的批次、终态和 `refs` 原件。一次断言失败可以有完整记录。成员有结果但缺少批次收尾或调用终态时，仍有覆盖缺口。工作区 doctest 单列一次，不能加进 nextest 用例数。
+
 普通 `dev-test.sh`、手动常规批次和阿里云常规 nextest 跳过内嵌 Loom，但正常编译仍可能构建其依赖。全量用本轮程序单独选中内嵌模型，再按专用脚本运行 Control Runtime、Resource API 和 Memory 的 Loom 及 Memory 的 Miri。先清除外部 `LOOM_*` 覆盖，准备离线依赖、nightly、miri、rust-src 和可用的离线标准库。核对 `rust-loom/`、`models/` 与 `invocations/`，缺工具或缺运行记录都不能通过。
 
 全量要求在同一版本的同一轮运行中验证所有未暂停成员和必需模式。默认回归完成后，可以从以下三处核对还缺什么。涉及外部服务或特殊权限的范围要先核对授权，例如 [`iceberg-hms` 的运行条件](test-governance.md#构建选择与控制授权)。
@@ -111,10 +115,24 @@ tools/ci/local-full-ci.sh --scope full --collect-all
 
 例如 [`analytic` 套件](../../../../../tests/sql/correctness/analytic/suite.toml)同时包含常规窗口用例和两个显式穷举矩阵。`analytic_test_basic_window_function` 与 `analytic_test_basic_window_function_2` 标有 `explicit_only = true`，需要三个真实 BE。默认回归成功时，这两个矩阵仍可能没有运行。具备相应环境后，`tools/ci/local-full-ci.sh --suite analytic` 会在 SQL 阶段包含它们。该命令仍会执行前面的准备和检查。另一次专项复验应独立记录，原轮次的范围保持不变。
 
+例如 `sql-case:analytic/analytic_test_basic_multi_window_function` 返回错误行，默认轮次的有效登记允许继续，下一套件初始化失败。先在 `first_faults` 找到原始错误及调用，再读 `decision` 核对当时的处置。下一套件的多条 `suite_init_failed` 只对应一次初始化故障，未运行的成员没有执行失败。分别查看 `first_blocker` 和 `outcome.stop`，收集模式下两处可能不同。切换到全量后，上述两项显式矩阵目前会显示为 `unconnected`。
+
 ## 记录和复验
 
 1. **确认版本和范围。** 开发验证查看 `$evidence/runs/<run_id>/selection.json` 和命令返回的组合文件。手动回归从脚本打印的 `logs/ci-full/<运行目录>/summary.md` 开始，核对 `source-start.json` 和 `source-end.json`。提前停止时说明缺失的材料。
 2. **找到第一个失败。** 查看对应的原生输出，例如 `rust/execution-index.json`、SQL 的 `*.results.jsonl` 或 System 场景目录。收集模式还要看 `collection.json`，分别确认执行结果和退出清理。`tools/ci/local-full-ci.sh --from "$original"` 只重判原运行目录的 SQL。每次报告另存于 `logs/ci-reclassify/`，分别注明原来源、原范围和本次政策。历史记录缺少的字段标为未知。报告不会修改原始摘要，也不代表整轮通过。
 3. **说明还有什么没测。** 记录受测提交、命令、实际成员与模式、结果、清理和材料路径。暂停注明原因，缺少前提或没有执行的部分记为 `NOT_RUN`。复验注明条件变化并保留首次失败。没有本轮完整材料时，联合全量仍记为 `NOT_RUN`。
+
+已有预期的错误行可按观察的 `batch`、`failure.statement_index` 和 `attachments` 定位。在本轮根目录打开标为 `difference` 的相对目录，分别查看 `expected.result`、`actual.result` 和 `diff.txt`。同一语句重复失败要按调用找各自的目录。诊断快照、部分材料、缺件和外置目录分别标记。显式指定的外置目录不会自动随轮搬运。保留整个目录的相对结构和原有权限，日志、配置及结果行可能含敏感信息。搬迁后先做一次只读检查。
+
+```bash
+tools/ci/regression-report.sh --run "$original"
+tools/ci/regression-report.sh --run "$original" --history "$previous" \
+  --history "$archive" --retest "$rerun" --fix "$fix_commit" --output "$new_directory"
+```
+
+在仓库根目录执行。把 `original` 和 `rerun` 设为具体运行目录，`previous` 和 `archive` 可分别指向单轮和存放多轮的父目录。省略 `--history` 时只读指定轮次。复验和修复引用可省略。`--output` 指向输入之外的新目录，默认在 `logs/ci-report/` 下独立保存。命令成功表示完成读取与输出，原轮结论以当时的退出和证据为准。新报告生成失败时保留手动入口原判定，返回原件排查。
+
+比较结果从新目录的 `summary.md` 和 `comparison.json` 阅读。先核对测试定义、必要输入、条件和清理，再看可比观察的时间与来源。假设 A 在 DOP 5 通过，B 未跑，C 在 DOP 6 通过，D 在 DOP 5 失败。若 A 是 D 的祖先且其他条件一致，可见区间为 `(A,D]`。从 A 分出但未合入 D 的旁支失败不参与定界。没有本地 Git 对象或顺序不明时只能看观察。之后 E 的同条件复验通过会单列，D 的原失败和问题登记保持原样。
 
 有关已知失败、取消与复验的判定见[失败与结论边界](test-governance.md#失败与结论边界)。

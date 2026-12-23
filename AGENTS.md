@@ -1202,7 +1202,7 @@ the guide supplies NovaRocks locations and operational responsibilities.
 原生列举用 `tools/ci/dev-test.sh list -E 'package(novarocks-memory)'`。
 开发阶段用 `tools/ci/dev-verify.sh plan|run|resume|compose` 执行 Workspace 影响选择和 SQL/System 声明验证。
 直接运行 nextest 时使用原生 filter，doctest 单独 `tools/ci/dev-test.sh doc`。
-最终验证是目标提交的组合记录。必跑项按 approved plan 执行，未选 Workspace 常规项延后给准入，SQL/System 回归范围按联合全量的实际运行记录。
+最终验证是目标提交的组合记录。必跑项按 approved plan 执行，未选 Workspace 常规项交给手动回归，SQL/System 回归范围按联合全量的实际运行记录。
 默认 4 slots、无重试、非 fail-fast；原生资源组约束重型进程测试，不机械传全局串行。
 nextest 日常最低 0.9.148，正式工具固定 0.9.148；缺工具、缺必要输入或选择为空时明确失败。
 日常准备后前台 exec nextest 保留 TTY；`local-full-ci.sh --cargo-only` 独立调用批处理，
@@ -1348,6 +1348,8 @@ wire、持久格式或公共契约按已知领域扩大，真正无法界定的 
 按[测试流程与结果判读](docs/guides/zh/developer-guide/testing/workflow.md)区分开发、PR 工程检查、手动默认和手动全量。
 PR 仅运行工程和静态文档检查。开发与默认不执行 Loom/Miri。模型在全量使用本轮身份独立执行。
 手动 `tools/ci/local-full-ci.sh --scope default` 或 `--scope full` 可加 `--collect-all`，遇到准备、身份或清理问题仍须停止。
+从手动运行目录的 `summary.md` 进入 `coverage.json`，分别核对成员、批次、调用终态和必要清理。
+`tools/ci/regression-report.sh --run "$original" --history "$history"` 只比较指定目录，结果另存。
 显式 SQL 和 System 尚未接齐，全量非零退出。不要拼接其它运行的通过结果。见 [ADR-0368](docs/adr/ADR-0368-separate-pr-checks-and-manual-regression.md)。
 
 用 `tools/ci/dev-verify.sh plan --base origin/main --declaration "$decl"` 离线预览成员、入选理由、Workspace 缺口及运行前提。
