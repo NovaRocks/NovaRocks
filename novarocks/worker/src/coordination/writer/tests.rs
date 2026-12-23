@@ -410,7 +410,7 @@ async fn blocked_split_allows_withdrawal_cancellation_and_close() {
         .applying
         .lock()
         .unwrap()
-        .contains_key(&task(1));
+        .contains_key(&NodeJob::Apply(task(1)));
     f.host.apply.release();
     assert!(blocked);
     assert_eq!(withdrawn, 1);
@@ -419,7 +419,30 @@ async fn blocked_split_allows_withdrawal_cancellation_and_close() {
     f.until(|w| w.business.is_empty()).await;
     expect(answer, OperationOutcome::Accepted).await;
     expect(replay, OperationOutcome::Accepted).await;
-    assert!(f.writer.snapshot(task(1)).unwrap().status.is_terminal());
+    f.until(|w| w.release_published && w.cleanup.is_empty())
+        .await;
+    assert!(f.writer.tasks.is_empty());
+    let status = f
+        .writer
+        .route
+        .published
+        .binding(task(1))
+        .unwrap()
+        .snapshot()
+        .unwrap();
+    assert!(status.status.is_terminal());
+    let create_again = f.create(1, 200);
+    let read = f.enqueue(
+        task_operation_id(),
+        RequestKind::DynamicFilters {
+            task: task(1),
+            acknowledged: None,
+        },
+        200,
+    );
+    f.writer.turn().unwrap();
+    expect(create_again, OperationOutcome::Idempotent).await;
+    expect(read, OperationOutcome::Idempotent).await;
     f.shutdown().await;
 }
 
@@ -434,7 +457,14 @@ async fn root_success_precedes_end_fetch_and_acknowledgement() {
     assert!(producer.finish_encoder().is_none());
     f.host.finish();
     f.until(|w| w.business.is_empty()).await;
-    let published = f.writer.snapshot(task(1)).unwrap();
+    let published = f
+        .writer
+        .route
+        .published
+        .binding(task(1))
+        .unwrap()
+        .snapshot()
+        .unwrap();
     assert_eq!(published.status.state(), TaskState::Finished);
     assert!(published.convergence.actual_stopped());
     let read = |wanted, consumed| {
@@ -473,7 +503,15 @@ async fn root_success_precedes_end_fetch_and_acknowledgement() {
     f.writer.turn().unwrap();
     assert!(late.await.is_ok());
     assert_eq!(
-        f.writer.snapshot(task(1)).unwrap().status.state(),
+        f.writer
+            .route
+            .published
+            .binding(task(1))
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .status
+            .state(),
         TaskState::Finished
     );
     f.shutdown().await;
@@ -588,7 +626,14 @@ async fn first_failure_wins_before_cancel_and_abort_but_a_late_failure_becomes_a
         f.until(|w| w.business.is_empty()).await;
         assert!(cancel.await.is_ok());
         assert!(abort.await.is_ok());
-        let snapshot = f.writer.snapshot(task(1)).unwrap();
+        let snapshot = f
+            .writer
+            .route
+            .published
+            .binding(task(1))
+            .unwrap()
+            .snapshot()
+            .unwrap();
         assert_eq!(
             snapshot.status.state(),
             if abort_first {

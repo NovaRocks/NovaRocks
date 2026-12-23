@@ -737,7 +737,7 @@ mod node_execution_owner_panic {
 
     const OWNER_ACTION: &str = "node-execution-owner-panic-on-domain-advance";
     const WORK_ACTION: &str = "node-execution-work-failure-on-domain-advance";
-    const REMOVED: &str = "Worker NodeExecution custody retired";
+    const REMOVED: &str = novarocks_observation_markers::NODE_RESOURCES_RETIRED;
 
     fn owner_launch_config(root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
@@ -753,30 +753,7 @@ mod node_execution_owner_panic {
         for (key, value) in [
             ("", "INFO"),
             ("novarocks_worker_server::worker_application", "DEBUG"),
-            ("novarocks_worker::control_runtime::node_bootstrap", "DEBUG"),
-            ("novarocks_worker::control_runtime::node", "DEBUG"),
-            ("novarocks_worker::control_runtime::task", "DEBUG"),
-            (
-                "novarocks_worker::control_runtime::node_execution_host::requests",
-                "DEBUG",
-            ),
-            ("novarocks_worker::control_runtime::causal", "DEBUG"),
-            (
-                "novarocks_worker::control_runtime::node_execution_host::task_io",
-                "DEBUG",
-            ),
-            (
-                "novarocks_worker::control_runtime::node_execution_host::teardown",
-                "DEBUG",
-            ),
-            (
-                "novarocks_worker::control_runtime::node_execution_host::failure",
-                "DEBUG",
-            ),
-            (
-                "novarocks_worker::control_runtime::process_control::rejected_ingress",
-                "DEBUG",
-            ),
+            ("novarocks_worker::coordination", "DEBUG"),
         ] {
             launch
                 .config_overlay
@@ -947,7 +924,7 @@ mod node_execution_owner_panic {
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
+                    .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
                     == 1,
                 "the original actor turn did not report exactly one declared panic"
             );
@@ -1073,7 +1050,7 @@ mod node_execution_owner_panic {
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
+                    .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
                     == 1,
                 "the once-grant produced another actor panic"
             );
@@ -1214,7 +1191,7 @@ mod node_execution_owner_panic {
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
+                    .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
                     == 0,
                 "an unselected operation panicked the retained actor"
             );
@@ -1252,7 +1229,7 @@ mod node_execution_owner_panic {
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
+                    .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
                     == 1,
                 "the retained actor did not report exactly one declared original panic"
             );
@@ -1324,7 +1301,7 @@ mod node_execution_owner_panic {
             ensure!(
                 context
                     .handle()
-                    .be_log_count(0, "declared NodeExecution owner panic node_execution=")?
+                    .be_log_count(0, novarocks_observation_markers::NODE_WRITER_PANIC)?
                     == 1,
                 "the consumed cold grant caused another actor panic"
             );
@@ -1500,8 +1477,8 @@ mod node_execution_owner_panic {
         operation: &str,
         kind: &str,
     ) -> Result<Value> {
-        const DISPOSED: &str = "Worker original rejected ingress disposed";
-        const RETIRED: &str = "Worker original rejected ingress retired";
+        const DISPOSED: &str = novarocks_observation_markers::REJECTED_REQUEST_DISPOSED;
+        const RETIRED: &str = novarocks_observation_markers::REJECTED_REQUEST_JOINED;
         let path = context
             .scenario_root()
             .join("owner-application-log/novarocks.INFO");
@@ -1543,14 +1520,14 @@ mod node_execution_owner_panic {
                 "original rich-ingress {kind} operation {operation} emitted duplicate disposal/retirement records"
             );
             if let (Some(disposed), Some(retired)) = (disposed.first(), retired.first()) {
-                let original_work = rejected_ingress_work_field(disposed)?;
+                let job = rejected_ingress_job(disposed)?;
                 ensure!(
-                    original_work == rejected_ingress_work_field(retired)?,
-                    "rich-ingress disposal and retirement changed their actual scoped Work"
+                    job == rejected_ingress_job(retired)?,
+                    "rich-ingress disposal and retirement changed their original blocking job"
                 );
                 return Ok(json!({
                     "operation":operation,"kind":kind,"node_execution_field":node_execution_field,
-                    "scoped_work":original_work,"disposed_line":disposed,"retired_line":retired,
+                    "cleanup_job":job,"disposed_line":disposed,"retired_line":retired,
                     "body_frame_and_native_marker_exit":"separate from these Worker cleanup facts"
                 }));
             }
@@ -1562,23 +1539,11 @@ mod node_execution_owner_panic {
         }
     }
 
-    fn rejected_ingress_work_field(line: &str) -> Result<&str> {
-        let (_, field) = line
-            .split_once("work=")
-            .context("original cleanup log has no scoped Work field")?;
-        ensure!(
-            field.starts_with("ScopedWorkRef { scope: ScopeId("),
-            "original cleanup log did not record an actual ScopedWorkRef"
-        );
-        let end = field
-            .find('}')
-            .context("original cleanup scoped Work field is incomplete")?;
-        let work = &field[..=end];
-        ensure!(
-            work.contains(", work: WorkId("),
-            "original cleanup scoped Work has no actual WorkId"
-        );
-        Ok(work)
+    fn rejected_ingress_job(line: &str) -> Result<&str> {
+        line.split_whitespace()
+            .find_map(|field| field.strip_prefix("job="))
+            .filter(|id| !id.is_empty())
+            .context("missing blocking job identity")
     }
 
     fn check_local_work_failure(

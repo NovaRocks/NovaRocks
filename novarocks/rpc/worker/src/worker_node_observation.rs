@@ -29,10 +29,11 @@ use novarocks_rpc_codec::operation::{
     CoveredObservationBookmark, CoveredStatusStreamEvent, CoveredStatusStreamFact,
     decode_revision_status_subscription, encode_revision_status_event,
 };
-use novarocks_worker::WorkerObservationFrameDelivery;
+use novarocks_worker::node_coordination::WorkerObservationFrameDelivery;
 use novarocks_worker::{
     NodeCoveredObservationBookmark, NodeCoveredObservationFrame, NodeCoveredSubscriptionError,
-    WorkerObservationError, WorkerObservationErrorKind, WorkerObservationStream, WorkerTaskControl,
+    node_coordination::WorkerObservationError, node_coordination::WorkerObservationErrorKind,
+    node_coordination::WorkerObservationStream, node_coordination::WorkerTaskControl,
 };
 use prost::Message;
 use std::{
@@ -548,6 +549,15 @@ fn observation_status(error: WorkerObservationError) -> Status {
         }
         WorkerObservationErrorKind::FrameOutstanding => {
             Status::internal("the original status frame is still in delivery")
+        }
+        WorkerObservationErrorKind::IntakeRejected
+            if error.intake_reply().is_some_and(|body| {
+                body.matches(novarocks_worker::WorkerRequestResult::Outcome(
+                    novarocks_execution_types::OperationOutcome::InvalidStateOrRequest,
+                ))
+            }) =>
+        {
+            Status::invalid_argument(E::InvalidGeneration.to_string())
         }
         WorkerObservationErrorKind::IntakeRejected => {
             Status::failed_precondition("the original Worker refused status subscription intake")

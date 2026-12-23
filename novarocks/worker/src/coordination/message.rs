@@ -24,9 +24,9 @@ use crate::{
 };
 use novarocks_execution_types::{
     AbortNodeExecution, AdvanceNodeExecutionDomain, CancelTask, CreateTask, DomainVersion,
-    NodeExecutionCreationHeader, NodeExecutionDomainUpdate, ReleaseNodeExecution,
-    TaskCreationInput, TaskDomainApplication, TaskDomainUpdate, TaskIdentity, TaskOperationId,
-    TaskStopVersion, UpdateTask,
+    NodeExecutionCreationHeader, NodeExecutionDomainUpdate, TaskCreationInput,
+    TaskDomainApplication, TaskDomainUpdate, TaskIdentity, TaskOperationId, TaskStopVersion,
+    UpdateTask,
 };
 use novarocks_worker_decisions::{
     node_execution::{DomainRefusal, RootDrainVerdict, TaskUpdateRefusal},
@@ -53,7 +53,7 @@ pub(crate) enum RequestKind {
     Advance(AdvanceNodeExecutionDomain, WorkerIngressResponsibility),
     Cancel(CancelTask),
     Abort(AbortNodeExecution),
-    Release(ReleaseNodeExecution),
+    Release,
     FinalInfo {
         task: TaskIdentity,
         stop_version: TaskStopVersion,
@@ -141,6 +141,7 @@ pub(crate) enum NodeMessage {
         task: TaskIdentity,
         reply: ReplySlot<RootDrainVerdict>,
     },
+    EvidenceSealed(crate::FinalNodeExecutionEvidence),
     DeliveryFailed {
         failure: HostRejection,
     },
@@ -148,7 +149,7 @@ pub(crate) enum NodeMessage {
     IngressClosed,
     OwnerFenced,
     Tick,
-    #[cfg(novarocks_dev_controls)]
+    #[cfg(test)]
     Panic,
     #[cfg(novarocks_dev_controls)]
     WorkFailed,
@@ -188,7 +189,7 @@ impl RequestKind {
                 .saturating_add(header.query_options().encoded_len())
                 .saturating_add(header.initial_credential().material().encoded_len()),
             RequestKind::Create { input, .. } => input.fragment_package().len(),
-            RequestKind::Update(update, _) => match update.domain() {
+            RequestKind::Update(update, _ingress) => match update.domain() {
                 TaskDomainUpdate::SplitAssignment(batch) => batch.payload().encoded_len(),
                 TaskDomainUpdate::TaskDynamicFilter { payload, .. } => payload.encoded_len(),
                 TaskDomainUpdate::OpenExchangeEdges { edges } => {
@@ -198,7 +199,7 @@ impl RequestKind {
                     std::mem::size_of_val(destinations.as_slice())
                 }
             },
-            RequestKind::Advance(update, _) => match update.domain() {
+            RequestKind::Advance(update, _ingress) => match update.domain() {
                 NodeExecutionDomainUpdate::CatalogBinding { payload, .. }
                 | NodeExecutionDomainUpdate::SharedDynamicFilter { payload, .. } => {
                     payload.encoded_len()
@@ -207,7 +208,7 @@ impl RequestKind {
             },
             RequestKind::Cancel(_)
             | RequestKind::Abort(_)
-            | RequestKind::Release(_)
+            | RequestKind::Release
             | RequestKind::FinalInfo { .. }
             | RequestKind::DynamicFilters { .. } => 0,
         };

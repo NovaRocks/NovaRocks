@@ -51,7 +51,8 @@ struct State {
     waiting: VecDeque<Entry>,
     waiting_bytes: u64,
     running: usize,
-    running_bytes: u64,
+    retained_bytes: u64,
+    disposing: usize,
     withdrawn: u64,
     exited: u64,
     #[cfg(novarocks_dev_controls)]
@@ -68,10 +69,26 @@ pub(crate) struct Usage {
     pub waiting: usize,
     pub waiting_bytes: u64,
     pub running: usize,
-    pub running_bytes: u64,
+    pub retained_bytes: u64,
+    pub disposing: usize,
     pub withdrawn: u64,
     pub exited: u64,
     pub oldest: Duration,
+}
+
+// Failed installation can still own a kernel. Count it until the job
+// finishes rollback, independently of the thread available for another Task.
+struct PendingRollback {
+    queue: Arc<Queue>,
+    bytes: u64,
+}
+impl Drop for PendingRollback {
+    fn drop(&mut self) {
+        let mut state = self.queue.state.lock().expect("preparation queue");
+        state.disposing -= 1;
+        state.retained_bytes -= self.bytes;
+        state.exited += 1;
+    }
 }
 
 impl Queue {
@@ -122,7 +139,8 @@ impl Queue {
             running: state.running,
             withdrawn: state.withdrawn,
             exited: state.exited,
-            running_bytes: state.running_bytes,
+            retained_bytes: state.retained_bytes,
+            disposing: state.disposing,
             oldest: state
                 .waiting
                 .front()
@@ -144,7 +162,7 @@ impl Queue {
             if !paused && let Some(entry) = state.waiting.pop_front() {
                 state.waiting_bytes -= entry.bytes;
                 state.running += 1;
-                state.running_bytes += entry.bytes;
+                state.retained_bytes += entry.bytes;
                 return Some(entry);
             }
             if state.closed {
@@ -153,7 +171,7 @@ impl Queue {
             state = self.changed.wait(state).expect("preparation queue");
         }
     }
-    fn serve(&self) {
+    fn serve(self: Arc<Self>) {
         while let Some(Entry {
             compile,
             reply,
@@ -161,15 +179,29 @@ impl Queue {
             ..
         }) = self.take()
         {
-            let result = match catch_unwind(AssertUnwindSafe(compile)) {
+            let mut result = match catch_unwind(AssertUnwindSafe(compile)) {
                 Ok(Ok(prepared)) => Preparation::Ready(prepared),
                 Ok(Err(error)) => Preparation::Failed(error),
                 Err(_) => Preparation::Panicked,
             };
             let mut state = self.state.lock().expect("preparation queue");
             state.running -= 1;
-            state.exited += 1;
-            state.running_bytes -= bytes;
+            if let Preparation::Failed(failure) = &mut result
+                && let Some(cleanup) = failure.cleanup.take()
+            {
+                state.disposing += 1;
+                let held = PendingRollback {
+                    queue: self.clone(),
+                    bytes,
+                };
+                failure.cleanup = Some(Box::new(move || {
+                    let _held = held;
+                    cleanup();
+                }));
+            } else {
+                state.exited += 1;
+                state.retained_bytes -= bytes;
+            }
             drop(state);
             let _ = reply.send(result);
         }

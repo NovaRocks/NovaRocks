@@ -47,26 +47,28 @@ mod clock;
 pub mod connector_batch_transform;
 pub mod connector_write_runtime;
 mod control_admission;
+#[expect(
+    dead_code,
+    reason = "Only pre-switch fixtures still compile against this module."
+)]
 mod control_runtime;
 pub mod control_runtime_policy;
 mod convergence;
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The node writer and its ports are assembled before the production switch."
-    )
-)]
 mod coordination;
-#[cfg(novarocks_dev_controls)]
 pub mod node_coordination {
     pub use crate::coordination::{
         api::*,
-        subscription::ObservationProjection,
+        metrics::*,
+        root::{WorkerRootDelivery, WorkerRootRead, WorkerRootReadError, WorkerRootReadErrorKind},
+        subscription::{
+            ObservationProjection, ObservationProjectionError, WorkerObservationError,
+            WorkerObservationErrorKind, WorkerObservationFrameDelivery, WorkerObservationStream,
+        },
         worker_control::{
             WorkerNodeConfig, WorkerNodeRuntime, WorkerNodeShutdownError, WorkerNodeStartRefusal,
         },
     };
+    pub use novarocks_resource_api::stop::StopToken;
 }
 pub use coordination::ports::{
     ExecutionOutcome, PreparationFailure, PreparationWork, PreparedTask, StoppedExecution,

@@ -95,7 +95,8 @@ impl WorkerNodeRuntime {
         let core = ControlCore::new(config.backend, info_max_age, config.clock.now())
             .expect("positive retention");
         let pool = Pool::start(config.preparation).map_err(WorkerNodeStartRefusal)?;
-        let directory = Directory::default();
+        let serving = Arc::new(WorkerDrainState::with_state(WorkerServingState::Starting));
+        let directory = Directory::with_serving(serving.clone());
         let (tx, rx) = mpsc::unbounded_channel();
         let (closed, ingress_closed) = watch::channel(false);
         let (inventory, initial) = watch::channel(core.inventory());
@@ -105,7 +106,7 @@ impl WorkerNodeRuntime {
             inventory: initial,
             backend: config.backend,
             clock: config.clock.clone(),
-            serving: Arc::new(WorkerDrainState::with_state(WorkerServingState::Starting)),
+            serving,
             tx: tx.clone(),
             routes: directory.reader(),
             queue: pool.queue.clone(),
@@ -198,6 +199,8 @@ impl WorkerNodeRuntime {
         self.front.serving.publish_ready()
     }
     pub fn begin_drain(&self) -> Result<(), WorkerRequestError> {
+        // Publish the admission boundary before notifying any writer.
+        self.front.serving.publish_drain();
         self.front
             .tx
             .send(Event::Drain)
@@ -214,7 +217,7 @@ impl WorkerNodeRuntime {
         let _ = self.front.tx.send(Event::Panic);
     }
     pub fn notify_clock_changed(&self) {
-        self.front.wake.notify_one();
+        let _ = self.front.tx.send(Event::ClockChanged);
         for address in self.front.routes.addresses() {
             let _ = address.sender.send(NodeMessage::Tick);
         }

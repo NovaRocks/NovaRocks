@@ -194,10 +194,17 @@ impl NodeTask {
                 self.draining = true;
                 Input::Drain
             }
+            NodeMessage::EvidenceSealed(evidence) => {
+                publication::publish_final_node_execution(
+                    &self.route.published.final_info,
+                    Ok(evidence),
+                );
+                return Ok(());
+            }
             NodeMessage::Tick => return Ok(()),
             #[cfg(novarocks_dev_controls)]
             NodeMessage::WorkFailed => Input::HostWorkFailed,
-            #[cfg(novarocks_dev_controls)]
+            #[cfg(test)]
             NodeMessage::Panic => panic!("injected node writer failure"),
             NodeMessage::OwnerFenced => Input::OwnerFenced,
             NodeMessage::IngressClosed => Input::IngressClosed,
@@ -207,6 +214,14 @@ impl NodeTask {
     pub(super) fn joined(&mut self, (job, exit): Exit) -> Result<(), CoreError> {
         if let Err(error) = &exit {
             tracing::error!(node=?self.instance.node,?job,%error,"Node job failed")
+        }
+        if matches!(job, NodeJob::Apply(_) | NodeJob::ApplyShared) {
+            self.route
+                .published
+                .applying
+                .lock()
+                .expect("node update times")
+                .remove(&job);
         }
         let failed = exit.is_err();
         let task_failure =
@@ -251,12 +266,6 @@ impl NodeTask {
                 input
             }
             NodeJob::Apply(task) => {
-                self.route
-                    .published
-                    .applying
-                    .lock()
-                    .expect("Task update times")
-                    .remove(&task);
                 if failed {
                     Input::JobPanicked(JobPanic::Apply {
                         task,

@@ -59,7 +59,8 @@ fn release_empty_node_execution(fixture: &Fixture, node_execution: NodeExecution
         deadline(&fixture.control),
     ))
     .unwrap();
-    let novarocks_worker::WorkerCloseDelivery::Hosted(released) = released else {
+    let novarocks_worker::node_coordination::WorkerCloseDelivery::Hosted(released) = released
+    else {
         panic!("expected a hosted close")
     };
     assert!(matches!(
@@ -197,23 +198,13 @@ fn retained_owner_panic_forgets_the_original_node_execution_at_its_original_hori
         ReleaseNodeExecution::new(operation, node_execution),
         deadline(&fixture.control),
         true,
-    ))
-    .expect("the retained owner accepts the real release replay");
-    let novarocks_worker::WorkerCloseDelivery::Hosted(failed) = failed else {
-        panic!("expected a hosted Release replay")
-    };
-    assert_eq!(failed.operation(), operation);
+    ));
     assert!(matches!(
-        failed.body(),
-        WorkerNodeExecutionReplyBody::Verdict(novarocks_worker::WorkerRequestResult::Outcome(
-            OperationOutcome::OwnerFailed
-        ))
+        failed,
+        Err(novarocks_worker::WorkerRequestError::OwnerFailed)
     ));
     assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
     eprintln!("{node_execution:?} Release {operation:?} delivered OwnerFailed at T0 + {halfway:?}");
-    drop(failed);
-    // The already-cold owner uses process Cleanup. Execution quiescence
-    // observes both the original request and the active failure owner.
     let retired_release = quiescent_census(1);
     assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
     eprintln!(
@@ -225,19 +216,6 @@ fn retained_owner_panic_forgets_the_original_node_execution_at_its_original_hori
     advance(before_expiry - halfway);
     let before_expiry_at = t0.saturating_add(before_expiry);
     assert_eq!(fixture.control.now(), before_expiry_at);
-    let before_expiry_tick = u64::try_from(before_expiry_at.since_origin().as_nanos()).unwrap();
-    wait_until(|| {
-        fixture
-            .control
-            .try_control_plane_snapshot()
-            .is_some_and(|snapshot| {
-                snapshot.workers.iter().any(|worker| {
-                    worker
-                        .timer
-                        .is_some_and(|timer| timer.observed_at.0 == before_expiry_tick)
-                })
-            })
-    });
     let pre_expiry = quiescent_census(1);
     eprintln!("{node_execution:?} retained at T0 + {before_expiry:?}: {pre_expiry:?}");
 

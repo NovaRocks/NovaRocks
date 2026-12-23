@@ -248,6 +248,11 @@ impl Shared {
             );
             collect(&mut jobs, self.node, "seal").await;
         }
+        if let Some(evidence) = self.evidence.get() {
+            let _ = self
+                .sender
+                .send(NodeMessage::EvidenceSealed(evidence.clone()));
+        }
         self.filters.join().await;
         roots.wait_for_exit().await;
         let shared = self.clone();

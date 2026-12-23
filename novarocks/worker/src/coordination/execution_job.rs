@@ -134,7 +134,9 @@ impl ExecutionService {
             input,
             view: TaskPreparationView::from_task(&owner),
             control: Arc::new(
-                TaskExecutionControl::from_owner(task, owner, TaskFailurePhase::Preparation)
+                // Preparation reports through its result. This port is installed
+                // in the kernel and reports failures of the executing Task.
+                TaskExecutionControl::from_owner(task, owner, TaskFailurePhase::Execution)
                     .expect("admitted Task"),
             ),
             scan_sources: TaskScanSourceIssuer::new(

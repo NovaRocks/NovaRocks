@@ -176,3 +176,38 @@ async fn drain_rejects_a_first_header_and_join_waits_for_slow_disposal() {
     ));
     assert_eq!(host.releases.load(Ordering::Acquire), 0);
 }
+
+#[tokio::test]
+async fn a_replacement_answers_apply_with_a_receipt_and_subscription_with_its_process_id() {
+    let (worker, _) = start();
+    let control = worker.task_control();
+    let foreign = novarocks_execution_types::NodeExecutionRef::new(
+        node().query_execution_id(),
+        node().coordinator_process_id(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let op = task_operation_id();
+    let result = control
+        .abort(
+            AbortNodeExecution::new(op, foreign, AbortCause::QueryFailed),
+            deadline(),
+        )
+        .await
+        .unwrap();
+    let super::super::api::WorkerCloseDelivery::Hosted(reply) = result else {
+        panic!("missing abort receipt")
+    };
+    assert!(matches!(
+        reply.body(),
+        crate::WorkerNodeExecutionReplyBody::Verdict(RequestResult::Outcome(
+            OperationOutcome::IdentityMismatch
+        ))
+    ));
+    assert!(
+        matches!(control.begin_status_subscription(foreign,task_operation_id(),deadline(),1,0),
+        Err(WorkerRequestError::ForeignProcess(actual)) if actual==node().worker_process_id())
+    );
+    worker.begin_drain().unwrap();
+    worker.confirm_ingress_closed().unwrap();
+    done(worker).await;
+}

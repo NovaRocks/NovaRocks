@@ -47,6 +47,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 arrow.workspace = true
 novarocks-connector-types.workspace = true

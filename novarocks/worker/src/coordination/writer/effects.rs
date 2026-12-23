@@ -296,6 +296,14 @@ impl NodeTask {
         })
     }
     pub(super) fn blocking(&mut self, key: NodeJob, step: impl FnOnce() + Send + 'static) {
+        if matches!(key, NodeJob::Apply(_) | NodeJob::ApplyShared) {
+            self.route
+                .published
+                .applying
+                .lock()
+                .expect("node update times")
+                .insert(key, Instant::now());
+        }
         assert!(
             self.business
                 .spawn_blocking(&self.services.execution.executor, key, step)
@@ -333,7 +341,7 @@ impl NodeTask {
     pub fn close_admission(&mut self, close: NodeExecutionClose, retention: RetentionOrigin) {
         let board = &self.route.published;
         let _ = board.retention.set(retention);
-        let _ = board.closed.set(close);
+        let first_close = board.closed.set(close).is_ok();
         self.local.begin_cleanup();
         match close {
             NodeExecutionClose::Release => self
@@ -347,7 +355,24 @@ impl NodeTask {
                 .preparer
                 .abort_node_execution_admission(self.instance.node),
         }
+        if first_close
+            && matches!(
+                close,
+                NodeExecutionClose::Abort(crate::NodeExecutionAbortOrigin::LocalAbandonment)
+            )
+        {
+            self.observe_lifecycle(crate::NodeExecutionLifecycleFact::LocalAbandoned);
+        }
         self.business.close(tokio::time::Instant::now());
+    }
+    fn observe_lifecycle(&self, fact: crate::NodeExecutionLifecycleFact) {
+        self.services.execution.ports.try_observe_node_execution(
+            crate::NodeExecutionLifecycleEvent {
+                node_execution: self.instance.node,
+                close_epoch: self.instance.id.get(),
+                fact,
+            },
+        );
     }
     pub fn release(&mut self) {
         if self.release_started {
@@ -377,10 +402,23 @@ impl NodeTask {
             .ok_or(OperationOutcome::Gone);
         publication::publish_final_node_execution(&board.final_info, result);
         let credential = board.credential.write().expect("node credential").take();
-        self.dispose(credential);
+        // Decided Tasks answer reads from protocol snapshots. Release producers and controls now.
+        let retired = std::mem::take(&mut self.tasks);
+        self.dispose((credential, retired));
         self.local.exited();
         self.release_published = true;
+        if let Some(&NodeExecutionClose::Abort(origin)) = self.route.published.closed.get() {
+            self.observe_lifecycle(crate::NodeExecutionLifecycleFact::AbortConverged(origin));
+        }
         self.route.published.retired.store(true, Ordering::Release);
-        tracing::debug!(node=?self.instance.node,"Node execution resources retired");
+        let execution = self.instance.node.query_execution_id();
+        tracing::debug!(
+            query_high=execution.query_id().high(),
+            query_low=execution.query_id().low(),
+            attempt=execution.attempt_id().get(),
+            node=?self.instance.node,
+            normal_close_retained=?self.released.get().and_then(|released| released.normal_close),
+            "{}", novarocks_observation_markers::NODE_RESOURCES_RETIRED
+        );
     }
 }

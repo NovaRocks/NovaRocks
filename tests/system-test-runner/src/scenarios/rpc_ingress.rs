@@ -1488,20 +1488,11 @@ impl Scenario for DisposalControl {
         let mut create = RawCreate::values(&session, 1);
         create.pipeline_dop = 1;
         create.exchange_input = true;
-        let mut pending = HeldOrdinary::start(
-            &session.connector,
-            &session.authorization,
-            vec![],
-            session.backend,
-            intent.deadline,
-        )?;
-        let mut waiter = HeldOrdinary::start(
-            &session.connector,
-            &session.authorization,
-            vec![],
-            session.backend,
-            intent.deadline,
-        )?;
+        let sibling = RawBackendSession::establish(context, 0)?;
+        ensure!(
+            sibling.backend == session.backend && sibling.query_id != session.query_id,
+            "expected another query on the same BE"
+        );
         let primary = (|| -> Result<()> {
             ensure_accepted(&session, &create)?;
             await_installed(context, &session, &create)?;
@@ -1552,53 +1543,14 @@ impl Scenario for DisposalControl {
             );
             hold.stream = Some(stream);
             let stream = hold.stream.as_mut().expect("owned disposal rendezvous");
-            context.action("the original unused replay assignment entered its destructor on the sole lifecycle worker");
-            // Wait for an actual failed handoff, not just a busy destructor.
-            let request = |operation| proto::ApplyTaskOperationsRequest {
-                creation_header: None,
-                operations: vec![operation],
-                response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
-            };
-            let first = create.operation();
-            let pending_id = create_operation_id(&first)?;
-            pending.start_waiter(&session.authorization, request(first))?;
-            let wait_pressure = |context: &mut ScenarioContext, expected: f64| -> Result<()> {
-                let deadline = context
-                    .deadline()
-                    .min(Instant::now() + Duration::from_secs(5));
-                loop {
-                    let rows = read_worker_metrics(context, 0)?;
-                    let blocked = metric(
-                        &rows,
-                        "novarocks_worker_ingress_handoff_blocked",
-                        &[("source", "create")],
-                    )?;
-                    if blocked == expected {
-                        return Ok(());
-                    }
-                    ensure!(
-                        Instant::now() < deadline,
-                        "expected Create handoff pressure {expected}, got {blocked}"
-                    );
-                    thread::sleep(Duration::from_millis(10));
-                }
-            };
-            wait_pressure(context, 1.0)?;
-            let retry = create.operation();
-            let waiter_id = create_operation_id(&retry)?;
-            waiter.start_waiter(&session.authorization, request(retry.clone()))?;
-            let busy = waiter.join_waiter()?;
-            ensure!(
-                busy.grpc_status == tonic::Code::ResourceExhausted as u16
-                    && busy.ingress_rejection.as_deref() == Some("handoff_blocked")
-                    && busy.message.is_none(),
-                "blocked original failed to backpressure Create: {} {:?}",
-                busy.grpc_status,
-                busy.ingress_rejection
-            );
-            context.action(format!(
-                "Create {waiter_id:?} rejected before dispatch by an outstanding original handoff"
-            ));
+            context.action("The unused replay body is held in its destructor");
+            let mut other = RawCreate::values(&sibling, 1);
+            other.pipeline_dop = 1;
+            other.exchange_input = true;
+            ensure_accepted(&sibling, &other)?;
+            await_installed(context, &sibling, &other)?;
+            sibling.advance_original_credential_epoch()?;
+            context.action("A second query on this Worker installed a Task and advanced its credential epoch while disposal remained held");
             let cancel = session_control(
                 &session,
                 proto::task_control_operation::Control::CancelTask(proto::CancelTaskRequest {
@@ -1613,14 +1565,13 @@ impl Scenario for DisposalControl {
                         if status.identity.as_ref() == Some(&identity)),
                 "original Cancel did not acknowledge the installed Task: {cancel:?}"
             );
-            context.action("the exact Cancel was accepted during Create backpressure");
+            context.action("The original Task accepted Cancel during replay disposal");
             let mut event = [0];
             stream
                 .read_exact(&mut event)
                 .context("read the original Task stop signal")?;
             ensure!(event == *b"S", "original Task waiter did not observe stop");
-            wait_pressure(context, 1.0)?;
-            context.action("the installed Task observed its stop signal while the original input and pending handoff remained held");
+            context.action("The installed Task observed stop while replay disposal remained held");
             stream.write_all(b"R")?;
             stream.read_exact(&mut event)?;
             ensure!(event == *b"D", "missing original destruction");
@@ -1629,15 +1580,10 @@ impl Scenario for DisposalControl {
                 "duplicate destruction observation"
             );
             hold.stream = None;
-            wait_pressure(context, 0.0)?;
-            waiter.start_waiter(&session.authorization, request(retry))?;
-            for (call, operation, label) in [
-                (&mut pending, pending_id, "queued replay"),
-                (&mut waiter, waiter_id, "resumed replay"),
-            ] {
-                let receipt = super::rpc::only_successful_receipt(call.join_waiter()?, label)?;
-                replay_status(&receipt, &operation, &identity)?;
-            }
+            let next = create.operation();
+            let next_id = create_operation_id(&next)?;
+            let resumed = session.apply(next, "replay after disposal")?;
+            replay_status(&resumed, &next_id, &identity)?;
             wait_submissions(context, 0)?;
             super::task_creation::observe_task_terminal_and_stopped(
                 context,
@@ -1648,10 +1594,16 @@ impl Scenario for DisposalControl {
             Ok(())
         })();
         drop(hold);
-        let result = waiter.finish_after(pending.finish_after(primary));
+        let result = primary;
         let cleanup = (|| -> Result<()> {
+            let other = sibling.release(context);
+            let original = session.release(context);
             ensure!(
-                session.release(context)? == proto::TaskOperationOutcome::Accepted,
+                other? == proto::TaskOperationOutcome::Accepted,
+                "sibling did not release"
+            );
+            ensure!(
+                original? == proto::TaskOperationOutcome::Accepted,
                 "original NodeExecution did not release"
             );
             super::result_delivery_support::await_idle(
@@ -2350,8 +2302,6 @@ struct HeldOrdinary {
     backend: WorkerProcessId,
     deadline: Instant,
     connection: RawUnaryConnection,
-    waiter:
-        Option<thread::JoinHandle<Result<RawUnaryResponse<proto::ApplyTaskOperationsResponse>>>>,
 }
 
 impl HeldOrdinary {
@@ -2366,7 +2316,7 @@ impl HeldOrdinary {
             calls: Vec::with_capacity(operations.len()),
             backend,
             connection: RawUnaryConnection::connect_until(connector, deadline)?,
-            waiter: None,
+
             deadline,
         };
         for (operation, token) in operations {
@@ -2402,29 +2352,6 @@ impl HeldOrdinary {
             });
         }
         Ok(held)
-    }
-
-    fn start_waiter(
-        &mut self,
-        authorization: &str,
-        request: proto::ApplyTaskOperationsRequest,
-    ) -> Result<()> {
-        ensure!(self.waiter.is_none(), "ordinary waiter already started");
-        let client = self.connection.client();
-        let authorization = authorization.to_owned();
-        let deadline = self.deadline;
-        self.waiter = Some(thread::spawn(move || {
-            client.response_with_hold_until(ORDINARY_PATH, &authorization, request, None, deadline)
-        }));
-        Ok(())
-    }
-
-    fn join_waiter(&mut self) -> Result<RawUnaryResponse<proto::ApplyTaskOperationsResponse>> {
-        self.waiter
-            .take()
-            .context("ordinary waiter not started")?
-            .join()
-            .map_err(|_| anyhow::anyhow!("queued ordinary probe panicked"))?
     }
 
     fn await_entered(&mut self, scenario_deadline: Instant) -> Result<()> {
@@ -2536,14 +2463,7 @@ impl HeldOrdinary {
                 cleanup = super::rpc::combine_raw_cleanup(cleanup, joined);
             }
         }
-        if let Some(waiter) = self.waiter.take() {
-            let joined = waiter
-                .join()
-                .map_err(|_| anyhow::anyhow!("ordinary waiter panicked during cleanup"))
-                .and_then(|response| response)
-                .map(|_| ());
-            cleanup = super::rpc::combine_raw_cleanup(cleanup, joined);
-        }
+
         super::rpc::combine_raw_cleanup(primary, cleanup)
     }
 }

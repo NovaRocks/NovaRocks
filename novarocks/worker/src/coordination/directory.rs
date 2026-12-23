@@ -27,10 +27,7 @@ use novarocks_process_stop::{Category, stop};
 use std::{
     collections::BTreeMap,
     num::NonZeroU64,
-    sync::{
-        Arc, RwLock, RwLockReadGuard, RwLockWriteGuard,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard},
 };
 
 pub(crate) struct Address<T> {
@@ -64,7 +61,7 @@ type Table<T> = BTreeMap<QueryExecutionId, Arc<Address<T>>>;
 
 struct Registry<T> {
     addresses: RwLock<Table<T>>,
-    draining: AtomicBool,
+    serving: Arc<crate::WorkerDrainState>,
 }
 
 pub(crate) struct Directory<T>(Arc<Registry<T>>);
@@ -80,9 +77,14 @@ fn corrupt() -> ! {
 
 impl<T> Default for Directory<T> {
     fn default() -> Self {
+        Self::with_serving(Arc::default())
+    }
+}
+impl<T> Directory<T> {
+    pub fn with_serving(serving: Arc<crate::WorkerDrainState>) -> Self {
         Self(Arc::new(Registry {
             addresses: RwLock::new(BTreeMap::new()),
-            draining: AtomicBool::new(false),
+            serving,
         }))
     }
 }
@@ -128,7 +130,7 @@ impl<T> Directory<T> {
     }
 
     pub fn begin_drain(&mut self) {
-        self.0.draining.store(true, Ordering::Release);
+        self.0.serving.publish_drain();
     }
 }
 
@@ -164,7 +166,7 @@ impl<T> Routes<T> {
     }
 
     pub fn is_draining(&self) -> bool {
-        self.0.draining.load(Ordering::Acquire)
+        self.0.serving.is_draining()
     }
 }
 

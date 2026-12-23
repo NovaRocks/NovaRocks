@@ -48,7 +48,10 @@ pub(crate) enum Event {
     Report(Instance, Report),
     Drain,
     IngressClosed,
+    ClockChanged,
     Dispose(Box<dyn Send>),
+    #[cfg(novarocks_dev_controls)]
+    Rejected(NodeExecutionRef, Box<NodeRequest>),
     Jobs(OutstandingJobs<NodeJob, ()>),
     Steps(OutstandingJobs<(), ()>),
     #[cfg(novarocks_dev_controls)]
@@ -81,8 +84,28 @@ struct Worker {
     rx: mpsc::UnboundedReceiver<Event>,
     nodes: JobScope<Instance, ()>,
     hosted: BTreeMap<Instance, Hosted>,
-    cleanup: JobScope<(), ()>,
+    cleanup: JobScope<(), CleanupExit>,
 }
+enum CleanupExit {
+    Done,
+    #[cfg(novarocks_dev_controls)]
+    Rejected(RejectedRequest),
+}
+
+#[cfg(novarocks_dev_controls)]
+struct RejectedRequest {
+    node: NodeExecutionRef,
+    operation: novarocks_execution_types::TaskOperationId,
+    kind: &'static str,
+    job: tokio::task::Id,
+}
+#[cfg(novarocks_dev_controls)]
+impl RejectedRequest {
+    fn observe(&self, marker: &'static str) {
+        tracing::debug!(node_execution=?self.node,operation=%self.operation,kind=self.kind,job=%self.job,"{}",marker);
+    }
+}
+
 fn corrupt(reason: &'static str) -> ! {
     stop(Category::SharedCorruption, "worker_control", reason)
 }
@@ -122,7 +145,12 @@ impl Worker {
                 Some(event)=self.rx.recv()=>self.event(event),
                 Some((instance,exit))=self.nodes.next(),if !self.nodes.is_empty()=>self.joined(instance,exit),
                 Some((_,exit))=self.cleanup.next(),if !self.cleanup.is_empty()=>{
-                    if let Err(error)=exit{tracing::error!(%error,"Worker disposal failed");}
+                    match exit {
+                        Err(error)=>tracing::error!(%error,"Worker disposal failed"),
+                        Ok(CleanupExit::Done)=>{},
+                        #[cfg(novarocks_dev_controls)]
+                        Ok(CleanupExit::Rejected(request))=>request.observe(novarocks_observation_markers::REJECTED_REQUEST_JOINED),
+                    }
                 },
                 _=self.front.wake.notified()=>{},
                 _=timer=>self.decide(Input::Tick,None),
@@ -132,12 +160,15 @@ impl Worker {
     fn event(&mut self, event: Event) {
         match event {
             Event::Miss(node, body) => {
+                if self.front.serving.is_draining() {
+                    self.decide(Input::Drain, None);
+                }
                 let request = match &body.kind {
                     RequestKind::Header(_) => Request::Header,
                     RequestKind::Create { request, .. } => {
                         Request::Create(request.descriptor().identity())
                     }
-                    RequestKind::Release(_) => Request::Release,
+                    RequestKind::Release => Request::Release,
                     RequestKind::Abort(abort) => Request::Abort(abort.cause()),
                     _ => unreachable!("only establish, create and close reach the Worker"),
                 };
@@ -152,11 +183,40 @@ impl Worker {
             }
             Event::Report(instance, report) => self.decide(Input::Report(instance, report), None),
             Event::Drain => self.decide(Input::Drain, None),
+            Event::ClockChanged => {
+                self.closed.send_modify(|_| {});
+                self.decide(Input::Tick, None);
+            }
             Event::IngressClosed => {
                 self.decide(Input::IngressClosed, None);
                 self.closed.send_replace(true);
             }
             Event::Dispose(body) => self.dispose(body),
+            #[cfg(novarocks_dev_controls)]
+            Event::Rejected(node, body) => {
+                assert!(
+                    self.cleanup
+                        .spawn_blocking(&self.services.execution.executor, (), move || {
+                            let kind = match &body.kind {
+                                RequestKind::Create { .. } => "create",
+                                RequestKind::Update(..) => "task_domain",
+                                RequestKind::Advance(..) => "node_execution_domain",
+                                _ => return CleanupExit::Done,
+                            };
+                            let request = RejectedRequest {
+                                node,
+                                operation: body.operation,
+                                kind,
+                                job: tokio::task::id(),
+                            };
+                            drop(body);
+                            request
+                                .observe(novarocks_observation_markers::REJECTED_REQUEST_DISPOSED);
+                            CleanupExit::Rejected(request)
+                        })
+                        .is_ok()
+                );
+            }
             Event::Jobs(jobs) => self.collect(collect(jobs)),
             Event::Steps(jobs) => self.collect(collect(jobs)),
             #[cfg(novarocks_dev_controls)]
@@ -166,14 +226,20 @@ impl Worker {
     fn collect(&mut self, work: impl Future<Output = ()> + Send + 'static) {
         assert!(
             self.cleanup
-                .spawn(&self.services.coordinator, (), work)
+                .spawn(&self.services.coordinator, (), async move {
+                    work.await;
+                    CleanupExit::Done
+                })
                 .is_ok()
         );
     }
     fn dispose(&mut self, body: impl Send + 'static) {
         assert!(
             self.cleanup
-                .spawn_blocking(&self.services.execution.executor, (), move || drop(body))
+                .spawn_blocking(&self.services.execution.executor, (), move || {
+                    drop(body);
+                    CleanupExit::Done
+                })
                 .is_ok()
         );
     }
@@ -240,7 +306,6 @@ impl Worker {
                 }
                 Effect::PublishDrain => {
                     self.directory.begin_drain();
-                    self.front.serving.publish_drain();
                 }
                 Effect::Drain(instance) => self.send(instance, NodeMessage::Drain),
                 Effect::IngressClosed(instance) => self.send(instance, NodeMessage::IngressClosed),

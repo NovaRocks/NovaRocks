@@ -84,7 +84,7 @@ pub(crate) struct Board {
     pub final_info: watch::Sender<Option<publication::FinalNodeExecutionResult>>,
     pub tasks: RwLock<BTreeMap<TaskIdentity, Arc<TaskReadBinding>>>,
     pub roots: Arc<RootCustody>,
-    pub applying: Mutex<BTreeMap<TaskIdentity, Instant>>,
+    pub applying: Mutex<BTreeMap<NodeJob, Instant>>,
 }
 impl Board {
     pub fn exact_header(

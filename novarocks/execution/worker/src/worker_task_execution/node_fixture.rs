@@ -59,6 +59,8 @@ pub fn await_original<F: Future>(future: F) -> F::Output {
     await_original_until(future, Instant::now() + Duration::from_secs(10))
 }
 fn await_original_until<F: Future>(future: F, deadline: Instant) -> F::Output {
+    let runtime = crate::execution_test_support::test_worker_runtime();
+    let _timer = runtime.enter();
     struct Waiter(std::thread::Thread);
     impl Wake for Waiter {
         fn wake(self: Arc<Self>) {

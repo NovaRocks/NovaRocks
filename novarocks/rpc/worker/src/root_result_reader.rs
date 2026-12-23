@@ -29,7 +29,8 @@ use novarocks_execution_types::root_result::{
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_worker::root_result_channel::{RootChannelError, RootDeliveryOwner};
 use novarocks_worker::{
-    TaskRootDrainOutcome, WorkerRootRead, WorkerRootReadError, WorkerTaskControl,
+    TaskRootDrainOutcome, node_coordination::WorkerRootRead,
+    node_coordination::WorkerRootReadError, node_coordination::WorkerTaskControl,
 };
 
 /// Closed-route responses carry domain facts without admitting a new context read.
@@ -530,7 +531,7 @@ fn worker_refusal(
         request,
         fact,
         SafeDetail::truncating(match cause.kind() {
-            novarocks_worker::WorkerRootReadErrorKind::ForeignProcess => {
+            novarocks_worker::node_coordination::WorkerRootReadErrorKind::ForeignProcess => {
                 "root read was refused by its owning channel"
             }
             _ => "root read was refused by its original Worker owner",

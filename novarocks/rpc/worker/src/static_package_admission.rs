@@ -114,13 +114,6 @@ fn package_refusal(path: FieldPath, error: ResourceModelError) -> ProtocolError 
 
 /// Project each decoded create separately after the whole batch has passed
 /// carrier preflight. A projection refusal belongs to this operation alone.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "The ingress switches to the node writer as a unit."
-    )
-)]
 pub(crate) fn project_create(
     request: &novarocks_execution_types::CreateTask,
     input: &novarocks_execution_types::TaskCreationInput,

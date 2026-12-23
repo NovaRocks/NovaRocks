@@ -158,6 +158,12 @@ impl NodeTask {
                 tracing::warn!(node=?self.instance.node,?job,%error,"Failed node job exited abnormally");
             }
         }
+        self.route
+            .published
+            .applying
+            .lock()
+            .expect("node update times")
+            .clear();
         for task in self.tasks.keys().copied().collect::<Vec<_>>() {
             self.finish_execution(task)
         }
@@ -170,14 +176,18 @@ impl NodeTask {
         if !self.release_published {
             self.publish_release()
         }
-        if !*self.services.ingress_closed.borrow() {
-            let mut closed = self.services.ingress_closed.clone();
+        let mut closed = self.services.ingress_closed.clone();
+        while !*closed.borrow_and_update() {
             let remaining = retention
                 .expires_at()
                 .saturating_duration_since(self.services.clock.now());
+            if remaining.is_zero() {
+                self.report(Report::RetentionExpired);
+                break;
+            }
             tokio::select! {
-                _=closed.wait_for(|done|*done)=>{},
-                _=tokio::time::sleep(remaining)=>self.report(Report::RetentionExpired),
+                result=closed.changed()=>{if result.is_err(){break;}},
+                _=tokio::time::sleep(remaining)=>{},
             }
         }
     }

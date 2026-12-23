@@ -123,7 +123,7 @@ use novarocks_memory::{
     pressure::{self, InitialReading, PressureSample, PurgeError, PurgeOutcome},
     protection::WorkerMemoryLayout,
 };
-use novarocks_worker::{ProcessMemoryProtection, WorkerTaskControl};
+use novarocks_worker::{ProcessMemoryProtection, node_coordination::WorkerTaskControl};
 use std::sync::Arc;
 
 struct Worker {

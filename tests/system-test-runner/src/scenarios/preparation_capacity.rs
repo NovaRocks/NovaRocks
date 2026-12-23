@@ -489,7 +489,7 @@ fn fifo_capacity(
     ensure_accepted(&b, &b2)?;
     let full = await_snapshot(context, 5, 4, 1)?;
     ensure!(
-        full.worker_limit == 1 && full.bytes > 0 && full.waiting == 0,
+        full.worker_limit == 1 && full.bytes > 0 && full.waiting == full.queued,
         "incorrect held and queued jobs: {full:?}"
     );
     let mut bytes = full.bytes;
@@ -522,6 +522,7 @@ fn fifo_capacity(
     let queued = receiver(&canceled, 2);
     first_receiver(&canceled, &first)?;
     gate.await_entered(context, &canceled, &first)?;
+    let running = await_snapshot(context, 1, 0, 1)?;
     ensure_accepted(&canceled, &queued)?;
     let held = await_snapshot(context, 2, 1, 1)?;
     let closure = release_session(&canceled)?;
@@ -530,10 +531,10 @@ fn fifo_capacity(
         closure.0 == proto::TaskOperationOutcome::Accepted,
         "Release failed to seal a running and queued preparation"
     );
-    let after_release = await_snapshot(context, 2, 1, 1)?;
+    let after_release = await_snapshot(context, 1, 0, 1)?;
     ensure!(
-        after_release.bytes == held.bytes,
-        "Release returned held preparation bytes before real exit"
+        after_release.bytes == running.bytes && running.bytes < held.bytes,
+        "Release must return exactly the queued bytes while the running input is held"
     );
     ensure!(
         outcome(&canceled.apply(
@@ -546,7 +547,7 @@ fn fifo_capacity(
     await_snapshot(context, 0, 0, 0)?;
     gate.ensure_no_pending()?;
     observe_all_canceled_and_stopped(context, &canceled, &identities)?;
-    context.action("Release during post-Accepted preparation retained exact P/count/bytes until job exit; queued canceled task never entered host; covered stream proved Canceled and actual_stopped for both identities after Release");
+    context.action("Release withdrew the queued preparation and retained only the running input. Both Tasks stopped and the queued Task never entered the host.");
     Ok(())
 }
 
@@ -559,6 +560,7 @@ fn byte_capacity(
     let first = receiver(&session, 1);
     first_receiver(&session, &first)?;
     gate.await_entered(context, &session, &first)?;
+    let running = await_snapshot(context, 1, 0, 1)?;
     let mut accepted = vec![first];
     for number in 2..=32 {
         let next = receiver(&session, number);
@@ -567,7 +569,7 @@ fn byte_capacity(
     }
     let full = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
     ensure!(
-        full.bytes > 2048 && full.waiting == 0,
+        full.bytes > 2048 && full.waiting == full.queued,
         "queued input must exceed the former byte ceiling: {full:?}"
     );
     let closure = release_session(&session)?;
@@ -576,16 +578,16 @@ fn byte_capacity(
         closure.0 == proto::TaskOperationOutcome::Accepted,
         "Release failed to seal accepted identities"
     );
-    let canceled = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
+    let canceled = await_snapshot(context, 1, 0, 1)?;
     ensure!(
-        canceled.bytes == full.bytes,
-        "normal stop prematurely returned byte charges"
+        canceled.bytes == running.bytes && running.bytes < full.bytes,
+        "queued input charges outlived withdrawal or running input was released too early"
     );
     gate.release()?;
     await_snapshot(context, 0, 0, 0)?;
     gate.ensure_no_pending()?;
     observe_all_canceled_and_stopped(context, &session, &identities)?;
-    context.action(format!("Accepted {} jobs retaining {} bytes behind one blocked worker. Cancellation preserved input until exit and no queued job entered the host.", accepted.len(), full.bytes));
+    context.action(format!("Accepted {} jobs retaining {} bytes behind one blocked worker. Cancellation immediately returned all queued bytes. Only the running input remained.", accepted.len(), full.bytes));
     Ok(())
 }
 
@@ -688,7 +690,7 @@ pub(super) fn await_snapshot_at(
 ) -> Result<Snapshot> {
     loop {
         if let Some(snapshot) = scrape(context, index)?
-            && snapshot.waiting == 0
+            && snapshot.waiting == queued
             && (snapshot.positions, snapshot.queued, snapshot.workers)
                 == (positions, queued, workers)
         {

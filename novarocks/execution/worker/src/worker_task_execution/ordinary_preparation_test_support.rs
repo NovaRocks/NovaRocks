@@ -236,7 +236,7 @@ pub fn observe_original_worker_preparation(
             crate::execution_test_support::test_scan_stream_runtime(),
             memory.create_service_observation(),
         ),
-        completion,
+        Some(completion),
     );
     let observed_program = Arc::new(Mutex::new(HashMap::new()));
     host.test_prepared_program = Some(observed_program.clone());

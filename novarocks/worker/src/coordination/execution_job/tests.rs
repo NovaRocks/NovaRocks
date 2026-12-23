@@ -360,6 +360,62 @@ async fn queued_stop_returns_position_and_bytes_before_disposal() {
     run.join(0).await;
 }
 #[tokio::test]
+async fn rollback_releases_the_thread_but_keeps_the_preparation_until_cleanup() {
+    let pool = Pool::start(TaskPreparationLimits::try_new(1).unwrap()).unwrap();
+    let (tx, rx) = oneshot::channel();
+    let (next, done) = oneshot::channel();
+    pool.queue.enqueue(
+        crate::coordination::writer::tests::task(1),
+        712,
+        Box::new(|| {
+            Err(PreparationFailure {
+                failure: crate::HostRejection::from_domain(
+                    novarocks_execution_types::TaskFailureCategory::Internal,
+                    ExecutionFault("failed after kernel preparation"),
+                ),
+                cleanup: Some(Box::new(|| {})),
+            })
+        }),
+        tx,
+    );
+    let Preparation::Failed(failure) = rx.await.unwrap() else {
+        panic!("rollback expected")
+    };
+    pool.queue.enqueue(
+        crate::coordination::writer::tests::task(2),
+        15,
+        Box::new(|| {
+            Err(PreparationFailure {
+                failure: crate::HostRejection::from_domain(
+                    novarocks_execution_types::TaskFailureCategory::Internal,
+                    ExecutionFault("failed before kernel preparation"),
+                ),
+                cleanup: None,
+            })
+        }),
+        next,
+    );
+    assert!(matches!(done.await, Ok(Preparation::Failed(_))));
+    let usage = pool.queue.usage();
+    assert_eq!(
+        (
+            usage.running,
+            usage.disposing,
+            usage.retained_bytes,
+            usage.exited
+        ),
+        (0, 1, 712, 1)
+    );
+    failure.cleanup.unwrap()();
+    let usage = pool.queue.usage();
+    assert_eq!(
+        (usage.disposing, usage.retained_bytes, usage.exited),
+        (0, 0, 2)
+    );
+    pool.join();
+}
+
+#[tokio::test]
 async fn compilation_panic_reports_only_the_original_task_and_keeps_the_thread_alive() {
     let mut run = Run::new(Some(Stage::Preparing), false);
     run.host.prepare.release();

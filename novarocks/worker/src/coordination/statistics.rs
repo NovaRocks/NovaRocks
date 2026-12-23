@@ -304,7 +304,13 @@ impl TaskStatisticsFinalizer {
                 .measurements
                 .attach_profile_diagnostics(rows);
         }
-        self.producer.seal(None)
+        // The profile adds diagnostics to the physical operator inventory.
+        // Sample it after the group stops, including unprofiled executions.
+        let (statistics, truncated) = self.producer.0.measurements.operator_snapshot();
+        self.producer.seal(Some(TerminalStatistics {
+            statistics,
+            truncated,
+        }))
     }
 }
 

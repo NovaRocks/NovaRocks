@@ -280,7 +280,7 @@ pub struct WorkerTaskExecutionHost {
     exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     execution_runtime: Arc<ExecutionRuntime>,
     scan_stream_host: novarocks_worker::ScanStreamHost,
-    completion_supervisor: Arc<TaskCompletionSupervisor>,
+    completion_supervisor: Option<Arc<TaskCompletionSupervisor>>,
     /// Split delivery, keyed by execution and kernel key so a replaced attempt
     /// gets a fresh queue set and can never inherit a sequence space.
     split_queues: Arc<SplitQueueRegistry<ReceivedReadSplit>>,
@@ -783,7 +783,7 @@ impl WorkerTaskExecutionHost {
         exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
         execution_runtime: Arc<ExecutionRuntime>,
         scan_stream_host: novarocks_worker::ScanStreamHost,
-        completion_supervisor: Arc<TaskCompletionSupervisor>,
+        completion_supervisor: Option<Arc<TaskCompletionSupervisor>>,
     ) -> Self {
         Self {
             queries,
@@ -2209,6 +2209,8 @@ impl TaskExecutionHost for WorkerTaskExecutionHost {
             .expect("the original prepared Task owns one completion exit notice");
         let mut completion = self
             .completion_supervisor
+            .as_ref()
+            .expect("legacy fixture completion supervisor")
             .reserve_task_slot(identity, task_key, reporter.clone(), exit)
             .map_err(|refusal| {
                 let (error, reporter, unused_exit) = refusal.into_task_parts();
@@ -4162,7 +4164,7 @@ pub(crate) mod tests {
                 crate::execution_test_support::test_scan_stream_runtime(),
                 memory.create_service_observation(),
             ),
-            completion_supervisor,
+            Some(completion_supervisor),
         )
         .with_test_pool(&memory)
     }
@@ -7452,7 +7454,13 @@ pub(crate) mod tests {
                 pause.open();
                 drop(fanout_pause);
                 let pool_exit = fixture.host.inner.root_producer_pool.shutdown();
-                let completion_exit = fixture.host.inner.completion_supervisor.shutdown();
+                let completion_exit = fixture
+                    .host
+                    .inner
+                    .completion_supervisor
+                    .as_ref()
+                    .unwrap()
+                    .shutdown();
                 assert!(pool_exit.is_ok(), "{pool_exit:?}");
                 assert!(completion_exit.is_ok(), "{completion_exit:?}");
                 panic!(
@@ -7572,7 +7580,13 @@ pub(crate) mod tests {
                 accepted
             });
             let pool_exit = fixture.host.inner.root_producer_pool.shutdown();
-            let completion_exit = fixture.host.inner.completion_supervisor.shutdown();
+            let completion_exit = fixture
+                .host
+                .inner
+                .completion_supervisor
+                .as_ref()
+                .unwrap()
+                .shutdown();
             // The Node owns the actual Stop call, report and capture joins.
             // A terminal snapshot alone does not prove any of those exits.
             drop(fixture);
@@ -9432,7 +9446,7 @@ pub(crate) mod tests {
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),
                 ),
-                completion_supervisor,
+                Some(completion_supervisor),
             )
             .with_test_pool(&memory)
             .with_compiled_package_compiler(Arc::new(CompiledPackageInterpreter::new(
@@ -9925,7 +9939,7 @@ pub(crate) mod tests {
                     crate::execution_test_support::test_scan_stream_runtime(),
                     memory.create_service_observation(),
                 ),
-                completion_supervisor,
+                Some(completion_supervisor),
             )
             .with_test_pool(&memory)
             .with_compiled_package_compiler(Arc::new(CompiledPackageInterpreter::new(

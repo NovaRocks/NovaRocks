@@ -156,9 +156,20 @@ impl Front {
                 ))
             };
             let _ = request.reply.commit(reply);
-            self.dispose(request);
+            self.reject(route.identity, request);
         } else {
             let _ = request.reply.commit(Err(WorkerRequestError::OwnerFailed));
+            self.reject(route.identity, request);
+        }
+    }
+    fn reject(&self, node: NodeExecutionRef, request: Box<NodeRequest>) {
+        #[cfg(novarocks_dev_controls)]
+        {
+            let _ = self.tx.send(Event::Rejected(node, request));
+        }
+        #[cfg(not(novarocks_dev_controls))]
+        {
+            let _ = node;
             self.dispose(request);
         }
     }
@@ -219,7 +230,14 @@ impl WorkerTaskControl {
         kind: RequestKind,
     ) -> RequestReply {
         if node.worker_process_id() != self.front.backend {
-            return Err(WorkerRequestError::ForeignProcess(self.front.backend));
+            // Apply returns a typed receipt. Only subscriptions identify the
+            // responder with a trailers-only refusal.
+            let header = matches!(kind, RequestKind::Header(_));
+            self.front.dispose(kind);
+            return Ok(verdict(
+                header,
+                RequestResult::Outcome(OperationOutcome::IdentityMismatch),
+            ));
         }
         if !self.front.serving.snapshot().started() {
             return Err(WorkerRequestError::StartupIncomplete);
@@ -248,7 +266,7 @@ impl WorkerTaskControl {
             request.kind,
             RequestKind::Header(_)
                 | RequestKind::Create { .. }
-                | RequestKind::Release(_)
+                | RequestKind::Release
                 | RequestKind::Abort(_)
         ) {
             self.front
@@ -434,7 +452,7 @@ impl WorkerTaskControl {
             request.node_execution(),
             request.envelope().operation_id(),
             deadline,
-            RequestKind::Release(request),
+            RequestKind::Release,
         )
         .await
     }

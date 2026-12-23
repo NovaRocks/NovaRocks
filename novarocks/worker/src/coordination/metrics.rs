@@ -50,7 +50,7 @@ pub struct WorkerNodeMetricsSnapshot {
     pub oldest_update: Duration,
 }
 
-/// Live job ownership and physical executor occupancy sampled independently.
+/// Preparation ownership and executor occupancy sampled under the FIFO queue lock.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkerPreparationSnapshot {
     pub positions: u64,
@@ -106,12 +106,12 @@ impl WorkerTaskControl {
     pub fn preparation_snapshot(&self) -> WorkerPreparationSnapshot {
         let queue = self.front.queue.usage();
         WorkerPreparationSnapshot {
-            positions: (queue.waiting + queue.running) as u64,
+            positions: (queue.waiting + queue.running + queue.disposing) as u64,
             waiting: queue.waiting as u64,
             queued_positions: queue.waiting as u64,
             workers: queue.running as u64,
             worker_limit: self.front.workers as u64,
-            bytes: queue.running_bytes + queue.waiting_bytes,
+            bytes: queue.retained_bytes + queue.waiting_bytes,
             withdrawn: queue.withdrawn,
             exited: queue.exited,
             oldest: queue.oldest,
@@ -140,7 +140,7 @@ impl WorkerTaskControl {
             if let Some(since) = snapshot.oldest {
                 result.oldest_message = result.oldest_message.max(since.elapsed());
             }
-            for since in board.applying.lock().expect("Task update times").values() {
+            for since in board.applying.lock().expect("node update times").values() {
                 result.oldest_update = result.oldest_update.max(since.elapsed());
             }
         }

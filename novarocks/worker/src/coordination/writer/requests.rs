@@ -27,7 +27,7 @@ impl RequestKind {
             Self::Advance(..) => OperationKind::UpdateNodeExecution,
             Self::Cancel(_) => OperationKind::CancelTask,
             Self::Abort(_) => OperationKind::AbortNodeExecution,
-            Self::Release(_) => OperationKind::ReleaseNodeExecution,
+            Self::Release => OperationKind::ReleaseNodeExecution,
             Self::FinalInfo { .. } => OperationKind::GetFinalTaskInfo,
             Self::DynamicFilters { .. } => OperationKind::FetchTaskDynamicFilters,
         }
@@ -55,7 +55,12 @@ impl NodeTask {
         self.replies.insert(token, waiting);
         #[cfg(novarocks_dev_controls)]
         if inject_panic {
-            panic!("injected node writer failure");
+            panic!(
+                "{} node_execution={:?} operation={}",
+                novarocks_observation_markers::NODE_WRITER_PANIC,
+                self.instance.node,
+                operation
+            );
         }
         let kind = self.replies[&token]
             .body
@@ -126,7 +131,7 @@ impl NodeTask {
             RequestKind::Abort(abort) => Command::Abort {
                 cause: abort.cause(),
             },
-            RequestKind::Release(_) => Command::Release,
+            RequestKind::Release => Command::Release,
             RequestKind::FinalInfo { task, stop_version } => Command::GetFinalInfo {
                 task: *task,
                 stop_version: *stop_version,
@@ -251,12 +256,6 @@ impl NodeTask {
                 };
                 let domain = update.domain().clone();
                 let sender = self.inbox.sender.clone();
-                self.route
-                    .published
-                    .applying
-                    .lock()
-                    .expect("Task update times")
-                    .insert(task, Instant::now());
                 let binding = target.binding.clone();
                 self.blocking(NodeJob::Apply(task), move || {
                     let result = if binding.snapshot().is_ok_and(|row| row.status.is_terminal()) {

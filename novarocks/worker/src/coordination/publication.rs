@@ -67,6 +67,7 @@ impl TaskReadBinding {
         }
     }
 
+    #[cfg(test)]
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
     }
