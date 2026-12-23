@@ -169,7 +169,6 @@ impl Core {
             wait_caps,
             max_error_duration,
             statement_deadline,
-            coordination: _,
             transport,
             retry,
             pumps,

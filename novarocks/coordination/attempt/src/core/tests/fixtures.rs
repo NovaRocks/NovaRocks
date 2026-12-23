@@ -62,7 +62,6 @@ pub(super) fn start() -> AttemptStart {
             wait_caps: OperationWaitCaps::DEFAULT,
             max_error_duration: Duration::from_secs(20),
             statement_deadline: None,
-            coordination: crate::config::CoordinationBudgets::DEFAULT,
             transport: FrozenTransportLimits {
                 ordinary_request_max_bytes: 1048576,
                 ordinary_response_max_bytes: 1048576,

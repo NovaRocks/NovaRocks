@@ -208,7 +208,6 @@
 | [`novarocks.runtime.prefetch-progress-bucket-ms`](runtime-keys.md#novarocksruntimeprefetch-progress-bucket-ms) | worker | supported |
 | [`novarocks.runtime.prefetch-rearm-ms`](runtime-keys.md#novarocksruntimeprefetch-rearm-ms) | worker | supported |
 | [`novarocks.runtime.query-control-pre-start-timeout-ms`](runtime-keys.md#novarocksruntimequery-control-pre-start-timeout-ms) | coordinator | supported |
-| [`novarocks.runtime.query-control-task-update-retry-error-duration-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-error-duration-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-retry-initial-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-initial-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-retry-max-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-max-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-rpc-timeout-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-rpc-timeout-ms) | coordinator | supported |
@@ -225,7 +224,6 @@
 | [`novarocks.runtime.task-operation-create-wait-cap-ms`](runtime-keys.md#novarocksruntimetask-operation-create-wait-cap-ms) | coordinator | supported |
 | [`novarocks.runtime.task-operation-update-wait-cap-ms`](runtime-keys.md#novarocksruntimetask-operation-update-wait-cap-ms) | coordinator | supported |
 | [`novarocks.runtime.task-preparation-max-workers`](runtime-keys.md#novarocksruntimetask-preparation-max-workers) | worker | supported |
-| [`novarocks.runtime.task-status-subscription-error-budget`](runtime-keys.md#novarocksruntimetask-status-subscription-error-budget) | coordinator | supported |
 | [`novarocks.server.coordinator-cleanup-timeout-ms`](runtime-keys.md#novarocksservercoordinator-cleanup-timeout-ms) | coordinator | supported |
 | [`novarocks.server.coordinator-drain-timeout-ms`](runtime-keys.md#novarocksservercoordinator-drain-timeout-ms) | coordinator | supported |
 

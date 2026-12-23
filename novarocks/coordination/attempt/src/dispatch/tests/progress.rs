@@ -212,8 +212,7 @@ fn more_than_32768_distinct_tasks_dispatch_on_one_backend() {
     assert_eq!(d.active.len(), 32769);
 }
 
-/// Drive the real per-send index with explicit time. Busy outlives both a
-/// single RPC and the window that a fabricated network loss would open.
+/// Busy may outlive a single RPC while the original operation can still succeed.
 #[test]
 fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
     use crate::{effect::TaskDomainIntent, start::PayloadRef};
@@ -223,7 +222,7 @@ fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
     let retry = TaskUpdateRetryPolicy::default();
     let budget = Duration::from_secs(60);
     let end = Time::from_origin(budget);
-    let beyond_network_window = Time::from_origin(retry.rpc_timeout() + retry.error_duration());
+    let after_one_rpc = Time::from_origin((retry.rpc_timeout() + budget) / 2);
     let id = OperationIds::new(IdSeed::new(11, 1)).issue();
     let kind = OperationKind::UpdateTask;
     let first = SplitSequence::new(1).unwrap();
@@ -277,7 +276,7 @@ fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
             );
             assert_eq!(dispatch.active.len(), 1);
             let flight = dispatch.take(generation, id).unwrap();
-            if matches!(outcome, Outcome::Success) && now > beyond_network_window {
+            if matches!(outcome, Outcome::Success) && now > after_one_rpc {
                 dispatch.finish(id);
                 break;
             }

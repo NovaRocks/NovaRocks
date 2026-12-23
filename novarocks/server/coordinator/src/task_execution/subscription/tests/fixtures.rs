@@ -30,7 +30,7 @@ use crate::{
 };
 use novarocks_attempt::{
     AttemptCore, Core,
-    config::{CoordinationBudgets, FrozenTransportLimits},
+    config::FrozenTransportLimits,
     effect::{AttemptEffect, EffectBody, Publication},
     failure::AttemptFailure,
     ids::IdSeed,
@@ -418,7 +418,6 @@ pub(super) fn activated(
             wait_caps: OperationWaitCaps::DEFAULT,
             max_error_duration: Duration::from_secs(20),
             statement_deadline: None,
-            coordination: CoordinationBudgets::DEFAULT,
             transport: FrozenTransportLimits {
                 ordinary_request_max_bytes: limits.request_max_bytes(false),
                 ordinary_response_max_bytes: limits.response_max_bytes(false),

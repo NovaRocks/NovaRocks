@@ -45,7 +45,7 @@ use crate::task_execution::{
     manifest_projection::{AttemptPlanPolicy, ManifestAttemptInputs},
     sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans},
 };
-use novarocks_attempt::{config::CoordinationBudgets, ids::IdSeed};
+use novarocks_attempt::ids::IdSeed;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::ExecutionEffect;
 use novarocks_execution_types::TaskIdentity;
@@ -1033,7 +1033,6 @@ impl DormantAttemptOwner for RecipeDormant {
                     split_plan: &mut split,
                     header: &mut header,
                     policy: AttemptPlanPolicy {
-                        coordination: CoordinationBudgets::DEFAULT,
                         retry: Default::default(),
                         wait_caps: request.wait_caps,
                         max_error_duration: request.max_error_duration,

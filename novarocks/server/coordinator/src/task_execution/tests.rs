@@ -1076,7 +1076,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
     use super::sources::{NodeExecutionCreationHeaderFacts, NodeExecutionCreationHeaderSource};
     use novarocks_attempt::{
         AttemptCore, Core,
-        config::CoordinationBudgets,
         ids::IdSeed,
         publication::{ProtocolMembership, ProtocolPublication},
     };
@@ -1196,7 +1195,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
             observe_lifecycle_diagnostics: false,
         },
         AttemptPlanPolicy {
-            coordination: CoordinationBudgets::DEFAULT,
             retry: Default::default(),
             wait_caps,
             statement_deadline,
@@ -1291,7 +1289,7 @@ pub(crate) fn split_component_chain_graph() -> TaskGraph {
 
 pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
     use novarocks_attempt::{
-        config::{CoordinationBudgets, FrozenTransportLimits},
+        config::FrozenTransportLimits,
         ids::IdSeed,
         start::{
             AttemptStart, FrozenAttemptPlan, FrozenCreation, FrozenHeader, FrozenTask,
@@ -1309,7 +1307,6 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
     let original = graph.task(root.task_id()).unwrap();
     let node_execution = original.node_execution();
     let activation = AttemptActivationIdentity::from_parts(92, root.query_execution_id(), 1);
-    let coordination = CoordinationBudgets::DEFAULT;
     AttemptStart {
         activation: AttemptActivation {
             identity: activation,
@@ -1359,7 +1356,6 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
                 },
             )]
             .into(),
-            coordination,
             transport: {
                 let limits = novarocks_rpc_codec::TransportBudget::DEFAULT.message_limits();
                 let field = |control| {
