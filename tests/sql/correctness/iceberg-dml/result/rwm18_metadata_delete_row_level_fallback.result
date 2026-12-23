@@ -53,3 +53,23 @@ d	q
 -- types	integer	integer
 d	q
 1	4
+
+-- query 31
+-- types	bigint
+files
+1
+
+-- query 34
+-- types	bigint
+remaining
+0
+
+-- query 36
+-- types	bigint
+files
+1
+
+-- query 39
+-- types	bigint
+remaining
+0

@@ -156,7 +156,7 @@ impl SqlDmlCatalogPreparation {
             0,
             qualifications,
         )?
-        .with_exchange_budget(super::DEFAULT_COMPLETION_LIMITS)?;
+        .with_completion_limits(super::DEFAULT_COMPLETION_LIMITS)?;
         // Validate the producer's structural sites against the actual query
         // retained by the original prepass before requesting external facts.
         if let SqlStatementInputKind::MaterializedValuesQuery { source, .. } = &statement.kind {

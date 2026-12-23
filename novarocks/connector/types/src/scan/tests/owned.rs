@@ -93,8 +93,8 @@ fn input() -> ScanConstructionInput<ConnectorReadRelationRecipeDraft> {
             Arc::from("x"),
             ConnectorValueType::BigInt,
         )],
-        enforced_predicate: TupleDomain::all(),
-        unenforced_predicate: TupleDomain::all(),
+        enforced_predicate: TupleDomain::all().into(),
+        unenforced_predicate: TupleDomain::all().into(),
         remaining_expression: None,
         dynamic_filters: vec![],
     }
@@ -279,6 +279,7 @@ fn malformed(case: usize) -> ScanConstructionInput<ConnectorReadRelationRecipeDr
                 Domain::single_value(ConnectorValue::BigInt(3)).unwrap(),
             )]))
             .unwrap()
+            .into()
         }
         4 => {
             i.enforced_predicate = TupleDomain::with_column_domains(BTreeMap::from([(
@@ -286,6 +287,7 @@ fn malformed(case: usize) -> ScanConstructionInput<ConnectorReadRelationRecipeDr
                 Domain::single_value(ConnectorValue::Varchar(Arc::from("three"))).unwrap(),
             )]))
             .unwrap()
+            .into()
         }
         5 => {
             i.remaining_expression = Some(ConnectorExpression::Constant {

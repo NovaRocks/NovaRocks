@@ -163,8 +163,58 @@ DELETE FROM ${case_db}.domain_pairs WHERE d=1 AND 10/q > 9;
 SELECT d,q FROM ${case_db}.domain_pairs ORDER BY d,q;
 
 -- query 29
+-- @skip_result_check=true
+-- One matching data file is insufficient for partition absorption.
+CREATE TABLE ${case_db}.unpartitioned_dates (id BIGINT, ts DATE) WITH (format_version = 3);
+
+-- query 30
+-- @skip_result_check=true
+INSERT INTO ${case_db}.unpartitioned_dates VALUES
+  ROW(1, DATE '2020-06-01'), ROW(2, DATE '2020-06-30');
+
+-- query 31
+SELECT count(*) AS files FROM ${case_db}."unpartitioned_dates$files" WHERE content = 0;
+
+-- query 32
+-- @skip_result_check=true
+-- @result_contains=RowLevelDelete
+EXPLAIN DELETE FROM ${case_db}.unpartitioned_dates WHERE ts >= DATE '2020-06-01' AND ts < DATE '2020-07-01';
+
+-- query 33
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes>=1
+DELETE FROM ${case_db}.unpartitioned_dates WHERE ts >= DATE '2020-06-01' AND ts < DATE '2020-07-01';
+
+-- query 34
+SELECT count(*) AS remaining FROM ${case_db}.unpartitioned_dates;
+
+-- query 35
+-- @skip_result_check=true
+INSERT INTO ${case_db}.unpartitioned_dates VALUES
+  ROW(1, DATE '2020-06-01'), ROW(2, DATE '2020-06-30');
+
+-- query 36
+SELECT count(*) AS files FROM ${case_db}."unpartitioned_dates$files" WHERE content = 0;
+
+-- query 37
+-- @skip_result_check=true
+-- @result_contains=RowLevelDelete
+EXPLAIN DELETE FROM ${case_db}.unpartitioned_dates WHERE ts >= CAST('2020-06-01' AS DATE) AND ts < CAST('2020-07-01' AS DATE);
+
+-- query 38
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes>=1
+DELETE FROM ${case_db}.unpartitioned_dates WHERE ts >= CAST('2020-06-01' AS DATE) AND ts < CAST('2020-07-01' AS DATE);
+
+-- query 39
+SELECT count(*) AS remaining FROM ${case_db}.unpartitioned_dates;
+
+-- query 40
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_void;
 DROP TABLE IF EXISTS ${case_db}.rwm18_fallback_identity;
 DROP TABLE IF EXISTS ${case_db}.domain_pairs;
+DROP TABLE IF EXISTS ${case_db}.unpartitioned_dates;

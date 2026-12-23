@@ -123,3 +123,27 @@ false
 -- types	bigint
 id
 3
+
+-- query 65
+-- types	bigint
+id
+3
+5
+8
+9
+10
+
+-- query 68
+-- types	bigint
+id
+3
+5
+8
+10
+
+-- query 71
+-- types	bigint
+id
+3
+5
+8

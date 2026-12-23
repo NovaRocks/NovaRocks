@@ -6,6 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0374
+    scope: "Rule 4 only, exclusion by remaining answer space. Name admission, verification and logical identity still apply."
+    link: "ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md"
   - id: ADR-0343
     scope: "Retention of the storage contract and backend implementations in rule 5 only."
     link: "ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md"

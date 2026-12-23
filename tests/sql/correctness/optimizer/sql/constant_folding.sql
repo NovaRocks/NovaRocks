@@ -19,9 +19,8 @@
 -- 1. FoldConstant evaluates constant scalar sub-trees during LogicalNormalize,
 --    so the plan carries literals instead of arithmetic / cast / function nodes.
 -- 2. An explicitly cast string compared against a DATE column folds to the same scan
---    predicate the typed DATE literal produces. That equality is the point of
---    the rule: static-predicate lowering only accepts a bare literal, so the
---    unfolded CAST shape never reached partition / row-group / page pruning.
+--    predicate and connector constraint the typed DATE literal produces.
+--    The declared nullability still determines whether SQL retains its filter.
 -- 3. Volatile builtins and environment-sensitive builtins are never folded.
 -- 4. SET disable_optimizer_rules = 'FoldConstant' restores the unfolded plan
 --    while the results stay identical.
@@ -57,6 +56,8 @@ SELECT date_format(CAST('2020-01-01' AS DATE), '%Y-%m');
 --    rendered as a calendar date with no CAST left in the scan predicate.
 -- ---------------------------------------------------------------------------
 -- @explain_contains=predicates: dt = 2020-01-01
+-- @explain_contains=connector-filter scan=cr0 disposition=pruning-only
+-- @explain_contains=values=[2020-01-01,2020-01-01] null_allowed=false
 -- @explain_not_contains=CAST(
 SELECT id FROM ${case_db}.t_fold_dates WHERE dt = CAST('2020-01-01' AS DATE);
 
@@ -64,6 +65,8 @@ SELECT id FROM ${case_db}.t_fold_dates WHERE dt = CAST('2020-01-01' AS DATE);
 -- 4. The typed DATE literal must produce exactly the same scan predicate.
 -- ---------------------------------------------------------------------------
 -- @explain_contains=predicates: dt = 2020-01-01
+-- @explain_contains=connector-filter scan=cr0 disposition=pruning-only
+-- @explain_contains=values=[2020-01-01,2020-01-01] null_allowed=false
 -- @explain_not_contains=CAST(
 SELECT id FROM ${case_db}.t_fold_dates WHERE dt = DATE '2020-01-01';
 
@@ -290,3 +293,52 @@ SELECT id, month(CAST(month_text AS INTERVAL MONTH)) AS leading_month,
        EXTRACT(SECOND FROM CAST(wide_text AS INTERVAL DAY TO SECOND(12))) AS second_component
 FROM ${case_db}.t_fold_intervals
 ORDER BY id;
+
+-- Both orientations include the last day before the epoch.
+INSERT INTO ${case_db}.t_fold_dates VALUES ROW(4, DATE '1969-12-31');
+
+-- @explain_contains=connector-filter scan=cr0 disposition=pruning-only
+-- @explain_contains=values=(-inf,1969-12-31] null_allowed=false
+SELECT id FROM ${case_db}.t_fold_dates WHERE dt <= DATE '1969-12-31';
+
+-- @explain_contains=connector-filter scan=cr0 disposition=pruning-only
+-- @explain_contains=values=(-inf,1969-12-31] null_allowed=false
+SELECT id FROM ${case_db}.t_fold_dates WHERE CAST('1969-12-31' AS DATE) >= dt;
+
+-- @explain_contains=connector-filter scan=cr0 disposition=pruning-only
+-- @explain_contains=values=[2020-01-01,2020-01-01] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+SELECT id FROM ${case_db}.t_fold_dates WHERE dt = TRY_CAST('2020-01-01' AS DATE);
+
+-- Identity partitions let Iceberg enforce both columns. SQL may remove
+-- the original filter only if every term of the offer is eligible.
+CREATE TABLE ${case_db}.t_fold_identity (p INT, d DATE, v INT)
+WITH (partitioning = ARRAY['p', 'd']);
+INSERT INTO ${case_db}.t_fold_identity VALUES
+  ROW(1, DATE '1995-01-01', 10), ROW(1, DATE '1995-01-02', 20),
+  ROW(2, DATE '1995-01-01', 30);
+
+-- @skip_result_check=true
+-- @result_contains=connector-filter scan=cr0 disposition=exact
+-- @result_contains=values=[1,1] null_allowed=false exact_eligible=true sql_guarantee=exact
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT count(*) AS cnt FROM ${case_db}.t_fold_identity WHERE p = 1;
+
+SELECT count(*) AS cnt FROM ${case_db}.t_fold_identity WHERE p = 1;
+
+-- @skip_result_check=true
+-- @result_contains=connector-filter scan=cr0 disposition=exact
+-- @result_contains=values=[1,1] null_allowed=false exact_eligible=true sql_guarantee=exact
+-- @result_contains=values=[1995-01-01,1995-01-01] null_allowed=false exact_eligible=true sql_guarantee=exact
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT count(*) AS cnt FROM ${case_db}.t_fold_identity WHERE p = 1 AND d = CAST('1995-01-01' AS DATE);
+
+SELECT count(*) AS cnt FROM ${case_db}.t_fold_identity WHERE p = 1 AND d = CAST('1995-01-01' AS DATE);
+
+-- @skip_result_check=true
+-- @result_contains=connector-filter scan=cr0 disposition=exact
+-- @result_contains=values=[1,1] null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+-- @result_contains=values=[1995-01-01,1995-01-01] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
+EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
+SELECT count(*) AS cnt FROM ${case_db}.t_fold_identity WHERE p = 1 AND d = TRY_CAST('1995-01-01' AS DATE);
+
+SELECT count(*) AS cnt FROM ${case_db}.t_fold_identity WHERE p = 1 AND d = TRY_CAST('1995-01-01' AS DATE);

@@ -110,7 +110,7 @@ fn translate(expr: &TypedExpr, work: &mut CompileCheckpoints<'_>) -> Translation
             value_type: ConnectorValueType::Integer,
         },
     );
-    translate_connector(&scan, &columns, expr, false, work)
+    translate_connector(&scan, &columns, expr, work)
 }
 
 fn run(expr: &TypedExpr) -> TranslationOutcome<Extraction> {
@@ -503,8 +503,7 @@ fn signed_widening_and_boolean_points_have_exact_non_null_complements() {
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let mut check = |expr: TypedExpr| {
-        let Translated(result) =
-            translate_connector(&scan, &columns, &expr, false, &mut work).unwrap()
+        let Translated(result) = translate_connector(&scan, &columns, &expr, &mut work).unwrap()
         else {
             panic!("boolean points fit")
         };
@@ -698,7 +697,7 @@ fn endpoint_capacity_is_separate_from_an_unknown_literal() {
                 value_type: FunctionValueType::new(DataType::Utf8, false),
             },
         );
-        match translate_connector(&scan, &columns, &expr, false, &mut work).unwrap() {
+        match translate_connector(&scan, &columns, &expr, &mut work).unwrap() {
             Capacity => assert!(n > MAX_CONNECTOR_VALUE_BYTES),
             Translated(result) => {
                 assert!(n <= MAX_CONNECTOR_VALUE_BYTES && result.exact);
@@ -884,7 +883,7 @@ fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_co
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let Translated(result) =
-        translate_connector(&scan, &columns, &and(lower, upper), false, &mut work).unwrap()
+        translate_connector(&scan, &columns, &and(lower, upper), &mut work).unwrap()
     else {
         panic!("two temporal bounds fit");
     };
@@ -909,6 +908,15 @@ fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_co
 fn membership_requires_the_original_group_domain_and_operator() {
     let positive = membership([integer(2)]);
     assert!(extract(&positive).exact);
+    let nullable_member = TypedExpr {
+        value_type: FunctionValueType::new(DataType::Int32, true),
+        ..integer(3)
+    };
+    check_shape(
+        &extract(&membership([integer(2), nullable_member])),
+        only_d(vec![point(2), point(3)]),
+        true,
+    );
     let smallint = |value| TypedExpr {
         value_type: FunctionValueType::new(DataType::Int16, false),
         ..integer(value)

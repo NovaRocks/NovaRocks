@@ -104,6 +104,15 @@ message Bound {
 }
 
 message Range {
+  reserved 1, 2;
+  reserved "low", "high";
+  oneof kind {
+    Value point = 3;
+    RangeInterval interval = 4;
+  }
+}
+
+message RangeInterval {
   Bound low = 1;
   Bound high = 2;
 }

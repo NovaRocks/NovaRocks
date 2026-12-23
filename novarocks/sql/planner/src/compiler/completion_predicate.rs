@@ -49,11 +49,10 @@ pub(super) struct ConnectorPredicateColumn {
 pub(super) fn lower_connector_predicates(
     scan: &PlanScanNode,
     columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
-    row_mutation_match: bool,
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Box<[ConnectorReadPredicateNeed]>, super::SqlCompileError> {
-    lower_connector_conjunction(scan, columns, row_mutation_match, false, effects, work)
+    lower_connector_conjunction(scan, columns, false, effects, work)
 }
 
 pub(super) fn lower_delete_connector_predicates(
@@ -62,13 +61,12 @@ pub(super) fn lower_delete_connector_predicates(
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Box<[ConnectorReadPredicateNeed]>, super::SqlCompileError> {
-    lower_connector_conjunction(scan, columns, false, true, effects, work)
+    lower_connector_conjunction(scan, columns, true, effects, work)
 }
 
 fn lower_connector_conjunction(
     scan: &PlanScanNode,
     columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
-    row_mutation_match: bool,
     delete_probe: bool,
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
@@ -81,7 +79,7 @@ fn lower_connector_conjunction(
             continue;
         }
         let TranslationOutcome::Translated(extracted) =
-            translate_connector(scan, columns, predicate, row_mutation_match, work)?
+            translate_connector(scan, columns, predicate, work)?
         else {
             continue;
         };
@@ -292,41 +290,6 @@ fn single_range(
     ValueSet::of_ranges(value_type, vec![Range::try_new(value_type, low, high)?])
 }
 
-fn lower_row_mutation_literal(
-    expression: &TypedExpr,
-    expected: ConnectorValueType,
-    env: Environment<'_>,
-) -> Result<Option<ConnectorValue>, SqlCompileError> {
-    let expression = unnest(expression);
-    let ExprKind::Constant(value) = &expression.kind else {
-        return lower_literal(expression, expected, env);
-    };
-    lower_signed_constant(value, &expression.value_type, expected)
-}
-
-fn lower_signed_constant(
-    value: &novarocks_functions::ConstantValue,
-    declared: &novarocks_scalar_types::FunctionValueType,
-    expected: ConnectorValueType,
-) -> Result<Option<ConnectorValue>, SqlCompileError> {
-    if declared.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
-        || value.value_type() != declared
-        || exact_predicate_value_type(declared.data_type()) != Some(expected)
-        || !matches!(
-            expected,
-            ConnectorValueType::TinyInt
-                | ConnectorValueType::SmallInt
-                | ConnectorValueType::Integer
-                | ConnectorValueType::BigInt
-        )
-    {
-        return Ok(None);
-    }
-    Ok(value
-        .try_i64()?
-        .and_then(|integer| signed_integer_value(integer, expected)))
-}
-
 fn signed_integer_value(value: i64, expected: ConnectorValueType) -> Option<ConnectorValue> {
     match expected {
         ConnectorValueType::TinyInt => Some(ConnectorValue::TinyInt(i8::try_from(value).ok()?)),
@@ -337,38 +300,43 @@ fn signed_integer_value(value: i64, expected: ConnectorValueType) -> Option<Conn
     }
 }
 
-pub(super) fn lower_system_literal(
-    expression: &TypedExpr,
-) -> Result<Option<ConnectorValue>, SqlCompileError> {
-    lower_literal(expression, ConnectorValueType::Varchar, None)
-}
-
-fn lower_literal(
+/// Read an already typed endpoint. The value determines whether it is NULL.
+/// The original declaration still governs eligibility for filter removal.
+pub(super) fn read_endpoint(
     expression: &TypedExpr,
     expected: ConnectorValueType,
     env: Environment<'_>,
 ) -> Result<Option<ConnectorValue>, SqlCompileError> {
-    let Some(source) = literal_source(expression, expected, env) else {
+    let Some(source) = endpoint_source(expression, expected, env) else {
         return Ok(None);
     };
-    if let ExprKind::Constant(constant) = &source.kind {
-        if expected != ConnectorValueType::Varchar {
-            return lower_signed_constant(constant, &source.value_type, expected);
-        }
-        if constant.value_type() != &source.value_type
-            || source.value_type.logical_type()
-                != novarocks_scalar_types::ValueLogicalType::Physical
-        {
-            return Ok(None);
-        }
-        return Ok(constant
-            .try_utf8()?
-            .map(|text| ConnectorValue::Varchar(Arc::from(text))));
+    let ExprKind::Constant(value) = &source.kind else {
+        return Ok(literal_value(source, expected));
+    };
+    let declared = &source.value_type;
+    if value.value_type() != declared
+        || declared.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
+    {
+        return Ok(None);
     }
-    Ok(literal_value(source, expected))
+    // A widening changes the endpoint type, not the constant pool carrier.
+    Ok(match declared.data_type() {
+        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => value
+            .try_i64()?
+            .and_then(|integer| signed_integer_value(integer, expected)),
+        DataType::Utf8 | DataType::Utf8View => value
+            .try_utf8()?
+            .map(|text| ConnectorValue::Varchar(Arc::from(text))),
+        DataType::Date32 => value.try_date32()?.map(ConnectorValue::Date),
+        DataType::Boolean => value.try_boolean()?.map(ConnectorValue::Boolean),
+        DataType::Binary | DataType::BinaryView => value
+            .try_binary()?
+            .map(|bytes| ConnectorValue::Varbinary(Arc::from(bytes))),
+        _ => None,
+    })
 }
 
-fn literal_source<'a>(
+fn endpoint_source<'a>(
     expression: &'a TypedExpr,
     expected: ConnectorValueType,
     mut env: Environment<'a>,
@@ -381,14 +349,13 @@ fn literal_source<'a>(
         _ => false,
     };
     let expression = unnest(expression);
-    if (expression.value_type.nullable() && !matches!(expression.kind, ExprKind::Cast { .. }))
-        || exact_predicate_value_type(expression.value_type.data_type())? != expected
+    if exact_predicate_value_type(expression.value_type.data_type())? != expected
         || (expected == ConnectorValueType::Varchar
             && !varchar(expression.value_type.value_type().kind()))
     {
         return None;
     }
-    // The original analyzer retains the coercion. A non-null signed integer
+    // The original analyzer retains the coercion. A lossless signed integer
     // or VARCHAR widening preserves the value in the declared connector domain
     // without evaluating a scalar function.
     let mut source = expression;
@@ -399,31 +366,27 @@ fn literal_source<'a>(
         let preserving = if expected == ConnectorValueType::Varchar {
             let from = expr.value_type.value_type().kind();
             let to = source.value_type.value_type().kind();
-            !expr.value_type.nullable()
-                && varchar(from)
-                && varchar(to)
-                && trino_can_coerce_scalar(from, to)
+            varchar(from) && varchar(to) && trino_can_coerce_scalar(from, to)
         } else {
-            crate::optimizer::scalar_expr::nonnull_signed_literal_widening(
-                &expr.value_type,
-                &source.value_type,
-            )
+            use crate::optimizer::scalar_expr::{
+                lossless_signed_widening, nonnull_signed_literal_widening,
+            };
+            nonnull_signed_literal_widening(&expr.value_type, &source.value_type)
+                || lossless_signed_widening(&expr.value_type, &source.value_type)
         };
         if !preserving {
             return None;
         }
         (source, env) = resolve(expr, env)?;
     }
-    if !std::ptr::eq(source, expression) && expected != ConnectorValueType::Varchar {
-        let ExprKind::Literal(LiteralValue::Int(value)) = &source.kind else {
-            return None;
-        };
-        if !crate::optimizer::scalar_expr::signed_integer_fits(
+    if let ExprKind::Literal(LiteralValue::Int(value)) = &source.kind
+        && !std::ptr::eq(source, expression)
+        && !crate::optimizer::scalar_expr::signed_integer_fits(
             *value,
             source.value_type.data_type(),
-        ) {
-            return None;
-        }
+        )
+    {
+        return None;
     }
     Some(source)
 }

@@ -279,6 +279,8 @@ pub struct ReadScanProjectionFacts {
 pub struct ReadScanSource<'a> {
     pub node: NodeId,
     pub read: &'a c::FrozenConnectorRead,
+    /// Payload owner of the physical relation bound to this scan.
+    pub relation: &'a c::ConnectorReadRelationPayload,
     pub schema_id: u32,
     pub source_schema_id: u32,
     pub expression_ids: &'a [u32],
@@ -691,6 +693,67 @@ fn decode_properties(
         c::ConnectorReadProperties::try_new(d, ordering).map_err(E::from)
     })
 }
+fn encode_predicate(
+    input: &c::ScanPredicate,
+    model: &Model,
+    limits: Option<ReadScanProjectionLimits>,
+    admit: &mut impl FnMut(&ReadScanProjectionFacts) -> Result<(), CompileControlError>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<w::ScanPredicate, E> {
+    use w::scan_predicate::Kind;
+    let kind = match input {
+        c::ScanPredicate::All => Kind::All(Default::default()),
+        c::ScanPredicate::None => Kind::None(Default::default()),
+        c::ScanPredicate::Full(domain) => {
+            Kind::Full(encode_tuple(domain, model, limits, admit, work)?)
+        }
+        c::ScanPredicate::Columns(columns) => {
+            let mut entries = reserve(columns.len(), work)?;
+            for (id, ty) in columns {
+                entries.push(w::ScanColumnBinding {
+                    column_ordinal: ordinal(id.index())?,
+                    value_type: Some(codec::encode_value_type(*ty)),
+                });
+                work.step()?;
+            }
+            Kind::Columns(w::ScanColumnBindings { entries })
+        }
+    };
+    Ok(w::ScanPredicate { kind: Some(kind) })
+}
+
+fn decode_predicate(
+    input: &w::ScanPredicate,
+    model: &Model,
+    limits: Option<ReadScanProjectionLimits>,
+    admit: &mut impl FnMut(&ReadScanProjectionFacts) -> Result<(), CompileControlError>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<c::ScanPredicate, E> {
+    use w::scan_predicate::Kind;
+    Ok(
+        match required(input.kind.as_ref(), "scan predicate kind absent", work)? {
+            Kind::All(_) => c::ScanPredicate::All,
+            Kind::None(_) => c::ScanPredicate::None,
+            Kind::Full(domain) => {
+                c::ScanPredicate::Full(decode_tuple(domain, model, limits, admit, work)?)
+            }
+            Kind::Columns(columns) => {
+                let mut entries = reserve(columns.entries.len(), work)?;
+                for entry in &columns.entries {
+                    let raw = required(entry.value_type.as_ref(), "scan column type absent", work)?;
+                    let ty = opaque(work, || {
+                        codec::decode_value_type(raw, FieldPath::root("scan_column"))
+                            .map_err(E::from)
+                    })?;
+                    entries.push((c::ScanColumnId::new(entry.column_ordinal as usize), ty));
+                    work.step()?;
+                }
+                c::ScanPredicate::Columns(entries)
+            }
+        },
+    )
+}
+
 fn encode_tuple(
     input: &c::TupleDomain<c::ScanColumnId>,
     model: &Model,
@@ -779,14 +842,19 @@ fn count_raw_value(value: &cv::Value, m: &mut Model) -> Result<(), E> {
     m.domain(codec::value_decode_resource_facts(value)?)
 }
 
-fn count_tuple(
-    input: &c::TupleDomain<c::ScanColumnId>,
+fn count_predicate(
+    input: &c::ScanPredicate,
     m: &mut Model,
     limits: Option<ReadScanProjectionLimits>,
     admit: &mut impl FnMut(&ReadScanProjectionFacts) -> Result<(), CompileControlError>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), E> {
-    if let Some(domains) = input.domains() {
+    if let c::ScanPredicate::Columns(columns) = input {
+        m.items(columns.len())?;
+        m.request::<w::ScanColumnBinding>(columns.len(), 1)?;
+        m.gate(limits, admit)?;
+    }
+    if let Some(domains) = input.full_domain().and_then(c::TupleDomain::domains) {
         m.items(domains.len())?;
         m.request::<w::ScanColumnDomain>(domains.len(), 1)?;
         m.gate(limits, admit)?;
@@ -818,13 +886,29 @@ fn count_tuple(
     }
     Ok(())
 }
-fn count_raw_tuple(
-    input: &w::ScanTupleDomain,
+fn count_raw_predicate(
+    input: &w::ScanPredicate,
     m: &mut Model,
     limits: Option<ReadScanProjectionLimits>,
     admit: &mut impl FnMut(&ReadScanProjectionFacts) -> Result<(), CompileControlError>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), E> {
+    use w::scan_predicate::Kind;
+    let input = match &input.kind {
+        Some(Kind::Full(domain)) => domain,
+        Some(Kind::Columns(columns)) => {
+            m.items(columns.entries.len())?;
+            m.request::<(c::ScanColumnId, c::ConnectorValueType)>(columns.entries.len(), 1)?;
+            m.gate(limits, admit)?;
+            for _ in &columns.entries {
+                m.domain(codec::value_type_decode_resource_facts()?)?;
+                m.gate(limits, admit)?;
+                work.step()?;
+            }
+            return Ok(());
+        }
+        _ => return Ok(()),
+    };
     if let Some(w::scan_tuple_domain::Kind::Columns(v)) = &input.kind {
         m.items(v.entries.len())?;
         let table = crate::btree_resources_v2::insertion_only::<c::ScanColumnId, c::Domain>(
@@ -1513,8 +1597,8 @@ pub fn encode_read_scans_observed(
             m.gate(limits, admit)?;
             work.step()?;
         }
-        count_tuple(scan.enforced_predicate(), &mut m, limits, admit, work)?;
-        count_tuple(scan.unenforced_predicate(), &mut m, limits, admit, work)?;
+        count_predicate(scan.enforced_predicate(), &mut m, limits, admit, work)?;
+        count_predicate(scan.unenforced_predicate(), &mut m, limits, admit, work)?;
         count_public_source(source.read.public_facts(), &mut m)?;
         m.gate(limits, admit)?;
         work.step()?;
@@ -1656,10 +1740,10 @@ pub fn encode_read_scans_observed(
             .source_id_observed(recipe.binding(), work)?;
         let table_payload_id = context
             .payloads
-            .source_id_observed(recipe.relation().table(), work)?;
+            .source_id_observed(source.relation.table(), work)?;
         let view_payload_id = context
             .payloads
-            .source_id_observed(recipe.relation().view(), work)?;
+            .source_id_observed(source.relation.view(), work)?;
         let mut column_payload_ids = reserve(recipe.columns().len(), work)?;
         for column in recipe.columns() {
             column_payload_ids.push(context.payloads.source_id_observed(column, work)?);
@@ -1702,14 +1786,14 @@ pub fn encode_read_scans_observed(
             }),
             facts: Some(w::ConnectorScanFacts {
                 assignments,
-                enforced_predicate: Some(encode_tuple(
+                enforced: Some(encode_predicate(
                     scan.enforced_predicate(),
                     &m,
                     limits,
                     admit,
                     work,
                 )?),
-                unenforced_predicate: Some(encode_tuple(
+                unenforced: Some(encode_predicate(
                     scan.unenforced_predicate(),
                     &m,
                     limits,
@@ -1871,11 +1955,11 @@ fn decode_read_scans_core<H>(
                 m.gate(limits, admit)?;
                 work.step()?;
             }
-            if let Some(predicate) = &facts.enforced_predicate {
-                count_raw_tuple(predicate, &mut m, limits, admit, work)?;
+            if let Some(predicate) = &facts.enforced {
+                count_raw_predicate(predicate, &mut m, limits, admit, work)?;
             }
-            if let Some(predicate) = &facts.unenforced_predicate {
-                count_raw_tuple(predicate, &mut m, limits, admit, work)?;
+            if let Some(predicate) = &facts.unenforced {
+                count_raw_predicate(predicate, &mut m, limits, admit, work)?;
             }
         }
         if let Some(public) = &scan.public_facts {
@@ -1919,12 +2003,12 @@ fn decode_read_scans_core<H>(
         let public = required(scan.public_facts.as_ref(), "read public facts absent", work)?;
         require_public_schema_references(public, work)?;
         required(
-            facts.enforced_predicate.as_ref(),
+            facts.enforced.as_ref(),
             "enforced scan predicate absent",
             work,
         )?;
         required(
-            facts.unenforced_predicate.as_ref(),
+            facts.unenforced.as_ref(),
             "unenforced scan predicate absent",
             work,
         )?;
@@ -2044,21 +2128,15 @@ fn decode_read_scans_core<H>(
             assignments.push(c::StaticScanAssignment::new(name, ty));
             work.step()?;
         }
-        let enforced = decode_tuple(
-            facts
-                .enforced_predicate
-                .as_ref()
-                .expect("preflight enforced"),
+        let enforced = decode_predicate(
+            facts.enforced.as_ref().expect("preflight enforced"),
             &m,
             limits,
             admit,
             work,
         )?;
-        let unenforced = decode_tuple(
-            facts
-                .unenforced_predicate
-                .as_ref()
-                .expect("preflight unenforced"),
+        let unenforced = decode_predicate(
+            facts.unenforced.as_ref().expect("preflight unenforced"),
             &m,
             limits,
             admit,

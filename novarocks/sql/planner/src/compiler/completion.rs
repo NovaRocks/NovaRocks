@@ -53,6 +53,7 @@ use crate::planner::table::{SqlScanKind, SqlTableVersionSelector};
 use crate::planning::catalog::MetadataTableKind;
 use crate::planning::dml::DmlStatisticsEvidence;
 
+// Design: ADR-0374 (docs/adr/ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md)
 /// UEA-4 completion limits shared by every physical-plan producer.
 pub const DEFAULT_COMPLETION_LIMITS: CompletionLimits = CompletionLimits {
     // A query can use all seven fixed phases: initial catalog, read authorization,
@@ -60,7 +61,6 @@ pub const DEFAULT_COMPLETION_LIMITS: CompletionLimits = CompletionLimits {
     // Catalog follow-ups that discover new dependencies are counted separately.
     max_rounds: 7,
     max_distinct_needs: 4096,
-    max_exchange_bytes: 32 * 1024 * 1024,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -68,15 +68,12 @@ pub struct CompletionLimits {
     /// Fixed compiler phases; proven new catalog-discovery rounds are separate.
     pub max_rounds: u32,
     pub max_distinct_needs: u32,
-    /// Maximum bytes simultaneously held by the current Need and incoming Fact batches.
-    pub max_exchange_bytes: u64,
 }
 
 impl CompletionLimits {
     pub fn try_new(
         max_rounds: u32,
         max_distinct_needs: u32,
-        max_exchange_bytes: u64,
     ) -> Result<Self, CompletionProtocolError> {
         if max_rounds == 0 {
             return Err(CompletionProtocolError::InvalidLimit("rounds"));
@@ -84,13 +81,9 @@ impl CompletionLimits {
         if max_distinct_needs == 0 {
             return Err(CompletionProtocolError::InvalidLimit("distinct needs"));
         }
-        if max_exchange_bytes == 0 {
-            return Err(CompletionProtocolError::InvalidLimit("exchange bytes"));
-        }
         Ok(Self {
             max_rounds,
             max_distinct_needs,
-            max_exchange_bytes,
         })
     }
 }
@@ -99,8 +92,6 @@ impl CompletionLimits {
 pub struct CompletionUsage {
     pub rounds: u32,
     pub distinct_needs: u32,
-    /// Bytes held by the currently published Need batch.
-    pub exchange_bytes: u64,
 }
 
 /// Compiler-minted identity of one need occurrence.
@@ -358,7 +349,6 @@ impl StatisticsNeed {
 pub struct MaterializedViewNeed {
     id: CompileNeedId,
     referenced_relations: Box<[TableIdentity]>,
-    answer_bytes: u64,
 }
 
 impl MaterializedViewNeed {
@@ -385,20 +375,11 @@ impl MaterializedViewNeed {
         Ok(Self {
             id,
             referenced_relations,
-            answer_bytes: 0,
         })
     }
 
     pub const fn id(&self) -> CompileNeedId {
         self.id
-    }
-
-    /// Space available after charging the need and the single answer envelope.
-    /// If even the envelope exceeds the exchange, normal protocol accounting
-    /// rejects the empty answer.
-    pub fn definition_budget(&self) -> u64 {
-        self.answer_bytes
-            .saturating_sub(std::mem::size_of::<MaterializedViewFact>() as u64)
     }
 
     pub fn referenced_relations(&self) -> &[TableIdentity] {
@@ -1287,91 +1268,6 @@ impl SqlNeedBatch {
                     .map(ConnectorReadNeed::id)
                     .chain(system_tables.iter().map(SystemTableSnapshotNeed::id)),
             ),
-        }
-    }
-
-    pub(super) fn accounted_bytes(&self) -> Result<u64, CompletionProtocolError> {
-        match self {
-            // The prepared graph retains its original statement ownership.
-            Self::TableSequenceArguments(needs) => checked_mul(
-                needs.len(),
-                std::mem::size_of::<super::TableSequenceArgumentNeed>(),
-            ),
-            Self::RelationAccess { relations, .. } => checked_sum([
-                checked_mul(relations.len(), std::mem::size_of::<super::AccessRecord>()),
-                checked_sum(relations.iter().map(|record| {
-                    let owner = match &record.context.subject {
-                        super::CheckSubject::Statement => 0,
-                        super::CheckSubject::Owner(subject) => subject_bytes(subject)?,
-                    };
-                    let target = match &record.target {
-                        super::AccessTarget::Function {
-                            catalog,
-                            schema,
-                            function,
-                        } => checked_sum([
-                            checked_size(catalog.capacity()),
-                            checked_size(schema.capacity()),
-                            checked_size(function.capacity()),
-                        ]),
-                        super::AccessTarget::Relation(read) => checked_sum([
-                            table_identity_bytes(&read.relation),
-                            checked_size(read.branch.as_ref().map_or(0, String::capacity)),
-                            checked_mul(read.columns.len(), std::mem::size_of::<String>()),
-                            checked_sum(
-                                read.columns
-                                    .iter()
-                                    .map(|name| checked_size(name.capacity())),
-                            ),
-                        ]),
-                    }?;
-                    checked_add(owner, target)
-                })),
-            ]),
-            Self::TableChanges(needs) => checked_sum([
-                checked_mul(needs.len(), std::mem::size_of::<super::TableChangesNeed>()),
-                checked_sum(needs.iter().map(|need| match &need.invocation().subject {
-                    super::CheckSubject::Statement => Ok(0),
-                    super::CheckSubject::Owner(subject) => subject_bytes(subject),
-                })),
-            ]),
-            Self::CatalogRelations(needs) => checked_sum([
-                checked_mul(needs.len(), std::mem::size_of::<CatalogRelationNeed>()),
-                checked_sum(needs.iter().map(catalog_relation_need_bytes)),
-            ]),
-            Self::Statistics(needs) => checked_sum([
-                checked_mul(needs.len(), std::mem::size_of::<StatisticsNeed>()),
-                checked_sum(needs.iter().map(|need| {
-                    checked_sum([
-                        checked_mul(need.metrics.len(), std::mem::size_of::<StatisticsMetric>()),
-                        checked_sum(need.metrics.iter().map(statistics_metric_bytes)),
-                    ])
-                })),
-            ]),
-            Self::MaterializedViews(needs) => checked_sum([
-                checked_mul(needs.len(), std::mem::size_of::<MaterializedViewNeed>()),
-                checked_sum(needs.iter().map(|need| {
-                    checked_sum([
-                        checked_mul(
-                            need.referenced_relations.len(),
-                            std::mem::size_of::<TableIdentity>(),
-                        ),
-                        checked_sum(need.referenced_relations.iter().map(table_identity_bytes)),
-                    ])
-                })),
-            ]),
-            Self::ConnectorInputs {
-                reads,
-                system_tables,
-            } => checked_sum([
-                checked_mul(reads.len(), std::mem::size_of::<ConnectorReadNeed>()),
-                checked_sum(reads.iter().map(connector_need_bytes)),
-                checked_sum(system_tables.iter().map(system_table_need_bytes)),
-            ]),
-            Self::ConnectorReads(needs) => checked_sum([
-                checked_mul(needs.len(), std::mem::size_of::<ConnectorReadNeed>()),
-                checked_sum(needs.iter().map(connector_need_bytes)),
-            ]),
         }
     }
 }
@@ -2314,37 +2210,6 @@ impl SqlFactBatch {
             ),
         }
     }
-
-    fn accounted_bytes(&self) -> Result<u64, SqlCompileProgressError> {
-        match self {
-            Self::TableSequenceArguments(facts) => Ok(checked_mul(
-                facts.len(),
-                std::mem::size_of::<super::TableSequenceArgumentFact>(),
-            )?),
-            Self::RelationAccess(_) => Ok(std::mem::size_of::<CompileNeedId>() as u64),
-            Self::TableChanges(facts) => {
-                let bytes = checked_sum(facts.iter().map(|fact| Ok(fact.retained_bytes())))?;
-                Ok(bytes)
-            }
-            Self::CatalogRelations(facts) => Ok(checked_sum(facts.iter().map(catalog_fact_bytes))?),
-            Self::Statistics(facts) => Ok(checked_sum(facts.iter().map(statistics_fact_bytes))?),
-            Self::MaterializedViews(facts) => materialized_view_facts_bytes(facts),
-            Self::ConnectorReads(facts) => Ok(checked_sum(facts.iter().map(connector_fact_bytes))?),
-            // Snapshot payloads and per-batch headers belong to their original creator,
-            // not to the fixed completion protocol exchange budget.
-            Self::ConnectorInputs {
-                reads,
-                system_tables,
-            } => Ok(checked_sum([
-                checked_sum(reads.iter().map(connector_fact_bytes)),
-                checked_sum(
-                    system_tables
-                        .iter()
-                        .map(|fact| system_table_need_bytes(&fact.request)),
-                ),
-            ])?),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2472,27 +2337,25 @@ impl SqlDisplayAnnotation {
     }
 }
 
-struct CompletionTracking {
+pub(super) struct CompletionTracking {
     catalog_discovery_rounds: u32,
     seen_needs: BTreeSet<CompileNeedId>,
     limits: CompletionLimits,
     usage: CompletionUsage,
 }
 
-/// Schema-only producers use the same need identity and exchange-budget author.
-/// Their existing compilation-error boundary keeps protocol refusals internal;
-/// real SQL/control failures are returned without reconstruction.
-pub(super) struct CatalogExchangeBudget(CompletionTracking);
-impl CatalogExchangeBudget {
+impl CompletionTracking {
     pub(super) fn new(limits: CompletionLimits) -> Self {
-        Self(CompletionTracking {
+        Self {
             catalog_discovery_rounds: 0,
             seen_needs: BTreeSet::new(),
             limits,
             usage: CompletionUsage::default(),
-        })
+        }
     }
-    pub(super) fn reserve(
+
+    /// Schema-only compilation discovers dependencies under the same limits.
+    pub(super) fn reserve_catalog(
         &mut self,
         needs: &[CatalogRelationNeed],
         discovery: bool,
@@ -2501,44 +2364,24 @@ impl CatalogExchangeBudget {
             return Ok(());
         }
         reserve_need_batch(
-            &mut self.0,
+            self,
             &SqlNeedBatch::CatalogRelations(needs.to_vec().into_boxed_slice()),
             discovery,
         )
         .map_err(|error| SqlCompileError::Compilation(error.to_string()))
     }
-    pub(super) fn validate_borrowed_bytes(
-        &self,
-        facts: &[CatalogRelationFact],
-    ) -> Result<(), SqlCompileError> {
-        // The legacy borrowed terminal retains the exact fact validator. It
-        // must also check the original exchange peak before cloning table facts
-        // into its immutable catalog, without making the move-only response Clone.
-        let fact_bytes = checked_sum(facts.iter().map(catalog_fact_bytes))
-            .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
-        check_fact_exchange_peak(&self.0, fact_bytes)
-            .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
-        Ok(())
-    }
-    pub(super) fn receive(
-        &mut self,
+
+    pub(super) fn validate_catalog_facts(
         needs: &[CatalogRelationNeed],
         facts: Box<[CatalogRelationFact]>,
     ) -> Result<Box<[CatalogRelationFact]>, SqlCompileError> {
         let needs = SqlNeedBatch::CatalogRelations(needs.to_vec().into_boxed_slice());
         let facts = SqlFactBatch::CatalogRelations(facts);
-        validate_and_account_facts(&needs, &facts, &mut self.0).map_err(|error| match error {
-            SqlCompileProgressError::Compile(error) => error,
-            SqlCompileProgressError::Protocol(error) => {
-                SqlCompileError::Compilation(error.to_string())
-            }
-        })?;
+        validate_facts(&needs, &facts)
+            .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
         let SqlFactBatch::CatalogRelations(facts) = facts else {
             unreachable!("same catalog batch")
         };
-        // As in SqlCompiler::finish, only the current exchange is budgeted.
-        // Retained compiler graph facts belong to the caller's WorkScope.
-        self.0.usage.exchange_bytes = 0;
         Ok(facts)
     }
 }
@@ -2780,12 +2623,7 @@ impl SqlCompiler {
         control.check()?;
         advance_step(
             request.first_step,
-            CompletionTracking {
-                catalog_discovery_rounds: 0,
-                seen_needs: BTreeSet::new(),
-                limits: request.limits,
-                usage: CompletionUsage::default(),
-            },
+            CompletionTracking::new(request.limits),
             control,
         )
     }
@@ -2801,9 +2639,9 @@ impl SqlCompiler {
         let SqlCompilation {
             needs,
             continuation,
-            mut tracking,
+            tracking,
         } = compilation;
-        validate_and_account_facts(&needs, &facts, &mut tracking)?;
+        validate_facts(&needs, &facts)?;
         let step = match (continuation, facts) {
             (
                 CompilerContinuation::TableSequence(state),
@@ -2848,10 +2686,6 @@ impl SqlCompiler {
                 .into());
             }
         };
-        // Need and Fact batches are protocol exchange values. The transition
-        // consumes both before publishing the next batch; compiler graph
-        // memory belongs to the caller's WorkScope reservation.
-        tracking.usage.exchange_bytes = 0;
         advance_step(step, tracking, control)
     }
 }
@@ -2877,7 +2711,6 @@ pub enum CompletionResource {
     Rounds,
     DistinctNeeds,
     BatchItems,
-    ExchangeBytes,
 }
 
 #[derive(Debug)]
@@ -3284,7 +3117,7 @@ fn advance_step(
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
     match step {
         CompilerStep::Need {
-            mut batch,
+            batch,
             continuation,
         } => {
             if batch.kind() != continuation.kind() {
@@ -3295,12 +3128,6 @@ fn advance_step(
                 .into());
             }
             reserve_need_batch(&mut tracking, &batch, continuation.is_catalog_discovery())?;
-            if let SqlNeedBatch::MaterializedViews(needs) = &mut batch
-                && let [need] = needs.as_mut()
-            {
-                need.answer_bytes =
-                    tracking.limits.max_exchange_bytes - tracking.usage.exchange_bytes;
-            }
             Ok(SqlCompileProgress::Incomplete(SqlCompilation {
                 needs: batch,
                 continuation,
@@ -3339,70 +3166,39 @@ fn advance_step(
     }
 }
 
-fn validate_and_account_facts(
+fn validate_facts(
     needs: &SqlNeedBatch,
     facts: &SqlFactBatch,
-    tracking: &mut CompletionTracking,
-) -> Result<(), SqlCompileProgressError> {
+) -> Result<(), CompletionProtocolError> {
     let expected_kind = needs.kind();
     let actual_kind = facts.kind();
     if expected_kind != actual_kind {
         return Err(CompletionProtocolError::FactBatchKindMismatch {
             expected: expected_kind,
             actual: actual_kind,
-        }
-        .into());
+        });
     }
     let expected = needs.ids().collect::<BTreeSet<_>>();
     let mut actual = BTreeSet::new();
     for id in facts.ids() {
         if !actual.insert(id) {
-            return Err(CompletionProtocolError::DuplicateFact(id).into());
+            return Err(CompletionProtocolError::DuplicateFact(id));
         }
         if !expected.contains(&id) {
-            return Err(CompletionProtocolError::UnexpectedFact(id).into());
+            return Err(CompletionProtocolError::UnexpectedFact(id));
         }
     }
     if facts.len() != expected.len() {
         if let Some(id) = expected.iter().find(|id| !actual.contains(id)) {
-            return Err(CompletionProtocolError::MissingFact(*id).into());
+            return Err(CompletionProtocolError::MissingFact(*id));
         }
         return Err(CompletionProtocolError::FactCountMismatch {
             expected: expected.len(),
             actual: facts.len(),
-        }
-        .into());
+        });
     }
 
-    validate_fact_semantics(needs, facts)?;
-    let request_bytes = needs.accounted_bytes()?;
-    let fact_bytes = facts.accounted_bytes()?;
-    let peak = check_fact_exchange_peak(tracking, fact_bytes)?;
-    tracking.usage.exchange_bytes =
-        peak.checked_sub(request_bytes)
-            .ok_or(CompletionProtocolError::ResourceCountOverflow(
-                CompletionResource::ExchangeBytes,
-            ))?;
-    Ok(())
-}
-
-fn check_fact_exchange_peak(
-    tracking: &CompletionTracking,
-    fact_bytes: u64,
-) -> Result<u64, CompletionProtocolError> {
-    let peak = tracking
-        .usage
-        .exchange_bytes
-        .checked_add(fact_bytes)
-        .ok_or(CompletionProtocolError::ResourceCountOverflow(
-            CompletionResource::ExchangeBytes,
-        ))?;
-    check_budget(
-        CompletionResource::ExchangeBytes,
-        tracking.limits.max_exchange_bytes,
-        peak,
-    )?;
-    Ok(peak)
+    validate_fact_semantics(needs, facts)
 }
 
 fn complete(
@@ -3495,13 +3291,6 @@ fn reserve_need_batch(
     let distinct = tracking.usage.distinct_needs.checked_add(count).ok_or(
         CompletionProtocolError::ResourceCountOverflow(CompletionResource::DistinctNeeds),
     )?;
-    let exchange_bytes = tracking
-        .usage
-        .exchange_bytes
-        .checked_add(needs.accounted_bytes()?)
-        .ok_or(CompletionProtocolError::ResourceCountOverflow(
-            CompletionResource::ExchangeBytes,
-        ))?;
     let discovery_rounds = tracking
         .catalog_discovery_rounds
         .checked_add(u32::from(catalog_discovery))
@@ -3526,16 +3315,10 @@ fn reserve_need_batch(
         tracking.limits.max_distinct_needs,
         distinct,
     )?;
-    check_budget(
-        CompletionResource::ExchangeBytes,
-        tracking.limits.max_exchange_bytes,
-        exchange_bytes,
-    )?;
     tracking.catalog_discovery_rounds = discovery_rounds;
     tracking.usage = CompletionUsage {
         rounds,
         distinct_needs: distinct,
-        exchange_bytes,
     };
     tracking.seen_needs.extend(batch_ids);
     Ok(())
@@ -3962,158 +3745,6 @@ fn connector_payload_matches_binding(
         && payload.header().category() == category
 }
 
-fn catalog_relation_need_bytes(need: &CatalogRelationNeed) -> Result<u64, CompletionProtocolError> {
-    checked_sum([
-        table_identity_bytes(&need.relation),
-        catalog_selection_bytes(need.selection.as_deref()),
-        quoted_metadata_binding_bytes(need.quoted_metadata_binding()),
-    ])
-}
-
-fn table_identity_bytes(identity: &TableIdentity) -> Result<u64, CompletionProtocolError> {
-    checked_sum([
-        checked_size(identity.catalog.capacity()),
-        checked_size(identity.namespace.capacity()),
-        checked_size(identity.table.capacity()),
-    ])
-}
-
-fn statistics_metric_bytes(metric: &StatisticsMetric) -> Result<u64, CompletionProtocolError> {
-    use StatisticsMetric::{
-        AverageSize, DataFileBytes, Maximum, Minimum, NullCount, RowCount, ThetaNdv,
-    };
-    match metric {
-        RowCount | DataFileBytes => Ok(0),
-        NullCount { column }
-        | Minimum { column }
-        | Maximum { column }
-        | AverageSize { column }
-        | ThetaNdv { column } => checked_size(column.len()),
-    }
-}
-
-fn connector_need_bytes(need: &ConnectorReadNeed) -> Result<u64, CompletionProtocolError> {
-    connector_request_dynamic_bytes(
-        &need.relation,
-        &need.columns,
-        &need.filter,
-        &need.predicates,
-    )
-}
-
-fn connector_request_dynamic_bytes(
-    relation: &ConnectorReadRelationNeed,
-    columns: &[ConnectorReadColumnNeed],
-    filter: &Constraint<u32>,
-    predicates: &[ConnectorReadPredicateNeed],
-) -> Result<u64, CompletionProtocolError> {
-    let columns = checked_sum([
-        checked_mul(
-            columns.len(),
-            std::mem::size_of::<ConnectorReadColumnNeed>(),
-        ),
-        checked_sum(columns.iter().map(|column| {
-            checked_sum([
-                checked_size(column.name.len()),
-                data_type_dynamic_bytes(column.engine_type.data_type()),
-            ])
-        })),
-    ])?;
-    let predicates = checked_sum([
-        checked_mul(
-            predicates.len(),
-            std::mem::size_of::<ConnectorReadPredicateNeed>(),
-        ),
-        checked_sum(
-            predicates
-                .iter()
-                .map(|predicate| connector_constraint_dynamic_bytes(&predicate.constraint)),
-        ),
-    ])?;
-    checked_sum([
-        connector_relation_dynamic_bytes(relation),
-        Ok(columns),
-        connector_constraint_dynamic_bytes(filter),
-        Ok(predicates),
-    ])
-}
-
-fn connector_relation_dynamic_bytes(
-    relation: &ConnectorReadRelationNeed,
-) -> Result<u64, CompletionProtocolError> {
-    let mut bytes = table_identity_bytes(relation.relation())?;
-    let variant = match relation {
-        ConnectorReadRelationNeed::Data { .. }
-        | ConnectorReadRelationNeed::FrozenInputSet { .. }
-        | ConnectorReadRelationNeed::Metadata { .. }
-        | ConnectorReadRelationNeed::Delta { .. }
-        | ConnectorReadRelationNeed::TableChanges { .. }
-        | ConnectorReadRelationNeed::PinnedFileSet { .. } => 0,
-        ConnectorReadRelationNeed::MvTarget {
-            target_table_uuid, ..
-        }
-        | ConnectorReadRelationNeed::MvContentTarget {
-            target_table_uuid, ..
-        } => checked_size(target_table_uuid.len())?,
-    };
-    bytes = checked_add(bytes, variant)?;
-    Ok(bytes)
-}
-
-fn connector_constraint_dynamic_bytes(
-    constraint: &Constraint<u32>,
-) -> Result<u64, CompletionProtocolError> {
-    let summary = match constraint.summary().domains() {
-        None => 0,
-        Some(domains) => checked_sum([
-            checked_mul(
-                domains.len(),
-                std::mem::size_of::<(u32, novarocks_connector_types::Domain)>(),
-            ),
-            checked_sum(domains.values().map(connector_domain_dynamic_bytes)),
-        ])?,
-    };
-    let assignments = checked_sum([
-        checked_mul(
-            constraint.assignments().len(),
-            std::mem::size_of::<(std::sync::Arc<str>, u32)>(),
-        ),
-        checked_sum(
-            constraint
-                .assignments()
-                .keys()
-                .map(|name| checked_size(name.len())),
-        ),
-    ])?;
-    checked_sum([
-        Ok(summary),
-        Ok(assignments),
-        connector_expression_dynamic_bytes(constraint.expression()),
-    ])
-}
-
-fn connector_domain_dynamic_bytes(
-    domain: &novarocks_connector_types::Domain,
-) -> Result<u64, CompletionProtocolError> {
-    use novarocks_connector_types::Bound;
-    checked_sum([
-        checked_mul(
-            domain.values().ranges().len(),
-            std::mem::size_of::<novarocks_connector_types::Range>(),
-        ),
-        checked_sum(domain.values().ranges().iter().flat_map(|range| {
-            [range.low(), range.high()]
-                .into_iter()
-                .map(|bound| match bound {
-                    Bound::Unbounded => Ok(0),
-                    Bound::Inclusive(value) | Bound::Exclusive(value) => {
-                        checked_size(value.payload_bytes())
-                    }
-                })
-        })),
-    ])
-}
-
 fn connector_expression_node_count(expression: &ConnectorExpression) -> usize {
     match expression {
         ConnectorExpression::Constant { .. } | ConnectorExpression::Variable { .. } => 1,
@@ -4126,564 +3757,6 @@ fn connector_expression_node_count(expression: &ConnectorExpression) -> usize {
                 .map(connector_expression_node_count)
                 .sum::<usize>()
         }
-    }
-}
-
-fn connector_expression_dynamic_bytes(
-    expression: &ConnectorExpression,
-) -> Result<u64, CompletionProtocolError> {
-    match expression {
-        ConnectorExpression::Constant { value, .. } => value
-            .as_ref()
-            .map_or(Ok(0), |value| checked_size(value.payload_bytes())),
-        ConnectorExpression::Variable { name, .. } => checked_size(name.len()),
-        ConnectorExpression::FieldDereference { target, .. } => checked_add(
-            std::mem::size_of::<ConnectorExpression>() as u64,
-            connector_expression_dynamic_bytes(target)?,
-        ),
-        ConnectorExpression::Call {
-            function,
-            arguments,
-            ..
-        } => checked_sum([
-            checked_size(function.as_str().len()),
-            checked_mul(
-                arguments.capacity(),
-                std::mem::size_of::<ConnectorExpression>(),
-            ),
-            checked_sum(arguments.iter().map(connector_expression_dynamic_bytes)),
-        ]),
-    }
-}
-
-fn system_table_need_bytes(need: &SystemTableSnapshotNeed) -> Result<u64, CompletionProtocolError> {
-    checked_sum([
-        checked_size(std::mem::size_of::<SystemTableSnapshotNeed>()),
-        checked_size(need.declaration.binding.catalog_name().len()),
-        checked_size(need.declaration.schema.len()),
-        checked_size(need.declaration.table.len()),
-        checked_size(std::mem::size_of_val(need.required_columns.as_ref())),
-        checked_size(std::mem::size_of_val(need.declaration.columns.as_ref())),
-        checked_size(std::mem::size_of_val(need.declaration.key_columns.as_ref())),
-        checked_sum(need.declaration.columns.iter().map(|column| {
-            checked_add(
-                checked_size(column.name.len())?,
-                function_value_type_bytes(&column.value_type)?,
-            )
-        })),
-        checked_sum(need.key_constraint.columns().values().map(|values| {
-            use crate::system_table::SystemTableKeyValues;
-            match values {
-                SystemTableKeyValues::Values(values) => checked_sum(values.iter().map(|value| {
-                    checked_add(
-                        checked_size(std::mem::size_of::<String>())?,
-                        checked_size(value.len())?,
-                    )
-                })),
-                _ => Ok(0),
-            }
-        })),
-    ])
-}
-
-fn catalog_fact_bytes(fact: &CatalogRelationFact) -> Result<u64, CompletionProtocolError> {
-    let relation = table_identity_bytes(&fact.relation)?;
-    let outcome = match &fact.outcome {
-        CatalogRelationOutcome::SystemTable(Ok(declaration)) => checked_sum([
-            checked_size(std::mem::size_of_val(declaration.as_ref())),
-            checked_size(declaration.binding.catalog_name().len()),
-            checked_size(declaration.schema.len()),
-            checked_size(declaration.table.len()),
-            checked_size(std::mem::size_of_val(declaration.columns.as_ref())),
-            checked_size(std::mem::size_of_val(declaration.key_columns.as_ref())),
-            checked_sum(declaration.columns.iter().map(|column| {
-                checked_add(
-                    checked_size(column.name.len())?,
-                    function_value_type_bytes(&column.value_type)?,
-                )
-            })),
-        ])?,
-        CatalogRelationOutcome::SystemTable(Err(_)) => checked_size(std::mem::size_of::<
-            crate::system_table::SystemTableLookupError,
-        >())?,
-        CatalogRelationOutcome::Missing { reason, .. } => checked_size(reason.len())?,
-        CatalogRelationOutcome::SelectionRefused(error) => checked_sum([
-            checked_size(std::mem::size_of::<crate::analyze_error::AnalyzeError>()),
-            checked_size(error.message().len()),
-        ])?,
-        CatalogRelationOutcome::View(view) => checked_add(
-            view_fact_bytes(view)?,
-            fact.view_owner().map_or(Ok(0), subject_bytes)?,
-        )?,
-        CatalogRelationOutcome::Resolved(table) => {
-            let catalog_columns = checked_sum([
-                checked_mul(
-                    table.catalog.columns.capacity(),
-                    std::mem::size_of::<novarocks_catalog_types::schema::ColumnDef>(),
-                ),
-                checked_sum(table.catalog.columns.iter().map(column_def_bytes)),
-                checked_mul(
-                    table.catalog.hidden_columns.capacity(),
-                    std::mem::size_of::<novarocks_catalog_types::schema::ColumnDef>(),
-                ),
-                checked_sum(table.catalog.hidden_columns.iter().map(column_def_bytes)),
-            ])?;
-            let planner = table.planner.completion_retained_bytes().ok_or(
-                CompletionProtocolError::ResourceCountOverflow(CompletionResource::ExchangeBytes),
-            )?;
-            checked_sum([
-                table_identity_bytes(&table.catalog.identity),
-                Ok(catalog_columns),
-                Ok(planner),
-                table.derived_view.as_deref().map_or(Ok(0), |view| {
-                    checked_sum([
-                        arc_slice_bytes::<crate::catalog::SqlDerivedView>(1),
-                        table_identity_bytes(&view.identity),
-                        arc_slice_bytes::<u8>(view.raw_sql.len()),
-                        view_columns_bytes(&view.columns),
-                    ])
-                }),
-            ])?
-        }
-    };
-    checked_sum([
-        Ok(std::mem::size_of::<CatalogRelationFact>() as u64),
-        Ok(relation),
-        catalog_selection_bytes(fact.selection.as_deref()),
-        quoted_metadata_binding_bytes(fact.quoted_metadata_binding()),
-        view_catalog_qualifications_bytes(fact.view_qualifications()),
-        Ok(outcome),
-    ])
-}
-
-fn quoted_metadata_binding_bytes(
-    binding: Option<&novarocks_connector_types::LocalConnectorBindingKey>,
-) -> Result<u64, CompletionProtocolError> {
-    if let Some(binding) = binding {
-        checked_sum([
-            checked_size(std::mem::size_of_val(binding)),
-            checked_size(binding.catalog_name().len()),
-        ])
-    } else {
-        Ok(0)
-    }
-}
-
-fn view_catalog_qualifications_bytes(
-    qualifications: Option<&super::CatalogQualifications>,
-) -> Result<u64, CompletionProtocolError> {
-    let Some(qualifications) = qualifications else {
-        return Ok(0);
-    };
-    let entries = qualifications.entries().map(|(instance, qualification)| {
-        let observation = match qualification {
-            super::CatalogQualification::Ready { connector, binding } => checked_sum([
-                checked_size(connector.as_str().len()),
-                checked_size(binding.catalog_name().len()),
-            ])?,
-            _ => 0,
-        };
-        checked_sum([
-            checked_size(std::mem::size_of_val(instance)),
-            checked_size(std::mem::size_of_val(qualification)),
-            checked_size(instance.as_str().len()),
-            Ok(observation),
-        ])
-    });
-    checked_sum([
-        checked_size(std::mem::size_of_val(qualifications)),
-        checked_sum(entries),
-    ])
-}
-
-fn catalog_selection_bytes(
-    selection: Option<&CatalogTableSelection>,
-) -> Result<u64, CompletionProtocolError> {
-    use crate::planning::catalog::SqlTimeTravelSelection;
-    use novarocks_sql_parser::ast::{Expr, LiteralKind};
-    let Some(selection) = selection else {
-        return Ok(0);
-    };
-    let end = selection
-        .version
-        .end
-        .as_deref()
-        .expect("closed time travel selection has an end expression");
-    let source_bytes = match end {
-        Expr::Literal(literal) => match &literal.kind {
-            LiteralKind::Long {
-                spelling: value, ..
-            }
-            | LiteralKind::String(value) => value.len(),
-            _ => unreachable!("closed time travel selection has a numeric or string literal"),
-        },
-        _ => unreachable!("closed time travel selection has a literal expression"),
-    };
-    checked_sum([
-        checked_size(std::mem::size_of::<CatalogTableSelection>()),
-        checked_size(std::mem::size_of::<Expr>()),
-        checked_size(source_bytes),
-        checked_size(match &selection.key {
-            SqlTimeTravelSelection::NamedReference(name) => name.len(),
-            SqlTimeTravelSelection::SnapshotId(_) | SqlTimeTravelSelection::TimestampMillis(_) => 0,
-        }),
-    ])
-}
-
-fn subject_bytes(
-    subject: &novarocks_access_control::AccessSubject,
-) -> Result<u64, CompletionProtocolError> {
-    checked_sum([
-        arc_slice_bytes::<u8>(subject.user().len()),
-        checked_mul(subject.groups().len(), std::mem::size_of::<String>()),
-        checked_sum(
-            subject
-                .groups()
-                .iter()
-                .map(|group| checked_size(group.capacity())),
-        ),
-    ])
-}
-
-fn view_fact_bytes(view: &SqlViewDefinition) -> Result<u64, CompletionProtocolError> {
-    checked_sum([
-        arc_slice_bytes::<SqlViewDefinition>(1),
-        match &view.execution_mode {
-            novarocks_connector_types::ViewExecutionMode::Invoker => Ok(0),
-            novarocks_connector_types::ViewExecutionMode::Definer { owner } => {
-                arc_slice_bytes::<u8>(owner.len())
-            }
-        },
-        table_identity_bytes(&view.identity),
-        arc_slice_bytes::<u8>(view.version.len()),
-        arc_slice_bytes::<u8>(view.raw_sql.len()),
-        arc_slice_bytes::<u8>(view.default_catalog.len()),
-        arc_slice_bytes::<u8>(view.default_database.len()),
-        view_columns_bytes(&view.columns),
-    ])
-}
-
-fn view_columns_bytes(
-    columns: &[crate::catalog::SqlViewColumn],
-) -> Result<u64, CompletionProtocolError> {
-    checked_sum([
-        arc_slice_bytes::<crate::catalog::SqlViewColumn>(columns.len()),
-        checked_sum(columns.iter().map(|column| {
-            checked_sum([
-                arc_slice_bytes::<u8>(column.name.len()),
-                function_value_type_bytes(&column.value_type),
-            ])
-        })),
-    ])
-}
-
-/// Conservative structural retention, as with table facts; this is neither
-/// allocator measurement nor a second capacity authority for type storage.
-fn arc_slice_bytes<T>(len: usize) -> Result<u64, CompletionProtocolError> {
-    std::alloc::Layout::array::<T>(len)
-        .ok()
-        .and_then(|layout| novarocks_scalar_types::owned_resources::layout::arc_layout(layout).ok())
-        .ok_or(CompletionProtocolError::ResourceCountOverflow(
-            CompletionResource::ExchangeBytes,
-        ))
-        .and_then(|layout| checked_size(layout.size()))
-}
-
-fn function_value_type_bytes(
-    value: &novarocks_scalar_types::FunctionValueType,
-) -> Result<u64, CompletionProtocolError> {
-    representation_bytes(
-        novarocks_scalar_types::owned_resources::type_representation::function_value_type_retained_bytes(value),
-    )
-}
-fn representation_bytes(bytes: Option<usize>) -> Result<u64, CompletionProtocolError> {
-    bytes
-        .ok_or(CompletionProtocolError::ResourceCountOverflow(
-            CompletionResource::ExchangeBytes,
-        ))
-        .and_then(checked_size)
-}
-
-fn statistics_fact_bytes(fact: &StatisticsFact) -> Result<u64, CompletionProtocolError> {
-    use novarocks_connector_types::{
-        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-    };
-
-    let coverage_bytes = checked_sum([
-        checked_mul(fact.metrics.len(), std::mem::size_of::<StatisticsMetric>()),
-        checked_sum(fact.metrics.iter().map(statistics_metric_bytes)),
-    ])?;
-    let dynamic = match &fact.evidence {
-        DmlStatisticsEvidence::Missing { label, reason, .. } => checked_sum([
-            checked_size(label.capacity()),
-            checked_size(reason.capacity()),
-        ])?,
-        DmlStatisticsEvidence::Fatal { label, failure, .. } => {
-            let failure = match failure {
-                crate::planning::dml::DmlStatisticsFailure::CorruptEvidence(message) => {
-                    checked_size(message.capacity())?
-                }
-                _ => 0,
-            };
-            checked_add(checked_size(label.capacity())?, failure)?
-        }
-        DmlStatisticsEvidence::Available {
-            label,
-            columns,
-            evidence,
-            ..
-        } => {
-            let column_bytes = checked_sum([
-                checked_mul(
-                    columns.capacity(),
-                    std::mem::size_of::<novarocks_catalog_types::schema::ColumnDef>(),
-                ),
-                checked_sum(columns.iter().map(column_def_bytes)),
-            ])?;
-            let mut metric_bytes = checked_mul(
-                evidence.metrics().len(),
-                std::mem::size_of::<(StatisticsMetric, StatisticsMetricState)>(),
-            )?;
-            for (metric, state) in evidence.metrics() {
-                metric_bytes = checked_add(metric_bytes, statistics_metric_bytes(metric)?)?;
-                let state_bytes = match state {
-                    StatisticsMetricState::Available(observation) => {
-                        let value = match observation.value() {
-                            StatisticsMetricValue::Bytes(bytes) => checked_size(bytes.len())?,
-                            _ => std::mem::size_of::<StatisticsMetricValue>() as u64,
-                        };
-                        let source = match observation.source() {
-                            StatisticsMetricSource::Connector(value) => checked_size(value.len())?,
-                            _ => 0,
-                        };
-                        checked_sum([
-                            Ok(value),
-                            Ok(source),
-                            checked_size(observation.basis_version().as_bytes().len()),
-                        ])?
-                    }
-                    StatisticsMetricState::Missing(missing) => checked_size(missing.message.len())?,
-                    StatisticsMetricState::Error(error) => checked_size(error.message.len())?,
-                };
-                metric_bytes = checked_add(metric_bytes, state_bytes)?;
-            }
-            checked_sum([
-                checked_size(label.capacity()),
-                Ok(column_bytes),
-                checked_size(evidence.data_version().as_bytes().len()),
-                checked_size(evidence.evidence_revision().as_bytes().len()),
-                Ok(metric_bytes),
-            ])?
-        }
-    };
-    checked_sum([
-        Ok(std::mem::size_of::<StatisticsFact>() as u64),
-        Ok(coverage_bytes),
-        Ok(dynamic),
-    ])
-}
-
-fn materialized_view_facts_bytes(
-    facts: &[MaterializedViewFact],
-) -> Result<u64, SqlCompileProgressError> {
-    let mut total = 0u64;
-    for fact in facts {
-        total = checked_add(total, std::mem::size_of::<MaterializedViewFact>() as u64)?;
-        match &fact.outcome {
-            MaterializedViewOutcome::Missing { reason } => {
-                total = checked_add(total, checked_size(reason.len())?)?;
-            }
-            MaterializedViewOutcome::Observed(definitions) => {
-                for definition in definitions {
-                    total = checked_add(total, definition.completion_retained_bytes()?)?;
-                }
-            }
-        }
-    }
-    Ok(total)
-}
-
-fn connector_fact_bytes(fact: &ConnectorReadFact) -> Result<u64, CompletionProtocolError> {
-    let contract = &fact.contract;
-    let dynamic = {
-        let schema = checked_sum([
-            checked_mul(
-                contract.schema.len(),
-                std::mem::size_of::<ConnectorReadColumnFact>(),
-            ),
-            checked_sum(contract.schema.iter().map(|field| {
-                checked_sum([
-                    connector_column_bytes(&field.column),
-                    data_type_dynamic_bytes(field.engine_type.data_type()),
-                    field
-                        .execution_type
-                        .as_ref()
-                        .map_or(Ok(0), |ty| data_type_dynamic_bytes(ty.data_type())),
-                ])
-            })),
-        ])?;
-        let predicates = checked_mul(
-            contract.predicates.len(),
-            std::mem::size_of::<ConnectorReadPredicateFact>(),
-        )?;
-        checked_sum([
-            connector_request_dynamic_bytes(
-                &contract.request.relation,
-                &contract.request.projection,
-                &contract.request.filter,
-                &contract.request.predicates,
-            ),
-            connector_reference_bytes(&contract.read),
-            checked_size(
-                contract
-                    .metadata_kind
-                    .as_ref()
-                    .map_or(0, |kind| kind.as_str().len()),
-            ),
-            Ok(schema),
-            Ok(predicates),
-            connector_properties_bytes(&contract.provided_properties),
-            checked_size(contract.coverage_evidence.len()),
-        ])?
-    };
-    checked_add(std::mem::size_of::<ConnectorReadFact>() as u64, dynamic)
-}
-
-fn connector_reference_bytes(
-    reference: &ConnectorReadReference,
-) -> Result<u64, CompletionProtocolError> {
-    let catalog = reference.binding.catalog_handle();
-    let table = reference.relation.table();
-    let view = reference.relation.view();
-    checked_sum([
-        checked_size(reference.binding.connector_name().as_str().len()),
-        checked_size(catalog.catalog_name().as_str().len()),
-        checked_size(reference.input_version.as_bytes().len()),
-        checked_size(table.header().connector_name().as_str().len()),
-        checked_size(table.header().catalog().catalog_name().as_str().len()),
-        checked_size(table.payload().len()),
-        checked_size(view.header().connector_name().as_str().len()),
-        checked_size(view.header().catalog().catalog_name().as_str().len()),
-        checked_size(view.payload().len()),
-    ])
-}
-
-fn connector_column_bytes(
-    column: &ConnectorColumnReference,
-) -> Result<u64, CompletionProtocolError> {
-    let payload = &column.column_payload;
-    checked_sum([
-        checked_size(payload.header().connector_name().as_str().len()),
-        checked_size(payload.header().catalog().catalog_name().as_str().len()),
-        checked_size(payload.payload().len()),
-    ])
-}
-
-fn connector_properties_bytes(
-    properties: &ProjectedReadProperties,
-) -> Result<u64, CompletionProtocolError> {
-    let distribution_values = match &properties.distribution {
-        ProjectedReadDistribution::Hash { keys, .. }
-        | ProjectedReadDistribution::BucketShuffle { keys, .. } => keys.len(),
-        _ => 0,
-    };
-    checked_sum([
-        checked_mul(distribution_values, std::mem::size_of::<u32>()),
-        checked_mul(
-            properties.ordering.len(),
-            std::mem::size_of::<ProjectedReadOrderingKey>(),
-        ),
-    ])
-}
-
-fn data_type_dynamic_bytes(
-    data_type: &arrow::datatypes::DataType,
-) -> Result<u64, CompletionProtocolError> {
-    representation_bytes(
-        novarocks_scalar_types::owned_resources::type_representation::arrow_type_dynamic_bytes(
-            data_type,
-        ),
-    )
-}
-#[cfg(test)]
-fn field_ref_bytes(field: &arrow::datatypes::FieldRef) -> Result<u64, CompletionProtocolError> {
-    representation_bytes(
-        novarocks_scalar_types::owned_resources::type_representation::arrow_field_retained_bytes(
-            field,
-        ),
-    )
-}
-
-fn column_def_bytes(
-    column: &novarocks_catalog_types::schema::ColumnDef,
-) -> Result<u64, CompletionProtocolError> {
-    checked_sum([
-        checked_size(column.name.capacity()),
-        data_type_dynamic_bytes(&column.data_type),
-        column
-            .write_default
-            .as_ref()
-            .map_or(Ok(0), column_default_bytes),
-        column.logical_type.as_ref().map_or(Ok(0), sql_type_bytes),
-    ])
-}
-
-fn column_default_bytes(
-    value: &novarocks_catalog_types::schema::ColumnDefault,
-) -> Result<u64, CompletionProtocolError> {
-    use novarocks_catalog_types::schema::ColumnDefault;
-    match value {
-        ColumnDefault::String(value) => checked_size(value.capacity()),
-        ColumnDefault::Binary(value) | ColumnDefault::Fixed { bytes: value, .. } => {
-            checked_size(value.capacity())
-        }
-        ColumnDefault::Struct(fields) => checked_sum([
-            checked_mul(
-                fields.capacity(),
-                std::mem::size_of::<(String, ColumnDefault)>(),
-            ),
-            checked_sum(fields.iter().map(|(name, value)| {
-                checked_sum([checked_size(name.capacity()), column_default_bytes(value)])
-            })),
-        ]),
-        ColumnDefault::Array(values) => checked_sum([
-            checked_mul(values.capacity(), std::mem::size_of::<ColumnDefault>()),
-            checked_sum(values.iter().map(column_default_bytes)),
-        ]),
-        ColumnDefault::Map(entries) => checked_sum([
-            checked_mul(
-                entries.capacity(),
-                std::mem::size_of::<(ColumnDefault, ColumnDefault)>(),
-            ),
-            checked_sum(entries.iter().map(|(key, value)| {
-                checked_sum([column_default_bytes(key), column_default_bytes(value)])
-            })),
-        ]),
-        _ => Ok(0),
-    }
-}
-
-fn sql_type_bytes(
-    value: &novarocks_catalog_types::schema::SqlType,
-) -> Result<u64, CompletionProtocolError> {
-    use novarocks_catalog_types::schema::SqlType;
-    match value {
-        SqlType::Array(element) => checked_sum([
-            Ok(std::mem::size_of::<SqlType>() as u64),
-            sql_type_bytes(element),
-        ]),
-        SqlType::Map(key, value) => checked_sum([
-            checked_mul(2, std::mem::size_of::<SqlType>()),
-            sql_type_bytes(key),
-            sql_type_bytes(value),
-        ]),
-        SqlType::Struct(fields) => checked_sum([
-            checked_mul(fields.capacity(), std::mem::size_of::<(String, SqlType)>()),
-            checked_sum(fields.iter().map(|(name, value)| {
-                checked_sum([checked_size(name.capacity()), sql_type_bytes(value)])
-            })),
-        ]),
-        _ => Ok(0),
     }
 }
 
@@ -4735,41 +3808,6 @@ fn validate_relation_identity(identity: &TableIdentity) -> Result<(), Completion
         )));
     }
     Ok(())
-}
-
-fn checked_sum(
-    values: impl IntoIterator<Item = Result<u64, CompletionProtocolError>>,
-) -> Result<u64, CompletionProtocolError> {
-    values
-        .into_iter()
-        .try_fold(0, |total, value| checked_add(total, value?))
-}
-
-fn checked_add(left: u64, right: u64) -> Result<u64, CompletionProtocolError> {
-    left.checked_add(right)
-        .ok_or(CompletionProtocolError::ResourceCountOverflow(
-            CompletionResource::ExchangeBytes,
-        ))
-}
-
-fn checked_mul(count: usize, size: usize) -> Result<u64, CompletionProtocolError> {
-    let count = u64::try_from(count).map_err(|_| {
-        CompletionProtocolError::ResourceCountOverflow(CompletionResource::ExchangeBytes)
-    })?;
-    let size = u64::try_from(size).map_err(|_| {
-        CompletionProtocolError::ResourceCountOverflow(CompletionResource::ExchangeBytes)
-    })?;
-    count
-        .checked_mul(size)
-        .ok_or(CompletionProtocolError::ResourceCountOverflow(
-            CompletionResource::ExchangeBytes,
-        ))
-}
-
-fn checked_size(bytes: usize) -> Result<u64, CompletionProtocolError> {
-    u64::try_from(bytes).map_err(|_| {
-        CompletionProtocolError::ResourceCountOverflow(CompletionResource::ExchangeBytes)
-    })
 }
 
 fn check_budget<T>(

@@ -187,7 +187,7 @@ fn source_fixture_work(
 /// One complete frozen read of `v0, v1` owned by `connector`.
 fn frozen_read(
     connector: &str,
-    unenforced: TupleDomain<ScanColumnId>,
+    unenforced: impl Into<novarocks_connector_types::ScanPredicate>,
     dynamic_filters: Vec<StaticScanDynamicFilter>,
 ) -> FrozenConnectorRead {
     frozen_read_kind(
@@ -200,7 +200,7 @@ fn frozen_read(
 
 fn frozen_read_kind(
     connector: &str,
-    unenforced: TupleDomain<ScanColumnId>,
+    unenforced: impl Into<novarocks_connector_types::ScanPredicate>,
     dynamic_filters: Vec<StaticScanDynamicFilter>,
     kind: ConnectorReadRelationKind,
 ) -> FrozenConnectorRead {
@@ -692,27 +692,37 @@ fn facts_about_a_column_assigned_twice_are_bound_at_its_first_ordinal() {
         )]))
         .unwrap()
     };
-    let runtime = test_support::connector_scan_runtime();
-    bind(
-        &runtime,
-        &recipe(&frozen_read("fixture", at(0), vec![])),
-        &layout(),
-    )
-    .expect("the first ordinal states the column's predicate");
+    for compact in [false, true] {
+        let predicate = |ordinal| {
+            let domain = at(ordinal);
+            if compact {
+                novarocks_connector_types::ScanPredicate::bindings(&domain)
+            } else {
+                domain.into()
+            }
+        };
+        let runtime = test_support::connector_scan_runtime();
+        bind(
+            &runtime,
+            &recipe(&frozen_read("fixture", predicate(0), vec![])),
+            &layout(),
+        )
+        .expect("the first ordinal states the column's predicate");
 
-    let runtime = test_support::connector_scan_runtime();
-    let error = refusal(
-        &runtime,
-        &recipe(&frozen_read("fixture", at(1), vec![])),
-        &layout(),
-    );
-    assert!(
-        error
-            .detail()
-            .contains("stated at ordinal 1 of a connector column first assigned at ordinal 0"),
-        "{error}"
-    );
-    assert_unregistered(&runtime);
+        let runtime = test_support::connector_scan_runtime();
+        let error = refusal(
+            &runtime,
+            &recipe(&frozen_read("fixture", predicate(1), vec![])),
+            &layout(),
+        );
+        assert!(
+            error
+                .detail()
+                .contains("stated at ordinal 1 of a connector column first assigned at ordinal 0"),
+            "{error}"
+        );
+        assert_unregistered(&runtime);
+    }
 }
 
 // The connector prunes nothing in this milestone, so a filtered read binds

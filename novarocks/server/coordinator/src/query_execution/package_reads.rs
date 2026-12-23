@@ -38,8 +38,8 @@ use novarocks_connector_types::{
     Bound, ConnectorReadDistribution, ConnectorReadMetadataKind, ConnectorReadOrderingKey,
     ConnectorReadProperties, ConnectorReadPublicFacts, ConnectorReadRelationRecipeDraft,
     ConnectorReadStaticFacts, ConnectorValue, ConnectorValueType, Domain, FrozenConnectorRead,
-    FrozenConnectorScan, Range, ScanColumnId, StaticScanAssignment, StaticScanDynamicFilter,
-    TupleDomain, ValueSet,
+    FrozenConnectorScan, Range, ScanColumnId, ScanPredicate, StaticScanAssignment,
+    StaticScanDynamicFilter, TupleDomain, ValueSet,
 };
 use novarocks_physical_plan::{
     ConnectorReadOccurrenceId, NodeKind, PhysicalNode, PhysicalPlan, Relation, RuntimeFilterId,
@@ -134,6 +134,7 @@ fn author_all(
     Ok(reads)
 }
 
+// Design: ADR-0375 (docs/adr/ADR-0375-share-scan-payloads-and-freeze-predicates-by-use.md)
 /// One scan's complete frozen read.
 fn author_read(
     filters: &[(RuntimeFilterId, &[ValueId])],
@@ -217,8 +218,10 @@ fn author_read(
     let frozen_scan = FrozenConnectorScan::try_new(
         recipe,
         assignments,
-        enforced,
-        unenforced,
+        // Workers bind columns by ordinal and type. The original domains stay
+        // in FrozenReadEncoding for planning and split enumeration.
+        ScanPredicate::bindings(&enforced),
+        ScanPredicate::bindings(&unenforced),
         encoding.remaining_expression.clone(),
         dynamic_filters,
     )

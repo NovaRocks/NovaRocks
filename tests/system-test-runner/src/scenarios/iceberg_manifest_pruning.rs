@@ -25,7 +25,7 @@ use super::iceberg_delete_applicability::{
 };
 use super::paimon::scan_statement_actor::ScanActor;
 use super::sql_execution_controls::{ManifestSplitOpenTarget, SqlIntentOwner, StatementSpec};
-use crate::actors::sql::{StatementFailure, StatementResult, TrinoValue};
+use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{
     Scenario, ScenarioContext, ScenarioDeclaration, ScenarioFeatures, ScenarioLaunchConfig,
 };
@@ -61,6 +61,22 @@ struct Phase {
     #[serde(default)]
     files: Vec<LiveFile>,
     independent_rows: Vec<(i64, i32, String)>,
+    ship_dates: Option<DateSnapshot>,
+}
+
+#[derive(Deserialize)]
+struct DateSnapshot {
+    table: String,
+    snapshot: i64,
+    files: Vec<DateFile>,
+}
+
+#[derive(Deserialize)]
+struct DateFile {
+    path: String,
+    lower: i32,
+    upper: i32,
+    rows: i64,
 }
 
 #[derive(Deserialize)]
@@ -88,6 +104,7 @@ struct Prepared {
     proxy: DelayedS3Proxy,
     labels: BTreeMap<String, String>,
     controls: Vec<Control>,
+    dates: DateSnapshot,
 }
 
 struct Fixture {
@@ -343,7 +360,8 @@ impl Scenario for IcebergManifestPruning {
             reference: None,
         });
         let receipt = produce_delete_receipt(&fixture.rest, root, deadline, MODE)?;
-        let phases: Vec<Phase> = serde_json::from_value(receipt.value["phase_controls"].clone())?;
+        let mut phases: Vec<Phase> =
+            serde_json::from_value(receipt.value["phase_controls"].clone())?;
         fs::write(
             root.join("manifest-pruning-input.json"),
             serde_json::to_vec_pretty(&json!({
@@ -392,7 +410,12 @@ impl Scenario for IcebergManifestPruning {
                 Control::new(root, label, phase, historical, check, &labels)
             })
             .collect::<Result<Vec<_>>>()?;
+        let dates = phases
+            .iter_mut()
+            .find_map(|phase| phase.ship_dates.take())
+            .context("date snapshot absent from manifest receipt")?;
         fixture.prepared = Some(Prepared {
+            dates,
             proxy,
             labels,
             controls,
@@ -456,6 +479,7 @@ impl Scenario for IcebergManifestPruning {
         for (index, control) in input.controls.iter().enumerate() {
             execute_control(context, &input.proxy, control, self.intent.take(index)?)?;
         }
+        verify_date_pruning(context, &input.proxy, &input.dates)?;
         await_resource_convergence(context, &baseline, "manifest pruning split operations")?;
         context.action("verified split-open object reads, historical and current row bags, profile, and cancelled manifest read exit");
         let image = context
@@ -492,6 +516,116 @@ impl Scenario for IcebergManifestPruning {
         let cleanup = reference.map_or(Ok(()), reference::ReferenceRun::cleanup);
         with_cleanup(cleanup, rest.shutdown())
     }
+}
+
+fn verify_date_pruning(
+    context: &mut ScenarioContext,
+    proxy: &DelayedS3Proxy,
+    dates: &DateSnapshot,
+) -> Result<()> {
+    let table = table_name(&dates.table)?;
+    let mut session =
+        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+    session.execute("SET SESSION novarocks_enable_scan_datacache = false")?;
+    session.execute("SET SESSION enable_dynamic_filtering = false")?;
+    session.execute("SET SESSION novarocks_explain_detail = 'CONTRACT'")?;
+    let mut objects = BTreeMap::new();
+    for file in &dates.files {
+        ensure!(
+            file.rows == 2 && file.lower <= file.upper,
+            "invalid date file metrics"
+        );
+        let label = format!("date-{}", file.lower);
+        proxy.label_object(&proxy_path(&file.path)?, &label)?;
+        // Date32 days for [1995-01-01, 1996-01-01).
+        let intersects = file.lower < 9496 && file.upper >= 9131;
+        objects.insert(label, intersects);
+    }
+    ensure!(
+        dates.files.len() == 3
+            && objects.len() == 3
+            && objects.values().filter(|&&hit| hit).count() == 1,
+        "expected three distinct date files with one candidate"
+    );
+    for (form, predicate) in [
+        (
+            "literal",
+            "d >= DATE '1995-01-01' AND d < DATE '1996-01-01'",
+        ),
+        (
+            "folded",
+            "d >= CAST('1995-01-01' AS DATE) AND d < date_add('year', 1, DATE '1995-01-01')",
+        ),
+    ] {
+        let sql = format!(
+            "SELECT count(*) FROM {table} FOR VERSION AS OF {} WHERE {predicate}",
+            dates.snapshot
+        );
+        for enabled in [false, true] {
+            session.execute(format!(
+                "SET SESSION novarocks_enable_connector_static_predicate_pushdown = {enabled}"
+            ))?;
+            let plan = released_rows(&session.execute(format!("EXPLAIN {sql}"))?)?;
+            let planning = proxy.take_event_log()?;
+            let result = session.execute(&sql)?;
+            let events = proxy.take_event_log()?;
+            let name = format!("date-{form}-{enabled}");
+            let count = match result.rows.as_slice() {
+                [row] => match row.as_slice() {
+                    [TrinoValue::Integer(n)] => *n,
+                    _ => anyhow::bail!("{name}: expected one BIGINT, got {row:?}"),
+                },
+                rows => anyhow::bail!("{name}: expected one result row, got {rows:?}"),
+            };
+            fs::write(
+                context.scenario_root().join(format!("{name}.json")),
+                serde_json::to_vec_pretty(&json!({
+                    "sql": sql, "pushdown": enabled, "plan": plan, "count": count,
+                    "before_query": event_rows(&planning), "query": event_rows(&events),
+                    "intersects": objects,
+                }))?,
+            )?;
+            ensure!(count == 2, "{name}: unexpected count");
+            let disposition = if enabled {
+                "pruning-only"
+            } else {
+                "not-offered"
+            };
+            ensure!(
+                plan.iter().any(|line| line.contains("connector-filter ")
+                    && line.contains(&format!("disposition={disposition}"))),
+                "{name}: incorrect filter"
+            );
+            if enabled {
+                for bound in ["[1995-01-01,+inf)", "(-inf,1996-01-01)"] {
+                    ensure!(
+                        plan.iter().any(|line| line.contains("column=d ")
+                            && line.contains(bound)
+                            && line.contains("null_allowed=false")),
+                        "{name}: missing range {bound}"
+                    );
+                }
+            }
+            for (label, intersects) in &objects {
+                let mut reads = events
+                    .iter()
+                    .filter(|e| e.method == Method::GET && e.object_id.as_ref() == Some(label));
+                if enabled && !intersects {
+                    ensure!(
+                        !reads.any(|e| e.kind == DelayedS3EventKind::Arrived),
+                        "{name}: requested excluded {label}"
+                    );
+                } else {
+                    ensure!(
+                        reads.any(|e| e.kind == DelayedS3EventKind::BodyComplete && e.bytes > 0),
+                        "{name}: missing completed GET for {label}"
+                    );
+                }
+            }
+        }
+    }
+    context.action("verified literal and folded date ranges against pinned file metrics and four sets of data GETs");
+    Ok(())
 }
 
 fn event_rows(events: &[DelayedS3Event]) -> Vec<Value> {
@@ -753,6 +887,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let phase = Phase {
             case: "old".into(),
+            ship_dates: None,
             table: "producer.ns.orders".into(),
             snapshot: 48377,
             manifest_list: "s3://warehouse/manifest-list.avro".into(),

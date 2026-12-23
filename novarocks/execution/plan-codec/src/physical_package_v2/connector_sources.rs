@@ -123,6 +123,7 @@ struct SchemaRow<'source> {
 struct ScanRow<'source> {
     node: p::NodeId,
     source: &'source c::FrozenConnectorRead,
+    relation: &'source c::ConnectorReadRelationPayload,
     schema: u32,
     source_shape_schema: u32,
     source_facts: u32,
@@ -238,6 +239,7 @@ enum Event<'source> {
     Scan {
         node: p::NodeId,
         source: &'source c::FrozenConnectorRead,
+        relation: &'source c::ConnectorReadRelationPayload,
     },
     Writer {
         node: p::NodeId,
@@ -265,7 +267,7 @@ impl Event<'_> {
             },
             Self::Scan { source, .. } => Counts {
                 connectors: 1,
-                payloads: add(2, source.scan().recipe().columns().len())?,
+                payloads: source.scan().recipe().columns().len(),
                 schemas: 2,
                 scans: 1,
                 field_ids: add(
@@ -348,9 +350,16 @@ fn visit_sources<'source>(
         }
     }
     for (node, source) in package.scans() {
+        // Package validation ties the detached recipe to this exact scan relation.
+        let Some(p::NodeKind::Scan { relation, .. }) =
+            package.fragment().nodes().get(node).map(|node| &node.kind)
+        else {
+            return Err(invalid("frozen read has no scan relation"));
+        };
         visitor.capture(
             Event::Scan {
                 node: *node,
+                relation: &relation.read().relation,
                 source,
             },
             budget,
@@ -695,12 +704,14 @@ impl<'source> SourceVisitor<'source> for FillPass<'_, '_, 'source, '_> {
                     work.step()?;
                 }
             }
-            Event::Scan { node, source } => {
+            Event::Scan {
+                node,
+                source,
+                relation,
+            } => {
                 let recipe = source.scan().recipe();
                 self.sources
                     .connector(ConnectorBindingSource::Read(recipe.binding()), work)?;
-                self.sources.payload(recipe.relation().table(), work)?;
-                self.sources.payload(recipe.relation().view(), work)?;
                 for field in recipe.columns() {
                     self.sources.payload(field, work)?;
                 }
@@ -759,6 +770,7 @@ impl<'source> SourceVisitor<'source> for FillPass<'_, '_, 'source, '_> {
                     })?;
                 }
                 self.sources.scans.push(ScanRow {
+                    relation,
                     node,
                     source,
                     schema: schema_id,
@@ -880,6 +892,7 @@ impl<'source, 'ids> ConnectorSources<'source, 'ids> {
         }
         for row in &self.scans {
             out.scans.push(ReadScanSource {
+                relation: row.relation,
                 node: row.node,
                 read: row.source,
                 schema_id: row.schema,
