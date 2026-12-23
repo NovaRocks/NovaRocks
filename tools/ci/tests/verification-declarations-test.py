@@ -23,7 +23,7 @@ import unittest
 import tempfile
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verification.declarations import native_selector_requests, sql_scope, validate_declarations
+from verification.declarations import native_selector_requests, sql_scope, system_scope, validate_declarations
 
 
 def metadata(ignored=None):
@@ -46,6 +46,22 @@ BINDINGS = {'schema': 2, 'binaries': {'native-binary': {'package-id': 'pkg-id'}}
 
 
 class Declarations(unittest.TestCase):
+    def test_system_scope_uses_registration_order_and_preserves_paused_conditions(self):
+        def case(name, explicit=False, reason=None):
+            return dict(name=name, id='system-scenario:' + name, explicit=explicit,
+                        default=not explicit and not reason, paused=bool(reason), paused_reason=reason,
+                        launch_profile='fault-scenario', owned_inputs=[dict(path='probe.rs', kind='member')],
+                        declaration=dict(conditions=dict(workers=3)))
+        rows = [case('z'), case('a', True), case('p', True, 'unsupported')]
+        document = dict(schema=1, scenarios=rows, batch_requirements=[dict(members=[rows[0]['id']])])
+        self.assertEqual(system_scope(document), rows)
+        for invalid in (rows[0], dict(rows[1], default=True), dict(rows[2], paused_reason=''),
+                        dict(rows[1], launch_profile=''), dict(rows[0], explicit=0)):
+            with self.assertRaises(ValueError):
+                system_scope(dict(document, scenarios=rows[:1] + [invalid]))
+        with self.assertRaises(ValueError):
+            system_scope(dict(document, scenarios=[]))
+
     def test_sql_scope_preserves_multiplicity_and_categories(self):
         def suite(name, *flags):
             return dict(name=name, cases=[

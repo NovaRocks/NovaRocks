@@ -30,3 +30,65 @@ fn probe_and_cleanup_observe_the_original_payload_group_exit() {
         outcome.release_diagnostics().unwrap();
     }
 }
+
+#[test]
+fn original_exit_and_failure_origins_must_agree_before_client_collection() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("cleanup.json"),
+        json!({"complete":false, "errors":[], "awaiting_original_cluster_exit":true}).to_string(),
+    )
+    .unwrap();
+    for sources in [
+        vec!["assertion"],
+        vec!["service"],
+        vec!["preparation", "cleanup"],
+    ] {
+        let failures = sources
+            .iter()
+            .map(|source| json!({"source":source, "phase":"probe"}))
+            .collect::<Vec<_>>();
+        fs::write(
+            root.path().join("result.json"),
+            json!({"exit":1,"status":"FAIL","failures":failures}).to_string(),
+        )
+        .unwrap();
+        let error = client_result(root.path(), Some(1)).unwrap_err();
+        assert_eq!(
+            serde_json::to_value(failures::causes(&error)).unwrap(),
+            json!(failures)
+        );
+        let error = client_result(root.path(), Some(0)).unwrap_err();
+        assert_eq!(failures::causes(&error)[0].source, Source::Unknown);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn first_cleanup_is_not_replaced_by_a_later_success() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(
+        root.path().join("result.json"),
+        json!({"exit":1,"status":"FAIL","failures":[{"source":"assertion","phase":"rows"}]})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.path().join("cleanup.json"),
+        json!({"complete":false,"errors":["close failed"]}).to_string(),
+    )
+    .unwrap();
+    let error = client_result(root.path(), Some(1)).unwrap_err();
+    fs::write(
+        root.path().join("cleanup.json"),
+        json!({"complete":true,"errors":[]}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        failures::causes(&error)
+            .iter()
+            .map(|f| f.source)
+            .collect::<Vec<_>>(),
+        [Source::Assertion, Source::Cleanup]
+    );
+}

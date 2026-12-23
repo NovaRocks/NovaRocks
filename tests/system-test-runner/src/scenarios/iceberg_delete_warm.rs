@@ -86,6 +86,7 @@ impl Scenario for IcebergDeleteWarmConcurrent {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::member(file!())
             .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_programs(&["python3"])
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
             .with_heavy(crate::scenarios::declarations::PRIVATE_REST_SPARK)

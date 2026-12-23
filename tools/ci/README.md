@@ -321,10 +321,28 @@ nightly, Miri, rust-src and its offline standard library first.
 Read `logs/ci-full/<run>/summary.md`, `declarations.json`, `invocations/`,
 `collection/` and the native results together. Collection continues only after
 complete, safely terminated assertions. Applicable default dispositions retain
-the original failure. Full always blocks on raw failures and currently returns
-nonzero for missing explicit System coverage even after passing all
-connected stages. `--from <run-directory>` writes only a fresh SQL report under
+the original failure. Full blocks on every raw failure. A connected scope in
+`request.json` identifies available dispatch support. Only the original
+`outcome.json` and same-run member records establish completion. `--from <run-directory>` writes only a fresh SQL report under
 `logs/ci-reclassify/`. Preserve the original directory for triage.
+
+The manual System stage selects the native default or, for full, every
+unpaused scenario in registration order. Check `system/dispatch.json` for the
+ordered plan, profile batches and individual calls. A single read-only
+`--check-run-inputs` must bind the entire selection before the first child.
+Inspect `system/input-issues.json` on refusal. Supply the prepared images,
+receipts and mounts described in the [System guide](../../tests/system-test-runner/README.md).
+Each child receives its own bindings and one `--only` under
+`test-run.py functional-side`. Inspect the journal, original failure sources,
+executor wait, wrapper exit, registration closure and teardown together.
+Only confirmed assertions with successful cleanup can continue collection.
+A later cleanup retry cannot erase the initial failure.
+
+History rechecks the raw attachment and invocation materials under the saved
+run. It compares the separate harness `history_sha256`, template, declared
+environment, platform and member inputs. Fixed endpoints, role connections,
+image identities and client versions remain significant. Retain the original
+tree privately. Unknown conditions cannot establish a passing ancestor.
 
 The SQL loop checks discovery and each invocation against the unfiltered
 declaration. Default includes regular cases. Full includes every active case

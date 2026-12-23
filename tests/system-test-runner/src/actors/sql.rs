@@ -140,6 +140,14 @@ fn integer_type(result: &StatementResult, index: usize) -> Result<()> {
 }
 
 pub(crate) fn single_integer(result: &StatementResult) -> Result<i64> {
+    check_single_integer(result).map_err(|e| {
+        crate::failures::Source::Assertion
+            .at("single_integer")
+            .attach(e)
+    })
+}
+
+fn check_single_integer(result: &StatementResult) -> Result<i64> {
     ensure!(
         result.columns.len() == 1 && result.rows.len() == 1,
         "expected exactly one integer column and row, got {result:?}"
@@ -152,6 +160,14 @@ pub(crate) fn single_integer(result: &StatementResult) -> Result<i64> {
 }
 
 pub(crate) fn integer_column(result: &StatementResult) -> Result<Vec<i64>> {
+    check_integer_column(result).map_err(|e| {
+        crate::failures::Source::Assertion
+            .at("integer_column")
+            .attach(e)
+    })
+}
+
+fn check_integer_column(result: &StatementResult) -> Result<Vec<i64>> {
     ensure!(
         result.columns.len() == 1,
         "expected exactly one integer column, got {result:?}"
@@ -168,6 +184,14 @@ pub(crate) fn integer_column(result: &StatementResult) -> Result<Vec<i64>> {
 }
 
 pub(crate) fn expect_update_count(result: &StatementResult, expected: u64) -> Result<()> {
+    check_expect_update_count(result, expected).map_err(|e| {
+        crate::failures::Source::Assertion
+            .at("expect_update_count")
+            .attach(e)
+    })
+}
+
+fn check_expect_update_count(result: &StatementResult, expected: u64) -> Result<()> {
     ensure!(
         result.is_completion() && result.update_count == Some(expected),
         "expected command updateCount={expected}, got {result:?}"
@@ -192,12 +216,19 @@ pub(crate) fn expect_error<'a>(
     name: &str,
 ) -> Result<&'a TrinoError> {
     let StatementFailure::Trino(error) = failure else {
-        anyhow::bail!("expected SQL error {code} {name}, got {failure}");
+        return Err(crate::failures::Source::Service
+            .at("statement")
+            .attach(anyhow::anyhow!(
+                "expected SQL error {code} {name}, got {failure}"
+            )));
     };
-    ensure!(
-        error.error_code == code && error.error_name == name,
-        "expected SQL error {code} {name}, got {failure}"
-    );
+    if error.error_code != code || error.error_name != name {
+        return Err(crate::failures::Source::Assertion
+            .at("sql-error")
+            .attach(anyhow::anyhow!(
+                "expected SQL error {code} {name}, got {failure}"
+            )));
+    }
     Ok(error)
 }
 
@@ -243,7 +274,10 @@ mod tests {
         assert_eq!(single_integer(&values).unwrap(), 4);
         values.rows.push(vec![TrinoValue::Integer(-2)]);
         assert_eq!(integer_column(&values).unwrap(), vec![4, -2]);
-        assert!(single_integer(&values).is_err());
+        assert_eq!(
+            crate::failures::causes(&single_integer(&values).unwrap_err())[0].source,
+            crate::failures::Source::Assertion
+        );
         assert!(single_integer(&result(TrinoValue::Text("4".into()), "varchar")).is_err());
         assert!(single_integer(&result(TrinoValue::Null, "bigint")).is_err());
         assert!(single_integer(&result(TrinoValue::Integer(4), "varchar")).is_err());
@@ -286,7 +320,11 @@ mod tests {
             StatementFailure::Transport(wire.into()),
             StatementFailure::Deadline,
         ] {
-            assert!(expect_error(&local, 3, "USER_CANCELED").is_err());
+            assert_eq!(
+                crate::failures::causes(&expect_error(&local, 3, "USER_CANCELED").unwrap_err())[0]
+                    .source,
+                crate::failures::Source::Service
+            );
         }
     }
 }

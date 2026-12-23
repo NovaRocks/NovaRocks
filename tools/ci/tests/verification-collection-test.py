@@ -169,13 +169,28 @@ class Collection(unittest.TestCase):
     def test_system_native_fail_and_pass_both_need_complete_cleanup(self):
         for failed in (False, True):
             value = self.fixture()
-            path = value.system(code=int(failed), outcome="failed" if failed else "passed")
+            path = value.system(code=int(failed), attempt_id=value.root.name, outcome="failed" if failed else "passed")
             invocation = json.loads(path.read_text())
             invocation["attempt_id"] = value.root.name
             value.put("invocations/0001-test.json", invocation)
             self.assertTrue(check("invocation", path, int(failed))["safe_to_continue"])
             value.put("scenario-teardown.json", {"schema": 1, "fixture": {"teardown": {"status": "failed"}}, "cluster": {"shutdown": "ok"}})
             self.assertFalse(check("invocation", path, int(failed))["safe_to_continue"])
+
+    def test_system_collection_requires_only_assertions_and_independent_settlement(self):
+        for sources in (['assertion'], [], ['assertion', 'service'], ['assertion', 'cleanup'],
+                        ['preparation'], ['driver'], ['timeout'], ['observation'], ['unknown']):
+            with self.subTest(sources=sources):
+                value = self.fixture()
+                path = value.system(code=1, outcome='failed', attempt_id=value.root.name, sources=sources)
+                result = check('invocation', path, 1)
+                self.assertEqual(result['safe_to_continue'], sources == ['assertion'], result)
+                if not sources:
+                    self.assertIn('System unknown failure: system-scenario:test', result['blockers'])
+                data = json.loads(path.read_text())
+                data['wrapper_exit'] = 2
+                value.put(path, data)
+                self.assertFalse(check('invocation', path, 1)['safe_to_continue'])
 
     def test_system_unknown_cancelled_and_contradictory_results_stop(self):
         for code, outcome in ((0, "Passed"), (1, "passed"), (0, "failed"), (137, "failed"), (23, "failed")):

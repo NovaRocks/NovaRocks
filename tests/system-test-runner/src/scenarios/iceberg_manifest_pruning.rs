@@ -272,6 +272,7 @@ impl Scenario for IcebergManifestPruning {
         let mut declaration = ScenarioDeclaration::member(file!())
             .with_workers(super::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_programs(&["python3", "mvn", "java"])
             .with_references(&[ReferenceInput::TrinoImage])
             .with_environment(super::declarations::DOCKER_ENVIRONMENT)
             .with_environment(&[

@@ -682,31 +682,56 @@ def read_rust(root, attempt_id, declarations=(), *, run_id=None, preparation=Non
     return observations, errors
 
 
-def _system_process_owner(path, journal, invocation):
+def system_native_exit(native, argv):
+    """Return only a native wait observed by the owner of this command."""
+    waited, code = native.get("wait_status"), native.get("returncode")
+    if (not argv or native.get("argv") != argv or not native.get("finished_at")
+            or type(waited) is not int or type(code) is not int
+            or not (os.WIFEXITED(waited) or os.WIFSIGNALED(waited))
+            or os.waitstatus_to_exitcode(waited) != code):
+        raise ValueError("System process owner did not witness the native command exit")
+    return code
+
+
+def _registered_process_closed(record):
+    final = record.get("final") or {}
+    return (record.get("complete") is True and not record.get("violations")
+            and final.get("cleanup_complete") is True and final.get("errors") == []
+            and final.get("owner_lost") is False and final.get("startup_error") is None
+            and type(final.get("status_raw")) is int)
+
+
+def _system_process_owner(journal, invocation, errors, refs):
     materials = invocation["materials"]
     owner_facts = {}
     for key in ("process_exit", "process_cleanup"):
         if key in materials and journal.get(key) == materials[key]:
-            owner_facts[key] = _owned_material(path.parent, materials[key], path.parent.parent)
-    exited, cleanup = False, "unknown"
+            owner_facts[key] = refs[key]
+    exited, cleanup, monitors = False, "unknown", []
     try:
         native = json.loads(owner_facts["process_exit"].read_text())
-        waited = native.get("wait_status")
-        code = native.get("returncode")
-        exited = (native.get("argv") == invocation.get("native_argv")
-                  and type(waited) is int and type(code) is int
-                  and (os.WIFEXITED(waited) or os.WIFSIGNALED(waited))
-                  and os.waitstatus_to_exitcode(waited) == code
-                  and invocation.get("exit", {}).get("code") in {None, code}
-                  and bool(native.get("finished_at")))
+        code = system_native_exit(native, invocation.get("native_argv"))
+        exited = invocation.get("exit", {}).get("code") in {None, code}
         if not exited:
-            return False, "unknown", owner_facts
-        summary = read_json(owner_facts["process_cleanup"])
+            return False, "unknown", owner_facts, monitors
+        if native.get("errors") or native.get("cancelled") or native.get("display", {}).get("errors"):
+            errors.append("System supervisor reported errors or cancellation")
+        if invocation["kind"] == "system-scenario" and (
+                native.get("started") is not True or native.get("errors") != []
+                or native.get("cancelled") != []):
+            errors.append("missing System supervisor state")
+        summary_path = owner_facts["process_cleanup"]
+        summary = read_json(summary_path)
+        if invocation["kind"] == "system-scenario":
+            monitors = [str(_owned_material(summary_path.parent, row["path"], summary_path.parent))
+                        for row in summary["records"]]
         if (summary.get("registration_closed") is True and summary.get("complete") is True
                 and summary.get("errors") == [] and summary.get("late_registrations") == []):
-            if summary.get("ok") is True:
-                cleanup = "ok"
-            elif summary.get("records") and all(
+            if summary.get("ok") is True and all(
+                    _registered_process_closed(record) for record in summary["records"]):
+                if all(read_monitor_cleanup(ref) == "ok" for ref in monitors):
+                    cleanup = "ok"
+            elif summary.get("ok") is False and summary.get("records") and all(
                 row.get("complete") is True
                 and row.get("final", {}).get("cleanup_complete") is True
                 and (not row.get("violations") or (
@@ -720,9 +745,9 @@ def _system_process_owner(path, journal, invocation):
                 cleanup = "owner_lost_reaped"
             else:
                 cleanup = "violation"
-    except (KeyError, OSError, ValueError):
+    except (KeyError, OSError, ValueError, OverflowError, AttributeError, TypeError):
         pass
-    return exited, cleanup, owner_facts
+    return exited, cleanup, owner_facts, monitors
 
 
 def _system_managed_only(artifact, row):
@@ -737,15 +762,61 @@ def _system_managed_only(artifact, row):
         return False
 
 
-def read_functional_system(path, invocation, declarations):
+def _manual_system_command(invocation, journal, unit):
+    native, wrapper = invocation["native_argv"], invocation["argv"]
+    artifact = Path(invocation["materials"]["system_invocation"])
+    owner = artifact.parent / "process-owner"
+    if (invocation.get("name") != unit.id or invocation["units"] != [str(unit)]
+            or native[-4:] != ["--artifact-root", str(artifact.parent), "--only", unit.id]
+            or native.count("--only") != 1 or native.count("--cluster-size") != 1
+            or wrapper[2:] != ["functional-side", "--output", str(owner), "--", *native]
+            or journal.get("process_owner_root") != str(owner)
+            or journal.get("process_exit") != str(owner / "executor.json")
+            or journal.get("process_cleanup") != str(owner / "cleanup-summary.json")):
+        raise MaterialError("System command or process owner differs from the selected member")
+    batches = invocation["batch_requirements"]
+    if len(batches) != 1 or batches[0].get("members") != [str(unit)]:
+        raise MaterialError("System batch does not identify one member")
+    return int(native[native.index("--cluster-size") + 1]), batches[0]["launch_profile"]
+
+
+def _manual_system_cleanup(artifact, row, teardown, unit, relocate):
+    if teardown.get("scenario") != unit.id:
+        raise MaterialError("System teardown belongs to another scenario")
+    # The journal retains paths relative to the invocation. The fixture
+    # producer records the same registrations as absolute paths.
+    member = _owned_material(artifact.parent, row["artifact_root"], artifact.parent)
+    registered = [_owned_material(artifact.parent, ref, member)
+                  for ref in row["fixture_registrations"]]
+    resources = teardown["fixture"]["resources"]
+    if registered != [_owned_material(artifact.parent, relocate(item["registration"]), member)
+                      for item in resources]:
+        raise MaterialError("System resource registrations differ from teardown")
+
+
+def read_functional_system(path, invocation, declarations=(), *, original_root=None):
+    declarations = scope_index(declarations)
+    root = path.parent.parent
+
+    def relocate(ref):
+        if original_root is None:
+            return ref
+        relative = Path(ref).relative_to(original_root)
+        if ".." in relative.parts:
+            raise MaterialError("System reference outside original run")
+        return root / relative
+
+    refs = {key: _owned_material(path.parent, relocate(ref), root)
+            for key, ref in invocation["materials"].items()
+            if key in {"process_exit", "process_cleanup", "system_invocation",
+                       "evidence", "teardown", "effective_launch_config", "input_bindings"}}
     attempt_id = invocation["attempt_id"]
     run_id = invocation["run_id"]
     invocation_id = invocation["invocation_id"]
     units = {UnitKey.parse(value) for value in invocation["units"]}
     exit_code = invocation.get("exit", {}).get("code")
     exited = type(exit_code) is int and "ended_at" in invocation
-    artifact = _owned_material(
-        path.parent, invocation["materials"]["system_invocation"], path.parent.parent)
+    artifact = refs["system_invocation"]
     errors = []
     try:
         journal = read_json(artifact)
@@ -755,7 +826,9 @@ def read_functional_system(path, invocation, declarations):
     expected = {key: invocation[key] for key in ("run_id", "attempt_id", "invocation_id")}
     if journal and journal.get("verification_run") != expected:
         raise MaterialError("System journal belongs to another invocation: " + str(artifact))
-    witnessed_exit, process_cleanup, process_refs = _system_process_owner(path, journal, invocation)
+    manual = invocation["kind"] == "system-scenario"
+    witnessed_exit, process_cleanup, process_refs, monitor_refs = _system_process_owner(
+        journal, invocation, errors, refs)
     rows = {}
     for row in journal.get("members", []):
         unit = UnitKey.parse(row["id"])
@@ -768,7 +841,15 @@ def read_functional_system(path, invocation, declarations):
     status = journal.get("status")
     terminal = exited and status in {"passed", "failed"}
     batch_plan_matches = journal.get("batches") == invocation["batch_requirements"]
-    if status == "passed" and not batch_plan_matches:
+    if manual:
+        expected_status = {0: "passed", 1: "failed"}.get(exit_code)
+        if (not witnessed_exit or not terminal or status != expected_status
+                or invocation.get("wrapper_exit") != exit_code
+                or journal.get("failure_phase") != ("scenario" if exit_code == 1 else None)):
+            errors.append("System native wait, supervisor exit and journal do not agree")
+        if process_cleanup != "ok":
+            errors.append("System process ownership did not settle cleanly: " + process_cleanup)
+    if (manual or status == "passed") and not batch_plan_matches:
         errors.append("completed System invocation does not match the frozen native batches")
     dispatch_complete = all(row.get("state") == "finished" and row.get("dispatch") == "passed"
                             for row in rows.values())
@@ -783,8 +864,26 @@ def read_functional_system(path, invocation, declarations):
         details = {"journal": str(artifact), "member": row,
                    "invocation_exited": exited or witnessed_exit, "side_terminal": terminal,
                    "side_passed": side_passed, "budget": journal.get("budget"),
-                   "process_cleanup": process_cleanup,
+                   "process_cleanup": process_cleanup, "monitor_refs": monitor_refs,
                    "process_owner_refs": {key: str(value) for key, value in process_refs.items()}}
+        failures = row.get("failures", [])
+        sources = [failure["source"] if isinstance(failure, dict) and failure.get("phase")
+                   and isinstance(failure.get("source"), str) else "unknown" for failure in failures]
+        if row.get("dispatch") == "failed" and not sources:
+            sources.append("unknown")
+        details.update(failures=failures, failure_sources=sources, inputs=row.get("inputs"))
+        if manual and state == "finished":
+            try:
+                selected = json.loads(refs["input_bindings"].read_text())
+                if selected != {str(unit): row.get("inputs")}:
+                    errors.append("System inputs differ from preflight: " + str(unit))
+            except (KeyError, OSError, ValueError):
+                errors.append("missing System preflight binding: " + str(unit))
+        if manual and (state != "finished" or row.get("dispatch") != status
+                       or row.get("deadline_reached") is not False
+                       or not isinstance(row.get("inputs"), dict)
+                       or status == "passed" and sources):
+            errors.append("System member is incomplete or contradicts dispatch: " + str(unit))
         cleanup = "unknown"
         result, settled, evidence = "not_run", False, None
         material = {}
@@ -799,6 +898,14 @@ def read_functional_system(path, invocation, declarations):
                                               artifact.parent)
                 evidence = _read_system_evidence(evidence_path, config_path, invocation, [unit])
                 result = {"passed": "pass", "failed": "fail"}.get(evidence.get("outcome"), "unknown")
+                if manual:
+                    size, profile = _manual_system_command(invocation, journal, unit)
+                    material["effective_launch_config"] = str(config_path)
+                    if (any(Path(material[key]) != refs.get(key)
+                            for key in ("evidence", "teardown", "effective_launch_config"))
+                            or evidence["cluster_size"] != size or evidence["launch_profile"] != profile
+                            or evidence["outcome"] != status):
+                        raise MaterialError("System member outcome or launch conditions differ from dispatch")
             except MaterialError as error:
                 if state == "finished":
                     errors.append(str(error))
@@ -809,6 +916,12 @@ def read_functional_system(path, invocation, declarations):
                 if not monitor_facts and witnessed_exit and process_cleanup == "ok":
                     monitor_facts = ["ok"]
                 cleanup = system_cleanup(teardown, monitor_facts)
+                if manual and cleanup == "ok":
+                    try:
+                        _manual_system_cleanup(artifact, row, teardown, unit, relocate)
+                    except (MaterialError, KeyError, TypeError) as error:
+                        cleanup = "unknown"
+                        errors.append(str(error))
                 settled = state == "finished" and evidence is not None
             except MaterialError as error:
                 if state == "finished":
@@ -829,7 +942,14 @@ def read_functional_system(path, invocation, declarations):
         if (cleanup != "violation" and invocation.get("execution", {}).get("started") is not False
                 and (not witnessed_exit or process_cleanup not in {"ok", "owner_lost_reaped"})):
             cleanup = "unknown"
-        details.update(invocation=dict(invocation, materials=material), evidence=evidence)
+        if manual:
+            settled = settled and not errors and witnessed_exit and terminal
+            details["side_passed"] = side_passed and settled and cleanup == "ok"
+            if exit_code is not None and (exit_code < 0 or 129 <= exit_code <= 192):
+                result = "cancelled"
+            if not settled and result == "pass":
+                result = "unknown"
+        details.update(invocation=invocation if manual else dict(invocation, materials=material), evidence=evidence)
         observations.append(Observation(
             unit, _scope_for(unit, declarations), attempt_id, invocation_id, run_id,
             result, settled, settled, cleanup,
@@ -921,7 +1041,8 @@ def read_invocation(path, attempt_id, declarations=(), *, run_id=None, preparati
     if kind not in {"sql-suite", "system-scenario", "stage", "functional-sql", "functional-system"}:
         return [], ["unsupported invocation kind"]
     complete = isinstance(invocation.get("exit", {}).get("code"), int) and "ended_at" in invocation
-    if kind == "functional-system":
+    if kind == "functional-system" or (kind == "system-scenario" and (
+            "native_argv" in invocation or "process_exit" in invocation.get("materials", {}))):
         return read_functional_system(path, invocation, declarations)
     if kind in {"functional-sql", "sql-suite"}:
         ref = invocation.get("materials", {}).get("sql_results")

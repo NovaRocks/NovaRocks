@@ -19,6 +19,7 @@ pub mod actors;
 pub mod build_information;
 mod cli;
 mod config;
+mod failures;
 mod invocation;
 mod runner;
 pub mod scenario;

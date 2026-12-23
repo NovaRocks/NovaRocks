@@ -90,20 +90,28 @@ class ProbeFailure(Exception):
     pass
 
 
+class ProbeMismatch(ProbeFailure):
+    """A completed comparison differed from its expected result."""
+
+
+class ClientExecutionFailure(ProbeFailure):
+    pass
+
+
 def cli_session_observations(stdout):
     rows = list(csv.reader(stdout.decode("utf-8").splitlines()))
     property_rows = [row for row in rows if row and row[0] == "max_recursion_depth"]
     if any(len(row) != 5 or row[3] != "integer" for row in property_rows):
-        raise ProbeFailure("official CLI did not return five SHOW SESSION fields for recursive depth")
+        raise ProbeMismatch("official CLI did not return five SHOW SESSION fields for recursive depth")
     depth_values = [row[1:3] for row in property_rows]
     if depth_values != [["3", "3"], ["2", "3"], ["3", "3"]]:
-        raise ProbeFailure(f"official CLI did not replay SET and RESET: observed {depth_values!r}")
+        raise ProbeMismatch(f"official CLI did not replay SET and RESET: observed {depth_values!r}")
     use_rows = [row[1:] for row in rows if row and row[0] == "use_schema"]
     if use_rows != [["0"]]:
-        raise ProbeFailure(f"official CLI did not use the fixture schema: observed {use_rows!r}")
+        raise ProbeMismatch(f"official CLI did not use the fixture schema: observed {use_rows!r}")
     recursion_rows = [row[1:] for row in rows if row and row[0] == "depth_rows"]
     if recursion_rows != [["1"], ["2"], ["3"], ["4"]]:
-        raise ProbeFailure(f"official CLI recursion did not converge at depth three: observed {recursion_rows!r}")
+        raise ProbeMismatch(f"official CLI recursion did not converge at depth three: observed {recursion_rows!r}")
     return {
         "depth_value_and_default": depth_values,
         "recursive_rows_after_reset": [int(row[0]) for row in recursion_rows],
@@ -141,18 +149,18 @@ def cli_execution_observations(result):
     nodes, total, done = [int(value.replace(b",", b""))
                           for value in (summaries[0][1], *splits[0])]
     if nodes != 3 or total == 0 or done != total:
-        raise ProbeFailure(f"official CLI reported unexpected completed scan: {nodes=}, {total=}, {done=}")
+        raise ProbeMismatch(f"official CLI reported unexpected completed scan: {nodes=}, {total=}, {done=}")
     if (nodes, total, done) != tuple(stats.get(key) for key in (
             "nodes", "totalSplits", "completedSplits")):
-        raise ProbeFailure("official CLI summary differs from the same query's terminal page")
+        raise ProbeMismatch("official CLI summary differs from the same query's terminal page")
     physical = stats.get("physicalInputBytes")
     exchange = stats.get("internalNetworkInputBytes")
     if not isinstance(physical, int) or physical <= 0 or not isinstance(exchange, int) or exchange <= 0 \
             or stats.get("processedBytes") != physical + exchange \
             or stats.get("processedRows") != 96 or not isinstance(stats.get("rootStage"), dict):
-        raise ProbeFailure(f"terminal page omitted or miscounted scan and exchange facts for {query_id}")
+        raise ProbeMismatch(f"terminal page omitted or miscounted scan and exchange facts for {query_id}")
     if result.stdout.strip() != b"4560":
-        raise ProbeFailure("the independent scan fixture did not return the sum of 0 through 95")
+        raise ProbeMismatch("the independent scan fixture did not return the sum of 0 through 95")
     return raw_page, {"query_id": query_id, "nodes": nodes, "total_splits": total, "done_splits": done}
 
 
@@ -335,19 +343,19 @@ def compare_value(left, right, signature, path="value"):
     """Independent released-engine value comparison with recursive float checks."""
     if left is None or right is None:
         if left is not right:
-            raise ProbeFailure(path + ": NULL differs")
+            raise ProbeMismatch(path + ": NULL differs")
         return
     raw_type = signature["rawType"]
     if raw_type in ("real", "double"):
         for value in (left, right):
             if isinstance(value, JsonNumber):
                 if not any(c in value.lexical for c in ".eE"):
-                    raise ProbeFailure(path + ": floating JSON value used an integer token")
+                    raise ProbeMismatch(path + ": floating JSON value used an integer token")
             elif value not in ("NaN", "Infinity", "-Infinity"):
-                raise ProbeFailure(path + ": invalid floating protocol value")
+                raise ProbeMismatch(path + ": invalid floating protocol value")
     if raw_type == "array":
         if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
-            raise ProbeFailure(path + ": array shape differs")
+            raise ProbeMismatch(path + ": array shape differs")
         child = signature["arguments"][0]["value"]
         for index, (a, b) in enumerate(zip(left, right)):
             compare_value(a, b, child, path + "[" + str(index) + "]")
@@ -355,32 +363,32 @@ def compare_value(left, right, signature, path="value"):
     if raw_type == "row":
         arguments = signature["arguments"]
         if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right) or len(left) != len(arguments):
-            raise ProbeFailure(path + ": row shape differs")
+            raise ProbeMismatch(path + ": row shape differs")
         for index, (a, b, argument) in enumerate(zip(left, right, arguments)):
             compare_value(a, b, argument["value"]["typeSignature"], path + "." + str(index))
         return
     if raw_type == "map":
         if not isinstance(left, dict) or not isinstance(right, dict) or left.keys() != right.keys():
-            raise ProbeFailure(path + ": map keys differ")
+            raise ProbeMismatch(path + ": map keys differ")
         child = signature["arguments"][1]["value"]
         for key in left:
             compare_value(left[key], right[key], child, path + "[" + repr(key) + "]")
         return
     if isinstance(left, JsonNumber) or isinstance(right, JsonNumber):
         if not isinstance(left, JsonNumber) or not isinstance(right, JsonNumber) or left != right:
-            raise ProbeFailure(path + ": numeric value differs")
+            raise ProbeMismatch(path + ": numeric value differs")
     elif isinstance(left, list) or isinstance(right, list):
         if not isinstance(left, list) or not isinstance(right, list) or len(left) != len(right):
-            raise ProbeFailure(path + ": generic array differs")
+            raise ProbeMismatch(path + ": generic array differs")
         for index, (a, b) in enumerate(zip(left, right)):
             compare_value(a, b, {"rawType": "variant"}, path + "/" + str(index))
     elif isinstance(left, dict) or isinstance(right, dict):
         if not isinstance(left, dict) or not isinstance(right, dict) or left.keys() != right.keys():
-            raise ProbeFailure(path + ": generic object differs")
+            raise ProbeMismatch(path + ": generic object differs")
         for key in left:
             compare_value(left[key], right[key], {"rawType": "variant"}, path + "/" + key)
     elif type(left) is not type(right) or left != right:
-        raise ProbeFailure(path + ": value differs")
+        raise ProbeMismatch(path + ": value differs")
 
 
 def compare_column(name, reference, candidate):
@@ -399,14 +407,14 @@ def compare_column(name, reference, candidate):
                     f"is not supported: column {variant_path}")):
             owner = NESTED_VARIANT_OWNER
         if owner is None:
-            raise ProbeFailure("unregistered G1b difference for " + name)
+            raise ProbeMismatch("unregistered G1b difference for " + name)
         return {"column": name, "owner": owner, "trino_signature": ref_sig,
                 "novarocks_signature": actual_sig, "novarocks_error": candidate_error}
     if len(reference["data"]) != len(candidate["data"]):
-        raise ProbeFailure(name + ": row count differs")
+        raise ProbeMismatch(name + ": row count differs")
     for index, (a, b) in enumerate(zip(reference["data"], candidate["data"])):
         if len(a) != 1 or len(b) != 1:
-            raise ProbeFailure(name + ": independent column probe returned wrong width")
+            raise ProbeMismatch(name + ": independent column probe returned wrong width")
         compare_value(a[0], b[0], ref_sig, name + "/" + str(index))
     return None
 
@@ -746,19 +754,19 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             candidate = self.variant_query("nova", sql, label, capability)
             signatures = [col["typeSignature"] for col in reference["columns"]]
             if signatures != [col["typeSignature"] for col in candidate["columns"]]:
-                raise ProbeFailure(f"{label}: recursive Variant signature differs")
+                raise ProbeMismatch(f"{label}: recursive Variant signature differs")
             if len(reference["data"]) != 1 or len(candidate["data"]) != 1:
-                raise ProbeFailure(f"{label}: expected one SQL-created Variant result row")
+                raise ProbeMismatch(f"{label}: expected one SQL-created Variant result row")
             values = reference["data"][0], candidate["data"][0]
             if not all(len(row) == len(signatures) for row in values):
-                raise ProbeFailure(f"{label}: Variant result row does not match frozen columns")
+                raise ProbeMismatch(f"{label}: Variant result row does not match frozen columns")
             if "VARIANT_BINARY" in capability:
                 reference_decoded, candidate_decoded = [
                     [decode_negotiated_variants(cell, signature) for cell, signature in zip(row, signatures)]
                     for row in values
                 ]
                 if reference_decoded != candidate_decoded:
-                    raise ProbeFailure(f"{label}: decoded SQL Variant values differ from Trino")
+                    raise ProbeMismatch(f"{label}: decoded SQL Variant values differ from Trino")
                 compared[label] = {"signatures": signatures, "decoded": candidate_decoded}
             else:
                 for expected, actual, signature in zip(*values, signatures):
@@ -795,32 +803,32 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
         binary = self.variant_query("nova", sql, label + "-binary", "VARIANT_BINARY")
         for result in (inline, binary):
             if [col["typeSignature"]["rawType"] for col in result["columns"]] != ["integer", "variant"]:
-                raise ProbeFailure(f"{label}: expected integer and Variant signatures")
+                raise ProbeMismatch(f"{label}: expected integer and Variant signatures")
         for presentation in (inline, binary):
             if len(presentation["data"]) != len(expected_binary):
-                raise ProbeFailure(f"{label}: Variant row count differs from the original Java inputs")
+                raise ProbeMismatch(f"{label}: Variant row count differs from the original Java inputs")
             for index, row in enumerate(presentation["data"], 1):
                 if len(row) != 2 or type(row[0]) is not JsonNumber or row[0] != index:
-                    raise ProbeFailure(f"{label}: missing or invalid Java row id {index}")
+                    raise ProbeMismatch(f"{label}: missing or invalid Java row id {index}")
         for index, (expected, (_, actual)) in enumerate(zip(expected_inline, inline["data"]), 1):
             compare_value(expected_json(expected), actual, {"rawType": "variant"}, f"{label}/{index}")
         actual_binary = [[int(index), decode_variant(value)] for index, value in binary["data"]]
         write_json(artifact / "binary-decoded.json", {"rows": actual_binary, "snapshot": snapshot["data"], "files": files["data"]})
         if actual_binary != [[index, value] for index, value in enumerate(expected_binary, 1)]:
-            raise ProbeFailure(f"{label}: binary Variant rows differ from the original Java inputs")
+            raise ProbeMismatch(f"{label}: binary Variant rows differ from the original Java inputs")
         if mode == "unshredded":
             selected = self.variant_query("nova",
                 f"SELECT id, CAST(v['nested']['a'] AS INTEGER) FROM {relation} "
                 "WHERE TRY(CAST(v['a'] AS INTEGER)) = 42 ORDER BY id", label + "-selected")
             if selected["data"] != [[3, 7]]:
-                raise ProbeFailure(f"{label}: nested lookup or filtered rows differ")
+                raise ProbeMismatch(f"{label}: nested lookup or filtered rows differ")
         else:
             selected = self.variant_query("nova", f"SELECT id, TRY_CAST(v AS INTEGER) FROM {relation} ORDER BY id",
                                           label + "-selected")
             filtered = self.variant_query("nova", f"SELECT id FROM {relation} WHERE TRY_CAST(v AS INTEGER) = 42 ORDER BY id",
                                           label + "-filtered")
             if selected["data"] != [[1, 42], [2, None], [3, None]] or filtered["data"] != [[1]]:
-                raise ProbeFailure(f"{label}: shredded values or filtered rows differ")
+                raise ProbeMismatch(f"{label}: shredded values or filtered rows differ")
         write_json(artifact / "result.json", {"status": "PASS", "rows": len(expected_binary), "table": relation,
                                                "producer": marker, "binary_pages": binary["pages"]})
 
@@ -987,16 +995,16 @@ SELECT CAST(id AS INT) id, repeat('x', 32768) payload FROM range(96);
             [*options, "--execute", "SELECT id, payload FROM cli_pages ORDER BY id"], "cli-multipage")
         payload = "x" * 32768
         if csv_rows(result) != [[str(row_id), payload] for row_id in range(96)]:
-            raise ProbeFailure("official CLI multipage fixture row keys, order or payload differ")
+            raise ProbeMismatch("official CLI multipage fixture row keys, order or payload differ")
 
         ddl = self.invoke_cli(
             [*options, "--execute", "CREATE TABLE cli_ddl (id INTEGER, payload VARCHAR)"], "cli-ddl")
         if b"CREATE TABLE" not in (ddl.stdout + ddl.stderr).splitlines():
-            raise ProbeFailure("official CLI did not print DDL updateType")
+            raise ProbeMismatch("official CLI did not print DDL updateType")
         insert = self.invoke_cli(
             [*options, "--execute", "INSERT INTO cli_ddl VALUES (7, 'tést,雪'), (9, 'retained')"], "cli-insert")
         if b"INSERT: 2 rows" not in (insert.stdout + insert.stderr).splitlines():
-            raise ProbeFailure("official CLI did not print the exact INSERT update count")
+            raise ProbeMismatch("official CLI did not print the exact INSERT update count")
 
         self.spark(f"""
 CREATE TABLE ice_rest.{self.namespace}.cli_stats
@@ -1033,7 +1041,7 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
         session_observations = cli_session_observations(result.stdout)
         readback = csv_rows(result)[-3:]
         if readback != [["7", "tést,雪"], ["9", "retained"], ["cli_ddl"]]:
-            raise ProbeFailure("official CLI did not read back the written values and SHOW the target table")
+            raise ProbeMismatch("official CLI did not read back the written values and SHOW the target table")
         rejections = {}
         for legacy_type in ("LARGEINT", "DECIMAL256(50,0)"):
             name = legacy_type.split("(")[0]
@@ -1043,15 +1051,17 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
                 rb"Query ([A-Za-z0-9_-]+) failed: \[sql\.analyze\.type_mismatch\] Unknown type: "
                 + name.lower().encode() + rb" at line 1 column 18")
             failures = [match for line in result.stderr.splitlines() if (match := diagnostic.fullmatch(line))]
-            if result.returncode <= 0 or len(failures) != 1:
-                raise ProbeFailure(f"official CLI did not report the D13 type mismatch for {legacy_type}")
+            if result.returncode < 0 or (result.returncode and len(failures) != 1):
+                raise ClientExecutionFailure(f"official CLI returned no confirmed rejection for {legacy_type}")
+            if result.returncode == 0:
+                raise ProbeMismatch(f"official CLI did not report the D13 type mismatch for {legacy_type}")
             query_id = failures[0].group(1).decode("ascii")
             observed = self.query(
                 "nova", f"""SELECT state, error_code, error_type, "query"
                 FROM system.runtime.queries WHERE query_id = '{query_id}'""",
                 f"cli-reject-{name.lower()}-original")
             if observed["data"] != [["FAILED", "TYPE_MISMATCH", "USER_ERROR", sql]]:
-                raise ProbeFailure(f"official CLI's original query {query_id} did not retain the typed {name} rejection")
+                raise ProbeMismatch(f"official CLI's original query {query_id} did not retain the typed {name} rejection")
             rejections[name] = query_id
         self.interrupt_cli()
         write_json(self.root / "official-cli.json", {
@@ -1084,11 +1094,19 @@ SHOW TABLES LIKE 'cli!_ddl' ESCAPE '!';
 
     def invoke_jdbc(self, arguments, label):
         source = self.repository / "tests/system-test-runner/src/scenarios/trino_interop/JdbcProbe.java"
-        return self.command([sys.executable, Path(__file__).with_name("trino_run.py"), "jdbc",
+        result = self.command([sys.executable, Path(__file__).with_name("trino_run.py"), "jdbc",
             "--env-file", self.env_file, "--image", self.image, "--remaining", str(self.timeout()),
             "--evidence-dir", self.root / (label + "-container"),
             "--source", source, "--jdbc-jar", self.args.trino_jdbc_jar,
-            "--", self.args.nova, self.args.user, *arguments], label)
+            "--", self.args.nova, self.args.user, *arguments], label, check=False)
+        if result.returncode:
+            owner = json.loads((self.root / (label + "-container") / "owner.json").read_text())
+            # JdbcProbe reserves 42 for a completed comparison with a clean close.
+            if (result.returncode == 42 and owner.get("native_exit") == 42
+                    and owner.get("state") == "released" and owner.get("child_waited")):
+                raise ProbeMismatch(f"{label}: JDBC comparison failed")
+            raise ClientExecutionFailure(f"{label}: JDBC execution failed ({result.returncode})")
+        return result
 
     def wait_jdbc_workload(self, expected, *, stop=None):
         endpoint = urllib.parse.urljoin(self.args.metrics, "/novarocks/v1/cluster")
@@ -1296,6 +1314,8 @@ def main(argv=None):
     runtime.install_signal_handlers()
     probe = None
     primary = None
+    failures = []
+    phase = "cleanup" if args.mode == "cleanup" else "preflight"
     code = 0
     try:
         if args.mode == "cleanup":
@@ -1303,21 +1323,30 @@ def main(argv=None):
         else:
             probe = Probe(args)
             probe.preflight()
+            phase = args.mode
             {"encoding-conformance": probe.encoding, "official-cli": probe.cli, "jdbc-probe": probe.jdbc,
              "iceberg-view-roundtrip": lambda: trino_view_roundtrip.run(probe)}[args.mode]()
     except ProbeBlocked as error:
         primary, code = str(error), 75
+        failures.append({"phase": phase, "source": "preparation"})
     except BaseException as error:
         primary, code = str(error), 1
+        source = ("assertion" if isinstance(error, ProbeMismatch) else
+                  "driver" if isinstance(error, ClientExecutionFailure) else
+                  "service" if isinstance(error, (ConnectionError, TimeoutError, runtime.RuntimeFailure)) else
+                  "preparation" if phase == "preflight" else "unknown")
+        failures.append({"phase": phase, "source": source})
     finally:
         if probe:
+            original = {"exit": code, "error": primary, "phase": phase}
             try:
                 probe.cleanup()
             except BaseException as error:
+                failures.append({"phase": "client-close", "source": "cleanup"})
                 write_json(probe.root / "cleanup-failure.json", {"error": str(error)})
                 primary = ((primary + "; ") if primary else "") + str(error)
                 code = 1
-            write_json(probe.root / "result.json", {"status": "BLOCKED" if code == 75 else ("PASS" if code == 0 else "FAIL"), "exit": code, "error": primary})
+            write_json(probe.root / "result.json", {"original": original, "failures": failures, "status": "BLOCKED" if code == 75 else ("PASS" if code == 0 else "FAIL"), "exit": code, "error": primary})
     if primary:
         print(primary, file=sys.stderr)
     return code

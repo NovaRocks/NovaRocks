@@ -29,6 +29,13 @@ def _observations(observations, errors):
     if not observations:
         blockers.append("no native terminal observations")
     for observation in observations:
+        if observation.unit.kind == "system-scenario":
+            sources = observation.detail.get("failure_sources", [])
+            if observation.result == "fail" and not sources:
+                sources = ["unknown"]
+            for source in sources:
+                if source != "assertion":
+                    blockers.append(f"System {source} failure: {observation.unit}")
         if observation.unit.kind == "sql-case":
             for source in observation.detail.get("failure_sources", []):
                 if source != "assertion":
@@ -50,6 +57,7 @@ def check(kind, path, raw_exit, invocation_path=None, *, run_id=None, embedded=N
         elif kind == "invocation":
             invocation = read_json(path, 2)
             if (invocation.get("kind") != "system-scenario" or raw_exit not in (0, 1)
+                    or invocation.get("wrapper_exit") != raw_exit
                     or invocation.get("exit", {}).get("code") != raw_exit):
                 blockers.append("System invocation did not have a normal native exit")
             observations, errors = read_invocation(path, path.parent.parent.name, run_id=run_id)

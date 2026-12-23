@@ -30,6 +30,7 @@ mktemp() {
 }
 prepare_local_fixture() { :; }
 run_cargo_gates() {
+  # System and model stages are outside this SQL-only check.
   cp "$declarations" "$CI_RUN_DIR/declarations.json"
   echo 'Controlled SQL dispatch. No product results.' > "$CI_RUN_DIR/CONTROLLED"
 }
