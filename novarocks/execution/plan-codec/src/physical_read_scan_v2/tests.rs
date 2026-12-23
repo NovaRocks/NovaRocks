@@ -462,6 +462,7 @@ fn raw(read: &c::FrozenConnectorRead) -> Raw {
             &[ReadScanSource {
                 node: NodeId::new(u32::MAX),
                 read,
+                relation: read.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: &ids,
@@ -517,6 +518,7 @@ fn encode_run(
             &[ReadScanSource {
                 node: NodeId::new(u32::MAX),
                 read,
+                relation: read.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: ids,
@@ -826,6 +828,7 @@ fn residual_field_variable_value_and_typed_null_use_the_original_algebra() {
             &[ReadScanSource {
                 node: NodeId::new(0),
                 read: &read,
+                relation: read.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: &ids,
@@ -985,6 +988,7 @@ fn exact_source_and_control_loans_are_not_equal_metadata_authority() {
             &[ReadScanSource {
                 node: NodeId::new(0),
                 read: &b,
+                relation: b.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: &[0, 1, 2],
@@ -1005,6 +1009,7 @@ fn exact_source_and_control_loans_are_not_equal_metadata_authority() {
             &[ReadScanSource {
                 node: NodeId::new(0),
                 read: &a,
+                relation: a.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: &[0, 1, 2],
@@ -1205,6 +1210,7 @@ fn actual_seven_axis_invoices_refuse_underbounds_without_publication() {
                         &[ReadScanSource {
                             node: NodeId::new(0),
                             read: &read,
+                            relation: read.scan().recipe().relation(),
                             schema_id: u32::MAX,
                             source_schema_id: 17,
                             expression_ids: &[0, 1, 2]

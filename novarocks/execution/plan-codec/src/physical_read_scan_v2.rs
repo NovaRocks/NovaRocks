@@ -279,6 +279,8 @@ pub struct ReadScanProjectionFacts {
 pub struct ReadScanSource<'a> {
     pub node: NodeId,
     pub read: &'a c::FrozenConnectorRead,
+    /// Payload owner of the physical relation bound to this scan.
+    pub relation: &'a c::ConnectorReadRelationPayload,
     pub schema_id: u32,
     pub source_schema_id: u32,
     pub expression_ids: &'a [u32],
@@ -1656,10 +1658,10 @@ pub fn encode_read_scans_observed(
             .source_id_observed(recipe.binding(), work)?;
         let table_payload_id = context
             .payloads
-            .source_id_observed(recipe.relation().table(), work)?;
+            .source_id_observed(source.relation.table(), work)?;
         let view_payload_id = context
             .payloads
-            .source_id_observed(recipe.relation().view(), work)?;
+            .source_id_observed(source.relation.view(), work)?;
         let mut column_payload_ids = reserve(recipe.columns().len(), work)?;
         for column in recipe.columns() {
             column_payload_ids.push(context.payloads.source_id_observed(column, work)?);

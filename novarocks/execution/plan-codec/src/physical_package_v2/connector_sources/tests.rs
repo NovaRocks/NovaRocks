@@ -227,7 +227,7 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
     };
     let original = relation.read();
     // The original scan recipe copies equal metadata carriers, creating a
-    // second outer binding/table/view/column family. They must not be interned.
+    // distinct owner. Only its table and view refer to the physical relation.
     let recipe = c::ConnectorReadRelationRecipeDraft::try_new(
         original.binding.clone(),
         original.relation.clone(),
@@ -832,7 +832,7 @@ fn project(
                     sources.payload_inputs().len(),
                     sources.read_inputs().len()
                 ),
-                (2, 8, 1)
+                (2, 6, 1)
             );
             assert_eq!(
                 (
@@ -985,20 +985,9 @@ fn project(
                 raw_recipe.column_payload_ids,
                 vec![payload_id(sources.payload_inputs(), &recipe.columns()[0])]
             );
-            assert_eq!(
-                raw_recipe.table_payload_id,
-                Some(payload_id(
-                    sources.payload_inputs(),
-                    recipe.relation().table()
-                ))
-            );
-            assert_eq!(
-                raw_recipe.view_payload_id,
-                Some(payload_id(
-                    sources.payload_inputs(),
-                    recipe.relation().view()
-                ))
-            );
+            assert!(!std::ptr::eq(recipe.relation(), &relation.read().relation));
+            assert_eq!(raw_recipe.table_payload_id, raw_read.table_payload_id);
+            assert_eq!(raw_recipe.view_payload_id, raw_read.view_payload_id);
             let facts = scan_wire[0].facts.as_ref().unwrap();
             assert!(facts.dynamic_filters.is_empty());
             assert_eq!(facts.remaining_connector_expression_id, Some(0));
