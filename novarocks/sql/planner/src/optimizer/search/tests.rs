@@ -257,6 +257,9 @@ fn set_group_logical_rows_for_test(
     confidence: crate::optimizer::statistics::Confidence,
 ) {
     memo.groups[group].logical_props = Some(crate::optimizer::memo::LogicalProperties {
+        grounded_rows: crate::optimizer::statistics::GroundedRows::known(rows),
+        row_layout: vec![],
+        filter: None,
         output_columns: vec![],
         row_count: rows,
         row_count_confidence: confidence,
@@ -279,9 +282,10 @@ fn set_group_logical_stats_for_test(
         .as_mut()
         .expect("logical props should have been installed");
     let mut column = crate::optimizer::statistics::ColumnStatistic::unknown();
-    column.average_row_size = row_width;
+    column.width = crate::optimizer::statistics::ColumnWidth::fixture(row_width);
     column.reported_width_source = None;
     column.confidence = confidence;
+    props.row_layout.push(ColumnId(10_000));
     props.column_statistics.insert(ColumnId(10_000), column);
 }
 

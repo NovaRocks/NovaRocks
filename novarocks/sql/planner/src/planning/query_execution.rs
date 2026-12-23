@@ -395,6 +395,7 @@ fn finish_synthetic_scan_plan(
         children: Vec::new(),
         output_columns,
         stats: crate::planner::physical::PhysicalPlanStats {
+            row_layout: Vec::new(),
             output_row_count: 0.0,
             row_count_confidence: crate::planner::physical::PlannerConfidence::Fallback,
             column_statistics: HashMap::new(),

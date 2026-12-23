@@ -38,12 +38,13 @@ fn stats(rows: f64, avg_size: f64) -> Statistics {
             min_value: 0.0,
             max_value: 100.0,
             nulls_fraction: 0.0,
-            average_row_size: avg_size,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(avg_size),
             ..ColumnStatistic::for_test_with_ndv(rows, Confidence::Exact)
         },
     );
     Statistics {
         output_row_count: rows,
+        row_layout: col.keys().copied().collect(),
         column_statistics: col,
         ..Default::default()
     }
@@ -58,13 +59,14 @@ fn stats_with_column_widths(rows: f64, widths: &[f64]) -> Statistics {
                 min_value: 0.0,
                 max_value: 100.0,
                 nulls_fraction: 0.0,
-                average_row_size: *width,
+                width: crate::optimizer::statistics::ColumnWidth::fixture(*width),
                 ..ColumnStatistic::for_test_with_ndv(rows, Confidence::Exact)
             },
         );
     }
     Statistics {
         output_row_count: rows,
+        row_layout: col.keys().copied().collect(),
         column_statistics: col,
         ..Default::default()
     }
@@ -663,6 +665,7 @@ fn uninformative_fingerprint_catches_fabricated_defaults_but_allows_small_values
         output_row_count: 10_000.0,
         row_count_confidence: Confidence::Fallback,
         column_statistics: HashMap::new(),
+        ..Default::default()
     };
     assert!(build_size_is_uninformative(&fabricated));
 
@@ -786,6 +789,7 @@ fn degenerate_build_is_infeasible() {
         output_row_count: 10_000.0,
         row_count_confidence: Confidence::Fallback,
         column_statistics: HashMap::new(),
+        ..Default::default()
     };
     let probe = stats(5_000_000.0, 100.0);
 

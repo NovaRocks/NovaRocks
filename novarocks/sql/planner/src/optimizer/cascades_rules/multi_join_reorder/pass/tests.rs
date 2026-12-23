@@ -87,7 +87,7 @@ fn leaf(memo: &mut Memo, col_id: u32, rows: f64, conf: Confidence) -> GroupId {
             min_value: 0.0,
             max_value: rows,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(rows, conf)
         },
     );

@@ -310,16 +310,24 @@ fn add_filter_group(
     };
     let new_group = memo.new_group(filter_expr);
     if let Some(child_props) = memo.groups[child_group].logical_props.as_ref() {
-        let row_count = (child_props.row_count * 0.1).max(1.0);
-        let output_columns = child_props.output_columns.clone();
-        let column_statistics = child_props.column_statistics.clone();
+        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+            control,
+            novarocks_scalar_types::CompilePhase::Validate,
+        )?;
+        let mut stats = crate::optimizer::stats::filter_statistics(
+            &memo.scalars,
+            child_props.statistics(),
+            &[predicate],
+            &mut work,
+        )?;
+        work.finish()?;
+        stats.output_row_count = (child_props.row_count * 0.1).max(1.);
+        stats.row_count_confidence = crate::optimizer::statistics::Confidence::Estimated;
         let props = crate::optimizer::logical_props::derive_for_group(
             memo,
             new_group,
-            output_columns,
-            row_count,
-            crate::optimizer::statistics::Confidence::Estimated,
-            column_statistics,
+            child_props.output_columns.clone(),
+            stats,
         );
         memo.groups[new_group].logical_props = Some(props);
     }

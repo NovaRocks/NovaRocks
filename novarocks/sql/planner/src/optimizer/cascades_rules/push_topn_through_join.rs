@@ -24,7 +24,6 @@ use crate::optimizer::operator::{LogicalJoinOp, Operator, TopNOp, TopNPhase};
 use crate::optimizer::pattern::{OpKind, Pattern};
 use crate::optimizer::property::ColumnIdSet;
 use crate::optimizer::rule::{NewExpr, Rule, RuleType};
-use crate::optimizer::statistics::Confidence;
 use crate::optimizer::topn_proof::{TopNWindow, collect_column_ids};
 
 pub(crate) struct PushTopNThroughJoin;
@@ -251,21 +250,13 @@ fn seed_pushed_topn_group_props(memo: &mut Memo, group_id: GroupId) {
     else {
         return;
     };
-    let output_rows = match (topn.limit, topn.offset) {
-        (Some(limit), Some(offset)) => {
-            ((limit as f64) + (offset as f64)).min(child_props.row_count)
-        }
-        (Some(limit), None) => (limit as f64).min(child_props.row_count),
-        _ => child_props.row_count,
-    };
-
+    let stats =
+        crate::optimizer::stats::topn_statistics(&memo.scalars, child_props.statistics(), topn);
     memo.groups[group_id].logical_props = Some(logical_props::derive_for_expr(
         &expr,
         memo,
         child_props.output_columns,
-        output_rows.max(0.0),
-        Confidence::Estimated,
-        child_props.column_statistics,
+        stats,
     ));
 }
 

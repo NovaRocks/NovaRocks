@@ -392,31 +392,7 @@ fn cost_row_count(stats: &Statistics) -> f64 {
 }
 
 fn cost_row_width(stats: &Statistics) -> f64 {
-    if stats.column_statistics.is_empty() {
-        return DEFAULT_ROW_WIDTH;
-    }
-
-    let mut total = 0.0;
-    for column in stats.column_statistics.values() {
-        let width = column.average_row_size;
-        let contribution = if width.is_finite() {
-            if width > 0.0 {
-                finite_non_negative_cost(width)
-            } else {
-                DEFAULT_ROW_WIDTH
-            }
-        } else if width.is_infinite() && width.is_sign_positive() {
-            return MAX_FINITE_COST;
-        } else {
-            DEFAULT_ROW_WIDTH
-        };
-
-        total = finite_non_negative_cost(total + contribution);
-        if total >= MAX_FINITE_COST {
-            return MAX_FINITE_COST;
-        }
-    }
-    total
+    stats.avg_row_size()
 }
 
 fn safe_compute_size(stats: &Statistics) -> f64 {
@@ -703,7 +679,7 @@ fn table_column_width(table_stats: &TableStatistics, column_name: &str) -> f64 {
     table_stats
         .column_stats
         .get(&column_name.to_ascii_lowercase())
-        .map(|stat| stat.average_row_size)
+        .map(|stat| stat.row_size())
         .filter(|width| width.is_finite() && *width > 0.0)
         .map(finite_non_negative_cost)
         .unwrap_or(DEFAULT_ROW_WIDTH)
@@ -717,7 +693,7 @@ fn scan_bound_table_statistics(
     stats_input?
         .query_stats()
         .get(stats_ref)
-        .and_then(TableStatistics::try_from_base_stats_with_confidence)
+        .and_then(|base| TableStatistics::try_from_base_stats_with_confidence(base, &scan.columns))
         .map(|(stats, _)| stats)
 }
 

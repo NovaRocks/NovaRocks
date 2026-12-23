@@ -87,22 +87,20 @@ pub(crate) fn derive_statistics(
     // do not establish their internal work, growth, or host authorization.
     let result: Result<Statistics, SqlCompileError> = (|| {
         Ok(match &expr.op {
-            // -- Leaf operators (no children) --
-            Operator::LogicalScan(scan) => derive_scan(scan, &memo.scalars, stats_input, work)?,
-            // Optimization sees the declaration only; snapshot rows are not statistics.
+            Operator::LogicalScan(scan) | Operator::PhysicalScan(scan) => {
+                derive_scan(scan, &memo.scalars, stats_input, work)?
+            }
             Operator::LogicalSystemTable(table) | Operator::PhysicalSystemTable(table) => {
                 Statistics {
                     output_row_count: MISSING_BASE_ROW_COUNT_FALLBACK,
-                    row_count_confidence: Confidence::Fallback,
-                    column_statistics: table
-                        .columns
-                        .iter()
-                        .map(|column| (column.column_id, ColumnStatistic::unknown()))
-                        .collect(),
+                    grounded_rows: GroundedRows::MissingBase,
+                    ..Default::default()
                 }
+                .with_outputs(&table.columns)
             }
-            Operator::LogicalValues(vals) => Statistics {
+            Operator::LogicalValues(vals) | Operator::PhysicalValues(vals) => Statistics {
                 output_row_count: vals.rows.len() as f64,
+                grounded_rows: GroundedRows::known(vals.rows.len() as f64),
                 row_count_confidence: Confidence::Exact,
                 column_statistics: values_column_statistics_scalar(
                     &memo.scalars,
@@ -111,600 +109,213 @@ pub(crate) fn derive_statistics(
                     control,
                     work,
                 )?,
-            },
-            Operator::LogicalGenerateSeries(gs) => Statistics {
-                output_row_count: generate_series_row_count_f64(gs.start, gs.end, gs.step),
-                row_count_confidence: Confidence::Exact,
-                column_statistics: generate_series_column_statistics(
-                    gs.output_column_id,
-                    gs.start,
-                    gs.end,
-                    gs.step,
-                ),
-            },
-            Operator::LogicalTableFunction(tf) => {
-                derive_table_function_stats(tf.is_left_join, expr, memo)
+                ..Default::default()
             }
-            Operator::LogicalCTEConsume(cte) => {
-                // Look up the CTEProduce group's row count from the memo.
-                if let Some(&produce_group_id) = memo.cte_produce_groups.get(&cte.cte_id) {
-                    if let Some(ref props) = memo.groups[produce_group_id].logical_props {
-                        Statistics {
-                            output_row_count: props.row_count,
-                            row_count_confidence: Confidence::Estimated,
-                            column_statistics: remap_cte_consume_column_statistics(
-                                props,
-                                &cte.output_columns,
-                            ),
-                        }
-                    } else {
-                        // CTEProduce group not yet derived (should not happen in bottom-up order).
-                        Statistics {
-                            output_row_count: 10_000.0,
-                            row_count_confidence: Confidence::Fallback,
-                            column_statistics: HashMap::new(),
-                        }
-                    }
-                } else {
-                    // No mapping found; conservative fallback.
+            .with_outputs(&vals.columns),
+            Operator::LogicalGenerateSeries(gs) | Operator::PhysicalGenerateSeries(gs) => {
+                let rows = generate_series_row_count_f64(gs.start, gs.end, gs.step);
+                Statistics {
+                    output_row_count: rows,
+                    grounded_rows: GroundedRows::known(rows),
+                    row_count_confidence: Confidence::Exact,
+                    row_layout: vec![gs.output_column_id],
+                    column_statistics: generate_series_column_statistics(
+                        gs.output_column_id,
+                        gs.start,
+                        gs.end,
+                        gs.step,
+                    ),
+                    filter: None,
+                }
+            }
+            Operator::LogicalTableFunction(tf) | Operator::PhysicalTableFunction(tf) => {
+                let mut stats = derive_table_function_stats(tf.is_left_join, expr, memo);
+                stats.append_outputs(&tf.output_columns);
+                stats
+            }
+            Operator::LogicalCTEConsume(cte) | Operator::PhysicalCTEConsume(cte) => {
+                let props = memo
+                    .cte_produce_groups
+                    .get(&cte.cte_id)
+                    .and_then(|g| memo.groups[*g].logical_props.as_ref());
+                if let Some(props) = props {
                     Statistics {
-                        output_row_count: 10_000.0,
-                        row_count_confidence: Confidence::Fallback,
-                        column_statistics: HashMap::new(),
-                    }
-                }
-            }
-            Operator::LogicalCTEAnchor(_) => child_statistics(memo, &expr.children, 1),
-
-            // -- Unary operators (single child) --
-            Operator::LogicalFilter(filter) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let selectivity = estimate_selectivity_scalar(
-                    &memo.scalars,
-                    filter.predicate,
-                    &child_stats.column_statistics,
-                    work,
-                )?;
-                let (output_rows, row_count_confidence) = apply_filter(
-                    child_stats.output_row_count,
-                    child_stats.row_count_confidence,
-                    selectivity,
-                );
-                let mut column_statistics = child_stats.column_statistics;
-                for stat in column_statistics.values_mut() {
-                    cap_stat_ndv_at_rows(stat, output_rows);
-                }
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence,
-                    column_statistics,
-                }
-            }
-
-            Operator::LogicalProject(proj) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let projected: HashMap<ColumnId, ColumnStatistic> = proj
-                    .items
-                    .iter()
-                    .filter_map(|item| {
-                        extract_column_id_scalar(&memo.scalars, item.expr)
-                            .and_then(|column_id| child_stats.column_statistics.get(&column_id))
-                            .cloned()
-                            .map(|cs| (item.output_column_id, cs))
-                    })
-                    .collect();
-                Statistics {
-                    output_row_count: child_stats.output_row_count,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: projected,
-                }
-            }
-
-            Operator::LogicalAggregate(agg) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                if agg.group_by.is_empty() {
-                    return Ok(Statistics {
-                        output_row_count: 1.0,
+                        output_row_count: props.row_count,
+                        grounded_rows: props.grounded_rows,
                         row_count_confidence: Confidence::Estimated,
-                        column_statistics: HashMap::new(),
-                    });
-                }
-                let group_key_ndvs: Vec<f64> = agg
-                    .group_by
-                    .iter()
-                    .map(|gb_expr| {
-                        get_expr_ndv_scalar(&memo.scalars, *gb_expr, &child_stats.column_statistics)
-                    })
-                    .collect();
-                let output_rows = agg_group_rows(&group_key_ndvs, child_stats.output_row_count);
-                let column_statistics = aggregate_group_column_statistics_scalar(
-                    &memo.scalars,
-                    &agg.group_by,
-                    &agg.output_columns,
-                    &child_stats,
-                    output_rows,
-                );
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence: Confidence::derive(
-                        &[child_stats.row_count_confidence],
-                        false,
-                    ),
-                    column_statistics,
-                }
-            }
-
-            Operator::LogicalSort(_) => {
-                // Sort preserves row count.
-                child_statistics(memo, &expr.children, 0)
-            }
-
-            Operator::LogicalTopN(topn) => {
-                // TopN limits output rows to at most limit+offset.
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let limit_rows = match (topn.limit, topn.offset) {
-                    (Some(l), Some(o)) => {
-                        ((l as f64) + (o as f64)).min(child_stats.output_row_count)
+                        column_statistics: remap_cte_consume_column_statistics(
+                            props,
+                            &cte.output_columns,
+                        ),
+                        ..Default::default()
                     }
-                    (Some(l), None) => (l as f64).min(child_stats.output_row_count),
-                    _ => child_stats.output_row_count,
-                };
-                Statistics {
-                    output_row_count: limit_rows.max(0.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::LogicalLimit(limit) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let output_rows = if let Some(lim) = limit.limit {
-                    (lim as f64).min(child_stats.output_row_count)
                 } else {
-                    child_stats.output_row_count
-                };
-                Statistics {
-                    output_row_count: output_rows.max(0.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::LogicalWindow(window) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                derive_window_statistics_scalar(
-                    child_stats,
-                    window.window_exprs.len(),
-                    &window.output_columns,
-                )
-            }
-
-            Operator::LogicalRepeat(repeat) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let repeat_times = repeat.repeat_column_ref_list.len() as f64;
-                Statistics {
-                    output_row_count: child_stats.output_row_count * repeat_times,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::LogicalChangeEventExpand(expand) => {
-                derive_change_event_expand_statistics(expand, expr, memo)
-            }
-
-            Operator::LogicalCTEProduce(_) => {
-                // Passthrough child stats.
-                child_statistics(memo, &expr.children, 0)
-            }
-
-            // -- Binary / multi-child operators --
-            Operator::LogicalJoin(join) => {
-                let left_stats = child_statistics(memo, &expr.children, 0);
-                let right_stats = child_statistics(memo, &expr.children, 1);
-                derive_join(join, &memo.scalars, &left_stats, &right_stats, work)?
-            }
-
-            Operator::LogicalUnion(union_op) => derive_set_op_statistics(
-                memo,
-                &expr.children,
-                &union_op.output_columns,
-                SetOpKind::Union { all: union_op.all },
-            ),
-
-            Operator::LogicalIntersect(intersect_op) => derive_set_op_statistics(
-                memo,
-                &expr.children,
-                &intersect_op.output_columns,
-                SetOpKind::Intersect,
-            ),
-
-            Operator::LogicalExcept(except_op) => derive_set_op_statistics(
-                memo,
-                &expr.children,
-                &except_op.output_columns,
-                SetOpKind::Except,
-            ),
-
-            // -- Physical operators: derive the same way as their logical counterparts --
-            Operator::PhysicalScan(scan) => derive_scan(scan, &memo.scalars, stats_input, work)?,
-
-            Operator::PhysicalFilter(filter) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let selectivity = estimate_selectivity_scalar(
-                    &memo.scalars,
-                    filter.predicate,
-                    &child_stats.column_statistics,
-                    work,
-                )?;
-                let (output_rows, row_count_confidence) = apply_filter(
-                    child_stats.output_row_count,
-                    child_stats.row_count_confidence,
-                    selectivity,
-                );
-                let mut column_statistics = child_stats.column_statistics;
-                for stat in column_statistics.values_mut() {
-                    cap_stat_ndv_at_rows(stat, output_rows);
-                }
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence,
-                    column_statistics,
-                }
-            }
-
-            Operator::PhysicalProject(proj) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let projected: HashMap<ColumnId, ColumnStatistic> = proj
-                    .items
-                    .iter()
-                    .filter_map(|item| {
-                        extract_column_id_scalar(&memo.scalars, item.expr)
-                            .and_then(|column_id| child_stats.column_statistics.get(&column_id))
-                            .cloned()
-                            .map(|cs| (item.output_column_id, cs))
-                    })
-                    .collect();
-                Statistics {
-                    output_row_count: child_stats.output_row_count,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: projected,
-                }
-            }
-
-            Operator::PhysicalHashAggregate(agg) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                if agg.group_by.is_empty() {
-                    return Ok(Statistics {
-                        output_row_count: 1.0,
-                        row_count_confidence: Confidence::Estimated,
-                        column_statistics: HashMap::new(),
-                    });
-                }
-                let group_key_ndvs: Vec<f64> = agg
-                    .group_by
-                    .iter()
-                    .map(|gb_expr| {
-                        get_expr_ndv_scalar(&memo.scalars, *gb_expr, &child_stats.column_statistics)
-                    })
-                    .collect();
-                let output_rows = agg_group_rows(&group_key_ndvs, child_stats.output_row_count);
-                let column_statistics = aggregate_group_column_statistics_scalar(
-                    &memo.scalars,
-                    &agg.group_by,
-                    &agg.output_columns,
-                    &child_stats,
-                    output_rows,
-                );
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence: Confidence::derive(
-                        &[child_stats.row_count_confidence],
-                        false,
-                    ),
-                    column_statistics,
-                }
-            }
-
-            Operator::PhysicalHashJoin(join) => {
-                let left_stats = child_statistics(memo, &expr.children, 0);
-                let right_stats = child_statistics(memo, &expr.children, 1);
-                #[expect(
-                    clippy::type_complexity,
-                    reason = "The tuple mirrors the independent statistics facts returned to the estimator."
-                )]
-                let eq_key_ndvs: Vec<(
-                    f64,
-                    f64,
-                    Confidence,
-                    Option<(ColumnId, ColumnId)>,
-                )> = join
-                    .condition
-                    .keys()
-                    .iter()
-                    .map(|eq| {
-                        let eq_key_pair = extract_column_id_scalar(&memo.scalars, eq.left)
-                            .zip(extract_column_id_scalar(&memo.scalars, eq.right));
-                        let (left_ndv, left_confidence) = best_join_key_ndv_scalar(
-                            &memo.scalars,
-                            eq.left,
-                            &left_stats.column_statistics,
-                            &right_stats.column_statistics,
-                        );
-                        let (right_ndv, right_confidence) = best_join_key_ndv_scalar(
-                            &memo.scalars,
-                            eq.right,
-                            &right_stats.column_statistics,
-                            &left_stats.column_statistics,
-                        );
-                        (
-                            left_ndv,
-                            right_ndv,
-                            left_confidence.combine(right_confidence),
-                            eq_key_pair,
-                        )
-                    })
-                    .collect();
-                let mut eq_key_ndvs_for_cardinality = Vec::new();
-                let mut eq_key_pairs = Vec::new();
-                for (left_ndv, right_ndv, confidence, pair) in eq_key_ndvs {
-                    eq_key_ndvs_for_cardinality.push((left_ndv, right_ndv, confidence));
-                    if let Some(pair) = pair {
-                        eq_key_pairs.push(pair);
+                    Statistics {
+                        output_row_count: 10_000.,
+                        grounded_rows: GroundedRows::MissingBase,
+                        ..Default::default()
                     }
                 }
-
-                let (output_rows, row_count_confidence) =
-                    estimate_join_cardinality(&JoinCardInput {
-                        left: (left_stats.output_row_count, left_stats.row_count_confidence),
-                        right: (
-                            right_stats.output_row_count,
-                            right_stats.row_count_confidence,
-                        ),
-                        kind: join.join_type,
-                        eq_key_ndvs: eq_key_ndvs_for_cardinality,
-                        non_equi_selectivity: None,
-                    });
-
-                let column_statistics = merge_join_column_statistics(
-                    &left_stats,
-                    &right_stats,
-                    output_rows,
-                    row_count_confidence,
-                    join.join_type,
-                    &eq_key_pairs,
-                );
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence,
-                    column_statistics,
-                }
+                .with_outputs(&cte.output_columns)
             }
-
-            Operator::PhysicalNestLoopJoin(join) => {
-                let left_stats = child_statistics(memo, &expr.children, 0);
-                let right_stats = child_statistics(memo, &expr.children, 1);
-                let non_equi_selectivity = join
-                    .condition
-                    .map(|cond| -> Result<_, SqlCompileError> {
-                        Ok((
-                            estimate_selectivity_scalar(
-                                &memo.scalars,
-                                cond,
-                                &left_stats.column_statistics,
-                                work,
-                            )?,
-                            Confidence::Estimated,
-                        ))
-                    })
-                    .transpose()?;
-                let eq_key_pairs =
-                    collect_equi_join_column_pairs_scalar(&memo.scalars, join.condition);
-
-                let (output_rows, row_count_confidence) =
-                    estimate_join_cardinality(&JoinCardInput {
-                        left: (left_stats.output_row_count, left_stats.row_count_confidence),
-                        right: (
-                            right_stats.output_row_count,
-                            right_stats.row_count_confidence,
-                        ),
-                        kind: join.join_type,
-                        eq_key_ndvs: Vec::new(),
-                        non_equi_selectivity,
-                    });
-
-                let column_statistics = merge_join_column_statistics(
-                    &left_stats,
-                    &right_stats,
-                    output_rows,
-                    row_count_confidence,
-                    join.join_type,
-                    &eq_key_pairs,
-                );
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence,
-                    column_statistics,
-                }
+            Operator::LogicalCTEAnchor(_) | Operator::PhysicalCTEAnchor(_) => {
+                child_statistics(memo, &expr.children, 1)
             }
-
+            Operator::LogicalCTEProduce(_)
+            | Operator::PhysicalCTEProduce(_)
+            | Operator::PhysicalDistribution(_)
+            | Operator::LogicalSort(_) => child_statistics(memo, &expr.children, 0),
+            Operator::LogicalFilter(filter) | Operator::PhysicalFilter(filter) => {
+                filter_statistics(
+                    &memo.scalars,
+                    child_statistics(memo, &expr.children, 0),
+                    &[filter.predicate],
+                    work,
+                )?
+            }
+            Operator::LogicalProject(proj) | Operator::PhysicalProject(proj) => project_statistics(
+                &memo.scalars,
+                child_statistics(memo, &expr.children, 0),
+                &proj.items,
+            ),
+            Operator::LogicalAggregate(agg) => aggregate_statistics(
+                &memo.scalars,
+                child_statistics(memo, &expr.children, 0),
+                &agg.group_by,
+                &agg.output_layout.full_output_columns(),
+            ),
+            Operator::PhysicalHashAggregate(agg) => aggregate_statistics(
+                &memo.scalars,
+                child_statistics(memo, &expr.children, 0),
+                &agg.group_by,
+                &agg.output_layout.full_output_columns(),
+            ),
             Operator::PhysicalSort(sort) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
+                let mut child = child_statistics(memo, &expr.children, 0);
                 if let Some(k) = sort.partition_limit {
-                    let output_rows = sort_partition_limit_output_rows_scalar(
+                    child.output_row_count = sort_partition_limit_output_rows_scalar(
                         &memo.scalars,
-                        child_stats.output_row_count,
+                        child.output_row_count,
                         &sort.analytic_partition_exprs,
-                        &child_stats.column_statistics,
+                        &child.column_statistics,
                         k,
                     );
-                    Statistics {
-                        output_row_count: output_rows,
-                        row_count_confidence: Confidence::Estimated,
-                        column_statistics: child_stats.column_statistics,
-                    }
-                } else {
-                    child_stats
+                    child.row_count_confidence = Confidence::Estimated;
                 }
+                child
             }
-
-            Operator::PhysicalTopN(topn) => {
-                // TopN limits output rows to at most limit+offset.
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let limit_rows = match (topn.limit, topn.offset) {
-                    (Some(l), Some(o)) => {
-                        ((l as f64) + (o as f64)).min(child_stats.output_row_count)
-                    }
-                    (Some(l), None) => (l as f64).min(child_stats.output_row_count),
-                    _ => child_stats.output_row_count,
-                };
-                Statistics {
-                    output_row_count: limit_rows.max(0.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::PhysicalLimit(limit) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let output_rows = if let Some(lim) = limit.limit {
-                    (lim as f64).min(child_stats.output_row_count)
-                } else {
-                    child_stats.output_row_count
-                };
-                Statistics {
-                    output_row_count: output_rows.max(0.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::PhysicalWindow(window) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
+            Operator::LogicalTopN(topn) | Operator::PhysicalTopN(topn) => topn_statistics(
+                &memo.scalars,
+                child_statistics(memo, &expr.children, 0),
+                topn,
+            ),
+            Operator::LogicalLimit(limit) | Operator::PhysicalLimit(limit) => limited_statistics(
+                child_statistics(memo, &expr.children, 0),
+                limit.limit.map(|n| n as f64),
+            ),
+            Operator::LogicalWindow(window) | Operator::PhysicalWindow(window) => {
                 derive_window_statistics_scalar(
-                    child_stats,
+                    child_statistics(memo, &expr.children, 0),
                     window.window_exprs.len(),
                     &window.output_columns,
                 )
             }
-
-            Operator::PhysicalDistribution(_) => {
-                // Distribution enforcer preserves row count.
-                child_statistics(memo, &expr.children, 0)
-            }
-
-            Operator::PhysicalCTEProduce(_) => child_statistics(memo, &expr.children, 0),
-
-            Operator::PhysicalCTEConsume(cte) => {
-                // Look up the CTEProduce group's row count from the memo.
-                if let Some(&produce_group_id) = memo.cte_produce_groups.get(&cte.cte_id) {
-                    if let Some(ref props) = memo.groups[produce_group_id].logical_props {
-                        Statistics {
-                            output_row_count: props.row_count,
-                            row_count_confidence: Confidence::Estimated,
-                            column_statistics: remap_cte_consume_column_statistics(
-                                props,
-                                &cte.output_columns,
-                            ),
-                        }
-                    } else {
-                        Statistics {
-                            output_row_count: 10_000.0,
-                            row_count_confidence: Confidence::Fallback,
-                            column_statistics: HashMap::new(),
-                        }
-                    }
-                } else {
-                    Statistics {
-                        output_row_count: 10_000.0,
-                        row_count_confidence: Confidence::Fallback,
-                        column_statistics: HashMap::new(),
-                    }
+            Operator::LogicalRepeat(repeat) | Operator::PhysicalRepeat(repeat) => {
+                let mut child = child_statistics(memo, &expr.children, 0);
+                let n = repeat.repeat_column_ref_list.len() as f64;
+                child.output_row_count *= n;
+                child.row_count_confidence = Confidence::Estimated;
+                child.grounded_rows = child.grounded_rows.map(|r| r * n);
+                for stat in child.column_statistics.values_mut() {
+                    stat.grounded.nulls = None;
                 }
+                let cols = repeat_output_columns(memo, &expr.children, repeat);
+                child.append_outputs(&cols[child_output_columns(memo, &expr.children, 0).len()..]);
+                child
             }
-
-            Operator::PhysicalCTEAnchor(_) => child_statistics(memo, &expr.children, 1),
-
-            Operator::PhysicalRepeat(repeat) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let repeat_times = repeat.repeat_column_ref_list.len() as f64;
-                Statistics {
-                    output_row_count: child_stats.output_row_count * repeat_times,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::LogicalPersistentGroupingHash(_)
-            | Operator::PhysicalPersistentGroupingHash(_) => {
-                child_statistics(memo, &expr.children, 0)
-            }
-            Operator::LogicalContentApply(_) | Operator::PhysicalContentApply(_) => {
-                let weighted = child_statistics(memo, &expr.children, 0);
-                Statistics {
-                    output_row_count: weighted.output_row_count,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: HashMap::new(),
-                }
-            }
-            Operator::PhysicalChangeEventExpand(expand) => {
+            Operator::LogicalChangeEventExpand(expand)
+            | Operator::PhysicalChangeEventExpand(expand) => {
                 derive_change_event_expand_statistics(expand, expr, memo)
             }
-
-            Operator::PhysicalUnion(union_op) => derive_set_op_statistics(
+            Operator::LogicalPersistentGroupingHash(hash)
+            | Operator::PhysicalPersistentGroupingHash(hash) => {
+                child_statistics(memo, &expr.children, 0).with_outputs(&hash.output_columns)
+            }
+            Operator::LogicalContentApply(apply) | Operator::PhysicalContentApply(apply) => {
+                Statistics {
+                    output_row_count: child_statistics(memo, &expr.children, 0).output_row_count,
+                    row_count_confidence: Confidence::Estimated,
+                    ..Default::default()
+                }
+                .with_outputs(&apply.output_columns)
+            }
+            Operator::LogicalJoin(join) => derive_join(
+                join,
+                &memo.scalars,
+                &child_statistics(memo, &expr.children, 0),
+                &child_statistics(memo, &expr.children, 1),
+                work,
+            )?,
+            Operator::PhysicalHashJoin(join) => physical_hash_statistics(
+                join,
+                &memo.scalars,
+                &child_statistics(memo, &expr.children, 0),
+                &child_statistics(memo, &expr.children, 1),
+                work,
+            )?,
+            Operator::PhysicalNestLoopJoin(join) => {
+                let left = child_statistics(memo, &expr.children, 0);
+                let right = child_statistics(memo, &expr.children, 1);
+                let mut estimate = estimate_join_condition_scalar(
+                    &memo.scalars,
+                    join.condition,
+                    &left.column_statistics,
+                    &right.column_statistics,
+                    work,
+                )?;
+                let grounded = estimate.grounded_rows(join.join_type, &left, &right);
+                estimate.eq_key_ndvs.clear();
+                estimate.eq_key_pairs =
+                    collect_equi_join_column_pairs_scalar(&memo.scalars, join.condition);
+                estimate.residual_selectivity = join
+                    .condition
+                    .map(|id| {
+                        estimate_selectivity_scalar(
+                            &memo.scalars,
+                            id,
+                            &left.column_statistics,
+                            work,
+                        )
+                        .map(|sel| (sel.cost, Confidence::Estimated))
+                    })
+                    .transpose()?;
+                join_statistics(join.join_type, &left, &right, estimate, grounded)
+            }
+            Operator::LogicalUnion(op) | Operator::PhysicalUnion(op) => derive_set_op_statistics(
                 memo,
                 &expr.children,
-                &union_op.output_columns,
-                SetOpKind::Union { all: union_op.all },
+                &op.output_columns,
+                SetOpKind::Union { all: op.all },
             ),
-
-            Operator::PhysicalIntersect(intersect_op) => derive_set_op_statistics(
+            Operator::LogicalIntersect(op) | Operator::PhysicalIntersect(op) => {
+                derive_set_op_statistics(
+                    memo,
+                    &expr.children,
+                    &op.output_columns,
+                    SetOpKind::Intersect,
+                )
+            }
+            Operator::LogicalExcept(op) | Operator::PhysicalExcept(op) => derive_set_op_statistics(
                 memo,
                 &expr.children,
-                &intersect_op.output_columns,
-                SetOpKind::Intersect,
-            ),
-
-            Operator::PhysicalExcept(except_op) => derive_set_op_statistics(
-                memo,
-                &expr.children,
-                &except_op.output_columns,
+                &op.output_columns,
                 SetOpKind::Except,
             ),
-
-            Operator::PhysicalValues(vals) => Statistics {
-                output_row_count: vals.rows.len() as f64,
-                row_count_confidence: Confidence::Exact,
-                column_statistics: values_column_statistics_scalar(
-                    &memo.scalars,
-                    &vals.rows,
-                    &vals.columns,
-                    control,
-                    work,
-                )?,
-            },
-
-            Operator::PhysicalGenerateSeries(gs) => Statistics {
-                output_row_count: generate_series_row_count_f64(gs.start, gs.end, gs.step),
-                row_count_confidence: Confidence::Exact,
-                column_statistics: generate_series_column_statistics(
-                    gs.output_column_id,
-                    gs.start,
-                    gs.end,
-                    gs.step,
-                ),
-            },
-            Operator::PhysicalTableFunction(tf) => {
-                derive_table_function_stats(tf.is_left_join, expr, memo)
-            }
-
             Operator::LogicalAssertOneRow(_) | Operator::PhysicalAssertOneRow(_) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                Statistics {
-                    output_row_count: child_stats.output_row_count.min(1.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
+                let mut child =
+                    limited_statistics(child_statistics(memo, &expr.children, 0), Some(1.0));
+                child.grounded_rows = GroundedRows::Known(1.0);
+                child
             }
 
             // Apply and IMV markers are eliminated by the rewrite stage before
@@ -733,7 +344,157 @@ pub(crate) fn derive_statistics(
     // failure as well as success before publishing any candidate statistics.
     work.flush()?;
     control.checkpoint(CompilePhase::Validate, 0)?;
-    result
+    let mut stats = result?;
+    if !matches!(
+        expr.op,
+        Operator::LogicalFilter(_)
+            | Operator::PhysicalFilter(_)
+            | Operator::LogicalScan(_)
+            | Operator::PhysicalScan(_)
+    ) {
+        stats.filter = None;
+    }
+    stats.cap_grounded_ndvs();
+    Ok(stats)
+}
+
+impl Statistics {
+    fn append_outputs(&mut self, columns: &[OutputColumn]) {
+        for col in columns {
+            self.row_layout.push(col.column_id);
+            self.column_statistics
+                .entry(col.column_id)
+                .or_insert_with(|| ColumnStatistic::for_type(col.value_type.data_type()));
+        }
+    }
+    fn with_outputs(mut self, columns: &[OutputColumn]) -> Self {
+        self.row_layout.clear();
+        self.append_outputs(columns);
+        self
+    }
+    fn cap_grounded_ndvs(&mut self) {
+        if let Some(n) = self.grounded_rows.value() {
+            for stat in self.column_statistics.values_mut() {
+                stat.grounded.ndv = stat.grounded.ndv.map(|ndv| ndv.min(n.max(1.)));
+            }
+        }
+    }
+}
+
+fn limited_statistics(mut child: Statistics, bound: Option<f64>) -> Statistics {
+    child.filter = None;
+    if let Some(n) = bound {
+        child.output_row_count = child.output_row_count.min(n).max(0.);
+        child.grounded_rows = child.grounded_rows.limited(n.max(0.));
+    }
+    child.row_count_confidence = Confidence::Estimated;
+    child
+}
+
+pub(crate) fn topn_statistics(
+    arena: &ScalarArena,
+    child: Statistics,
+    topn: &super::operator::TopNOp,
+) -> Statistics {
+    let mut child = limited_statistics(
+        child,
+        topn.limit
+            .map(|n| n as f64 + topn.offset.unwrap_or(0) as f64),
+    );
+    for sort in &topn.items {
+        if let Some(id) = grounded_column_id(arena, sort.expr)
+            && let Some(stat) = child.column_statistics.get_mut(&id)
+        {
+            stat.clear_nullable_distribution();
+        }
+    }
+    child.cap_grounded_ndvs();
+    child
+}
+
+fn grounded_column_id(arena: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
+    let col = super::rewrite::rules::utils::nullable_source_column(arena, expr)?;
+    extract_column_id_scalar(arena, col)
+}
+
+fn projected_column(arena: &ScalarArena, expr: ScalarId, child: &Statistics) -> ColumnStatistic {
+    let ty = arena.data_type(expr);
+    let mut stat = extract_column_id_scalar(arena, expr)
+        .and_then(|id| child.column_statistics.get(&id))
+        .cloned()
+        .unwrap_or_else(|| ColumnStatistic::for_type(ty));
+    if grounded_column_id(arena, expr).is_none() {
+        stat.grounded = Default::default();
+        stat.width = ColumnWidth::for_type(ty);
+        stat.reported_width_source = None;
+    } else if let Some(n) = fixed_payload_width(ty) {
+        stat.width = ColumnWidth::Fixed(n);
+    }
+    stat
+}
+
+pub(crate) fn project_statistics(
+    arena: &ScalarArena,
+    child: Statistics,
+    items: &[super::operator::ScalarProjectItem],
+) -> Statistics {
+    let mut stats = Statistics {
+        output_row_count: child.output_row_count,
+        grounded_rows: child.grounded_rows,
+        row_count_confidence: Confidence::Estimated,
+        ..Default::default()
+    };
+    for item in items {
+        let id = item.output_column_id;
+        if !matches!(arena.node(item.expr),ScalarNode::ColumnRef(col) if *col==id && !child.row_layout.contains(col))
+        {
+            stats.row_layout.push(id);
+        }
+        stats
+            .column_statistics
+            .insert(id, projected_column(arena, item.expr, &child));
+    }
+    stats
+}
+
+fn aggregate_statistics(
+    arena: &ScalarArena,
+    child: Statistics,
+    keys: &[ScalarId],
+    columns: &[OutputColumn],
+) -> Statistics {
+    if keys.is_empty() {
+        return Statistics {
+            output_row_count: 1.,
+            grounded_rows: GroundedRows::Known(1.),
+            row_count_confidence: Confidence::Estimated,
+            ..Default::default()
+        }
+        .with_outputs(columns);
+    }
+    let ndvs: Vec<_> = keys
+        .iter()
+        .map(|key| get_expr_ndv_scalar(arena, *key, &child.column_statistics))
+        .collect();
+    let output_row_count = agg_group_rows(&ndvs, child.output_row_count);
+    let product = keys.iter().try_fold(1., |n, key| {
+        let facts = child
+            .column_statistics
+            .get(&grounded_column_id(arena, *key)?)?
+            .grounded;
+        Some(n * (facts.ndv? + if facts.nulls == Some(0.) { 0. } else { 1. }))
+    });
+    let grounded_rows = product.map_or(child.grounded_rows, |n| child.grounded_rows.limited(n));
+    let column_statistics =
+        aggregate_group_column_statistics_scalar(arena, keys, columns, &child, output_row_count);
+    Statistics {
+        output_row_count,
+        grounded_rows,
+        column_statistics,
+        row_count_confidence: Confidence::derive(&[child.row_count_confidence], false),
+        ..Default::default()
+    }
+    .with_outputs(columns)
 }
 
 pub(crate) fn derive_opt_expr_statistics(
@@ -755,15 +516,12 @@ pub(crate) fn derive_opt_expr_statistics(
         .groups
         .get(root_group)
         .and_then(|group| group.logical_props.as_ref())
-        .map(|props| Statistics {
-            output_row_count: props.row_count,
-            row_count_confidence: props.row_count_confidence,
-            column_statistics: props.column_statistics.clone(),
-        })
+        .map(|props| props.statistics())
         .unwrap_or_else(|| Statistics {
             output_row_count: 1.0,
             row_count_confidence: Confidence::Fallback,
             column_statistics: HashMap::new(),
+            ..Default::default()
         });
     control.checkpoint(CompilePhase::Validate, 0)?;
     Ok(result)
@@ -775,9 +533,121 @@ const UNKNOWN_JOIN_RESIDUAL_EQ_FILTER: f64 = 0.5;
 
 #[derive(Default)]
 struct ScalarJoinConditionEstimate {
+    grounded_keys: Vec<(f64, f64, Confidence)>,
+    grounded_residual: Option<f64>,
     eq_key_ndvs: Vec<(f64, f64, Confidence)>,
     eq_key_pairs: Vec<(ColumnId, ColumnId)>,
     residual_selectivity: Option<(f64, Confidence)>,
+}
+
+impl ScalarJoinConditionEstimate {
+    fn observe_key(
+        &mut self,
+        arena: &ScalarArena,
+        left: (ScalarId, &ColumnStatistic),
+        right: (ScalarId, &ColumnStatistic),
+        null_safe: bool,
+    ) {
+        let usable = |(id, stat): (ScalarId, &ColumnStatistic)| {
+            grounded_column_id(arena, id)?;
+            Some((
+                stat.grounded.ndv?,
+                !arena.value_type(id).nullable() || stat.grounded.nulls == Some(0.),
+            ))
+        };
+        if let Some((l, ln)) = usable(left)
+            && let Some((r, rn)) = usable(right)
+            && (!null_safe || ln || rn)
+        {
+            self.grounded_keys.push((l, r, Confidence::Exact));
+        }
+    }
+
+    fn grounded_rows(&self, kind: JoinKind, left: &Statistics, right: &Statistics) -> GroundedRows {
+        use JoinKind::*;
+        let (a, b) = (left.grounded_rows, right.grounded_rows);
+        let usable = !self.grounded_keys.is_empty();
+        match kind {
+            LeftMark { .. } | LeftAnti | NullAwareLeftAnti => return a,
+            RightAnti => return b,
+            LeftSemi if !usable || b.value().is_none() => return a,
+            RightSemi if !usable || a.value().is_none() => return b,
+            _ => {}
+        }
+        let residual = self.grounded_residual.unwrap_or(1.);
+        if kind == Cross || (kind == Inner && self.eq_key_ndvs.is_empty()) {
+            return a.combine(b, |l, r| l * r).map(|n| (n * residual).max(1.));
+        }
+        if !usable {
+            return if [a, b].contains(&GroundedRows::MissingBase) {
+                GroundedRows::MissingBase
+            } else {
+                GroundedRows::Unbounded
+            };
+        }
+        a.combine(b, |l, r| {
+            let (rows, confidence) = estimate_join_cardinality(&JoinCardInput {
+                left: (l, Confidence::Exact),
+                right: (r, Confidence::Exact),
+                kind,
+                eq_key_ndvs: self.grounded_keys.clone(),
+                non_equi_selectivity: self.grounded_residual.map(|v| (v, Confidence::Exact)),
+            });
+            if confidence == Confidence::Fallback {
+                f64::INFINITY
+            } else {
+                rows
+            }
+        })
+    }
+}
+
+fn physical_hash_statistics(
+    join: &super::operator::PhysicalHashJoinOp,
+    arena: &ScalarArena,
+    left: &Statistics,
+    right: &Statistics,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Statistics, SqlCompileError> {
+    let mut estimate = ScalarJoinConditionEstimate::default();
+    for eq in join.condition.keys() {
+        let (l, lc) = best_join_key_ndv_scalar(
+            arena,
+            eq.left,
+            &left.column_statistics,
+            &right.column_statistics,
+        );
+        let (r, rc) = best_join_key_ndv_scalar(
+            arena,
+            eq.right,
+            &right.column_statistics,
+            &left.column_statistics,
+        );
+        estimate.eq_key_ndvs.push((l, r, lc.combine(rc)));
+        if let Some((a, b)) =
+            extract_column_id_scalar(arena, eq.left).zip(extract_column_id_scalar(arena, eq.right))
+        {
+            estimate.eq_key_pairs.push((a, b));
+            if let Some(l) = left.column_statistics.get(&a)
+                && let Some(r) = right.column_statistics.get(&b)
+            {
+                estimate.observe_key(arena, (eq.left, l), (eq.right, r), eq.null_safe);
+            }
+        }
+    }
+    if let Some(expr) = *join.condition.residual() {
+        let columns = combined_column_statistics(&left.column_statistics, &right.column_statistics);
+        estimate.grounded_residual =
+            estimate_selectivity_scalar(arena, expr, &columns, work)?.grounded;
+    }
+    let grounded = estimate.grounded_rows(join.join_type, left, right);
+    Ok(join_statistics(
+        join.join_type,
+        left,
+        right,
+        estimate,
+        grounded,
+    ))
 }
 
 fn best_join_key_ndv_scalar(
@@ -835,7 +705,10 @@ fn derive_change_event_expand_statistics(
         output_row_count: output_rows,
         row_count_confidence: Confidence::Estimated,
         column_statistics,
+        grounded_rows: child_stats.grounded_rows.map(|n| n * event_count),
+        ..Default::default()
     }
+    .with_outputs(&expand.output_columns)
 }
 
 fn get_expr_ndv_scalar(
@@ -871,89 +744,342 @@ fn real_expr_ndv_scalar(
     None
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct FilterEvidence {
+    rows: GroundedRows,
+    columns: HashMap<ColumnId, GroundedColumn>,
+    conjuncts: std::collections::HashSet<ScalarId>,
+    selectivities: Vec<f64>,
+}
+
+#[derive(Clone, Copy)]
+struct Selectivity {
+    cost: f64,
+    grounded: Option<f64>,
+    column: Option<ColumnId>,
+}
+
+impl Selectivity {
+    fn cost_only(cost: f64) -> Self {
+        Self {
+            cost,
+            grounded: None,
+            column: None,
+        }
+    }
+}
+
+fn set_null_fraction(stats: &mut Statistics, id: ColumnId, nulls: f64) {
+    if let Some(stat) = stats.column_statistics.get_mut(&id) {
+        stat.nulls_fraction = nulls;
+        stat.grounded.nulls = Some(nulls);
+    }
+}
+
+fn apply_null_constraint(arena: &ScalarArena, id: ScalarId, stats: &mut Statistics) {
+    if let ScalarNode::IsNull { child, negated } = arena.node(id) {
+        if let Some(col) = grounded_column_id(arena, *child) {
+            set_null_fraction(stats, col, if *negated { 0. } else { 1. });
+        }
+    } else if let Some((op, args)) = crate::common::binary_operator::scalar_comparison(arena, id)
+        && op != BinOp::EqForNull
+    {
+        for arg in args {
+            if let Some(col) = grounded_column_id(arena, arg) {
+                set_null_fraction(stats, col, 0.);
+            }
+        }
+    } else if let Some((probe, _)) = crate::common::binary_operator::scalar_in_list(arena, id)
+        && let Some(col) = grounded_column_id(arena, probe)
+    {
+        set_null_fraction(stats, col, 0.);
+    }
+}
+
+/// Adjacent filters share the original facts. Keep the per-predicate cost
+/// convention of the caller, but apply backoff only once to distinct evidence.
+pub(crate) fn filter_statistics(
+    arena: &ScalarArena,
+    mut stats: Statistics,
+    predicates: &[ScalarId],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Statistics, SqlCompileError> {
+    if predicates.is_empty() {
+        cap_column_ndvs(&mut stats.column_statistics, stats.output_row_count);
+        return Ok(stats);
+    }
+    let mut evidence = stats
+        .filter
+        .take()
+        .map(std::sync::Arc::unwrap_or_clone)
+        .unwrap_or_else(|| FilterEvidence {
+            rows: stats.grounded_rows,
+            columns: stats
+                .column_statistics
+                .iter()
+                .map(|(k, c)| (*k, c.grounded))
+                .collect(),
+            conjuncts: Default::default(),
+            selectivities: Vec::new(),
+        });
+    let mut updates = Vec::new();
+    for &pred in predicates {
+        let mut conjuncts = Vec::new();
+        flatten_and_scalar(arena, pred, &mut conjuncts, work)?;
+        let mut costs = Vec::new();
+        for id in conjuncts {
+            let sel = selectivity(
+                arena,
+                id,
+                &stats.column_statistics,
+                Some(&evidence.columns),
+                work,
+            )?;
+            costs.push(sel.cost);
+            if evidence.conjuncts.insert(id) {
+                if let Some(value) = sel.grounded {
+                    evidence.selectivities.push(value);
+                }
+                updates.push((id, sel));
+            }
+        }
+        let cost = if costs.len() == 1 {
+            costs[0]
+        } else {
+            observed_damped_conjunction(&costs, work)?
+        };
+        (stats.output_row_count, stats.row_count_confidence) =
+            apply_filter(stats.output_row_count, stats.row_count_confidence, cost);
+    }
+    let factor = observed_damped_conjunction(&evidence.selectivities, work)?;
+    stats.grounded_rows = evidence.rows.map(|n| (n * factor).max(1.));
+    for (id, sel) in updates {
+        if let Some((col, factor)) = sel.column.zip(sel.grounded)
+            && let Some(stat) = stats.column_statistics.get_mut(&col)
+        {
+            stat.grounded.ndv = stat.grounded.ndv.map(|n| (n * factor).max(1.));
+        }
+        apply_null_constraint(arena, id, &mut stats);
+    }
+    stats.filter = Some(std::sync::Arc::new(evidence));
+    cap_column_ndvs(&mut stats.column_statistics, stats.output_row_count);
+    stats.cap_grounded_ndvs();
+    Ok(stats)
+}
+
 fn estimate_selectivity_scalar(
     arena: &ScalarArena,
     expr: ScalarId,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
+    columns: &HashMap<ColumnId, ColumnStatistic>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<f64, SqlCompileError> {
-    let node = arena.node(expr);
+) -> Result<Selectivity, SqlCompileError> {
+    selectivity(arena, expr, columns, None, work)
+}
+
+fn selectivity(
+    arena: &ScalarArena,
+    expr: ScalarId,
+    columns: &HashMap<ColumnId, ColumnStatistic>,
+    original: Option<&HashMap<ColumnId, GroundedColumn>>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Selectivity, SqlCompileError> {
+    use crate::common::BooleanOp;
     work.step()?;
-    if let Some(operand) = crate::common::negation::scalar_boolean_operand(arena, expr) {
-        return Ok(1.0 - estimate_selectivity_scalar(arena, operand, column_stats, work)?);
+    let facts = |id: &ColumnId| {
+        original
+            .and_then(|map| map.get(id))
+            .copied()
+            .or_else(|| columns.get(id).map(|c| c.grounded))
+            .unwrap_or_default()
+    };
+    let recurse =
+        |id, work: &mut CompileCheckpoints<'_>| selectivity(arena, id, columns, original, work);
+    if let Some(op) = crate::common::negation::scalar_boolean_operand(arena, expr) {
+        return Ok(Selectivity::cost_only(1. - recurse(op, work)?.cost));
     }
-    if let Some((probe, candidates)) = crate::common::binary_operator::scalar_in_list(arena, expr) {
-        let ndv = extract_column_id_scalar(arena, probe)
-            .and_then(|column_id| column_stats.get(&column_id))
-            .and_then(ColumnStatistic::trusted_ndv_value);
-        return Ok(ndv.map_or(IN_PREDICATE_DEFAULT_FILTER, |ndv| {
-            (candidates.len() as f64 / ndv).min(1.0)
-        }));
+    if let Some((probe, list)) = crate::common::binary_operator::scalar_in_list(arena, expr) {
+        let ratio = |n: f64| (list.len() as f64 / n).min(1.);
+        let cost = extract_column_id_scalar(arena, probe)
+            .and_then(|id| columns.get(&id))
+            .and_then(ColumnStatistic::trusted_ndv_value)
+            .map_or(IN_PREDICATE_DEFAULT_FILTER, ratio);
+        let column = grounded_column_id(arena, probe);
+        let mut grounded = column.and_then(|id| facts(&id).ndv).map(ratio);
+        for id in list {
+            if !scalar_is_literal_like(arena, *id, work)? {
+                grounded = None;
+                break;
+            }
+        }
+        return Ok(Selectivity {
+            cost,
+            grounded,
+            column,
+        });
     }
     if let Some((op, [left, right])) =
         crate::common::binary_operator::scalar_comparison(arena, expr)
     {
-        return match op {
+        let cost = match op {
             BinOp::Eq | BinOp::EqForNull => {
-                estimate_eq_selectivity_scalar(arena, left, right, column_stats, work)
+                estimate_eq_selectivity_scalar(arena, left, right, columns, work)?
             }
             BinOp::Ne => {
-                Ok(1.0 - estimate_eq_selectivity_scalar(arena, left, right, column_stats, work)?)
+                return Ok(Selectivity::cost_only(
+                    1. - estimate_eq_selectivity_scalar(arena, left, right, columns, work)?,
+                ));
             }
             BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                estimate_range_selectivity_scalar(arena, left, right, op, column_stats, work)
+                estimate_range_selectivity_scalar(arena, left, right, op, columns, work)?
             }
-            _ => Ok(PREDICATE_UNKNOWN_FILTER),
+            _ => return Ok(Selectivity::cost_only(PREDICATE_UNKNOWN_FILTER)),
         };
+        let (column, literal, op) = if matches!(op, BinOp::Eq | BinOp::EqForNull)
+            && let Some(col) = grounded_column_id(arena, right)
+        {
+            (Some(col), left, op)
+        } else {
+            range_column_and_bound(arena, left, right, op)
+        };
+        let col = if literal == right { left } else { right };
+        let column = column.filter(|id| grounded_column_id(arena, col) == Some(*id));
+        let grounded = if let Some(id) = column
+            && let Some(value) = scalar_literal_f64(arena, literal, work)?
+            && value.is_finite()
+            && valid_literal_casts(arena, literal)
+        {
+            let evidence = facts(&id);
+            if matches!(op, BinOp::Eq | BinOp::EqForNull) {
+                if evidence
+                    .bounds
+                    .is_some_and(|(lo, hi)| value < lo || value > hi)
+                {
+                    Some(0.)
+                } else {
+                    evidence.ndv.map(|n| 1. / n)
+                }
+            } else {
+                evidence
+                    .bounds
+                    .and_then(|(lo, hi)| range_fraction(lo, hi, value, op))
+            }
+        } else {
+            None
+        };
+        return Ok(Selectivity {
+            cost,
+            grounded,
+            column,
+        });
     }
-    Ok(match node {
+    Ok(match arena.node(expr) {
+        ScalarNode::BooleanConnective {
+            op: BooleanOp::And, ..
+        } => {
+            let mut terms = Vec::new();
+            flatten_and_scalar(arena, expr, &mut terms, work)?;
+            let mut costs = Vec::new();
+            let mut evidence = Vec::new();
+            let mut target = None;
+            for term in terms {
+                let sel = recurse(term, work)?;
+                costs.push(sel.cost);
+                if let Some(factor) = sel.grounded {
+                    target = if evidence.is_empty() {
+                        sel.column
+                    } else {
+                        target.filter(|col| Some(*col) == sel.column)
+                    };
+                    evidence.push(factor);
+                }
+            }
+            Selectivity {
+                cost: observed_damped_conjunction(&costs, work)?,
+                grounded: (!evidence.is_empty()).then(|| damped_conjunction(&evidence)),
+                column: target,
+            }
+        }
         ScalarNode::BooleanConnective {
             left, op, right, ..
-        } => match *op {
-            crate::common::BooleanOp::And => {
-                let mut conjuncts = Vec::new();
-                flatten_and_scalar(arena, expr, &mut conjuncts, work)?;
-                let mut sels = Vec::new();
-                for conjunct in conjuncts {
-                    sels.push(estimate_selectivity_scalar(
-                        arena,
-                        conjunct,
-                        column_stats,
-                        work,
-                    )?);
-                    work.step()?;
-                }
-                observed_damped_conjunction(&sels, work)?
-            }
-            crate::common::BooleanOp::ExpandedConjunction
-            | crate::common::BooleanOp::ExpandedNegatedConjunction => {
-                estimate_selectivity_scalar(arena, *left, column_stats, work)?
-                    * estimate_selectivity_scalar(arena, *right, column_stats, work)?
-            }
-            crate::common::BooleanOp::Or => {
-                let l = estimate_selectivity_scalar(arena, *left, column_stats, work)?;
-                let r = estimate_selectivity_scalar(arena, *right, column_stats, work)?;
-                l + r - l * r
-            }
-        },
-        ScalarNode::IsNull { child, negated } => {
-            let col_id = extract_column_id_scalar(arena, *child);
-            let null_frac = col_id
-                .and_then(|column_id| column_stats.get(&column_id))
-                .map(|cs| {
-                    if cs.nulls_fraction > 0.0 {
-                        cs.nulls_fraction
-                    } else {
-                        IS_NULL_FILTER
+        } => {
+            let a = recurse(*left, work)?;
+            let b = recurse(*right, work)?;
+            let column = a.column.filter(|id| Some(*id) == b.column);
+            match op {
+                BooleanOp::Or => {
+                    let union = |l: f64, r: f64| l + r - l * r;
+                    Selectivity {
+                        cost: union(a.cost, b.cost),
+                        grounded: a.grounded.zip(b.grounded).map(|(l, r)| union(l, r)),
+                        column,
                     }
-                })
+                }
+                BooleanOp::ExpandedNegatedConjunction => Selectivity::cost_only(a.cost * b.cost),
+                BooleanOp::And => unreachable!("AND was flattened above"),
+                BooleanOp::ExpandedConjunction => {
+                    let values: Vec<_> = a.grounded.into_iter().chain(b.grounded).collect();
+                    let cost = a.cost * b.cost;
+                    Selectivity {
+                        cost,
+                        grounded: (!values.is_empty()).then(|| damped_conjunction(&values)),
+                        column,
+                    }
+                }
+            }
+        }
+        ScalarNode::IsNull { child, negated } => {
+            let adjust = |n: f64| if *negated { 1. - n } else { n };
+            let cost = extract_column_id_scalar(arena, *child)
+                .and_then(|id| columns.get(&id))
+                .map(|c| c.nulls_fraction)
+                .filter(|n| *n > 0.)
                 .unwrap_or(IS_NULL_FILTER);
-            if *negated { 1.0 - null_frac } else { null_frac }
+            let grounded = grounded_column_id(arena, *child)
+                .and_then(|id| facts(&id).nulls)
+                .filter(|n| *n > 0.)
+                .map(adjust);
+            Selectivity {
+                cost: adjust(cost),
+                grounded,
+                column: None,
+            }
         }
-        ScalarNode::Nested(inner) => {
-            estimate_selectivity_scalar(arena, *inner, column_stats, work)?
+        ScalarNode::Nested(id) => recurse(*id, work)?,
+        _ => Selectivity::cost_only(PREDICATE_UNKNOWN_FILTER),
+    })
+}
+
+fn valid_literal_casts(arena: &ScalarArena, mut expr: ScalarId) -> bool {
+    loop {
+        match arena.node(expr) {
+            ScalarNode::Nested(id) => expr = *id,
+            ScalarNode::Cast {
+                child, cast_mode, ..
+            } if *cast_mode != Some(novarocks_scalar_types::TrinoCastMode::Try)
+                && super::scalar_expr::lossless_signed_widening(
+                    arena.value_type(*child),
+                    arena.value_type(expr),
+                ) =>
+            {
+                expr = *child
+            }
+            ScalarNode::Literal(_) | ScalarNode::Constant(_) => return true,
+            _ => return false,
         }
-        _ => PREDICATE_UNKNOWN_FILTER,
+    }
+}
+
+fn range_fraction(min: f64, max: f64, val: f64, op: BinOp) -> Option<f64> {
+    if !min.is_finite() || !max.is_finite() || max <= min {
+        return None;
+    }
+    let range = max - min;
+    Some(match op {
+        BinOp::Lt => ((val - min) / range).clamp(0.01, 0.99),
+        BinOp::Le => ((val - min + 1.0) / range).clamp(0.01, 0.99),
+        BinOp::Gt => ((max - val) / range).clamp(0.01, 0.99),
+        BinOp::Ge => ((max - val + 1.0) / range).clamp(0.01, 0.99),
+        _ => return None,
     })
 }
 
@@ -1091,18 +1217,7 @@ fn estimate_range_selectivity_scalar(
     if let (Some(column_id), Some(val)) = (col_id, literal_val)
         && let Some(cs) = column_stats.get(&column_id)
     {
-        let min = cs.min_value;
-        let max = cs.max_value;
-        if min.is_finite() && max.is_finite() && max > min {
-            let range = max - min;
-            return Ok(match op {
-                BinOp::Lt => ((val - min) / range).clamp(0.01, 0.99),
-                BinOp::Le => ((val - min + 1.0) / range).clamp(0.01, 0.99),
-                BinOp::Gt => ((max - val) / range).clamp(0.01, 0.99),
-                BinOp::Ge => ((max - val + 1.0) / range).clamp(0.01, 0.99),
-                _ => 0.5,
-            });
-        }
+        return Ok(range_fraction(cs.min_value, cs.max_value, val, op).unwrap_or(0.5));
     }
     Ok(0.5)
 }
@@ -1135,10 +1250,8 @@ fn aggregate_group_column_statistics_scalar(
         .iter()
         .zip(output_columns.iter())
         .map(|(expr, output)| {
-            let mut stat = extract_column_id_scalar(arena, *expr)
-                .and_then(|column_id| child_stats.column_statistics.get(&column_id))
-                .cloned()
-                .unwrap_or_else(ColumnStatistic::unknown);
+            let mut stat = projected_column(arena, *expr, child_stats);
+            stat.clear_nullable_distribution();
             cap_stat_ndv_at_rows(&mut stat, output_rows);
             (output.column_id, stat)
         })
@@ -1253,14 +1366,7 @@ fn derive_group_candidate(
     let candidate = if let Some((chosen, stats)) =
         pick_group_representative_observed(memo, group_idx, stats_input, control, work)?
     {
-        super::logical_props::derive_for_expr(
-            &chosen,
-            memo,
-            output_columns,
-            stats.output_row_count,
-            stats.row_count_confidence,
-            stats.column_statistics,
-        )
+        super::logical_props::derive_for_expr(&chosen, memo, output_columns, stats)
     } else {
         // Empty group: keep today's behavior — default statistics plus
         // `derive_for_group`, which handles the no-member case correctly.
@@ -1268,9 +1374,10 @@ fn derive_group_candidate(
             memo,
             group_idx,
             output_columns,
-            1.0,
-            Confidence::Fallback,
-            HashMap::new(),
+            Statistics {
+                output_row_count: 1.0,
+                ..Default::default()
+            },
         )
     };
     // Structural-property derivation is still an opaque existing helper.
@@ -1470,23 +1577,21 @@ fn child_statistics(memo: &Memo, children: &[super::memo::GroupId], index: usize
             output_row_count: 10_000.0,
             row_count_confidence: Confidence::Fallback,
             column_statistics: HashMap::new(),
+            ..Default::default()
         };
     };
     let group = &memo.groups[group_id];
     if let Some(ref props) = group.logical_props {
         // Column statistics now travel on LogicalProperties, so propagate
         // them so parent operators estimate real selectivity / join NDV.
-        Statistics {
-            output_row_count: props.row_count,
-            row_count_confidence: props.row_count_confidence,
-            column_statistics: props.column_statistics.clone(),
-        }
+        props.statistics()
     } else {
         // Child not yet derived; use conservative default.
         Statistics {
             output_row_count: 10_000.0,
             row_count_confidence: Confidence::Fallback,
             column_statistics: HashMap::new(),
+            ..Default::default()
         }
     }
 }
@@ -1629,7 +1734,12 @@ fn values_column_statistics_scalar(
                 min_value: min.unwrap_or(f64::NEG_INFINITY),
                 max_value: max.unwrap_or(f64::INFINITY),
                 nulls_fraction: nulls as f64 / row_count,
-                average_row_size: 8.0,
+                width: ColumnWidth::for_type(column.value_type.data_type()),
+                grounded: GroundedColumn {
+                    ndv: Some(distinct.len().max(1) as f64),
+                    bounds: min.zip(max),
+                    nulls: Some(nulls as f64 / row_count),
+                },
                 confidence: Confidence::Exact,
                 ..ColumnStatistic::unknown()
             }
@@ -1770,7 +1880,12 @@ fn generate_series_column_statistics(
             min_value: start.min(end) as f64,
             max_value: start.max(end) as f64,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: ColumnWidth::Fixed(8.),
+            grounded: GroundedColumn {
+                ndv: Some(rows.max(1.)),
+                bounds: Some((start.min(end) as f64, start.max(end) as f64)),
+                nulls: Some(0.),
+            },
             confidence: Confidence::Exact,
             ..ColumnStatistic::unknown()
         }
@@ -1790,11 +1905,9 @@ fn derive_table_function_stats(is_left_join: bool, expr: &MExpr, memo: &Memo) ->
     Statistics {
         output_row_count,
         row_count_confidence: Confidence::Estimated,
-        // Pass through child column statistics; the table function's generated
-        // columns stay unknown (absent). The child columns survive on the
-        // output (see `derive_output_columns`), so without this a left-join
-        // table function silently drops the left side's NDVs.
         column_statistics: child.column_statistics,
+        row_layout: child.row_layout,
+        ..Default::default()
     }
 }
 
@@ -1834,6 +1947,20 @@ fn derive_set_op_statistics(
         kind,
     );
 
+    let mut inputs = child_stats.iter().map(|s| s.grounded_rows);
+    let grounded_rows = match kind {
+        SetOpKind::Union { .. } => inputs
+            .reduce(|l, r| l.combine(r, |a, b| a + b))
+            .unwrap_or_default(),
+        SetOpKind::Except => inputs.next().unwrap_or_default(),
+        SetOpKind::Intersect => inputs
+            .reduce(|l, r| match (l.value(), r.value()) {
+                (Some(n), _) => r.limited(n),
+                (_, Some(n)) => l.limited(n),
+                _ => l.combine(r, f64::min),
+            })
+            .unwrap_or_default(),
+    };
     Statistics {
         output_row_count: output_rows,
         row_count_confidence: Confidence::derive(
@@ -1841,7 +1968,10 @@ fn derive_set_op_statistics(
             saturated_or_defaulted || defaulted_output_rows,
         ),
         column_statistics,
+        grounded_rows,
+        ..Default::default()
     }
+    .with_outputs(output_columns)
 }
 
 fn merge_set_op_column_statistics(
@@ -1882,8 +2012,54 @@ fn merge_set_op_column_statistics(
 
         let mut min_value = first.min_value;
         let mut max_value = first.max_value;
-        let mut nulls_fraction = first.nulls_fraction;
-        let mut average_row_size = positive_row_size(first.average_row_size);
+        let mut width = first.width;
+        let mut grounded = first.grounded;
+        let nulls_fraction;
+        if matches!(kind, SetOpKind::Union { .. }) {
+            let mut total = 0.;
+            let mut nulls = 0.;
+            let mut grounded_nulls = Some((0., 0.));
+            for (i, (stat, child)) in stats_for_column.iter().zip(child_stats).enumerate() {
+                total += child.output_row_count;
+                nulls += child.output_row_count * stat.nulls_fraction;
+                grounded_nulls = grounded_nulls.and_then(|(sum, rows)| {
+                    let n = child.grounded_rows.value()?;
+                    Some((sum + n * stat.grounded.nulls?, rows + n))
+                });
+                if i > 0 {
+                    grounded.ndv = grounded.ndv.zip(stat.grounded.ndv).map(|(a, b)| a + b);
+                    grounded.bounds = grounded
+                        .bounds
+                        .zip(stat.grounded.bounds)
+                        .map(|((a, b), (c, d))| (a.min(c), b.max(d)));
+                }
+            }
+            nulls_fraction = if !missing_child_stat && total > 0. {
+                nulls / total
+            } else {
+                0.
+            };
+            grounded.nulls =
+                grounded_nulls.and_then(|(sum, rows)| (rows > 0.).then_some(sum / rows));
+            if missing_child_stat {
+                grounded = GroundedColumn::default();
+            }
+        } else {
+            if matches!(kind, SetOpKind::Intersect) {
+                for stat in &stats_for_column {
+                    grounded.ndv = grounded.ndv.zip(stat.grounded.ndv).map(|(a, b)| a.min(b));
+                    grounded.bounds = grounded.bounds.or(stat.grounded.bounds);
+                    if stat.grounded.nulls == Some(0.) {
+                        grounded.nulls = Some(0.);
+                    }
+                }
+            }
+            grounded.nulls = grounded.nulls.filter(|v| *v == 0.);
+            nulls_fraction = stats_for_column
+                .iter()
+                .map(|s| s.nulls_fraction)
+                .fold(0.0, f64::max);
+        }
         let mut confidence = first.confidence;
         let mut union_ndv = 0.0;
         let mut min_ndv: Option<f64> = None;
@@ -1892,8 +2068,9 @@ fn merge_set_op_column_statistics(
         for stat in &stats_for_column {
             min_value = min_value.min(stat.min_value);
             max_value = max_value.max(stat.max_value);
-            nulls_fraction = nulls_fraction.max(stat.nulls_fraction);
-            average_row_size = average_row_size.max(positive_row_size(stat.average_row_size));
+            if stat.width.bytes(0.) > width.bytes(0.) {
+                width = stat.width;
+            }
             confidence = confidence.combine(stat.confidence);
 
             if let Some((stat_ndv, ndv_confidence)) = stat.trusted_ndv() {
@@ -1921,7 +2098,8 @@ fn merge_set_op_column_statistics(
             min_value,
             max_value,
             nulls_fraction,
-            average_row_size,
+            width,
+            grounded,
             confidence,
             ..ColumnStatistic::unknown()
         };
@@ -1936,14 +2114,6 @@ fn merge_set_op_column_statistics(
     }
 
     merged
-}
-
-fn positive_row_size(size: f64) -> f64 {
-    if size.is_finite() && size > 0.0 {
-        size
-    } else {
-        8.0
-    }
 }
 
 fn bounded_set_op_ndv(ndv: f64, output_rows: f64) -> f64 {
@@ -1993,7 +2163,7 @@ fn merge_join_column_statistics(
         statistics.insert(
             mark,
             ColumnStatistic {
-                average_row_size: 1.0,
+                width: ColumnWidth::Fixed(1.),
                 ..ColumnStatistic::unknown()
             },
         );
@@ -2020,6 +2190,22 @@ fn merge_join_column_statistics(
         };
         let left = &left_stats.column_statistics[&left_key];
         let right = &right_stats.column_statistics[&right_key];
+        if let Some((a, b)) = left.grounded.ndv.zip(right.grounded.ndv) {
+            if matches!(
+                join_type,
+                JoinKind::Inner | JoinKind::LeftSemi | JoinKind::RightOuter
+            ) && let Some(stat) = column_statistics.get_mut(&left_key)
+            {
+                stat.grounded.ndv = Some(a.min(b));
+            }
+            if matches!(
+                join_type,
+                JoinKind::Inner | JoinKind::RightSemi | JoinKind::LeftOuter
+            ) && let Some(stat) = column_statistics.get_mut(&right_key)
+            {
+                stat.grounded.ndv = Some(a.min(b));
+            }
+        }
         let Some((contained_ndv, confidence)) =
             contained_join_key_ndv(left, right, row_count_confidence)
         else {
@@ -2141,11 +2327,7 @@ fn derive_window_statistics_scalar(
         "window output layout must include window result columns"
     );
     let window_output_start = output_columns.len() - window_expr_count;
-    for output_column in output_columns.iter().skip(window_output_start) {
-        child_stats
-            .column_statistics
-            .insert(output_column.column_id, ColumnStatistic::unknown());
-    }
+    child_stats.append_outputs(&output_columns[window_output_start..]);
     child_stats
 }
 
@@ -2156,140 +2338,38 @@ fn derive_scan(
     stats_input: &OptimizerStatsInput,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Statistics, SqlCompileError> {
-    match resolve_scan_table_statistics(scan, stats_input) {
-        ScanStatsResolution::Resolved(resolved) => derive_scan_statistics_scalar(
-            &scan.columns,
-            &scan.predicates,
-            scalars,
-            Some(&resolved.table_stats),
-            resolved.row_count_confidence,
-            MISSING_BASE_ROW_COUNT_FALLBACK,
-            work,
-        ),
-        ScanStatsResolution::MissingBoundRef => derive_scan_statistics_scalar(
-            &scan.columns,
-            &scan.predicates,
-            scalars,
-            None,
-            Confidence::Fallback,
-            MISSING_BASE_ROW_COUNT_FALLBACK,
-            work,
-        ),
-    }
-}
-
-struct ResolvedScanTableStatistics {
-    table_stats: TableStatistics,
-    row_count_confidence: Confidence,
-}
-
-enum ScanStatsResolution {
-    Resolved(ResolvedScanTableStatistics),
-    MissingBoundRef,
-}
-
-fn resolve_scan_table_statistics(
-    scan: &super::operator::ScanOp,
-    stats_input: &OptimizerStatsInput,
-) -> ScanStatsResolution {
-    let Some(stats_ref) = scan.stats_ref else {
-        return ScanStatsResolution::MissingBoundRef;
-    };
-    match stats_input
-        .query_stats()
-        .get(stats_ref)
-        .and_then(TableStatistics::try_from_base_stats_with_confidence)
-    {
-        Some((table_stats, row_count_confidence)) => {
-            ScanStatsResolution::Resolved(ResolvedScanTableStatistics {
-                table_stats,
-                row_count_confidence,
-            })
+    let table = scan
+        .stats_ref
+        .and_then(|r| stats_input.query_stats().get(r))
+        .and_then(|base| TableStatistics::try_from_base_stats_with_confidence(base, &scan.columns));
+    let mut stats = if let Some((table, confidence)) = table {
+        let rows = table.row_count.max(1) as f64;
+        Statistics {
+            output_row_count: rows,
+            row_count_confidence: confidence,
+            grounded_rows: GroundedRows::known(rows),
+            column_statistics: scan
+                .columns
+                .iter()
+                .filter_map(|c| {
+                    table
+                        .column_stats
+                        .get(&c.name.to_ascii_lowercase())
+                        .map(|s| (c.column_id, s.clone()))
+                })
+                .collect(),
+            ..Default::default()
         }
-        None => ScanStatsResolution::MissingBoundRef,
-    }
-}
-
-fn derive_scan_statistics_scalar(
-    columns: &[OutputColumn],
-    predicates: &[ScalarId],
-    scalars: &ScalarArena,
-    table_stats: Option<&TableStatistics>,
-    table_row_count_confidence: Confidence,
-    default_rows: f64,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Statistics, SqlCompileError> {
-    if let Some(ts) = table_stats {
-        let row_count = ts.row_count.max(1) as f64;
-
-        let mut output_rows = row_count;
-        let mut row_count_confidence = table_row_count_confidence;
-        let table_column_statistics = map_table_column_stats_to_ids(columns, ts);
-        for pred in predicates {
-            let selectivity =
-                estimate_selectivity_scalar(scalars, *pred, &table_column_statistics, work)?;
-            work.step()?;
-            (output_rows, row_count_confidence) =
-                apply_filter(output_rows, row_count_confidence, selectivity);
-        }
-
-        let mut column_statistics: HashMap<ColumnId, ColumnStatistic> = columns
-            .iter()
-            .map(|c| {
-                let col_name = c.name.to_lowercase();
-                let cs = ts
-                    .column_stats
-                    .get(&col_name)
-                    .cloned()
-                    .unwrap_or_else(ColumnStatistic::unknown);
-                (c.column_id, cs)
-            })
-            .collect();
-        cap_column_ndvs(&mut column_statistics, output_rows);
-
-        Ok(Statistics {
-            output_row_count: output_rows,
-            row_count_confidence,
-            column_statistics,
-        })
     } else {
-        let mut column_statistics: HashMap<ColumnId, ColumnStatistic> = columns
-            .iter()
-            .map(|c| (c.column_id, ColumnStatistic::unknown()))
-            .collect();
-        let mut output_rows = default_rows;
-        let mut row_count_confidence = Confidence::Fallback;
-        for pred in predicates {
-            let selectivity =
-                estimate_selectivity_scalar(scalars, *pred, &column_statistics, work)?;
-            work.step()?;
-            (output_rows, row_count_confidence) =
-                apply_filter(output_rows, row_count_confidence, selectivity);
+        Statistics {
+            output_row_count: MISSING_BASE_ROW_COUNT_FALLBACK,
+            grounded_rows: GroundedRows::MissingBase,
+            ..Default::default()
         }
-        cap_column_ndvs(&mut column_statistics, output_rows);
-        Ok(Statistics {
-            output_row_count: output_rows,
-            row_count_confidence,
-            column_statistics,
-        })
     }
-}
-
-fn map_table_column_stats_to_ids(
-    columns: &[OutputColumn],
-    table_stats: &TableStatistics,
-) -> HashMap<ColumnId, ColumnStatistic> {
-    columns
-        .iter()
-        .map(|column| {
-            let stat = table_stats
-                .column_stats
-                .get(&column.name.to_lowercase())
-                .cloned()
-                .unwrap_or_else(ColumnStatistic::unknown);
-            (column.column_id, stat)
-        })
-        .collect()
+    .with_outputs(&scan.columns);
+    stats.row_layout = scan.output_columns()?.iter().map(|c| c.column_id).collect();
+    filter_statistics(scalars, stats, &scan.predicates, work)
 }
 
 /// Derive join statistics from a `LogicalJoinOp` and child stats.
@@ -2321,14 +2401,16 @@ fn estimate_join_condition_scalar(
         let combined_stats = combined_column_statistics(left_stats, right_stats);
         work.flush()?;
         let mut selectivities = Vec::new();
+        let mut grounded = Vec::new();
         for expr in residuals {
-            selectivities.push(estimate_join_residual_selectivity_scalar(
-                arena,
-                expr,
-                &combined_stats,
-                work,
-            )?);
+            let sel =
+                estimate_join_residual_selectivity_scalar(arena, expr, &combined_stats, work)?;
+            selectivities.push(sel.cost);
+            grounded.extend(sel.grounded);
             work.step()?;
+        }
+        if !grounded.is_empty() {
+            estimate.grounded_residual = Some(observed_damped_conjunction(&grounded, work)?);
         }
         estimate.residual_selectivity = Some((
             observed_damped_conjunction(&selectivities, work)?,
@@ -2385,7 +2467,7 @@ fn try_collect_equi_key_scalar(
     right_stats: &HashMap<ColumnId, ColumnStatistic>,
     estimate: &mut ScalarJoinConditionEstimate,
 ) -> bool {
-    let Some((BinOp::Eq | BinOp::EqForNull, [left, right])) =
+    let Some((op @ (BinOp::Eq | BinOp::EqForNull), [left, right])) =
         crate::common::binary_operator::scalar_comparison(arena, expr)
     else {
         return false;
@@ -2418,6 +2500,12 @@ fn try_collect_equi_key_scalar(
         _ => return false,
     };
 
+    estimate.observe_key(
+        arena,
+        (left_expr, &left_stats[&left_key]),
+        (right_expr, &right_stats[&right_key]),
+        op == BinOp::EqForNull,
+    );
     estimate.eq_key_pairs.push((left_key, right_key));
     let (left_ndv, left_confidence) =
         get_join_key_ndv_with_confidence_scalar(arena, left_expr, left_stats);
@@ -2436,15 +2524,14 @@ fn estimate_join_residual_selectivity_scalar(
     expr: ScalarId,
     column_stats: &HashMap<ColumnId, ColumnStatistic>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<f64, SqlCompileError> {
-    let selectivity = estimate_selectivity_scalar(arena, expr, column_stats, work)?;
-    if (selectivity - PREDICATE_UNKNOWN_FILTER).abs() < f64::EPSILON
+) -> Result<Selectivity, SqlCompileError> {
+    let mut selectivity = estimate_selectivity_scalar(arena, expr, column_stats, work)?;
+    if (selectivity.cost - PREDICATE_UNKNOWN_FILTER).abs() < f64::EPSILON
         && is_unknown_column_literal_eq_scalar(arena, expr, column_stats, work)?
     {
-        Ok(UNKNOWN_JOIN_RESIDUAL_EQ_FILTER)
-    } else {
-        Ok(selectivity)
+        selectivity.cost = UNKNOWN_JOIN_RESIDUAL_EQ_FILTER;
     }
+    Ok(selectivity)
 }
 
 fn is_unknown_column_literal_eq_scalar(
@@ -2512,31 +2599,76 @@ fn derive_join(
         &right_stats.column_statistics,
         work,
     )?;
+    let grounded = join_condition.grounded_rows(join.join_type, left_stats, right_stats);
+    Ok(join_statistics(
+        join.join_type,
+        left_stats,
+        right_stats,
+        join_condition,
+        grounded,
+    ))
+}
+
+fn join_statistics(
+    kind: JoinKind,
+    left_stats: &Statistics,
+    right_stats: &Statistics,
+    join_condition: ScalarJoinConditionEstimate,
+    grounded_rows: GroundedRows,
+) -> Statistics {
+    use JoinKind::*;
     let (output_rows, row_count_confidence) = estimate_join_cardinality(&JoinCardInput {
         left: (left_stats.output_row_count, left_stats.row_count_confidence),
         right: (
             right_stats.output_row_count,
             right_stats.row_count_confidence,
         ),
-        kind: join.join_type,
+        kind: kind,
         eq_key_ndvs: join_condition.eq_key_ndvs,
         non_equi_selectivity: join_condition.residual_selectivity,
     });
 
-    let column_statistics = merge_join_column_statistics(
+    let mut column_statistics = merge_join_column_statistics(
         left_stats,
         right_stats,
         output_rows,
         row_count_confidence,
-        join.join_type,
+        kind,
         &join_condition.eq_key_pairs,
     );
 
-    Ok(Statistics {
+    for (id, stat) in &mut column_statistics {
+        if (matches!(kind, RightOuter | FullOuter) && left_stats.column_statistics.contains_key(id))
+            || (matches!(kind, LeftOuter | FullOuter)
+                && right_stats.column_statistics.contains_key(id))
+        {
+            stat.grounded.nulls = None;
+        }
+    }
+    let row_layout = match kind {
+        LeftMark { mark } => left_stats
+            .row_layout
+            .iter()
+            .copied()
+            .chain([mark])
+            .collect(),
+        LeftSemi | LeftAnti | NullAwareLeftAnti => left_stats.row_layout.clone(),
+        RightSemi | RightAnti => right_stats.row_layout.clone(),
+        _ => left_stats
+            .row_layout
+            .iter()
+            .chain(&right_stats.row_layout)
+            .copied()
+            .collect(),
+    };
+    Statistics {
+        row_layout,
+        grounded_rows,
+        filter: None,
         output_row_count: output_rows,
         row_count_confidence,
         column_statistics,
-    })
+    }
 }
 
 /// Widen the nullable flags of `left_cols` and `right_cols` according to the

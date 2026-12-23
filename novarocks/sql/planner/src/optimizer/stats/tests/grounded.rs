@@ -1,0 +1,584 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
+use novarocks_sql_parser::ast::AstBox;
+
+fn col(name: &str) -> TypedExpr {
+    let mut expr = col_ref(name);
+    expr.value_type = FunctionValueType::new(
+        match name {
+            "x" => DataType::Float64,
+            "txt" => DataType::Utf8,
+            _ => DataType::Int64,
+        },
+        true,
+    );
+    expr
+}
+
+fn scan(name: &str, cols: &[&str]) -> LogicalPlanNode {
+    let mut plan = scan_plan(name, cols);
+    let LogicalPlanKind::Scan(s) = &mut plan.kind else {
+        unreachable!()
+    };
+    for (c, def) in s.columns.iter_mut().zip(&mut s.table.columns) {
+        c.value_type = col(&c.name).value_type;
+        def.data_type = c.value_type.data_type().clone();
+        def.nullable = true;
+    }
+    plan
+}
+
+fn filter(child: LogicalPlanNode, predicate: TypedExpr) -> LogicalPlanNode {
+    LogicalPlanNode::new(
+        LogicalPlanKind::Filter(PlanFilterNode { predicate }),
+        vec![child],
+        None,
+    )
+}
+
+fn join(
+    left: LogicalPlanNode,
+    right: LogicalPlanNode,
+    join_type: JoinKind,
+    op: BinOp,
+) -> LogicalPlanNode {
+    let condition = crate::common::binary_operator::test_operator(
+        op,
+        col("l_key"),
+        col("r_key"),
+        DecimalOverflowPolicy::OutputNull,
+    );
+    LogicalPlanNode::new(
+        LogicalPlanKind::Join(LogicalJoinNode {
+            naa_author: None,
+            join_type,
+            condition: Some(condition),
+        }),
+        vec![left, right],
+        None,
+    )
+}
+
+fn group(child: LogicalPlanNode, names: &[&str]) -> LogicalPlanNode {
+    LogicalPlanNode::new(
+        LogicalPlanKind::Aggregate(LogicalAggregateNode {
+            group_by: names.iter().map(|n| col(n)).collect(),
+            aggregates: vec![],
+            already_pushed: false,
+            output_columns: names
+                .iter()
+                .map(|n| OutputColumn {
+                    column_id: test_col_id(n),
+                    name: n.to_string(),
+                    value_type: col(n).value_type,
+                    is_internal: false,
+                })
+                .collect(),
+        }),
+        vec![child],
+        None,
+    )
+}
+
+fn derive<const N: usize>(
+    plan: LogicalPlanNode,
+    tables: [(String, TableStatistics); N],
+) -> Statistics {
+    let mut memo = Memo::new();
+    let root = logical_plan_to_memo_for_test(&plan, &mut memo);
+    derive_group_statistics(
+        &mut memo,
+        &query_stats_input_for_test(&HashMap::from(tables)),
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
+    child_statistics(&memo, &[root], 0)
+}
+
+fn rows(stats: &Statistics) -> Option<f64> {
+    stats.grounded_rows.value()
+}
+
+#[test]
+fn nullable_identical_keys_cannot_price_null_matches() {
+    let mut a = make_table_stats("a", 10_000, &[("l_key", 5000.)]);
+    let mut b = make_table_stats("b", 10_000, &[("r_key", 5000.)]);
+    a.1.column_stats.get_mut("l_key").unwrap().nulls_fraction = 0.5;
+    b.1.column_stats.get_mut("r_key").unwrap().nulls_fraction = 0.5;
+    let plan = join(
+        scan("a", &["l_key"]),
+        scan("b", &["r_key"]),
+        JoinKind::Inner,
+        BinOp::EqForNull,
+    );
+    assert_eq!(rows(&derive(plan, [a, b])), None);
+}
+
+#[test]
+fn outer_padding_invalidates_base_null_fraction() {
+    let plan = join(
+        scan("a", &["l_key"]),
+        scan("b", &["r_key", "v"]),
+        JoinKind::LeftOuter,
+        BinOp::Eq,
+    );
+    let pred = TypedExpr {
+        kind: ExprKind::IsNull {
+            expr: AstBox::new(col("v")),
+            negated: false,
+        },
+        value_type: FunctionValueType::new(DataType::Boolean, false),
+    };
+    let stats = derive(
+        filter(plan, pred),
+        [
+            make_table_stats("a", 20_000_000, &[("l_key", 20_000_000.)]),
+            make_table_stats("b", 1000, &[("r_key", 1000.), ("v", 10.)]),
+        ],
+    );
+    assert_eq!(rows(&stats), Some(20_000_000.));
+}
+
+#[test]
+fn rounded_cast_cannot_use_source_bounds() {
+    let mut a = make_table_stats("a", 20_000_000, &[("x", 1.)]);
+    let stat = a.1.column_stats.get_mut("x").unwrap();
+    stat.min_value = 1.1;
+    stat.max_value = 1.2;
+    stat.ndv = Default::default();
+    let cast = TypedExpr {
+        kind: ExprKind::Cast {
+            expr: AstBox::new(col("x")),
+            target: DataType::Int64,
+            cast_mode: None,
+            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+        },
+        value_type: FunctionValueType::new(DataType::Int64, true),
+    };
+    let stats = derive(filter(scan("a", &["x"]), eq_expr(cast, int_lit(1))), [a]);
+    assert_eq!(rows(&stats), Some(20_000_000.));
+}
+
+#[test]
+fn filtered_keys_have_one_distinct_value_each() {
+    let side = |table, key| filter(scan(table, &[key]), eq_expr(col(key), int_lit(7)));
+    let stats = derive(
+        join(
+            side("a", "l_key"),
+            side("b", "r_key"),
+            JoinKind::Inner,
+            BinOp::Eq,
+        ),
+        [
+            make_table_stats("a", 20_000_000, &[("l_key", 1000.)]),
+            make_table_stats("b", 1_000_000, &[("r_key", 1000.)]),
+        ],
+    );
+    assert_eq!(rows(&stats), Some(20_000_000.));
+}
+
+#[test]
+fn negated_equality_cannot_shrink_the_only_value() {
+    let mut a = make_table_stats("a", 20_000_000, &[("flag", 1.)]);
+    a.1.column_stats.get_mut("flag").unwrap().max_value = 0.;
+    let pred = crate::common::binary_operator::test_operator(
+        BinOp::Ne,
+        col("flag"),
+        int_lit(1),
+        DecimalOverflowPolicy::OutputNull,
+    );
+    let stats = derive(filter(scan("a", &["flag"]), pred), [a]);
+    assert_eq!(rows(&stats), Some(20_000_000.));
+}
+
+#[test]
+fn distinct_text_does_not_retain_the_base_null_fraction() {
+    let mut a = make_table_stats("a", 10_000_000, &[("txt", 100_000.)]);
+    a.1.column_stats.get_mut("txt").unwrap().nulls_fraction = 0.99;
+    let stats = derive(group(scan("a", &["txt"]), &["txt"]), [a]);
+    assert_eq!(stats.avg_row_size(), 2165.);
+    assert_eq!(rows(&stats), Some(100_001.));
+}
+
+fn project(child: LogicalPlanNode, items: &[(&str, TypedExpr)]) -> LogicalPlanNode {
+    LogicalPlanNode::new(
+        LogicalPlanKind::Project(PlanProjectNode {
+            items: items
+                .iter()
+                .map(|(name, expr)| ProjectItem {
+                    expr: expr.clone(),
+                    output_name: name.to_string(),
+                    output_column_id: test_col_id(name),
+                })
+                .collect(),
+            output_qualifier: None,
+        }),
+        vec![child],
+        None,
+    )
+}
+
+fn unknown(name: &str) -> TypedExpr {
+    let add = crate::common::binary_operator::test_operator(
+        BinOp::Add,
+        col(name),
+        int_lit(2),
+        DecimalOverflowPolicy::OutputNull,
+    );
+    eq_expr(add, int_lit(3))
+}
+
+fn check(stats: Statistics, n: f64, width: f64) {
+    assert_eq!(stats.grounded_rows, GroundedRows::Known(n));
+    assert_eq!(stats.avg_row_size(), width);
+}
+
+#[test]
+fn filters_use_only_applicable_conjuncts_at_every_position() {
+    use crate::common::binary_operator::test_predicate;
+    use novarocks_scalar_types::OperatorFunction::BooleanNot;
+    let a = eq_expr(col("a"), int_lit(1));
+    let b = eq_expr(col("b"), int_lit(1));
+    let both = and_expr(a.clone(), b.clone());
+    let mut inside = scan("t", &["a", "b"]);
+    let LogicalPlanKind::Scan(s) = &mut inside.kind else {
+        unreachable!()
+    };
+    s.predicates = vec![a.clone()];
+    let mut all = inside.clone();
+    let LogicalPlanKind::Scan(s) = &mut all.kind else {
+        unreachable!()
+    };
+    s.predicates.push(b.clone());
+    let base = scan("t", &["a", "b"]);
+    let renamed = project(base.clone(), &[("k1", col("a")), ("k2", col("b"))]);
+    let tables = || [make_table_stats("t", 64_000_000, &[("a", 4.), ("b", 4.)])];
+    for plan in [
+        all,
+        filter(inside, b.clone()),
+        filter(base.clone(), both.clone()),
+        filter(filter(base.clone(), a.clone()), both),
+        filter(
+            renamed,
+            and_expr(
+                eq_expr(col("k1"), int_lit(1)),
+                eq_expr(col("k2"), int_lit(1)),
+            ),
+        ),
+    ] {
+        check(derive(plan, tables()), 8_000_000., 18.);
+    }
+    let partial = and_expr(a.clone(), unknown("b"));
+    let mut either = partial.clone();
+    let ExprKind::BooleanConnective { op, .. } = &mut either.kind else {
+        unreachable!()
+    };
+    *op = crate::common::BooleanOp::Or;
+    check(
+        derive(filter(base.clone(), partial.clone()), tables()),
+        16_000_000.,
+        18.,
+    );
+    for predicate in [either, test_predicate(BooleanNot, vec![partial])] {
+        check(
+            derive(filter(base.clone(), predicate), tables()),
+            64_000_000.,
+            18.,
+        );
+    }
+    check(
+        derive(
+            filter(scan("u", &["b"]), unknown("b")),
+            [make_table_stats("u", 1_000_000, &[("b", 5.)])],
+        ),
+        1_000_000.,
+        9.,
+    );
+}
+
+#[test]
+fn grouping_uses_original_ndv_and_undamped_products() {
+    let lit = TypedExpr {
+        kind: ExprKind::Literal(LiteralValue::String("x".into())),
+        value_type: FunctionValueType::new(DataType::Utf8, false),
+    };
+    let plan = group(
+        filter(scan("t", &["k", "txt"]), eq_expr(col("txt"), lit)),
+        &["k"],
+    );
+    check(
+        derive(
+            plan,
+            [make_table_stats(
+                "t",
+                20_000_000,
+                &[("k", 20_000_000.), ("txt", 10.)],
+            )],
+        ),
+        20_000_000.,
+        9.,
+    );
+    let outer = join(
+        scan("a", &["l_key"]),
+        scan("b", &["r_key"]),
+        JoinKind::LeftOuter,
+        BinOp::Eq,
+    );
+    check(
+        derive(
+            group(outer, &["l_key"]),
+            [
+                make_table_stats("a", 20_000_000, &[("l_key", 20_000_000.)]),
+                make_table_stats("b", 100, &[("r_key", 100.)]),
+            ],
+        ),
+        20_000_000.,
+        9.,
+    );
+    let mut a = make_table_stats("a", 200_000_000, &[("a", 100_000.), ("b", 1000.)]);
+    for stat in a.1.column_stats.values_mut() {
+        stat.nulls_fraction = 0.;
+    }
+    check(
+        derive(group(scan("a", &["a", "b"]), &["a", "b"]), [a]),
+        100_000_000.,
+        18.,
+    );
+}
+
+#[test]
+fn bounds_disprove_matches_but_do_not_supply_ndv() {
+    let mut t = make_table_stats("t", 1_000_000, &[("g", 2.)]);
+    t.1.column_stats.get_mut("g").unwrap().ndv = Default::default();
+    for (value, expected) in [(0, 1_000_000.), (2_000_000, 1.)] {
+        check(
+            derive(
+                filter(scan("t", &["g"]), eq_expr(col("g"), int_lit(value))),
+                [t.clone()],
+            ),
+            expected,
+            9.,
+        );
+    }
+}
+
+#[test]
+fn missing_row_counts_survive_aliases_and_limits_bound_unknown_inputs() {
+    let alias = project(scan("a", &["a"]), &[("k", col("a"))]);
+    assert_eq!(
+        derive(alias.clone(), []).grounded_rows,
+        GroundedRows::MissingBase
+    );
+    let limited = LogicalPlanNode::new(
+        LogicalPlanKind::Limit(PlanLimitNode {
+            limit: Some(100),
+            offset: None,
+        }),
+        vec![alias],
+        None,
+    );
+    check(derive(limited, []), 100., 9.);
+    let input = join(
+        scan("a", &["l_key"]),
+        scan("b", &["r_key"]),
+        JoinKind::Inner,
+        BinOp::Eq,
+    );
+    assert_eq!(
+        derive(
+            input,
+            [
+                make_table_stats("a", 100, &[]),
+                make_table_stats("b", 100, &[])
+            ]
+        )
+        .grounded_rows,
+        GroundedRows::Unbounded
+    );
+}
+
+#[test]
+fn null_safe_key_with_one_null_free_input_is_usable() {
+    let mut a = make_table_stats("a", 10_000, &[("l_key", 5_000.)]);
+    a.1.column_stats.get_mut("l_key").unwrap().nulls_fraction = 0.;
+    let mut b = make_table_stats("b", 10_000, &[("r_key", 5_000.)]);
+    b.1.column_stats.get_mut("r_key").unwrap().nulls_fraction = 0.5;
+    let j = join(
+        scan("a", &["l_key"]),
+        scan("b", &["r_key"]),
+        JoinKind::Inner,
+        BinOp::EqForNull,
+    );
+    check(
+        derive(project(j, &[("k", col("l_key"))]), [a, b]),
+        20_000.,
+        9.,
+    );
+}
+
+#[test]
+fn repeated_not_in_candidates_cannot_remove_all_rows() {
+    use crate::common::binary_operator::test_predicate;
+    use novarocks_scalar_types::OperatorFunction::{BooleanNot, InList};
+    let list = test_predicate(
+        InList,
+        vec![col("k"), int_lit(1), int_lit(1), int_lit(1), int_lit(1)],
+    );
+    check(
+        derive(
+            filter(scan("t", &["k"]), test_predicate(BooleanNot, vec![list])),
+            [make_table_stats("t", 20_000_000, &[("k", 4.)])],
+        ),
+        20_000_000.,
+        9.,
+    );
+}
+
+#[test]
+fn layout_counts_read_columns_and_duplicate_positions() {
+    let mut input = scan("t", &["k", "txt"]);
+    let LogicalPlanKind::Scan(s) = &mut input.kind else {
+        unreachable!()
+    };
+    s.required_columns = Some(vec![test_col_id("k")]);
+    let table = make_table_stats("t", 100, &[("k", 100.), ("txt", 100.)]);
+    check(derive(input.clone(), [table.clone()]), 100., 9.);
+    let twice = project(input, &[("k", col("k")), ("k", col("k"))]);
+    check(derive(twice, [table]), 100., 18.);
+}
+
+#[test]
+fn set_operations_keep_only_applicable_facts() {
+    let mut memo = Memo::new();
+    let mut side = |rows, ndv, nulls| {
+        let mut stat = set_op_column_stat(0., ndv, nulls, 9., ndv, Confidence::Exact);
+        stat.grounded = GroundedColumn {
+            ndv: Some(ndv),
+            bounds: Some((0., ndv)),
+            nulls: Some(nulls),
+        };
+        set_op_child_group(&mut memo, rows, Confidence::Exact, "v", stat)
+    };
+    let inputs = [side(100., 30., 0.), side(10., 1., 1.)];
+    let cols = [stats_output_column(10, "k")];
+    let derive = |kind| derive_set_op_statistics(&memo, &inputs, &cols, kind);
+    let union = derive(SetOpKind::Union { all: true });
+    let stat = stat_by_name(&union.column_statistics, "k");
+    assert_eq!(union.grounded_rows, GroundedRows::Known(110.));
+    assert_eq!(stat.grounded.ndv, Some(31.));
+    assert_eq!(stat.grounded.bounds, Some((0., 30.)));
+    assert_eq!(stat.grounded.nulls, Some(10. / 110.));
+    assert_eq!(stat.nulls_fraction, 10. / 110.);
+    for (kind, n, ndv) in [
+        (SetOpKind::Intersect, 10., 1.),
+        (SetOpKind::Except, 100., 30.),
+    ] {
+        let stats = derive(kind);
+        let facts = stat_by_name(&stats.column_statistics, "k").grounded;
+        assert_eq!(stats.grounded_rows, GroundedRows::Known(n));
+        assert_eq!(facts.ndv, Some(ndv));
+        assert_eq!(facts.nulls, Some(0.));
+    }
+}
+
+#[test]
+fn outer_padding_and_lossy_cast_remain_unusable_through_renaming() {
+    let plan = join(
+        scan("a", &["l_key"]),
+        scan("b", &["r_key", "v"]),
+        JoinKind::LeftOuter,
+        BinOp::Eq,
+    );
+    let null_test = |name| TypedExpr {
+        kind: ExprKind::IsNull {
+            expr: AstBox::new(col(name)),
+            negated: false,
+        },
+        value_type: FunctionValueType::new(DataType::Boolean, false),
+    };
+    let plan = filter(project(plan, &[("k", col("v"))]), null_test("k"));
+    check(
+        derive(
+            plan,
+            [
+                make_table_stats("a", 20_000_000, &[("l_key", 20_000_000.)]),
+                make_table_stats("b", 1000, &[("r_key", 1000.), ("v", 10.)]),
+            ],
+        ),
+        20_000_000.,
+        9.,
+    );
+    for cast_mode in [None, Some(novarocks_scalar_types::TrinoCastMode::Try)] {
+        let cast = TypedExpr {
+            kind: ExprKind::Cast {
+                expr: AstBox::new(col("x")),
+                target: DataType::Int64,
+                cast_mode,
+                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+            },
+            value_type: FunctionValueType::new(DataType::Int64, true),
+        };
+        let plan = project(
+            project(scan("a", &["x"]), &[("k", cast)]),
+            &[("k1", col("k"))],
+        );
+        let stats = derive(plan, [make_table_stats("a", 100, &[("x", 10.)])]);
+        let facts = stat_by_name(&stats.column_statistics, "k1").grounded;
+        assert!(facts.ndv.is_none() && facts.bounds.is_none() && facts.nulls.is_none());
+    }
+}
+
+#[test]
+fn topn_discards_null_distribution_and_keeps_the_payload_width() {
+    use crate::optimizer::operator::TopNOp;
+    let mut t = make_table_stats("t", 10_000_000, &[("txt", 100_000.)]);
+    t.1.column_stats.get_mut("txt").unwrap().nulls_fraction = 0.99;
+    let child = derive(scan("t", &["txt"]), [t]);
+    let mut arena = ScalarArena::new();
+    let expr = intern_typed(
+        &mut arena,
+        &col("txt"),
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
+    let result = topn_statistics(
+        &arena,
+        child,
+        &TopNOp {
+            items: vec![crate::optimizer::scalar::SortKey {
+                expr,
+                asc: true,
+                nulls_first: false,
+                display: None,
+            }],
+            limit: Some(1000),
+            offset: None,
+            phase: Default::default(),
+            is_split: false,
+        },
+    );
+    assert!(
+        stat_by_name(&result.column_statistics, "txt")
+            .grounded
+            .nulls
+            .is_none()
+    );
+    check(result, 1000., 2165.);
+}

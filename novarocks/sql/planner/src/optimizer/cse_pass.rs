@@ -555,20 +555,12 @@ fn repeat_virtual_output_columns(node: &OptimizedOperatorNode) -> Vec<OutputColu
 
 fn available_output_ids(node: &OptimizedOperatorNode) -> HashSet<ColumnId> {
     match &node.op {
-        Operator::PhysicalScan(scan) => {
-            let required = scan
-                .required_columns
-                .as_ref()
-                .map(|columns| columns.iter().copied().collect::<HashSet<_>>());
-            scan.columns
-                .iter()
-                .filter(|column| match &required {
-                    Some(required) => required.contains(&column.column_id),
-                    None => true,
-                })
-                .map(|column| column.column_id)
-                .collect()
-        }
+        Operator::PhysicalScan(scan) => scan
+            .output_columns()
+            .expect("extracted scan output columns")
+            .iter()
+            .map(|c| c.column_id)
+            .collect(),
         Operator::PhysicalSystemTable(table) => table
             .columns
             .iter()

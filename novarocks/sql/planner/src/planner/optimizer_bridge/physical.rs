@@ -53,7 +53,7 @@ fn content_demand_exceeds_artifact_budget(weighted: &OptimizedOperatorNode, ordi
     let Some((distinct, _)) = statistics.ndv.trusted_value() else {
         return false;
     };
-    let width = statistics.average_row_size;
+    let width = statistics.row_size();
     statistics.confidence > Confidence::Fallback
         && width.is_finite()
         && width > 0.0
@@ -972,7 +972,7 @@ fn planner_column_statistic(stat: &ColumnStatistic) -> PlannerColumnStatistic {
         min_value: stat.min_value,
         max_value: stat.max_value,
         nulls_fraction: stat.nulls_fraction,
-        average_row_size: stat.average_row_size,
+        average_row_size: stat.row_size(),
         reported_width_source: stat.reported_width_source,
         ndv: match &stat.ndv {
             DistinctValueCount::Known { value, .. } => Some(*value),
@@ -984,6 +984,7 @@ fn planner_column_statistic(stat: &ColumnStatistic) -> PlannerColumnStatistic {
 
 fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
     PhysicalPlanStats {
+        row_layout: node.stats.row_layout.clone(),
         output_row_count: node.stats.output_row_count,
         row_count_confidence: planner_confidence(node.stats.row_count_confidence),
         column_statistics: node

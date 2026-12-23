@@ -1685,6 +1685,7 @@ mod tests {
 
     fn stats() -> PhysicalPlanStats {
         PhysicalPlanStats {
+            row_layout: Vec::new(),
             output_row_count: 1.0,
             row_count_confidence: crate::planner::physical::PlannerConfidence::Exact,
             column_statistics: Default::default(),

@@ -619,11 +619,7 @@ fn stats_for_group(
     // (derive_group_statistics_for) is argmax-correct, this cache already holds
     // the lexicographic-argmax representative's stats.
     if let Some(ref lp) = group.logical_props {
-        let result = crate::optimizer::statistics::Statistics {
-            output_row_count: lp.row_count,
-            row_count_confidence: lp.row_count_confidence,
-            column_statistics: lp.column_statistics.clone(),
-        };
+        let result = lp.statistics();
         control.checkpoint(CompilePhase::Validate, 0)?;
         return Ok(result);
     }
@@ -641,6 +637,7 @@ fn stats_for_group(
                     output_row_count: 1.0,
                     row_count_confidence: crate::optimizer::statistics::Confidence::Fallback,
                     column_statistics: HashMap::new(),
+                    ..Default::default()
                 }
             });
     control.checkpoint(CompilePhase::Validate, 0)?;

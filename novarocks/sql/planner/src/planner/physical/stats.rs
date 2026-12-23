@@ -72,6 +72,7 @@ pub(crate) struct PlannerBroadcastDecision {
 
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicalPlanStats {
+    pub row_layout: Vec<ColumnId>,
     pub output_row_count: f64,
     pub row_count_confidence: PlannerConfidence,
     pub column_statistics: HashMap<ColumnId, PlannerColumnStatistic>,

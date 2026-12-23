@@ -24,7 +24,9 @@ use crate::optimizer::operator::{
     FilterOp, JoinDistribution, LogicalJoinOp, PhysicalHashJoinEqCondition, PhysicalHashJoinOp,
     ScanOp,
 };
+use crate::optimizer::statistics::Confidence;
 use crate::planner::table::TableDef;
+use std::collections::HashMap;
 
 fn col(arena: &mut ScalarArena, id: u32) -> ScalarId {
     arena.intern(
@@ -161,9 +163,11 @@ fn filter_derivation_merges_column_equality() {
         &memo,
         filter,
         vec![output(1, "a"), output(2, "b")],
-        50.0,
-        Confidence::Estimated,
-        std::collections::HashMap::new(),
+        Statistics {
+            output_row_count: 50.0,
+            row_count_confidence: Confidence::Estimated,
+            ..Default::default()
+        },
     );
     let class = props
         .equivalence_classes
@@ -193,9 +197,11 @@ fn filter_derivation_ignores_null_safe_column_equality() {
         &memo,
         filter,
         vec![output(1, "a"), output(2, "b")],
-        50.0,
-        Confidence::Estimated,
-        std::collections::HashMap::new(),
+        Statistics {
+            output_row_count: 50.0,
+            row_count_confidence: Confidence::Estimated,
+            ..Default::default()
+        },
     );
     assert!(
         props
@@ -227,9 +233,11 @@ fn inner_join_derivation_merges_cross_side_equality() {
         &memo,
         join,
         vec![output(1, "lk"), output(2, "rk")],
-        10.0,
-        Confidence::Estimated,
-        std::collections::HashMap::new(),
+        Statistics {
+            output_row_count: 10.0,
+            row_count_confidence: Confidence::Estimated,
+            ..Default::default()
+        },
     );
     let class = props
         .equivalence_classes
@@ -262,9 +270,11 @@ fn left_join_derivation_does_not_merge_cross_side_equality() {
         &memo,
         join,
         vec![output(1, "lk"), output(2, "rk")],
-        10.0,
-        Confidence::Estimated,
-        std::collections::HashMap::new(),
+        Statistics {
+            output_row_count: 10.0,
+            row_count_confidence: Confidence::Estimated,
+            ..Default::default()
+        },
     );
     assert!(
         props
@@ -312,9 +322,11 @@ fn physical_hash_join_derivation_skips_null_safe_hash_key() {
         &memo,
         join,
         vec![output(1, "lk"), output(2, "rk")],
-        10.0,
-        Confidence::Estimated,
-        std::collections::HashMap::new(),
+        Statistics {
+            output_row_count: 10.0,
+            row_count_confidence: Confidence::Estimated,
+            ..Default::default()
+        },
     );
     assert!(
         props
@@ -366,9 +378,11 @@ fn physical_hash_join_derivation_keeps_only_substitutable_hash_keys() {
             &memo,
             join,
             vec![output(1, "lk"), output(2, "rk")],
-            10.0,
-            Confidence::Estimated,
-            std::collections::HashMap::new(),
+            Statistics {
+                output_row_count: 10.0,
+                row_count_confidence: Confidence::Estimated,
+                ..Default::default()
+            },
         );
         assert_eq!(
             props
