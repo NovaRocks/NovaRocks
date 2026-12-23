@@ -176,3 +176,33 @@ fn actual_early_returns_report_owner_cleanup_without_inferring_from_empty_slots(
         }
     }
 }
+
+#[test]
+fn retain_mismatch_and_independent_cleanup_sources() {
+    use crate::failures::{Source, causes, combine};
+    let mismatch = Source::Assertion.at("rows");
+    let primary = Err::<(), _>(mismatch.clone().attach(anyhow::anyhow!("mismatch")));
+    let result = combine(
+        primary,
+        Err(anyhow::anyhow!("shutdown failed")),
+        Source::Cleanup.at("peer"),
+    );
+    let result = combine(
+        result,
+        Err(anyhow::anyhow!("audit failed")),
+        Source::Observation.at("audit"),
+    );
+    let error = result.unwrap_err();
+    assert_eq!(
+        causes(&error),
+        vec![
+            mismatch,
+            Source::Cleanup.at("peer"),
+            Source::Observation.at("audit")
+        ]
+    );
+    assert_eq!(
+        causes(&anyhow::anyhow!("mismatch"))[0].source,
+        Source::Unknown
+    );
+}

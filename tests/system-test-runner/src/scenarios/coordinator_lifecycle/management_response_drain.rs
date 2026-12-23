@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::scenario::ScenarioHeavyReason;
 use super::{
     CoordinatorStatementActor, require_completed_sleep, require_three_backends,
     wait_for_active_statement, wait_for_drain_observation,
 };
 use crate::actors::sql::SqlSession;
+use crate::scenario::ScenarioHeavyReason;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use crate::scenarios::role_startup::RoleRendezvous;

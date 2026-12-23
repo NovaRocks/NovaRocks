@@ -3,7 +3,17 @@
 // information. Licensed under the Apache License, Version 2.0.
 
 use crate::actors::trino_protocol::TrinoClient;
+use crate::failures::{self, Source};
 use crate::scenario::ScenarioContext;
+
+#[derive(Debug)]
+struct BeforeBegin;
+impl std::fmt::Display for BeforeBegin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("original client exited before begin")
+    }
+}
+impl std::error::Error for BeforeBegin {}
 use crate::scenarios::{result_delivery_support, trino_protocol::query_observation};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -61,16 +71,26 @@ fn supervise<T: Send>(
         let result = child
             .join()
             .map_err(|_| anyhow::anyhow!("client capture panicked"))?;
-        match (observation, released, result) {
-            (Ok(()), Ok(()), result) => result,
-            (Err(error), Ok(()), Ok(_)) => Err(error),
-            (Err(error), released, result) => {
-                let handoff = released.err().map(|cause| format!("{cause:#}"));
-                let client = result.err().map(|cause| format!("{cause:#}"));
-                Err(error.context(format!("client cancellation failed; handoff error {handoff:?}; capture error {client:?}")))
-            }
-            (Ok(()), Err(error), _) => Err(error),
-        }
+        let skipped = result.is_err() && observation.as_ref().is_err_and(|e| e.is::<BeforeBegin>());
+        let record = publish(
+            root,
+            "observer",
+            &json!({
+                "status": if skipped { "client-exited-before-begin" } else if observation.is_ok() { "completed" } else { "failed" },
+                "handoff": released.is_ok(), "client_ok": result.is_ok(),
+            }),
+        );
+        let result = if skipped {
+            result
+        } else {
+            failures::combine(
+                result,
+                observation,
+                Source::Observation.at("client cancellation"),
+            )
+        };
+        let result = failures::combine(result, released, Source::Observation.at("cancel handoff"));
+        failures::combine(result, record, Source::Observation.at("observer receipt"))
     })
 }
 
@@ -260,7 +280,12 @@ fn wait_json<T: serde::de::DeserializeOwned>(
 ) -> Result<T> {
     let path = root.join(format!("{event}.json"));
     loop {
-        require_live(deadline, exited, event)?;
+        if let Err(error) = require_live(deadline, exited, event) {
+            if event == "begin" && Instant::now() < deadline && !path.try_exists()? {
+                return Err(BeforeBegin.into());
+            }
+            return Err(error);
+        }
         match fs::read(&path) {
             Ok(bytes) => {
                 return serde_json::from_slice(&bytes)

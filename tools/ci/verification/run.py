@@ -33,7 +33,7 @@ import invocation_record
 from .compose import compose
 from .dispositions import Dispositions
 from . import functional
-from .materials import read_attempt, read_rust, read_json, scope_index, read_monitor_cleanup, _sql_case_cleanup_failed
+from .materials import read_attempt, read_rust, read_json, scope_index, read_monitor_cleanup, _sql_case_cleanup_failed, system_native_exit
 from .model import Attempt, Scope, UnitKey
 from .record import write_record
 from .select import select, changed_paths, RUST_AGGREGATE, RUST_AGGREGATE_DEFERRED
@@ -343,12 +343,14 @@ def invoke(root,repo,kind,name,units,argv,spec,materials,environment=None):
     return code
 
 
-def recorded_invocation(root, repo, kind, name, units, argv, spec, materials, environment=None):
+def recorded_invocation(root, repo, kind, name, units, argv, spec, materials, environment=None,
+                        *, owner=None, log=None, on_start=None):
     environment = dict(os.environ if environment is None else environment)
     argv = [str(value) for value in argv]
     native_argv = argv
-    if kind == 'functional-system':
-        owner = Path(root) / 'system-process-owner'
+    supervised = kind in {'functional-system', 'system-scenario'}
+    if supervised:
+        owner = owner or Path(root) / 'system-process-owner'
         materials = dict(materials, process_exit=str(owner / 'executor.json'),
                          process_cleanup=str(owner / 'cleanup-summary.json'))
         spec = dict(spec, native_command=native_argv)
@@ -356,11 +358,13 @@ def recorded_invocation(root, repo, kind, name, units, argv, spec, materials, en
                 'functional-side', '--output', str(owner), '--', *native_argv]
     started = invocation_record.start(root, repo, kind, name, [str(unit) for unit in units],
                                       argv, spec, environment,
-                                      materials=materials if kind.startswith('functional-') else None)
+                                      materials=materials if supervised or kind.startswith('functional-') else None)
     record = json.loads(started.read_text())
-    log = Path(root) / 'logs' / ('{:04d}.log'.format(record['seq']))
+    if on_start:
+        on_start(record)
+    log = log or Path(root) / 'logs' / ('{:04d}.log'.format(record['seq']))
     log.parent.mkdir(parents=True, exist_ok=True)
-    if kind in {'sql-suite', 'functional-sql', 'functional-system'}:
+    if supervised or kind in {'sql-suite', 'functional-sql'}:
         environment.update(invocation_record.child_environment(started))
     code = None
     spawn_error = None
@@ -372,18 +376,16 @@ def recorded_invocation(root, repo, kind, name, units, argv, spec, materials, en
             spawn_error = {'type': type(error).__name__, 'message': str(error)}
             stream.write(('executor did not start: ' + str(error) + '\n').encode())
     wrapper_code = code
-    if kind == 'functional-system' and code is not None:
+    if supervised and code is not None:
         try:
             owner_exit = json.loads(Path(materials['process_exit']).read_text())
-            if owner_exit.get('argv') != native_argv or owner_exit.get('wait_status') is None:
-                raise ValueError('System process owner did not witness the native command exit')
-            code = owner_exit['returncode']
-        except (OSError, ValueError, KeyError):
+            code = system_native_exit(owner_exit, native_argv)
+        except (OSError, ValueError, TypeError, AttributeError, OverflowError):
             code = None
             spawn_error = {'type': 'UnknownNativeExit',
                            'message': 'System process owner exit record is missing or incomplete'}
     record_path = invocation_record.finish(started, code, str(log), materials, spawn_error=spawn_error,
-                             wrapper_code=wrapper_code if kind == 'functional-system' else None)
+                             wrapper_code=wrapper_code if supervised else None)
     return (wrapper_code if wrapper_code is not None else 127), record_path
 
 

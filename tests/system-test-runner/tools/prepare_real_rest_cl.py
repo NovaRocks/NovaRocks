@@ -85,9 +85,7 @@ class PreparationFailures(Refusal):
         return details
 
 
-# Finite fixture work width, not a product quota: the exact stock image's
-# JdbcCatalog clients default is 2 (Iceberg ccb8bc435062, CatalogProperties).
-# The stock compose file does not override it. No throughput is promised.
+# Keep the original preparation width independent of the selected image.
 PROVISION_NAMESPACE_LANES = 2
 
 
@@ -103,20 +101,11 @@ BOUNDS = {
     "bulk_deadline_seconds": 7200, "max_response_bytes": 16777216,
     "max_request_bytes": 65536, "page_size": 256,
 }
-SOURCE = {
-    "canonical_lock_sha256": "60ffd560721ee8d65ba55da5b7dde44e4e3a4992fa9d77443eea75c27cc37d44",
-    "image_source": "apache/iceberg-rest-fixture", "platform": "linux/arm64",
-    "image_digest": "sha256:f7d679d30ac9c640bdeb2c015dff533cd3c8f1c7d491ebcb5d436f9a42db1d6f",
-    "image_alias": "novarocks/fixture-iceberg-rest:f7d679d30ac9",
-    "jar_sha256": "49d01ec8e0995001a92b4c880adfe184d602541ba39d135f105511101da4db7d",
-    "jar_bytes": 211889894, "iceberg_commit": "ccb8bc435062171e64bc8b7e5f56e6aed9c5b934",
-    "iceberg_tag": "apache-iceberg-1.10.1", "iceberg_build_version": "1.11.0-SNAPSHOT",
-}
 SCHEMA = {"type": "struct", "schema-id": 0, "fields": [
     {"id": 1, "name": "v", "required": False, "type": "long"}]}
 PRIVATE_REST_KEYS = {
     "rest_uri", "warehouse", "server_default_warehouse", "fixture_id", "compose_project", "owner_mode",
-    "rest_image_id",
+    "rest_image_id", "rest_image_reference", "rest_image_platform",
 }
 BINDING_KEYS = PRIVATE_REST_KEYS | {"owner_receipt_path", "owner_receipt_sha256"}
 FREEZE_KEYS = {
@@ -200,7 +189,6 @@ def validate_freeze(path):
          "original normal input changed")
     need(freeze["bounds"] == BOUNDS and all(type(x) is int for x in freeze["bounds"].values()),
          "producer bounds changed")
-    need(freeze["source"] == SOURCE, "source identity differs from reviewed jar")
     need(type(freeze["view_timestamp_ms"]) is int and freeze["view_timestamp_ms"] > 0,
          "invalid frozen view timestamp")
     need(freeze["scope"] == "external-producer-only; native/SQL deadlines remain independent",
@@ -239,8 +227,14 @@ def validate_freeze(path):
              and wh.username is None and wh.password is None and not wh.query and not wh.fragment
              and not any(part in (".", "..") for part in wh.path.split("/")),
              "invalid private warehouse")
-    need(binding["rest_image_id"] == SOURCE["image_digest"],
-         "private REST image differs from the frozen stock image")
+    need(re.fullmatch(r"sha256:[0-9a-f]{64}", binding["rest_image_id"])
+         and re.fullmatch(r"[a-zA-Z0-9./_:@-]+", binding["rest_image_reference"])
+         and binding["rest_image_platform"] in ("linux/amd64", "linux/arm64"),
+         "invalid private REST image identity")
+    need(freeze["source"] == {"image_id": binding["rest_image_id"],
+                              "image_reference": binding["rest_image_reference"],
+                              "platform": binding["rest_image_platform"]},
+         "source differs from the private REST image")
     need(digest_string(binding["owner_receipt_sha256"]), "invalid private REST receipt digest")
     receipt_path = Path(binding["owner_receipt_path"])
     need(receipt_path.is_absolute() and receipt_path.parent == Path(path).parent,
@@ -577,7 +571,7 @@ def load_ready(path, freeze, freeze_sha, check_deadline):
          and 0 <= previous["elapsed_seconds"] <= BOUNDS["bulk_deadline_seconds"],
          "READY preparation scope or elapsed time differs")
     for key, expected in (("freeze_sha256", freeze_sha), ("binding", freeze["binding"]),
-                          ("producer_sha256", freeze["producer_sha256"]), ("source", SOURCE),
+                          ("producer_sha256", freeze["producer_sha256"]), ("source", freeze["source"]),
                           ("original_input", freeze["original_input"]), ("bounds", BOUNDS)):
         need(previous.get(key) == expected, "READY differs from exact bound freeze, source or owner")
     details = previous.get("details")
@@ -977,6 +971,8 @@ class Producer:
         need(type(previous) is dict and previous.get("state") == "PREFLIGHT_PASS"
              and previous.get("freeze_sha256") == self.freeze_sha
              and previous.get("binding") == self.binding
+             and previous.get("source") == self.freeze["source"]
+             and previous.get("original_input") == self.freeze["original_input"]
              and previous.get("producer_sha256") == self.freeze["producer_sha256"],
              "bulk requires exact same bound preflight receipt")
         preflight_parent = Path(preflight_path).parent
@@ -1057,7 +1053,7 @@ class Producer:
                              "verify-after-drop": "VERIFICATION_PASS"}[self.phase],
                    "phase": self.phase, "freeze_sha256": self.freeze_sha,
                    "producer_sha256": self.freeze["producer_sha256"],
-                   "original_input": self.freeze["original_input"], "source": SOURCE,
+                   "original_input": self.freeze["original_input"], "source": self.freeze["source"],
                    "binding": self.binding, "bounds": BOUNDS, "details": details,
                    "http_requests": self.count, "mutations_attempted": self.mutations,
                    "http_response_bytes": self.bytes, "listing_pages": self.page_count,
@@ -1109,12 +1105,11 @@ class ParserTests(unittest.TestCase):
                        "rest_uri": "http://127.0.0.1:21000",
                        "warehouse": "s3://warehouse/private-fixture/rest",
                        "server_default_warehouse": "s3://warehouse/private-fixture/rest",
-                       "rest_image_id": SOURCE["image_digest"]}
-            owner = {key: binding[key] for key in PRIVATE_REST_KEYS}
+                       "rest_image_reference": "fixture/iceberg-rest:selected"}
             freeze = {"schema_version": 1, "task": "MEM-1-M07", "frozen_before_execution": True,
                       "original_input": {"path": str(repository / "tests/system-test-runner/fixtures/mem-1-m07/inputs/cl-listing-freeze-v3.json"),
                                          "sha256": ORIGINAL_SHA256},
-                      "normal": NORMAL, "bounds": BOUNDS, "source": SOURCE,
+                      "normal": NORMAL, "bounds": BOUNDS,
                       "producer_sha256": sha(Path(__file__).read_bytes()), "binding": binding,
                       "view_timestamp_ms": 1791504000000,
                       "scope": "external-producer-only; native/SQL deadlines remain independent"}
@@ -1125,20 +1120,29 @@ class ParserTests(unittest.TestCase):
                 binding["owner_receipt_sha256"] = sha(raw)
                 freeze_path.write_bytes(encoded(freeze))
 
-            write_owner(owner)
-            self.assertEqual(validate_freeze(freeze_path)[0]["source"], SOURCE)
-            for field, value, reason in (
-                ("compose_project", "nr-unrelated", "receipt differs from the frozen owner binding"),
-                ("rest_image_id", "sha256:" + "0" * 64, "receipt differs from the frozen owner binding"),
-            ):
-                with self.subTest(field=field):
-                    changed = {**owner, field: value}
-                    write_owner(changed)
-                    with self.assertRaisesRegex(Refusal, reason):
-                        validate_freeze(freeze_path)
-            binding["rest_image_id"] = "sha256:" + "0" * 64
-            write_owner({**owner, "rest_image_id": binding["rest_image_id"]})
-            with self.assertRaisesRegex(Refusal, "differs from the frozen stock image"):
+            for arch, digit in (("arm64", "a"), ("amd64", "b")):
+                source = {"platform": "linux/" + arch, "image_id": "sha256:" + digit * 64,
+                          "image_reference": binding["rest_image_reference"]}
+                binding.update(rest_image_id=source["image_id"], rest_image_platform=source["platform"])
+                freeze["source"] = source
+                owner = {key: binding[key] for key in PRIVATE_REST_KEYS}
+                write_owner(owner)
+                self.assertEqual(validate_freeze(freeze_path)[0]["source"], source)
+                for field, value in (("compose_project", "nr-unrelated"),
+                                     ("rest_image_id", "sha256:" + "0" * 64),
+                                     ("rest_image_reference", "fixture/iceberg-rest:other"),
+                                     ("rest_image_platform", "linux/amd64" if arch == "arm64" else "linux/arm64")):
+                    with self.subTest(arch=arch, field=field):
+                        write_owner({**owner, field: value})
+                        with self.assertRaisesRegex(Refusal, "receipt differs from the frozen owner binding"):
+                            validate_freeze(freeze_path)
+                freeze["source"] = {**source, "image_id": "sha256:" + "0" * 64}
+                write_owner(owner)
+                with self.assertRaisesRegex(Refusal, "source differs from the private REST image"):
+                    validate_freeze(freeze_path)
+            binding["rest_image_platform"] = "unknown"
+            write_owner({**owner, "rest_image_platform": "unknown"})
+            with self.assertRaisesRegex(Refusal, "invalid private REST image identity"):
                 validate_freeze(freeze_path)
 
     def test_json_duplicate_nonfinite(self):

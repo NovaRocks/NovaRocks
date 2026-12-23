@@ -106,6 +106,8 @@ def start(root, repo, kind, name, units, argv, spec=None, environment=None, *, r
               'seq': seq, 'kind': kind, 'name': name, 'units': units, 'argv': argv,
               'cwd': str(repo.resolve()), 'started_at': now(), 'platform': execution_platform(),
               'env': declared_environment, 'programs': {'executor': files.get('executor'), 'primary': primary}}
+    if kind == 'system-scenario' and 'declaration' in spec:
+        record['declaration'] = spec['declaration']
     if 'native_command' in spec:
         record['native_argv'] = native_argv
     if materials is not None:
@@ -211,6 +213,8 @@ def cleanup_facts(kind, materials):
         refs.append(str(path))
         return monitor_cleanup(path)
     if kind == 'system-scenario':
+        if materials.get('process_cleanup'):
+            add(monitor(materials['process_cleanup']))
         teardown = materials.get('teardown')
         refs += [str(teardown)] if teardown else []
         try:

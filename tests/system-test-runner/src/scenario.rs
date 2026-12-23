@@ -45,6 +45,14 @@ pub trait Scenario: Send + Sync {
         Ok(())
     }
 
+    /// Inspect a scenario-owned receipt and retain the resolved input for startup.
+    fn bind_run_inputs(
+        &self,
+        _inspect: &mut dyn FnMut(&str) -> Result<(String, String)>,
+    ) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({}))
+    }
+
     /// A scenario may opt into the managed-runtime scope only when every
     /// application process is registered by the harness and all other
     /// effects are confined to the invocation's disposable local runtime.
@@ -141,6 +149,8 @@ pub struct ScenarioDeclaration {
     pub heavy: Option<ScenarioHeavyReason>,
     #[serde(skip)]
     pub paused_reason: Option<&'static str>,
+    #[serde(skip)]
+    pub(crate) programs: Vec<&'static str>,
     pub fixture: ScenarioFixture,
     pub conditions: ScenarioConditions,
     pub observations: Vec<ScenarioObservation>,
@@ -163,7 +173,17 @@ impl ScenarioDeclaration {
     }
 
     pub fn with_fixture(mut self, fixture: ScenarioFixture) -> Self {
+        // The Spark clients are host-side Bash scripts. Their JVM is in
+        // the Spark container. spark-sql users additionally declare Python.
+        if matches!(fixture, ScenarioFixture::PrivateRestWithSpark) {
+            self.programs.push("bash");
+        }
         self.fixture = fixture;
+        self
+    }
+
+    pub fn with_programs(mut self, programs: &[&'static str]) -> Self {
+        self.programs.extend_from_slice(programs);
         self
     }
 
@@ -233,6 +253,10 @@ pub enum ScenarioFixture {
     PrivateRest,
     PrivateLocalWarehouseRest,
     PrivateRestWithSpark,
+    #[serde(rename = "private-rest")]
+    PublicationRest,
+    #[serde(rename = "private-local-warehouse-rest")]
+    PrivateLocalMvRest,
     PublishedRest,
     PublishedDataset,
     PublishedDatasetWithPrivateLocalWarehouseRest,

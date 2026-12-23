@@ -1,6 +1,9 @@
 // Design: ADR-0314 (docs/adr/ADR-0314-dispatch-system-scenarios-from-native-declarations.md)
+mod inputs;
+
 use crate::cli::Cli;
 use crate::config::RunnerConfig;
+use crate::failures::{self, Source};
 use crate::invocation::{SystemInvocation, artifact_directory, profile_name, scenario_id};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioContextParams, ScenarioEvidenceOutcome};
 use crate::scenario_settlement::ScenarioSettlement;
@@ -179,19 +182,44 @@ fn run_with_registry(
                 paused.reason,
             );
         }
-        println!("{}", serde_json::json!({ "selection": selection }));
+        if !cli.check_run_inputs {
+            println!("{}", serde_json::json!({ "selection": selection }));
+        }
     }
     if batches.is_empty() {
+        if cli.check_run_inputs {
+            println!(
+                "{}",
+                serde_json::json!({"selection":selection, "bindings":{}})
+            );
+        }
         return Ok(());
     }
 
-    let mut config = RunnerConfig::from_cli(&cli, build)?;
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let needed = validate_run_inputs(&batches, &config, &repository)?;
+    let mut checks = inputs::Checks::default();
+    checks.select(batches[0].scenarios[0], "runner configuration");
     if cli.check_run_inputs {
-        return Ok(());
+        let result = (|| {
+            let config = RunnerConfig::from_cli(&cli, build)?;
+            validate_run_inputs(&batches, &config, &repository, &mut checks)?;
+            checks.preflight(&repository, &batches)
+        })();
+        let document = match &result {
+            Ok(bindings) => serde_json::json!({"selection":selection, "bindings":bindings}),
+            Err(error) => serde_json::json!({"selection":selection, "issue":checks.issue(error)}),
+        };
+        println!("{document}");
+        return result.map(drop);
     }
-
+    let mut config = RunnerConfig::from_cli(&cli, build)?;
+    let handoff = std::env::var_os(inputs::BINDINGS);
+    // Direct aggregate calls still reject invalid profiles before opening
+    // their invocation. A manual member already passed that barrier.
+    let needed = handoff
+        .is_none()
+        .then(|| validate_run_inputs(&batches, &config, &repository, &mut checks))
+        .transpose()?;
     let artifact_root = config.artifact_root.clone();
     let mut invocation = SystemInvocation::begin(
         &artifact_root,
@@ -199,17 +227,46 @@ fn run_with_registry(
             .iter()
             .map(|batch| (batch.profile, batch.scenarios.clone())),
     )?;
-    if !needed.is_empty() {
-        config.reference = match resolver(&repository, &needed) {
-            Ok(reference) => reference,
-            Err(error) => return fail_invocation(&mut invocation, "reference-resolution", error),
+    let binding = (|| {
+        let needed = match needed {
+            Some(inputs) => inputs,
+            None => validate_run_inputs(&batches, &config, &repository, &mut checks)?,
         };
-    }
+        let mut reference = if needed.is_empty() {
+            ResolvedReference::default()
+        } else {
+            resolver(&repository, &needed)?
+        };
+        let bindings = checks.bind(&repository, &batches, &mut reference)?;
+        if let Some(path) = &handoff {
+            inputs::verify_handoff(Path::new(&path), &bindings)?;
+        }
+        Ok((reference, bindings))
+    })();
+    let (reference, bindings) = match binding {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            if handoff.is_some() {
+                invocation.member_failures(0, vec![Source::Preparation.at("reference-resolution")]);
+            }
+            return fail_invocation(&mut invocation, "reference-resolution", error);
+        }
+    };
+    config.reference = reference;
     let mut index = 0;
     for batch in batches {
         config.launch_profile = batch.profile;
         for scenario in batch.scenarios {
-            if let Err(error) = run_one(scenario, &config, Some((&mut invocation, index))) {
+            let facts = &bindings[scenario_id(scenario.name())];
+            let result = novarocks_cluster_harness::isolated_iceberg_rest::with_private_images(
+                Some(&facts["private_images"]),
+                || {
+                    invocation.member_started(index)?;
+                    invocation.member_inputs(index, facts.clone())?;
+                    run_one(scenario, &config, Some((&mut invocation, index)))
+                },
+            );
+            if let Err(error) = result {
                 return fail_invocation(&mut invocation, "scenario", error);
             }
             index += 1;
@@ -270,23 +327,30 @@ fn validate_run_inputs(
     batches: &[LaunchBatch<'_>],
     config: &RunnerConfig,
     repository: &Path,
+    checks: &mut inputs::Checks,
 ) -> Result<BTreeSet<ReferenceInput>> {
     let mut checked_references = BTreeSet::new();
     for batch in batches {
         for &scenario in &batch.scenarios {
             let declaration = scenario.declaration();
+            checks.select(scenario, "runner profile");
             scenario
                 .validate_runner_inputs(batch.profile)
                 .with_context(|| format!("validate runner inputs for {}", scenario.name()))?;
             declaration
                 .check_fixed_inputs(config.cluster_size)
-                .and_then(|()| scenario.check_static_run_inputs(config.cluster_size))
+                .inspect_err(|error| checks.input = error.to_string())
+                .with_context(|| format!("check fixed run inputs for {}", scenario.name()))?;
+            scenario
+                .check_static_run_inputs(config.cluster_size)
+                .inspect_err(|error| checks.input = error.to_string())
                 .with_context(|| format!("check static run inputs for {}", scenario.name()))?;
             let needed = declaration
                 .reference_inputs
                 .into_iter()
                 .filter(|input| checked_references.insert(*input))
                 .collect::<BTreeSet<_>>();
+            checks.input = format!("reference recipes {needed:?}");
             reference_inputs::check_static_inputs(repository, &needed)
                 .with_context(|| format!("check reference recipes for {}", scenario.name()))?;
         }
@@ -474,9 +538,6 @@ fn run_one(
     if let Some(reason) = paused_reason(scenario) {
         bail!("system scenario {} is disabled: {reason}", scenario.name());
     }
-    if let Some((invocation, index)) = &mut dispatch {
-        invocation.member_started(*index)?;
-    }
     let scenario_root = config
         .artifact_root
         .join(artifact_directory(scenario.name()));
@@ -510,6 +571,11 @@ fn run_one(
             finish_prelaunch_scenario(bounded, result.err(), Err(error), Ok(()))
         }
     };
+    if let Some((invocation, index)) = &mut dispatch
+        && let Err(error) = &result
+    {
+        invocation.member_failures(*index, scenario_failures(error));
+    }
     if let Some((invocation, index)) = dispatch
         && let Err(error) =
             invocation.member_finished(index, result.is_ok(), settlement.published_registrations())
@@ -517,6 +583,41 @@ fn run_one(
         return finish_prelaunch_scenario(false, result.err(), Err(error), Ok(()));
     }
     result
+}
+
+fn scenario_failures(error: &anyhow::Error) -> Vec<failures::Failure> {
+    if let Some(causes) = error.downcast_ref::<failures::Failures>() {
+        return causes.0.clone();
+    }
+    if let Some(observed) = error.downcast_ref::<ObservedScenarioFailure>() {
+        let mut causes = observed
+            .primary
+            .as_ref()
+            .map(scenario_failures)
+            .unwrap_or_default();
+        if observed.cluster.is_some() {
+            causes.push(Source::Cleanup.at("cluster"));
+        }
+        if observed.fixture.is_some() {
+            causes.push(Source::Cleanup.at("fixture"));
+        }
+        return causes;
+    }
+    if let Some(setup) = error.downcast_ref::<PrelaunchScenarioFailure>() {
+        let mut causes = setup
+            .primary
+            .as_ref()
+            .map(scenario_failures)
+            .unwrap_or_default();
+        if setup.settlement.is_some() {
+            causes.push(Source::Observation.at("settlement"));
+        }
+        if setup.fixture.is_some() {
+            causes.push(Source::Cleanup.at("fixture"));
+        }
+        return causes;
+    }
+    failures::causes(error)
 }
 
 fn run_one_inner(
@@ -558,12 +659,13 @@ fn run_one_inner(
             {
                 invocation.member_deadline_reached(*index);
             }
-            return finish_prelaunch_scenario(
-                bounded_binding,
-                Some(error),
-                Ok(()),
-                settlement.teardown(scenario),
-            );
+            let cleanup = settlement.teardown(scenario);
+            let mut causes = vec![Source::Preparation.at("launch-config")];
+            if cleanup.is_err() {
+                causes.push(Source::Cleanup.at("fixture"));
+            }
+            return finish_prelaunch_scenario(bounded_binding, Some(error), Ok(()), cleanup)
+                .map_err(|error| error.context(failures::Failures(causes)));
         }
     };
     settlement.launch_config_succeeded();
@@ -703,6 +805,7 @@ fn run_one_inner(
                 invocation.member_deadline_reached(*index);
             }
             settlement.cluster_launch_failed(&error);
+            let error = Source::Preparation.at("cluster-launch").attach(error);
             if bounded_original {
                 return finish_observed_scenario(
                     Some(error),
@@ -710,12 +813,12 @@ fn run_one_inner(
                     settlement.teardown(scenario),
                 );
             }
-            return match settlement.teardown(scenario) {
-                Ok(()) => Err(error),
-                Err(teardown) => Err(anyhow::anyhow!(
-                    "{error:#}; fixture teardown failed: {teardown:#}"
-                )),
-            };
+            return finish_prelaunch_scenario(
+                false,
+                Some(error),
+                Ok(()),
+                settlement.teardown(scenario),
+            );
         }
     };
     settlement.cluster_launched();
@@ -752,28 +855,31 @@ fn run_one_inner(
         );
     let result = (|| {
         if audit {
-            context.start_work_audit()?;
+            context
+                .start_work_audit()
+                .map_err(|e| Source::Observation.at("start-work-audit").attach(e))?;
         }
         let run = scenario.run(&mut context);
-        if let Err(error) = context.finish_work_audit() {
-            return match run {
-                Ok(()) => Err(error),
-                Err(cause) => {
-                    Err(cause.context(format!("additional detached work failure: {error:#}")))
-                }
-            };
-        }
-        run?;
-        crate::scenario::check_scenario_deadline(original_deadline)
+        let run = failures::combine(
+            run,
+            context.finish_work_audit(),
+            Source::Observation.at("work-audit"),
+        );
+        failures::combine(
+            run,
+            crate::scenario::check_scenario_deadline(original_deadline),
+            Source::Timeout.at("scenario-deadline"),
+        )
     })();
-    if let Err(error) = &result {
+    if result.is_err() {
         if Instant::now() >= original_deadline
             && let Some((invocation, index)) = &mut *dispatch
         {
             invocation.member_deadline_reached(*index);
         }
         context.retain_artifacts();
-        let evidence_path = match context.write_evidence(ScenarioEvidenceOutcome::Failed) {
+        let evidence = context.write_evidence(ScenarioEvidenceOutcome::Failed);
+        let evidence_path = match &evidence {
             Ok(path) => path.display().to_string(),
             Err(_) if bounded_original => {
                 "unavailable (original source evidence write failed)".to_string()
@@ -805,31 +911,25 @@ fn run_one_inner(
         let cluster_cleanup = context.shutdown();
         settlement.cluster_shutdown(&cluster_cleanup);
         let fixture_cleanup = settlement.teardown(scenario);
+        let result = failures::combine(
+            result,
+            evidence.map(drop),
+            Source::Observation.at("failure-evidence"),
+        );
         if bounded_original {
-            return finish_observed_scenario(
-                Some(result.expect_err("failed scenario retains its original error")),
-                cluster_cleanup,
-                fixture_cleanup,
-            );
+            return finish_observed_scenario(result.err(), cluster_cleanup, fixture_cleanup);
         }
-        return match (cluster_cleanup, fixture_cleanup) {
-            (Ok(()), Ok(())) => Err(anyhow::anyhow!(
-                "scenario {} failed: {error:#}",
-                context.name()
-            )),
-            (Err(cluster), Ok(())) => Err(anyhow::anyhow!(
-                "scenario {} failed: {error:#}; cluster cleanup failed: {cluster:#}",
-                context.name()
-            )),
-            (Ok(()), Err(fixture)) => Err(anyhow::anyhow!(
-                "scenario {} failed: {error:#}; fixture teardown failed: {fixture:#}",
-                context.name()
-            )),
-            (Err(cluster), Err(fixture)) => Err(anyhow::anyhow!(
-                "scenario {} failed: {error:#}; cluster cleanup failed: {cluster:#}; fixture teardown failed: {fixture:#}",
-                context.name()
-            )),
-        };
+        let result = failures::combine(
+            result,
+            cluster_cleanup,
+            Source::Cleanup.at("cluster cleanup failed"),
+        );
+        return failures::combine(
+            result,
+            fixture_cleanup,
+            Source::Cleanup.at("fixture teardown failed"),
+        )
+        .with_context(|| format!("scenario {} failed", context.name()));
     }
     context.action("scenario assertions passed");
     let cluster_cleanup = context
@@ -840,24 +940,22 @@ fn run_one_inner(
     if bounded_original {
         finish_observed_scenario(None, cluster_cleanup, fixture_cleanup)?;
     } else {
-        match (cluster_cleanup, fixture_cleanup) {
-            (Ok(()), Ok(())) => {}
-            (Err(cluster), Ok(())) => return Err(cluster),
-            (Ok(()), Err(fixture)) => {
-                return Err(fixture)
-                    .with_context(|| format!("teardown fixture for {}", scenario.name()));
-            }
-            (Err(cluster), Err(fixture)) => {
-                return Err(anyhow::anyhow!(
-                    "{cluster:#}; fixture teardown failed: {fixture:#}"
-                ));
-            }
-        }
+        let result = failures::combine(
+            Ok(()),
+            cluster_cleanup,
+            Source::Cleanup.at("cluster shutdown"),
+        );
+        failures::combine(
+            result,
+            fixture_cleanup,
+            Source::Cleanup.at("fixture teardown"),
+        )?;
     }
     context.action("cluster and fixture cleanup passed");
     let evidence_path = context
         .write_evidence(ScenarioEvidenceOutcome::Passed)
-        .with_context(|| format!("write passing scenario evidence for {}", context.name()))?;
+        .with_context(|| format!("write passing scenario evidence for {}", context.name()))
+        .map_err(|e| Source::Observation.at("passing-evidence").attach(e))?;
     // The original deadline includes all final durable evidence. The outer
     // wrapper writes only on paths that have not already published this record.
     settlement.write()?;
